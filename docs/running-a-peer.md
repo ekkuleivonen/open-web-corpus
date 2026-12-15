@@ -239,7 +239,15 @@ unset ticket
 
 Paste the ticket at `read` and press Return. The argument may briefly be visible in process listings. A malformed ticket is rejected without initialising a peer. Joining doesn’t wait for a connection. Keep the inviter running and compare `owc status` on both computers. They should show the same network ID, distinct fleet and peer IDs and, once connected, each other’s offers. Alice should save her new fleet secret too. If there are no neighbours yet, check the network IDs and connectivity. Don’t repeat `join`; `owc peer start` resumes a stopped peer.
 
-The joining peer saves the inviter’s contact details and retries about once a minute while alone. After a restart, the inviter tries to use its original UDP ports. Without internet access, reconnection depends on the inviter still being reachable at an address in the ticket. If a port is busy, the peer starts on an available port and logs a warning in `peer/run/peer.log`. Free the original port and restart the inviter to try that port again.
+### Reconnect after a restart
+
+In builds from `main`, start the peer with its usual data folder. If `owc peer stop` says the store is still closing, wait before restarting it. Even the peer that created the network can reconnect without a new invitation. Check `owc status` for neighbours and fresh offers. One reachable contact is enough to get back in touch. While isolated, Iroh Gossip retries at increasing intervals, eventually about once a minute.
+
+Each peer privately keeps up to four recent neighbours’ IDs and direct or relay addresses for this network in `peer/iroh-contacts.json`. It favours neighbours that are still connected and refreshes their addresses as it renews its offer. A joining peer also keeps its inviter’s contact details. When a peer learns of a removal, it drops that peer ID from its recent contacts and skips it even if it was the inviter. These are hints about where to connect, not offers or permission to work. Addresses can go out of date.
+
+Without internet discovery, at least one side needs a working route to the other. Each peer tries to reuse its original UDP ports. If a port is busy, it starts on an available port and logs a warning in `peer/run/peer.log`. Free the original port and restart that peer to try it again.
+
+If no known route works, bring a former neighbour back online or restore connectivity. If neither side can reach the other, you need a fresh contact. A new invitation lets a new peer join from a fresh data folder. It doesn’t update the contacts of a stopped peer. Don’t replace an existing data folder or repeat `network join` there.
 
 ### Recognise, remove or recover peers
 

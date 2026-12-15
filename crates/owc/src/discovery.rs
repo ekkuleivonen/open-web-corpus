@@ -1,3 +1,5 @@
+mod contacts;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::net::{Ipv4Addr, Ipv6Addr};
@@ -16,6 +18,7 @@ use iroh_gossip::{DeliveryScope, Event, Gossip, TopicId};
 use owc_control::{Offer, PROTOCOL_VERSION, StatusInfo};
 use tokio::time::{Instant, interval, sleep_until};
 
+use self::contacts::Contacts;
 use crate::network::Network;
 use crate::offer::{self, Limits};
 use crate::replication::{
@@ -45,13 +48,20 @@ impl Neighbours {
         self.direct.insert(id, Some((Instant::now(), offer)));
     }
 
-    fn receive(&mut self, from: EndpointId, scope: DeliveryScope, bytes: &[u8], now: Instant) {
+    fn receive(
+        &mut self,
+        from: EndpointId,
+        scope: DeliveryScope,
+        bytes: &[u8],
+        now: Instant,
+    ) -> bool {
         if scope == DeliveryScope::Neighbors
             && let Some(entry) = self.direct.get_mut(&from)
             && let Some(offer) = offer::decode(bytes)
         {
-            *entry = Some((now, offer));
+            return entry.replace((now, offer)).is_none();
         }
+        false
     }
 
     fn expire(&mut self, now: Instant) {
@@ -129,6 +139,7 @@ pub(crate) struct Discovery {
     pub(crate) indexing: Mutex<tokio::task::JoinSet<()>>,
     router: Router,
     gossip: Gossip,
+    contacts: Arc<tokio::sync::Mutex<Contacts>>,
     initial_limits: Result<Limits, String>,
     own: Mutex<Offer>,
 }
@@ -189,10 +200,6 @@ async fn bind(dir: &Path, builder: impl Fn() -> Builder) -> Result<Endpoint, Str
 impl Discovery {
     pub async fn start(dir: &Path, network: Network, key: SecretKey) -> Result<Self, String> {
         let fleets = Fleets::open(dir, network.network_id(), &key).map_err(|e| e.to_string())?;
-        let lookup = MemoryLookup::new();
-        if let Some(inviter) = &network.bootstrap {
-            lookup.add_endpoint_info(inviter.endpoint_addr().clone());
-        }
         let direct_only = std::env::var("OWC_DIRECT_ONLY").as_deref() == Ok("1");
         let endpoint = bind(dir, || {
             let builder = if direct_only {
@@ -203,7 +210,6 @@ impl Discovery {
             builder
                 .hooks(Admission(fleets.clone(), network.membership_key()))
                 .secret_key(key.clone())
-                .address_lookup(lookup.clone())
         })
         .await?;
         Self::run(dir, network, endpoint, fleets)
@@ -248,6 +254,7 @@ impl Discovery {
             &limits.clone().map(|l| l.after_storing(replication.used())),
             None,
         );
+        let contacts = Contacts::load(dir, &network, endpoint.id());
         let gossip = Gossip::builder().alpn(GOSSIP_ALPN).spawn(endpoint.clone());
         let router = Router::builder(endpoint)
             .accept(GOSSIP_ALPN, gossip.clone())
@@ -259,6 +266,7 @@ impl Discovery {
             indexing: Mutex::default(),
             router,
             gossip,
+            contacts: Arc::new(tokio::sync::Mutex::new(contacts)),
             initial_limits: limits,
             own: Mutex::new(own),
         })
@@ -305,6 +313,7 @@ impl Discovery {
         .await;
         jobs.shutdown().await;
         let _ = self.router.shutdown().await;
+        self.save_contacts(self.replication.dir(), Vec::new()).await;
         self.save_fleets();
     }
 
@@ -344,16 +353,50 @@ impl Discovery {
             .await;
     }
 
-    pub async fn exchange(&self, dir: &Path) -> Result<(), iroh_gossip::Error> {
+    async fn refresh_contacts(&self, dir: &Path) {
+        let ids: Vec<_> = {
+            let mut peers = self.neighbours();
+            peers.expire(Instant::now());
+            peers
+                .direct
+                .iter()
+                .filter_map(|(&id, offer)| offer.as_ref().map(|_| id))
+                .collect()
+        };
+        let active = Contacts::active(self.router.endpoint(), ids).await;
+        self.save_contacts(dir, active).await;
+    }
+
+    async fn save_contacts(&self, dir: &Path, active: Vec<EndpointAddr>) {
+        let fleets = self.replication.fleets.clone();
+        let mut contacts = self.contacts.clone().lock_owned().await;
+        let dir = dir.to_owned();
+        if let Err(error) =
+            tokio::task::spawn_blocking(move || contacts.remember(&dir, active, &fleets))
+                .await
+                .map_err(std::io::Error::other)
+                .and_then(|result| result)
+        {
+            eprintln!("owc: cannot save neighbour contacts: {error}");
+        }
+    }
+
+    pub async fn exchange(&self, dir: &Path) -> anyhow::Result<()> {
         let fleets = &self.replication.fleets;
         let topic = TopicId::from_bytes(self.network.topic);
-        let bootstrap: Vec<_> = self
-            .network
-            .bootstrap
-            .iter()
-            .map(|b| b.endpoint_addr().id)
-            .collect();
         let endpoint = self.router.endpoint();
+        let lookup = MemoryLookup::new();
+        endpoint.address_lookup()?.add(lookup.clone());
+        self.save_contacts(dir, Vec::new()).await;
+        let mut bootstrap = Vec::new();
+        let mut subscribe = async || {
+            self.contacts
+                .lock()
+                .await
+                .seed(&self.network, &lookup, &mut bootstrap, fleets);
+            self.gossip.subscribe(topic, bootstrap.clone()).await
+        };
+        let mut events = subscribe().await?;
         let countries = endpoint.watch_addr().stream().then(|addr| {
             let dir = dir.to_owned();
             async move {
@@ -368,89 +411,89 @@ impl Discovery {
         let mut country = None;
         let mut refresh = next_refresh();
         loop {
-            let (sender, mut events) = self
-                .gossip
-                .subscribe(topic, bootstrap.clone())
-                .await?
-                .split();
-            loop {
-                tokio::select! {
-                    event = events.next() => {
-                        let Some(event) = event else { return Ok(()) };
-                        match event? {
-                            Event::NeighborUp(id) => {
-                                if fleets.removed(id) || fleets.fleet_id(id).is_none() {
-                                    continue;
-                                }
-                                if let Err(e) = self.replication.shared() {
-                                    eprintln!("owc: recording network membership: {e}");
-                                }
-                                let mut peers = self.neighbours();
-                                peers.recommended.remove(&id);
-                                peers.direct.entry(id).or_default();
-                            }
-                            Event::NeighborDown(id) => {
-                                self.neighbours().direct.remove(&id);
-                                self.replication.changed.notify_one();
+            tokio::select! {
+                event = events.next() => {
+                    let Some(event) = event else { return Ok(()) };
+                    match event? {
+                        Event::NeighborUp(id) => {
+                            if fleets.removed(id) || fleets.fleet_id(id).is_none() {
                                 continue;
                             }
-                            Event::Received(msg) => {
-                                if !fleets.removed(msg.delivered_from) {
-                                    self.neighbours().receive(msg.delivered_from, msg.scope, &msg.content, Instant::now());
-                                    self.replication.changed.notify_one();
-                                }
-                                continue;
+                            if let Err(e) = self.replication.shared() {
+                                eprintln!("owc: recording network membership: {e}");
                             }
-                            Event::Lagged => {
-                                self.neighbours().direct.clear();
-                                break;
-                            }
-                            _ => continue,
-                        }
-                    }
-                    _ = fleets.changed.notified() => {
-                        {
                             let mut peers = self.neighbours();
-                            peers.direct.retain(|id, _| !fleets.removed(*id));
-                            peers.recommended.retain(|id, _| !fleets.removed(*id));
+                            peers.recommended.remove(&id);
+                            peers.direct.entry(id).or_default();
                         }
-                        self.replication.changed.notify_one();
-                        continue;
-                    }
-                    _ = config.tick() => {
-                        let updated = Limits::read(dir);
-                        if updated == limits { continue; }
-                        if let Err(error) = &updated { eprintln!("owc: {error}; offering no roles"); }
-                        limits = updated;
-                    }
-                    Some(updated) = countries.next() => {
-                        if country == updated { continue; }
-                        country = updated;
-                    }
-                    _ = sleep_until(refresh) => {
-                        self.save_fleets();
-                        refresh = next_refresh();
-                        if !events.is_joined() && !bootstrap.is_empty() {
-                            sender.join_peers(bootstrap.clone()).await?;
+                        Event::NeighborDown(id) => {
+                            self.neighbours().direct.remove(&id);
+                            self.replication.changed.notify_one();
+                            self.refresh_contacts(dir).await;
+                            continue;
                         }
+                        Event::Received(msg) => {
+                            let id = msg.delivered_from;
+                            if fleets.removed(id) {
+                                continue;
+                            }
+                            let first = self.neighbours().receive(id, msg.scope, &msg.content, Instant::now());
+                            self.replication.changed.notify_one();
+                            if first {
+                                self.refresh_contacts(dir).await;
+                            }
+                            continue;
+                        }
+                        Event::Lagged => {
+                            self.neighbours().direct.clear();
+                            self.replication.changed.notify_one();
+                            events = subscribe().await?;
+                            continue;
+                        }
+                        _ => continue,
                     }
                 }
-                let mut own = self.replication.local_offer(
-                    &limits
-                        .clone()
-                        .map(|l| l.after_storing(self.replication.used())),
-                    country.clone(),
-                );
-                if limits.is_ok() {
-                    own.outbound_bytes_per_second = self.replication.resources().0;
+                _ = fleets.changed.notified() => {
+                    {
+                        let mut peers = self.neighbours();
+                        peers.direct.retain(|id, _| !fleets.removed(*id));
+                        peers.recommended.retain(|id, _| !fleets.removed(*id));
+                    }
+                    self.replication.changed.notify_one();
+                    self.refresh_contacts(dir).await;
+                    continue;
                 }
-                self.replication.changed.notify_one();
-                *self.own.lock().unwrap() = own.clone();
-                if events.is_joined() {
-                    sender
-                        .broadcast_neighbors(offer::encode(&own).into())
-                        .await?;
+                _ = config.tick() => {
+                    let updated = Limits::read(dir);
+                    if updated == limits { continue; }
+                    if let Err(error) = &updated { eprintln!("owc: {error}; offering no roles"); }
+                    limits = updated;
                 }
+                Some(updated) = countries.next() => {
+                    if country == updated { continue; }
+                    country = updated;
+                }
+                _ = sleep_until(refresh) => {
+                    self.save_fleets();
+                    refresh = next_refresh();
+                    self.refresh_contacts(dir).await;
+                }
+            }
+            let mut own = self.replication.local_offer(
+                &limits
+                    .clone()
+                    .map(|l| l.after_storing(self.replication.used())),
+                country.clone(),
+            );
+            if limits.is_ok() {
+                own.outbound_bytes_per_second = self.replication.resources().0;
+            }
+            self.replication.changed.notify_one();
+            *self.own.lock().unwrap() = own.clone();
+            if events.is_joined() {
+                events
+                    .broadcast_neighbors(offer::encode(&own).into())
+                    .await?;
             }
         }
     }

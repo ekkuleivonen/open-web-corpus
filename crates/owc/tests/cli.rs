@@ -116,13 +116,79 @@ async fn cli_peer_run_status_stop_and_lock_contention() {
     let still_up = run_cli(&["--data", data_arg, "status"]).await;
     assert!(still_up.status.success());
 
-    let stopped = run_cli(&["--data", data_arg, "peer", "stop"]).await;
-    assert!(stopped.status.success());
+    let folder = peer_dir(dir.path());
+    let lock = fs::File::open(folder.join("lock")).unwrap();
+    owc_control::Client::connect(&folder)
+        .await
+        .unwrap()
+        .stop()
+        .await
+        .unwrap();
+    lock.try_lock().unwrap();
     assert!(first.wait().await.unwrap().success());
     assert!(!sock.exists());
 
     let after = run_cli(&["--data", data_arg, "status"]).await;
     assert!(!after.status.success());
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn stop_cannot_claim_success_while_a_blocked_doctor_still_holds_the_store() {
+    let dir = short_dir();
+    let data = dir.path().to_str().unwrap();
+    create_stopped(data).await;
+    let mut running = Command::new(owc_bin())
+        .args(["--data", data, "peer", "run"])
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    wait_for_status(&mut running, dir.path()).await;
+    let peer = peer_dir(dir.path());
+    let index = peer.join("index");
+    fs::create_dir_all(&index).unwrap();
+    let pipe = index.join("parsed-v1.sqlite");
+    assert!(
+        Command::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .await
+            .unwrap()
+            .success()
+    );
+    let doctor = tokio::spawn(owc_control::Client::connect(&peer).await.unwrap().doctor());
+    wait::until("doctor to start its database check", || async {
+        assert!(!doctor.is_finished());
+        fs::read_dir(&index)
+            .unwrap()
+            .any(|entry| {
+                entry
+                    .unwrap()
+                    .file_name()
+                    .as_encoded_bytes()
+                    .starts_with(b".doctor-")
+            })
+            .then_some(())
+    })
+    .await;
+    let result = tokio::time::timeout(
+        Duration::from_secs(15),
+        owc_control::Client::connect(&peer).await.unwrap().stop(),
+    )
+    .await
+    .unwrap();
+    let lock = fs::File::open(peer.join("lock")).unwrap();
+    assert!(lock.try_lock().is_err());
+    let _unblock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(pipe)
+        .unwrap();
+    assert!(running.wait().await.unwrap().success());
+    lock.try_lock().unwrap();
+    assert!(
+        matches!(result, Err(owc_control::ClientError::Remote(error)) if error.error_code() == owc_control::ErrorCode::StorageFailed)
+    );
 }
 
 fn store_with_failed_fetches(peer_dir: &Path) {
@@ -885,6 +951,64 @@ async fn a_network_without_protection_settings_needs_a_separate_collection() {
     assert!(!result.status.success());
     assert!(String::from_utf8_lossy(&result.stderr).contains("start a separate collection"));
     assert_eq!(fs::read(path).unwrap(), bytes);
+}
+
+#[tokio::test]
+async fn the_creator_rejoins_after_visitors_and_the_first_invitee_leave() {
+    let [alice, bob, dave, eve] = std::array::from_fn(|_| Computer(short_dir()));
+    alice.run(&["network", "create"]).await;
+    for (inviter, joiner) in [(&alice, &bob), (&bob, &dave), (&dave, &eve)] {
+        let ticket = inviter.run(&["network", "invite"]).await;
+        joiner.run(&["network", "join", ticket.trim()]).await;
+    }
+    let bob_id = bob.status().await["peerId"].as_str().unwrap().to_owned();
+    let dave_id = dave.status().await["peerId"].as_str().unwrap().to_owned();
+    let eve_id = eve.status().await["peerId"].as_str().unwrap().to_owned();
+    tokio::time::timeout(Duration::from_secs(30), async {
+        wait::until("three direct offers", || async {
+            let status = alice.status().await;
+            [&bob_id, &dave_id, &eve_id]
+                .iter()
+                .all(|id| status["neighbours"][*id].is_object())
+                .then_some(())
+        })
+        .await;
+        let ticket = alice.run(&["network", "invite"]).await;
+        for _ in 0..4 {
+            let visitor = Computer(short_dir());
+            visitor.run(&["network", "join", ticket.trim()]).await;
+            let id = visitor.status().await["peerId"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            wait::until("the visitor's offer", || async {
+                alice.status().await["neighbours"][&id]
+                    .is_object()
+                    .then_some(())
+            })
+            .await;
+            drop(visitor);
+            wait::until("the visitor to leave", || async {
+                alice.status().await["neighbours"]
+                    .get(&id)
+                    .is_none()
+                    .then_some(())
+            })
+            .await;
+        }
+        alice.run(&["peer", "stop"]).await;
+        bob.run(&["peer", "stop"]).await;
+        dave.sees(&eve_id, 5).await;
+        alice.run(&["peer", "start"]).await;
+        wait::until("a surviving contact", || async {
+            let neighbours = &alice.status().await["neighbours"];
+            assert!(neighbours[&bob_id].is_null());
+            (neighbours[&dave_id].is_object() || neighbours[&eve_id].is_object()).then_some(())
+        })
+        .await;
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test]

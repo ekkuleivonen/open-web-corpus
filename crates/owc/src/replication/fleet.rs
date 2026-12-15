@@ -5,10 +5,10 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
 use iroh::{
-    EndpointId, SecretKey, Signature,
+    EndpointAddr, EndpointId, SecretKey, Signature,
     endpoint::{
-        AfterHandshakeOutcome, Connection, EndpointHooks, RecvStream, SendStream, Side,
-        WeakConnectionHandle,
+        AfterHandshakeOutcome, BeforeConnectOutcome, Connection, EndpointHooks, RecvStream,
+        SendStream, Side, WeakConnectionHandle,
     },
 };
 use owc_keys::{FleetBinding, FleetSecret};
@@ -444,6 +444,13 @@ impl std::fmt::Debug for Admission {
 }
 
 impl EndpointHooks for Admission {
+    async fn before_connect(&self, addr: &EndpointAddr, alpn: &[u8]) -> BeforeConnectOutcome {
+        if alpn == GOSSIP_ALPN && self.0.removed(addr.id) {
+            return BeforeConnectOutcome::Reject;
+        }
+        BeforeConnectOutcome::Accept
+    }
+
     async fn after_handshake(&self, conn: &Connection) -> AfterHandshakeOutcome {
         {
             let mut state = self.0.state.lock().unwrap();

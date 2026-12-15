@@ -1,5 +1,5 @@
 use crate::{parse_program, test_server};
-use iroh::endpoint::{AfterHandshakeOutcome, Connection, EndpointHooks};
+use iroh::endpoint::{AfterHandshakeOutcome, BeforeConnectOutcome, Connection, EndpointHooks};
 use owc_crawl::{CrawlRequest, CrawlStore, Pattern, crawl_shared};
 use owc_store::{Readers, Store};
 use tokio::time::timeout;
@@ -199,20 +199,71 @@ fn attach(peer: &Arc<Discovery>, store: Store) -> Arc<CrawlStore> {
     store
 }
 
+#[derive(Debug)]
+struct Dials(Arc<Mutex<Vec<EndpointId>>>);
+
+impl EndpointHooks for Dials {
+    async fn before_connect(&self, addr: &EndpointAddr, _: &[u8]) -> BeforeConnectOutcome {
+        self.0.lock().unwrap().push(addr.id);
+        BeforeConnectOutcome::Reject
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_restart_after_a_hundred_contacts_dials_only_recent_peers_and_the_inviter() {
+    use iroh_tickets::endpoint::EndpointTicket;
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let dials = Arc::default();
+    let builder = Endpoint::builder(presets::Minimal).hooks(Dials(Arc::clone(&dials)));
+    let mut network = Network::new(None).unwrap();
+    let peers: Vec<_> = (0..100)
+        .map(|_| {
+            EndpointAddr::new(SecretKey::generate().public())
+                .with_ip_addr("127.0.0.1:9000".parse().unwrap())
+        })
+        .collect();
+    network.bootstrap = Some(EndpointTicket::new(peers[0].clone()));
+    let key = SecretKey::generate();
+    let fleets = Fleets::fixture(dir, &network, &key);
+    let mut contacts = Contacts::load(dir, &network, key.public());
+    for peer in &peers {
+        contacts.remember(dir, vec![peer.clone()], &fleets).unwrap();
+    }
+    let file = dir.join("iroh-contacts.json");
+    assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+    let saved: serde_json::Value = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
+    assert_eq!(saved["recent"].as_array().unwrap().len(), 4);
+    let peer = Discovery::with_builder(dir, network, builder)
+        .await
+        .unwrap();
+    assert!(
+        timeout(Duration::from_secs(130), peer.exchange(dir))
+            .await
+            .is_err()
+    );
+    assert!(peer.status(0).neighbours.is_empty());
+    let attempts = dials.lock().unwrap();
+    let mut counts = BTreeMap::new();
+    for id in attempts.iter() {
+        *counts.entry(*id).or_insert(0) += 1;
+    }
+    println!(
+        "{} gossip dials in 130 seconds to {} distinct peers",
+        attempts.len(),
+        counts.len()
+    );
+    assert_eq!(counts.len(), 5);
+    for i in [0, 96, 97, 98, 99] {
+        assert!((2..=8).contains(&counts[&peers[i].id]));
+    }
+}
+
 #[tokio::test]
 async fn a_hundred_offers_need_no_dial_for_local_or_cached_space_and_one_lookup_otherwise() {
-    use iroh::{EndpointAddr, endpoint::BeforeConnectOutcome};
     use owc_crawl::archival::Archival;
-
-    #[derive(Debug)]
-    struct Dials(Arc<Mutex<Vec<EndpointId>>>);
-
-    impl EndpointHooks for Dials {
-        async fn before_connect(&self, addr: &EndpointAddr, _: &[u8]) -> BeforeConnectOutcome {
-            self.0.lock().unwrap().push(addr.id);
-            BeforeConnectOutcome::Reject
-        }
-    }
 
     let dir = tempfile::tempdir().unwrap();
     let dials = Arc::default();
@@ -441,6 +492,130 @@ async fn a_suggested_receiver_can_confirm_a_lost_reply_after_the_fetcher_restart
     Ok(())
 }
 
+#[test]
+fn contact_hints_are_private_to_one_network_and_do_not_keep_credentials() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let network = Network::new(None).unwrap();
+    let key = SecretKey::generate();
+    let fleets = Fleets::fixture(dir, &network, &key);
+    let own = key.public();
+    let old = EndpointAddr::new(SecretKey::generate().public())
+        .with_ip_addr("127.0.0.1:3000".parse().unwrap());
+    let current = EndpointAddr::new(old.id)
+        .with_ip_addr("127.0.0.1:4000".parse().unwrap())
+        .with_relay_url("https://relay.example".parse().unwrap());
+    let mut contacts = Contacts::load(dir, &network, own);
+    let lookup = MemoryLookup::new();
+    let mut ids = Vec::new();
+    contacts.seed(&network, &lookup, &mut ids, &fleets);
+    assert!(ids.is_empty());
+    contacts.remember(dir, vec![old], &fleets).unwrap();
+    contacts.seed(&network, &lookup, &mut ids, &fleets);
+    assert_eq!(ids, [current.id]);
+    contacts
+        .remember(
+            dir,
+            vec![
+                current
+                    .clone()
+                    .with_relay_url("https://user:secret@relay.example".parse().unwrap()),
+            ],
+            &fleets,
+        )
+        .unwrap();
+    let path = dir.join("iroh-contacts.json");
+    let saved: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(
+        saved,
+        serde_json::json!({"network":network.id(), "recent":[current]})
+    );
+    let mut read = |net: &Network, peer| {
+        Contacts::load(dir, net, peer).seed(net, &lookup, &mut ids, &fleets);
+        ids.clone()
+    };
+    assert_eq!(read(&network, own), [current.id]);
+    assert_eq!(
+        lookup
+            .get_endpoint_info(current.id)
+            .unwrap()
+            .to_endpoint_addr(),
+        current
+    );
+    assert!(read(&network, current.id).is_empty());
+    assert!(lookup.get_endpoint_info(current.id).is_none());
+    assert!(read(&Network::new(None).unwrap(), own).is_empty());
+    fs::write(path, b"{").unwrap();
+    assert!(read(&network, own).is_empty());
+}
+
+#[tokio::test]
+async fn a_cached_route_does_not_override_admission_and_an_isolated_peer_retries() {
+    #[derive(Debug)]
+    struct Attempts(tokio::sync::mpsc::UnboundedSender<EndpointId>);
+
+    impl EndpointHooks for Attempts {
+        async fn before_connect(&self, addr: &EndpointAddr, _: &[u8]) -> BeforeConnectOutcome {
+            let _ = self.0.send(addr.id);
+            BeforeConnectOutcome::Accept
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let returning = tempfile::tempdir().unwrap();
+    let unrelated = tempfile::tempdir().unwrap();
+    let start = async |dir: &Path| {
+        Discovery::with_builder(
+            dir,
+            Network::new(None).unwrap(),
+            Endpoint::builder(presets::Minimal),
+        )
+        .await
+        .unwrap()
+    };
+    let other = start(unrelated.path()).await;
+    let back = start(returning.path()).await;
+    let id = back.router.endpoint().id();
+    let mut network = Network::join(&back.invite()).unwrap();
+    network.bootstrap = None;
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let peer = Discovery::with_builder(
+        dir.path(),
+        network,
+        Endpoint::builder(presets::Minimal).hooks(Attempts(tx)),
+    )
+    .await
+    .unwrap();
+    peer.save_contacts(
+        dir.path(),
+        vec![
+            other.router.endpoint().addr(),
+            back.router.endpoint().addr(),
+        ],
+    )
+    .await;
+    let check = async {
+        for _ in 0..2 {
+            while rx.recv().await.unwrap() != other.router.endpoint().id() {}
+            assert!(peer.status(0).neighbours.is_empty());
+        }
+        tokio::select! {
+            result = back.exchange(returning.path()) => panic!("returning peer exited: {result:?}"),
+            _ = async {
+                while peer.neighbours().offers().is_empty() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                assert_eq!(peer.neighbours().offers().keys().copied().collect::<Vec<_>>(), [id]);
+            } => {}
+        }
+    };
+    tokio::select! {
+        result = peer.exchange(dir.path()) => panic!("peer exited: {result:?}"),
+        result = other.exchange(unrelated.path()) => panic!("other network exited: {result:?}"),
+        result = timeout(Duration::from_secs(45), check) => result.unwrap()
+    }
+}
+
 #[tokio::test]
 async fn removing_a_peer_closes_live_connections_and_rejects_new_ones_after_restart()
 -> anyhow::Result<()> {
@@ -479,10 +654,32 @@ async fn removing_a_peer_closes_live_connections_and_rejects_new_ones_after_rest
         }
     })
     .await?;
+    first
+        .save_contacts(laptop.path(), vec![endpoint.addr()])
+        .await;
+    let path = laptop.path().join("iroh-contacts.json");
+    assert!(fs::read_to_string(&path)?.contains(&id.to_string()));
     first.replication.fleets.remove(id)?;
+    let mut bootstrap = Vec::new();
+    first.contacts.lock().await.seed(
+        &Network::join(&second.invite()).unwrap(),
+        &MemoryLookup::new(),
+        &mut bootstrap,
+        &first.replication.fleets,
+    );
+    assert!(bootstrap.is_empty());
+    assert!(matches!(
+        first
+            .router
+            .endpoint()
+            .connect_with_opts(endpoint.addr(), GOSSIP_ALPN, Default::default())
+            .await,
+        Err(iroh::endpoint::ConnectWithOptsError::LocallyRejected { .. })
+    ));
     rejected(gossip).await;
     rejected(archive).await;
     first.shutdown().await;
+    assert!(!fs::read_to_string(&path)?.contains(&id.to_string()));
     second.shutdown().await;
     let restarted = start(laptop.path()).await;
     let removed = Endpoint::builder(presets::Minimal)
