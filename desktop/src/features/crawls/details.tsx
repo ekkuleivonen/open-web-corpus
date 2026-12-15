@@ -51,7 +51,7 @@ export function CrawlDetails({ crawl, scope, peer, now, stale }: Props) {
           <CrawlStatus status={crawl.status} />
           <span className="text-muted-foreground" title={crawl.updated}>{relativeTime(crawl.updated, now)}</span>
         </div>
-        {stale && <p className="text-xs text-warning-foreground">Not in the latest page. Showing the last known summary.</p>}
+        {stale && <p className="text-xs text-warning-foreground">Showing an earlier summary for this selection.</p>}
         <p className="text-xs text-muted-foreground">{phases[crawl.status][1]}</p>
         <div className="grid grid-cols-3 gap-1 py-1">
           {([ ["Saved", crawl.saved], ["Indexed", crawl.indexed], ["Limit", crawl.limit] ] as const).map(([label, value]) => (
@@ -72,7 +72,9 @@ export function CrawlDetails({ crawl, scope, peer, now, stale }: Props) {
           ["Started", crawl.started],
           ["Finished", crawl.finished ?? "Not confirmed"],
           ["Duration", duration(crawl, now)],
-          ["Starter", <span title={crawl.peer}>{crawl.peer === peer.peerId ? "This peer" : `${crawl.peer.slice(0, 12)}…`} · {crawl.fleet === peer.fleetId ? "My fleet" : "Other fleet"}</span>],
+          ["Starter", <button className="text-left hover:underline" title={`Copy peer ID: ${crawl.peer}`} onClick={() => copyText(crawl.peer)}>
+            {crawl.peer === peer.peerId ? "This peer" : `${crawl.peer.slice(0, 12)}…`} · {crawl.fleet === peer.fleetId ? "My fleet" : "Other fleet"}
+          </button>],
           ["Crawl ID", <button className="text-left break-all hover:underline" title="Copy crawl ID" onClick={() => copyText(crawl.id)}>{crawl.id} <Copy className="inline size-3" /></button>],
         ]} />
         {!crawl.finished && <p className="text-[11px] text-muted-foreground">Last update is confirmed progress, not a heartbeat. Duration is time since the start.</p>}

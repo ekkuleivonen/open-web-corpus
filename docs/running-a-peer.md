@@ -314,6 +314,20 @@ For remote access, first connect in Terminal and verify the computer’s identit
 
 Remote control doesn’t copy pages home. The selected computer coordinates queries. A remote computer receives the questions you send it. If it stops answering, check what happened before repeating a command.
 
+### Follow a crawl
+
+In builds from `main`, open **Crawls → New crawl**. Enter `example.org/*`, set the visit limit to `1000` and review the starting address if you need one. A crawl can finish below the limit. You can leave the form and follow the [recorded progress](#check-crawl-progress) before any page is indexed. **Cancel request** belongs to a request this app still has open, not to the selected row. Selecting another crawl never cancels it. Disconnecting loses that control and does not stop an accepted crawl.
+
+**All crawls** starts with active crawls, then the newest. It includes requests from the command line and other peers. **My crawls** keeps only those started by your [fleet](glossary.md), not every crawl you helped fetch. Neither changes the connection. Search for part of the pattern, pick a status or click any heading to sort the matches. Click again to reverse the order. **Previous** and **Next** move 25 rows at a time. Changing a filter or the order returns to page one.
+
+Select a row to see its starter and copy its crawl ID. **Saved** counts confirmed archive writes; **Indexed** includes recorded parse errors. **Last update** is the last change of state or confirmed progress, not a heartbeat. A stopped starter can leave an active record. Check the time and any incomplete lookup warning. **Crawl again** fills in the recorded pattern and limit for review. A separate starting address and failure reason are not in shared summaries. **Starter logs** opens recent logs when connected to that starter.
+
+**Activity** shows indexed visits and distinct fetching peers, grouped by recorded fetch time, not who was online. Point at an interval or use the arrow keys to compare its contributions with whole-crawl totals under **Participation**. A fetcher counts once across intervals. The starter need not have fetched anything. Check [coverage](schema.md#coverage-and-remote-work): a completed crawl does not promise successful responses, accessible pages or backups.
+
+**Visits** previews the latest 15 matches. Filter by HTTP outcome, including **No response**, and combine it with **Flagged only** to find, for example, a flagged `200`. **Open in SQL** prepares an editable query for that crawl and those filters, limited to 1,000 rows. Review it and choose **Run**.
+
+**Refresh** updates the list. Shared sorting and filtering can require reading the network’s summary history. Only selecting a crawl asks for visit details. The app checks them again after 30 seconds if progress changes. Choose **Refresh visits** to check sooner or retry a failed lookup. Combining activity can transfer a row per matching visit between peers even though the app receives only grouped counts. The charts use up to 80 intervals and report an error rather than partial totals above 8,192 interval and fetcher groups. If the visit lookup fails, the recorded progress is still available.
+
 ## Where the first copy goes
 
 In builds from `main`, each fetching peer tries to keep the original locally first. It keeps it if it would accept the same visit from a neighbour: it offers `storage:archive`, has enough disk space and memory, and its writer becomes available within five seconds. A low memory estimate can rule out a local save even if the disk has room.

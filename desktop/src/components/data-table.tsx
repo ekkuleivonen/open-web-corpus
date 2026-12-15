@@ -120,7 +120,8 @@ export function DataTable<T>({
                   headers.current[column.key] = cell;
                 }}
                 className={cn(
-                  "relative h-7 truncate border-b px-3 text-left text-[11px] font-medium whitespace-nowrap text-muted-foreground",
+                  "relative h-7 truncate border-b text-left text-[11px] font-medium whitespace-nowrap text-muted-foreground",
+                  column.sort ? "px-1.5 first:pl-3" : "px-3",
                   column.align === "right" && "text-right",
                 )}
               >
@@ -170,7 +171,8 @@ export function DataTable<T>({
                   <td
                     key={column.key}
                     className={cn(
-                      "truncate border-b px-3 py-1.5 whitespace-nowrap",
+                      "truncate border-b py-1.5 whitespace-nowrap",
+                      column.sort ? "px-1.5 first:pl-3" : "px-3",
                       column.align === "right" && "text-right font-mono tabular-nums",
                       column.className,
                     )}

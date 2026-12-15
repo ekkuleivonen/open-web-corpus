@@ -3,13 +3,14 @@ import { useNavigate } from "@tanstack/react-router";
 import { SquareTerminal } from "lucide-react";
 import { useState } from "react";
 import { openQuery } from "@/app/session";
+import { clearQuery, queryRun } from "@/features/query/run";
 import { InspectorSection } from "@/components/layout/screen";
 import { Button } from "@/components/ui/button";
 import type { Scope } from "@/lib/control";
 import { count, formatNumber } from "@/lib/text";
 import type { Crawl } from "./history";
 import { activityQuery, previewQuery } from "./queries";
-import { type activity, type Outcome, outcomes, previewSize, type VisitFilters, visitsSql } from "./visits";
+import { type activity, outcomes, previewSize, type VisitFilters, visitsSql } from "./visits";
 
 type Activity = ReturnType<typeof activity>;
 
@@ -50,7 +51,7 @@ function ActivityCharts({ data, fleet }: { data: Activity; fleet: string }) {
       <Chart label="Visits" values={buckets.map((b) => b.visits)} selected={selected} select={setIntervalIndex} />
       <Chart label="Fetching peers" values={buckets.map((b) => b.peers.size)} selected={selected} select={setIntervalIndex} />
       <div className="text-[11px] tabular-nums">
-        <div>{new Date(start).toISOString()} · {formatNumber(width)} ms</div>
+        <div>{new Date(start).toISOString()} · {width >= 1000 ? `${formatNumber(width / 1000)} s` : `${width} ms`}</div>
         <div>{count(bucket.visits, "visit")} · {count(bucket.peers.size, "fetching peer")} in this interval</div>
       </div>
       <h4 className="pt-1 text-xs font-medium">Participation · {count(peers.length, "fetching peer")}</h4>
@@ -84,6 +85,7 @@ export function VisitDetails({ scope, crawl, fleet }: { scope: Scope; crawl: Cra
   const data = groups.data?.value;
   const navigate = useNavigate();
   function edit() {
+    if (queryRun.get().status !== "running") clearQuery();
     openQuery(visitsSql(crawl.id, filters));
     void navigate({ to: "/" });
   }
@@ -95,6 +97,7 @@ export function VisitDetails({ scope, crawl, fleet }: { scope: Scope; crawl: Cra
           void groups.refetch();
           void preview.refetch();
         }}>Refresh visits</Button>
+        {data && groups.isStale && !groups.isError && <p className="text-xs text-warning-foreground">Progress has changed since this activity was read.</p>}
         {groups.isPending && <p className="text-xs">Reading activity…</p>}
         {groups.isError && <p role="alert" className="text-xs text-destructive-foreground wrap-anywhere select-text">
           Activity unavailable: {String(groups.error)}{data && " Showing the last result."}
@@ -106,11 +109,16 @@ export function VisitDetails({ scope, crawl, fleet }: { scope: Scope; crawl: Cra
         </>}
       </InspectorSection>
       <InspectorSection title="Visits">
-        <select aria-label="HTTP outcome" className="h-7 w-full rounded-lg border bg-popover px-2 text-xs" value={filters.outcome}
-          onChange={(event) => setFilters({ ...filters, outcome: event.target.value as Outcome | "" })}>
-          <option value="">All outcomes{data && ` · ${formatNumber(data.total.visits)}`}</option>
-          {outcomes.map((outcome, i) => <option key={outcome} value={outcome}>{outcome}{data && ` · ${formatNumber(data.counts[i])}`}</option>)}
-        </select>
+        <div role="group" aria-label="HTTP outcome" className="grid grid-cols-2 gap-1 text-[11px]">
+          {(["", ...outcomes] as const).map((outcome, i) => (
+            <button key={outcome} aria-pressed={filters.outcome === outcome}
+              className="flex flex-wrap justify-between gap-1 rounded-md border px-2 py-1 hover:bg-muted aria-pressed:border-info aria-pressed:bg-info/10"
+              onClick={() => setFilters({ ...filters, outcome })}>
+              {outcome || "All outcomes"}
+              {data && <span className="tabular-nums">{formatNumber(i ? data.counts[i - 1] : data.total.visits)}</span>}
+            </button>
+          ))}
+        </div>
         <label className="flex items-center gap-2 text-xs">
           <input type="checkbox" checked={filters.flagged} onChange={(event) => setFilters({ ...filters, flagged: event.target.checked })} />
           Flagged only{data && ` · ${formatNumber(data.flagged)} across all outcomes`}

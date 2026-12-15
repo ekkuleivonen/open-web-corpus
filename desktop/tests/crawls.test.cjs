@@ -111,3 +111,57 @@ test("repeated fetchers, gaps and overlapping flags agree with the bounded previ
   assert.throws(() => activity(Array(8193).fill(groups[0])), /Too many/);
   db.close();
 });
+
+test("summary refreshes reuse historical activity and switching crawl or network discards late visit replies", async () => {
+  const { QueryClient, QueryObserver } = require("@tanstack/react-query");
+  const calls = [];
+  const control = { sql: (sql, signal, scope) => new Promise((resolve) => calls.push({ sql, signal, scope, resolve })) };
+  const { activityQuery, historyQuery } = load("queries", {
+    "@/lib/control": { control },
+    "@/features/peer/queries": {},
+    "./history": history,
+    "./visits": load("visits", { "./history": history }),
+  });
+  const client = new QueryClient();
+  const scope = { generation: 1, networkId: "first" };
+  const crawl = { id: "1p1", status: "completed", indexed: 1, saved: 1 };
+  const first = activityQuery(scope, crawl);
+  const observer = new QueryObserver(client, first);
+  const stop = observer.subscribe(() => {});
+  try {
+    const answer = { rows: [], coverage: "first" };
+    calls[0].resolve(answer);
+    await client.fetchQuery(first);
+    const list = historyQuery(scope, "mine", initialHistory, false);
+    const page = client.fetchQuery(list);
+    calls[1].resolve({ ...answer, incompleteSummaries: true });
+    assert.equal((await page).incomplete, true);
+    assert.doesNotMatch(calls[1].sql, /captures/);
+    observer.setOptions(activityQuery(scope, { ...crawl }));
+    assert.equal(observer.getCurrentResult().isStale, false);
+    assert.equal(calls.length, 2);
+    const changed = activityQuery(scope, { ...crawl, indexed: 2 });
+    const state = client.getQueryState(first.queryKey);
+    assert.equal(first.refetchInterval({ state }), false);
+    assert.equal(changed.refetchInterval({ state }), 30000);
+    assert.equal(changed.refetchInterval({ state: { ...state, status: "error" } }), false);
+    const pending = observer.refetch();
+    const other = { ...crawl, id: "2p1" };
+    observer.setOptions(activityQuery(scope, other));
+    assert.equal(calls[2].signal.aborted, true);
+    assert.equal(observer.getCurrentResult().data, undefined);
+    const network = { ...scope, networkId: "second" };
+    const next = activityQuery(network, other);
+    observer.setOptions(next);
+    assert.equal(calls[3].signal.aborted, true);
+    assert.deepEqual(calls[4].scope, network);
+    calls[4].resolve({ ...answer, coverage: "current" });
+    calls[2].resolve(answer);
+    calls[3].resolve(answer);
+    await Promise.all([pending, client.fetchQuery(next)]);
+    assert.equal(observer.getCurrentResult().data.coverage, "current");
+  } finally {
+    stop();
+    client.clear();
+  }
+});

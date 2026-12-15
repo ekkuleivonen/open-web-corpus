@@ -15,9 +15,10 @@ export function historyQuery(scope: Scope, fleet: string, history: History, requ
         elapsed: answer.elapsedMs,
       };
     },
-    refetchInterval: ({ state: { data } }) => {
+    refetchInterval: ({ state: { data, status } }) => {
+      if (status === "error") return 60000;
       const active = requesting || data?.rows.some((row) => !row.finished);
-      return active ? Math.max(5000, 5 * (data?.elapsed ?? 0)) : 60000;
+      return active ? Math.max(requesting ? 1000 : 5000, 5 * (data?.elapsed ?? 0)) : 60000;
     },
     gcTime: 30000,
   });
@@ -33,7 +34,7 @@ function visitQuery<T>(scope: Scope, crawl: Crawl, sql: string, read: (rows: Val
       return { value: read(answer.rows), coverage: answer.coverage, revision };
     },
     staleTime: ({ state }) => state.data?.revision === revision ? Infinity : 0,
-    refetchInterval: ({ state }) => state.data?.revision === revision ? false : 30000,
+    refetchInterval: ({ state }) => state.status === "success" && state.data?.revision !== revision ? 30000 : false,
     gcTime: 120000,
   });
 }
@@ -64,13 +65,14 @@ export function useRequestCrawl(scope: Scope) {
     retry: false,
     mutationFn: async (request: Request) => {
       try {
-        await control.requestCrawl(request);
+        const result = control.requestCrawl(request);
+        refresh();
+        await result;
       } catch (error) {
         const status = client.getQueryData<NetworkStatus>([...peerKeys.status, scope.generation]);
         if (status?.peer?.networkId === scope.networkId) throw error;
       }
     },
-    onMutate: refresh,
     onSettled: refresh,
   });
 }

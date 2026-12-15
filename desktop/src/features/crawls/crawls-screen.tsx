@@ -10,10 +10,12 @@ import { Kbd } from "@/components/ui/kbd";
 import { useStatus } from "@/features/peer/queries";
 import { control, type PeerStatus, type Scope } from "@/lib/control";
 import { copyText, shortcut, showContextMenu } from "@/lib/native";
-import { formatNumber, formatTime } from "@/lib/text";
+import { formatNumber } from "@/lib/text";
 import { CrawlDetails, CrawlStatus, duration, relativeTime } from "./details";
 import { changeHistory, type Crawl, type History, initialHistory, type SortKey, statuses } from "./history";
 import { historyQuery, useRequests } from "./queries";
+
+const started = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 
 export function CrawlsScreen() {
   const status = useStatus();
@@ -59,11 +61,11 @@ function Crawls({ peer, scope }: { peer: PeerStatus; scope: Scope }) {
     };
   }
   const columns = [
-    column("pattern", "Pattern", (row) => <span className="block max-w-44 truncate font-mono" title={row.pattern}>{row.pattern}</span>),
+    column("pattern", "Pattern", (row) => <span className="block max-w-32 truncate font-mono xl:max-w-52" title={row.pattern}>{row.pattern}</span>),
     column("status", "Status", (row) => <CrawlStatus status={row.status} />),
     column("saved", "Saved", (row) => formatNumber(row.saved), "right"),
     column("indexed", "Indexed", (row) => formatNumber(row.indexed), "right"),
-    column("started", "Started", (row) => formatTime(Date.parse(row.started))),
+    column("started", "Started", (row) => <time dateTime={row.started} title={row.started}>{started.format(Date.parse(row.started))}</time>),
     column("updated", "Last update", (row) => <time dateTime={row.updated} title={row.updated}>{relativeTime(row.updated, now)}</time>),
     column("duration", "Duration", (row) => duration(row, now), "right"),
   ];
@@ -135,7 +137,7 @@ function ActiveRequest({ id, scope, request }: Parameters<typeof control.request
   return (
     <div className="flex items-center gap-2 border-b px-3 py-2 text-xs">
       <span className="min-w-0 flex-1 truncate" title={request.pattern}>
-        This app requested <code>{request.pattern}</code>{request.from && ` from ${request.from}`}
+        This app requested <code>{request.pattern}</code>{request.from && ` from ${request.from}`}{request.limit && ` · up to ${formatNumber(request.limit)}`}
       </span>
       <Button size="xs" variant="destructive-outline" onClick={() => cancel.mutate()} disabled={cancel.isPending || cancel.isSuccess}>
         {cancel.isSuccess ? "Cancellation requested" : "Cancel request"}
