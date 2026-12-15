@@ -207,3 +207,27 @@ test("both activity lines share one selected interval and only peers in this fle
   assert.doesNotMatch(single, /type="range"|polyline/);
   assert.match(single, /1 capture · 1 fetching peer/);
 });
+
+test("Crawls starts with All crawls and never reports an incomplete lookup as no matches", () => {
+  const { CrawlView, CrawlsScreen } = load("crawls-screen", {
+    "@tanstack/react-query": { useQuery: () => ({ data: { rows: [], incomplete: true } }) },
+    "@/app/session": {},
+    "@/components/data-table": {},
+    "@/components/layout/screen": { Screen: "main", EmptyState: "div", Inspector: "aside" },
+    "@/components/ui/button": { Button: "button" },
+    "@/components/ui/input": { Input: "input" },
+    "@/components/ui/kbd": { Kbd: "kbd" },
+    "@/features/peer/queries": { useStatus: () => ({ isSuccess: true, data: { generation: 1, peer: { networkId: "a" } } }) },
+    "@/lib/control": {},
+    "@/lib/native": { shortcut: () => "" },
+    "@/lib/text": {},
+    "./details": {},
+    "./display": display,
+    "./history": history,
+    "./queries": { useRequests: () => [], historyQuery: () => ({}) },
+  });
+  const screen = renderToStaticMarkup(createElement(CrawlView, null, createElement(CrawlsScreen)));
+  assert.match(screen, /aria-pressed="true"[^>]*>All crawls/);
+  assert.match(screen, /Incomplete lookup/);
+  assert.doesNotMatch(screen, /No crawls match/);
+});

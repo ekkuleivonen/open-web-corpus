@@ -1,6 +1,6 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Plus } from "lucide-react";
-import { useEffect, useState } from "react";
+import { createContext, type ReactNode, useContext, useEffect, useState } from "react";
 import { openNewCrawl } from "@/app/session";
 import { type Column, DataTable } from "@/components/data-table";
 import { EmptyState, Inspector, Screen } from "@/components/layout/screen";
@@ -16,6 +16,19 @@ import { Timestamp } from "./display";
 import { changeHistory, type Crawl, type History, initialHistory, type SortKey, statuses } from "./history";
 import { historyQuery, useRequests } from "./queries";
 
+function useView() {
+  const [history, setHistory] = useState(initialHistory);
+  const [selected, select] = useState<Crawl | null>(null);
+  return { history, setHistory, selected, select };
+}
+
+const View = createContext<ReturnType<typeof useView> | null>(null);
+
+export function CrawlView({ children }: { children: ReactNode }) {
+  const view = useView();
+  return <View.Provider value={view}>{children}</View.Provider>;
+}
+
 export function CrawlsScreen() {
   const status = useStatus();
   if (!status.isSuccess || !status.data.peer) return null;
@@ -24,9 +37,8 @@ export function CrawlsScreen() {
 }
 
 function Crawls({ peer, scope }: { peer: PeerStatus; scope: Scope }) {
-  const [history, setHistory] = useState(initialHistory);
-  const [search, setSearch] = useState("");
-  const [selected, select] = useState<Crawl | null>(null);
+  const { history, setHistory, selected, select } = useContext(View)!;
+  const [search, setSearch] = useState(history.pattern);
   const requests = useRequests(scope);
   const query = useQuery(historyQuery(scope, peer.fleetId, history, requests.length > 0 || peer.activeCrawls > 0));
   const rows = query.data?.rows ?? [];
@@ -37,7 +49,7 @@ function Crawls({ peer, scope }: { peer: PeerStatus; scope: Scope }) {
 
   useEffect(() => {
     if (current) select(current);
-  }, [current]);
+  }, [current, select]);
 
   function change(next: Partial<History>) {
     select(null);

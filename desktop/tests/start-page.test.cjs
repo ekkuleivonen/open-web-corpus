@@ -30,6 +30,7 @@ function screen(target, data, error) {
       useChangeConnection: () => ({}),
     },
     "@/features/peer/queries": { useStatus: () => ({ data, error }) },
+    "@/features/crawls/crawls-screen": { CrawlView: React.Fragment },
     "@/features/crawls/new-crawl-dialog": { NewCrawlDialog: () => "crawl-dialog" },
     "@tanstack/react-router": { Outlet: () => "workspace-screen" },
     "./menu-bar": { MenuBar: () => null },
