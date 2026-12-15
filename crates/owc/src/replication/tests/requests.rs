@@ -346,3 +346,81 @@ async fn a_changed_address_can_use_the_time_left_after_an_older_dial_expires() -
     ));
     Ok(())
 }
+
+#[tokio::test]
+async fn an_approval_only_admits_the_confirmed_gossip_handshake_once() -> Result<()> {
+    use crate::discovery::Discovery;
+    use fleet::{Fleets, GOSSIP_ALPN};
+    use iroh::endpoint::{Connection, ConnectionError};
+
+    let dir = tempfile::tempdir()?;
+    let server = Discovery::with_builder(
+        dir.path(),
+        Network::new(None).unwrap(),
+        Endpoint::builder(presets::Minimal),
+    )
+    .await
+    .unwrap();
+    let network = Network::join(&server.invite()).unwrap().network;
+    let addr = server.replication.endpoint.addr();
+    let client_dir = tempfile::tempdir()?;
+    let key = SecretKey::generate();
+    let fleets = Fleets::fixture(client_dir.path(), &network, &key);
+    let endpoint = Endpoint::builder(presets::Minimal)
+        .secret_key(key)
+        .bind()
+        .await?;
+    let client = Replication::open(client_dir.path(), &network, endpoint.clone(), fleets)?;
+    let dial = || endpoint.connect(addr.clone(), GOSSIP_ALPN);
+    let rejected = async |conn: Connection| -> Result<()> {
+        let reason = timeout(Duration::from_secs(2), conn.closed()).await?;
+        assert!(
+            matches!(&reason, ConnectionError::ApplicationClosed(close) if close.reason == b"invalid gossip approval"[..]),
+            "{reason:?}"
+        );
+        Ok(())
+    };
+    let approve = async || {
+        let Reply::GossipApproval(code) = client
+            .ask(addr.clone(), Request::AdmitGossip)
+            .await
+            .unwrap()
+        else {
+            panic!("approval refused");
+        };
+        code
+    };
+    assert!(matches!(
+        client.ask(addr.clone(), Request::Routes).await?,
+        Reply::Routes(_)
+    ));
+    rejected(dial().await?).await?;
+    let expired = approve().await;
+    tokio::time::pause();
+    tokio::time::advance(protocol::HANDSHAKE + Duration::from_millis(1)).await;
+    tokio::time::resume();
+    rejected(dial().await?).await?;
+    let code = approve().await;
+    let unrelated = dial().await?;
+    let intended = dial().await?;
+    let mut binding = [0; 32];
+    intended
+        .export_keying_material(&mut binding, GOSSIP_ALPN, &network.network_id())
+        .unwrap();
+    let confirm = |approval| client.ask(addr.clone(), Request::ConfirmGossip(approval, binding));
+    assert!(confirm(expired).await.is_err());
+    assert!(matches!(confirm(code).await?, Reply::Ready));
+    rejected(unrelated).await?;
+    assert!(confirm(code).await.is_err());
+    rejected(dial().await?).await?;
+    let fresh = approve().await;
+    let other = dial().await?;
+    tokio::select! {
+        result = confirm(fresh) => panic!("a second handshake used the first connection binding: {}", result.is_ok()),
+        result = rejected(other) => result?,
+    }
+    assert!(intended.close_reason().is_none());
+    assert_eq!(intended.stats().frame_rx.stream, 0);
+    assert!(server.status(0).neighbours.is_empty());
+    Ok(())
+}

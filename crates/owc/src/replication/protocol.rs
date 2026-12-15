@@ -44,6 +44,10 @@ pub(super) enum Session {
 
 #[derive(Serialize, Deserialize)]
 pub(super) enum Request {
+    AdmitGossip,
+    ConfirmGossip([u8; 16], [u8; 32]),
+    CheckFleetUpdates(Vec<(EndpointId, EndpointId, bool)>),
+    FleetUpdates(Vec<super::fleet::FleetUpdate>),
     Routes,
     ParsedV1(Box<super::parsed::Operation>),
     FindArchive(u64),
@@ -66,6 +70,9 @@ pub(super) enum Request {
 
 #[derive(Serialize, Deserialize)]
 pub(super) enum Reply {
+    GossipApproval([u8; 16]),
+    MissingFleetUpdates(Vec<EndpointId>),
+    FleetUpdated,
     Routes(Servers),
     ParsedHeads {
         claims: Vec<super::parsed::Claim>,
@@ -294,14 +301,26 @@ impl Replication {
     ) -> Result<Reply> {
         let id = peer.id;
         ensure!(!self.fleets.removed(id), "removed peer ID");
+        let discovery = matches!(
+            request,
+            Request::AdmitGossip
+                | Request::ConfirmGossip(..)
+                | Request::CheckFleetUpdates(..)
+                | Request::FleetUpdates(..)
+        );
         ensure!(
-            matches!(request, Request::Confirm(..) | Request::ConfirmForV1(..))
+            discovery
+                || matches!(request, Request::Confirm(..) | Request::ConfirmForV1(..))
                 || !self.unreachable.lock().unwrap().contains(&id),
             "peer unreachable this round"
         );
         let deadline = Instant::now() + HANDSHAKE;
         let conn = self
-            .request_connection(peer, deadline, !matches!(request, Request::RecommendV1(..)))
+            .request_connection(
+                peer,
+                deadline,
+                !discovery && !matches!(request, Request::RecommendV1(..)),
+            )
             .await?;
         let mut rx = timeout_at(deadline, async {
             let (mut tx, rx) = conn.open_bi().await?;
@@ -442,6 +461,11 @@ impl Replication {
         let peer = conn.remote_id();
         ensure!(!self.fleets.removed(peer), "removed peer ID");
         #[cfg(test)]
+        if matches!(request, Request::FleetUpdates(..)) {
+            self.reached_gate.notify_one();
+            drop(self.reply_gate.lock().await);
+        }
+        #[cfg(test)]
         let head = matches!(&request, Request::ParsedV1(op) if matches!(**op, super::parsed::Operation::Put(super::parsed::Update::Head(_))));
         let reply = timeout(request.wait(), self.reply(peer, request)).await??;
         #[cfg(test)]
@@ -451,6 +475,18 @@ impl Replication {
 
     async fn reply(&self, peer: EndpointId, request: Request) -> Result<Reply> {
         Ok(match request {
+            Request::CheckFleetUpdates(entries) => {
+                ensure!(self.neighbours.lock().unwrap().direct(&peer));
+                self.fleets.missing(entries)?
+            }
+            Request::FleetUpdates(entries) => {
+                ensure!(self.neighbours.lock().unwrap().direct(&peer));
+                self.fleets.receive(peer, entries).await?
+            }
+            Request::AdmitGossip => self.fleets.approve(peer)?,
+            Request::ConfirmGossip(code, binding) => {
+                self.fleets.confirm_gossip(peer, code, binding).await?
+            }
             Request::FindArchive(bytes) => {
                 if self.admits(super::ARCHIVE, bytes) {
                     Reply::Candidate(self.endpoint.addr())
@@ -508,7 +544,7 @@ impl Replication {
         if (head
             || matches!(
                 reply,
-                Reply::Accepted(_) | Reply::State(_) | Reply::Saved(_)
+                Reply::Accepted(_) | Reply::State(_) | Reply::Saved(_) | Reply::FleetUpdated
             ))
             && self.lose_acceptance.swap(false, super::Ordering::Relaxed)
         {

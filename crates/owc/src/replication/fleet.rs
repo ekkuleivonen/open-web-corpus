@@ -1,21 +1,22 @@
+mod admission;
+#[cfg(test)]
+mod network_tests;
+mod updates;
+
+pub(crate) use admission::Admission;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
 use iroh::{
-    EndpointAddr, EndpointId, SecretKey, Signature,
-    endpoint::{
-        AfterHandshakeOutcome, BeforeConnectOutcome, Connection, EndpointHooks, RecvStream,
-        SendStream, Side, WeakConnectionHandle,
-    },
+    EndpointId, SecretKey, Signature,
+    endpoint::{Connection, RecvStream, SendStream, Side, WeakConnectionHandle},
 };
 use owc_keys::{FleetBinding, FleetSecret};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, watch};
-
-use super::protocol::HANDSHAKE;
 
 pub(crate) const GOSSIP_ALPN: &[u8] = b"owc/discovery/1";
 const BATCH: usize = 32;
@@ -91,9 +92,23 @@ impl FleetUpdate {
 struct State {
     known: BTreeMap<EndpointId, FleetUpdate>,
     unsaved: BTreeSet<EndpointId>,
-    changes: Vec<EndpointId>,
-    bindings: usize,
+    bindings: Vec<EndpointId>,
+    removals: Vec<EndpointId>,
+    received: BTreeMap<EndpointId, tokio::time::Instant>,
     connections: Vec<WeakConnectionHandle>,
+    approvals: admission::Approvals,
+}
+
+impl State {
+    fn record(&mut self, entry: FleetUpdate) {
+        let peer = entry.signed.peer;
+        self.known.insert(peer, entry);
+        if entry.removal.is_some() {
+            self.removals.push(peer);
+        } else {
+            self.bindings.push(peer);
+        }
+    }
 }
 
 pub(crate) struct Fleets {
@@ -153,15 +168,10 @@ impl Fleets {
                 let peer = update.signed.peer;
                 ensure!(peer.as_bytes() == row.get_ref(0)?.as_blob()?);
                 update.verify(network)?;
-                state.bindings += usize::from(update.removal.is_none());
-                state.known.insert(peer, update);
-                state.changes.push(peer);
+                state.record(update);
             }
         }
-        let local = state.known.entry(own.peer).or_insert_with(|| {
-            state.bindings += 1;
-            own.into()
-        });
+        let local = state.known.entry(own.peer).or_insert_with(|| own.into());
         ensure!(local.signed == own, "peer belongs to another fleet");
         Ok(Arc::new(Self {
             own,
@@ -282,7 +292,7 @@ impl Fleets {
                 } else if !direct
                     && !own
                     && entry.removal.is_none()
-                    && state.bindings + updates.len() >= RELAYED_BINDINGS
+                    && state.known.len() - state.removals.len() + updates.len() >= RELAYED_BINDINGS
                 {
                     continue;
                 }
@@ -300,12 +310,9 @@ impl Fleets {
         let mut state = self.state.lock().unwrap();
         for entry in updates {
             let peer = entry.signed.peer;
-            if state.known.insert(peer, entry).is_some() {
-                state.bindings -= 1;
-            }
-            state.bindings += usize::from(entry.removal.is_none());
-            state.changes.push(peer);
+            state.record(entry);
             if entry.removal.is_some() {
+                state.approvals.clear(peer);
                 state.unsaved.remove(&peer);
                 state.connections.retain(|handle| {
                     let Some(conn) = handle.upgrade() else {
@@ -355,57 +362,6 @@ impl Fleets {
         self.learn(&[entry], false)
     }
 
-    fn next_batch(&self, cursor: &mut usize) -> Vec<FleetUpdate> {
-        let state = self.state.lock().unwrap();
-        let mut batch = BTreeMap::new();
-        for peer in state.changes[*cursor..].iter().take(BATCH) {
-            batch.insert(peer, state.known[peer]);
-            *cursor += 1;
-        }
-        batch.into_values().collect()
-    }
-
-    fn pace() -> tokio::time::Interval {
-        let mut interval = tokio::time::interval(Duration::from_millis(250));
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        interval
-    }
-
-    async fn send(&self, mut out: SendStream) -> Result<()> {
-        let mut interval = Self::pace();
-        let mut changes = self.updates.subscribe();
-        let mut cursor = 0;
-        loop {
-            let batch = self.next_batch(&mut cursor);
-            if batch.is_empty() {
-                changes.changed().await?;
-            } else {
-                interval.tick().await;
-                let bytes = serde_json::to_vec(&batch)?;
-                out.write_all(&u16::try_from(bytes.len())?.to_be_bytes())
-                    .await?;
-                out.write_all(&bytes).await?;
-            }
-        }
-    }
-
-    async fn receive(self: &Arc<Self>, mut input: RecvStream) -> Result<()> {
-        let mut interval = Self::pace();
-        loop {
-            let mut len = [0; 2];
-            input.read_exact(&mut len).await?;
-            interval.tick().await;
-            let mut bytes = vec![0; usize::from(u16::from_be_bytes(len))];
-            input.read_exact(&mut bytes).await?;
-            let fleets = self.clone();
-            tokio::task::spawn_blocking(move || {
-                let batch: Vec<FleetUpdate> = serde_json::from_slice(&bytes)?;
-                fleets.learn(&batch, false)
-            })
-            .await??;
-        }
-    }
-
     #[cfg(test)]
     pub fn removals(&self) -> Vec<FleetUpdate> {
         self.state
@@ -426,86 +382,6 @@ impl Fleets {
             .iter()
             .map(|(&id, entry)| (id, entry.signed.binding.fleet_id, entry.removal.is_some()))
             .collect()
-    }
-}
-
-pub(crate) struct Admission(pub Arc<Fleets>, pub [u8; 32]);
-
-impl Admission {
-    async fn start(&self, conn: &Connection) -> Result<()> {
-        let (mut out, mut input) = if conn.side() == Side::Client {
-            conn.open_bi().await?
-        } else {
-            conn.accept_bi().await?
-        };
-        self.0
-            .authenticate(conn, &mut out, &mut input, &self.1)
-            .await?;
-        let handle = conn.weak_handle();
-        let fleets = self.0.clone();
-        tokio::spawn(async move {
-            let result = tokio::select! {
-                result = fleets.send(out) => result,
-                result = fleets.receive(input) => result,
-            };
-            if let Err(error) = result
-                && let Some(conn) = handle.upgrade()
-                && conn.close_reason().is_none()
-            {
-                eprintln!("owc: fleet updates stopped: {error}");
-                conn.close(1u8.into(), b"fleet updates stopped");
-            }
-        });
-        Ok(())
-    }
-}
-
-impl std::fmt::Debug for Admission {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Admission")
-    }
-}
-
-impl EndpointHooks for Admission {
-    async fn before_connect(&self, addr: &EndpointAddr, alpn: &[u8]) -> BeforeConnectOutcome {
-        if alpn == GOSSIP_ALPN && self.0.removed(addr.id) {
-            return BeforeConnectOutcome::Reject;
-        }
-        BeforeConnectOutcome::Accept
-    }
-
-    async fn after_handshake(&self, conn: &Connection) -> AfterHandshakeOutcome {
-        {
-            let mut state = self.0.state.lock().unwrap();
-            if state
-                .known
-                .get(&conn.remote_id())
-                .is_some_and(|e| e.removal.is_some())
-            {
-                return AfterHandshakeOutcome::Reject {
-                    error_code: 1u8.into(),
-                    reason: b"removed peer ID".to_vec(),
-                };
-            }
-            state.connections.retain(|c| c.upgrade().is_some());
-            state.connections.push(conn.weak_handle());
-        }
-        if conn.alpn() == GOSSIP_ALPN
-            && !matches!(
-                tokio::time::timeout(HANDSHAKE, self.start(conn)).await,
-                Ok(Ok(()))
-            )
-        {
-            eprintln!(
-                "owc: could not verify the network and fleet binding of {}",
-                conn.remote_id()
-            );
-            return AfterHandshakeOutcome::Reject {
-                error_code: 1u8.into(),
-                reason: b"invalid network or fleet binding".to_vec(),
-            };
-        }
-        AfterHandshakeOutcome::Accept
     }
 }
 
@@ -557,6 +433,8 @@ mod tests {
         );
         assert_eq!(fleets.known_peers().len(), 1);
         fleets.admit(peer.public(), valid)?;
+        let conflicting = SignedFleetBinding::new(&peer, &observer);
+        assert!(fleets.admit(peer.public(), conflicting).is_err());
         assert!(fleets.remove(peer.public()).is_err());
         fleets.flush()?;
         let restarted = Fleets::open(dir.path(), observer.network_id, &key)?;
@@ -576,19 +454,19 @@ mod tests {
             .collect::<Vec<_>>();
         assert!(fleets.learn(&updates[..BATCH + 1], false).is_err());
         assert_eq!(fleets.known_peers().len(), 1);
-        let mut cursor = 0;
+        let mut cursor = updates::Cursor::default();
         for batch in updates.chunks(BATCH) {
             fleets.learn(batch, false)?;
-            assert!(fleets.next_batch(&mut cursor).len() <= BATCH);
+            assert!(fleets.next_batch(fleets.own.peer, &mut cursor).len() <= BATCH);
             fleets.learn(batch, false)?;
-            assert!(fleets.next_batch(&mut cursor).is_empty());
+            assert!(fleets.next_batch(fleets.own.peer, &mut cursor).is_empty());
         }
         assert_eq!(fleets.known_peers().len(), RELAYED_BINDINGS);
         let signed = updates[RELAYED_BINDINGS].signed;
         assert_eq!(fleets.fleet_id(signed.peer), None);
         fleets.admit(signed.peer, signed)?;
         assert_eq!(fleets.fleet_id(signed.peer), Some(other.key.public()));
-        assert_eq!(fleets.next_batch(&mut cursor).len(), 1);
+        assert_eq!(fleets.next_batch(fleets.own.peer, &mut cursor).len(), 1);
         let removals = updates[RELAYED_BINDINGS..]
             .iter()
             .map(|update| FleetUpdate {
@@ -597,9 +475,9 @@ mod tests {
             })
             .collect::<Vec<_>>();
         fleets.learn(&removals, false)?;
-        assert_eq!(fleets.next_batch(&mut cursor).len(), BATCH);
+        assert_eq!(fleets.next_batch(fleets.own.peer, &mut cursor).len(), BATCH);
         fleets.learn(&removals, false)?;
-        assert!(fleets.next_batch(&mut cursor).is_empty());
+        assert!(fleets.next_batch(fleets.own.peer, &mut cursor).is_empty());
         let restarted = Fleets::open(dir.path(), observer.network_id, &key)?;
         assert_eq!(restarted.removals().len(), BATCH);
         assert!(restarted.admit(signed.peer, signed).is_err());
