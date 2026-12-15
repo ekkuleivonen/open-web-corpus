@@ -9,6 +9,7 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use iroh_base::{EndpointId, Signature};
 use owc_parse::PARSER_VERSION;
+use owc_store::fingerprint::{self, Builder, Evidence};
 use rusqlite::{
     Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
 };
@@ -45,6 +46,8 @@ pub struct Summary {
     pub finished_at: Option<i64>,
     pub parser: u32,
     pub digest: Id,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fingerprint: Option<Id>,
 }
 
 pub fn extend(digest: Id, id: Id) -> Id {
@@ -60,6 +63,14 @@ fn now() -> i64 {
 }
 
 impl Summary {
+    pub fn scope(&self) -> Result<Id> {
+        Ok(fingerprint::scope(
+            &self.fleet.network_id,
+            &self.site()?,
+            &self.crawl,
+        ))
+    }
+
     pub fn status(&self) -> &'static str {
         match self.phase {
             Phase::Crawling => "crawling",
@@ -103,6 +114,9 @@ impl Summary {
                     .is_none_or(|t| (self.started_at..=self.updated_at).contains(&t))
         );
         ensure!(self.archived > 0 || self.digest == [0; 32]);
+        if let Some(value) = self.fingerprint {
+            fingerprint::Fingerprint::default().combine(value, self.archived)?;
+        }
         Ok(())
     }
 
@@ -117,7 +131,8 @@ impl Summary {
             && self.updated_at > old.updated_at
             && self.archived >= old.archived
             && (self.parser != old.parser || self.indexed >= old.indexed)
-            && (self.archived > old.archived || self.digest == old.digest)
+            && (self.archived > old.archived
+                || (self.digest == old.digest && self.fingerprint == old.fingerprint))
             && (matches!(old.phase, Phase::Crawling | Phase::Archiving)
                 || (self.phase == old.phase && self.archived == old.archived))
             && old.finished_at.is_none_or(|t| self.finished_at == Some(t))
@@ -135,7 +150,15 @@ fn initialise(db: &Connection) -> Result<()> {
         CREATE TABLE IF NOT EXISTS members (
         number INTEGER NOT NULL, ordinal INTEGER NOT NULL, capture BLOB NOT NULL, ready INTEGER NOT NULL,
         PRIMARY KEY(number,ordinal), UNIQUE(number,capture)) WITHOUT ROWID;
-        CREATE INDEX IF NOT EXISTS waiting ON members(number,ordinal) WHERE ready=0;")?;
+        CREATE INDEX IF NOT EXISTS waiting ON members(number,ordinal) WHERE ready=0;
+        CREATE TABLE IF NOT EXISTS fingerprints (
+            number INTEGER PRIMARY KEY, digest BLOB NOT NULL, inputs BLOB NOT NULL);
+        CREATE TRIGGER IF NOT EXISTS changed_capture AFTER UPDATE OF ordinal,capture,number ON members
+            BEGIN DELETE FROM fingerprints WHERE number IN (OLD.number,NEW.number); END;
+        CREATE TRIGGER IF NOT EXISTS removed_capture AFTER DELETE ON members
+            BEGIN DELETE FROM fingerprints WHERE number=OLD.number; END;
+        CREATE TRIGGER IF NOT EXISTS added_capture AFTER INSERT ON members
+            BEGIN DELETE FROM fingerprints WHERE number=NEW.number; END;")?;
     Ok(())
 }
 
@@ -198,6 +221,65 @@ pub fn revision(dir: &Path, databases: &[&str]) -> Result<Option<Id>> {
         }
     }
     Ok(Some(*hash.finalize().as_bytes()))
+}
+
+fn evidence(db: &Connection, number: i64, summary: &Summary) -> Result<Option<Evidence>> {
+    let Some(expected) = summary.fingerprint else {
+        return Ok(None);
+    };
+    let bytes: Option<Vec<u8>> = db
+        .query_row(
+            "SELECT inputs FROM fingerprints WHERE number=? AND digest=?",
+            params![number, summary.digest],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(bytes) = bytes else { return Ok(None) };
+    let inputs: Evidence = minicbor::decode(&bytes)?;
+    ensure!(
+        inputs.count == summary.archived && inputs.value == expected,
+        "conflicting crawl fingerprint"
+    );
+    Ok(Some(inputs))
+}
+
+fn resume(db: &Connection, number: i64, summary: &Summary) -> Result<Builder> {
+    if let Some(inputs) = evidence(db, number, summary)? {
+        return Ok(inputs.resume()?);
+    }
+    let mut inputs = Builder::default();
+    let mut digest = [0; 32];
+    let mut count = 0;
+    let scope = summary.scope()?;
+    let mut stmt =
+        db.prepare("SELECT ordinal,capture FROM members WHERE number=? ORDER BY ordinal")?;
+    let mut rows = stmt.query([number])?;
+    while let Some(row) = rows.next()? {
+        ensure!(row.get::<_, u64>(0)? == count, "missing crawl membership");
+        let id = row.get(1)?;
+        digest = extend(digest, id);
+        inputs.insert(scope, id);
+        count += 1;
+    }
+    ensure!(count == summary.archived, "missing crawl membership");
+    ensure!(digest == summary.digest, "damaged crawl membership");
+    ensure!(
+        summary.fingerprint.is_none_or(|v| v == inputs.value()),
+        "conflicting crawl fingerprint"
+    );
+    Ok(inputs)
+}
+
+fn save(tx: &Transaction<'_>, number: i64, summary: &Summary, inputs: &Evidence) -> Result<()> {
+    ensure!(
+        summary.archived == inputs.count && summary.fingerprint == Some(inputs.value),
+        "conflicting crawl fingerprint"
+    );
+    tx.execute(
+        "INSERT OR REPLACE INTO fingerprints VALUES(?,?,?)",
+        params![number, summary.digest, minicbor::to_vec(inputs)?],
+    )?;
+    Ok(())
 }
 
 pub struct Index(Connection);
@@ -386,6 +468,7 @@ impl Index {
             finished_at: None,
             parser: PARSER_VERSION,
             digest: [0; 32],
+            fingerprint: None,
         };
         if let Some((old, signature)) = self.record(&file.id)? {
             ensure!(
@@ -473,6 +556,9 @@ impl Index {
         saved: Option<u64>,
     ) -> Result<()> {
         self.change(id, |tx, number, s| {
+            let mut inputs = resume(tx, number, s)?;
+            let before = s.archived;
+            let scope = s.scope()?;
             let mut put = tx.prepare(
                 "INSERT INTO members VALUES(?,?,?,0) ON CONFLICT(number,capture) DO NOTHING",
             )?;
@@ -480,9 +566,15 @@ impl Index {
                 let capture = capture?;
                 if put.execute(params![number, s.archived, capture])? != 0 {
                     ensure!(s.archived < s.capture_limit);
+                    inputs.insert(scope, capture);
                     s.digest = extend(s.digest, capture);
                     s.archived += 1;
                 }
+            }
+            if s.archived != before {
+                let inputs = inputs.finish();
+                s.fingerprint = Some(inputs.value);
+                save(tx, number, s, &inputs)?;
             }
             ensure!(
                 saved.is_none_or(|n| n == s.archived),
@@ -509,6 +601,22 @@ impl Index {
             }
             Ok(())
         })
+    }
+
+    pub fn evidence(&self, s: &Summary) -> Result<Option<Evidence>> {
+        let number = self.0.query_row(
+            "SELECT number FROM records WHERE crawl=?",
+            [&s.crawl],
+            |r| r.get(0),
+        )?;
+        evidence(&self.0, number, s)
+    }
+
+    pub fn members(&self, s: &Summary, ids: &[Id]) -> Result<Vec<bool>> {
+        let mut stmt = self.0.prepare("SELECT 1 FROM members WHERE number=(SELECT number FROM records WHERE crawl=?) AND capture=? AND ordinal<?")?;
+        ids.iter()
+            .map(|id| Ok(stmt.exists(params![s.crawl, id, s.archived])?))
+            .collect()
     }
 
     pub fn batch(
@@ -675,13 +783,13 @@ pub fn install(
         .optional()?;
     let bytes = serde_json::to_vec(summary)?;
     let signature = serde_json::to_vec(&signature)?;
-    let (number, mut digest) = if let Some((number, bytes)) = old {
+    let (number, mut digest, mut inputs) = if let Some((number, bytes)) = old {
         let old: Summary = serde_json::from_slice(&bytes)?;
         ensure!(
             old.archived == start && summary.succeeds(&old),
             "stale crawl copy"
         );
-        (number, old.digest)
+        (number, old.digest, resume(tx, number, &old)?)
     } else {
         ensure!(start == 0);
         tx.execute(
@@ -694,19 +802,24 @@ pub fn install(
                 summary.started_at
             ],
         )?;
-        (tx.last_insert_rowid(), [0; 32])
+        (tx.last_insert_rowid(), [0; 32], Builder::default())
     };
+    let scope = summary.scope()?;
     let mut insert = tx.prepare("INSERT INTO members VALUES(?,?,?,1)")?;
     for ordinal in start..summary.archived {
         let mut id = [0; 32];
         input.read_exact(&mut id)?;
         digest = extend(digest, id);
+        inputs.insert(scope, id);
         insert.execute(params![number, ordinal, id])?;
     }
     ensure!(
         digest == summary.digest && input.read(&mut [0])? == 0,
         "invalid crawl membership"
     );
+    if summary.fingerprint.is_some() {
+        save(tx, number, summary, &inputs.finish())?;
+    }
     tx.execute(
         "UPDATE records SET summary=?,signature=?,receipts=?,dirty=1 WHERE number=?",
         params![bytes, signature, receipts, number],

@@ -56,7 +56,8 @@ impl Live {
         if self.parser != owc_parse::PARSER_VERSION {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        Ok(SignedCapture::space_for(record, body)?
+        Ok(owc_store::fingerprint::INPUT_BYTES
+            + SignedCapture::space_for(record, body)?
             + 2 * SignedCapture::space_for(record, self.document)?)
     }
 }

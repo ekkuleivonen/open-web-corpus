@@ -14,6 +14,7 @@ use sha2::{Digest, Sha256};
 use crate::SignedCapture;
 use crate::archive::{Bodies, Records};
 use crate::disk::{make_dirs, sync_dir};
+use crate::fingerprint::{self, Builder, Evidence};
 use crate::part::Part;
 use crate::record::{CaptureRecord, sha256};
 use crate::segment::{Archive, Checkpoint, SegmentName, archives_in, hex, open_path};
@@ -196,6 +197,7 @@ struct Index {
 }
 
 struct PartState {
+    inputs: Option<Evidence>,
     sites: Option<BTreeSet<String>>,
     next: u64,
     open: Option<Index>,
@@ -278,7 +280,7 @@ pub fn index_input_bytes(dir: &Path) -> io::Result<u64> {
     let root = dir.join("parts");
     let mut size = 0;
     for part in parts_in(&root)?.into_iter().filter(sql_input) {
-        size += offsets(&root.join(part.dir()))?;
+        size += offsets(&root.join(part.dir()))? + fingerprint::INPUT_BYTES;
     }
     Ok(size)
 }
@@ -462,6 +464,7 @@ impl Store {
         let open = archives.last().filter(|archive| archive.length.is_some());
         let checkpoint = Checkpoint::read(&dir)?;
         let mut state = PartState {
+            inputs: checkpoint.as_ref().and_then(|head| head.inputs.clone()),
             sites: checkpoint.as_ref().and_then(|head| head.sites.clone()),
             next,
             open: None,
@@ -691,6 +694,7 @@ impl Store {
             self.parts.insert(
                 part.clone(),
                 PartState {
+                    inputs: None,
                     sites: Some(BTreeSet::new()),
                     next: 1,
                     open: None,
@@ -713,6 +717,7 @@ impl Store {
             let file = File::create_new(open_path(&dir, first))?;
             sync_dir(&dir)?;
             Checkpoint {
+                inputs: state.inputs.clone(),
                 name: SegmentName {
                     first,
                     last: first - 1,
@@ -742,6 +747,9 @@ impl Store {
                 meta.write_rows(&mut file, text)?;
             }
             input_bytes = file.stream_position()? - before;
+            if state.next == 1 {
+                input_bytes += fingerprint::INPUT_BYTES;
+            }
             0
         } else {
             if self.writer.is_none() {
@@ -777,7 +785,28 @@ impl Store {
                 state.sites = None;
             }
         }
+        if parsed(part) {
+            let mut inputs = match &state.inputs {
+                Some(previous) if previous.count == state.next - 1 => previous.resume()?,
+                Some(_) => return Err(corrupt("wrong committed capture count".into())),
+                None => {
+                    let mut builder = Builder::default();
+                    if state.next > 1 {
+                        for archive in archives_in(&dir)? {
+                            let mut records = Records::open(part, &archive, Bodies::None)?;
+                            while let Some(row) = records.read()? {
+                                builder.record(part, &row.record, row.capture_id);
+                            }
+                        }
+                    }
+                    builder
+                }
+            };
+            inputs.record(part, &signed.record, meta.capture_id);
+            state.inputs = Some(inputs.finish());
+        }
         Checkpoint {
+            inputs: state.inputs.clone(),
             name,
             sites: state.sites.clone(),
             latest: state.latest,

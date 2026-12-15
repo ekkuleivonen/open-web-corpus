@@ -108,6 +108,9 @@ impl ReadView {
     }
 
     pub fn check(&self) -> io::Result<()> {
+        for of in self.archives.iter().filter(|a| !a.ready()) {
+            crate::Records::open(&self.part, &of.archive, crate::Bodies::None)?;
+        }
         for range in &self.index.ranges {
             range.check_files(&self.index.root)?;
         }
@@ -127,6 +130,25 @@ impl ReadView {
             of.archive = of.archive.prefix(&self.part, of.through, deadline)?;
         }
         files(self.part.clone(), &self.index, archives)
+    }
+
+    pub fn each_record(
+        &self,
+        deadline: Instant,
+        mut take: impl FnMut(crate::Stored, bool) -> io::Result<()>,
+    ) -> io::Result<()> {
+        for of in &self.archives {
+            let mut records = crate::Records::open(&self.part, &of.archive, crate::Bodies::None)?;
+            while let Some(record) = records.read_before(Some(deadline))? {
+                let ready = record.sequence <= of.through;
+                take(record, ready)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn ready_ids(&self, take: impl FnMut([u8; 32]) -> io::Result<()>) -> io::Result<()> {
+        self.index.each_id(take)
     }
 
     pub fn each_input(

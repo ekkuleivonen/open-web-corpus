@@ -715,6 +715,7 @@ pub fn export(
         published.ranges.push(view.range.clone());
     }
     if published.ready < committed {
+        published.inputs = None;
         published.pending_sites = None;
     }
     Ok(Some(Export {

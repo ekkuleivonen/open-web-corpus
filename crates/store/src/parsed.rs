@@ -11,6 +11,7 @@ use owc_parse::{PARSER_VERSION, ParseProgram};
 use url::Url;
 
 use crate::disk::{make_dirs, sync_dir};
+use crate::fingerprint::{self, Evidence};
 use crate::record::sha256;
 use crate::rows_folder::{ids_of, parse_capture, stopped};
 use crate::segment::Archive;
@@ -219,10 +220,18 @@ pub(crate) struct Range {
 impl Range {
     pub fn check_files(&self, root: &Path) -> io::Result<()> {
         for piece in &self.pieces {
+            let path = piece.folder(root).join(CAPTURE_FILE);
+            if fs::metadata(&path)?.len() < 32 {
+                return Err(damaged(&path));
+            }
             piece.files(root)?;
         }
         if let Some(streams) = &self.streams {
             let folder = streams.folder(root);
+            let path = folder.join(CAPTURE_FILE);
+            if fs::metadata(&path)?.len() < streams.capture_bytes {
+                return Err(damaged(&path));
+            }
             for file in &streams.files {
                 file.snapshot(&folder)?;
             }
@@ -262,6 +271,8 @@ pub(crate) struct Index {
     origin: Option<ByteArray<32>>,
     #[n(3)]
     pub through: BTreeMap<u64, u64>,
+    #[n(4)]
+    inputs: Option<Evidence>,
     #[cbor(skip)]
     pub root: PathBuf,
     #[cbor(skip)]
@@ -306,6 +317,7 @@ impl Index {
                 next: 0,
                 origin: None,
                 through: BTreeMap::new(),
+                inputs: None,
                 ranges: vec![Range::default()],
                 root,
                 head,
@@ -330,6 +342,7 @@ impl Index {
                     origin,
                     ranges,
                     through,
+                    inputs: None,
                     root,
                     head,
                 });
@@ -344,14 +357,19 @@ impl Index {
         self.origin.is_none_or(|id| *id == *peer.as_bytes())
     }
 
-    pub fn describe(&mut self, dir: &Path) -> io::Result<bool> {
-        if self.origin.is_some() {
+    pub fn describe(&mut self, dir: &Path, part: &Part, stop: &AtomicBool) -> io::Result<bool> {
+        if self.origin.is_some() && (self.inputs.is_some() || self.through.is_empty()) {
             return Ok(false);
         }
-        self.origin = Some((*owc_keys::load(dir)?.public().as_bytes()).into());
-        if self.next != 0 {
+        if self.origin.is_none() {
+            self.origin = Some((*owc_keys::load(dir)?.public().as_bytes()).into());
             for piece in self.ranges.iter_mut().flat_map(|r| &mut r.pieces) {
                 piece.summary = Some(Summary::extend(None, piece.captures(&self.root)?.iter())?);
+            }
+        }
+        if self.next != 0 {
+            if self.inputs.is_none() {
+                self.inputs = Some(self.ready(part, stop)?.finish());
             }
             self.publish()?;
         }
@@ -499,8 +517,45 @@ impl Index {
         Ok(())
     }
 
+    fn ready(&self, part: &Part, stop: &AtomicBool) -> io::Result<fingerprint::Builder> {
+        if let Some(evidence) = &self.inputs {
+            return evidence.resume();
+        }
+        let mut inputs = fingerprint::Builder::default();
+        if !self.through.is_empty() {
+            let mut visits = fingerprint::Fingerprint::default();
+            self.each_id(|id| {
+                if stop.load(Ordering::Relaxed) {
+                    return Err(stopped());
+                }
+                visits.insert([0; 32], id);
+                Ok(())
+            })?;
+            let mut archived = fingerprint::Fingerprint::default();
+            for archive in crate::segment::archives_in(self.head.parent().unwrap())? {
+                let Some(&through) = self.through.get(&archive.name.first) else {
+                    continue;
+                };
+                let mut records = crate::Records::open(part, &archive, crate::Bodies::None)?;
+                while records.cursor.next <= through {
+                    if stop.load(Ordering::Relaxed) {
+                        return Err(stopped());
+                    }
+                    let row = records.read()?.ok_or_else(|| damaged(&archive.path))?;
+                    archived.insert([0; 32], row.capture_id);
+                    inputs.record(part, &row.record, row.capture_id);
+                }
+            }
+            if visits != archived {
+                return Err(damaged(&self.head));
+            }
+        }
+        Ok(inputs)
+    }
+
     pub fn append(
         &mut self,
+        part: &Part,
         archive: u64,
         row: Stored,
         program: &ParseProgram,
@@ -509,6 +564,8 @@ impl Index {
     ) -> io::Result<()> {
         self.prepare()?;
         let through = row.sequence;
+        let mut inputs = self.ready(part, stop)?;
+        inputs.record(part, &row.record, row.capture_id);
         let mut capture = Capture::new(&row)?;
         let at = self.route(&capture.key);
         let root = self.root.clone();
@@ -525,23 +582,30 @@ impl Index {
             Ok(())
         })?;
         streams.commit(&folder, &[(archive, capture)])?;
+        self.inputs = Some(inputs.finish());
         self.through.insert(archive, through);
         self.publish()
     }
 
     pub fn import(
         &mut self,
+        part: &Part,
         archive: u64,
         rows: &[Stored],
         source: &Path,
         stop: &AtomicBool,
     ) -> io::Result<()> {
         self.prepare()?;
+        let mut inputs = self.ready(part, stop)?;
         let captures = rows
             .iter()
             .map(|row| Ok((archive, Capture::new(row)?)))
             .collect::<io::Result<_>>()?;
         self.distribute(captures, &legacy_files(source)?, stop)?;
+        for row in rows {
+            inputs.record(part, &row.record, row.capture_id);
+        }
+        self.inputs = Some(inputs.finish());
         self.through.insert(archive, rows.last().unwrap().sequence);
         self.publish()
     }
@@ -796,6 +860,7 @@ pub struct ParsedRange {
 }
 
 pub struct Published {
+    pub inputs: Option<(Evidence, Evidence)>,
     pub source: [u8; 32],
     pub origin: [u8; 32],
     pub scope: [u8; 32],
@@ -823,9 +888,21 @@ impl Index {
                 .map_err(io::Error::other)?,
         );
         let source = parsed_source(&origin, &scope);
+        let head = crate::segment::Checkpoint::read(self.head.parent().unwrap())?;
+        let inputs = match (head.as_ref().and_then(|h| h.inputs.as_ref()), &self.inputs) {
+            (Some(all), Some(parsed)) if all.count == committed => {
+                if parsed.count != ready || (ready == committed && all != parsed) {
+                    return Err(damaged(&self.head));
+                }
+                Some((all.clone(), parsed.clone()))
+            }
+            (Some(all), None) if ready == 0 && all.count == committed => {
+                Some((all.clone(), fingerprint::Builder::default().finish()))
+            }
+            _ => None,
+        };
         let pending_sites = if ready < committed {
-            crate::segment::Checkpoint::read(self.head.parent().unwrap())?
-                .and_then(|head| head.sites)
+            head.and_then(|head| head.sites)
         } else {
             Some(BTreeSet::new())
         };
@@ -874,6 +951,7 @@ impl Index {
             return Err(corrupt(format!("wrong parsed coverage for {part}")));
         }
         Ok(Published {
+            inputs,
             source,
             origin,
             scope,

@@ -50,6 +50,10 @@
 
 **Capture** — The record of one attempt to fetch a URL, including a redirect, a failure or an attempt with no response. Copies share the same **capture ID**. Fetching the same URL again creates a new capture. The `captures` table contains indexed captures.
 
+**Capture fingerprint** — An order-independent summary of capture IDs for a network, site and crawl. It counts repeated IDs separately. Comparing fingerprints checks agreement between selected inputs, not whether a peer holds the pages.
+
+**Difference sketch** — A bounded summary used to find capture IDs that may differ between selected inputs. The IDs need checking against the membership and capture fingerprints.
+
 **Fetcher** — The peer that made the capture. The capture is attributed to its fleet, even if another peer started the crawl or holds the saved page.
 
 **Parsed source** — The part of the parsed index published by one peer for a site and prefix. A query selects one version of each source, even if several peers hold copies.

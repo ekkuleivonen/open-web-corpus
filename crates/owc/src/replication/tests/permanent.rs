@@ -52,6 +52,22 @@ async fn an_interrupted_or_old_revision_cannot_replace_a_confirmed_crawl() -> Re
         (0..2500_u32).map(|n| Ok(*blake3::hash(&n.to_le_bytes()).as_bytes())),
     )?;
     let new = a.service.signed_record("1p1")?.unwrap();
+    let mut forged = new.clone();
+    forged.summary.fingerprint = Some([0; 32]);
+    assert!(matches!(
+        a.service.exchange(b.id().into(), keep(&forged)).await?,
+        Reply::Refused
+    ));
+    let evidence = db.evidence(&new.summary)?.unwrap();
+    assert!(
+        db.append("1p1", [Ok([77; 32]), Err(rusqlite::Error::InvalidQuery)])
+            .is_err()
+    );
+    assert_eq!(
+        a.service.signed_record("1p1")?.unwrap().summary,
+        new.summary
+    );
+    assert_eq!(db.evidence(&new.summary)?, Some(evidence.clone()));
     let (conn, mut reply) = a.service.begin(b.id().into(), &keep(&new)).await?;
     let (mut send, mut offset) = timeout(Duration::from_secs(5), conn.accept_bi()).await??;
     assert_eq!(offset.read_to_end(8).await?, 0u64.to_be_bytes());
@@ -87,7 +103,9 @@ async fn an_interrupted_or_old_revision_cannot_replace_a_confirmed_crawl() -> Re
         new.summary,
         b.service.signed_record("1p1")?.unwrap().summary
     );
-    Index::read(b.dir.path())?.unwrap().verify(&new.summary)?;
+    let copy = Index::read(b.dir.path())?.unwrap();
+    copy.verify(&new.summary)?;
+    assert_eq!(copy.evidence(&new.summary)?, Some(evidence));
     let wrong = rusqlite::Connection::open(b.dir.path().join(owc_crawl::index::DATABASE))?;
     wrong.execute("UPDATE members SET capture=? WHERE ordinal=0", [[0u8; 32]])?;
     db.phase("1p1", Phase::Finished, None, None)?;
@@ -410,6 +428,7 @@ async fn a_new_parser_rechecks_open_progress_and_can_protect_historical_results(
     db.phase("1p1", Phase::Finished, None, None)?;
     db.confirmed("1p1", &[[1; 32]])?;
     let mut old = db.record("1p1")?.unwrap().0;
+    let membership = db.evidence(&old)?.unwrap();
     old.parser -= 1;
     let raw = rusqlite::Connection::open(a.dir.path().join(owc_crawl::index::DATABASE))?;
     raw.execute("UPDATE records SET summary=?", [serde_json::to_vec(&old)?])?;
@@ -428,6 +447,7 @@ async fn a_new_parser_rechecks_open_progress_and_can_protect_historical_results(
     a.service.maintain_records(&contributions, 1, true).await?;
     let current = b.service.signed_record("1p1")?.unwrap().summary;
     assert!(current.succeeds(&old));
+    assert_eq!(db.evidence(&current)?, Some(membership));
     assert_eq!(
         (current.parser, current.indexed, current.status()),
         (owc_parse::PARSER_VERSION, 0, "indexing")
@@ -514,6 +534,7 @@ async fn conflicting_starters_and_forks_do_not_hide_unrelated_crawls() -> Result
             let mut conflicting = db.record("1p1")?.unwrap().0;
             conflicting.archived = 0;
             conflicting.digest = [0; 32];
+            conflicting.fingerprint = None;
             conflicting.updated_at += 1;
             let signature = a.service.endpoint.secret_key().sign(
                 &crate::replication::records::Signed::message(a.service.secret, &conflicting)?,

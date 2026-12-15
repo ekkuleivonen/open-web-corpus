@@ -245,7 +245,10 @@ async fn terms(remote: bool, stall: Stall) -> Result<()> {
         assert!(!dir.path().join("index/parsed").exists());
         assert_eq!(a.attempts.lock().unwrap().as_slice(), [b.id()]);
     } else {
-        assert_eq!(owc_store::index_input_bytes(dir.path())?, 40);
+        assert_eq!(
+            owc_store::index_input_bytes(dir.path())?,
+            40 + owc_store::fingerprint::INPUT_BYTES
+        );
         assert_eq!(fetcher.with_store(|s| s.verify())?, 1);
     }
     let log = log();

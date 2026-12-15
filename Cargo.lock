@@ -4247,6 +4247,7 @@ dependencies = [
  "blake3",
  "bytes",
  "chrono",
+ "curve25519-dalek",
  "flate2",
  "http",
  "iroh-base",
@@ -4257,6 +4258,7 @@ dependencies = [
  "owc-keys",
  "owc-parse",
  "parquet",
+ "set-reconciliation",
  "sha2",
  "tempfile",
  "url",
@@ -4838,6 +4840,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "rapidhash"
+version = "4.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5da7e78a036ce858e8d55b7e7dc8ba3a88b78350fd2155d3591bbd966b58589e"
+dependencies = [
+ "rustversion",
+]
+
+[[package]]
 name = "redb"
 version = "4.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5281,6 +5292,15 @@ checksum = "66cf8fedced2fcf12406bcb34223dffb92eaf34908ede12fed414c82b7f00b3e"
 dependencies = [
  "base16ct",
  "serde",
+]
+
+[[package]]
+name = "set-reconciliation"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c2a249612ca9db338bd5b5c9b89aa9d136631bc8d6ec613cbe2084d9748af3ac"
+dependencies = [
+ "rapidhash",
 ]
 
 [[package]]
