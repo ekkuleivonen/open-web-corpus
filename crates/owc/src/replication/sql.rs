@@ -400,7 +400,7 @@ impl Replication {
     ) -> Result<(Remote, Option<(Url, BoxCloneSyncChannel)>)> {
         let url = target(addr.id);
         let coverage_only = matches!(&request, Request::SqlV2(job) if job.fragments.is_empty());
-        let (conn, mut reply) = self
+        let (conn, reply) = self
             .begin(addr, &request)
             .await
             .context("SQL holder unavailable")?;
@@ -408,16 +408,15 @@ impl Replication {
             conn,
             completed: false,
         };
-        let response = reply
-            .read_to_end(if keys.is_some() { MAX_METADATA } else { 128 })
+        let response = budget
+            .reply(reply, if keys.is_some() { MAX_METADATA } else { 128 })
             .await
             .with_context(|| {
                 remote
                     .conn
                     .close_reason()
-                    .map_or("SQL holder disconnected", worker_error)
+                    .map_or("reading SQL holder reply", worker_error)
             })?;
-        budget.charge(response.len(), false)?;
         match serde_json::from_slice(&response)? {
             Reply::Ready if keys.is_none() => (),
             Reply::SqlCrawls(required) if let Some(keys) = keys => {

@@ -5,7 +5,7 @@ use std::{
     sync::{Arc, Mutex},
     task::{Context, Poll, ready},
 };
-use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf};
 
 #[derive(Default, Debug, Clone, Copy)]
 pub(super) struct Traffic {
@@ -54,6 +54,22 @@ impl Budget {
         }
         Ok(())
     }
+
+    pub(super) async fn reply(
+        &self,
+        rx: impl AsyncRead + Unpin,
+        max: usize,
+    ) -> io::Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        Metered(rx, self)
+            .take(max as u64 + 1)
+            .read_to_end(&mut bytes)
+            .await?;
+        if bytes.len() > max {
+            return Err(io::Error::other("SQL reply message limit exceeded"));
+        }
+        Ok(bytes)
+    }
 }
 
 pub(super) struct Wire(
@@ -91,16 +107,48 @@ impl AsyncRead for Wire {
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
         let Self((_, rx), budget, conn) = &mut *self;
+        let result = Pin::new(&mut Metered(rx, budget)).poll_read(cx, buf);
+        if matches!(result, Poll::Ready(Err(_))) && budget.traffic().exhausted {
+            conn.close(2u8.into(), b"SQL transfer limit");
+        }
+        result
+    }
+}
+
+struct Metered<'a, T>(T, &'a Budget);
+
+impl<T: AsyncRead + Unpin> AsyncRead for Metered<'_, T> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let Self(rx, budget) = &mut *self;
         let mut traffic = budget.traffic.lock().unwrap();
-        let n = budget
-            .remaining(&mut traffic)
-            .inspect_err(|_| conn.close(2u8.into(), b"SQL transfer limit"))?
-            .min(buf.remaining());
+        let n = budget.remaining(&mut traffic)?.min(buf.remaining());
         let mut part = ReadBuf::new(buf.initialize_unfilled_to(n));
         ready!(AsyncRead::poll_read(Pin::new(rx), cx, &mut part))?;
         let received = part.filled().len();
         buf.advance(received);
         traffic.received += received;
         Poll::Ready(Ok(()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn crawl_replies_stop_reading_at_the_combined_transfer_limit() {
+        let budget = Budget::new(16);
+        budget.charge(5, true).unwrap();
+        budget.reply(&[0; 8][..], 128).await.unwrap();
+        let mut second = &[0; 10][..];
+        let error = budget.reply(&mut second, 128).await.unwrap_err();
+        assert!(error.to_string().contains("transfer limit"));
+        assert_eq!(second.len(), 7);
+        assert_eq!(budget.traffic().received, 11);
+        assert!(budget.traffic().exhausted);
     }
 }
