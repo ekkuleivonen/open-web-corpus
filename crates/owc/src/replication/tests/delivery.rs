@@ -701,7 +701,7 @@ async fn no_writer_a_full_queue_and_a_failed_lookup_leave_an_archived_visit_pend
     for (id, reason) in [
         (no_writer, "no willing index writer"),
         (full, "live queue full"),
-        (unavailable, "parsed lookup unavailable"),
+        (unavailable, "parsed head lookup unavailable"),
     ] {
         assert!(
             log.lines()
@@ -766,7 +766,7 @@ async fn a_new_member_waiting_for_offers_does_not_assume_a_missing_inviter_has_n
     let result = submit(&a, &Choices::default(), &visit(&fetcher, TERMS, 1)).await;
     assert_eq!(
         result,
-        (None, WriteResult::Failed("parsed lookup unavailable"))
+        (None, WriteResult::Failed("parsed head lookup unavailable"))
     );
     assert!(attempts(&a).is_empty());
     Ok(())
@@ -809,5 +809,70 @@ async fn stopping_after_the_writer_commits_reports_an_uncertain_receipt() -> Res
             && line.contains("unconfirmed")),
         "{log}"
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_publication_during_discovery_refreshes_the_head_before_the_only_delivery() -> Result<()>
+{
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let fetch = Peer::new(&net, &lookup).await;
+    let holder = Peer::new(&net, &lookup).await;
+    let directory = Peer::new(&net, &lookup).await;
+    let (fetcher, _a) = writer(&fetch.service, None)?;
+    let (rows, _b) = writer(&holder.service, None)?;
+    for peer in [&fetch, &holder] {
+        peer.service
+            .routes([(directory.id(), directory.service.endpoint.addr())].into())?;
+    }
+    settings(&fetch.service, r#"{"offered_roles":[]}"#);
+    offer(&fetch.service, holder.id(), INDEX, 1 << 30);
+    let part = Part::whole_site("example.com");
+    let publish = async |n| {
+        let capture = visit(&fetcher, TERMS, n);
+        rows.with_store(|s| s.keep_rows(&part, &capture))?;
+        ready(&holder.service, n as u64).await?;
+        holder
+            .service
+            .publish_parsed(&mut parsed::Publications::default())
+            .await
+    };
+    publish(1).await?;
+    let db = rusqlite::Connection::open(directory.dir.path().join(parsed::DATABASE))?;
+    let old: Vec<u8> = db.query_row("SELECT data FROM entries WHERE level=0", [], |r| r.get(0))?;
+    let gate = directory.service.reply_gate.lock().await;
+    let choices = Choices::default();
+    let capture = visit(&fetcher, TERMS, 3);
+    let delivery = submit(&fetch, &choices, &capture);
+    tokio::pin!(delivery);
+    tokio::select! {
+        reached = timeout(Duration::from_secs(3), directory.service.reached_gate.notified()) => reached?,
+        result = &mut delivery => panic!("did not look up the head: {result:?}"),
+    }
+    publish(2).await?;
+    drop(gate);
+    assert_eq!(
+        timeout(Duration::from_secs(5), delivery).await?,
+        (Some(holder.id()), WriteResult::Confirmed)
+    );
+    assert_eq!(attempts(&fetch), [holder.id()]);
+    let stored = rows.with_store(|s| s.records(&part))?;
+    assert_eq!(stored.len(), 3);
+    assert_eq!(stored[2].capture_id, capture.id());
+    assert_eq!(
+        db.execute("UPDATE entries SET data=? WHERE level=0", [old])?,
+        1
+    );
+    let failed = visit(&fetcher, TERMS, 4);
+    assert_eq!(
+        timeout(Duration::from_secs(5), submit(&fetch, &choices, &failed)).await?,
+        (
+            None,
+            WriteResult::Failed("parsed branch digest mismatch after fresh lookup")
+        )
+    );
+    assert!(attempts(&fetch).is_empty());
+    assert_eq!(rows.with_store(|s| s.records(&part))?.len(), 3);
     Ok(())
 }

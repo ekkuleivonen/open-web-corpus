@@ -6,7 +6,7 @@ use std::{
     time::Instant,
 };
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use iroh::{EndpointAddr, EndpointId};
 use owc_crawl::archival::{Indexing, WriteResult};
 use owc_logs::{Line, Logs};
@@ -18,7 +18,7 @@ use super::{
     INDEX, Replication, Reply, Reservation, Servers,
     capture::Live,
     maintain::{Offers, willing},
-    parsed::{Operation, WriterHeads},
+    parsed::{BranchChanged, Operation, WriterHeads},
     protocol::HANDSHAKE,
 };
 use crate::discovery::Discovery;
@@ -40,7 +40,7 @@ impl Crawl {
     }
 }
 
-type Lookup = OnceCell<Option<WriterHeads>>;
+type Lookup = OnceCell<WriterHeads>;
 
 #[derive(Default)]
 pub(super) struct Choices {
@@ -366,23 +366,44 @@ impl Replication {
         if roots.is_empty() {
             return (None, WriteResult::Failed("no willing index writer"));
         }
-        let cell = choices.discovery(&site);
         let lookup = async {
+            let cell = choices.discovery(&site);
             let heads = cell
-                .get_or_init(|| async { self.writer_heads(&site, roots, false).await.ok() })
+                .get_or_try_init(|| self.writer_heads(&site, roots.clone(), false))
                 .await
-                .as_ref()
-                .context("parsed lookup unavailable")?;
-            Ok::<_, anyhow::Error>(Placement {
-                site: &site,
-                writers: heads.writers(self, url).await?,
-                indexes: &heads.indexes,
-                owner: None,
-                source: Source::Fetcher(logs),
-            })
+                .map_err(|_| "parsed head lookup unavailable")?;
+            match heads.writers(self, url).await {
+                Ok(writers) => Ok((writers, heads.indexes.clone())),
+                Err(error) => {
+                    let Some(BranchChanged(remaining)) = error.downcast_ref() else {
+                        return Err("parsed branch lookup unavailable");
+                    };
+                    let fresh = self
+                        .read_heads(&site, roots, false, *remaining)
+                        .await
+                        .map_err(|_| "fresh parsed head unavailable")?;
+                    let writers = fresh.writers(self, url).await.map_err(|error| {
+                        if error.is::<BranchChanged>() {
+                            "parsed branch digest mismatch after fresh lookup"
+                        } else {
+                            "fresh parsed branch unavailable"
+                        }
+                    })?;
+                    Ok((writers, fresh.indexes))
+                }
+            }
         };
-        let Ok(Ok(placement)) = timeout(HANDSHAKE * 2, lookup).await else {
-            return (None, WriteResult::Failed("parsed lookup unavailable"));
+        let (writers, indexes) = match timeout(HANDSHAKE * 2, lookup).await {
+            Ok(Ok(found)) => found,
+            Ok(Err(reason)) => return (None, WriteResult::Failed(reason)),
+            Err(_) => return (None, WriteResult::Failed("parsed lookup timed out")),
+        };
+        let placement = Placement {
+            site: &site,
+            writers,
+            indexes: &indexes,
+            owner: None,
+            source: Source::Fetcher(logs),
         };
         self.place_visit(choices, capture, live, space, placement)
             .await

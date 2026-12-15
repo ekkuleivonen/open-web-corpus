@@ -336,6 +336,17 @@ fn charge(remaining: &mut usize, value: &impl Serialize) -> Result<()> {
     Ok(())
 }
 
+#[derive(Debug)]
+pub(super) struct BranchChanged(pub usize);
+
+impl std::fmt::Display for BranchChanged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("parsed branch digest mismatch")
+    }
+}
+
+impl std::error::Error for BranchChanged {}
+
 struct Lookup<'a> {
     peer: &'a Replication,
     roots: Servers,
@@ -354,6 +365,7 @@ impl Lookup<'_> {
             .directory
             .targets_bounded(self.peer, edge.slot.key(), &self.roots, &mut self.budget)
             .await;
+        let mut changed = false;
         for holder in holders.keys().take(CONTACTS) {
             for addr in &targets {
                 if let Ok(Reply::ParsedPage(page)) = self
@@ -364,11 +376,18 @@ impl Lookup<'_> {
                         &mut self.budget,
                     )
                     .await
-                    && page.edge(edge.slot).is_ok_and(|expected| expected == *edge)
+                    && let Ok(actual) = page.edge(edge.slot)
                 {
-                    return Ok(page);
+                    if actual == *edge {
+                        return Ok(page);
+                    }
+                    changed |= actual.digest != edge.digest;
                 }
             }
+        }
+        ensure!(self.budget > 0, "parsed lookup exceeds memory budget");
+        if changed {
+            anyhow::bail!(BranchChanged(self.budget));
         }
         anyhow::bail!("missing parsed branch")
     }
@@ -714,7 +733,18 @@ impl Replication {
         roots: Servers,
         repair: bool,
     ) -> Result<WriterHeads> {
+        self.read_heads(site, roots, repair, usize::MAX).await
+    }
+
+    pub(super) async fn read_heads(
+        &self,
+        site: &str,
+        roots: Servers,
+        repair: bool,
+        remaining: usize,
+    ) -> Result<WriterHeads> {
         let mut lookup = self.parsed_lookup(Selection::Site(site.into()), roots)?;
+        lookup.budget = lookup.budget.min(remaining);
         lookup.expired = repair.then(BTreeMap::new);
         let mut plan = Plan::default();
         let mut claims = Claims::new();
