@@ -234,6 +234,18 @@ impl Fleets {
         })
     }
 
+    pub(super) fn while_member<T>(
+        &self,
+        peer: EndpointId,
+        f: impl FnOnce() -> Result<T, String>,
+    ) -> Result<T, String> {
+        let _guard = self.disk.lock().unwrap();
+        if !self.in_my_fleet(peer) {
+            return Err("Not in this fleet.".into());
+        }
+        f()
+    }
+
     pub fn removed(&self, peer: EndpointId) -> bool {
         self.state
             .lock()

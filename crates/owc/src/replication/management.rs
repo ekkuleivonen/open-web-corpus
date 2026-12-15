@@ -49,6 +49,10 @@ impl Replication {
         let operation = serde_json::from_slice(&rx.read_to_end(REQUEST_BYTES).await?)?;
         let reply = self.local_details(peer, operation).await;
         ensure!(self.fleets.in_my_fleet(peer));
+        #[cfg(test)]
+        if self.lose_acceptance.swap(false, super::Ordering::Relaxed) {
+            anyhow::bail!("lost fleet reply");
+        }
         protocol::send(&mut tx, &reply).await?;
         tx.stopped().await?;
         Ok(())
@@ -61,12 +65,8 @@ impl Replication {
         if peer == self.endpoint.id() {
             return self.local_details(peer, operation).await;
         }
-        let addr = self
-            .book
-            .lock()
-            .unwrap()
-            .get(&peer)
-            .cloned()
+        let known = self.book.lock().unwrap().get(&peer).cloned();
+        let addr = known
             .or_else(|| {
                 self.neighbours
                     .lock()
@@ -106,12 +106,17 @@ impl Replication {
             ensure!(&ready == b"+" && self.fleets.in_my_fleet(peer));
             sent = true;
             protocol::send(&mut tx, &operation).await?;
-            let reply: Reply = serde_json::from_slice(&rx.read_to_end(MAX_METADATA).await?)?;
-            match &reply {
-                Reply::Details(details) if details.peer_id == peer.to_string() => (),
-                Reply::Failed(_) | Reply::Rejected => (),
-                _ => anyhow::bail!("invalid fleet reply"),
-            }
+            let bytes = rx.read_to_end(MAX_METADATA).await?;
+            let reply = match serde_json::from_slice(&bytes) {
+                Ok(Reply::Details(details))
+                    if details.peer_id == peer.to_string() && details.profile.valid() =>
+                {
+                    Reply::Details(details)
+                }
+                Ok(reply @ (Reply::Failed(_) | Reply::Rejected)) => reply,
+                _ if operation == Operation::Inspect => Reply::Rejected,
+                _ => Reply::Failed(LOST.into()),
+            };
             Ok::<_, anyhow::Error>(reply)
         };
         let reply = timeout(DEADLINE, request).await;
@@ -153,19 +158,14 @@ impl Replication {
         let profile = self.dir.join("peer-profile.json");
         let measured = Capacity::measure(&self.dir);
         let recommended = measured.contribution(&Limits::default(), None);
-        let (profile, limits) = {
-            let _guard = self.edits.lock().unwrap();
-            if !self.fleets.in_my_fleet(peer) {
-                return Err("Not in this fleet.".into());
-            }
+        let (profile, limits) = self.fleets.while_member(peer, || {
             match operation {
                 Operation::Inspect => (),
                 Operation::Rename(mut value) => {
                     value.name = value.name.trim().to_owned();
-                    if value.name.chars().count() > 64 || value.name.chars().any(char::is_control) {
+                    if !value.valid() {
                         return Err(
-                            "Use a peer name of up to 64 characters without control characters."
-                                .into(),
+                            "Use a peer name of up to 128 bytes without control characters.".into(),
                         );
                     }
                     disk::save(&profile, &value).map_err(|_| SETTINGS)?;
@@ -182,11 +182,12 @@ impl Replication {
                     self.limits_changed.notify_one();
                 }
             }
-            (
-                disk::read::<Profile>(&profile).map_err(|_| SETTINGS)?,
-                Limits::read(&self.dir).ok(),
-            )
-        };
+            let value = disk::read::<Profile>(&profile).map_err(|_| SETTINGS)?;
+            if !value.valid() {
+                return Err(SETTINGS.into());
+            }
+            Ok((value, Limits::read(&self.dir).ok()))
+        })?;
         let contribution = limits
             .clone()
             .map(|l| measured.contribution(&l.after_storing(self.used()), None))

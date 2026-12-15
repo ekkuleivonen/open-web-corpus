@@ -28,6 +28,12 @@ pub struct Profile {
     pub icon: Icon,
 }
 
+impl Profile {
+    pub fn valid(&self) -> bool {
+        self.name.is_empty() || crate::check_network_name(&self.name).is_ok()
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Encode, Decode, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Amounts {

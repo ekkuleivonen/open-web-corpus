@@ -153,3 +153,62 @@ async fn network_membership_never_grants_private_reads_or_writes_and_removal_clo
     assert!(!server.dir.path().join("contribution.json").exists());
     Ok(())
 }
+
+#[tokio::test]
+async fn an_interrupted_change_is_not_replayed_and_a_removed_server_cannot_answer() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let laptop = Peer::new(&net, &lookup).await;
+    let server = laptop.in_fleet(&net, &lookup).await?;
+    laptop
+        .service
+        .fleets
+        .admit(server.id(), server.service.fleets.own)?;
+    let rename = |name: &str| {
+        Operation::Rename(Profile {
+            name: name.into(),
+            icon: Icon::Server,
+        })
+    };
+    for name in ["box\u{202e}poof", &"a".repeat(129)] {
+        assert!(matches!(
+            laptop.service.manage(server.id(), rename(name)).await,
+            Reply::Failed(_)
+        ));
+    }
+    for bytes in [br#"{"File":"peer.key"}"#.to_vec(), vec![b' '; 1025]] {
+        let (_conn, mut tx, mut rx) = open(&laptop, &server).await?;
+        rx.read_exact(&mut [0]).await?;
+        tx.write_all(&bytes).await?;
+        tx.finish()?;
+        assert!(rx.read_to_end(protocol::MAX_METADATA).await.is_err());
+    }
+    assert!(!server.dir.path().join("peer-profile.json").exists());
+    server
+        .service
+        .lose_acceptance
+        .store(true, Ordering::Relaxed);
+    assert!(
+        matches!(laptop.service.manage(server.id(), rename("Helsinki")).await, Reply::Failed(message) if message.contains("reply was lost"))
+    );
+    assert_eq!(
+        details(&laptop, &server, Operation::Inspect)
+            .await
+            .profile
+            .name,
+        "Helsinki"
+    );
+    let (conn, _tx, mut rx) = open(&laptop, &server).await?;
+    rx.read_exact(&mut [0]).await?;
+    server.service.fleets.remove(server.id())?;
+    timeout(Duration::from_secs(2), conn.closed()).await?;
+    assert_eq!(
+        laptop.service.manage(server.id(), Operation::Inspect).await,
+        Reply::Rejected
+    );
+    assert_eq!(
+        server.service.manage(laptop.id(), Operation::Inspect).await,
+        Reply::Rejected
+    );
+    Ok(())
+}
