@@ -975,6 +975,9 @@ async fn invitation_links_distinct_identities_and_exchanges_only_current_contrib
     assert_ne!(alice, bob);
     assert_eq!(first["networkId"], second["networkId"]);
     assert!(!a.join(ticket, &["--yes"]).await.status.success());
+    let existing = a.command(&["join"]).await;
+    assert!(!existing.status.success());
+    assert!(String::from_utf8_lossy(&existing.stderr).contains("a peer already exists"));
     let first = a.sees(bob, 5).await;
     assert_eq!(first["cpu_millicores"], 17);
     assert_eq!(first["memory_bytes"], 1048576);

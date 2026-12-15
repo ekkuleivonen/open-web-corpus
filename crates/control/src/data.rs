@@ -4,10 +4,22 @@ pub const OLDER_LAYOUT_EXIT: u8 = 3;
 pub const MAX_INVITATION: usize = 8192;
 
 pub fn check_network_name(name: &str) -> Result<(), &'static str> {
-    if name.trim().is_empty()
-        || name.len() > 128
+    if name.len() > 128
+        || name
+            .chars()
+            .all(|ch| ch.is_whitespace() || matches!(ch, '\u{200c}' | '\u{200d}'))
         || name.chars().any(|ch| {
-            ch.is_control() || matches!(ch, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+            ch.is_control()
+                || matches!(
+                    ch,
+                    '\u{061c}'
+                        | '\u{200b}'
+                        | '\u{200e}'
+                        | '\u{200f}'
+                        | '\u{2028}'..='\u{202e}'
+                        | '\u{2060}'..='\u{2069}'
+                        | '\u{feff}'
+                )
         })
     {
         return Err(
@@ -37,6 +49,22 @@ pub fn peer_dir(data: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn network_names_reject_direction_marks_but_allow_joiners_in_words_and_emoji() {
+        for name in [
+            "\u{200b}",
+            "\u{200c} \u{200d}",
+            "a\u{061c}b",
+            "a\u{200e}b",
+            "a\u{200f}b",
+            "a\u{2060}b",
+            "a\u{feff}b",
+        ] {
+            assert!(check_network_name(name).is_err(), "{name:?}");
+        }
+        assert!(check_network_name("وب\u{200c}سایت 👩‍💻").is_ok());
+    }
 
     #[test]
     fn the_data_folder_follows_the_flag_then_home() {

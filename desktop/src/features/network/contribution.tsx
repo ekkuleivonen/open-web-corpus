@@ -30,7 +30,7 @@ export function ContributionReview({ name, recommended, limits, save }: Props) {
         <summary className="cursor-default font-medium">What gets shared?</summary>
         <p className="mt-1">
           Members can see your contribution, crawl activity and parts of your queries. They can keep copies of
-          pages and headers, including cookies. Sites see this computer’s IP address. Only join people you trust.
+          pages and headers, including cookies, even after you stop sharing.
         </p>
       </details>
       <div className="space-y-3 rounded-xl border bg-muted/30 p-4">

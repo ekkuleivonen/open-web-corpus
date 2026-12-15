@@ -10,6 +10,8 @@ use owc_keys::FleetSecret;
 use rustix::fs::{CWD, RenameFlags, renameat_with};
 use serde_json::json;
 
+const DUPLICATE: &str =
+    "a peer already exists; connect to it, use `owc peer start` or choose a fresh --data folder";
 const TERMINAL: &str = "review requires a terminal; for unattended setup use --yes and supply invitations with --stdin";
 
 #[derive(clap::Args)]
@@ -47,9 +49,72 @@ fn amount(recommended: Option<u64>, limit: Option<u64>, unit: &str) -> String {
     )
 }
 
+fn edit(
+    recommended: &Contribution,
+    limits: &mut Limits,
+    mut ask: impl FnMut(&str) -> Result<String, String>,
+) -> Result<(), String> {
+    eprintln!(
+        "Limits can only reduce the recommendations. Enter keeps a value; c cancels this edit."
+    );
+    let mut draft = limits.clone();
+    let mib = 1 << 20;
+    for (label, field, recommendation, unit) in [
+        (
+            "CPU (millicores)",
+            &mut draft.cpu_millicores,
+            recommended.cpu_millicores,
+            1,
+        ),
+        (
+            "Memory (MiB)",
+            &mut draft.memory_bytes,
+            recommended.memory_bytes,
+            mib,
+        ),
+        (
+            "Storage (MiB)",
+            &mut draft.disk_bytes,
+            recommended.disk_bytes,
+            mib,
+        ),
+    ] {
+        let max = recommendation.map(|n| n / unit);
+        loop {
+            let answer = ask(label)?;
+            if answer.is_empty() {
+                break;
+            }
+            if answer.eq_ignore_ascii_case("c") {
+                return Ok(());
+            }
+            let Some(n) = answer.parse::<u64>().ok().and_then(|n| n.checked_mul(unit)) else {
+                eprintln!("Use a whole, non-negative amount.");
+                continue;
+            };
+            *field = match max {
+                Some(max) if n / unit > max => {
+                    eprintln!("Enter at most {max} for {label}.");
+                    continue;
+                }
+                Some(max) if n / unit == max => None,
+                _ => Some(n),
+            };
+            break;
+        }
+    }
+    if matches!(
+        ask("Save changes? [y/N]")?.to_ascii_lowercase().as_str(),
+        "y" | "yes"
+    ) {
+        *limits = draft;
+    }
+    Ok(())
+}
+
 fn confirm(name: &str, recommended: &Contribution, limits: &mut Limits) -> Result<(), String> {
     eprintln!(
-        "This computer can fetch and index public pages, help answer queries, and store and share pages and indexes. Only join people you trust."
+        "This computer can fetch and index public pages, help answer queries, and store and share pages and indexes."
     );
     loop {
         let label = if *limits == Limits::default() {
@@ -73,40 +138,18 @@ fn confirm(name: &str, recommended: &Contribution, limits: &mut Limits) -> Resul
         {
             "y" | "yes" => return Ok(()),
             "r" => *limits = Limits::default(),
-            "e" => {
-                eprintln!(
-                    "Limits can only reduce the recommendations. Enter keeps a value; c cancels this edit."
-                );
-                let mut draft = limits.clone();
-                let mut cancelled = false;
-                for (label, field, unit) in [
-                    ("CPU (millicores)", &mut draft.cpu_millicores, 1),
-                    ("Memory (MiB)", &mut draft.memory_bytes, 1 << 20),
-                    ("Storage (MiB)", &mut draft.disk_bytes, 1 << 20),
-                ] {
-                    let answer = prompt(label)?;
-                    if answer.is_empty() {
-                        continue;
-                    }
-                    if answer.eq_ignore_ascii_case("c") {
-                        cancelled = true;
-                        break;
-                    }
-                    let Some(n) = answer.parse::<u64>().ok().and_then(|n| n.checked_mul(unit))
-                    else {
-                        eprintln!("Edit cancelled. Use whole, non-negative amounts.");
-                        cancelled = true;
-                        break;
-                    };
-                    *field = Some(n);
-                }
-                if !cancelled && matches!(prompt("Save changes? [y/N]")?.as_str(), "y" | "yes") {
-                    *limits = draft;
-                }
-            }
+            "e" => edit(recommended, limits, prompt)?,
             _ => return Err("setup cancelled".into()),
         }
     }
+}
+
+fn check_destination(data: &Path) -> Result<(), String> {
+    let folder = peer_dir(data);
+    if folder.try_exists().map_err(|e| e.to_string())? || folder.is_symlink() {
+        return Err(DUPLICATE.into());
+    }
+    Ok(())
 }
 
 impl Start {
@@ -116,6 +159,7 @@ impl Start {
         name: Option<String>,
         protection: Protection,
     ) -> Result<Option<String>, String> {
+        check_destination(data)?;
         let name = match name {
             None if !self.yes && !self.review => Some(prompt("Network name:")?),
             other => other,
@@ -140,6 +184,7 @@ impl Start {
         stdin: bool,
         backup: Option<PathBuf>,
     ) -> Result<Option<String>, String> {
+        check_destination(data)?;
         let ticket = if stdin {
             if io::stdin().is_terminal() {
                 return Err(
@@ -199,10 +244,6 @@ impl Start {
         fingerprint: blake3::Hash,
     ) -> Result<Option<String>, String> {
         let folder = peer_dir(data);
-        let duplicate = "a peer already exists; connect to it, use `owc peer start` or choose a fresh --data folder";
-        if folder.try_exists().map_err(|e| e.to_string())? || folder.is_symlink() {
-            return Err(duplicate.into());
-        }
         let Joined { network, fleet } = joined;
         let name = network.name.as_deref().unwrap_or("Unnamed network");
         let recommended = Limits::recommended(data);
@@ -242,7 +283,7 @@ impl Start {
         .map_err(|e| e.to_string())?;
         renameat_with(CWD, stage.path(), CWD, &folder, RenameFlags::NOREPLACE).map_err(|e| {
             if folder.exists() {
-                duplicate.to_owned()
+                DUPLICATE.to_owned()
             } else {
                 e.to_string()
             }
@@ -271,5 +312,36 @@ impl Start {
             return Ok(Some(saved.peer.to_string()));
         }
         Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn contribution_edits_retry_above_the_recommendation_and_save_with_uppercase_yes() {
+        let recommended = Contribution {
+            cpu_millicores: Some(500),
+            memory_bytes: Some((256 << 20) + 1),
+            disk_bytes: Some(1024 << 20),
+            ..Contribution::default()
+        };
+        let mut limits = Limits::default();
+        let mut answers = ["501", "25", "256", "100", "Y"].into_iter();
+        edit(&recommended, &mut limits, |_| {
+            Ok(answers.next().unwrap().to_owned())
+        })
+        .unwrap();
+        assert_eq!(limits.cpu_millicores, Some(25));
+        assert_eq!(limits.memory_bytes, None);
+        assert_eq!(limits.disk_bytes, Some(100 << 20));
+
+        let mut answers = ["500", "", "1024", "yes"].into_iter();
+        edit(&recommended, &mut limits, |_| {
+            Ok(answers.next().unwrap().to_owned())
+        })
+        .unwrap();
+        assert!(limits == Limits::default());
     }
 }
