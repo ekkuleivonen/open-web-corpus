@@ -291,14 +291,14 @@ async fn a_busy_session_refuses_excess_work_without_queueing_it() -> Result<()> 
     let b = Peer::new(&net, &lookup).await;
     let slots = b.service.requests.streams.available_permits();
     let gate = b.service.reply_gate.lock().await;
-    let mut checks = std::pin::pin!(futures::future::try_join_all((0..routes::CONTACTS).map(
+    let mut lookups = std::pin::pin!(futures::future::try_join_all((0..routes::CONTACTS).map(
         |_| {
             a.service
-                .ask(b.id().into(), Request::CheckCrawls(None, vec![], None))
+                .ask(b.id().into(), Request::RecommendV1(INDEX.into()))
         }
     )));
     tokio::select! {
-        _ = &mut checks => panic!("coverage checks did not wait"),
+        _ = &mut lookups => panic!("recommendations did not wait"),
         ready = wait_for_slots(&b, slots - routes::CONTACTS) => ready?,
     }
     let routes = || a.service.ask(b.id().into(), Request::Routes);
@@ -308,10 +308,10 @@ async fn a_busy_session_refuses_excess_work_without_queueing_it() -> Result<()> 
     ));
     drop(gate);
     assert!(
-        checks
+        lookups
             .await?
             .iter()
-            .all(|r| matches!(r, Reply::CrawlCoverage(_, Some(0))))
+            .all(|r| matches!(r, Reply::Recommendations(_)))
     );
     wait_for_slots(&b, slots).await?;
     assert!(matches!(routes().await?, Reply::Routes(_)));

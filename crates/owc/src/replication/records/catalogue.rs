@@ -368,12 +368,31 @@ impl Replication {
         local: Option<&parsed::Coverage>,
         expected: Option<Hash>,
     ) -> Result<Reply> {
-        ensure!(local.is_some() || self.can_serve_records());
-        let revision = || {
-            owc_crawl::index::revision(&self.dir, &[owc_crawl::index::DATABASE, DIRECTORY])
-                .map(Hash::from_bytes)
+        let check = self.check_crawls(site, work, local, expected);
+        if local.is_some() {
+            return check.await;
+        }
+        ensure!(self.can_serve_records());
+        let Ok(worker) = self.sql.workers.clone().try_acquire_owned() else {
+            return Ok(Reply::Busy);
         };
-        let stamp = revision()?;
+        SQL_WORKER.scope(std::sync::Arc::new(worker), check).await
+    }
+
+    async fn check_crawls(
+        &self,
+        site: Option<String>,
+        work: Vec<parsed::Assignment>,
+        local: Option<&parsed::Coverage>,
+        expected: Option<Hash>,
+    ) -> Result<Reply> {
+        let dir = self.dir.clone();
+        let revision = move || {
+            owc_crawl::index::revision(&dir, &[owc_crawl::index::DATABASE, DIRECTORY])?
+                .map(Hash::from_bytes)
+                .context("no stable crawl revision")
+        };
+        let stamp = blocking(revision.clone()).await??;
         let key = Hash::new(serde_json::to_vec(&(
             "local", stamp, &site, &work, expected,
         ))?);
@@ -399,32 +418,19 @@ impl Replication {
             })?;
             return Ok(response((empty && empty_directory()?).then_some(0)));
         }
-        let (limits, permit) = if local.is_some() {
-            (
-                owc_query::QueryLimits::of_this_machine().map_err(anyhow::Error::msg)?,
-                None,
-            )
+        let limits = if local.is_some() {
+            owc_query::QueryLimits::of_this_machine().map_err(anyhow::Error::msg)?
         } else {
-            (
-                self.worker_limits()?,
-                Some(std::sync::Arc::new(
-                    self.sql.workers.clone().try_acquire_owned()?,
-                )),
-            )
+            self.worker_limits()?
         };
         let guard = self.readers().context("missing SQL reader")?.enter();
         let deadline = std::time::Instant::now() + limits.time;
-        let opening = self.open_assigned(work, local, &guard, deadline);
-        let parts = match &permit {
-            Some(worker) => SQL_WORKER.scope(worker.clone(), opening).await?,
-            None => opening.await?,
-        };
+        let parts = self.open_assigned(work, local, &guard, deadline).await?;
         let own = self.endpoint.id();
         let secret = self.secret;
         let network_id = self.fleets.own.binding.network_id;
         let checked = blocking(move || -> Result<Option<u64>> {
             let _guard = guard;
-            let _permit = permit;
             let mut summaries = Vec::new();
             let mut left = limits.memory / 8;
             db.list(
@@ -487,12 +493,11 @@ impl Replication {
                 .map(|s| s.archived)
                 .try_fold(0u64, u64::checked_add)
                 .context("too many archived captures")?;
-            Ok(db
-                .covers(&summaries, &parts, left, deadline)?
-                .then_some(total))
+            let covered = db.covers(&summaries, &parts, left, deadline)?
+                && revision().is_ok_and(|now| now == stamp);
+            Ok(covered.then_some(total))
         })
         .await??;
-        let checked = checked.filter(|_| revision().is_ok_and(|now| now == stamp));
         if let Some(archived) = checked {
             self.remember_coverage(
                 key,

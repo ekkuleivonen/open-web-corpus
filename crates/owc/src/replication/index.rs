@@ -20,6 +20,8 @@ pub(super) fn transaction(
     let mut db = Connection::open(path)?;
     if database == owc_crawl::index::DATABASE {
         owc_crawl::index::Index::configure(&db)?;
+    } else if database == super::records::DIRECTORY {
+        owc_crawl::index::Index::limit_journal(&db)?;
     }
     let page: u64 = db.pragma_query_value(None, "page_size", |r| r.get(0))?;
     let old = db.pragma_query_value(None, "page_count", |r| r.get::<_, u64>(0))? * page;
