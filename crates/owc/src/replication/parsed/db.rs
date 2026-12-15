@@ -12,7 +12,7 @@ use tokio::time::timeout;
 
 use super::super::{
     INDEX, Limits, Replication, Reply, index,
-    protocol::{HANDSHAKE, MAX_METADATA, send},
+    protocol::{HANDSHAKE, MAX_METADATA, SQL_WORKER, blocking, send},
 };
 use super::{Availability, Filter, LEASE, Operation, Update, now, tree::span};
 
@@ -322,7 +322,9 @@ impl Replication {
                 return Ok(Reply::Stale);
             };
             ensure!(snapshot.tree.seal.is_none() || self.shares_parts());
-            return snapshot.outcomes(self, &ids, limits, Some(worker)).await;
+            return SQL_WORKER
+                .scope(Arc::new(worker), snapshot.outcomes(self, &ids, limits))
+                .await;
         }
         if let Operation::ReadPublished(version, slot) = op {
             ensure!(limits.allows(super::SQL));
@@ -362,7 +364,7 @@ impl Replication {
                 } else {
                     Some(timeout(HANDSHAKE, self.database.clone().lock_owned()).await?)
                 };
-                return tokio::task::spawn_blocking(move || {
+                return blocking(move || {
                     let _opening = opening;
                     get(&dir, op, &limits)
                 })
@@ -378,7 +380,7 @@ impl Replication {
             .space(&dir)
             .context("cannot check index space")?;
         let used = Arc::clone(&self.used);
-        tokio::task::spawn_blocking(move || {
+        blocking(move || {
             let _permit = permit;
             if space == 0
                 && let Operation::Assign(parser, slot) = op

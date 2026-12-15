@@ -16,7 +16,7 @@ use super::super::{
     History, INDEX, Limits, Replication, Reply, Servers, Session, Statements, disk,
     maintain::{Contributions, Work},
     merge,
-    protocol::{HANDSHAKE, MAX_METADATA},
+    protocol::{HANDSHAKE, MAX_METADATA, blocking},
     routes, transfer,
 };
 use super::{
@@ -356,7 +356,7 @@ impl Replication {
         let folder = folder.to_owned();
         let checked = self.copies.checked.clone();
         let files = entry.view.blobs.clone();
-        tokio::task::spawn_blocking(move || {
+        blocking(move || {
             let mut missing = BTreeMap::new();
             for file in files {
                 if !matching(&file, &folder, &checked)? {

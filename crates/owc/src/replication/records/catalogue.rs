@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use super::super::{
     INDEX_COPIES, Request, Servers, Statement,
+    protocol::{SQL_WORKER, blocking},
     routes::{CONTACTS, Directory},
 };
 use super::{INDEX, Limits, Operation, Outcome, Replication, Reply, Signed, index, parsed};
@@ -113,7 +114,7 @@ impl Replication {
             .after_storing(self.used())
             .space(&dir)
             .context("cannot check space")?;
-        tokio::task::spawn_blocking(move || {
+        blocking(move || {
             let _permit = permit;
             index::transaction(&dir, &used, DIRECTORY, space, |tx| {
                 tx.execute_batch(
@@ -406,16 +407,22 @@ impl Replication {
         } else {
             (
                 self.worker_limits()?,
-                Some(self.sql.workers.clone().try_acquire_owned()?),
+                Some(std::sync::Arc::new(
+                    self.sql.workers.clone().try_acquire_owned()?,
+                )),
             )
         };
         let guard = self.readers().context("missing SQL reader")?.enter();
         let deadline = std::time::Instant::now() + limits.time;
-        let parts = self.open_assigned(work, local, &guard, deadline).await?;
+        let opening = self.open_assigned(work, local, &guard, deadline);
+        let parts = match &permit {
+            Some(worker) => SQL_WORKER.scope(worker.clone(), opening).await?,
+            None => opening.await?,
+        };
         let own = self.endpoint.id();
         let secret = self.secret;
         let network_id = self.fleets.own.binding.network_id;
-        let checked = tokio::task::spawn_blocking(move || -> Result<Option<u64>> {
+        let checked = blocking(move || -> Result<Option<u64>> {
             let _guard = guard;
             let _permit = permit;
             let mut summaries = Vec::new();
@@ -750,7 +757,7 @@ impl Replication {
                     .context("missing local SQL view")?;
                 let limits =
                     owc_query::QueryLimits::of_this_machine().map_err(anyhow::Error::msg)?;
-                snapshot.outcomes(self, ids, limits, None).await
+                snapshot.outcomes(self, ids, limits).await
             } else {
                 let addr = coverage.servers[&id].clone();
                 let op = Operation::SnapshotOutcomes(source, version, ids.to_vec());

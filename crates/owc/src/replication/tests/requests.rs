@@ -142,3 +142,50 @@ async fn only_idle_request_sessions_expire_and_removal_ends_active_requests() ->
     assert!(b.service.ask(a.id().into(), Request::Routes).await.is_err());
     Ok(())
 }
+
+#[tokio::test]
+async fn a_disconnected_confirmation_still_counts_until_the_store_is_free() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    let store = b.attach()?;
+    let (locked, ready) = tokio::sync::oneshot::channel();
+    let (release, wait) = tokio::sync::oneshot::channel();
+    let held = tokio::task::spawn_blocking(move || {
+        store.with_store(|_| {
+            let _ = locked.send(());
+            let _ = wait.blocking_recv();
+        });
+    });
+    ready.await?;
+    let slots = b.service.requests.streams.available_permits();
+    let mut confirmation = std::pin::pin!(a.service.ask(
+        b.id().into(),
+        Request::Confirm("books.test".into(), [0; 32]),
+    ));
+    tokio::select! {
+        _ = &mut confirmation => panic!("confirmation did not wait for the store"),
+        result = timeout(Duration::from_secs(2), async {
+            while b.service.write.try_lock().is_ok() {
+                tokio::task::yield_now().await;
+            }
+        }) => result?,
+    }
+    let conn = a.service.requests.pool.get_or_connect(b.id()).await?;
+    conn.close(1u8.into(), b"disconnect");
+    assert!(confirmation.await.is_err());
+    timeout(Duration::from_secs(2), async {
+        while b.service.requests.sessions.available_permits() != routes::MAX_ROOTS {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await?;
+    assert!(b.service.write.try_lock().is_err());
+    assert_eq!(b.service.requests.streams.available_permits(), slots - 1);
+    let _ = release.send(());
+    held.await?;
+    wait_for_slots(&b, slots).await?;
+    assert!(b.service.write.try_lock().is_ok());
+    Ok(())
+}

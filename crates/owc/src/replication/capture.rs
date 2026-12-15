@@ -23,7 +23,7 @@ use super::{
     ARCHIVE, INDEX, Replication, Reply, Request, Reservation, Session,
     live::{Delivery, Source},
     maintain::willing,
-    protocol::{HANDSHAKE, send},
+    protocol::{HANDSHAKE, blocking, send},
 };
 use crate::discovery::Discovery;
 
@@ -315,7 +315,7 @@ impl Replication {
             .get()
             .and_then(Weak::upgrade)
             .ok_or_else(|| anyhow::anyhow!("archive closed"))?;
-        let found = tokio::task::spawn_blocking(move || {
+        let found = blocking(move || {
             let _permit = permit;
             writer.with_store(|store| store.has_received(&site, peer, id))
         })

@@ -16,7 +16,7 @@ use iroh::{
 use iroh_util::connection_pool::{ConnectionPool, Options, PoolConnectError};
 use serde::{Deserialize, Serialize};
 use tokio::{
-    sync::Semaphore,
+    sync::{OwnedSemaphorePermit, Semaphore},
     time::{Instant, timeout, timeout_at},
 };
 
@@ -111,12 +111,28 @@ pub(super) async fn send(stream: &mut SendStream, value: &impl Serialize) -> Res
     Ok(())
 }
 
+tokio::task_local! {
+    static REQUEST_SLOT: Arc<OwnedSemaphorePermit>;
+    pub(super) static SQL_WORKER: Arc<OwnedSemaphorePermit>;
+}
+
+pub(super) fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> tokio::task::JoinHandle<T> {
+    let slot = REQUEST_SLOT.try_with(Arc::clone).ok();
+    let worker = SQL_WORKER.try_with(Arc::clone).ok();
+    tokio::task::spawn_blocking(move || {
+        let _permits = (slot, worker);
+        work()
+    })
+}
+
 pub(super) struct Requests {
     pub(super) pool: ConnectionPool,
     hints: MemoryLookup,
     recent: Mutex<VecDeque<EndpointId>>,
     pub(super) sessions: Semaphore,
-    pub(super) streams: Semaphore,
+    pub(super) streams: Arc<Semaphore>,
 }
 
 impl Requests {
@@ -151,7 +167,7 @@ impl Requests {
             hints,
             recent: Mutex::default(),
             sessions: Semaphore::new(routes::MAX_ROOTS),
-            streams: Semaphore::new(routes::CONTACTS * routes::FANOUT),
+            streams: Arc::new(Semaphore::new(routes::CONTACTS * routes::FANOUT)),
         })
     }
 
@@ -346,10 +362,10 @@ impl Replication {
 
     async fn serve_request(&self, conn: &Connection, mut tx: SendStream, rx: RecvStream) {
         let handle = async {
-            let _slot = self.requests.streams.try_acquire()?;
+            let slot = Arc::new(self.requests.streams.clone().try_acquire_owned()?);
             let reply = tokio::select! {
                 _ = tx.stopped() => return Ok(()),
-                reply = self.read_request(conn, rx) => reply?,
+                reply = REQUEST_SLOT.scope(slot.clone(), self.read_request(conn, rx)) => reply?,
             };
             timeout(HANDSHAKE, send(&mut tx, &reply)).await??;
             timeout(HANDSHAKE, tx.stopped()).await??;

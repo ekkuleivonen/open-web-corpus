@@ -17,7 +17,7 @@ use tokio::sync::{OnceCell, OwnedSemaphorePermit};
 
 use super::{
     super::sql::COVERAGE_BYTES, CONTACTS, LocalSource, Operation, Replication, Reply, Tree,
-    WriterHeads,
+    WriterHeads, blocking,
 };
 
 pub(in crate::replication) const BATCH: usize = 128;
@@ -116,11 +116,10 @@ impl Snapshot {
         peer: &Replication,
         ids: &[[u8; 32]],
         limits: owc_query::QueryLimits,
-        worker: Option<OwnedSemaphorePermit>,
     ) -> Result<Reply> {
         let (found, _) = self
             .inputs
-            .get_or_try_init(|| self.scan(peer, limits, worker))
+            .get_or_try_init(|| self.scan(peer, limits))
             .await?;
         Ok(reply(ids, found, self.tree.complete()))
     }
@@ -129,7 +128,6 @@ impl Snapshot {
         &self,
         peer: &Replication,
         limits: owc_query::QueryLimits,
-        worker: Option<OwnedSemaphorePermit>,
     ) -> Result<(Captures, OwnedSemaphorePermit)> {
         let tree = self.tree.clone();
         let count = if tree.seal.is_some() {
@@ -157,8 +155,7 @@ impl Snapshot {
         peer.sql
             .scans
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        tokio::task::spawn_blocking(move || -> Result<_> {
-            let _worker = worker;
+        blocking(move || -> Result<_> {
             let mut found = Captures::with_capacity(count as usize);
             tree.each_input(&folder, Some(deadline), |id, ready| {
                 if Instant::now() >= deadline {
@@ -236,7 +233,7 @@ impl Replication {
             super::Filter::new(&Selection::Site(site.clone()))?;
             let guard = self.readers().map(|r| r.enter());
             let dir = self.dir.clone();
-            return tokio::task::spawn_blocking(move || {
+            return blocking(move || {
                 let _guard = guard;
                 let found = owc_store::parsed_outcomes(&dir, Part::whole_site(&site), &ids)?;
                 Ok(reply(&ids, &found, true))
@@ -256,7 +253,7 @@ impl Replication {
         };
         ensure!(tree.root.source == source && tree.root.version() == version);
         let folder = self.check_inputs(&tree).await?;
-        tokio::task::spawn_blocking(move || {
+        blocking(move || {
             let mut found = Captures::new();
             let wanted = ids.iter().copied().collect::<HashSet<_>>();
             tree.each_input(&folder, None, |id, ready| {

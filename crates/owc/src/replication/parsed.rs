@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     INDEX_COPIES, Limits, Replication, Reply, Request, Servers, Session,
+    protocol::blocking,
     routes::{CONTACTS, Directory, prefix},
 };
 pub(super) use coverage::{BATCH, Known, Outcome};
@@ -205,7 +206,7 @@ impl Replication {
     ) -> Result<Option<LocalSource>> {
         let dir = self.dir.clone();
         let guard = self.readers().map(|r| r.enter());
-        tokio::task::spawn_blocking(move || {
+        blocking(move || {
             let (view, read) = owc_store::ReadView::open(&dir, part, guard.as_deref())?;
             if view.committed == 0 {
                 return Ok(None);
