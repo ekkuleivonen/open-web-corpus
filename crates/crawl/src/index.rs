@@ -164,10 +164,7 @@ fn stamp(hash: &mut blake3::Hasher, path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn wal_stamp(hash: &mut blake3::Hasher, path: &Path) -> Result<bool> {
-    let Some(wal) = identify(hash, path)? else {
-        return Ok(true);
-    };
+fn wal_stamp(hash: &mut blake3::Hasher, path: &Path, wal: &fs::Metadata) -> Result<bool> {
     ensure!(wal.is_file(), "invalid crawl write-ahead log");
     if wal.len() > MAX_WAL_BYTES {
         return Ok(false);
@@ -193,7 +190,10 @@ pub fn revision(dir: &Path, databases: &[&str]) -> Result<Option<Id>> {
     let mut hash = blake3::Hasher::new();
     for db in databases {
         stamp(&mut hash, &dir.join(db))?;
-        if !wal_stamp(&mut hash, &dir.join(format!("{db}-wal")))? {
+        let path = dir.join(format!("{db}-wal"));
+        if let Some(wal) = identify(&mut hash, &path)?
+            && !wal_stamp(&mut hash, &path, &wal)?
+        {
             return Ok(None);
         }
     }
@@ -733,7 +733,14 @@ mod tests {
         let old = wal.metadata()?;
         let database = path.metadata()?.modified()?;
         assert!(Index::read(dir.path())?.is_some());
-        fs::set_permissions(&wal, old.permissions())?;
+        let ctime = |m: &fs::Metadata| (m.ctime(), m.ctime_nsec());
+        let deadline = Instant::now() + std::time::Duration::from_secs(2);
+        while ctime(&wal.metadata()?) == ctime(&old) {
+            assert!(Instant::now() < deadline, "WAL ctime did not change");
+            fs::set_permissions(&wal, old.permissions())?;
+            std::thread::yield_now();
+        }
+        assert!(!wal_stamp(&mut blake3::Hasher::new(), &wal, &old)?);
         assert_eq!(stamp()?, before);
         writer.0.execute("UPDATE members SET ready=1", [])?;
         fs::File::options()

@@ -366,7 +366,15 @@ impl Replication {
         local: Option<&parsed::Coverage>,
         expected: Option<Hash>,
     ) -> Result<Reply> {
-        ensure!(local.is_some() || self.can_serve_records());
+        let _permit = if local.is_some() {
+            None
+        } else {
+            ensure!(self.can_serve_records());
+            let Ok(permit) = self.sql.workers.try_acquire() else {
+                return Ok(Reply::Busy);
+            };
+            Some(permit)
+        };
         let dir = self.dir.clone();
         let revision = move || {
             owc_crawl::index::revision(&dir, &[owc_crawl::index::DATABASE, DIRECTORY])?
@@ -399,13 +407,10 @@ impl Replication {
             })?;
             return Ok(response((empty && empty_directory()?).then_some(0)));
         }
-        let (limits, _permit) = if local.is_some() {
-            (
-                owc_query::QueryLimits::of_this_machine().map_err(anyhow::Error::msg)?,
-                None,
-            )
+        let limits = if local.is_some() {
+            owc_query::QueryLimits::of_this_machine().map_err(anyhow::Error::msg)?
         } else {
-            (self.worker_limits()?, Some(self.sql.workers.try_acquire()?))
+            self.worker_limits()?
         };
         let guard = self.readers().context("missing SQL reader")?.enter();
         let deadline = std::time::Instant::now() + limits.time;

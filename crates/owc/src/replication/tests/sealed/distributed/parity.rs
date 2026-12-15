@@ -330,6 +330,8 @@ async fn text_stays_with_the_captures_in_either_join_order_and_summaries_match_c
 }
 
 fn read_as_root_or_touch_wal(path: &std::path::Path) -> Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let ctime = |m: &fs::Metadata| (m.ctime(), m.ctime_nsec());
     let wal = path.with_extension("sqlite-wal");
     let before = wal.metadata()?;
     #[cfg(target_os = "linux")]
@@ -357,14 +359,21 @@ with sqlite3.connect(uri, uri=True) as db:
         assert_eq!(fs::read(&wal)?, contents);
         let after = wal.metadata()?;
         assert_eq!(after.modified()?, before.modified()?);
-        use std::os::unix::fs::MetadataExt;
-        if (after.ctime(), after.ctime_nsec()) != (before.ctime(), before.ctime_nsec()) {
+        if ctime(&after) != ctime(&before) {
             println!("UID 0 read changed WAL metadata but not the contents");
             return Ok(());
         }
     }
     println!("Simulating a WAL metadata change without changing its permissions");
-    fs::set_permissions(wal, before.permissions())?;
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while ctime(&wal.metadata()?) == ctime(&before) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "WAL ctime did not change"
+        );
+        fs::set_permissions(&wal, before.permissions())?;
+        std::thread::yield_now();
+    }
     Ok(())
 }
 
@@ -427,6 +436,16 @@ async fn a_read_on_a_holder_does_not_repeat_verified_coverage() -> Result<()> {
         Ok(())
     };
     count(0).await?;
+    idle(&second).await?;
+    let busy = second.service.sql.workers.try_acquire_many(2)?;
+    assert!(matches!(
+        second
+            .service
+            .record_scope(Some(site.into()), vec![], None, None)
+            .await?,
+        Reply::Busy
+    ));
+    drop(busy);
     second.service.short_reply.store(true, Ordering::Relaxed);
     let dir = second.dir.path();
     assert_eq!(Index::read(dir)?.unwrap().summaries()?.len(), 1);
