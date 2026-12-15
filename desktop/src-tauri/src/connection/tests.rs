@@ -320,7 +320,7 @@ async fn lifecycle_checks_the_folder_and_only_restarts_the_chosen_peer() {
         std::process::Command::new(&owc)
             .arg("--data")
             .arg(data)
-            .args(["network", "create", "--name", "My collection", "--no-start"])
+            .args(["network", "create", "--yes", "--name", "My collection", "--no-start"])
             .output()
             .unwrap()
             .status

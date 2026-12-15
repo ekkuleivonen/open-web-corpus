@@ -25,9 +25,9 @@ class InviteBehindARouter(WorldTest):
     world = World(peers=1, open_peers=1, auto_start=False)
 
     def test_a_home_peer_joins_an_open_peer_without_an_internet_relay(self):
-        self.world.owc("open-1", "network", "create")
+        self.world.owc("open-1", "network", "create", "--yes")
         ticket = self.world.owc("open-1", "network", "invite").strip()
-        self.world.owc("laptop-1", "network", "join", ticket)
+        self.world.join("laptop-1", ticket)
         for peer in self.world.peers:
             self.assertFalse(ticket in self.world.logs(peer), "invitation leaked into a peer log")
         before = self.wait_for_contributions(30)
@@ -36,9 +36,9 @@ class InviteBehindARouter(WorldTest):
         self.assertEqual(self.wait_for_contributions(85), before)
 
     def test_one_crawl_fetches_pages_from_both_sides_of_the_router(self):
-        self.world.owc("open-1", "network", "create")
+        self.world.owc("open-1", "network", "create", "--yes")
         ticket = self.world.owc("open-1", "network", "invite").strip()
-        self.world.owc("laptop-1", "network", "join", ticket)
+        self.world.join("laptop-1", ticket)
         self.wait_for_contributions(30)
         printed = self.world.owc("laptop-1", "crawl", "http://big.test/*", "--limit", "5")
         captured = self.world.captured(printed)
@@ -70,10 +70,10 @@ class RecommendedFetcher(WorldTest):
     def test_a_non_fetching_neighbour_introduces_the_only_fetcher(self):
         world = self.world
         bob = "open-1"
-        world.owc(bob, "network", "create")
+        world.owc(bob, "network", "create", "--yes")
         ticket = world.owc(bob, "network", "invite").strip()
         for peer in world.peers[1:]:
-            world.owc(peer, "network", "join", ticket, "--no-start")
+            world.join(peer, ticket, "--no-start")
             run("docker", "exec", "-i", world.container(peer), "tee", "/root/.local/share/owc/peer/contribution.json",
                 input='{"roles":["storage:archive","storage:index"]}')
             world.owc(peer, "peer", "start")

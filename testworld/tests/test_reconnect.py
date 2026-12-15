@@ -35,10 +35,10 @@ class Reconnect(WorldTest):
         alice, bob, dave = world.peers
         for peer, inviter in [(creator, None), (joiner, creator), (dave, bob)]:
             if inviter is None:
-                world.owc(peer, "network", "create", "--no-start", "--max-age-seconds", "6")
+                world.owc(peer, "network", "create", "--yes", "--no-start", "--max-age-seconds", "6")
             else:
                 ticket = world.owc(inviter, "network", "invite").strip()
-                world.owc(peer, "network", "join", ticket, "--no-start")
+                world.join(peer, ticket, "--no-start")
             if peer == bob:
                 self.contribution(bob, ["storage:index"], cpu_millicores=0)
             else:

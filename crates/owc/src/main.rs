@@ -1,8 +1,9 @@
 mod reads;
+mod setup;
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command as ProcessCommand, ExitCode, Stdio};
@@ -20,9 +21,9 @@ use owc_control::{
     resolve_data_dir,
 };
 use owc_fetcher::Fetcher;
-use owc_keys::FleetSecret;
 use owc_parse::process::{Memory, PARSE_ARGUMENT, memory, parse_document};
 use owc_parse::{ParseLimits, ParseProgram};
+use setup::Start;
 use tokio::time::{Instant, sleep, timeout};
 
 #[global_allocator]
@@ -107,7 +108,21 @@ enum Command {
         #[command(subcommand)]
         command: FleetCommand,
     },
-    /// Create a network, join one or invite another person.
+    #[command(
+        about = "Join with either invitation. Paste it at the hidden prompt, not on the command line"
+    )]
+    Join {
+        #[arg(long, help = "Read the invitation from redirected standard input")]
+        stdin: bool,
+        #[arg(
+            long,
+            help = "Recover your fleet with a network invitation and matching backup"
+        )]
+        fleet_secret: Option<PathBuf>,
+        #[command(flatten)]
+        start: Start,
+    },
+    #[command(about = "Start a new network or invite another person")]
     Network {
         #[command(subcommand)]
         command: NetworkCommand,
@@ -126,32 +141,20 @@ enum PeerCommand {
 
 #[derive(Subcommand)]
 enum NetworkCommand {
-    /// Create a network of one and start this peer.
+    #[command(about = "Start a new network and its first peer")]
     Create {
         #[command(flatten)]
         protection: Protection,
         /// Optional display label, not an invitation or folder name.
         #[arg(long)]
         name: Option<String>,
-        /// Leave the peer stopped until peer start or peer run.
-        #[arg(long)]
-        no_start: bool,
+        #[command(flatten)]
+        start: Start,
     },
     #[command(
         about = "Print a network invitation for someone else's fleet. Never includes your fleet secret"
     )]
     Invite,
-    #[command(about = "Use a network invitation to start a fresh fleet or recover yours")]
-    Join {
-        ticket: String,
-        #[arg(
-            long,
-            help = "Recover your fleet using its saved fleet secret for this network"
-        )]
-        fleet_secret: Option<PathBuf>,
-        #[arg(long, help = "Leave the peer stopped to set limits before connecting")]
-        no_start: bool,
-    },
 }
 
 #[derive(Subcommand)]
@@ -159,19 +162,36 @@ enum FleetCommand {
     #[command(
         about = "Save your fleet secret to a new private file. Anyone with it can act as your fleet"
     )]
-    Backup { file: PathBuf },
+    Backup(PrivateFile),
     #[command(about = "Write a fleet invitation for your own computer. Contains your fleet secret")]
-    Invite { file: PathBuf },
-    #[command(about = "Add this computer to your fleet using a private fleet invitation")]
-    Join {
-        file: PathBuf,
-        #[arg(long, help = "Leave the peer stopped to set limits before connecting")]
-        no_start: bool,
-    },
+    Invite(PrivateFile),
+    #[command(about = "SSH fleet addition is not available yet; use fleet invite instead")]
+    Add { destination: String },
     #[command(
         about = "Remove one peer ID in your fleet. Anyone with the fleet secret can still create a new peer"
     )]
     Remove { peer_id: String },
+}
+
+#[derive(clap::Args)]
+struct PrivateFile {
+    file: PathBuf,
+    #[arg(long, hide = true)]
+    expected_peer: Option<String>,
+}
+
+impl PrivateFile {
+    fn membership(&self, dir: &Path) -> Result<(Membership, owc_keys::SecretKey), String> {
+        let (saved, peer) = Membership::load(dir)?;
+        if self
+            .expected_peer
+            .as_ref()
+            .is_some_and(|id| *id != saved.peer.to_string())
+        {
+            return Err("the peer changed; confirm the connection again".into());
+        }
+        Ok((saved, peer))
+    }
 }
 
 enum ProbeError {
@@ -225,57 +245,6 @@ fn ignore_hangup() {
     use tokio::signal::unix::{SignalKind, signal};
     if let Ok(mut hangup) = signal(SignalKind::hangup()) {
         tokio::spawn(async move { while hangup.recv().await.is_some() {} });
-    }
-}
-
-async fn initialise(
-    data: &Path,
-    network: Network,
-    fleet: Option<FleetSecret>,
-    no_start: bool,
-) -> Result<Option<String>, String> {
-    let folder = peer_dir(data);
-    let duplicate = || {
-        format!(
-            "a peer already exists in {}; use `owc peer start` or a fresh --data folder",
-            data.display()
-        )
-    };
-    if folder.try_exists().map_err(|e| e.to_string())? {
-        return Err(duplicate());
-    }
-    fs::create_dir_all(data).map_err(|e| e.to_string())?;
-    let stage = tempfile::Builder::new()
-        .permissions(fs::Permissions::from_mode(0o700))
-        .tempdir_in(data)
-        .map_err(|e| e.to_string())?;
-    let saved = match fleet {
-        Some(fleet) => network.initialise_fleet(stage.path(), fleet),
-        None => network.initialise(stage.path()),
-    }
-    .map_err(|e| e.to_string())?;
-    fs::rename(stage.path(), &folder).map_err(|e| {
-        if folder.exists() {
-            duplicate()
-        } else {
-            e.to_string()
-        }
-    })?;
-    fs::File::open(data)
-        .and_then(|dir| dir.sync_all())
-        .map_err(|e| e.to_string())?;
-    eprintln!(
-        "Save your fleet secret somewhere safe with `owc fleet backup <file>` using this data folder. Anyone with it can act as your fleet. OWC cannot recover it for you."
-    );
-    if no_start {
-        Ok(Some(format!(
-            "network {}\nfleet {}\npeer {}\nstatus stopped",
-            saved.network.id(),
-            saved.fleet_id,
-            saved.peer
-        )))
-    } else {
-        run_peer_start(data).await
     }
 }
 
@@ -346,8 +315,13 @@ async fn run_peer_start(data: &Path) -> Result<Option<String>, String> {
             && info.pid == Some(child_pid)
         {
             return Ok(Some(format!(
-                "peer started (network {network}, peer {})",
-                info.peer_id
+                "peer started (network {network}, peer {}){}",
+                info.peer_id,
+                if info.neighbours.is_empty() {
+                    "\nLooking for other peers"
+                } else {
+                    ""
+                }
             )));
         }
         sleep(Duration::from_millis(20)).await;
@@ -386,6 +360,7 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
         .map_err(client_error)
     };
     let output = match cli.command {
+        Command::Join { stdin, fleet_secret, start } => start.join(&data, stdin, fleet_secret).await,
         Command::Status { json } => reads::status(&peer_dir, data_flag.as_deref(), json)
             .await
             .map(Some),
@@ -503,21 +478,17 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
         },
         Command::Fleet { command } => {
             match command {
-                FleetCommand::Backup { file } => {
-                    Membership::load(&peer_dir)?;
-                    FleetSecret::load(&peer_dir)
-                        .and_then(|fleet| fleet.save(&file))
+                FleetCommand::Backup(output) => {
+                    output.membership(&peer_dir)?.0.fleet_secret(&peer_dir)?.save(&output.file)
                         .map_err(|e| e.to_string())?;
                     Ok(Some("Fleet secret saved. Keep it private and safe.".into()))
                 }
-                FleetCommand::Invite { file } => {
-                    Network::invite_fleet(&peer_dir, &invite().await?, &file)?;
-                    Ok(Some("Fleet invitation saved. It contains your fleet secret. Only transfer it to your own computer.".into()))
+                FleetCommand::Invite(output) => {
+                    let (saved, peer) = output.membership(&peer_dir)?;
+                    Network::invite_fleet(&peer_dir, &saved, &peer, &invite().await?, &output.file)?;
+                    Ok(Some("Fleet invitation saved. It contains your fleet secret. Transfer it privately to your own computer, then delete both copies.".into()))
                 }
-                FleetCommand::Join { file, no_start } => {
-                    let (network, fleet) = Network::join_fleet(&file)?;
-                    initialise(&data, network, Some(fleet), no_start).await
-                }
+                FleetCommand::Add { .. } => Err("SSH fleet addition is not available yet. Use `owc fleet invite desktop.invitation`, transfer it privately, then run `owc join --stdin < desktop.invitation` there.".into()),
                 FleetCommand::Remove { peer_id } => {
                     Client::connect(&peer_dir)
                         .await
@@ -530,22 +501,7 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
             }
         }
         Command::Network { command } => match command {
-            NetworkCommand::Create {
-                name,
-                no_start,
-                protection,
-            } => initialise(&data, Network::create(name, protection)?, None, no_start).await,
-            NetworkCommand::Join {
-                ticket,
-                fleet_secret,
-                no_start,
-            } => {
-                let fleet = fleet_secret
-                    .map(|file| FleetSecret::decode(&fs::read(file)?))
-                    .transpose()
-                    .map_err(|e| e.to_string())?;
-                initialise(&data, Network::join(&ticket)?, fleet, no_start).await
-            }
+            NetworkCommand::Create { name, protection, start } => start.create(&data, name, protection).await,
             NetworkCommand::Invite => invite().await.map(Some),
         },
     }?;
@@ -567,7 +523,16 @@ fn main() -> ExitCode {
 
 #[tokio::main]
 async fn run() -> ExitCode {
-    match run_command(Owc::parse()).await {
+    let cli = Owc::try_parse().unwrap_or_else(|error| {
+        if error.use_stderr()
+            && std::env::args_os().any(|a| a.as_encoded_bytes().starts_with(b"owc3"))
+        {
+            eprintln!("owc: do not put invitations on the command line. Use `owc join`.");
+            std::process::exit(2);
+        }
+        error.exit()
+    });
+    match run_command(cli).await {
         Ok(code) => code,
         Err(error) => {
             eprintln!("owc: {error}");

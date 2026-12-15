@@ -765,7 +765,9 @@ async fn a_new_member_waiting_for_contributions_does_not_assume_a_missing_invite
     let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
     let b = Peer::new(&net, &lookup).await;
-    let joining = Network::join(&net.invite(&b.service.endpoint)).unwrap();
+    let joining = Network::join(&net.invite(&b.service.endpoint))
+        .unwrap()
+        .network;
     let a = Peer::new(&joining, &lookup).await;
     let (fetcher, _a) = writer(&a.service, None)?;
     a.service.unreachable.lock().unwrap().insert(b.id());

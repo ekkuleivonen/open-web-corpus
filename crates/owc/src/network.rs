@@ -10,8 +10,9 @@ use owc_store::{ArchivePolicy, Store};
 use serde::{Deserialize, Serialize};
 
 const FILE: &str = "network.json";
-const INVALID: &str = "invalid network invitation";
-const LABEL: &[u8] = b"owc:invitation:v2:";
+pub const MAX_INVITATION: usize = 8192;
+const INVALID: &str = "invalid invitation; check the complete invitation or ask for a new one";
+const LABEL: &[u8] = b"owc:invitation:v3:";
 
 #[derive(Serialize, Deserialize)]
 pub struct Membership {
@@ -77,11 +78,16 @@ impl Membership {
         if key.public() != saved.peer {
             return Err("peer.key does not match the saved peer identity".into());
         }
+        saved.fleet_secret(dir)?;
+        Ok((saved, key))
+    }
+
+    pub fn fleet_secret(&self, dir: &Path) -> Result<FleetSecret, String> {
         let fleet = FleetSecret::load(dir).map_err(|e| format!("cannot load fleet.key: {e}"))?;
-        if fleet.network_id != saved.network.network_id() || fleet.key.public() != saved.fleet_id {
+        if fleet.network_id != self.network.network_id() || fleet.key.public() != self.fleet_id {
             return Err("fleet.key does not match the saved network and fleet".into());
         }
-        Ok((saved, key))
+        Ok(fleet)
     }
 
     pub fn open_store(dir: &Path) -> Result<(Self, SecretKey, Store), String> {
@@ -122,13 +128,20 @@ impl Network {
         })
     }
 
-    pub fn join(ticket: &str) -> Result<Self, String> {
-        if ticket.len() > 8192 {
+    pub fn join(ticket: &str) -> Result<Joined, String> {
+        if ticket.len() > MAX_INVITATION {
             return Err(INVALID.into());
         }
-        Invitation::decode_string(ticket)
-            .map(|invite| invite.network)
-            .map_err(|_| INVALID.into())
+        let invitation = Invitation::decode_string(ticket).map_err(|_| INVALID)?;
+        if invitation.encode_string() != ticket {
+            return Err(INVALID.into());
+        }
+        let Contents { network, fleet } = invitation.contents;
+        let fleet = fleet.map(|seed| FleetSecret {
+            network_id: network.network_id(),
+            key: SecretKey::from_bytes(&seed),
+        });
+        Ok(Joined { network, fleet })
     }
 
     pub fn id(&self) -> String {
@@ -164,34 +177,27 @@ impl Network {
         Ok(saved)
     }
 
-    pub fn invite_fleet(dir: &Path, ticket: &str, path: &Path) -> Result<(), String> {
-        let (saved, peer) = Membership::load(dir)?;
-        let network = Self::join(ticket)?;
-        if network.network_id() != saved.network.network_id()
-            || network.bootstrap.unwrap().endpoint_addr().id != peer.public()
+    pub fn invite_fleet(
+        dir: &Path,
+        saved: &Membership,
+        peer: &SecretKey,
+        ticket: &str,
+        path: &Path,
+    ) -> Result<(), String> {
+        let Joined { network, fleet } = Self::join(ticket)?;
+        if fleet.is_some()
+            || network.membership_key() != saved.network.membership_key()
+            || network.name != saved.network.name
+            || network.bootstrap.as_ref().unwrap().endpoint_addr().id != peer.public()
         {
             return Err("network invitation is not from this peer".into());
         }
-        let fleet = FleetSecret::load(dir).map_err(|e| e.to_string())?;
-        let mut bytes = fleet.encode();
-        bytes.extend(ticket.as_bytes());
-        bytes.extend(peer.sign(&bytes).to_bytes());
-        save_private(path, &bytes).map_err(|e| e.to_string())
-    }
-
-    pub fn join_fleet(path: &Path) -> Result<(Self, FleetSecret), String> {
-        let bytes = fs::read(path).map_err(|e| e.to_string())?;
-        let invalid = "invalid fleet invitation";
-        let (message, signature) = bytes.split_last_chunk().ok_or(invalid)?;
-        let (secret, ticket) = message.split_first_chunk::<128>().ok_or(invalid)?;
-        let network =
-            Self::join(std::str::from_utf8(ticket).map_err(|_| invalid)?).map_err(|_| invalid)?;
-        let inviter = network.bootstrap.as_ref().unwrap().endpoint_addr().id;
-        inviter
-            .verify(message, &Signature::from_bytes(signature))
-            .map_err(|_| invalid)?;
-        let fleet = FleetSecret::decode(secret).map_err(|_| invalid)?;
-        Ok((network, fleet))
+        let fleet = saved.fleet_secret(dir)?;
+        let ticket = Invitation::sign(network, Some(fleet.key.to_bytes()), peer);
+        if ticket.len() > MAX_INVITATION {
+            return Err("too many contact addresses for a fleet invitation".into());
+        }
+        save_private(path, ticket.as_bytes()).map_err(|e| e.to_string())
     }
 
     pub(crate) fn invite(&self, endpoint: &Endpoint) -> String {
@@ -201,14 +207,7 @@ impl Network {
             name: self.name.clone(),
             bootstrap: Some(EndpointTicket::new(endpoint.addr())),
         };
-        let signature = endpoint.secret_key().sign(&network.invitation_message());
-        Invitation { network, signature }.encode_string()
-    }
-
-    fn invitation_message(&self) -> Vec<u8> {
-        let mut message = LABEL.to_vec();
-        serde_json::to_writer(&mut message, self).unwrap();
-        message
+        Invitation::sign(network, None, endpoint.secret_key())
     }
 }
 
@@ -218,16 +217,47 @@ fn valid_name(name: Option<&str>) -> bool {
     })
 }
 
-struct Invitation {
+pub struct Joined {
+    pub network: Network,
+    pub fleet: Option<FleetSecret>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Contents {
     network: Network,
+    fleet: Option<[u8; 32]>,
+}
+
+impl Contents {
+    fn message(&self) -> Vec<u8> {
+        let mut message = LABEL.to_vec();
+        serde_json::to_writer(&mut message, self).unwrap();
+        message
+    }
+}
+
+struct Invitation {
+    contents: Contents,
     signature: Signature,
 }
 
+impl Invitation {
+    fn sign(network: Network, fleet: Option<[u8; 32]>, peer: &SecretKey) -> String {
+        let contents = Contents { network, fleet };
+        let signature = peer.sign(&contents.message());
+        Self {
+            contents,
+            signature,
+        }
+        .encode_string()
+    }
+}
+
 impl Ticket for Invitation {
-    const KIND: &'static str = "owc2";
+    const KIND: &'static str = "owc3";
 
     fn encode_bytes(&self) -> Vec<u8> {
-        let mut bytes = self.network.invitation_message();
+        let mut bytes = self.contents.message();
         bytes.extend(self.signature.to_bytes());
         bytes
     }
@@ -236,20 +266,21 @@ impl Ticket for Invitation {
         let invalid = || ParseError::verification_failed(INVALID);
         let (message, signature) = bytes.split_last_chunk::<64>().ok_or_else(invalid)?;
         let signature = Signature::from_bytes(signature);
-        let network: Network =
+        let contents: Contents =
             serde_json::from_slice(message.strip_prefix(LABEL).ok_or_else(invalid)?)
                 .map_err(|_| invalid())?;
+        let network = &contents.network;
         let inviter = network
             .bootstrap
             .as_ref()
             .ok_or_else(invalid)?
             .endpoint_addr();
-        if !valid_name(network.name.as_deref())
-            || message != network.invitation_message()
-            || inviter.id.verify(message, &signature).is_err()
-        {
+        if !valid_name(network.name.as_deref()) || inviter.id.verify(message, &signature).is_err() {
             return Err(invalid());
         }
-        Ok(Self { network, signature })
+        Ok(Self {
+            contents,
+            signature,
+        })
     }
 }

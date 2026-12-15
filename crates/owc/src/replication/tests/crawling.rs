@@ -343,7 +343,7 @@ async fn a_hundred_peers_discover_fetchers_beyond_the_starters_neighbours() -> R
     let deadline = tokio::time::Instant::now() + Duration::from_secs(45);
     for i in 0..100 {
         let parent = if i < 4 { &first } else { &helpers[i / 4 - 1] };
-        let joined = Network::join(&parent.discovery.invite()).unwrap();
+        let joined = Network::join(&parent.discovery.invite()).unwrap().network;
         let lookup = MemoryLookup::from_endpoint_info([parent.service().endpoint.addr()]);
         let member = Member::new(&joined, &lookup, &server, false, None, Pace::default()).await?;
         exchange(&member);

@@ -10,7 +10,7 @@ use owc_control::Contribution;
 use owc_fetcher::address::is_public;
 pub(crate) use owc_query::resources::disk;
 use owc_query::resources::memory;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 const ROLES: [&str; 5] = [
     "compute:crawl",
@@ -21,13 +21,21 @@ const ROLES: [&str; 5] = [
 ];
 const VERSION: u8 = 1;
 
-#[derive(Clone, Default, Deserialize, PartialEq)]
+#[derive(Clone, Default, Deserialize, Serialize, PartialEq, clap::Args)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Limits {
+pub struct Limits {
+    #[arg(skip)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     roles: Option<Vec<String>>,
-    cpu_millicores: Option<u64>,
-    memory_bytes: Option<u64>,
-    disk_bytes: Option<u64>,
+    #[arg(long, help = "Limit the CPU contribution (1,000 millicores per core)")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cpu_millicores: Option<u64>,
+    #[arg(long, help = "Limit the memory contribution in bytes")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub memory_bytes: Option<u64>,
+    #[arg(long, help = "Limit the storage contribution in bytes")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub disk_bytes: Option<u64>,
 }
 
 fn valid_roles(roles: &[String]) -> bool {
@@ -39,6 +47,21 @@ fn valid_roles(roles: &[String]) -> bool {
 }
 
 impl Limits {
+    pub fn recommended(data: &Path) -> Contribution {
+        let dir = data
+            .ancestors()
+            .find(|p| p.exists())
+            .unwrap_or(Path::new("."));
+        Capacity::measure(dir).contribution(&Self::default(), None)
+    }
+
+    pub fn save(&self, dir: &Path) -> std::io::Result<()> {
+        if *self != Self::default() {
+            owc_keys::save_private(&dir.join("contribution.json"), &serde_json::to_vec(self)?)?;
+        }
+        Ok(())
+    }
+
     pub fn after_storing(mut self, bytes: u64) -> Self {
         self.disk_bytes = self.disk_bytes.map(|cap| cap.saturating_sub(bytes));
         self

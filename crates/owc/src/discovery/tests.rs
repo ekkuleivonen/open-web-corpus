@@ -100,14 +100,14 @@ async fn a_third_endpoint_sees_the_middle_peer_but_not_the_contribution_beyond_i
         let observer_dir = tempfile::tempdir().unwrap();
         let observer = Discovery::with_builder(
             observer_dir.path(),
-            Network::join(&hub.invite()).unwrap(),
+            Network::join(&hub.invite()).unwrap().network,
             neighbour(),
         )
         .await
         .unwrap();
         let observer_id = observer.router.endpoint().id();
         let gossip = &observer.gossip;
-        let invite = Network::join(&hub.invite()).unwrap();
+        let invite = Network::join(&hub.invite()).unwrap().network;
         assert_eq!(
             serde_json::to_value(&invite).unwrap(),
             serde_json::json!({
@@ -392,7 +392,7 @@ async fn a_suggested_receiver_can_confirm_a_lost_reply_after_the_fetcher_restart
     .await
     .unwrap();
     let invite = hub.invite();
-    let join = || Network::join(&invite).unwrap();
+    let join = || Network::join(&invite).unwrap().network;
     let b = Arc::new(
         Discovery::with_builder(b_dir.path(), join(), Endpoint::builder(presets::Minimal))
             .await
@@ -580,7 +580,7 @@ async fn a_cached_route_does_not_override_admission_and_an_isolated_peer_retries
     let other = start(unrelated.path()).await;
     let back = start(returning.path()).await;
     let id = back.router.endpoint().id();
-    let mut network = Network::join(&back.invite()).unwrap();
+    let mut network = Network::join(&back.invite()).unwrap().network;
     network.bootstrap = None;
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let peer = Discovery::with_builder(
@@ -636,6 +636,7 @@ async fn removing_a_peer_closes_live_connections_and_rejects_new_ones_after_rest
     let first = start(laptop.path()).await;
     Network::join(&first.invite())
         .unwrap()
+        .network
         .initialise_fleet(vps.path(), owc_keys::FleetSecret::load(laptop.path())?)?;
     let second = start(vps.path()).await;
     let endpoint = second.router.endpoint();
@@ -666,7 +667,7 @@ async fn removing_a_peer_closes_live_connections_and_rejects_new_ones_after_rest
     first.replication.fleets.remove(id)?;
     let mut bootstrap = Vec::new();
     first.contacts.lock().await.seed(
-        &Network::join(&second.invite()).unwrap(),
+        &Network::join(&second.invite()).unwrap().network,
         &MemoryLookup::new(),
         &mut bootstrap,
         &first.replication.fleets,

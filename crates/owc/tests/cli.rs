@@ -29,7 +29,7 @@ async fn run_cli(args: &[&str]) -> std::process::Output {
 }
 
 async fn create_stopped(data: &str) {
-    let result = run_cli(&["--data", data, "network", "create", "--no-start"]).await;
+    let result = run_cli(&["--data", data, "network", "create", "--yes", "--no-start"]).await;
     assert!(result.status.success(), "{result:?}");
 }
 
@@ -632,6 +632,7 @@ async fn a_created_network_runs_under_the_peer_key_it_printed_and_is_made_only_o
         data_arg,
         "network",
         "create",
+        "--yes",
         "--name",
         "My collection",
         "--no-start",
@@ -649,6 +650,7 @@ async fn a_created_network_runs_under_the_peer_key_it_printed_and_is_made_only_o
         data_arg,
         "network",
         "create",
+        "--yes",
         "--name",
         "My collection",
         "--no-start",
@@ -681,7 +683,7 @@ async fn start_cannot_create_or_replace_a_missing_or_damaged_identity() {
     let folder = peer_dir(dir.path());
     assert!(!run_cli(&start).await.status.success());
     assert!(!folder.exists());
-    let args = ["--data", data, "network", "create", "--no-start"];
+    let args = ["--data", data, "network", "create", "--yes", "--no-start"];
     let (one, two) = tokio::join!(run_cli(&args), run_cli(&args));
     assert_ne!(one.status.success(), two.status.success());
     let key = folder.join("peer.key");
@@ -713,6 +715,7 @@ async fn an_older_collection_is_neither_replaced_nor_adopted() {
         dir.path().to_str().unwrap(),
         "network",
         "create",
+        "--yes",
         "--no-start",
     ])
     .await;
@@ -735,6 +738,32 @@ impl Drop for Computer {
 }
 
 impl Computer {
+    async fn join(&self, ticket: &str, args: &[&str]) -> std::process::Output {
+        use tokio::io::AsyncWriteExt;
+        let mut child = Command::new(owc_bin())
+            .arg("--data")
+            .arg(self.0.path())
+            .args(["join", "--stdin"])
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(ticket.as_bytes())
+            .await
+            .unwrap();
+        let output = child.wait_with_output().await.unwrap();
+        for bytes in [&output.stdout, &output.stderr] {
+            assert!(!String::from_utf8_lossy(bytes).contains(ticket.trim()));
+        }
+        output
+    }
+
     async fn command(&self, args: &[&str]) -> std::process::Output {
         Command::new(owc_bin())
             .arg("--data")
@@ -779,8 +808,15 @@ impl Computer {
 #[tokio::test]
 async fn the_network_age_seals_idle_tables_without_an_open_archive() {
     let peer = Computer(short_dir());
-    peer.run(&["network", "create", "--max-age-seconds", "1", "--no-start"])
-        .await;
+    peer.run(&[
+        "network",
+        "create",
+        "--yes",
+        "--max-age-seconds",
+        "1",
+        "--no-start",
+    ])
+    .await;
     let dir = peer_dir(peer.0.path());
     let mut store = Store::open(&dir).unwrap();
     let part = Part::whole_site("example.com");
@@ -861,6 +897,7 @@ async fn invitation_links_distinct_identities_and_exchanges_only_current_contrib
     a.run(&[
         "network",
         "create",
+        "--yes",
         "--copies",
         "3",
         "--max-age-seconds",
@@ -883,13 +920,37 @@ async fn invitation_links_distinct_identities_and_exchanges_only_current_contrib
     let i = changed.len() - 10;
     changed[i] = if changed[i] == b'a' { b'b' } else { b'a' };
     let changed = String::from_utf8(changed).unwrap();
-    for invalid in ["not-a-ticket", &ticket[..ticket.len() - 4], &changed] {
-        let result = b.command(&["network", "join", invalid]).await;
+    for invalid in [
+        first["networkId"].as_str().unwrap(),
+        "not-a-ticket",
+        &ticket[..ticket.len() - 4],
+        &changed,
+    ] {
+        let result = b.join(invalid, &["--yes"]).await;
         assert!(!result.status.success());
         assert!(!String::from_utf8_lossy(&result.stderr).contains(invalid));
         assert!(b.status().await.is_null());
     }
-    b.run(&["network", "join", ticket, "--no-start"]).await;
+    assert!(!b.join(ticket, &[]).await.status.success());
+    assert!(!peer_dir(b.0.path()).exists());
+    assert!(
+        b.join(
+            ticket,
+            &[
+                "--yes",
+                "--no-start",
+                "--cpu-millicores",
+                "17",
+                "--memory-bytes",
+                "1048576",
+                "--disk-bytes",
+                "2097152"
+            ]
+        )
+        .await
+        .status
+        .success()
+    );
     assert_eq!(b.status().await["state"], "stopped");
     b.run(&["peer", "start"]).await;
     let second = b.status().await;
@@ -901,13 +962,11 @@ async fn invitation_links_distinct_identities_and_exchanges_only_current_contrib
     assert_eq!(first["protection"], second["protection"]);
     assert_ne!(alice, bob);
     assert_eq!(first["networkId"], second["networkId"]);
-    assert!(
-        !a.command(&["network", "join", ticket])
-            .await
-            .status
-            .success()
-    );
-    a.sees(bob, 5).await;
+    assert!(!a.join(ticket, &["--yes"]).await.status.success());
+    let first = a.sees(bob, 5).await;
+    assert_eq!(first["cpu_millicores"], 17);
+    assert_eq!(first["memory_bytes"], 1048576);
+    assert!(first["disk_bytes"].as_u64().unwrap() <= 2097152);
     b.sees(alice, 5).await;
     let folder = peer_dir(b.0.path());
     fs::write(
@@ -956,10 +1015,10 @@ async fn a_network_without_protection_settings_needs_a_separate_collection() {
 #[tokio::test]
 async fn the_creator_rejoins_after_visitors_and_the_first_invitee_leave() {
     let [alice, bob, dave, eve] = std::array::from_fn(|_| Computer(short_dir()));
-    alice.run(&["network", "create"]).await;
+    alice.run(&["network", "create", "--yes"]).await;
     for (inviter, joiner) in [(&alice, &bob), (&bob, &dave), (&dave, &eve)] {
         let ticket = inviter.run(&["network", "invite"]).await;
-        joiner.run(&["network", "join", ticket.trim()]).await;
+        assert!(joiner.join(&ticket, &["--yes"]).await.status.success());
     }
     let bob_id = bob.status().await["peerId"].as_str().unwrap().to_owned();
     let dave_id = dave.status().await["peerId"].as_str().unwrap().to_owned();
@@ -976,7 +1035,7 @@ async fn the_creator_rejoins_after_visitors_and_the_first_invitee_leave() {
         let ticket = alice.run(&["network", "invite"]).await;
         for _ in 0..4 {
             let visitor = Computer(short_dir());
-            visitor.run(&["network", "join", ticket.trim()]).await;
+            assert!(visitor.join(&ticket, &["--yes"]).await.status.success());
             let id = visitor.status().await["peerId"]
                 .as_str()
                 .unwrap()
@@ -1022,7 +1081,7 @@ async fn add_my_vps_invite_alice_remove_offline_and_recover_without_either_compu
     let backup = backup.to_str().unwrap();
     let invitation = files.path().join("invitation");
     let invitation = invitation.to_str().unwrap();
-    let created = laptop.command(&["network", "create"]).await;
+    let created = laptop.command(&["network", "create", "--yes"]).await;
     assert!(created.status.success());
     assert!(String::from_utf8_lossy(&created.stderr).contains("cannot recover"));
     let first = laptop.status().await;
@@ -1034,7 +1093,7 @@ async fn add_my_vps_invite_alice_remove_offline_and_recover_without_either_compu
     let key = owc_keys::FleetSecret::decode(&secret).unwrap().key;
     assert_eq!(mine, key.public().to_string());
     let ticket = laptop.run(&["network", "invite"]).await;
-    let joined = alice.command(&["network", "join", ticket.trim()]).await;
+    let joined = alice.join(&ticket, &["--yes"]).await;
     assert!(joined.status.success());
     assert!(String::from_utf8_lossy(&joined.stderr).contains("cannot recover"));
     let hers = alice.status().await;
@@ -1054,16 +1113,17 @@ async fn add_my_vps_invite_alice_remove_offline_and_recover_without_either_compu
     }
     let mut altered = fs::read(invitation).unwrap();
     altered[35] ^= 1;
-    let damaged = files.path().join("damaged");
-    fs::write(&damaged, altered).unwrap();
+    let damaged = String::from_utf8(altered).unwrap();
+    assert!(!vps.join(&damaged, &["--yes"]).await.status.success());
+    assert!(vps.status().await.is_null());
+    let private = fs::read_to_string(invitation).unwrap();
     assert!(
-        !vps.command(&["fleet", "join", damaged.to_str().unwrap()])
+        !vps.join(&private, &["--yes", "--fleet-secret", backup])
             .await
             .status
             .success()
     );
-    assert!(vps.status().await.is_null());
-    vps.run(&["fleet", "join", invitation]).await;
+    assert!(vps.join(&private, &["--yes"]).await.status.success());
     let second = vps.status().await;
     let target = second["peerId"].as_str().unwrap();
     assert_ne!(target, starter);
@@ -1108,6 +1168,7 @@ async fn add_my_vps_invite_alice_remove_offline_and_recover_without_either_compu
             assert!(!text.contains(&serde_json::to_string(&private).unwrap()));
         }
         assert!(!text.contains(ticket.trim()));
+        assert!(!text.contains(private.trim()));
     }
     vps.run(&["peer", "stop"]).await;
     alice.run(&["peer", "stop"]).await;
@@ -1126,24 +1187,22 @@ async fn add_my_vps_invite_alice_remove_offline_and_recover_without_either_compu
     alice.run(&["peer", "start"]).await;
     assert_eq!(alice.status().await["removed"], serde_json::json!([target]));
     let wrong = Computer(short_dir());
-    wrong.run(&["network", "create"]).await;
+    wrong.run(&["network", "create", "--yes"]).await;
     let different = wrong.run(&["network", "invite"]).await;
     let refused = recovered
-        .command(&[
-            "network",
-            "join",
-            different.trim(),
-            "--fleet-secret",
-            backup,
-        ])
+        .join(&different, &["--yes", "--fleet-secret", backup])
         .await;
     assert!(!refused.status.success());
     assert!(String::from_utf8_lossy(&refused.stderr).contains("different network"));
     assert!(recovered.status().await.is_null());
     let fresh = alice.run(&["network", "invite"]).await;
-    recovered
-        .run(&["network", "join", fresh.trim(), "--fleet-secret", backup])
-        .await;
+    assert!(
+        recovered
+            .join(&fresh, &["--yes", "--fleet-secret", backup])
+            .await
+            .status
+            .success()
+    );
     let new = recovered.status().await;
     assert_eq!(new["fleetId"], mine);
     assert_ne!(new["peerId"], target);
@@ -1157,4 +1216,63 @@ async fn add_my_vps_invite_alice_remove_offline_and_recover_without_either_compu
     )
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn an_offline_invitation_can_be_reused_and_connect_later_without_repeating_setup() {
+    let [laptop, alice, bob] = std::array::from_fn(|_| Computer(short_dir()));
+    laptop
+        .run(&["network", "create", "--yes", "--name", "Nordic news"])
+        .await;
+    let first = laptop.status().await;
+    let ticket = laptop.run(&["network", "invite"]).await;
+    laptop.run(&["peer", "stop"]).await;
+    let preview = alice.join(&ticket, &["--review"]).await;
+    let preview: serde_json::Value = serde_json::from_slice(&preview.stdout).unwrap();
+    assert_eq!(preview["name"], "Nordic news");
+    assert_eq!(preview["action"], "network");
+    assert!(preview["recommended"]["cpu_millicores"].is_number());
+    assert!(
+        !alice
+            .join(&ticket, &["--yes", "--reviewed", "changed"])
+            .await
+            .status
+            .success()
+    );
+    assert!(!peer_dir(alice.0.path()).exists());
+    let joined = alice
+        .join(
+            &ticket,
+            &[
+                "--yes",
+                "--reviewed",
+                preview["fingerprint"].as_str().unwrap(),
+            ],
+        )
+        .await;
+    assert!(joined.status.success());
+    assert!(
+        alice
+            .run(&["status"])
+            .await
+            .contains("Looking for other peers")
+    );
+    assert!(
+        bob.join(&ticket, &["--yes", "--no-start"])
+            .await
+            .status
+            .success()
+    );
+    let second = alice.status().await;
+    let third = bob.status().await;
+    for status in [&second, &third] {
+        assert_eq!(status["networkId"], first["networkId"]);
+        assert_ne!(status["fleetId"], first["fleetId"]);
+        assert_ne!(status["peerId"], first["peerId"]);
+    }
+    assert_ne!(second["fleetId"], third["fleetId"]);
+    assert_ne!(second["peerId"], third["peerId"]);
+    laptop.run(&["peer", "start"]).await;
+    alice.sees(first["peerId"].as_str().unwrap(), 5).await;
+    assert_eq!(alice.status().await["peerId"], second["peerId"]);
 }

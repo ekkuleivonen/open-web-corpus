@@ -59,7 +59,7 @@ proceed
 [ ! -e "$dest" ] && [ ! -L "$dest" ] || exit 26
 stage=$(mktemp -d "$data/.first-peer.XXXXXXXX")
 trap 'rm -rf "$stage"; if [ -n "${tmpbin:-}" ]; then rm -rf "$tmpbin"; fi' EXIT
-"$owc" --data "$stage" network create --no-start </dev/null >/dev/null || exit 27
+"$owc" --data "$stage" network create --yes --no-start </dev/null >/dev/null || exit 27
 status "$owc" "$stage"
 proceed
 mv -Tn "$stage/peer" "$dest"

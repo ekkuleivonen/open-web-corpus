@@ -50,7 +50,7 @@ class OriginalResponse(WorldTest):
     def test_an_independent_reader_can_seek_to_the_original_gzip_body_and_repeated_headers(self):
         peer = "laptop-1"
         url = "http://size.test/terms"
-        self.world.owc("open-1", "network", "create", "--max-age-seconds", "6")
+        self.world.owc("open-1", "network", "create", "--yes", "--max-age-seconds", "6")
         for _ in range(2):
             self.world.owc("open-1", "crawl", url, "--limit", "1")
         query = "SELECT count(DISTINCT crawl) AS n FROM captures"
@@ -69,7 +69,7 @@ class OriginalResponse(WorldTest):
         requests = self.world.requests()
         original = self.digest("open-1", "archive")
         ticket = self.world.owc("open-1", "network", "invite").strip()
-        self.world.owc(peer, "network", "join", ticket, "--no-start")
+        self.world.join(peer, ticket, "--no-start")
         run("docker", "exec", "-i", self.world.container(peer), "tee", "/root/.local/share/owc/peer/contribution.json",
             input='{"roles":["storage:archive","storage:index"]}')
         self.world.owc(peer, "peer", "start")
@@ -101,7 +101,7 @@ class OriginalResponse(WorldTest):
     def test_a_sealed_parsed_copy_answers_without_a_warc_but_not_without_coverage(self):
         alice, bob = "open-1", "laptop-1"
         root = "/root/.local/share/owc/peer"
-        self.world.owc(alice, "network", "create", "--max-age-seconds", "6")
+        self.world.owc(alice, "network", "create", "--yes", "--max-age-seconds", "6")
         for _ in range(2):
             self.world.owc(alice, "crawl", "http://size.test/terms", "--limit", "1")
         pending = self.wait_for("under_replicated", "parsed")
@@ -114,7 +114,7 @@ class OriginalResponse(WorldTest):
         self.assertTrue(all("<h2>Cancellation</h2>" in row for row in expected))
         requests = self.world.requests()
         ticket = self.world.owc(alice, "network", "invite").strip()
-        self.world.owc(bob, "network", "join", ticket, "--no-start")
+        self.world.join(bob, ticket, "--no-start")
         run("docker", "exec", "-i", self.world.container(bob), "tee", f"{root}/contribution.json",
             input='{"roles":["storage:index","compute:sql"]}')
         self.world.owc(bob, "peer", "start")
@@ -134,9 +134,9 @@ class OriginalResponse(WorldTest):
         a, b = "laptop-1", "open-1"
         url = "http://size.test/terms"
         root = "/root/.local/share/owc/peer"
-        self.world.owc(b, "network", "create", "--max-age-seconds", "20")
+        self.world.owc(b, "network", "create", "--yes", "--max-age-seconds", "20")
         ticket = self.world.owc(b, "network", "invite").strip()
-        self.world.owc(a, "network", "join", ticket, "--no-start")
+        self.world.join(a, ticket, "--no-start")
         run("docker", "exec", "-i", self.world.container(a), "tee", f"{root}/contribution.json", input='{"roles":["compute:sql","storage:index"]}')
         self.world.owc(a, "peer", "start")
         deadline = time.monotonic() + 30
@@ -172,11 +172,11 @@ class OriginalResponse(WorldTest):
     def test_sealed_repair_after_the_fetcher_and_site_are_gone(self):
         archive, fetcher = "open-1", "laptop-1"
         root = "/root/.local/share/owc/peer"
-        self.world.owc(archive, "network", "create", "--no-start", "--max-age-seconds", "2")
+        self.world.owc(archive, "network", "create", "--yes", "--no-start", "--max-age-seconds", "2")
         run("docker", "exec", "-i", self.world.container(archive), "tee", f"{root}/contribution.json", input='{"roles":["storage:archive"]}')
         self.world.owc(archive, "peer", "start")
         ticket = self.world.owc(archive, "network", "invite").strip()
-        self.world.owc(fetcher, "network", "join", ticket, "--no-start")
+        self.world.join(fetcher, ticket, "--no-start")
         run("docker", "exec", "-i", self.world.container(fetcher), "tee", f"{root}/contribution.json", input='{"roles":["storage:index"],"cpu_millicores":0}')
         self.world.owc(fetcher, "peer", "start")
         deadline = time.monotonic() + 40

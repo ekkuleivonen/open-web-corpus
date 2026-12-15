@@ -238,7 +238,7 @@ test("the desktop peer runs the list, activity, preview and editor SQL for a ref
   const owc = (...args) => execFileSync(process.env.OWC_TEST_PEER, ["--data", folder, ...args], {
     encoding: "utf8", timeout: 30000, env: { ...process.env, OWC_DIRECT_ONLY: "1" }, stdio: "pipe",
   });
-  owc("network", "create");
+  owc("network", "create", "--yes");
   t.after(() => {
     owc("peer", "stop");
     fs.rmSync(folder, { recursive: true });

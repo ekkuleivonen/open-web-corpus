@@ -454,7 +454,9 @@ async fn the_invited_target_counts_the_original_and_two_distinct_replicas() -> R
     .unwrap();
     let lookup = MemoryLookup::new();
     let a = Peer::new(&net, &lookup).await;
-    let invited = Network::join(&net.invite(&a.service.endpoint)).unwrap();
+    let invited = Network::join(&net.invite(&a.service.endpoint))
+        .unwrap()
+        .network;
     let b = Peer::new(&invited, &lookup).await;
     let c = Peer::new(&invited, &lookup).await;
     let segment = a.original(b"one capture");

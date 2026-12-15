@@ -1042,6 +1042,7 @@ async fn an_unconfirmed_crawl_checks_the_same_capture_instead_of_fetching_again(
     let ticket = client(b.path()).await.invite().await.unwrap();
     let alice = Network::join(&ticket)
         .unwrap()
+        .network
         .initialise(a.path())
         .unwrap()
         .peer;

@@ -11,6 +11,8 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+rustix = { version = "1", features = ["fs"] }
+rpassword = "7.5.5"
 rusqlite = { version = "0.44.0", default-features = false, features = ["backup", "bundled", "fallible_uint"] }
 tempfile = "3.27.0"
 anyhow = "1"

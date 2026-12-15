@@ -22,6 +22,9 @@ fn describe(info: &StatusInfo, copies: u8) -> String {
         format!("neighbours {}", info.neighbours.len()),
         format!("contribution {}", json!(info.contribution)),
     ]);
+    if info.neighbours.is_empty() {
+        lines.push("Looking for other peers".into());
+    }
     lines.push(format!("archive target {copies} including the original"));
     match &info.archives {
         Some(a) => lines.push(format!(
