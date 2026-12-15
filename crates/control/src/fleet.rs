@@ -98,6 +98,8 @@ pub struct Details {
     pub patterns: Vec<String>,
     #[n(10)]
     pub logs: Option<Vec<String>>,
+    #[n(11)]
+    pub stored_bytes: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, Serialize, Deserialize)]
@@ -110,4 +112,6 @@ pub enum Reply {
     Rejected,
     #[n(3)]
     Failed(#[n(0)] String),
+    #[n(4)]
+    UnsupportedProtocol,
 }

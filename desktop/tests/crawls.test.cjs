@@ -212,7 +212,7 @@ test("both activity lines share one selected interval and only peers in this fle
 test("Crawls starts with All crawls and never reports an incomplete lookup as no matches", () => {
   const { CrawlView, CrawlsScreen } = load("crawls-screen", {
     "@tanstack/react-query": { useQueryClient: () => ({}), useQuery: () => ({ data: { rows: [], incomplete: true } }) },
-    "@/features/peer/fleet": {},
+    "@/features/peer/fleet": { useKnownPeers: () => () => undefined },
     "@/app/session": {},
     "@/components/data-table": {},
     "@/components/layout/screen": { Screen: "main", EmptyState: "div", Inspector: "aside" },

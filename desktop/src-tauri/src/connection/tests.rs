@@ -514,6 +514,7 @@ async fn only_unreachable_members_allow_recovery_and_a_lost_edit_never_changes_t
     }
     for reply in [
         Reply::Rejected,
+        Reply::UnsupportedProtocol,
         Reply::Failed("busy".into()),
         Reply::Unreachable,
     ] {
@@ -530,6 +531,25 @@ async fn only_unreachable_members_allow_recovery_and_a_lost_edit_never_changes_t
         assert_eq!(result.is_ok(), reply == Reply::Unreachable);
     }
     let change = Operation::Rename(Profile::default());
+    for operation in [Operation::Inspect, change.clone()] {
+        let (result, ()) = tokio::join!(session.fleet(&member, operation.clone()), async {
+            let mut socket = fixture.reply(valid.clone()).await;
+            assert_eq!(
+                read_frame::<_, Request>(&mut socket).await.unwrap(),
+                Some(Request::fleet(member.peer_id.clone(), operation.clone()))
+            );
+            tokio::time::pause();
+            tokio::time::advance(Duration::from_secs(9)).await;
+            use tokio::io::AsyncReadExt;
+            assert_eq!(socket.read(&mut [0]).await.unwrap(), 0);
+            tokio::time::resume();
+        });
+        if operation == Operation::Inspect {
+            assert!(result.unwrap_err().contains("didn’t reply in time"));
+        } else {
+            assert_eq!(result.unwrap_err(), UNKNOWN);
+        }
+    }
     let (result, ()) = tokio::join!(session.fleet(&member, change.clone()), async {
         let mut socket = fixture.reply(valid.clone()).await;
         assert_eq!(

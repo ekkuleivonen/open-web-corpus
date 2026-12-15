@@ -76,6 +76,7 @@ impl Limits {
     pub(crate) fn edit(
         &mut self,
         recommended: &Contribution,
+        stored_bytes: u64,
         cpu: Limit,
         memory: Limit,
         storage: Limit,
@@ -83,14 +84,20 @@ impl Limits {
         for (field, limit, max) in [
             (&mut self.cpu_millicores, cpu, recommended.cpu_millicores),
             (&mut self.memory_bytes, memory, recommended.memory_bytes),
-            (&mut self.disk_bytes, storage, recommended.disk_bytes),
+            (
+                &mut self.disk_bytes,
+                storage,
+                recommended
+                    .disk_bytes
+                    .map(|n| n.saturating_add(stored_bytes)),
+            ),
         ] {
             *field = match limit {
                 Limit::Keep => continue,
                 Limit::Recommended => None,
-                Limit::At(value) if max.is_some_and(|max| value <= max) => Some(value),
+                Limit::At(value) if max.max(*field).is_some_and(|max| value <= max) => Some(value),
                 Limit::At(_) => {
-                    return Err("Choose a limit within the peer’s current recommendation.".into());
+                    return Err("That limit is too high. Check the peer’s current limits and recommendations.".into());
                 }
             };
         }
@@ -271,6 +278,32 @@ pub(crate) fn decode(bytes: &[u8]) -> Option<Contribution> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lowering_a_saved_limit_can_exceed_the_recommendation_and_storage_includes_existing_data() {
+        let gib = 1 << 30;
+        let capacity = Capacity {
+            cpu: Some(4000),
+            memory: Some(4 * gib),
+            disk: Some(40 * gib),
+        };
+        let mut limits = Limits {
+            memory_bytes: Some(3 * gib),
+            ..Limits::default()
+        };
+        let stored = 50 * gib;
+        let recommended = capacity.contribution(&Limits::default(), None);
+        let edit = |limits: &mut Limits, memory, disk| {
+            limits.edit(&recommended, stored, Limit::Keep, memory, disk)
+        };
+        edit(&mut limits, Limit::At(5 * gib / 2), Limit::At(60 * gib)).unwrap();
+        assert_eq!(limits.memory_bytes, Some(5 * gib / 2));
+        let actual = capacity.contribution(&limits.clone().after_storing(stored), None);
+        assert_eq!(actual.memory_bytes, Some(2 * gib));
+        assert_eq!(actual.disk_bytes, Some(10 * gib));
+        assert!(edit(&mut limits, Limit::At(3 * gib), Limit::Keep).is_err());
+        assert!(edit(&mut limits, Limit::Keep, Limit::At(70 * gib + 1)).is_err());
+    }
 
     #[test]
     fn only_the_limited_share_and_known_country_go_on_the_wire() {

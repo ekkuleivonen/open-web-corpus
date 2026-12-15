@@ -12,7 +12,7 @@ import { control, type PeerStatus, type Scope } from "@/lib/control";
 import { copyText, shortcut, showContextMenu } from "@/lib/native";
 import { formatNumber } from "@/lib/text";
 import { CrawlDetails, CrawlStatus, duration } from "./details";
-import { known } from "@/features/peer/fleet";
+import { useKnownPeers } from "@/features/peer/fleet";
 import { PeerNames, Timestamp } from "./display";
 import { changeHistory, type Crawl, type History, initialHistory, type SortKey, statuses } from "./history";
 import { historyQuery, useRequests } from "./queries";
@@ -31,12 +31,12 @@ export function CrawlView({ children }: { children: ReactNode }) {
 }
 
 export function CrawlsScreen() {
-  const client = useQueryClient();
+  const known = useKnownPeers(useQueryClient());
   const status = useStatus();
   if (!status.isSuccess || !status.data.peer) return null;
   const { generation, peer } = status.data;
   const scope = { generation, networkId: peer.networkId };
-  const name = (peerId: string) => known(client, { ...scope, fleetId: peer.fleetId, peerId })?.data?.profile.name;
+  const name = (peerId: string) => known({ ...scope, fleetId: peer.fleetId, peerId })?.data?.profile.name;
   return <PeerNames.Provider value={name}><Crawls peer={peer} scope={scope} /></PeerNames.Provider>;
 }
 

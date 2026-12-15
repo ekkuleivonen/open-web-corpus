@@ -146,5 +146,52 @@ test("a recovery action needs exhausted retries and a fresh failure after SSH, n
   assert.equal(inspectionState({ ...seen, dataUpdatedAt: 41 }, restart), "running");
   const stop = { at: 30, stopped: true };
   assert.equal(inspectionState(failed, stop), "stopped");
-  assert.equal(inspectionState({ ...failed, error: Error("wrong ID") }, stop), "rejected");
+  assert.equal(inspectionState({ ...failed, error: Error("busy") }, stop), "failed");
+});
+
+test("only a missing fleet protocol offers an update without a successful inspection", async () => {
+  const { RemoteControls } = loader({
+    "@tanstack/react-query": { useMutation: () => ({}) },
+    "@/features/network/queries": { useChoices: () => ({}) },
+    "@/lib/control": {},
+    "./fleet": load(() => assert.fail()),
+  })("@/features/peer/remote");
+  for (const [reply, expected] of [
+    ["UnsupportedProtocol", "unsupported"],
+    ["Rejected", "rejected"],
+    [{ Details: { peerId: "alice" } }, "rejected"],
+    [{ Failed: "The peer is busy." }, "failed"],
+  ]) {
+    const fleet = load(() => reply);
+    const error = await fleet.request(helsinki, "Inspect").catch((e) => e);
+    assert.equal(fleet.inspection(helsinki).retry(0, error), false);
+    const mode = fleet.inspectionState({ isError: true, error });
+    assert.equal(mode, expected);
+    const html = renderToStaticMarkup(createElement(RemoteControls, {
+      member: helsinki, name: "Helsinki", mode: mode === "failed" ? null : mode,
+    }));
+    assert.equal(html.includes("Update OWC"), expected === "unsupported");
+    assert.doesNotMatch(html, /Restart|Start peer|Stop peer/);
+  }
+});
+
+test("the editor can reduce a saved cap above the recommendation and includes existing storage", () => {
+  const { Editor, editedLimits } = loader({
+    "@/components/ui/dialog": Object.fromEntries(
+      ["Content", "Description", "Footer", "Header", "Title"].map((k) => ["Dialog" + k, "div"]),
+    ),
+  })("@/features/network/contribution");
+  const GiB = 2 ** 30;
+  const recommended = { cpu_millicores: 2000, memory_bytes: 2 * GiB, disk_bytes: 20 * GiB };
+  const limits = { memory_bytes: 3 * GiB };
+  const html = renderToStaticMarkup(createElement(Editor, {
+    name: "Nordic news", recommended, storedBytes: 50 * GiB, limits, save() {}, cancel() {},
+  }));
+  for (const [name, max] of [["memory_bytes", 3072], ["disk_bytes", 71680]]) {
+    const field = html.match(new RegExp(`<input[^>]*id="${name}"[^>]*>`))[0];
+    assert.match(field, new RegExp(`max="${max}"`));
+  }
+  const draft = new FormData();
+  draft.set("memory_bytes", "2048");
+  assert.equal(editedLimits(draft, recommended, limits).memory_bytes, 2 * GiB);
 });

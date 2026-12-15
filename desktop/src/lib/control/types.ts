@@ -116,6 +116,7 @@ export type PeerDetails = {
   profile: Profile;
   capacity: Amounts;
   available: Amounts;
+  storedBytes: number;
   limits: Amounts | null;
   recommended: Contribution;
   contribution: Contribution;
@@ -125,5 +126,5 @@ export type PeerDetails = {
 };
 export type Edit = Record<keyof Limits, "Keep" | "Recommended" | { At: number }>;
 export type Operation = "Inspect" | { Rename: Profile } | { Edit: Edit };
-export type FleetReply = { Details: PeerDetails } | "Unreachable" | "Rejected" | { Failed: string };
+export type FleetReply = { Details: PeerDetails } | "Unreachable" | "Rejected" | "UnsupportedProtocol" | { Failed: string };
 export type RemoteAction = "start" | "stop" | "restart" | "update";

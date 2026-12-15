@@ -17,7 +17,7 @@ import { fleetKey, rememberSSH, savedSSH } from "./fleet";
 type Props = {
   member: Member;
   name: string;
-  mode: "running" | "recovery" | "stopped" | "rejected" | null;
+  mode: "running" | "recovery" | "stopped" | "rejected" | "unsupported" | null;
   finished: (stopped: boolean) => void;
 };
 
@@ -51,9 +51,13 @@ export function RemoteControls({ member, name, mode, finished }: Props) {
     },
     onError: () => check.reset(),
   });
+  const withdrawn =
+    mode === "rejected" ||
+    (choice?.recovery && mode === "running") ||
+    (mode === "unsupported" && choice?.action !== "update");
   useEffect(() => {
-    if (!change.isPending && (mode === "rejected" || (choice?.recovery && mode === "running"))) choose(null);
-  }, [choice, mode, change.isPending]);
+    if (!change.isPending && withdrawn) choose(null);
+  }, [withdrawn, change.isPending]);
   const busy = check.isPending || change.isPending;
   const installed = check.data?.installed;
   const confirmedStopped = installed?.peer?.state === "stopped";
@@ -85,11 +89,12 @@ export function RemoteControls({ member, name, mode, finished }: Props) {
     <div className="flex flex-wrap gap-2">
       {mode && mode !== "rejected" && (
         <>
-          {recovery || stopped ? (
+          {(recovery || stopped) && (
             <Button variant="outline" size="sm" onClick={() => open(stopped ? "start" : "restart")}>
               {stopped ? "Start peer" : "Restart via SSH"}
             </Button>
-          ) : (
+          )}
+          {mode === "running" && (
             <>
               <Button variant="outline" size="sm" onClick={() => open("restart")}>
                 Restart peer
@@ -99,7 +104,7 @@ export function RemoteControls({ member, name, mode, finished }: Props) {
               </Button>
             </>
           )}
-          {(!recovery || stopped) && (
+          {!recovery && (
             <Button variant="outline" size="sm" onClick={() => open("update")}>
               Update OWC
             </Button>
@@ -156,7 +161,7 @@ export function RemoteControls({ member, name, mode, finished }: Props) {
                 </Button>
                 {!blocked && choice && (
                   <Button
-                    disabled={busy || !mode || mode === "rejected" || (choice.recovery && mode === "running")}
+                    disabled={busy || !mode || withdrawn}
                     onClick={() => change.mutate({ installed, action, recovery: choice.recovery })}
                   >
                     {busy ? "Working…" : labels[action]}
@@ -179,8 +184,12 @@ export function RemoteControls({ member, name, mode, finished }: Props) {
                 <Input name="ssh" defaultValue={check.variables?.ssh ?? ""} autoFocus required />
               </label>
               <label className="block">
-                Data folder (optional)
-                <Input name="data" defaultValue={check.variables?.data ?? ""} placeholder="~/.local/share/owc" />
+                Absolute data folder (optional)
+                <Input
+                  name="data"
+                  defaultValue={check.variables?.data ?? ""}
+                  placeholder="/home/alex/.local/share/owc"
+                />
               </label>
               <DialogFooter>
                 <Button type="button" variant="outline" onClick={() => choose(null)}>

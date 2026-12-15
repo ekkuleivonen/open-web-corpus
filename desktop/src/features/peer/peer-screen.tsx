@@ -15,7 +15,7 @@ import {
 } from "@/lib/control";
 import { copyText } from "@/lib/native";
 import { Details, PeerLabel, Rename } from "./details";
-import { type AfterSSH, fleetKey, inspection, inspectionState, known, members, request } from "./fleet";
+import { type AfterSSH, fleetKey, inspection, inspectionState, members, request, useKnownPeers } from "./fleet";
 import { RunPeerAction } from "./peer-action";
 import { useStatus } from "./queries";
 import { RemoteControls } from "./remote";
@@ -39,7 +39,7 @@ function Fleet({
   ids: string[];
   now: number;
 }) {
-  const client = useQueryClient();
+  const known = useKnownPeers(useQueryClient());
   const [picked, select] = useState(peer.peerId);
   const peerId = ids.includes(picked) ? picked : peer.peerId;
   const member = { generation: status.generation, networkId: peer.networkId, fleetId: peer.fleetId, peerId };
@@ -60,7 +60,7 @@ function Fleet({
       <div className="flex min-h-0 flex-1 text-[13px]">
         <nav aria-label="Peers in my fleet" className="w-1/3 max-w-72 shrink-0 space-y-1 overflow-y-auto p-2">
           {ids.map((id) => {
-            const cached = known(client, { ...member, peerId: id });
+            const cached = known({ ...member, peerId: id });
             const seen = cached?.dataUpdatedAt;
             return (
               <button
@@ -79,7 +79,7 @@ function Fleet({
                       Last seen <Timestamp value={new Date(seen).toISOString()} now={Math.max(now, seen)} />
                     </>
                   ) : (
-                    "Not seen yet"
+                    "No recent details"
                   )}
                 </span>
               </button>
@@ -130,7 +130,8 @@ function Selected({ member, query, now, network, connected, local }: Props) {
   const name = info?.profile.name || `${member.peerId.slice(0, 10)}…`;
   const state = inspectionState(query, afterSSH);
   const ready = state === "running" && !changing;
-  const mode = state === "checking" || state === "reconnecting" || changing ? null : state;
+  const mode =
+    state === "checking" || state === "reconnecting" || state === "failed" || changing ? null : state;
   return (
     <aside className="min-w-0 flex-1 overflow-auto border-l bg-panel" aria-label="Selected peer">
       <InspectorSection>
@@ -167,7 +168,9 @@ function Selected({ member, query, now, network, connected, local }: Props) {
               Couldn’t reach {name}.
             </p>
           )}
-          {state === "rejected" && <p>{String(query.error)}</p>}
+          {(state === "rejected" || state === "unsupported" || state === "failed") && (
+            <p>{query.error instanceof Error ? query.error.message : String(query.error)}</p>
+          )}
           {state === "reconnecting" && <p>SSH succeeded. Reconnecting…</p>}
           {state === "checking" && <p>{info ? "Reconnecting…" : "Connecting…"}</p>}
           {info && state !== "running" && (

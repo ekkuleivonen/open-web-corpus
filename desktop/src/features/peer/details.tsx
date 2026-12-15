@@ -137,7 +137,7 @@ export function Details({ info, save, network }: { info: PeerDetails; save?: Sav
           </table>
         </div>
         <p className="text-xs text-muted-foreground">
-          Contribution is what the peer can offer now, not usage or a reservation.
+          Contribution is what the peer makes available now, not usage or a reservation.
         </p>
         <p className="text-xs">Roles: {info.contribution.roles.join(", ") || "None"}</p>
         {info.limits ? (
@@ -166,6 +166,7 @@ export function Details({ info, save, network }: { info: PeerDetails; save?: Sav
               name={network}
               limits={draft.limits}
               recommended={draft.recommended}
+              storedBytes={draft.storedBytes}
               cancel={() => edit(null)}
               save={
                 save

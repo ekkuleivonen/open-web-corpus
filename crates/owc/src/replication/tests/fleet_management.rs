@@ -87,6 +87,12 @@ async fn non_neighbours_read_and_edit_the_selected_peer_only() -> Result<()> {
         profile
     );
     let info = details(&laptop, &server, edit(Limit::At(0))).await;
+    timeout(
+        Duration::from_secs(1),
+        server.service.limits_changed.notified(),
+    )
+    .await?;
+    assert_eq!(info.stored_bytes, server.service.used());
     assert_eq!(info.contribution.roles, ["compute:sql"]);
     assert_eq!(info.contribution.memory_bytes, Some(0));
     assert_eq!(info.limits.unwrap().disk_bytes, Some(17));
@@ -212,5 +218,27 @@ async fn an_interrupted_change_is_not_replayed_and_a_removed_server_cannot_answe
         server.service.manage(laptop.id(), Operation::Inspect).await,
         Reply::Rejected
     );
+    let server = server.restart(&net, &lookup).await;
+    assert_eq!(
+        server.service.manage(laptop.id(), rename("Removed")).await,
+        Reply::Rejected
+    );
+    assert!(!laptop.dir.path().join("peer-profile.json").exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_missing_fleet_protocol_is_not_a_rejected_identity() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let laptop = Peer::new(&net, &lookup).await;
+    let server = laptop.in_fleet(&net, &lookup).await?;
+    laptop
+        .service
+        .fleets
+        .admit(server.id(), server.service.fleets.own)?;
+    server.service.endpoint.set_alpns(vec![ALPN.to_vec()]);
+    let reply = laptop.service.manage(server.id(), Operation::Inspect).await;
+    assert_eq!(reply, Reply::UnsupportedProtocol);
     Ok(())
 }

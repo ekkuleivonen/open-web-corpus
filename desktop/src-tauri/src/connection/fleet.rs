@@ -32,11 +32,8 @@ impl Session {
     }
 
     pub async fn fleet(&self, member: &Member, operation: Operation) -> Result<Reply, String> {
-        let lost = if operation == Operation::Inspect {
-            CHANGED
-        } else {
-            UNKNOWN
-        };
+        let inspect = operation == Operation::Inspect;
+        let lost = if inspect { CHANGED } else { UNKNOWN };
         self.until_closed(
             async {
                 let client = self.member(member).await?;
@@ -45,7 +42,13 @@ impl Session {
                     client.fleet(member.peer_id.clone(), operation),
                 )
                 .await
-                .map_err(|_| lost)?
+                .map_err(|_| {
+                    if inspect {
+                        "The connected peer didn’t reply in time."
+                    } else {
+                        UNKNOWN
+                    }
+                })?
                 .map_err(|_| lost)?;
                 if let Reply::Details(info) = &reply
                     && info.peer_id != member.peer_id

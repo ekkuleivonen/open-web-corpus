@@ -95,7 +95,8 @@ export function editedLimits(form: FormData, recommended: Contribution, saved: L
       next[key] = previous;
       continue;
     }
-    if (amount === null || amount === "" || (max != null && Number(amount) === Math.floor(max / scale))) continue;
+    if (amount === null || amount === "") continue;
+    if (max != null && (previous == null || previous <= max) && Number(amount) === Math.floor(max / scale)) continue;
     next[key] = Number(amount) * scale;
   }
   return next;
@@ -113,12 +114,17 @@ export function changes(saved: Limits, next: Limits): Edit {
 
 export function Editor({
   name,
-  recommended,
+  recommended: contribution,
+  storedBytes = 0,
   limits,
   save,
   cancel,
-}: Omit<Props, "save"> & { save?: Props["save"]; cancel: () => void }) {
+}: Omit<Props, "save"> & { storedBytes?: number; save?: Props["save"]; cancel: () => void }) {
   const [reset, restore] = useState(0);
+  const recommended = {
+    ...contribution,
+    disk_bytes: contribution.disk_bytes == null ? null : contribution.disk_bytes + storedBytes,
+  };
   return (
     <DialogContent className="max-h-[calc(100vh-5rem)] overflow-y-auto">
       <DialogHeader>
@@ -143,6 +149,13 @@ export function Editor({
             limit={reset ? undefined : limits[field.key]}
           />
         ))}
+        {storedBytes > 0 && (
+          <p className="text-xs text-muted-foreground">
+            The storage limit includes{" "}
+            {(storedBytes / 2 ** 20).toLocaleString(undefined, { maximumFractionDigits: 1 })} MiB already stored.
+            Lowering it won’t delete data.
+          </p>
+        )}
         {!save && <p role="status">Wait for a fresh reply before saving.</p>}
         <DialogFooter>
           <Button className="mr-auto" variant="link" type="button" onClick={() => restore(reset + 1)}>
@@ -168,7 +181,8 @@ function Amount({
   limit?: number | null;
 }) {
   const { key, label, unit, scale } = field;
-  const max = recommended == null ? undefined : Math.floor(recommended / scale);
+  const max =
+    recommended == null && limit == null ? undefined : Math.floor(Math.max(recommended ?? 0, limit ?? 0) / scale);
   const [value, setValue] = useState(String(limit == null ? (max ?? "") : Math.floor(limit / scale)));
   return (
     <div className="space-y-1.5 text-sm">
@@ -199,11 +213,7 @@ function Amount({
           type="number"
           required={max != null}
           min={0}
-          max={
-            limit != null && value === String(Math.floor(limit / scale))
-              ? undefined
-              : (max ?? Math.floor(Number.MAX_SAFE_INTEGER / scale))
-          }
+          max={max ?? Math.floor(Number.MAX_SAFE_INTEGER / scale)}
           step={1}
           value={value}
           onChange={(e) => setValue(e.target.value)}

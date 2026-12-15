@@ -6,7 +6,10 @@ use std::{
 use anyhow::{Result, ensure};
 use iroh::{
     EndpointId,
-    endpoint::{ConnectError, ConnectWithOptsError, ConnectingError, Connection, ConnectionError},
+    endpoint::{
+        ConnectError, ConnectWithOptsError, ConnectingError, Connection, ConnectionError,
+        TransportErrorCode,
+    },
     protocol::{AcceptError, ProtocolHandler},
 };
 use owc_control::fleet::{Details, Operation, Profile, Reply};
@@ -18,6 +21,7 @@ use super::{
 };
 
 pub(crate) const ALPN: &[u8] = b"owc/fleet/1";
+const NO_APPLICATION_PROTOCOL: u8 = 120;
 const REQUEST_BYTES: usize = 1024;
 const DEADLINE: Duration = Duration::from_secs(4);
 const LOST: &str = "The reply was lost. Check the peer before making another change.";
@@ -81,20 +85,28 @@ impl Replication {
         let request = async {
             let conn = match self.endpoint.connect(addr, ALPN).await {
                 Ok(conn) if conn.remote_id() == peer => conn,
-                Err(
-                    ConnectError::Connect {
-                        source: ConnectWithOptsError::NoAddress { .. },
-                        ..
-                    }
-                    | ConnectError::Connecting {
-                        source:
-                            ConnectingError::ConnectionError {
-                                source: ConnectionError::Reset | ConnectionError::TimedOut,
-                                ..
-                            },
-                        ..
-                    },
-                ) => return Ok(Reply::Unreachable),
+                Err(ConnectError::Connect {
+                    source: ConnectWithOptsError::NoAddress { .. },
+                    ..
+                }) => return Ok(Reply::Unreachable),
+                Err(ConnectError::Connecting {
+                    source: ConnectingError::ConnectionError { source, .. },
+                    ..
+                }) => {
+                    return Ok(match source {
+                        ConnectionError::Reset | ConnectionError::TimedOut => Reply::Unreachable,
+                        ConnectionError::ConnectionClosed(close)
+                            if close.error_code
+                                == TransportErrorCode::crypto(NO_APPLICATION_PROTOCOL) =>
+                        {
+                            Reply::UnsupportedProtocol
+                        }
+                        ConnectionError::ConnectionClosed(_) => Reply::Failed(
+                            "The connection closed before the fleet could be verified.".into(),
+                        ),
+                        _ => Reply::Rejected,
+                    });
+                }
                 _ => return Ok(Reply::Rejected),
             };
             let (mut tx, mut rx) = conn.open_bi().await?;
@@ -158,6 +170,7 @@ impl Replication {
         let profile = self.dir.join("peer-profile.json");
         let measured = Capacity::measure(&self.dir);
         let recommended = measured.contribution(&Limits::default(), None);
+        let stored_bytes = self.used();
         let (profile, limits) = self.fleets.while_member(peer, || {
             match operation {
                 Operation::Inspect => (),
@@ -176,7 +189,13 @@ impl Replication {
                     disk_bytes,
                 } => {
                     let mut limits = Limits::read(&self.dir).map_err(|_| SETTINGS)?;
-                    limits.edit(&recommended, cpu_millicores, memory_bytes, disk_bytes)?;
+                    limits.edit(
+                        &recommended,
+                        stored_bytes,
+                        cpu_millicores,
+                        memory_bytes,
+                        disk_bytes,
+                    )?;
                     disk::save(&self.dir.join("contribution.json"), &limits)
                         .map_err(|_| SETTINGS)?;
                     self.limits_changed.notify_one();
@@ -190,7 +209,7 @@ impl Replication {
         })?;
         let contribution = limits
             .clone()
-            .map(|l| measured.contribution(&l.after_storing(self.used()), None))
+            .map(|l| measured.contribution(&l.after_storing(stored_bytes), None))
             .unwrap_or_default();
         let (capacity, available) = measured.readings(&self.dir);
         let logs = owc_logs::recent(&self.dir, 20).ok().map(|entries| {
@@ -220,6 +239,7 @@ impl Replication {
                 .map(|p| p.chars().take(512).collect())
                 .collect(),
             logs,
+            stored_bytes,
         })
     }
 }

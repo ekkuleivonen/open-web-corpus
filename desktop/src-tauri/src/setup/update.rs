@@ -70,7 +70,10 @@ impl Installation {
 
 fn open(command: Command, action: &str, data: Option<&str>) -> Result<Remote, String> {
     if data.is_some_and(|path| !path.starts_with('/') || path.chars().any(char::is_control)) {
-        return Err(MANUAL.into());
+        return Err(
+            "Enter an absolute data folder starting with /, or leave it blank for the default."
+                .into(),
+        );
     }
     let data = quote(data.unwrap_or_default());
     let body = with_installer(include_str!("update.sh"));
@@ -240,7 +243,7 @@ fn target(installation: &Installation, member: &Member) -> Result<(), String> {
         return Err("This is not the selected peer, network and fleet. Nothing changed.".into());
     }
     if peer.state == PeerState::Unresponsive {
-        return Err(MANUAL.into());
+        return Err("SSH reached the computer, but OWC could not verify the running peer. Check owc status on that computer. Nothing changed.".into());
     }
     Ok(())
 }

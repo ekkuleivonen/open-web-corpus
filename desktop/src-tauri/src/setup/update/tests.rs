@@ -161,6 +161,19 @@ async fn check_identity_and_boot_before_a_single_restart_and_leave_a_stopped_pee
         peer_id: "cd".repeat(32),
     };
     target(&installed, &member).unwrap();
+    assert!(
+        inspect_at(linux.command(), "helsinki", Some("~/.local/share/owc"))
+            .await
+            .unwrap_err()
+            .contains("absolute")
+    );
+    let mut unresponsive = installed.clone();
+    unresponsive.peer.as_mut().unwrap().state = PeerState::Unresponsive;
+    assert!(
+        target(&unresponsive, &member)
+            .unwrap_err()
+            .contains("Check owc status")
+    );
     for field in ["peerId", "networkId", "fleetId"] {
         let mut changed = serde_json::to_value(&installed).unwrap();
         changed["peer"][field] = "ab".repeat(32).into();
@@ -382,12 +395,22 @@ exec sh -c "$3""#,
         matches!(manage(edit).await,Reply::Details(d) if d.contribution.memory_bytes == Some(0))
     );
     timeout(Duration::from_secs(5), async {
-        while other().await.contribution.memory_bytes != Some(0) {
+        while client()
+            .await
+            .status()
+            .await
+            .unwrap()
+            .neighbours
+            .get(&id)
+            .and_then(|info| info.as_ref()?.memory_bytes)
+            != Some(0)
+        {
             tokio::task::yield_now().await;
         }
     })
     .await
     .unwrap();
+    assert_eq!(other().await.contribution.memory_bytes, Some(0));
     let command = || {
         let mut command = linux.command();
         command.env("RELEASE", &cli);
