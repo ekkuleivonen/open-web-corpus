@@ -231,3 +231,32 @@ test("Crawls starts with All crawls and never reports an incomplete lookup as no
   assert.match(screen, /Incomplete lookup/);
   assert.doesNotMatch(screen, /No crawls match/);
 });
+
+test("the desktop peer runs the list, activity, preview and editor SQL for a refused capture", { skip: !process.env.OWC_TEST_PEER }, (t) => {
+  const { execFileSync } = require("node:child_process");
+  const folder = fs.mkdtempSync("/tmp/owc-");
+  const owc = (...args) => execFileSync(process.env.OWC_TEST_PEER, ["--data", folder, ...args], {
+    encoding: "utf8", timeout: 30000, env: { ...process.env, OWC_DIRECT_ONLY: "1" }, stdio: "pipe",
+  });
+  owc("network", "create");
+  t.after(() => {
+    owc("peer", "stop");
+    fs.rmSync(folder, { recursive: true });
+  });
+  owc("crawl", "https://127.0.0.1/*", "--limit", "1");
+  const { fleetId, peerId } = JSON.parse(owc("status", "--json")).peer;
+  const list = historySql({ ...initialHistory, mine: true, pattern: "127.0", status: "completed", sort: { key: "duration", descending: true } }, fleetId);
+  const deadline = Date.now() + 15000;
+  let id;
+  do {
+    id = owc("sql", list).match(/^([0-9a-f]+p\d+)\s+https:/m)?.[1];
+  } while (!id && Date.now() < deadline);
+  assert.ok(id, "expected the refused capture to finish indexing");
+  assert.ok(owc("sql", historySql(initialHistory, fleetId)).includes(id));
+  const group = owc("sql", activitySql(id)).split("\n")[1].trim().split(/\s+/);
+  assert.deepEqual(group.slice(2, 8), ["0", peerId, fleetId, "1", "1", "1"]);
+  for (const preview of [true, false]) {
+    const sql = capturesSql(id, { outcome: "No response", flagged: true }, preview);
+    assert.match(owc("sql", sql), /https:\/\/127\.0\.0\.1\/\s+NULL\s+\["refused"\]/);
+  }
+});
