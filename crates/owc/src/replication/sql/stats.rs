@@ -2,15 +2,23 @@ use super::Budget;
 #[cfg(test)]
 use iroh::EndpointId;
 use owc_control::protocol::SqlStats;
-use owc_query::{QueryLimits, distributed::Cost};
+use owc_query::{
+    QueryLimits,
+    distributed::{Cost, Operations},
+};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use tokio::{sync::Semaphore, time::Instant};
 
-const OPTIMISER: u8 = 1;
+const OPTIMISER: u8 = 2;
 pub(super) const CAPACITY: usize = 2;
 
-type Key = (&'static str, &'static str, &'static str);
+type Key = (
+    &'static str,
+    &'static str,
+    &'static str,
+    Option<&'static str>,
+);
 type Statistics = Arc<Mutex<BTreeMap<Key, SqlStats>>>;
 
 fn bucket(stats: &mut BTreeMap<Key, SqlStats>, key: Key) -> &mut SqlStats {
@@ -19,6 +27,7 @@ fn bucket(stats: &mut BTreeMap<Key, SqlStats>, key: Key) -> &mut SqlStats {
         role: key.0.into(),
         pattern: key.1.into(),
         outcome: key.2.into(),
+        limiting_resource: key.3.map(String::from),
         ..Default::default()
     })
 }
@@ -81,13 +90,15 @@ pub(super) struct Report {
     pub(super) workers: usize,
     pub(super) rows: usize,
     pub(super) costs: Vec<Cost>,
+    pub(super) operations: Operations,
+    resource: Option<&'static str>,
 }
 
 impl Service {
     pub(super) fn refused(&self, pattern: &'static str) {
         bucket(
             &mut self.statistics.lock().unwrap(),
-            ("holder", pattern, "failed"),
+            ("holder", pattern, "failed", None),
         )
         .calls += 1;
     }
@@ -105,23 +116,72 @@ impl Service {
             workers: 0,
             rows: 0,
             costs: vec![],
+            operations: Operations::new(),
+            resource: None,
         }
+    }
+}
+
+impl Report {
+    pub(super) fn failed(&mut self, error: &str) {
+        self.outcome = "failed";
+        self.resource = if error.contains("transfer limit") {
+            Some("transfer")
+        } else if error.contains("time limit") || error.contains("the query took more than") {
+            Some("time")
+        } else if error.contains("memory limit") || error.contains(" of memory,") {
+            Some("memory")
+        } else if error.contains("temporary storage limit")
+            || error.contains("of temporary disk space")
+        {
+            Some("scratch")
+        } else if error.contains("message limit") {
+            Some("message")
+        } else if error.contains("the answer is more than") || error.contains("row needs a frame") {
+            Some("output")
+        } else if error.contains("input stream limit") {
+            Some("streams")
+        } else if error.contains("crawl key limit") {
+            Some("crawl_keys")
+        } else if error.contains("SQL request limit") {
+            Some("request")
+        } else if error.contains("SQL worker limit") {
+            Some("workers")
+        } else if error.contains("lookup limit") || error.contains("discovery exceeded its limit") {
+            Some("discovery")
+        } else {
+            None
+        };
     }
 }
 
 impl Drop for Report {
     fn drop(&mut self) {
         let t = self.budget.traffic();
-        let outcome = if t.exhausted {
-            "limit"
-        } else {
-            self.costs
-                .iter()
-                .find_map(Cost::failure)
-                .unwrap_or(self.outcome)
-        };
+        if t.exhausted {
+            self.resource = Some("transfer");
+        } else if let Some(reason) = self.costs.iter().find_map(Cost::failure) {
+            if reason == "failed" {
+                self.outcome = "failed";
+            } else {
+                self.resource = Some(reason);
+            }
+        }
+        if self.resource.is_some() {
+            self.outcome = "limit";
+        }
         let mut stats = self.statistics.lock().unwrap();
-        let entry = bucket(&mut stats, (self.role, self.pattern, outcome));
+        let entry = bucket(
+            &mut stats,
+            (self.role, self.pattern, self.outcome, self.resource),
+        );
+        for (&operation, &n) in &self.operations {
+            *entry
+                .operations
+                .get_or_insert_default()
+                .entry(operation.into())
+                .or_default() += n;
+        }
         entry.calls += 1;
         entry.workers += self.workers as u64;
         entry.sent_bytes += t.sent as u64;

@@ -801,7 +801,15 @@ async fn send_rows(
         Ok(())
     })
     .await
-    .unwrap_or_else(|_| Err(Some(limits.time_exceeded())));
+    .unwrap_or_else(|_| Err(Some(limits.time_exceeded())))
+    .map_err(|error: Option<String>| {
+        error.map(|mut message| {
+            if !message.ends_with("discard partial rows") {
+                message.push_str("; discard partial rows");
+            }
+            message
+        })
+    });
     running.finish(&result);
     result.map(|()| running.status)
 }

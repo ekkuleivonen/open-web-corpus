@@ -96,15 +96,15 @@ fn flight_batches(batch: RecordBatch, out: &mut Vec<RecordBatch>) -> Result<()> 
 
 fn worker_error(error: DataFusionError, failure: &OnceLock<&'static str>) -> DataFusionError {
     let (outcome, message) = match error.find_root() {
-        DataFusionError::ResourcesExhausted(_) => ("limit", "worker SQL memory limit exceeded"),
         _ if error
             .to_string()
             .contains("datafusion.runtime.max_temp_directory_size") =>
         {
-            ("limit", "worker SQL temporary storage limit exceeded")
+            ("scratch", "worker SQL temporary storage limit exceeded")
         }
+        DataFusionError::ResourcesExhausted(_) => ("memory", "worker SQL memory limit exceeded"),
         DataFusionError::Execution(s) if s == "SQL row exceeds the worker message limit" => {
-            ("limit", "SQL row exceeds the worker message limit")
+            ("message", "SQL row exceeds the worker message limit")
         }
         _ => (
             "failed",

@@ -53,8 +53,7 @@ fn check_summaries(known: &BTreeSet<&str>, required: &[String]) -> Result<()> {
 async fn required_crawls(
     parts: Vec<PartFiles>,
     guard: &Arc<ReaderGuard>,
-    deadline: Instant,
-) -> Result<(Vec<PartFiles>, Vec<String>)> {
+) -> Result<Option<(Vec<PartFiles>, Vec<String>)>> {
     let guard = guard.clone();
     let (cancel, _running) = tokio::sync::oneshot::channel::<()>();
     tokio::task::spawn_blocking(move || {
@@ -64,29 +63,27 @@ async fn required_crawls(
             for of in &files.archives {
                 let mut records = Records::open(&files.part, &of.archive, Bodies::None)?;
                 while let Some(row) = records.read()? {
-                    ensure!(
-                        !cancel.is_closed() && Instant::now() < deadline,
-                        "SQL time limit exceeded"
-                    );
+                    ensure!(!cancel.is_closed(), "SQL cancelled");
                     let id = row.record.crawl;
-                    if id.len() > 64 || id.chars().any(char::is_control) {
-                        return Err(std::io::Error::other("invalid crawl ID").into());
-                    }
-                    keys.insert(id);
                     ensure!(
-                        keys.len() <= MAX_METADATA / 128,
-                        "SQL crawl key limit exceeded"
+                        id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric()),
+                        "invalid crawl ID"
                     );
+                    keys.insert(id);
+                    if keys.len() > MAX_METADATA / 128 {
+                        return Ok(None);
+                    }
                 }
             }
         }
-        Ok((parts, keys.into_iter().collect()))
+        Ok(Some((parts, keys.into_iter().collect())))
     })
     .await?
 }
 
 fn pattern(fragments: &[Fragment]) -> &'static str {
     match fragments {
+        [] => "coverage",
         [one] => one.pattern(),
         _ => "multiple",
     }
@@ -134,10 +131,11 @@ impl Running {
             Some(reason) = failures.next() => Err(worker_error(reason).into()),
             rows = self.answer.next_rows() => rows.transpose(),
         };
+        let closed = self.remotes.iter().find_map(|r| r.conn.close_reason());
         if self.report.budget.traffic().exhausted {
             return Err("coordinator SQL transfer limit exceeded; discard partial rows".into());
         }
-        if let Some(reason) = self.remotes.iter().find_map(|r| r.conn.close_reason()) {
+        if let Some(reason) = closed {
             return Err(format!("{}; discard partial rows", worker_error(reason)));
         }
         let rows = result.map_err(|e| format!("{e}; discard partial rows"))?;
@@ -147,12 +145,11 @@ impl Running {
         Ok(rows)
     }
     pub(crate) fn finish(&mut self, result: &Result<(), Option<String>>) {
-        self.report.outcome = match result {
-            Ok(()) => "success",
-            Err(None) => "cancelled",
-            Err(Some(e)) if e.contains("limit") || e.contains("more than") => "limit",
-            Err(_) => "failed",
-        };
+        match result {
+            Ok(()) => self.report.outcome = "success",
+            Err(None) => self.report.outcome = "cancelled",
+            Err(Some(e)) => self.report.failed(e),
+        }
         for remote in &mut self.remotes {
             remote.completed = result.is_ok();
         }
@@ -205,16 +202,13 @@ impl Replication {
                 } else {
                     format!("{e:#}")
                 };
-                report.outcome = if error.contains("limit") {
-                    "limit"
-                } else {
-                    "failed"
-                };
+                report.failed(&error);
                 Err(error)
             }
             Err(_) => {
-                report.outcome = "limit";
-                Err(limits.time_exceeded())
+                let error = limits.time_exceeded();
+                report.failed(&error);
+                Err(error)
             }
         }
     }
@@ -333,7 +327,9 @@ impl Replication {
                 .open_assigned(local, Some(&coverage), &guard, deadline.into_std())
                 .await?;
             if let Some(keys) = &keys {
-                let (parts, required) = required_crawls(parts, &guard, deadline).await?;
+                let (parts, required) = required_crawls(parts, &guard)
+                    .await?
+                    .context("SQL crawl key limit exceeded")?;
                 check_summaries(keys, &required)?;
                 parts
             } else {
@@ -351,8 +347,9 @@ impl Replication {
         ensure!(work.len() <= CONTACTS, "SQL worker limit exceeded");
         let plan = question.distribute(summaries).map_err(anyhow::Error::msg)?;
         report.pattern = pattern(&plan.fragments);
+        report.operations = plan.operations.clone();
         report.workers = work.len();
-        let local = if parts.is_empty() {
+        let local = if parts.is_empty() || plan.fragments.is_empty() {
             None
         } else {
             let holder = plan
@@ -382,7 +379,8 @@ impl Replication {
             ));
         }
         let remotes = try_join_all(jobs).await?;
-        let (sessions, channels) = remotes.into_iter().unzip();
+        let (sessions, channels): (Vec<_>, Vec<_>) = remotes.into_iter().unzip();
+        let channels = channels.into_iter().flatten().collect();
         let answer = plan
             .execute(channels, local, limits, deadline, guard)
             .await
@@ -399,8 +397,9 @@ impl Replication {
         budget: Arc<Budget>,
         buffer: usize,
         keys: Option<&BTreeSet<&str>>,
-    ) -> Result<(Remote, (Url, BoxCloneSyncChannel))> {
+    ) -> Result<(Remote, Option<(Url, BoxCloneSyncChannel)>)> {
         let url = target(addr.id);
+        let coverage_only = matches!(&request, Request::SqlV2(job) if job.fragments.is_empty());
         let (conn, mut reply) = self
             .begin(addr, &request)
             .await
@@ -430,9 +429,12 @@ impl Replication {
                 "worker refused SQL: check permission, capacity and supported operations"
             ),
         }
+        if coverage_only {
+            return Ok((remote, None));
+        }
         let wire = Wire(remote.conn.open_bi().await?, budget, remote.conn.clone());
         let channel = grpc::channel(wire, buffer).await?;
-        Ok((remote, (url, channel)))
+        Ok((remote, Some((url, channel))))
     }
 
     pub(super) fn worker_limits(&self) -> Result<QueryLimits> {
@@ -489,25 +491,31 @@ impl Replication {
                     .await
                     .map_err(|_| Reply::Stale)?;
                 let (parts, reply) = if job.check_crawls {
-                    let (parts, crawls) =
-                        required_crawls(parts, &guard, deadline)
-                            .await
-                            .map_err(|error| match error.downcast_ref::<std::io::Error>() {
-                                Some(_) => Reply::Stale,
-                                None => Reply::SqlInputLimit,
-                            })?;
+                    let (parts, crawls) = required_crawls(parts, &guard)
+                        .await
+                        .map_err(|_| Reply::Stale)?
+                        .ok_or(Reply::SqlInputLimit)?;
                     (parts, Reply::SqlCrawls(crawls))
                 } else {
                     (parts, Reply::Ready)
                 };
-                let holder = distributed::holder(&job.fragments, parts, limits, &guard)
-                    .await
-                    .map_err(|_| Reply::Refused)?;
+                let holder = if job.fragments.is_empty() {
+                    None
+                } else {
+                    Some(
+                        distributed::holder(&job.fragments, parts, limits, &guard)
+                            .await
+                            .map_err(|_| Reply::Refused)?,
+                    )
+                };
                 Ok::<_, Reply>((holder, reply))
             };
             let (holder, ready) = match prepare.await {
                 Ok(prepared) => prepared,
                 Err(reply) => {
+                    if matches!(reply, Reply::SqlInputLimit) {
+                        report.failed("worker SQL crawl key limit exceeded");
+                    }
                     report
                         .budget
                         .charge(serde_json::to_vec(&reply)?.len(), true)?;
@@ -516,32 +524,34 @@ impl Replication {
                     anyhow::bail!("SQL task rejected")
                 }
             };
-            #[cfg(test)]
-            self.sql
-                .plans
-                .lock()
-                .unwrap()
-                .extend(holder.costs.iter().map(distributed::Cost::display));
-            report.costs.extend(holder.costs);
             report
                 .budget
                 .charge(serde_json::to_vec(&ready)?.len(), true)?;
             send(&mut tx, &ready).await?;
-            let wire = Wire(
-                timeout(HANDSHAKE, conn.accept_bi()).await??,
-                report.budget.clone(),
-                conn.clone(),
-            );
-            grpc::serve(
-                wire,
-                holder.worker,
-                target(self.endpoint.id()).to_string(),
-                job.fragments.len(),
-            )
-            .await?;
+            if let Some(holder) = holder {
+                #[cfg(test)]
+                self.sql
+                    .plans
+                    .lock()
+                    .unwrap()
+                    .extend(holder.costs.iter().map(distributed::Cost::display));
+                report.costs.extend(holder.costs);
+                report.operations = holder.operations;
+                let wire = Wire(
+                    timeout(HANDSHAKE, conn.accept_bi()).await??,
+                    report.budget.clone(),
+                    conn.clone(),
+                );
+                grpc::serve(
+                    wire,
+                    holder.worker,
+                    target(self.endpoint.id()).to_string(),
+                    job.fragments.len(),
+                )
+                .await?;
+            }
             std::future::pending::<Result<()>>().await
         };
-        tokio::pin!(run);
         let result = tokio::select! {
             biased;
             _ = budget.exceeded.notified() => Ok(()),
@@ -551,13 +561,13 @@ impl Replication {
                 }
                 Ok(())
             }
-            result = timeout_at(deadline, &mut run) => match result {
+            result = timeout_at(deadline, run) => match result {
                 Ok(result) => {
                     report.outcome = "failed";
                     result
                 }
                 Err(_) => {
-                    report.outcome = "limit";
+                    report.failed("worker SQL time limit exceeded");
                     conn.close(3u8.into(), b"SQL time limit");
                     Ok(())
                 }

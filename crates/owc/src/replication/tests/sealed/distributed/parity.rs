@@ -1,5 +1,9 @@
 use super::*;
 use crate::query_cases::{FETCHES, QUESTIONS, UNSEALED, record};
+use owc_crawl::{
+    file::{CrawlFile, State},
+    index::{Index, Phase},
+};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn saved_questions_match_local_answers_with_split_url_histories() -> Result<()> {
@@ -28,28 +32,35 @@ async fn saved_questions_match_local_answers_with_split_url_histories() -> Resul
         "SELECT url FROM captures UNION ALL SELECT url FROM captures",
         "SELECT a.url, b.url FROM captures a JOIN captures b ON a.crawl=b.crawl WHERE a.site='example.com' AND b.site='example.org'",
         "SELECT count(*) FROM datafusion.public.captures",
+        "WITH history AS (SELECT url AS capture_id, observed_at FROM captures) SELECT a.observed_at, b.observed_at FROM history a JOIN history b USING (capture_id)",
         "SELECT count(*) FROM captures WHERE byte_length > (SELECT avg(byte_length) FROM captures)",
     ];
-    for &sql in QUESTIONS.iter().chain(&extra) {
+    for (i, &sql) in QUESTIONS.iter().chain(&extra).enumerate() {
+        if i == QUESTIONS.len() {
+            println!(
+                "saved suite: {}",
+                serde_json::to_string(&reader.service.sql_status())?
+            );
+        }
         println!("{sql}");
         let run = start(&reader, sql).await?;
+        let answer = local_answer(&[&first, &second], sql).await?;
+        assert_eq!(run.answer.columns, answer.columns, "{sql}");
         let (found, _) = collect(run).await?;
-        let local = reference(&[&first, &second], sql).await?;
+        let local = rows(answer).await;
         if sql.contains("ORDER BY") {
             assert_eq!(found, local, "{sql}");
         } else {
             assert_eq!(sorted(found), sorted(local), "{sql}");
         }
     }
+    let repeated = ["SELECT url FROM captures"; 33].join(" UNION ALL ");
+    let before = first.service.sql.plans.lock().unwrap().len();
+    fails(&reader, &repeated, "SQL input stream limit").await;
+    assert_eq!(first.service.sql.plans.lock().unwrap().len(), before);
     assert!(owc_store::snapshot(reader.dir.path())?.is_empty());
-    println!("{:?}", reader.service.sql_status());
     Ok(())
 }
-
-use owc_crawl::{
-    file::{CrawlFile, State},
-    index::{Index, Phase},
-};
 
 fn crawl(id: &str, site: &str) -> CrawlFile {
     CrawlFile {
@@ -148,7 +159,10 @@ async fn text_stays_with_the_visits_in_either_join_order_and_summaries_match_cov
     db.confirmed("1p1", &visits[..2])?;
     db.phase("1p1", Phase::Finished, None, None)?;
     let query = "SELECT c.capture_id, c.url, c.crawl, r.status FROM captures c JOIN documents d USING (capture_id) JOIN crawls r USING (crawl) WHERE c.site = 'books.test' AND d.text LIKE '%silver lighthouse%'";
-    fails(&reader, query, "missing required crawl summary").await;
+    let no_rows = format!("{query} LIMIT 0");
+    for sql in [query, &no_rows] {
+        fails(&reader, sql, "missing required crawl summary").await;
+    }
     db.start(&crawl("2p2", site), index.id(), binding)?;
     db.append(
         "2p2",
@@ -202,9 +216,10 @@ async fn text_stays_with_the_visits_in_either_join_order_and_summaries_match_cov
             )
             .await
             .map_err(anyhow::Error::msg)?;
+            let run = start(&reader, &sql).await?;
+            assert_eq!(run.answer.columns, local.columns, "{sql}");
             let expected = rows(local).await;
             assert_eq!(expected.len(), n);
-            let run = start(&reader, &sql).await?;
             assert_eq!(run.status, coverage);
             assert_eq!(run.workers().len(), 2);
             assert!(!run.workers().contains(&other.id()));
@@ -232,8 +247,49 @@ async fn text_stays_with_the_visits_in_either_join_order_and_summaries_match_cov
         collect(start(&reader, nullable).await?).await?.0,
         [vec![Value::Text(owc_store::hex(&visits[4])), Value::Null]]
     );
-    let no_rows = format!("{query} LIMIT 0");
-    assert!(collect(start(&reader, &no_rows).await?).await?.0.is_empty());
+    for sql in [no_rows, format!("{query} AND FALSE")] {
+        let run = start(&reader, &sql).await?;
+        assert_eq!(run.status, coverage);
+        assert!(collect(run).await?.0.is_empty());
+    }
+    let mixed = start(&second, query).await?;
+    assert_eq!(mixed.workers().len(), 1);
+    assert_eq!(mixed.status, coverage);
+    assert_eq!(
+        sorted(collect(mixed).await?.0),
+        sorted(collect(start(&reader, query).await?).await?.0)
+    );
+    let stats = reader.service.sql_status();
+    assert!(stats.iter().any(|s| s.outcome == "success"
+        && s.operations.as_ref().is_some_and(|operations| {
+            [
+                "holder_capture_join",
+                "holder_like",
+                "coordinator_join",
+                "coordinator_crawls",
+            ]
+            .iter()
+            .all(|op| operations.contains_key(*op))
+        })));
+    let operation_count = |name: &str| {
+        reader
+            .service
+            .sql_status()
+            .iter()
+            .filter_map(|s| s.operations.as_ref()?.get(name))
+            .sum::<u64>()
+    };
+    let likes = operation_count("holder_like");
+    let filters = operation_count("coordinator_filter");
+    let unshipped = query.replace("silver lighthouse", &"x".repeat(4096));
+    assert!(
+        collect(start(&reader, &unshipped).await?)
+            .await?
+            .0
+            .is_empty()
+    );
+    assert_eq!(operation_count("holder_like"), likes);
+    assert!(operation_count("coordinator_filter") > filters);
     let mut conflict = Index::open(reader.dir.path())?;
     conflict.start(
         &crawl("1p1", site),
@@ -246,7 +302,20 @@ async fn text_stays_with_the_visits_in_either_join_order_and_summaries_match_cov
         if peer.id() != reader.id() {
             idle(peer).await?;
         }
-        println!("{:?}", peer.service.sql_status());
+        let stats = serde_json::to_string(&peer.service.sql_status())?;
+        println!("{stats}");
+        for private in [
+            site,
+            "rare edition",
+            "silver",
+            "SELECT",
+            "1p1",
+            &owc_store::hex(&visits[0]),
+            &first.id().to_string(),
+            &reader.id().to_string(),
+        ] {
+            assert!(!stats.contains(private));
+        }
     }
     Ok(())
 }

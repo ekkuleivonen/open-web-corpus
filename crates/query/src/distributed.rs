@@ -27,6 +27,7 @@ pub const MAX_INPUTS: usize = 32;
 
 pub struct Question {
     pub reads_collection: bool,
+    site: Option<String>,
     plan: LogicalPlan,
     context: SessionContext,
 }
@@ -41,28 +42,26 @@ pub async fn question(sql: &str, limits: QueryLimits) -> Result<Question, String
         .await
         .map_err(|e| limits.said(&e))?;
     let reads_collection = scans_collection(frame.logical_plan());
-    let plan = frame.into_optimized_plan().map_err(|e| limits.said(&e))?;
+    let plan = context
+        .state()
+        .optimize(frame.logical_plan())
+        .map_err(|e| limits.said(&e))?;
+    let site = if reads_collection && !scans_collection(&plan) {
+        site(frame.logical_plan())
+    } else {
+        site(&plan)
+    };
     Ok(Question {
         reads_collection,
+        site,
         plan,
         context,
     })
 }
 
-fn direct_scan(plan: &LogicalPlan) -> bool {
-    match plan {
-        LogicalPlan::TableScan(s) => s.table_name.table() == "captures",
-        LogicalPlan::SubqueryAlias(a) => direct_scan(&a.input),
-        LogicalPlan::Projection(p) => {
-            p.expr.iter().all(|e| matches!(e, Expr::Column(_))) && direct_scan(&p.input)
-        }
-        _ => false,
-    }
-}
-
 fn restriction(plan: &LogicalPlan) -> Option<String> {
     if let LogicalPlan::Filter(filter) = plan
-        && direct_scan(&filter.input)
+        && fragment::same_site(&filter.input)
     {
         for term in datafusion::logical_expr::utils::split_conjunction(&filter.predicate) {
             if let Expr::BinaryExpr(b) = term
@@ -128,7 +127,43 @@ fn scans_collection(plan: &LogicalPlan) -> bool {
     )
 }
 
-fn assign(node: LogicalPlan, fragments: &mut Vec<Fragment>) -> Result<Transformed<LogicalPlan>> {
+pub type Operations = std::collections::BTreeMap<&'static str, u64>;
+
+fn observe(plan: &LogicalPlan, holder: bool, totals: &mut Operations) -> Result<()> {
+    plan.apply_with_subqueries(|node| {
+        let operation = match (holder, node) {
+            (true, LogicalPlan::TableScan(_)) => "holder_scan",
+            (true, LogicalPlan::Join(_)) => "holder_capture_join",
+            (true, LogicalPlan::Aggregate(_)) => "holder_count",
+            (true, LogicalPlan::Sort(_)) => "holder_top_k",
+            (true, LogicalPlan::Filter(f))
+                if f.predicate.exists(|e| Ok(matches!(e, Expr::Like(_))))? =>
+            {
+                "holder_like"
+            }
+            (true, LogicalPlan::Filter(_)) => "holder_filter",
+            (false, LogicalPlan::TableScan(s)) if s.table_name.table() == "crawls" => {
+                "coordinator_crawls"
+            }
+            (false, LogicalPlan::Join(_)) => "coordinator_join",
+            (false, LogicalPlan::Filter(_)) => "coordinator_filter",
+            (false, LogicalPlan::Sort(_)) => "coordinator_sort",
+            (false, LogicalPlan::Window(_)) => "coordinator_window",
+            (false, LogicalPlan::Aggregate(_)) => "coordinator_aggregate",
+            (false, LogicalPlan::Limit(_)) => "coordinator_limit",
+            _ => return Ok(TreeNodeRecursion::Continue),
+        };
+        *totals.entry(operation).or_default() += 1;
+        Ok(TreeNodeRecursion::Continue)
+    })?;
+    Ok(())
+}
+
+fn assign(
+    node: LogicalPlan,
+    fragments: &mut Vec<Fragment>,
+    operations: &mut Operations,
+) -> Result<Transformed<LogicalPlan>> {
     let count = counts_rows(&node) && aligned(node.inputs()[0]);
     let input = if count { node.inputs()[0] } else { &node };
     if !can_ship(input) {
@@ -142,6 +177,7 @@ fn assign(node: LogicalPlan, fragments: &mut Vec<Fragment>) -> Result<Transforme
     if fragments.len() >= MAX_INPUTS {
         return plan_err!("SQL input stream limit exceeded");
     }
+    observe(&node, true, operations)?;
     let schema = node.schema().clone();
     let input = SnapshotExec::new(Arc::new(schema.as_arrow().clone()), fragments.len());
     fragments.push(fragment);
@@ -169,29 +205,26 @@ fn assign(node: LogicalPlan, fragments: &mut Vec<Fragment>) -> Result<Transforme
     Ok(Transformed::new(result, true, TreeNodeRecursion::Jump))
 }
 
-impl Question {
-    fn has_subquery(&self) -> bool {
-        self.plan
-            .exists(|n| {
-                Ok(n.expressions().iter().any(|e| {
-                    e.exists(|x| {
-                        Ok(matches!(
-                            x,
-                            Expr::ScalarSubquery(_) | Expr::InSubquery(_) | Expr::Exists(_)
-                        ))
-                    })
-                    .unwrap_or(true)
-                }))
-            })
-            .unwrap_or(true)
-    }
+fn site(plan: &LogicalPlan) -> Option<String> {
+    let subquery = plan
+        .exists(|n| {
+            Ok(n.expressions().iter().any(|e| {
+                e.exists(|x| {
+                    Ok(matches!(
+                        x,
+                        Expr::ScalarSubquery(_) | Expr::InSubquery(_) | Expr::Exists(_)
+                    ))
+                })
+                .unwrap_or(true)
+            }))
+        })
+        .unwrap_or(true);
+    if subquery { None } else { restriction(plan) }
+}
 
+impl Question {
     pub fn site(&self) -> Option<String> {
-        if self.has_subquery() {
-            None
-        } else {
-            restriction(&self.plan)
-        }
+        self.site.clone()
     }
 
     pub fn needs_rows(&self) -> bool {
@@ -211,6 +244,7 @@ impl Question {
             .map(|f| f.name().clone())
             .collect();
         let mut fragments = Vec::new();
+        let mut operations = Operations::new();
         let replace = |mut node: LogicalPlan| -> Result<Transformed<LogicalPlan>> {
             if let LogicalPlan::TableScan(scan) = &mut node
                 && scan.table_name.table() == "crawls"
@@ -218,7 +252,7 @@ impl Question {
                 scan.source = crawls.clone();
                 return Ok(Transformed::yes(node));
             }
-            assign(node, &mut fragments)
+            assign(node, &mut fragments, &mut operations)
         };
         let upper = self
             .plan
@@ -228,7 +262,9 @@ impl Question {
         if scans_collection(&upper) {
             return Err("missing SQL input assignment".into());
         }
+        observe(&upper, false, &mut operations).map_err(|e| e.to_string())?;
         Ok(Distributed {
+            operations,
             upper,
             fragments,
             columns,
@@ -238,6 +274,7 @@ impl Question {
 }
 
 pub struct Distributed {
+    pub operations: Operations,
     pub fragments: Vec<Fragment>,
     upper: LogicalPlan,
     columns: Vec<String>,
@@ -245,6 +282,7 @@ pub struct Distributed {
 }
 
 pub struct Holder {
+    pub operations: Operations,
     pub worker: Worker,
     pub costs: Vec<Cost>,
 }
@@ -269,10 +307,12 @@ async fn make_holder(
     if pending {
         return Err("SQL snapshot contains unfinished rows".into());
     }
+    let mut operations = Operations::new();
     let mut costs = Vec::new();
     let mut plans = Vec::new();
     for fragment in fragments {
         let plan = fragment.bind(&context).await.map_err(|e| e.to_string())?;
+        observe(&plan, true, &mut operations).map_err(|e| e.to_string())?;
         let physical = context
             .state()
             .create_physical_plan(&plan)
@@ -296,7 +336,11 @@ async fn make_holder(
             }
         })
         .with_runtime_env(context.runtime_env());
-    Ok(Holder { worker, costs })
+    Ok(Holder {
+        worker,
+        costs,
+        operations,
+    })
 }
 
 impl Distributed {
@@ -340,6 +384,14 @@ impl Distributed {
         local: Option<(Url, Worker)>,
         limits: QueryLimits,
     ) -> Result<(Arc<dyn ExecutionPlan>, SessionContext)> {
+        if self.fragments.is_empty() {
+            let plan = self
+                .context
+                .state()
+                .create_physical_plan(&self.upper)
+                .await?;
+            return Ok((plan, self.context.clone()));
+        }
         let mut urls: Vec<_> = remotes.iter().map(|(u, _)| u.clone()).collect();
         let mut config = self
             .context
@@ -364,7 +416,7 @@ impl Distributed {
             .with_distributed_dynamic_filter_collection(false)?
             .with_distributed_remote_dynamic_filters(false)?
             .with_distributed_worker_connection_buffer_budget_bytes(
-                (limits.memory / 8 / tasks / self.fragments.len().max(1)).clamp(1, 4 << 20),
+                (limits.memory / 8 / tasks / self.fragments.len()).clamp(1, 4 << 20),
             )?;
         DistributedConfig::from_config_options_mut(config.options_mut())?
             .max_coordinator_channel_retries = 0;

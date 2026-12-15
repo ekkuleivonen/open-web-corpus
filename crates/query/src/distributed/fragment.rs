@@ -24,11 +24,14 @@ pub struct Fragment {
 }
 
 fn like(value: Option<&LogicalExprNode>, pattern: Option<&LogicalExprNode>, escape: &str) -> bool {
-    matches!(
-        value.and_then(|v| v.expr_type.as_ref()),
-        Some(ExprType::Column(_))
-    ) && matches!(pattern.and_then(|p| p.expr_type.as_ref()), Some(ExprType::Literal(v)) if matches!(
-            &v.value, Some(Value::Utf8Value(s) | Value::Utf8ViewValue(s) | Value::LargeUtf8Value(s)) if s.len() <= 4096))
+    let Some(ExprType::Column(_)) = value.and_then(|v| v.expr_type.as_ref()) else {
+        return false;
+    };
+    let Some(ExprType::Literal(literal)) = pattern.and_then(|p| p.expr_type.as_ref()) else {
+        return false;
+    };
+    matches!(&literal.value,
+        Some(Value::Utf8Value(s) | Value::Utf8ViewValue(s) | Value::LargeUtf8Value(s)) if s.len() <= 4096)
         && escape.chars().count() <= 1
 }
 
