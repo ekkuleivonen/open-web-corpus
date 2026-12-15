@@ -607,6 +607,16 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
             };
             let _ = write_bounded(&mut stream, &response, write_timeout).await;
         }
+        owc_control::protocol::COMMAND_REMOVE => {
+            let response = match request.peer_id.and_then(|id| id.parse().ok()) {
+                Some(id) => match discovery.replication.fleets.remove(id) {
+                    Ok(()) => Response::removed(),
+                    Err(e) => Response::error(ErrorCode::InvalidRequest, e.to_string()),
+                },
+                None => Response::error(ErrorCode::InvalidRequest, "invalid peer ID"),
+            };
+            let _ = write_bounded(&mut stream, &response, write_timeout).await;
+        }
         COMMAND_INVITE => {
             let _ = write_bounded(
                 &mut stream,

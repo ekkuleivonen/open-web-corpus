@@ -50,10 +50,6 @@ impl Member {
             .bind()
             .await?;
         lookup.add_endpoint_info(endpoint.addr());
-        fs::write(
-            dir.path().join("peer.key"),
-            endpoint.secret_key().to_bytes(),
-        )?;
         let fetcher = Arc::new(Fetcher::with(
             Branches {
                 requests: AtomicUsize::new(usize::from(!starter)),

@@ -104,6 +104,15 @@ async fn a_third_endpoint_sees_the_middle_peer_but_not_the_offer_beyond_it() {
         let topic = TopicId::from_bytes(network.topic);
         let hub = Discovery::with_endpoint(dir.path(), network, endpoint).unwrap();
         let invite = Network::join(&hub.invite()).unwrap();
+        assert_eq!(
+            serde_json::to_value(&invite).unwrap(),
+            serde_json::json!({
+                "topic": hub.network.topic,
+                "protection": hub.network.protection,
+                "name": hub.network.name,
+                "bootstrap": invite.bootstrap,
+            })
+        );
         let edge = Discovery::with_endpoint(leaf_dir.path(), invite, leaf).unwrap();
         let edge_id = edge.status(0).peer_id;
         let check = async {
@@ -139,7 +148,7 @@ async fn a_third_endpoint_sees_the_middle_peer_but_not_the_offer_beyond_it() {
                     .and_then(Option::as_ref)
                     .is_some_and(|offer| offer.cpu_millicores == Some(7))
                 {
-                    assert_eq!(status.neighbours[&observer_id.to_string()], None);
+                    assert!(!status.neighbours.contains_key(&observer_id.to_string()));
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(10)).await;
@@ -149,9 +158,15 @@ async fn a_third_endpoint_sees_the_middle_peer_but_not_the_offer_beyond_it() {
                 match seen.next().await.unwrap().unwrap() {
                     Event::NeighborUp(id) => assert_eq!(id, middle),
                     Event::Received(message) => {
+                        let Announcement::Offer(proof, bytes) =
+                            serde_json::from_slice(&message.content).unwrap()
+                        else {
+                            continue;
+                        };
+                        assert_eq!(proof.peer, middle);
                         assert_eq!(message.scope, DeliveryScope::Neighbors);
                         assert_eq!(message.delivered_from, middle);
-                        let offer = offer::decode(&message.content).unwrap();
+                        let offer = offer::decode(&bytes).unwrap();
                         assert!(!matches!(offer.cpu_millicores, Some(7 | 13)));
                         if offer.cpu_millicores == Some(11) {
                             break;
@@ -206,11 +221,6 @@ async fn a_hundred_offers_need_no_dial_for_local_or_cached_space_and_one_lookup_
         .bind()
         .await
         .unwrap();
-    fs::write(
-        dir.path().join("peer.key"),
-        endpoint.secret_key().to_bytes(),
-    )
-    .unwrap();
     let a = Arc::new(
         Discovery::with_endpoint(dir.path(), Network::new(None).unwrap(), endpoint).unwrap(),
     );
@@ -350,7 +360,6 @@ async fn a_suggested_receiver_can_confirm_a_lost_reply_after_the_fetcher_restart
         .bind()
         .await?;
     let key = a.secret_key().clone();
-    fs::write(a_dir.path().join("peer.key"), key.to_bytes())?;
     let a = Arc::new(Discovery::with_endpoint(a_dir.path(), join(), a).unwrap());
     a.own.lock().unwrap().ip_country = Some("FI".into());
     let fetcher = attach(&a, Store::open(a_dir.path())?);

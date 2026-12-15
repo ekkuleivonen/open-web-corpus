@@ -167,10 +167,6 @@ async fn an_extra_parsed_visit_does_not_cover_a_missing_one_on_another_peer() ->
     reader
         .service
         .routes([(a.id(), a.service.endpoint.addr())].into())?;
-    fs::write(
-        a.dir.path().join("peer.key"),
-        a.service.endpoint.secret_key().to_bytes(),
-    )?;
     let store = Store::open(a.dir.path())?;
     let mut db = start(&a)?;
     let part = Part::whole_site("example.org");
@@ -580,10 +576,6 @@ async fn a_reader_checks_five_hundred_crawls_at_the_pinned_holder_without_copyin
     fs::write(
         reader.dir.path().join("offer.json"),
         r#"{"offered_roles":[]}"#,
-    )?;
-    fs::write(
-        writer.dir.path().join("peer.key"),
-        writer.service.endpoint.secret_key().to_bytes(),
     )?;
     let store = writer.attach()?;
     let mut db = Index::open(writer.dir.path())?;

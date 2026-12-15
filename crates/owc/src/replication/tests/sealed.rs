@@ -16,10 +16,6 @@ fn settings(peer: &Peer, json: &str) -> Result<()> {
 }
 
 fn attach(peer: &Peer) -> Result<Arc<CrawlStore>> {
-    fs::write(
-        peer.dir.path().join("peer.key"),
-        peer.service.endpoint.secret_key().to_bytes(),
-    )?;
     settings(peer, r#"{"offered_roles":["storage:index","compute:sql"]}"#)?;
     peer.attach()
 }

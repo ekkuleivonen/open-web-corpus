@@ -1,9 +1,9 @@
+mod fixture;
 #[path = "../../parse_program.rs"]
 mod parse_program;
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap};
-use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -973,7 +973,7 @@ async fn wait_for_open_pieces(dir: &Path, expected: &HashMap<Part, u64>) {
 }
 
 async fn build_corpus(dir: &Path, readers: &Arc<Readers>) -> (Vec<StoredCapture>, String) {
-    fs::write(dir.join("peer.key"), [7u8; 32]).unwrap();
+    fixture::keys(dir);
     let mut store = Store::open(dir).unwrap();
     let mut captures = Vec::new();
     let mut batch_one_parts = Vec::new();

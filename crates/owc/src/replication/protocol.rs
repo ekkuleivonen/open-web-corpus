@@ -11,7 +11,7 @@ use tokio::time::timeout;
 
 use super::{Replication, Segment, Servers, Statement, Statements};
 
-pub(crate) const ALPN: &[u8] = b"owc/archive/1";
+pub(crate) const ALPN: &[u8] = b"owc/archive/2";
 pub(super) const MAX_METADATA: usize = 512 << 10;
 pub(super) const HANDSHAKE: Duration = Duration::from_secs(5);
 pub(super) const TRANSFER: Duration = Duration::from_secs(3600);
@@ -97,6 +97,7 @@ impl Replication {
         input: &mut RecvStream,
         dialling: bool,
     ) -> Result<()> {
+        ensure!(!self.fleets.removed(conn.remote_id()), "removed peer ID");
         let mut binding = [0; 32];
         conn.export_keying_material(&mut binding, ALPN, b"network membership")
             .map_err(|_| anyhow::anyhow!("missing session binding"))?;
@@ -111,6 +112,17 @@ impl Replication {
             proof(!dialling) == blake3::Hash::from(bytes),
             "not a member of this network"
         );
+        let own = serde_json::to_vec(&self.fleets.own)?;
+        out.write_all(&(own.len() as u16).to_be_bytes()).await?;
+        out.write_all(&own).await?;
+        let mut len = [0; 2];
+        input.read_exact(&mut len).await?;
+        let len = usize::from(u16::from_be_bytes(len));
+        ensure!(len <= 1024, "oversized fleet binding");
+        let mut bytes = vec![0; len];
+        input.read_exact(&mut bytes).await?;
+        self.fleets
+            .admit(conn.remote_id(), serde_json::from_slice(&bytes)?)?;
         if conn.remote_id() != self.endpoint.id() {
             self.shared()?;
         }
@@ -123,6 +135,7 @@ impl Replication {
         request: &Request,
     ) -> Result<(Connection, RecvStream)> {
         timeout(HANDSHAKE, async {
+            ensure!(!self.fleets.removed(peer.id), "removed peer ID");
             let conn = self.endpoint.connect(peer, ALPN).await?;
             let (mut tx, mut rx) = conn.open_bi().await?;
             self.authenticate(&conn, &mut tx, &mut rx, true).await?;

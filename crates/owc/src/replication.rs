@@ -2,6 +2,7 @@ mod capture;
 mod catchup;
 mod crawl;
 mod disk;
+pub(crate) mod fleet;
 pub(crate) mod health;
 mod index;
 mod live;
@@ -83,6 +84,7 @@ struct History {
 pub(crate) struct Replication {
     dir: PathBuf,
     endpoint: Endpoint,
+    pub fleets: Arc<fleet::Fleets>,
     policy: Protection,
     secret: [u8; 32],
     cache: OnceCell<FsStore>,
@@ -152,11 +154,17 @@ impl fmt::Debug for Replication {
 }
 
 impl Replication {
-    pub fn open(dir: &Path, network: &Network, endpoint: Endpoint) -> Result<Self> {
+    pub fn open(
+        dir: &Path,
+        network: &Network,
+        endpoint: Endpoint,
+        fleets: Arc<fleet::Fleets>,
+    ) -> Result<Self> {
         let book = Self::load_roots(dir, endpoint.id())?;
         Ok(Self {
             dir: dir.to_owned(),
             endpoint,
+            fleets,
             policy: network.protection,
             secret: *blake3::keyed_hash(&network.topic, &serde_json::to_vec(&network.protection)?)
                 .as_bytes(),

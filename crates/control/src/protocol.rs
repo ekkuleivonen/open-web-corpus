@@ -16,6 +16,7 @@ pub const COMMAND_INVITE: u32 = 6;
 pub const COMMAND_PARSED: u32 = 8;
 pub const COMMAND_DOCTOR: u32 = 9;
 pub const COMMAND_LOGS: u32 = 10;
+pub const COMMAND_REMOVE: u32 = 11;
 
 pub const RESPONSE_STATUS: u32 = 1;
 pub const RESPONSE_CAPTURE: u32 = 2;
@@ -28,6 +29,7 @@ pub const RESPONSE_INVITATION: u32 = 8;
 pub const RESPONSE_PARSED: u32 = 10;
 pub const RESPONSE_DOCTOR: u32 = 11;
 pub const RESPONSE_LOGS: u32 = 12;
+pub const RESPONSE_REMOVED: u32 = 13;
 
 pub const MAX_LOG_ENTRIES: u16 = 250;
 
@@ -123,6 +125,12 @@ pub struct StatusInfo {
     pub parsed: Option<ParsedStatus>,
     #[n(10)]
     pub sql: Option<Vec<SqlStats>>,
+    #[n(11)]
+    pub fleet_id: String,
+    #[n(12)]
+    pub fleet_ids: std::collections::BTreeMap<String, String>,
+    #[n(13)]
+    pub removed: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Encode, Decode, serde::Serialize)]
@@ -458,6 +466,8 @@ pub struct Request {
     pub parsed: Option<(crate::parsed::Selection, bool)>,
     #[n(6)]
     pub logs: Option<u16>,
+    #[n(7)]
+    pub peer_id: Option<String>,
 }
 
 impl Request {
@@ -469,6 +479,7 @@ impl Request {
             sql: None,
             parsed: None,
             logs: None,
+            peer_id: None,
         }
     }
 
@@ -490,6 +501,12 @@ impl Request {
 
     pub fn check_target() -> Request {
         Request::base(COMMAND_CHECK_TARGET)
+    }
+
+    pub fn remove(peer_id: String) -> Request {
+        let mut req = Request::base(COMMAND_REMOVE);
+        req.peer_id = Some(peer_id);
+        req
     }
 
     pub fn invite() -> Request {
@@ -626,6 +643,10 @@ impl Response {
         let mut resp = Response::base(RESPONSE_INVITATION);
         resp.invitation = Some(ticket);
         resp
+    }
+
+    pub fn removed() -> Response {
+        Response::base(RESPONSE_REMOVED)
     }
 
     pub fn stopped() -> Response {

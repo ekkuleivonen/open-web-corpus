@@ -22,6 +22,7 @@ export function PeerScreen() {
           <PropertyList
             rows={[
               ["Network ID", <span className="font-mono break-all select-text">{peer.networkId}</span>],
+              ["Fleet ID", <span className="font-mono break-all select-text">{peer.fleetId}</span>],
               ["Peer ID", <span className="font-mono break-all select-text">{peer.peerId}</span>],
               ["Active crawls", peer.activeCrawls.toString()],
             ]}
@@ -39,6 +40,13 @@ export function PeerScreen() {
               <Button variant="outline" onClick={() => select("stop")}>Stop peer</Button>
             </>}
           </div>
+          <h2 className="font-medium">Known peers</h2>
+          {Object.entries(peer.fleetIds).map(([id, fleet]) => (
+            <div key={id} className="break-all select-text">
+              <p>Peer <span className="font-mono">{id}</span>{peer.removed.includes(id) && " (removed)"}</p>
+              <p>Fleet <span className="font-mono">{fleet}</span>{fleet === peer.fleetId && " (this peer’s fleet)"}</p>
+            </div>
+          ))}
           <h2 className="font-medium">This peer offers</h2>
           <Resources offer={peer.offer} />
           <h2 className="font-medium">Direct neighbours ({Object.keys(peer.neighbours).length})</h2>

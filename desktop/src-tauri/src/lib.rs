@@ -36,6 +36,9 @@ struct NetworkStatus {
 #[serde(rename_all = "camelCase")]
 struct PeerStatus {
     network_id: String,
+    fleet_id: String,
+    fleet_ids: std::collections::BTreeMap<String, String>,
+    removed: Vec<String>,
     offer: owc_control::Offer,
     neighbours: std::collections::BTreeMap<String, Option<owc_control::Offer>>,
     peer_id: String,
@@ -46,6 +49,9 @@ impl From<StatusInfo> for PeerStatus {
     fn from(info: StatusInfo) -> PeerStatus {
         PeerStatus {
             network_id: info.network_id,
+            fleet_id: info.fleet_id,
+            fleet_ids: info.fleet_ids,
+            removed: info.removed,
             offer: info.offer,
             neighbours: info.neighbours,
             peer_id: info.peer_id,

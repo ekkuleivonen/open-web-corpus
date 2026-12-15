@@ -31,10 +31,6 @@ fn writer(
     peer: &Replication,
     network: Option<Arc<Discovery>>,
 ) -> Result<(Arc<CrawlStore>, RowsBuilder)> {
-    fs::write(
-        peer.dir.join("peer.key"),
-        peer.endpoint.secret_key().to_bytes(),
-    )?;
     let mut store = Store::open(&peer.dir)?;
     let program = parse_program::parse_program(Default::default());
     let readers = Readers::new();

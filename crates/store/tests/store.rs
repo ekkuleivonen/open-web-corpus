@@ -179,6 +179,7 @@ fn copy_index(dir: &Path, dest: &Path) -> PathBuf {
     fs::create_dir_all(dest.join("archive")).unwrap();
     for path in [
         dir.join("peer.key"),
+        dir.join("fleet.key"),
         dir.join("archive/writer"),
         part_dir(dir).join("head"),
         files(dir, "open-").pop().unwrap(),
@@ -461,7 +462,9 @@ fn two_different_captures_with_one_number_stop_the_store_from_opening() {
     store.finish_index(&part()).unwrap();
     drop(store);
     let other = tempfile::tempdir().unwrap();
-    fs::copy(dir.path().join("peer.key"), other.path().join("peer.key")).unwrap();
+    for file in ["peer.key", "fleet.key"] {
+        fs::copy(dir.path().join(file), other.path().join(file)).unwrap();
+    }
     let mut rival = Store::open(other.path()).unwrap();
     record_pages(&mut rival, &[("/x", 2)]);
     drop(rival);

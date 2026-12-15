@@ -206,6 +206,7 @@ struct PartState {
 pub struct Store {
     dir: PathBuf,
     key: SecretKey,
+    fleet: owc_keys::FleetBinding,
     lock: File,
     policy: ArchivePolicy,
     writer: Option<Writer>,
@@ -344,9 +345,13 @@ impl Store {
             Err(error)
                 if error.kind() == io::ErrorKind::NotFound
                     && !lock_path.try_exists()?
+                    && !dir.join(owc_keys::FLEET_KEY).try_exists()?
                     && !dir.join("parts").try_exists()? =>
             {
-                owc_keys::create(dir)?
+                owc_keys::create(
+                    dir,
+                    &owc_keys::FleetSecret::generate(*SecretKey::generate().public().as_bytes()),
+                )?
             }
             result => result.map_err(|error| {
                 corrupt(format!("cannot load the collection’s peer key: {error}"))
@@ -366,6 +371,7 @@ impl Store {
         let parts = parts_in(&dir.join("parts"))?;
         let mut store = Store {
             dir: dir.to_owned(),
+            fleet: owc_keys::FleetSecret::load(dir)?.bind(key.public()),
             key,
             lock,
             writer: Writer::recover(dir, &policy)?,
@@ -419,6 +425,10 @@ impl Store {
 
     pub fn peer(&self) -> EndpointId {
         self.key.public()
+    }
+
+    pub fn fleet_binding(&self) -> owc_keys::FleetBinding {
+        self.fleet
     }
 
     pub fn tell_when_changed(&mut self, changed: Sender<()>) {

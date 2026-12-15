@@ -28,6 +28,13 @@ impl Peer {
         .await
     }
 
+    async fn in_fleet(&self, network: &Network, lookup: &MemoryLookup) -> Result<Self> {
+        let dir = tempfile::tempdir()?;
+        let fleet = owc_keys::FleetSecret::load(self.dir.path())?;
+        let key = owc_keys::create(dir.path(), &fleet)?;
+        Ok(Self::open(network, lookup, dir, key).await)
+    }
+
     async fn open(network: &Network, lookup: &MemoryLookup, dir: TempDir, key: SecretKey) -> Self {
         let endpoint = Endpoint::builder(presets::Minimal)
             .clear_ip_transports()
@@ -39,7 +46,9 @@ impl Peer {
             .await
             .unwrap();
         lookup.add_endpoint_info(endpoint.addr());
-        let service = Arc::new(Replication::open(dir.path(), network, endpoint.clone()).unwrap());
+        let fleets = fleet::Fleets::fixture(dir.path(), network, endpoint.secret_key());
+        let service =
+            Arc::new(Replication::open(dir.path(), network, endpoint.clone(), fleets).unwrap());
         let router = Router::builder(endpoint)
             .accept(ALPN, service.clone())
             .spawn();
@@ -524,10 +533,6 @@ async fn interrupted_and_damaged_visits_do_not_commit_and_a_lost_reply_survives_
     let a = Peer::new(&net, &lookup).await;
     let b = Peer::new(&net, &lookup).await;
     let writer = b.attach()?;
-    fs::write(
-        a.dir.path().join("peer.key"),
-        a.service.endpoint.secret_key().to_bytes(),
-    )?;
     let store = Store::open(a.dir.path())?;
     let mut record = CaptureRecord::new("https://example.com/terms", 1, "one");
     record.fetch_country = Some(("FI".into(), "operator".into()));
@@ -724,4 +729,47 @@ fn written(folder: &std::path::Path) -> String {
     let mut entries = owc_logs::recent(folder, usize::MAX).unwrap_or_default();
     entries.reverse();
     entries.into_iter().map(|entry| entry.line + "\n").collect()
+}
+
+#[tokio::test]
+async fn mutual_removals_survive_replay_and_restart_and_block_both_directions() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let b = a.in_fleet(&net, &lookup).await?;
+    let observer = Peer::new(&net, &lookup).await;
+    a.service.ask(b.id().into(), Request::Routes).await?;
+    a.service.fleets.remove(b.id())?;
+    b.service.fleets.remove(a.id())?;
+    for peer in [&a, &b, &a] {
+        observer
+            .service
+            .fleets
+            .learn(peer.service.fleets.removals()[0])?;
+    }
+    let observer = observer.restart(&net, &lookup).await;
+    assert_eq!(observer.service.fleets.removals().len(), 2);
+    for peer in [&a, &b] {
+        assert!(
+            observer
+                .service
+                .fleets
+                .admit(peer.id(), peer.service.fleets.own)
+                .is_err()
+        );
+        assert!(
+            observer
+                .service
+                .ask(peer.id().into(), Request::Routes)
+                .await
+                .is_err()
+        );
+        assert!(
+            peer.service
+                .ask(observer.id().into(), Request::Routes)
+                .await
+                .is_err()
+        );
+    }
+    Ok(())
 }

@@ -4172,6 +4172,7 @@ name = "owc-keys"
 version = "0.1.0"
 dependencies = [
  "iroh-base",
+ "serde",
  "tempfile",
 ]
 
@@ -4214,6 +4215,7 @@ dependencies = [
  "owc-address",
  "owc-crawl",
  "owc-flagger",
+ "owc-keys",
  "owc-parse",
  "owc-store",
  "prost",
