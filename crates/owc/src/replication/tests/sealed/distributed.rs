@@ -676,15 +676,19 @@ async fn a_pinned_assignment_survives_publication_and_retirement_until_the_reade
         reached = timeout(Duration::from_secs(5),writer.service.reached_gate.notified()) => reached?,
         _ = &mut planning => panic!("skipped the published head"),
     }
-    visit(&store, 2)?;
-    build(&writer, &store, RowsPolicy::default()).await?;
-    publish(&writer).await?;
+    for n in 2..=3 {
+        visit(&store, n)?;
+        build(&writer, &store, RowsPolicy::default()).await?;
+        publish(&writer).await?;
+    }
     drop(gate);
     let plan = timeout(Duration::from_secs(5), planning).await??;
     let work = plan.assign(reader.id())?.remove(&writer.id()).unwrap();
-    for n in 3..=4 {
+    for n in 4..=12 {
         visit(&store, n)?;
-        seal(&writer, &store, 1, 1).await?;
+        if n <= 5 {
+            seal(&writer, &store, 1, 1).await?;
+        }
         publish(&writer).await?;
     }
     let guard = store.readers().enter();
@@ -712,8 +716,34 @@ async fn a_pinned_assignment_survives_publication_and_retirement_until_the_reade
             .await
             .is_err()
     );
-    assert_eq!(collect(start(&reader, SQL).await?).await?.0.len(), 4);
+    assert_eq!(collect(start(&reader, SQL).await?).await?.0.len(), 5);
     Ok(())
+}
+
+#[tokio::test]
+async fn an_announced_head_remains_readable_after_the_directory_loses_its_acknowledgement()
+-> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let writer = Peer::new(&net, &lookup).await;
+    let directory = Peer::new(&net, &lookup).await;
+    let reader = Peer::new(&net, &lookup).await;
+    let store = attach(&writer)?;
+    settings(&reader, r#"{"offered_roles":[]}"#)?;
+    settings(&writer, r#"{"offered_roles":["compute:sql"]}"#)?;
+    for peer in [&writer, &reader] {
+        peer.service
+            .routes([(directory.id(), directory.service.endpoint.addr())].into())?;
+    }
+    visit(&store, 1)?;
+    build(&writer, &store, RowsPolicy::default()).await?;
+    directory
+        .service
+        .lose_acceptance
+        .store(true, Ordering::Relaxed);
+    assert!(publish(&writer).await.is_err());
+    assert_eq!(collect(start(&reader, SQL).await?).await?.0.len(), 1);
+    idle(&writer).await
 }
 
 #[tokio::test]

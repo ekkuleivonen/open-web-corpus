@@ -219,6 +219,8 @@ impl Replication {
             Ok::<_, anyhow::Error>((tx, request, bytes.len()))
         })
         .await??;
+        #[cfg(test)]
+        let head = matches!(&request, Request::ParsedV1(op) if matches!(**op, super::parsed::Operation::Put(super::parsed::Update::Head(_))));
         let reply = match request {
             Request::PinViews(views) => return self.hold_views(conn, tx, views, size).await,
             Request::SqlV1(job) => return self.serve_sql(conn, tx, job, size).await,
@@ -337,10 +339,12 @@ impl Replication {
             reply => reply,
         };
         #[cfg(test)]
-        if matches!(
-            reply,
-            Reply::Accepted(_) | Reply::State(_) | Reply::Saved(_)
-        ) && self.lose_acceptance.swap(false, super::Ordering::Relaxed)
+        if (head
+            || matches!(
+                reply,
+                Reply::Accepted(_) | Reply::State(_) | Reply::Saved(_)
+            ))
+            && self.lose_acceptance.swap(false, super::Ordering::Relaxed)
         {
             conn.close(1u8.into(), b"lost acceptance");
             return Ok(());

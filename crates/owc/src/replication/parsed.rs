@@ -218,7 +218,7 @@ impl Replication {
     }
 
     fn published(&self, source: Hash, version: Hash) -> Option<LocalSource> {
-        self.sources.lock().unwrap().get(&source)?.get(version)
+        self.sources.lock().unwrap().get_mut(&source)?.get(version)
     }
 
     pub(super) async fn exchange_parsed(
@@ -445,7 +445,7 @@ impl Lookup<'_> {
                                     &mut self.budget,
                                 )
                                 .await
-                                && page.edge(edge.slot)? == edge
+                                && page.edge(edge.slot).is_ok_and(|actual| actual == edge)
                             {
                                 found = Some(page);
                                 break;

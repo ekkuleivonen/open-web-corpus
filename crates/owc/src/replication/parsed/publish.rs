@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
@@ -16,38 +16,31 @@ use super::{
 
 const REFRESH: Duration = Duration::from_secs(1200);
 const BATCH: usize = 32;
+const DISCOVERY: Duration = HANDSHAKE.saturating_mul(2);
 
 #[derive(Default)]
 pub(in crate::replication) struct Versions {
     current: Option<(Hash, LocalSource, Instant)>,
-    previous: Option<(LocalSource, Instant)>,
+    previous: VecDeque<(LocalSource, Instant)>,
     pinned: Vec<(Hash, Weak<Tree>)>,
 }
 
 impl Versions {
-    fn stage(&mut self, version: Hash, tree: &LocalSource) {
-        self.expire();
-        self.pinned.push((version, Arc::downgrade(tree)));
-    }
-
     fn publish(&mut self, version: Hash, tree: LocalSource) {
+        self.expire();
+        self.pinned.push((version, Arc::downgrade(&tree)));
         let now = Instant::now();
         if let Some((prior, old, _)) = self.current.replace((version, tree, now))
             && prior != version
             && old.seal.is_none()
         {
-            self.previous = Some((old, now));
+            self.previous.push_front((old, now));
+            self.previous.truncate(DISCOVERY.as_secs() as usize);
         }
     }
 
     fn expire(&mut self) -> bool {
-        if self
-            .previous
-            .as_ref()
-            .is_some_and(|(_, at)| at.elapsed() >= HANDSHAKE * 2)
-        {
-            self.previous = None;
-        }
+        self.previous.retain(|(_, at)| at.elapsed() < DISCOVERY);
         if self
             .current
             .as_ref()
@@ -59,7 +52,8 @@ impl Versions {
         !self.pinned.is_empty()
     }
 
-    pub(super) fn get(&self, version: Hash) -> Option<LocalSource> {
+    pub(super) fn get(&mut self, version: Hash) -> Option<LocalSource> {
+        self.expire();
         self.pinned
             .iter()
             .rev()
@@ -192,7 +186,7 @@ impl Publisher<'_> {
             .unwrap()
             .entry(source)
             .or_default()
-            .stage(version, &tree);
+            .publish(version, tree);
         for key in keys {
             self.distribute(
                 key,
@@ -202,13 +196,6 @@ impl Publisher<'_> {
             )
             .await?;
         }
-        self.peer
-            .sources
-            .lock()
-            .unwrap()
-            .entry(source)
-            .or_default()
-            .publish(version, tree);
         Ok(())
     }
 }
@@ -331,13 +318,17 @@ impl Replication {
         periodic.set_missed_tick_behavior(MissedTickBehavior::Skip);
         let mut known = Publications::default();
         let mut cleanup = Instant::now();
+        let mut sweep = Instant::now();
         loop {
             periodic.tick().await;
-            if cleanup <= Instant::now() {
+            if sweep <= Instant::now() {
                 self.sources
                     .lock()
                     .unwrap()
                     .retain(|_, versions| versions.expire());
+                sweep = Instant::now() + DISCOVERY;
+            }
+            if cleanup <= Instant::now() {
                 if let Err(error) = self.expire_parsed().await {
                     eprintln!("owc: parsed index cleanup: {error:#}");
                 }
