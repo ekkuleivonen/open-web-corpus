@@ -69,24 +69,26 @@ impl ChannelResolver for Channels {
 type Failure = Arc<OnceLock<&'static str>>;
 
 pub(super) struct Bound {
-    pub plans: Vec<(Arc<dyn ExecutionPlan>, Option<Failure>)>,
+    pub plans: Vec<(Arc<dyn ExecutionPlan>, Failure)>,
+    pub message_bytes: Option<usize>,
     pub context: Arc<TaskContext>,
 }
 
 pub const MAX_MESSAGE: usize = 16 << 20;
 
-fn flight_batches(batch: RecordBatch, out: &mut Vec<RecordBatch>) -> Result<()> {
-    if batch.get_array_memory_size() > 4 << 20 {
+fn flight_batches(batch: RecordBatch, limit: usize, out: &mut Vec<RecordBatch>) -> Result<()> {
+    let target = limit.min(4 << 20);
+    if batch.get_array_memory_size() > target {
         let mut bytes = 0;
         for column in batch.columns() {
             bytes += column.to_data().get_slice_memory_size()?;
         }
-        if bytes > 4 << 20 && batch.num_rows() > 1 {
+        if bytes > target && batch.num_rows() > 1 {
             let mid = batch.num_rows() / 2;
-            flight_batches(batch.slice(0, mid), out)?;
-            return flight_batches(batch.slice(mid, batch.num_rows() - mid), out);
+            flight_batches(batch.slice(0, mid), limit, out)?;
+            return flight_batches(batch.slice(mid, batch.num_rows() - mid), limit, out);
         }
-        if bytes > MAX_MESSAGE - (16 << 10) {
+        if bytes > limit {
             return exec_err!("SQL row exceeds the worker message limit");
         }
     }
@@ -217,14 +219,16 @@ impl ExecutionPlan for SnapshotExec {
             return exec_err!("unassigned SQL input");
         };
         let input = execute_stream(plan.clone(), bound.context.clone());
-        let Some(failure) = failure.clone() else {
+        let Some(message_bytes) = bound.message_bytes else {
             return input;
         };
+        let failure = failure.clone();
+        let limit = message_bytes - (message_bytes / 4).min(16 << 10);
         let batches = input
             .map_err(|e| worker_error(e, &failure))?
-            .map_ok(|batch| {
+            .map_ok(move |batch| {
                 let mut pieces = Vec::new();
-                flight_batches(batch, &mut pieces)?;
+                flight_batches(batch, limit, &mut pieces)?;
                 Ok(stream::iter(pieces.into_iter().map(Ok)))
             })
             .map(|batch| batch.flatten())

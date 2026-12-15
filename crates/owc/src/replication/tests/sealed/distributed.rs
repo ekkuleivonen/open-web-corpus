@@ -371,6 +371,7 @@ async fn distributed_failures_discard_partial_output_and_release_snapshots() -> 
         work,
         fragments,
         check_crawls: false,
+        message_bytes: owc_query::distributed::MAX_MESSAGE,
     };
     settings(&alice, r#"{"offered_roles":[]}"#)?;
     assert!(matches!(
@@ -676,6 +677,27 @@ async fn a_wide_top_k_result_can_span_many_flight_messages() -> Result<()> {
         );
         assert!(matches!(&row[1], Value::Text(text) if text==&body));
     }
+    idle(&writer).await?;
+    let pair = "(SELECT text FROM documents ORDER BY capture_id LIMIT 6) UNION ALL (SELECT text FROM documents ORDER BY capture_id LIMIT 5)";
+    let run = charlie
+        .service
+        .sql(
+            pair,
+            &Readers::new(),
+            QueryLimits {
+                memory: 16 << 20,
+                ..QueryLimits::of_this_machine().unwrap()
+            },
+        )
+        .await
+        .map_err(anyhow::Error::msg)?;
+    let (rows, bytes) = collect(run).await?;
+    assert_eq!(rows.len(), 11);
+    assert!(
+        rows.iter()
+            .all(|r| matches!(&r[0], Value::Text(t) if t == &body))
+    );
+    assert!(bytes > 4 << 20);
     idle(&writer).await?;
     repeated_scans_share_one_limit(&charlie, &writer).await?;
     cancelling_a_spilled_sort(&charlie, &writer).await?;

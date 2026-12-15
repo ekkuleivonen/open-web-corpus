@@ -297,9 +297,17 @@ pub async fn holder(
     parts: Vec<PartFiles>,
     limits: QueryLimits,
     guard: &Arc<ReaderGuard>,
+    message_bytes: usize,
 ) -> Result<Holder, String> {
     let (context, pending) = over_parts(parts, limits, guard, None).await?;
-    make_holder(fragments, context, pending, limits, true).await
+    make_holder(
+        fragments,
+        context,
+        pending,
+        limits,
+        Some(message_bytes.min(MAX_MESSAGE)),
+    )
+    .await
 }
 
 async fn make_holder(
@@ -307,7 +315,7 @@ async fn make_holder(
     context: SessionContext,
     pending: bool,
     limits: QueryLimits,
-    remote: bool,
+    message_bytes: Option<usize>,
 ) -> Result<Holder, String> {
     if pending {
         return Err("SQL snapshot contains unfinished rows".into());
@@ -324,11 +332,12 @@ async fn make_holder(
             .await
             .map_err(|e| limits.said(&e))?;
         let cost = Cost::new(physical.clone(), &context);
-        plans.push((physical, remote.then(|| cost.failure.clone())));
+        plans.push((physical, cost.failure.clone()));
         costs.push(cost);
     }
     let bound = Arc::new(Bound {
         plans,
+        message_bytes,
         context: context.task_ctx(),
     });
     let worker =
@@ -356,7 +365,7 @@ impl Distributed {
         guard: &Arc<ReaderGuard>,
     ) -> Result<Holder, String> {
         let (context, pending) = over_parts(parts, limits, guard, Some(&self.context)).await?;
-        make_holder(&self.fragments, context, pending, limits, false).await
+        make_holder(&self.fragments, context, pending, limits, None).await
     }
 
     pub async fn execute(

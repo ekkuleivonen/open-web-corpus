@@ -40,6 +40,7 @@ pub(super) struct Job {
     pub work: Vec<Assignment>,
     pub fragments: Vec<Fragment>,
     pub check_crawls: bool,
+    pub message_bytes: usize,
 }
 
 fn check_summaries(known: &BTreeSet<&str>, required: &[String]) -> Result<()> {
@@ -359,13 +360,15 @@ impl Replication {
             report.costs.extend(holder.costs);
             Some((target(own), holder.worker))
         };
-        let buffer = limits.memory / 4 / work.len() / plan.fragments.len().max(1);
+        let buffer = (limits.memory / 4 / work.len() / plan.fragments.len().max(1))
+            .min(distributed::MAX_MESSAGE);
         let mut jobs = Vec::new();
         for (id, work) in work {
             let request = Request::SqlV2(Job {
                 work,
                 fragments: plan.fragments.clone(),
                 check_crawls: mixed,
+                message_bytes: buffer,
             });
             let bytes = serde_json::to_vec(&request)?.len();
             ensure!(bytes <= MAX_METADATA, "SQL request limit exceeded");
@@ -502,9 +505,15 @@ impl Replication {
                     None
                 } else {
                     Some(
-                        distributed::holder(&job.fragments, parts, limits, &guard)
-                            .await
-                            .map_err(|_| Reply::Refused)?,
+                        distributed::holder(
+                            &job.fragments,
+                            parts,
+                            limits,
+                            &guard,
+                            job.message_bytes,
+                        )
+                        .await
+                        .map_err(|_| Reply::Refused)?,
                     )
                 };
                 Ok::<_, Reply>((holder, reply))
