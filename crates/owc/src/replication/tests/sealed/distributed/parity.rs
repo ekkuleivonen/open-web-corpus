@@ -447,8 +447,16 @@ async fn a_read_on_a_holder_does_not_repeat_verified_coverage() -> Result<()> {
     count(1).await?;
     second.service.short_reply.store(true, Ordering::Relaxed);
     fails(&reader, sql, "unknown capture coverage").await;
-    db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
+    db.execute_batch("PRAGMA wal_checkpoint(PASSIVE)")?;
+    writers[1].start(
+        &crawl("3p3", "other.test"),
+        second.id(),
+        second.service.fleets.own.binding,
+    )?;
     count(1).await?;
+    second.service.short_reply.store(true, Ordering::Relaxed);
+    count(1).await?;
+    assert!(second.service.short_reply.swap(false, Ordering::Relaxed));
     db.execute("DELETE FROM members", [])?;
     fails(&reader, sql, "missing crawl membership").await;
     Ok(())

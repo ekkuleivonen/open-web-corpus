@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use crate::file::{CrawlFile, State, valid_id};
 
 pub const DATABASE: &str = "index/crawls-v1.sqlite";
+const MAX_WAL_BYTES: u64 = 8 << 20;
 pub type Id = [u8; 32];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -164,7 +165,6 @@ fn stamp(hash: &mut blake3::Hasher, path: &Path) -> Result<()> {
 }
 
 fn wal_stamp(hash: &mut blake3::Hasher, path: &Path) -> Result<bool> {
-    const MAX_WAL_BYTES: u64 = 8 << 20;
     let Some(wal) = identify(hash, path)? else {
         return Ok(true);
     };
@@ -224,6 +224,11 @@ impl Index {
     pub fn configure(db: &Connection) -> Result<()> {
         db.busy_timeout(std::time::Duration::from_secs(30))?;
         db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;")?;
+        Self::limit_journal(db)
+    }
+
+    pub fn limit_journal(db: &Connection) -> Result<()> {
+        db.pragma_update(None, "journal_size_limit", MAX_WAL_BYTES)?;
         Ok(())
     }
 
@@ -296,6 +301,7 @@ impl Index {
         let db =
             Connection::open_with_flags(dir.join(DATABASE), OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         db.busy_timeout(std::time::Duration::from_secs(30))?;
+        Self::limit_journal(&db)?;
         db.execute(
             "UPDATE records SET receipts=?1, dirty=(summary!=?2 OR (signature IS NULL AND ?3))
             WHERE crawl=?4 AND (signature IS NULL OR summary=?2)",
