@@ -929,3 +929,43 @@ async fn sealed_warc_checks_confirm_only_the_ids_in_each_surviving_parsed_copy()
 }
 
 mod distributed;
+
+#[tokio::test]
+async fn archive_and_parsed_copies_prefer_another_fleet_but_do_not_require_it() -> Result<()> {
+    for diverse in [true, false] {
+        let net = Network::new(None).unwrap();
+        let lookup = MemoryLookup::new();
+        let b = Peer::new(&net, &lookup).await;
+        let c = Peer::new(&net, &lookup).await;
+        let (same, other) = if b.id() < c.id() { (b, c) } else { (c, b) };
+        let a = same.in_fleet(&net, &lookup).await?;
+        let writer = attach(&a)?;
+        let _same = attach(&same)?;
+        let _other = attach(&other)?;
+        let roles = &[INDEX, parsed::SQL, ARCHIVE];
+        let mut offers = BTreeMap::from([a.offer(roles), same.offer(roles)]);
+        if diverse {
+            offers.extend([other.offer(roles)]);
+        }
+        for peer in [&a, &same, &other] {
+            settings(peer, "{}")?;
+        }
+        for peer in [&same, &other] {
+            a.service.fleets.admit(peer.id(), peer.service.fleets.own)?;
+        }
+        visit(&writer, 1)?;
+        writer.with_store(|s| s.seal())?;
+        seal(&a, &writer, u64::MAX, u64::MAX).await?;
+        assert_eq!(a.service.maintain(&offers, 0).await?.protected, 1);
+        a.service.reliable.lock().unwrap().clear();
+        assert_eq!(a.service.maintain_parts(&offers, 0).await?.protected, 1);
+        for (peer, copies) in [
+            (&same, usize::from(!diverse)),
+            (&other, usize::from(diverse)),
+        ] {
+            assert_eq!(peer.replicas()?, copies);
+            assert_eq!(sealed::folders(peer.dir.path(), false)?.len(), copies);
+        }
+    }
+    Ok(())
+}
