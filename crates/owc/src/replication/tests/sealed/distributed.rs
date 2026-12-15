@@ -217,6 +217,16 @@ async fn distributed_wikipedia() -> Result<()> {
             && !plans[0].contains("Network")
     );
     assert!(plans[1].contains("AggregateExec"));
+    let explain = start(&charlie, &format!("EXPLAIN {HEADINGS}")).await?;
+    assert_eq!(explain.workers().len(), 2);
+    assert!(!explain.workers().contains(&unrelated.id()));
+    assert!(
+        collect(explain)
+            .await?
+            .0
+            .iter()
+            .any(|r| matches!(&r[1], Value::Text(plan) if plan.contains("AssignedSnapshotExec")))
+    );
     let mixed = start(&bob, &count).await?;
     assert_eq!(mixed.workers().len(), 1);
     assert_eq!(collect(mixed).await?.0, [vec![Value::Integer(2292)]]);
@@ -338,6 +348,19 @@ async fn distributed_failures_discard_partial_output_and_release_snapshots() -> 
         assert!(schema.workers().is_empty());
         assert!(!collect(schema).await?.0.is_empty());
     }
+    fails(
+        &charlie,
+        r#"SELECT "transfer limit" FROM captures"#,
+        "transfer limit",
+    )
+    .await;
+    assert!(
+        charlie
+            .service
+            .sql_status()
+            .iter()
+            .all(|entry| entry.limiting_resource.is_none())
+    );
     fails(&charlie, HEADINGS, "incomplete").await;
     let a = attach(&alice)?;
     let b = attach(&bob)?;
@@ -382,6 +405,15 @@ async fn distributed_failures_discard_partial_output_and_release_snapshots() -> 
         Reply::Refused
     ));
     settings(&alice, r#"{"offered_roles":["compute:sql"]}"#)?;
+    let mut empty = job.clone();
+    empty.fragments.clear();
+    assert!(matches!(
+        charlie
+            .service
+            .ask(alice.id().into(), Request::SqlV2(empty))
+            .await?,
+        Reply::Refused
+    ));
     let mut forbidden = job.clone();
     let mut encoded = serde_json::to_value(&job.fragments[0])?;
     let mut plan: Vec<u8> = serde_json::from_value(encoded["plan"].take())?;
@@ -495,7 +527,10 @@ async fn distributed_failures_discard_partial_output_and_release_snapshots() -> 
             Err(e) => break e,
         }
     };
-    assert!(error.contains("discard partial"), "{error}");
+    assert!(
+        error.contains("required SQL worker disconnected") && error.contains("discard partial"),
+        "{error}"
+    );
     run.finish(&Err(Some(error)));
     drop(run);
     idle(&alice).await?;

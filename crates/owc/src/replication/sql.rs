@@ -43,6 +43,40 @@ pub(super) struct Job {
     pub message_bytes: usize,
 }
 
+#[derive(Serialize, Deserialize, Clone, Copy)]
+pub(super) enum Failure {
+    CrawlKeys,
+    InvalidCrawl,
+    Memory,
+    Scratch,
+    Streams,
+    Unfinished,
+}
+
+impl Failure {
+    fn message(self) -> &'static str {
+        match self {
+            Self::CrawlKeys => "worker SQL crawl key limit exceeded",
+            Self::InvalidCrawl => "invalid crawl ID in SQL snapshot",
+            Self::Memory => "worker SQL memory limit exceeded",
+            Self::Scratch => "worker SQL temporary storage limit exceeded",
+            Self::Streams => "SQL input stream limit exceeded",
+            Self::Unfinished => "SQL snapshot contains unfinished rows",
+        }
+    }
+}
+
+fn preparation_error(error: String) -> Reply {
+    if error == Failure::Unfinished.message() {
+        return Reply::SqlError(Failure::Unfinished);
+    }
+    match stats::resource(&error) {
+        Some("memory") => Reply::SqlError(Failure::Memory),
+        Some("scratch") => Reply::SqlError(Failure::Scratch),
+        _ => Reply::Refused,
+    }
+}
+
 fn check_summaries(known: &BTreeSet<&str>, required: &[String]) -> Result<()> {
     ensure!(
         required.iter().all(|id| known.contains(id.as_str())),
@@ -425,7 +459,7 @@ impl Replication {
             Reply::SqlCrawls(required) if let Some(keys) = keys => {
                 check_summaries(keys, &required)?
             }
-            Reply::SqlInputLimit => anyhow::bail!("worker SQL crawl key limit exceeded"),
+            Reply::SqlError(failure) => anyhow::bail!(failure.message()),
             Reply::Stale => anyhow::bail!("SQL snapshot is stale or missing"),
             _ => anyhow::bail!(
                 "worker refused SQL: check permission, capacity and supported operations"
@@ -464,11 +498,6 @@ impl Replication {
         job: Job,
         size: usize,
     ) -> Result<()> {
-        ensure!(
-            job.fragments.len() <= distributed::MAX_INPUTS
-                && (job.check_crawls || !job.fragments.is_empty()),
-            "SQL input stream limit exceeded"
-        );
         let (Ok(_permit), Ok(limits), Some(readers)) = (
             self.sql.workers.try_acquire(),
             self.worker_limits(),
@@ -488,6 +517,12 @@ impl Replication {
             let guard = readers.enter();
             report.budget.charge(size, false)?;
             let prepare = async {
+                if job.fragments.len() > distributed::MAX_INPUTS {
+                    return Err(Reply::SqlError(Failure::Streams));
+                }
+                if !job.check_crawls && job.fragments.is_empty() {
+                    return Err(Reply::Refused);
+                }
                 let parts = self
                     .open_assigned(job.work, None, &guard, deadline.into_std())
                     .await
@@ -496,7 +531,7 @@ impl Replication {
                     let (parts, crawls) = required_crawls(parts, &guard)
                         .await
                         .map_err(|_| Reply::Stale)?
-                        .ok_or(Reply::SqlInputLimit)?;
+                        .ok_or(Reply::SqlError(Failure::CrawlKeys))?;
                     (parts, Reply::SqlCrawls(crawls))
                 } else {
                     (parts, Reply::Ready)
@@ -513,7 +548,7 @@ impl Replication {
                             job.message_bytes,
                         )
                         .await
-                        .map_err(|_| Reply::Refused)?,
+                        .map_err(preparation_error)?,
                     )
                 };
                 Ok::<_, Reply>((holder, reply))
@@ -521,8 +556,8 @@ impl Replication {
             let (holder, ready) = match prepare.await {
                 Ok(prepared) => prepared,
                 Err(reply) => {
-                    if matches!(reply, Reply::SqlInputLimit) {
-                        report.failed("worker SQL crawl key limit exceeded");
+                    if let Reply::SqlError(failure) = reply {
+                        report.failed(failure.message());
                     }
                     report
                         .budget

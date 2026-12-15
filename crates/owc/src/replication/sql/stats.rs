@@ -122,36 +122,64 @@ impl Service {
     }
 }
 
+pub(super) fn resource(error: &str) -> Option<&'static str> {
+    let error = error
+        .strip_suffix("; discard partial rows")
+        .unwrap_or(error);
+    let error = [
+        "Execution error: ",
+        "Error during planning: ",
+        "incomplete SQL coverage: ",
+        "reading SQL holder reply: ",
+        "External error: code: 'Some resource has been exhausted', message: ",
+    ]
+    .iter()
+    .find_map(|prefix| error.strip_prefix(prefix))
+    .unwrap_or(error);
+    match error {
+        "coordinator SQL transfer limit exceeded" | "worker SQL transfer limit exceeded" => {
+            Some("transfer")
+        }
+        "worker SQL time limit exceeded" | "crawl coverage time limit exceeded" => Some("time"),
+        "worker SQL memory limit exceeded" | "crawl coverage memory limit exceeded" => {
+            Some("memory")
+        }
+        "worker SQL temporary storage limit exceeded" => Some("scratch"),
+        "SQL reply message limit exceeded"
+        | "\"SQL reply message limit exceeded\""
+        | "SQL row exceeds the worker message limit" => Some("message"),
+        "SQL input stream limit exceeded" => Some("streams"),
+        "SQL crawl key limit exceeded" | "worker SQL crawl key limit exceeded" => {
+            Some("crawl_keys")
+        }
+        "SQL request limit exceeded" => Some("request"),
+        "SQL worker limit exceeded" => Some("workers"),
+        "crawl lookup limit exceeded" | "SQL discovery exceeded its limit; narrow the query" => {
+            Some("discovery")
+        }
+        _ if error.starts_with("the query took more than ") => Some("time"),
+        _ if error.starts_with("the query needed more than ") && error.contains(" of memory,") => {
+            Some("memory")
+        }
+        _ if error.starts_with("the query needed more than ")
+            && error.contains(" of temporary disk space;") =>
+        {
+            Some("scratch")
+        }
+        _ if error.starts_with("the answer is more than ")
+            || error.starts_with("one row needs a frame of ")
+            || error.starts_with("the column names need ") =>
+        {
+            Some("output")
+        }
+        _ => None,
+    }
+}
+
 impl Report {
     pub(super) fn failed(&mut self, error: &str) {
         self.outcome = "failed";
-        self.resource = if error.contains("transfer limit") {
-            Some("transfer")
-        } else if error.contains("time limit") || error.contains("the query took more than") {
-            Some("time")
-        } else if error.contains("memory limit") || error.contains(" of memory,") {
-            Some("memory")
-        } else if error.contains("temporary storage limit")
-            || error.contains("of temporary disk space")
-        {
-            Some("scratch")
-        } else if error.contains("message limit") {
-            Some("message")
-        } else if error.contains("the answer is more than") || error.contains("row needs a frame") {
-            Some("output")
-        } else if error.contains("input stream limit") {
-            Some("streams")
-        } else if error.contains("crawl key limit") {
-            Some("crawl_keys")
-        } else if error.contains("SQL request limit") {
-            Some("request")
-        } else if error.contains("SQL worker limit") {
-            Some("workers")
-        } else if error.contains("lookup limit") || error.contains("discovery exceeded its limit") {
-            Some("discovery")
-        } else {
-            None
-        };
+        self.resource = resource(error);
     }
 }
 

@@ -16,6 +16,8 @@ If a holder can’t do an operation, it streams the necessary columns in batches
 
 The requester combines visits across holders for joins on URL, `pages`, `hosts`, windows, distinct counts, ordering, offsets and limits. The latest visit to a URL can be on a different holder from an earlier visit. For predictable ordering, include a tie-breaker such as `capture_id`.
 
+`EXPLAIN` checks coverage and can contact holders to prepare the work. When work is remote, it shows the requesting peer’s plan with assigned inputs, not the plans inside each holder. `EXPLAIN ANALYZE` also runs the question.
+
 ## Query limits
 
 Each query has a time limit of two minutes and an answer limit of 80 MiB. In builds from `main`, the query engine budgets half the memory available when you ask, accounting for reported process and cgroup limits. On Linux this can include inactive file cache the peer’s cgroup can reclaim. This is a budget for the engine, not a limit on the whole peer.

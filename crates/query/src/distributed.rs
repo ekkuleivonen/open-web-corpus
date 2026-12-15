@@ -83,6 +83,8 @@ fn restriction(plan: &LogicalPlan) -> Option<String> {
         | LogicalPlan::Filter(_)
         | LogicalPlan::Join(_)
         | LogicalPlan::Window(_)
+        | LogicalPlan::Explain(_)
+        | LogicalPlan::Analyze(_)
         | LogicalPlan::SubqueryAlias(_)
         | LogicalPlan::Sort(_)
         | LogicalPlan::Limit(_)
