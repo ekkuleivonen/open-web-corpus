@@ -156,12 +156,11 @@ async fn replicate(writer: &Peer, replica: &Peer, count: usize) -> Result<()> {
 }
 
 async fn blocked(replica: &Peer, segment: Segment) -> Result<()> {
-    let error = replica
+    let batch = replica
         .service
         .check_segment(segment, &owc_logs::Logs::default())
-        .await
-        .unwrap_err();
-    assert!(error.to_string().contains("another builder"), "{error:#}");
+        .await?;
+    assert!(matches!(batch.pending, Some(catchup::Reason::Claimed(_))));
     assert!(catchup::pending(replica.dir.path())?);
     Ok(())
 }

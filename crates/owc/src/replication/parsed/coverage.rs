@@ -17,8 +17,9 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{OnceCell, OwnedSemaphorePermit};
 
 use super::{
-    super::sql::COVERAGE_BYTES, CONTACTS, LocalSource, Operation, Replication, Reply, Tree,
-    WriterHeads, blocking,
+    super::{protocol::HANDSHAKE, sql::COVERAGE_BYTES},
+    BranchChanged, CONTACTS, LocalSource, Operation, Replication, Reply, Tree, WriterHeads,
+    blocking,
 };
 
 pub(in crate::replication) const BATCH: usize = 128;
@@ -76,10 +77,19 @@ pub(in crate::replication) enum Outcome {
     Ready,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(in crate::replication) enum Unresolved {
+    Changed(Hash),
+    Refresh(&'static str),
+    Parsing,
+    Busy,
+    Unknown,
+}
+
 #[derive(Default)]
 pub(in crate::replication) struct Coverage {
     pub ready: bool,
-    pub unresolved: bool,
+    pub unresolved: Option<Unresolved>,
     pub owner: Option<EndpointId>,
     pub writers: Vec<(String, EndpointAddr)>,
 }
@@ -347,7 +357,10 @@ impl Replication {
                 Arc::new(self.replica_tree(source).await?)
             }
         };
-        ensure!(tree.root.source == source && tree.root.version() == version);
+        ensure!(tree.root.source == source);
+        if tree.root.version() != version {
+            return Ok(Reply::Stale);
+        }
         let folder = self.check_inputs(&tree).await?;
         blocking(move || {
             let mut found = Captures::new();
@@ -379,54 +392,117 @@ impl Batch<'_> {
         holders: impl Iterator<Item = EndpointAddr>,
     ) {
         let mut remaining = which.to_vec();
+        let mut reason = Unresolved::Unknown;
         for addr in holders.take(CONTACTS) {
             if remaining.is_empty() {
                 return;
             }
             let ids = remaining.iter().map(|&i| self.ids[i]).collect();
             let op = Operation::Outcomes(PARSER_VERSION, self.site.to_owned(), view, ids);
-            if let Ok(Reply::Outcomes(answer)) = lookup
+            let answer = match lookup
                 .peer
                 .exchange_parsed(addr, op, &mut lookup.budget)
                 .await
-                && answer.len() == remaining.len()
             {
-                let mut unknown = Vec::new();
-                for (i, status) in remaining.into_iter().zip(answer) {
-                    match status {
-                        Outcome::Ready => self.results[i].ready = true,
-                        Outcome::Pending => self.results[i].unresolved = true,
-                        Outcome::Unknown => unknown.push(i),
-                        Outcome::Absent => (),
-                    }
+                Ok(Reply::Outcomes(answer)) if answer.len() == remaining.len() => answer,
+                Ok(Reply::Stale) if let Some((source, _)) = view => {
+                    reason = Unresolved::Changed(source);
+                    continue;
                 }
-                remaining = unknown;
+                Ok(Reply::Busy) if !matches!(reason, Unresolved::Changed(_)) => {
+                    reason = Unresolved::Busy;
+                    continue;
+                }
+                _ => continue,
+            };
+            let mut unknown = Vec::new();
+            for (i, status) in remaining.into_iter().zip(answer) {
+                match status {
+                    Outcome::Ready => self.results[i].ready = true,
+                    Outcome::Pending => self.results[i].unresolved = Some(Unresolved::Parsing),
+                    Outcome::Unknown => unknown.push(i),
+                    Outcome::Absent if matches!(reason, Unresolved::Changed(_)) => unknown.push(i),
+                    Outcome::Absent => (),
+                }
             }
+            remaining = unknown;
         }
         for i in remaining {
-            self.results[i].unresolved = true;
+            self.results[i].unresolved = Some(reason);
         }
     }
 }
 
 impl WriterHeads {
     pub(in crate::replication) async fn coverage(
-        &self,
+        &mut self,
         peer: &Replication,
         site: &str,
         keys: &[ParsedKey],
         slots: &[Hash],
         known: &mut Known,
     ) -> Result<Vec<Coverage>> {
-        ensure!(
-            (1..=BATCH).contains(&keys.len())
-                && keys.len() == slots.len()
-                && !self.indexes.is_empty()
-        );
-        let mut lookup = peer.parsed_lookup(Selection::Site(site.into()), self.roots.clone())?;
-        lookup.budget = lookup.budget.min(self.budget);
-        lookup.filter.captures = keys.to_vec();
-        for root in self.expired.values() {
+        ensure!((1..=BATCH).contains(&keys.len()) && keys.len() == slots.len());
+        let probe = async |heads: &Self, known: &mut Known| {
+            ensure!(
+                !heads.indexes.is_empty(),
+                "no directory for writer assignments"
+            );
+            let mut lookup =
+                peer.parsed_lookup(Selection::Site(site.into()), heads.roots.clone())?;
+            lookup.budget = lookup.budget.min(heads.budget);
+            lookup.filter.captures = keys.to_vec();
+            let results = heads.probe(&mut lookup, site, keys, slots, known).await?;
+            Ok::<_, anyhow::Error>((results, lookup.budget))
+        };
+        let (mut results, mut remaining) = probe(self, known).await?;
+        let refresh = async {
+            let mut delays = Self::REFRESH_MS.into_iter();
+            while delays.len() > 0 {
+                let Some(source) =
+                    results
+                        .iter()
+                        .filter(|r| !r.ready)
+                        .find_map(|r| match r.unresolved {
+                            Some(Unresolved::Changed(source)) => Some(source),
+                            _ => None,
+                        })
+                else {
+                    break;
+                };
+                let fresh = self
+                    .refresh(peer, site, BranchChanged { source, remaining }, &mut delays)
+                    .await?;
+                (results, remaining) = probe(&fresh, known)
+                    .await
+                    .map_err(|_| "fresh parsed coverage unavailable")?;
+                *self = fresh;
+            }
+            Ok::<_, &'static str>(())
+        };
+        let error = match tokio::time::timeout(HANDSHAKE * 2, refresh).await {
+            Ok(Ok(())) => return Ok(results),
+            Ok(Err(reason)) => reason,
+            Err(_) => "parsed refresh timed out",
+        };
+        for result in &mut results {
+            if !result.ready {
+                result.unresolved = Some(Unresolved::Refresh(error));
+            }
+        }
+        Ok(results)
+    }
+
+    async fn probe(
+        &self,
+        lookup: &mut super::Lookup<'_>,
+        site: &str,
+        keys: &[ParsedKey],
+        slots: &[Hash],
+        known: &mut Known,
+    ) -> Result<Vec<Coverage>> {
+        let peer = lookup.peer;
+        for root in self.expired.iter().flat_map(|h| h.values()) {
             known.history(root, &possible(root, keys)?);
         }
         let mut batch = Batch {
@@ -450,28 +526,32 @@ impl WriterHeads {
                         .results
                         .get_mut(i)
                         .context("invalid saved batch")?
-                        .unresolved = true;
+                        .unresolved = Some(Unresolved::Unknown);
                 }
             }
         }
         let all = (0..keys.len()).collect::<Vec<_>>();
         batch
-            .check(
-                &mut lookup,
-                &all,
-                None,
-                std::iter::once(peer.endpoint.addr()),
-            )
+            .check(lookup, &all, None, std::iter::once(peer.endpoint.addr()))
             .await;
         for source in self.all.values() {
             let root = &source.root;
             let pending = root.revision.ready < root.revision.committed;
             let mut parts = Vec::new();
             let local = self.local.get(&root.source).filter(|t| t.root == *root);
-            if lookup.parts(source, local, &mut parts).await.is_err() {
-                let which = possible(root, keys)?;
+            if let Err(error) = lookup.parts(source, local, &mut parts).await {
+                let reason = if error.is::<BranchChanged>() {
+                    Unresolved::Changed(root.source)
+                } else {
+                    Unresolved::Unknown
+                };
+                let which = if matches!(reason, Unresolved::Changed(_)) {
+                    all.clone()
+                } else {
+                    possible(root, keys)?
+                };
                 for &i in &which {
-                    batch.results[i].unresolved = true;
+                    batch.results[i].unresolved = Some(reason);
                 }
                 known.history(root, &which);
                 continue;
@@ -500,7 +580,7 @@ impl WriterHeads {
                             .and_then(|at| ranges.get(at))
                             .filter(|(_, last, _)| last.url == key.url)
                     });
-                if let Some(owner) = source.holders.get(&root.origin) {
+                if let Some(owner) = &source.writer {
                     if let Some((_, _, id)) = history {
                         batch.results[i]
                             .writers
@@ -517,7 +597,7 @@ impl WriterHeads {
             holders.sort_by_key(|a| a.id != peer.endpoint.id());
             batch
                 .check(
-                    &mut lookup,
+                    lookup,
                     &which,
                     Some((root.source, root.version())),
                     holders.into_iter(),
@@ -535,18 +615,25 @@ impl WriterHeads {
         for index in &self.indexes {
             let requested = remaining.iter().map(|&i| slots[i]).collect();
             let op = Operation::Writers(PARSER_VERSION, requested);
-            let Reply::Writers(writers) = peer
+            let writers = match peer
                 .exchange_parsed(index.clone(), op, &mut lookup.budget)
                 .await?
-            else {
-                anyhow::bail!("missing writer assignments");
+            {
+                Reply::Writers(writers) => writers,
+                Reply::Busy => {
+                    for &i in &remaining {
+                        batch.results[i].unresolved = Some(Unresolved::Busy);
+                    }
+                    return Ok(batch.results);
+                }
+                _ => anyhow::bail!("missing writer assignments"),
             };
             ensure!(writers.len() == remaining.len());
             for (&i, writer) in remaining.iter().zip(writers) {
                 if let Some(writer) = writer {
                     let result = &mut batch.results[i];
                     if result.owner.is_some_and(|id| id != writer) {
-                        result.unresolved = true;
+                        result.unresolved = Some(Unresolved::Unknown);
                     } else {
                         result.owner = Some(writer);
                         known.assigned(i, writer);
@@ -567,11 +654,16 @@ impl WriterHeads {
             let addr = self
                 .all
                 .values()
-                .find_map(|c| c.holders.get(&owner))
+                .find_map(|c| {
+                    c.writer
+                        .as_ref()
+                        .filter(|w| w.id == owner)
+                        .or_else(|| c.holders.get(&owner))
+                })
                 .cloned()
                 .unwrap_or_else(|| owner.into());
             batch
-                .check(&mut lookup, &which, None, std::iter::once(addr))
+                .check(lookup, &which, None, std::iter::once(addr))
                 .await;
         }
         Ok(batch.results)

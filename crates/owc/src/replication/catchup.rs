@@ -12,7 +12,7 @@ use owc_logs::{Line, Logs};
 use owc_parse::PARSER_VERSION;
 use owc_store::{Bodies, ParsedKey};
 use serde::{Deserialize, Serialize};
-use tokio::time::{Instant, MissedTickBehavior, interval, timeout};
+use tokio::time::{Instant, MissedTickBehavior, interval, sleep_until, timeout};
 use url::Url;
 
 use super::{
@@ -20,7 +20,7 @@ use super::{
     capture::Live,
     disk,
     live::{Choices, Placement, Source},
-    parsed::{BATCH, Known, Operation},
+    parsed::{BATCH, Known, Operation, Unresolved},
     protocol::{HANDSHAKE, MAX_METADATA},
     routes::{Directory, prefix},
 };
@@ -36,11 +36,13 @@ impl Replication {
         let now = Instant::now();
         builds.retain(|_, (_, until)| *until > now);
         let key = (parser, hash);
-        ensure!(
-            builds
-                .get(&key)
-                .map_or(builds.len() < 1024, |(owner, _)| *owner == peer)
-        );
+        match builds.get(&key) {
+            Some((owner, until)) if *owner != peer => {
+                return Ok(Reply::Claimed((*until - now).as_millis() as u64));
+            }
+            None if builds.len() >= 1024 => return Ok(Reply::Busy),
+            _ => (),
+        }
         builds.insert(key, (peer, now + CLAIM));
         Ok(Reply::Ready)
     }
@@ -103,19 +105,102 @@ pub(crate) fn pending(dir: &Path) -> Result<bool> {
     Ok(false)
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Reason {
+    Claimed(Duration),
+    Temporary(&'static str),
+    Problem(&'static str),
+}
+
+impl Reason {
+    fn message(self) -> &'static str {
+        match self {
+            Self::Claimed(_) => "another builder is checking this segment",
+            Self::Temporary(reason) | Self::Problem(reason) => reason,
+        }
+    }
+
+    fn failure(error: anyhow::Error, fallback: &'static str) -> Self {
+        Self::Problem(
+            error
+                .downcast_ref::<&'static str>()
+                .copied()
+                .unwrap_or(fallback),
+        )
+    }
+}
+
+impl From<Unresolved> for Reason {
+    fn from(value: Unresolved) -> Self {
+        match value {
+            Unresolved::Changed(_) => Self::Temporary("parsed version changed"),
+            Unresolved::Refresh(reason) => Self::Temporary(reason),
+            Unresolved::Busy => Self::Temporary("peer at capacity"),
+            Unresolved::Parsing => Self::Temporary("waiting for parsed rows"),
+            Unresolved::Unknown => Self::Problem("unknown capture coverage"),
+        }
+    }
+}
+
 #[derive(Default, Debug)]
 pub(super) struct Batch {
     pub captures: usize,
     pub confirmed: usize,
     pub accepted: usize,
     pub complete: bool,
+    pub pending: Option<Reason>,
     wrapped: bool,
+}
+
+impl Batch {
+    fn pending(reason: Reason) -> Self {
+        Self {
+            pending: Some(reason),
+            wrapped: true,
+            ..Self::default()
+        }
+    }
+
+    fn defer(&mut self, reason: Reason) {
+        if self.pending.is_none() || matches!(reason, Reason::Temporary(_)) {
+            self.pending = Some(reason);
+        }
+    }
+
+    fn problem(&mut self, line: Line, reason: Reason) -> Line {
+        self.defer(reason);
+        line.text("outcome", "pending")
+            .text("problem", reason.message())
+    }
+
+    fn report(&self, segment: Segment) -> Line {
+        Line::new("index_check")
+            .text("segment", segment.hash)
+            .number("parser", PARSER_VERSION.into())
+            .number("checked", self.captures as u64)
+            .number("confirmed", self.confirmed as u64)
+            .number("accepted", self.accepted as u64)
+            .text(
+                "outcome",
+                if self.complete { "complete" } else { "pending" },
+            )
+    }
+}
+
+#[derive(Default)]
+struct Pass {
+    confirmed: usize,
+    progress: bool,
+    temporary: bool,
 }
 
 #[derive(Default)]
 struct Retry {
-    delay: Duration,
     until: Option<Instant>,
+    delay: Duration,
+    short: u8,
+    confirmed: usize,
+    pass: Pass,
 }
 
 impl Retry {
@@ -123,49 +208,123 @@ impl Retry {
         self.until.is_none_or(|until| now >= until)
     }
 
-    fn checked(&mut self, now: Instant, batch: Option<&Batch>) {
-        if let Some(batch) = batch {
-            if batch.accepted > 0 || batch.confirmed == batch.captures {
-                *self = Self::default();
-                return;
-            }
-            if !batch.wrapped {
-                return;
-            }
-        }
-        self.delay = if self.delay.is_zero() {
-            PERIOD
-        } else {
-            (self.delay * 2).clamp(CLAIM + PERIOD * 2, Duration::from_secs(600))
+    fn checked(&mut self, now: Instant, batch: &Batch) -> Duration {
+        let after = match batch.pending {
+            Some(Reason::Claimed(wait)) => wait.clamp(Duration::from_millis(250), CLAIM),
+            _ => self.advance(batch),
         };
-        self.until = Some(now + self.delay);
+        self.until = (!after.is_zero()).then(|| now + after);
+        after
+    }
+
+    fn advance(&mut self, batch: &Batch) -> Duration {
+        let temporary = matches!(batch.pending, Some(Reason::Temporary(_)));
+        if batch.captures == 0 {
+            return self.stalled(temporary);
+        }
+        let finished = batch.confirmed == batch.captures;
+        if !finished {
+            self.pass.confirmed += batch.confirmed;
+        }
+        self.pass.progress |= finished || batch.accepted > 0;
+        self.pass.temporary |= temporary;
+        if !batch.wrapped {
+            return Duration::ZERO;
+        }
+        let pass = std::mem::take(&mut self.pass);
+        if pass.progress || pass.confirmed > self.confirmed {
+            self.confirmed = pass.confirmed;
+            self.delay = Duration::ZERO;
+            self.short = 0;
+            return Duration::ZERO;
+        }
+        self.stalled(pass.temporary)
+    }
+
+    fn stalled(&mut self, temporary: bool) -> Duration {
+        if temporary && self.short < 3 {
+            self.short += 1;
+            return PERIOD;
+        }
+        self.delay = (self.delay * 2).clamp(PERIOD, Duration::from_secs(600));
+        self.delay
     }
 }
 
 #[cfg(test)]
 #[test]
-fn a_stalled_pass_yields_the_claim_without_delaying_the_next_batch_or_new_work() {
+fn a_waiting_copy_tracks_claim_expiry_and_only_stalled_passes_back_off() {
     let mut retry = Retry::default();
-    let now = Instant::now();
+    let mut now = Instant::now();
     let mut batch = Batch {
         captures: 128,
-        confirmed: 127,
+        confirmed: 120,
+        wrapped: true,
         ..Default::default()
     };
-    retry.checked(now, Some(&batch));
-    assert!(retry.ready(now));
-    batch.wrapped = true;
-    retry.checked(now, Some(&batch));
-    assert!(!retry.ready(now));
-    let later = now + PERIOD;
-    assert!(retry.ready(later));
-    retry.checked(later, Some(&batch));
-    assert!(!retry.ready(later + CLAIM + PERIOD));
-    let resumed = later + CLAIM + PERIOD * 2;
-    assert!(retry.ready(resumed));
+    assert_eq!(retry.checked(now, &batch), Duration::ZERO);
+    for seconds in [25, 17, 3] {
+        let wait = Duration::from_secs(seconds);
+        let claim = Batch::pending(Reason::Claimed(wait));
+        assert_eq!(retry.checked(now, &claim), wait);
+        assert!(!retry.ready(now + wait - Duration::from_millis(1)));
+        now += wait;
+        assert!(retry.ready(now));
+    }
+    for reason in [Unresolved::Changed(Hash::new([])), Unresolved::Busy] {
+        batch.pending = Some(reason.into());
+        for seconds in [5, 5, 5, 5, 10, 20] {
+            let wait = Duration::from_secs(seconds);
+            assert_eq!(retry.checked(now, &batch), wait);
+            now += wait;
+        }
+        batch.confirmed += 1;
+        assert_eq!(retry.checked(now, &batch), Duration::ZERO);
+    }
+    batch.pending = Some(Unresolved::Unknown.into());
+    for seconds in [5, 10, 20, 40, 80, 160, 320, 600, 600] {
+        let wait = Duration::from_secs(seconds);
+        assert_eq!(retry.checked(now, &batch), wait);
+        assert!(!retry.ready(now));
+        now += wait;
+    }
+    batch.confirmed += 1;
+    assert_eq!(retry.checked(now, &batch), Duration::ZERO);
+    assert_eq!(retry.checked(now, &batch), PERIOD);
     batch.accepted = 1;
-    retry.checked(resumed, Some(&batch));
-    assert!(retry.ready(resumed));
+    assert_eq!(retry.checked(now + PERIOD, &batch), Duration::ZERO);
+}
+
+#[cfg(test)]
+#[test]
+fn each_pass_counts_progress_across_batches_even_when_the_tail_finishes_first() {
+    let mut retry = Retry::default();
+    let now = Instant::now();
+    let mut first = Batch {
+        captures: 128,
+        confirmed: 10,
+        ..Default::default()
+    };
+    let mut tail = Batch {
+        captures: 128,
+        confirmed: 127,
+        wrapped: true,
+        ..Default::default()
+    };
+    for count in [10, 20, 30] {
+        first.confirmed = count;
+        assert_eq!(retry.checked(now, &first), Duration::ZERO);
+        assert_eq!(retry.checked(now, &tail), Duration::ZERO);
+    }
+    tail.confirmed = 128;
+    assert_eq!(retry.checked(now, &first), Duration::ZERO);
+    assert_eq!(retry.checked(now, &tail), Duration::ZERO);
+    first.wrapped = true;
+    for count in [40, 50] {
+        first.confirmed = count;
+        assert_eq!(retry.checked(now, &first), Duration::ZERO);
+    }
+    assert_eq!(retry.checked(now, &first), PERIOD);
 }
 
 #[derive(Clone, Copy)]
@@ -284,7 +443,9 @@ impl Replication {
         logs: &Logs,
     ) -> Result<()> {
         ensure!(self.building(MAX_METADATA as u64), "sealed checks disabled");
-        let heads = timeout(HANDSHAKE * 2, self.writer_heads(site, roots.clone(), true)).await??;
+        let mut heads = timeout(HANDSHAKE * 2, self.writer_heads(site, roots.clone(), true))
+            .await
+            .context("parsed head lookup timed out")??;
         let coverage = heads
             .coverage(self, site, &group.keys, &group.slots, known)
             .await?;
@@ -300,7 +461,8 @@ impl Replication {
                 batch.confirmed += 1;
                 continue;
             }
-            if result.unresolved {
+            if let Some(reason) = result.unresolved {
+                batch.defer(reason.into());
                 continue;
             }
             let id = *key.capture.unwrap().1;
@@ -310,10 +472,7 @@ impl Replication {
                 .number("parser", PARSER_VERSION.into());
             let memory = (pointer.length + owc_store::MAX_CAPTURE).saturating_add(document);
             if !self.building(memory) {
-                logs.write(
-                    line.text("outcome", "pending")
-                        .text("problem", "archive reads disabled"),
-                );
+                logs.write(batch.problem(line, Reason::Temporary("archive reads disabled")));
                 continue;
             }
             let capture = self
@@ -325,10 +484,10 @@ impl Replication {
             let bytes = job.space(capture.encoded().len(), capture.body().len())?;
             line = line.text("crawl", &capture.record().crawl);
             if !self.building(bytes) {
-                logs.write(
-                    line.text("outcome", "pending")
-                        .text("problem", "not enough memory to forward capture"),
-                );
+                logs.write(batch.problem(
+                    line,
+                    Reason::Temporary("not enough memory to forward capture"),
+                ));
                 continue;
             }
             let placement = Placement {
@@ -343,7 +502,7 @@ impl Replication {
                 .await;
             if let Some(peer) = writer {
                 line = line.text("peer", peer);
-                if matches!(outcome, WriteResult::Confirmed | WriteResult::Unconfirmed) {
+                if !matches!(outcome, WriteResult::Failed(_)) {
                     known.assigned(at, peer);
                 }
             }
@@ -352,10 +511,14 @@ impl Replication {
                     batch.accepted += 1;
                     line.text("outcome", "accepted")
                 }
-                WriteResult::Unconfirmed => line.text("outcome", "unconfirmed"),
-                WriteResult::Failed(error) => {
-                    line.text("outcome", "pending").text("problem", error)
+                WriteResult::Busy => batch.problem(line, Reason::Temporary("index writer busy")),
+                WriteResult::Unconfirmed => {
+                    batch
+                        .pending
+                        .get_or_insert(Reason::Problem("writer receipt unconfirmed"));
+                    line.text("outcome", "unconfirmed")
                 }
+                WriteResult::Failed(error) => batch.problem(line, Reason::Problem(error)),
             });
         }
         Ok(())
@@ -376,9 +539,13 @@ impl Replication {
 
     pub(super) async fn check_segment(&self, segment: Segment, logs: &Logs) -> Result<Batch> {
         ensure!(self.building(MAX_METADATA as u64), "sealed checks disabled");
-        let (path, size) = self.local(segment).await?;
+        let (path, size) = self
+            .local(segment)
+            .await
+            .context("sealed archive verification failed")?;
         let file = segment.checkpoint(&self.dir, PARSER_VERSION);
-        let checkpoint: Checkpoint = disk::read(&file)?;
+        let checkpoint: Checkpoint =
+            disk::read(&file).context("cannot read sealed check progress")?;
         if checkpoint.complete(size) {
             return Ok(Batch {
                 complete: true,
@@ -398,13 +565,22 @@ impl Replication {
             .context("no directory for sealed checks")?;
         let mut budget = MAX_METADATA;
         let op = Operation::Build(PARSER_VERSION, segment.hash);
-        ensure!(
-            matches!(
-                self.exchange_parsed(addr, op, &mut budget).await?,
-                Reply::Ready
-            ),
-            "another builder is checking this segment"
-        );
+        match self
+            .exchange_parsed(addr, op, &mut budget)
+            .await
+            .context("sealed check claim unavailable")?
+        {
+            Reply::Ready => (),
+            Reply::Claimed(ms) => {
+                return Ok(Batch::pending(Reason::Claimed(Duration::from_millis(ms))));
+            }
+            Reply::Busy => return Ok(Batch::pending(Reason::Temporary("claim directory busy"))),
+            _ => {
+                return Ok(Batch::pending(Reason::Problem(
+                    "sealed check claim refused",
+                )));
+            }
+        }
         let stamp = self
             .checked
             .lock()
@@ -431,7 +607,7 @@ impl Replication {
                 .check_site(&roots, &site, group, known, &mut batch, logs)
                 .await
             {
-                eprintln!("owc: sealed check for {site}: {error:#}");
+                batch.defer(Reason::failure(error, "sealed site check unavailable"));
             }
             if known.is_empty() {
                 sources.remove(&site);
@@ -444,23 +620,9 @@ impl Replication {
         checkpoint.advance(end, size, ready);
         batch.complete = checkpoint.complete(size);
         batch.wrapped = checkpoint.next <= start;
-        self.save_check(file, checkpoint).await?;
-        logs.write(
-            Line::new("index_check")
-                .text("segment", segment.hash)
-                .number("parser", PARSER_VERSION.into())
-                .number("checked", batch.captures as u64)
-                .number("confirmed", batch.confirmed as u64)
-                .number("accepted", batch.accepted as u64)
-                .text(
-                    "outcome",
-                    if batch.complete {
-                        "complete"
-                    } else {
-                        "pending"
-                    },
-                ),
-        );
+        self.save_check(file, checkpoint)
+            .await
+            .context("cannot save sealed check progress")?;
         Ok(batch)
     }
 
@@ -468,52 +630,73 @@ impl Replication {
         let mut retries = BTreeMap::<Segment, Retry>::new();
         let mut periodic = interval(PERIOD);
         periodic.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        let mut next = None;
         loop {
-            tokio::select! { _ = periodic.tick() => (), _ = self.sealed.notified() => () }
+            let due = next.take();
+            let all = tokio::select! {
+                _ = periodic.tick() => true,
+                _ = self.sealed.notified() => true,
+                _ = async { sleep_until(due.unwrap()).await }, if due.is_some() => false,
+            };
             if !self.building(MAX_METADATA as u64) {
                 continue;
             }
-            let dir = self.dir.clone();
-            let inventory = tokio::task::spawn_blocking(move || disk::inventory(&dir)).await;
-            let segments = match inventory.map_err(anyhow::Error::from).and_then(|s| s) {
-                Ok(segments) => segments,
-                Err(error) => {
+            let segments: Vec<_> = if all {
+                let dir = self.dir.clone();
+                let inventory = tokio::task::spawn_blocking(move || disk::inventory(&dir)).await;
+                let Ok(Ok(segments)) = inventory else {
                     logs.write(
                         Line::new("index_check")
                             .text("outcome", "pending")
-                            .text("problem", error),
+                            .text("problem", "sealed archive inventory unavailable")
+                            .number("retry_after_ms", PERIOD.as_millis() as u64),
                     );
                     continue;
-                }
+                };
+                retries.retain(|segment, _| segments.contains_key(segment));
+                segments.into_keys().collect()
+            } else {
+                retries
+                    .iter()
+                    .filter_map(|(&segment, retry)| retry.until.map(|_| segment))
+                    .collect()
             };
-            retries.retain(|segment, _| segments.contains_key(segment));
-            for segment in segments.into_keys() {
+            for segment in segments {
                 if retries
                     .get(&segment)
-                    .is_some_and(|retry| !retry.ready(Instant::now()))
+                    .is_some_and(|r| !r.ready(Instant::now()))
                 {
                     continue;
                 }
                 tokio::task::yield_now().await;
-                let result = self.check_segment(segment, &logs).await;
-                if result.as_ref().is_ok_and(|batch| batch.complete) {
+                let batch = self
+                    .check_segment(segment, &logs)
+                    .await
+                    .unwrap_or_else(|error| {
+                        Batch::pending(Reason::failure(error, "sealed check unavailable"))
+                    });
+                if batch.complete {
                     retries.remove(&segment);
+                    if batch.captures > 0 {
+                        logs.write(batch.report(segment));
+                    }
                     continue;
                 }
-                retries
+                let after = retries
                     .entry(segment)
                     .or_default()
-                    .checked(Instant::now(), result.as_ref().ok());
-                if let Err(error) = result {
-                    logs.write(
-                        Line::new("index_check")
-                            .text("segment", segment.hash)
-                            .number("parser", PARSER_VERSION.into())
-                            .text("outcome", "pending")
-                            .text("problem", error),
-                    );
+                    .checked(Instant::now(), &batch);
+                let mut line = batch
+                    .report(segment)
+                    .number("retry_after_ms", after.as_millis() as u64);
+                if let Some(reason) = batch.pending {
+                    line = line.text("problem", reason.message());
+                } else if batch.accepted > 0 {
+                    line = line.text("problem", "waiting for parsed rows");
                 }
+                logs.write(line);
             }
+            next = retries.values().filter_map(|r| r.until).min();
         }
     }
 }

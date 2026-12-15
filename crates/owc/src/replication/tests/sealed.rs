@@ -1050,3 +1050,118 @@ async fn archive_and_parsed_copies_prefer_another_fleet_but_do_not_require_it() 
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn a_newer_signed_seal_supersedes_an_open_publication_without_adding_a_holder() -> Result<()>
+{
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let origin = Peer::new(&net, &lookup).await;
+    let copy = Peer::new(&net, &lookup).await;
+    let fetcher = Peer::new(&net, &lookup).await;
+    let writer = attach(&origin)?;
+    let _reader = attach(&copy)?;
+    let roots = Servers::from([(origin.id(), origin.service.endpoint.addr())]);
+    for peer in [&copy, &fetcher] {
+        peer.service.routes(roots.clone())?;
+    }
+    settings(&fetcher, r#"{"roles":[]}"#)?;
+    let publish = async |peer: &Peer| {
+        peer.service
+            .publish_parsed(&mut parsed::Publications::default())
+            .await
+    };
+    add_capture(&writer, 1)?;
+    build(&origin, &writer, RowsPolicy::default()).await?;
+    publish(&origin).await?;
+    let plan = async || {
+        fetcher
+            .service
+            .parsed(owc_control::parsed::Selection::Site(SITE.into()), false)
+            .await
+    };
+    let open = plan().await?;
+    assert!(!open.incomplete && open.views[0].sealed.is_none());
+    seal(&origin, &writer, u64::MAX, u64::MAX).await?;
+    let contributions = [copy.contribution(ROLES)].into();
+    assert_eq!(
+        origin
+            .service
+            .maintain_parts(&contributions, 0)
+            .await?
+            .protected,
+        1
+    );
+    publish(&copy).await?;
+    let sealed = plan().await?;
+    assert_ne!(sealed.views[0].version, open.views[0].version);
+    assert_eq!(sealed.views[0].holders, [copy.id().to_string()]);
+    assert!(!sealed.incomplete, "{sealed:?}");
+    let local = fetcher.attach()?;
+    settings(&fetcher, "{}")?;
+    let capture = delivery::prepare_capture(&local, "https://example.com/terms", 2);
+    assert_eq!(
+        delivery::submit(&fetcher, &live::Choices::default(), &capture).await,
+        (
+            Some(origin.id()),
+            owc_crawl::archival::WriteResult::Confirmed
+        )
+    );
+    let missed = delivery::prepare_capture(&local, "https://example.com/terms", 3);
+    local.with_store(|store| store.receive(SITE, &missed))?;
+    let segment = Segment::parse(&local.with_store(|store| store.seal())?.unwrap()).unwrap();
+    let check = async || {
+        fetcher
+            .service
+            .check_segment(segment, &owc_logs::Logs::default())
+            .await
+    };
+    fetcher.service.payloads.lock().unwrap().clear();
+    let db = rusqlite::Connection::open(origin.dir.path().join(parsed::DATABASE))?;
+    let original: Vec<u8> = db.query_row(
+        "SELECT data FROM entries WHERE level=-1 AND holder=?",
+        [copy.id().as_bytes()],
+        |row| row.get(0),
+    )?;
+    let mut forged: serde_json::Value = serde_json::from_slice(&original)?;
+    let generation = &mut forged["Head"]["seal"]["seal"]["generation"];
+    *generation = (generation.as_u64().unwrap() + 1).into();
+    let replace = "UPDATE entries SET data=? WHERE level=-1 AND holder=?";
+    db.execute(
+        replace,
+        (serde_json::to_vec(&forged)?, copy.id().as_bytes()),
+    )?;
+    assert!(
+        fetcher
+            .service
+            .writer_heads(SITE, roots.clone(), false)
+            .await
+            .is_err()
+    );
+    let unverified = check().await?;
+    assert_eq!((unverified.confirmed, unverified.accepted), (0, 0));
+    assert!(
+        matches!(
+            unverified.pending,
+            Some(catchup::Reason::Problem(
+                "incomplete or unverified parsed directory"
+            ))
+        ),
+        "{unverified:?}"
+    );
+    assert!(fetcher.service.payloads.lock().unwrap().is_empty());
+    db.execute(replace, (original, copy.id().as_bytes()))?;
+    assert_eq!(check().await?.accepted, 1);
+    assert_eq!(fetcher.service.payloads.lock().unwrap()[0].0, origin.id());
+    publish(&origin).await?;
+    let current = fetcher.service.writer_heads(SITE, roots, false).await?;
+    assert_eq!(
+        current
+            .writers(&fetcher.service, "https://example.com/terms")
+            .await?[0]
+            .1
+            .id,
+        origin.id()
+    );
+    Ok(())
+}

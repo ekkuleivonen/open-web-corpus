@@ -217,7 +217,10 @@ async fn a_lost_receipt_an_expired_claim_and_a_late_fetcher_cannot_publish_twice
             result = &mut started => panic!("stopped too soon: {result:?}"),
             result = timeout(Duration::from_secs(5),index.service.reached_gate.notified()) => result?,
         }
-        assert!(check(&replica, segment).await.is_err());
+        let waiting = check(&replica, segment).await?;
+        assert!(
+            matches!(waiting.pending, Some(catchup::Reason::Claimed(wait)) if wait > Duration::ZERO && wait <= Duration::from_secs(30))
+        );
         assert!(replica.service.payloads.lock().unwrap().is_empty());
     }
     drop(held);
@@ -295,7 +298,19 @@ async fn losing_a_directory_after_acceptance_cannot_send_the_capture_to_a_second
     let capture = prepare_capture(&writer, TERMS, 1);
     let segment = sealed(&archive, &[capture])?;
     route(&archive, &first)?;
+    set_contribution(&archive.service, replacement.id(), INDEX, 1 << 29);
+    let live = first.service.live_write.lock().await;
+    let busy = check(&archive, segment).await?;
+    assert!(matches!(
+        busy.pending,
+        Some(catchup::Reason::Temporary("index writer busy"))
+    ));
+    assert_eq!(busy.accepted, 0);
+    assert_eq!(attempts(&archive), [first.id()]);
+    drop(live);
+    set_contribution(&archive.service, replacement.id(), INDEX, 2 << 30);
     assert_eq!(check(&archive, segment).await?.accepted, 1);
+    assert_eq!(attempts(&archive), [first.id()]);
     let archive = archive.restart(&net, &lookup).await;
     archive.service.forget(first.id());
     archive
@@ -402,11 +417,57 @@ async fn an_unreachable_or_stale_history_leaves_only_its_own_ids_unresolved() ->
         )
     })?;
     ready(&holder.service, 3).await?;
+    archive.service.traffic.lock().unwrap().clear();
     let stale = check(&archive, segment).await?;
+    assert!(matches!(
+        stale.pending,
+        Some(catchup::Reason::Temporary("parsed version changed"))
+    ));
+    assert!(archive.service.traffic.lock().unwrap().len() <= 32);
     assert_eq!(
         (stale.confirmed, stale.accepted, stale.complete),
         (1, 0, false)
     );
+    let previous: Vec<u8> =
+        db.query_row("SELECT data FROM entries WHERE level=-1", [], |r| r.get(0))?;
+    for replacement in [None, Some(previous)] {
+        publish(&holder).await?;
+        let _ = futures::FutureExt::now_or_never(index.service.reached_gate.notified());
+        let gate = index.service.reply_gate.lock().await;
+        let mut checking = std::pin::pin!(check(&archive, segment));
+        tokio::select! {
+            reached = timeout(Duration::from_secs(5), index.service.reached_gate.notified()) => reached?,
+            result = &mut checking => panic!("missed discovery: {result:?}"),
+        }
+        rows.with_store(|s| {
+            s.keep_rows(
+                &Part::whole_site("example.com"),
+                &prepare_capture(&new, TERMS, if replacement.is_none() { 5 } else { 6 }),
+            )
+        })?;
+        if let Some(head) = &replacement {
+            db.execute("UPDATE entries SET data=? WHERE level=-1", [head])?;
+        } else {
+            db.execute("DELETE FROM entries WHERE level=-1", [])?;
+        }
+        drop(gate);
+        let failed = checking.await?;
+        let expected = if replacement.is_none() {
+            "missing parsed source after refresh"
+        } else {
+            "inconsistent parsed source after refresh"
+        };
+        assert!(
+            matches!(failed.pending, Some(catchup::Reason::Temporary(reason)) if reason == expected),
+            "{failed:?}"
+        );
+        assert_eq!(
+            (failed.confirmed, failed.accepted, failed.complete),
+            (1, 0, false)
+        );
+        assert_eq!(archive.service.payloads.lock().unwrap().len(), 1);
+    }
+    ready(&holder.service, 5).await?;
     publish(&holder).await?;
     let recovered = check(&archive, segment).await?;
     assert_eq!(
@@ -600,6 +661,10 @@ async fn one_capture_over_the_memory_limit_does_not_hold_up_a_smaller_gap() -> R
     let live = peer.service.live_write.lock().await;
     let deferred = timeout(Duration::from_secs(2), check(&peer, segment)).await??;
     assert!(!deferred.complete && deferred.accepted == 0);
+    assert!(matches!(
+        deferred.pending,
+        Some(catchup::Reason::Temporary("index writer busy"))
+    ));
     assert!(
         !rows
             .with_store(|store| store.parts())
@@ -615,5 +680,120 @@ async fn one_capture_over_the_memory_limit_does_not_hold_up_a_smaller_gap() -> R
     assert_eq!(kept[0].capture_id, id);
     settings(&peer.service, "{}");
     assert_eq!(check(&peer, segment).await?.accepted, 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_repair_rechecks_the_version_and_branch_changed_by_another_repair() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let archive = Peer::new(&net, &lookup).await;
+    let index = Peer::new(&net, &lookup).await;
+    let fetcher = archive.attach()?;
+    let captures = (1..=4)
+        .map(|n| prepare_capture(&fetcher, TERMS, n))
+        .collect::<Vec<_>>();
+    drop(fetcher);
+    let earlier = sealed(&index, &captures[1..2])?;
+    let later = sealed(&archive, &captures[..3])?;
+    route(&archive, &index)?;
+    let rows = index.attach()?;
+    for capture in [&captures[0], &captures[3]] {
+        rows.with_store(|s| s.keep_rows(&Part::whole_site("example.com"), capture))?;
+    }
+    let build = || {
+        build_missing_rows(
+            index.dir.path(),
+            &parse_program::parse_program(Default::default()),
+            &AtomicBool::new(false),
+        )
+    };
+    assert_eq!(build()?, 2);
+    publish(&index).await?;
+    for pass in 0..2 {
+        let _ = futures::FutureExt::now_or_never(index.service.reached_gate.notified());
+        let gate = index.service.reply_gate.lock().await;
+        let mut checking = std::pin::pin!(check(&archive, later));
+        tokio::select! {
+            reached = timeout(Duration::from_secs(5), index.service.reached_gate.notified()) => reached?,
+            result = &mut checking => panic!("missed discovery: {result:?}"),
+        }
+        if pass == 0 {
+            assert_eq!(check(&index, earlier).await?.accepted, 1);
+        } else {
+            assert_eq!(build()?, 2);
+        }
+        publish(&index).await?;
+        drop(gate);
+        let batch = checking.await?;
+        if pass == 0 {
+            assert_eq!(
+                (batch.confirmed, batch.accepted, batch.complete),
+                (1, 1, false)
+            );
+        } else {
+            assert_eq!(
+                (batch.confirmed, batch.accepted, batch.complete),
+                (3, 0, true)
+            );
+        }
+        assert_eq!(archive.service.payloads.lock().unwrap().len(), 1);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_claimed_file_waits_while_another_is_repaired_then_resumes_without_a_reader() -> Result<()>
+{
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let holder = Peer::new(&net, &lookup).await;
+    let other = Peer::new(&net, &lookup).await;
+    let signer = other.attach()?;
+    let mut files = [
+        sealed(&holder, &[prepare_capture(&signer, TERMS, 1)])?,
+        sealed(&holder, &[prepare_capture(&signer, TERMS, 2)])?,
+    ];
+    files.sort();
+    let _writer = holder.attach()?;
+    let logs = Logs::open(holder.dir.path());
+    tokio::time::pause();
+    holder
+        .service
+        .claim_build(other.id(), PARSER_VERSION, files[0].hash)?;
+    tokio::time::advance(Duration::from_secs(23)).await;
+    holder.service.sealed.notify_one();
+    let checks = holder.service.check_sealed_warcs(logs.clone());
+    tokio::pin!(checks);
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    for (elapsed, count) in [(0, 2), (6000, 3), (1001, 4)] {
+        tokio::time::advance(Duration::from_millis(elapsed)).await;
+        tokio::select! {
+            _ = &mut checks => unreachable!(),
+            _ = async {
+                while written(holder.dir.path()).matches("index_check").count() < count
+                    || (count == 4 && !files[0].checkpoint(holder.dir.path(), PARSER_VERSION).exists()) {
+                    assert!(std::time::Instant::now() < deadline, "{count}: {}", written(holder.dir.path()));
+                    tokio::task::yield_now().await;
+                }
+            } => (),
+        }
+        assert!(
+            files[1]
+                .checkpoint(holder.dir.path(), PARSER_VERSION)
+                .exists()
+        );
+        assert_eq!(
+            files[0]
+                .checkpoint(holder.dir.path(), PARSER_VERSION)
+                .exists(),
+            count == 4
+        );
+    }
+    logs.close();
+    let lines = written(holder.dir.path());
+    assert_eq!(lines.matches("another builder").count(), 1);
+    assert!(lines.contains("\"retry_after_ms\":7000"));
+    assert_eq!(attempts(&holder), [holder.id(); 2]);
     Ok(())
 }

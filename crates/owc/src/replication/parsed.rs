@@ -24,14 +24,14 @@ use super::{
     protocol::blocking,
     routes::{CONTACTS, Directory, prefix},
 };
-pub(super) use coverage::{BATCH, Known, Outcome};
+pub(super) use coverage::{BATCH, Known, Outcome, Unresolved};
 pub(super) use db::DATABASE;
 pub(super) use publish::Versions;
 type LocalSource = Arc<Tree>;
 #[cfg(test)]
 pub(super) use publish::Publications;
 pub(super) use tree::Page;
-use tree::{Edge, Filter, Root, Slot, Tree, select};
+use tree::{Edge, Filter, Revision, Root, Slot, Tree, select};
 
 pub(super) const SQL: &str = "compute:sql";
 
@@ -177,6 +177,9 @@ impl Replication {
             && claim.seal.as_ref().is_none_or(|head| {
                 head.root.source == root.source
                     && head.root.origin == root.origin
+                    && head.root.site == root.site
+                    && head.root.scope == root.scope
+                    && head.root.revision.parser == root.revision.parser
                     && (claim.addr.id == root.origin || head.root == *root)
                     && self.valid_certificate(&head.root, &head.seal)
             })
@@ -270,17 +273,58 @@ pub(super) enum Availability {
 
 struct ParsedSource {
     root: Root,
+    writer: Option<EndpointAddr>,
     sealed: Option<Sealed>,
     holders: Servers,
 }
 
 type Claims = BTreeMap<(Hash, EndpointId), Claim>;
 
-fn remember(claims: &mut Claims, claim: Claim) {
+fn remember(claims: &mut Claims, claim: Claim, incomplete: &mut bool) {
     let key = (claim.root.source, claim.addr.id);
-    if claims.get(&key).is_none_or(|old| claim.issued > old.issued) {
-        claims.insert(key, claim);
+    if let Some(old) = claims.get(&key)
+        && claim.issued <= old.issued
+    {
+        *incomplete |= claim.issued == old.issued && claim.signature != old.signature;
+        return;
     }
+    claims.insert(key, claim);
+}
+
+impl Revision {
+    fn covers(self, prior: Self) -> bool {
+        self.parser == prior.parser
+            && self.ready >= prior.ready
+            && self.committed >= prior.committed
+    }
+
+    fn prefer_seal(self, issued: u64, sealed: Self, generation: u64) -> Result<bool> {
+        if issued < generation && sealed.covers(self) {
+            return Ok(true);
+        }
+        ensure!(
+            issued != generation && self.covers(sealed),
+            "inconsistent parsed versions"
+        );
+        Ok(false)
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn signing_a_seal_later_cannot_hide_more_recent_inputs_or_resolve_a_conflict() -> Result<()> {
+    let revision = |committed, ready| Revision {
+        parser: owc_parse::PARSER_VERSION,
+        committed,
+        ready,
+        parts: 1,
+    };
+    let open = revision(82, 81);
+    assert!(!open.prefer_seal(1, revision(81, 81), 2)?);
+    assert!(open.prefer_seal(1, revision(82, 82), 2)?);
+    assert!(open.prefer_seal(1, revision(83, 80), 2).is_err());
+    assert!(open.prefer_seal(1, revision(82, 82), 1).is_err());
+    Ok(())
 }
 
 fn parsed_sources(
@@ -297,6 +341,9 @@ fn parsed_sources(
             let current = newest
                 .entry(root.source)
                 .or_insert((generation, &head.root));
+            if current.0 == generation && current.1 != &head.root {
+                *incomplete = true;
+            }
             if current.0 < generation {
                 *current = (generation, &head.root);
             }
@@ -306,6 +353,7 @@ fn parsed_sources(
                 root.source,
                 ParsedSource {
                     root: root.clone(),
+                    writer: Some(claim.addr.clone()),
                     sealed: None,
                     holders: Servers::new(),
                 },
@@ -315,16 +363,23 @@ fn parsed_sources(
     for (source, (generation, root)) in newest {
         let entry = all.entry(source).or_insert_with(|| ParsedSource {
             root: root.clone(),
+            writer: None,
             sealed: None,
             holders: Servers::new(),
         });
-        if claims
-            .get(&(source, root.origin))
-            .is_some_and(|claim| claim.issued < generation)
-            && root.revision.ready >= entry.root.revision.ready
-            && root.revision.committed >= entry.root.revision.committed
+        if let Some(writer) = claims.get(&(source, root.origin))
+            && entry.root != *root
         {
-            entry.root = root.clone();
+            *incomplete |= writer.root.site != root.site;
+            match writer
+                .root
+                .revision
+                .prefer_seal(writer.issued, root.revision, generation)
+            {
+                Ok(true) => entry.root = root.clone(),
+                Ok(false) => (),
+                Err(_) => *incomplete = true,
+            }
         }
         entry.sealed = Some(Sealed {
             version: root.version().to_string(),
@@ -335,6 +390,7 @@ fn parsed_sources(
     for (source, tree) in local {
         all.entry(*source).or_insert_with(|| ParsedSource {
             root: tree.root.clone(),
+            writer: None,
             sealed: None,
             holders: Servers::new(),
         });
@@ -357,7 +413,7 @@ fn parsed_sources(
         }
         if claim.root == entry.root {
             entry.holders.insert(claim.addr.id, claim.addr);
-        } else if claim.seal.is_none() {
+        } else if claim.seal.is_none() && claim.addr.id != entry.root.origin {
             *incomplete = true;
         }
     }
@@ -696,7 +752,7 @@ impl Lookup<'_> {
                                 if claim.addr.id != self.peer.endpoint.id()
                                     || !claims.contains_key(&(claim.root.source, claim.addr.id))
                                 {
-                                    remember(claims, claim);
+                                    remember(claims, claim, &mut plan.incomplete);
                                 }
                             } else {
                                 plan.incomplete = true;
@@ -718,11 +774,20 @@ pub(super) struct WriterHeads {
     roots: Servers,
     all: BTreeMap<Hash, ParsedSource>,
     local: BTreeMap<Hash, LocalSource>,
-    expired: BTreeMap<Hash, Root>,
+    expired: Option<BTreeMap<Hash, Root>>,
     budget: usize,
 }
 
 impl WriterHeads {
+    const REFRESH_MS: [u64; 6] = [0, 50, 100, 200, 400, 800];
+
+    pub(super) fn problem(error: anyhow::Error) -> &'static str {
+        error
+            .downcast_ref::<&'static str>()
+            .copied()
+            .unwrap_or("parsed head lookup unavailable")
+    }
+
     pub(super) async fn discover(
         &self,
         peer: &Replication,
@@ -731,7 +796,7 @@ impl WriterHeads {
     ) -> Result<(Vec<(String, EndpointAddr)>, Vec<EndpointAddr>), &'static str> {
         let mut heads = self;
         let mut refreshed;
-        let mut delays = [0, 50, 100, 200, 400, 800].into_iter();
+        let mut delays = Self::REFRESH_MS.into_iter();
         loop {
             let changed = match heads.writers(peer, url).await {
                 Ok(writers) => return Ok((writers, heads.indexes.clone())),
@@ -757,14 +822,18 @@ impl WriterHeads {
                 tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
             }
             let fresh = peer
-                .read_heads(site, self.roots.clone(), false, remaining)
+                .read_heads(site, self.roots.clone(), self.expired.is_some(), remaining)
                 .await
-                .map_err(|_| "fresh parsed head unavailable")?;
+                .map_err(Self::problem)?;
             let head = fresh
                 .all
                 .get(&changed.source)
                 .ok_or("missing parsed source after refresh")?;
-            if head.root != self.all[&changed.source].root || delays.len() == 0 {
+            let prior = &self.all[&changed.source].root;
+            if head.root.site != prior.site || !head.root.revision.covers(prior.revision) {
+                return Err("inconsistent parsed source after refresh");
+            }
+            if head.root != *prior || delays.len() == 0 {
                 return Ok(fresh);
             }
             remaining = fresh.budget;
@@ -785,7 +854,7 @@ impl WriterHeads {
             if !root.matches(&lookup.filter)? {
                 continue;
             }
-            let Some(owner) = source.holders.get(&root.origin) else {
+            let Some(owner) = &source.writer else {
                 continue;
             };
             let mut parts = Vec::new();
@@ -842,7 +911,7 @@ impl Replication {
                         break;
                     }
                     trees.insert(source, Arc::new(tree));
-                    remember(claims, claim);
+                    remember(claims, claim, &mut plan.incomplete);
                 }
                 Err(_) => plan.incomplete = true,
                 _ => (),
@@ -878,15 +947,20 @@ impl Replication {
                 .await?;
         }
         let indexes = lookup.directory(&mut claims, &mut plan, true).await?;
-        let all = parsed_sources(claims, &local, &mut plan.incomplete);
         ensure!(
-            !plan.incomplete && lookup.budget > 0,
-            "parsed lookup unavailable"
+            lookup.budget > 0 && !plan.limited,
+            "parsed lookup exceeds memory budget"
         );
+        ensure!(
+            !plan.incomplete,
+            "incomplete or unverified parsed directory"
+        );
+        let all = parsed_sources(claims, &local, &mut plan.incomplete);
+        ensure!(!plan.incomplete, "inconsistent parsed versions");
         Ok(WriterHeads {
             indexes,
             roots: lookup.roots,
-            expired: lookup.expired.unwrap_or_default(),
+            expired: lookup.expired,
             local,
             all,
             budget: lookup.budget,
@@ -945,7 +1019,7 @@ impl Replication {
                         break;
                     }
                     trees.insert(tree.root.source, tree);
-                    remember(&mut claims, claim);
+                    remember(&mut claims, claim, &mut plan.incomplete);
                 }
                 Err(_) => plan.incomplete = true,
                 _ => (),
