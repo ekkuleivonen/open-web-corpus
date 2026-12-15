@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use anyhow::Result;
 use iroh::{EndpointAddr, EndpointId};
 
-use super::{INDEX, Replication, Reply, Request, Segment, Servers, disk, maintain::Offers};
+use super::{INDEX, Replication, Reply, Request, Segment, Servers, disk, maintain::Contributions};
 
 pub(super) const CONTACTS: usize = 12;
 pub(super) const FANOUT: usize = 4;
@@ -196,17 +196,17 @@ impl Replication {
         Ok(())
     }
 
-    pub(super) async fn refresh(&self, offers: &Offers) -> Result<()> {
+    pub(super) async fn refresh(&self, contributions: &Contributions) -> Result<()> {
         let own = self.endpoint.id();
         let mut servers = Servers::new();
         let mut remove = std::mem::take(&mut *self.unreachable.lock().unwrap());
-        for &peer in offers.keys().filter(|id| **id != own).take(2) {
+        for &peer in contributions.keys().filter(|id| **id != own).take(2) {
             if let Ok(Reply::Routes(routes)) = self.ask(peer.into(), Request::Routes).await {
                 servers.extend(routes);
             }
         }
-        for (id, offer) in offers {
-            if offer.offered_roles.iter().any(|role| role == INDEX) {
+        for (id, contribution) in contributions {
+            if contribution.roles.iter().any(|role| role == INDEX) {
                 remove.remove(id);
                 servers.insert(
                     *id,

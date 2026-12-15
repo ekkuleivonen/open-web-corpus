@@ -14,7 +14,7 @@ use tokio::time::{Instant, timeout};
 
 use super::super::{
     History, INDEX, Limits, Replication, Reply, Request, Servers, Statements, disk,
-    maintain::{Offers, Work},
+    maintain::{Contributions, Work},
     merge,
     protocol::{HANDSHAKE, MAX_METADATA},
     routes, transfer,
@@ -765,7 +765,7 @@ impl Replication {
 
     async fn repair_part(
         &self,
-        offers: &Offers,
+        contributions: &Contributions,
         key: PartKey,
         at: u64,
     ) -> Result<super::super::maintain::Check> {
@@ -784,7 +784,7 @@ impl Replication {
         }
         let (check, _) = self
             .top_up(
-                offers,
+                contributions,
                 Work::Parsed(key),
                 size,
                 at,
@@ -851,7 +851,7 @@ impl Replication {
 
     pub(in crate::replication) async fn maintain_parts(
         &self,
-        offers: &Offers,
+        contributions: &Contributions,
         at: u64,
     ) -> Result<ParsedStatus> {
         let mut status = ParsedStatus::default();
@@ -922,7 +922,7 @@ impl Replication {
                     status.unknown += 1;
                     continue;
                 }
-                match self.repair_part(offers, key, at).await {
+                match self.repair_part(contributions, key, at).await {
                     Ok(check) => {
                         checks.insert(
                             (folder.clone(), entry.view.range.id),
@@ -977,10 +977,16 @@ impl Replication {
             .map(|(_, status)| status.clone())
     }
 
-    pub(in crate::replication) async fn protect_parts(&self, offers: impl Fn() -> Offers) {
+    pub(in crate::replication) async fn protect_parts(
+        &self,
+        contributions: impl Fn() -> Contributions,
+    ) {
         loop {
             self.copies.dirty.notified().await;
-            if let Err(error) = self.maintain_parts(&offers(), now() / 1_000_000_000).await {
+            if let Err(error) = self
+                .maintain_parts(&contributions(), now() / 1_000_000_000)
+                .await
+            {
                 *self.copies.status.lock().unwrap() = None;
                 self.copies.checks.lock().unwrap().clear();
                 eprintln!("owc: parsed protection: {error:#}");

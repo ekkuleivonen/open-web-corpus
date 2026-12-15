@@ -1,5 +1,5 @@
-export type Offer = {
-  offered_roles: string[];
+export type Contribution = {
+  roles: string[];
   cpu_millicores: number | null;
   memory_bytes: number | null;
   disk_bytes: number | null;
@@ -13,8 +13,8 @@ export type PeerStatus = {
   fleetId: string;
   fleetIds: Record<string, string>;
   removed: string[];
-  offer: Offer;
-  neighbours: Record<string, Offer | null>;
+  contribution: Contribution;
+  neighbours: Record<string, Contribution | null>;
   peerId: string;
   activeCrawls: number;
 };

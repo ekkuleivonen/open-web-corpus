@@ -28,7 +28,7 @@ pub(super) fn transaction(
     let tx = db.transaction()?;
     write(&tx)?;
     let pages: u64 = tx.pragma_query_value(None, "page_count", |r| r.get(0))?;
-    ensure!(pages * page <= limit, "index exceeds offered space");
+    ensure!(pages * page <= limit, "index exceeds the storage limit");
     let growth = (pages * page).saturating_sub(old);
     let reservation = Reservation::new(used, dir, growth)?;
     tx.commit()?;

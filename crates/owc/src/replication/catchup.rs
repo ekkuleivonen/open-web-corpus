@@ -283,10 +283,7 @@ impl Replication {
         batch: &mut Batch,
         logs: &Logs,
     ) -> Result<()> {
-        ensure!(
-            self.building(MAX_METADATA as u64),
-            "not offering sealed checks"
-        );
+        ensure!(self.building(MAX_METADATA as u64), "sealed checks disabled");
         let heads = timeout(HANDSHAKE * 2, self.writer_heads(site, roots.clone(), true)).await??;
         let coverage = heads
             .coverage(self, site, &group.keys, &group.slots, known)
@@ -315,7 +312,7 @@ impl Replication {
             if !self.building(memory) {
                 logs.write(
                     line.text("outcome", "pending")
-                        .text("problem", "not offering archive reads"),
+                        .text("problem", "archive reads disabled"),
                 );
                 continue;
             }
@@ -330,7 +327,7 @@ impl Replication {
             if !self.building(bytes) {
                 logs.write(
                     line.text("outcome", "pending")
-                        .text("problem", "not offering enough memory to forward capture"),
+                        .text("problem", "not enough memory to forward capture"),
                 );
                 continue;
             }
@@ -378,10 +375,7 @@ impl Replication {
     }
 
     pub(super) async fn check_segment(&self, segment: Segment, logs: &Logs) -> Result<Batch> {
-        ensure!(
-            self.building(MAX_METADATA as u64),
-            "not offering sealed checks"
-        );
+        ensure!(self.building(MAX_METADATA as u64), "sealed checks disabled");
         let (path, size) = self.local(segment).await?;
         let file = segment.checkpoint(&self.dir, PARSER_VERSION);
         let checkpoint: Checkpoint = disk::read(&file)?;
@@ -391,8 +385,8 @@ impl Replication {
                 ..Default::default()
             });
         }
-        let offers = self.neighbours.lock().unwrap().offers();
-        let roots = self.offered_roots(&offers);
+        let contributions = self.neighbours.lock().unwrap().contributions();
+        let roots = self.index_roots(&contributions);
         let mut directory = Directory::default();
         let targets = directory
             .targets(self, prefix(segment.hash.as_bytes()), &roots)

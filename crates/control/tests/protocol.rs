@@ -105,7 +105,7 @@ async fn unknown_additive_fields_and_error_codes_are_tolerated() {
     encoder
         .u32(6)
         .unwrap()
-        .encode(owc_control::Offer::default())
+        .encode(owc_control::Contribution::default())
         .unwrap();
     encoder.u32(7).unwrap().map(0).unwrap();
     encoder.u32(11).unwrap().str("fleet").unwrap();
@@ -129,7 +129,7 @@ async fn unknown_additive_fields_and_error_codes_are_tolerated() {
             fleet_ids: Default::default(),
             removed: Vec::new(),
             name: None,
-            offer: Default::default(),
+            contribution: Default::default(),
             archives: None,
             parsed: None,
             sql: None,

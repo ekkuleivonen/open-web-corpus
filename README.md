@@ -37,7 +37,7 @@ However many peers help, you need to know which companies they couldn’t check.
 ## Find your way around
 
 - [Getting started](docs/getting-started.md): install OWC, collect a few pages and ask a question.
-- [Glossary](docs/glossary.md): what we mean by peer, fleet and network.
+- [Glossary](docs/glossary.md): what we mean by peer, contribution, fleet and network.
 - [Running a peer](docs/running-a-peer.md): use the command line or desktop app, understand what sites see and protect your collection.
 - [SQL reference](docs/schema.md): find a table, compare versions and check what’s missing.
 - [Contributing](CONTRIBUTING.md): how we choose one thing to build, decide what to reuse and check the result.

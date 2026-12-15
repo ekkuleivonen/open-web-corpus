@@ -116,9 +116,9 @@ pub struct StatusInfo {
     #[n(5)]
     pub name: Option<String>,
     #[n(6)]
-    pub offer: Offer,
+    pub contribution: Contribution,
     #[n(7)]
-    pub neighbours: std::collections::BTreeMap<String, Option<Offer>>,
+    pub neighbours: std::collections::BTreeMap<String, Option<Contribution>>,
     #[n(8)]
     pub archives: Option<ArchiveStatus>,
     #[n(9)]
@@ -263,9 +263,9 @@ pub struct Problem {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Encode, Decode, serde::Serialize)]
-pub struct Offer {
+pub struct Contribution {
     #[n(0)]
-    pub offered_roles: Vec<String>,
+    pub roles: Vec<String>,
     #[n(1)]
     pub cpu_millicores: Option<u64>,
     #[n(2)]

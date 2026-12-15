@@ -147,7 +147,7 @@ impl Replication {
         let _permit = self.write.try_lock()?;
         ensure!(
             size > 0 && self.allows(ARCHIVE, size),
-            "not offering enough archive space"
+            "not enough archive space in this peer’s contribution"
         );
         let reservation = self.reserve(size)?;
         let path = segment.path(&self.dir, "replicas");

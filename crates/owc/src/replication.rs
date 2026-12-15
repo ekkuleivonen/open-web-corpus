@@ -32,8 +32,8 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, OnceCell, Semaphore};
 
 use crate::{
+    contribution::{Capacity, Limits},
     network::{Network, Protection},
-    offer::{Capacity, Limits},
 };
 use disk::Reservation;
 pub(crate) use protocol::ALPN;
@@ -229,19 +229,19 @@ impl Replication {
         })
     }
 
-    pub(crate) fn local_offer(
+    pub(crate) fn local_contribution(
         &self,
         limits: &Result<Limits, String>,
         country: Option<String>,
-    ) -> owc_control::Offer {
+    ) -> owc_control::Contribution {
         let Ok(limits) = limits else {
-            return owc_control::Offer::default();
+            return owc_control::Contribution::default();
         };
         #[cfg(test)]
         if let Some(capacity) = self.capacity.get() {
-            return capacity.offer(limits, country);
+            return capacity.contribution(limits, country);
         }
-        Capacity::measure(&self.dir).offer(limits, country)
+        Capacity::measure(&self.dir).contribution(limits, country)
     }
 
     pub fn used(&self) -> u64 {
@@ -260,7 +260,10 @@ impl Replication {
 
     pub fn resources(&self) -> (Option<u64>, Option<u64>) {
         let speed = self.uploaded.load(Ordering::Relaxed);
-        ((speed > 0).then_some(speed), crate::offer::disk(&self.dir))
+        (
+            (speed > 0).then_some(speed),
+            crate::contribution::disk(&self.dir),
+        )
     }
 
     fn reserve(&self, bytes: u64) -> Result<Reservation> {

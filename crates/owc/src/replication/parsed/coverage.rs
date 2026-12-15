@@ -367,12 +367,12 @@ impl WriterHeads {
                 std::iter::once(peer.endpoint.addr()),
             )
             .await;
-        for contribution in self.all.values() {
-            let root = &contribution.root;
+        for source in self.all.values() {
+            let root = &source.root;
             let pending = root.revision.ready < root.revision.committed;
             let mut parts = Vec::new();
             let local = self.local.get(&root.source).filter(|t| t.root == *root);
-            if lookup.parts(contribution, local, &mut parts).await.is_err() {
+            if lookup.parts(source, local, &mut parts).await.is_err() {
                 let which = possible(root, keys)?;
                 for &i in &which {
                     batch.results[i].unresolved = true;
@@ -404,7 +404,7 @@ impl WriterHeads {
                             .and_then(|at| ranges.get(at))
                             .filter(|(_, last, _)| last.url == key.url)
                     });
-                if let Some(owner) = contribution.holders.get(&root.origin) {
+                if let Some(owner) = source.holders.get(&root.origin) {
                     if let Some((_, _, id)) = history {
                         batch.results[i]
                             .writers
@@ -417,7 +417,7 @@ impl WriterHeads {
                 }
             }
             known.history(root, &which);
-            let mut holders = contribution.holders.values().cloned().collect::<Vec<_>>();
+            let mut holders = source.holders.values().cloned().collect::<Vec<_>>();
             holders.sort_by_key(|a| a.id != peer.endpoint.id());
             batch
                 .check(
@@ -493,20 +493,20 @@ impl WriterHeads {
             ids: ids.to_vec(),
             results: (0..ids.len()).map(|_| Coverage::default()).collect(),
         };
-        for contribution in self.all.values() {
+        for source in self.all.values() {
             let which = (0..ids.len())
                 .filter(|i| !batch.results[*i].ready)
                 .collect::<Vec<_>>();
             if which.is_empty() {
                 break;
             }
-            let root = &contribution.root;
+            let root = &source.root;
             batch
                 .check(
                     &mut lookup,
                     &which,
                     Some((root.source, root.version())),
-                    contribution.holders.values().cloned(),
+                    source.holders.values().cloned(),
                 )
                 .await;
         }

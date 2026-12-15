@@ -24,7 +24,7 @@ owc --data "$owc_data" network create
 owc --data "$owc_data" status
 ```
 
-Look for three different IDs (network, fleet and peer), `status running`, `neighbours 0` and an offer with five roles. No relay, country database or invitation is needed. A `null` value means unknown, not zero. The peer runs in the background after the terminal closes.
+Look for three different IDs (network, fleet and peer), `status running`, `neighbours 0` and a [contribution](glossary.md) with five roles. No relay, country database or invitation is needed. A `null` value means unknown, not zero. The peer runs in the background after the terminal closes.
 
 If you plan to keep this fleet, run `owc --data "$owc_data" fleet backup my-fleet.key`. Save the file somewhere safe on a different device. Anyone with the fleet secret can act as your fleet and OWC cannot recover it for you.
 

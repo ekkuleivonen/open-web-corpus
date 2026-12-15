@@ -17,7 +17,7 @@ use url::Url;
 use super::{
     INDEX, Replication, Reply, Reservation, Servers,
     capture::Live,
-    maintain::{Offers, willing},
+    maintain::{Contributions, willing},
     parsed::{Operation, WriterHeads},
     protocol::HANDSHAKE,
 };
@@ -266,12 +266,12 @@ impl Replication {
         Ok(())
     }
 
-    pub(super) fn offered_roots(&self, offers: &Offers) -> Servers {
+    pub(super) fn index_roots(&self, contributions: &Contributions) -> Servers {
         let own = self.endpoint.id();
         let mut roots = self.roots();
         if roots.keys().all(|id| *id == own) {
-            for (id, offer) in offers {
-                if offer.offered_roles.iter().any(|role| role == INDEX) {
+            for (id, contribution) in contributions {
+                if contribution.roles.iter().any(|role| role == INDEX) {
                     roots.entry(*id).or_insert_with(|| (*id).into());
                 }
             }
@@ -279,14 +279,14 @@ impl Replication {
         super::routes::bounded(own, roots)
     }
 
-    fn writer_roots(&self, offers: &Offers) -> Servers {
-        let mut roots = self.offered_roots(offers);
+    fn writer_roots(&self, contributions: &Contributions) -> Servers {
+        let mut roots = self.index_roots(contributions);
         if roots.keys().all(|id| *id == self.endpoint.id()) {
             for id in self.neighbours.lock().unwrap().unheard() {
                 roots.entry(id).or_insert_with(|| id.into());
             }
             if let Some(addr) = &self.inviter
-                && !offers.contains_key(&addr.id)
+                && !contributions.contains_key(&addr.id)
             {
                 roots.insert(addr.id, addr.clone());
             }
@@ -300,30 +300,30 @@ impl Replication {
         space: u64,
     ) -> (String, usize, Vec<EndpointAddr>) {
         let own = self.endpoint.id();
-        let offers = self.neighbours.lock().unwrap().offers();
+        let contributions = self.neighbours.lock().unwrap().contributions();
         let writers = &placement.writers;
         let mut candidates = BTreeMap::new();
         if self.admits(INDEX, space) {
             candidates.insert(own, own.into());
         }
-        for (id, offer) in &offers {
-            if willing(offer, INDEX, space)
-                && offer.memory_bytes.is_none_or(|n| n >= space)
-                && offer.cpu_millicores != Some(0)
+        for (id, contribution) in &contributions {
+            if willing(contribution, INDEX, space)
+                && contribution.memory_bytes.is_none_or(|n| n >= space)
+                && contribution.cpu_millicores != Some(0)
             {
                 candidates.insert(*id, (*id).into());
             }
         }
         for (_, addr) in writers {
             if candidates.contains_key(&addr.id)
-                || (addr.id != own && !offers.contains_key(&addr.id))
+                || (addr.id != own && !contributions.contains_key(&addr.id))
             {
                 candidates.insert(addr.id, addr.clone());
             }
         }
         if let Some(owner) = placement.owner {
             candidates.retain(|id, _| *id == owner);
-            if owner != own && !offers.contains_key(&owner) {
+            if owner != own && !contributions.contains_key(&owner) {
                 candidates.entry(owner).or_insert_with(|| owner.into());
             }
         }
@@ -339,7 +339,7 @@ impl Replication {
                 !matching(addr),
                 addr.id != own,
                 !reliable.contains(&addr.id),
-                Reverse(offers.get(&addr.id).and_then(|o| o.disk_bytes)),
+                Reverse(contributions.get(&addr.id).and_then(|o| o.disk_bytes)),
             )
         });
         let (range, preferred) = match writers.first() {
@@ -361,8 +361,8 @@ impl Replication {
         let Some(site) = Url::parse(url).ok().and_then(|url| owc_fetcher::site(&url)) else {
             return (None, WriteResult::Failed("no site for live indexing"));
         };
-        let offers = self.neighbours.lock().unwrap().offers();
-        let roots = self.writer_roots(&offers);
+        let contributions = self.neighbours.lock().unwrap().contributions();
+        let roots = self.writer_roots(&contributions);
         if roots.is_empty() {
             return (None, WriteResult::Failed("no willing index writer"));
         }

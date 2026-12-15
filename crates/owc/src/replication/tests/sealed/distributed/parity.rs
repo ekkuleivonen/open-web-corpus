@@ -18,7 +18,7 @@ async fn saved_questions_match_local_answers_with_split_url_histories() -> Resul
         stores[n % 2].with_store(|store| record(store, fetch));
     }
     for peer in [&first, &second, &reader] {
-        settings(peer, r#"{"offered_roles":["compute:sql"]}"#)?;
+        settings(peer, r#"{"roles":["compute:sql"]}"#)?;
         peer.service
             .routes([(index.id(), index.service.endpoint.addr())].into())?;
     }
@@ -124,7 +124,7 @@ async fn text_stays_with_the_captures_in_either_join_order_and_summaries_match_c
     let _copy = attach(&replica)?;
     let c = attach(&other)?;
     for peer in [&first, &second, &reader, &replica, &other] {
-        settings(peer, r#"{"offered_roles":["compute:sql"]}"#)?;
+        settings(peer, r#"{"roles":["compute:sql"]}"#)?;
         peer.service
             .routes([(index.id(), index.service.endpoint.addr())].into())?;
     }
@@ -139,12 +139,12 @@ async fn text_stays_with_the_captures_in_either_join_order_and_summaries_match_c
     ];
     seal(&first, &a, 1, u64::MAX).await?;
     for p in [&first, &replica] {
-        settings(p, r#"{"offered_roles":["compute:sql","storage:index"]}"#)?;
+        settings(p, r#"{"roles":["compute:sql","storage:index"]}"#)?;
     }
     assert_eq!(
         first
             .service
-            .maintain_parts(&[replica.offer(ROLES)].into(), 0)
+            .maintain_parts(&[replica.contribution(ROLES)].into(), 0)
             .await?
             .protected,
         1

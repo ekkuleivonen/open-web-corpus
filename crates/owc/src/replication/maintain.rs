@@ -4,16 +4,16 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
 use futures::{StreamExt, stream};
-use owc_control::{ArchiveStatus, Offer};
+use owc_control::{ArchiveStatus, Contribution};
 use tokio::time::{Instant, MissedTickBehavior, interval};
 
 use super::*;
 
-pub(super) type Offers = BTreeMap<EndpointId, Offer>;
+pub(super) type Contributions = BTreeMap<EndpointId, Contribution>;
 
-pub(super) fn willing(offer: &Offer, role: &str, bytes: u64) -> bool {
-    offer.offered_roles.iter().any(|s| s == role)
-        && offer.disk_bytes.is_some_and(|space| space >= bytes)
+pub(super) fn willing(contribution: &Contribution, role: &str, bytes: u64) -> bool {
+    contribution.roles.iter().any(|s| s == role)
+        && contribution.disk_bytes.is_some_and(|space| space >= bytes)
 }
 
 pub(super) struct Check {
@@ -81,16 +81,16 @@ impl Replication {
         Some(status)
     }
 
-    pub async fn run(&self, offers: impl Fn() -> Offers) {
+    pub async fn run(&self, contributions: impl Fn() -> Contributions) {
         tokio::join!(
-            self.protect(&offers),
+            self.protect(&contributions),
             self.share_parsed(),
-            self.protect_records(&offers),
-            self.protect_parts(&offers)
+            self.protect_records(&contributions),
+            self.protect_parts(&contributions)
         );
     }
 
-    async fn protect(&self, offers: impl Fn() -> Offers) {
+    async fn protect(&self, contributions: impl Fn() -> Contributions) {
         let mut periodic = interval(Duration::from_secs(60));
         periodic.set_missed_tick_behavior(MissedTickBehavior::Skip);
         loop {
@@ -102,7 +102,7 @@ impl Replication {
                 .duration_since(UNIX_EPOCH)
                 .unwrap_or_default()
                 .as_secs();
-            if let Err(error) = self.check_archives(&offers(), now).await {
+            if let Err(error) = self.check_archives(&contributions(), now).await {
                 eprintln!("owc: archive protection: {error:#}");
                 *self.progress.lock().unwrap() = Progress::default();
             }
@@ -110,12 +110,16 @@ impl Replication {
     }
 
     #[cfg(test)]
-    pub(super) async fn maintain(&self, offers: &Offers, now: u64) -> Result<ArchiveStatus> {
-        self.check_archives(offers, now).await?;
+    pub(super) async fn maintain(
+        &self,
+        contributions: &Contributions,
+        now: u64,
+    ) -> Result<ArchiveStatus> {
+        self.check_archives(contributions, now).await?;
         Ok(self.status(Instant::now()).unwrap())
     }
 
-    async fn check_archives(&self, offers: &Offers, now: u64) -> Result<()> {
+    async fn check_archives(&self, contributions: &Contributions, now: u64) -> Result<()> {
         let generation = self.generation.load(Ordering::Relaxed);
         let segments = disk::inventory(&self.dir)?;
         {
@@ -127,15 +131,17 @@ impl Replication {
         self.reliable
             .lock()
             .unwrap()
-            .retain(|id| offers.contains_key(id));
-        self.refresh(offers).await?;
+            .retain(|id| contributions.contains_key(id));
+        self.refresh(contributions).await?;
         self.copies.dirty.notify_one();
         self.records_changed.notify_one();
         let mut directory = routes::Directory::default();
         let mut order: Vec<_> = segments.into_iter().rev().collect();
         order.sort_by_key(|(_, has_history)| *has_history);
         for (segment, _) in order {
-            let result = self.repair(offers, segment, now, &mut directory).await;
+            let result = self
+                .repair(contributions, segment, now, &mut directory)
+                .await;
             let mut progress = self.progress.lock().unwrap();
             match result {
                 Ok(check) => {
@@ -218,7 +224,7 @@ impl Replication {
 
     async fn repair(
         &self,
-        offers: &Offers,
+        contributions: &Contributions,
         segment: Segment,
         now: u64,
         directory: &mut routes::Directory,
@@ -240,7 +246,7 @@ impl Replication {
         let mut servers = self.sync(segment, &mut history, now, directory).await?;
         let (mut check, refresh) = self
             .top_up(
-                offers,
+                contributions,
                 Work::Archive(segment),
                 size,
                 now,
@@ -261,7 +267,7 @@ impl Replication {
 
     pub(super) async fn top_up(
         &self,
-        offers: &Offers,
+        contributions: &Contributions,
         work: Work<'_>,
         size: u64,
         now: u64,
@@ -297,7 +303,7 @@ impl Replication {
         }
         if check.len().saturating_sub(history.offline.len()) + 1 >= goal {
             check.retain(|id, _| {
-                offers.contains_key(id)
+                contributions.contains_key(id)
                     || history
                         .offline
                         .get(id)
@@ -391,16 +397,16 @@ impl Replication {
             if let Work::Archive(segment) = work {
                 self.progress.lock().unwrap().checks.remove(&segment);
             }
-            let mut available: Vec<_> = offers
+            let mut available: Vec<_> = contributions
                 .iter()
-                .filter(|(id, offer)| {
+                .filter(|(id, contribution)| {
                     !live.contains(*id)
                         && !self.fleets.removed(**id)
                         && !history.offline.contains_key(*id)
                         && !refused.contains(*id)
                         && match work {
                             Work::Crawl(_) => willing(
-                                offer,
+                                contribution,
                                 INDEX,
                                 if history.previous.contains(*id) {
                                     1
@@ -408,19 +414,19 @@ impl Replication {
                                     size
                                 },
                             ),
-                            Work::Archive(_) => willing(offer, ARCHIVE, size),
+                            Work::Archive(_) => willing(contribution, ARCHIVE, size),
                             Work::Parsed(_) => {
                                 willing(
-                                    offer,
+                                    contribution,
                                     INDEX,
                                     if history.previous.contains(*id) {
                                         1
                                     } else {
                                         size
                                     },
-                                ) && willing(offer, parsed::SQL, 0)
-                                    && offer.cpu_millicores != Some(0)
-                                    && offer.memory_bytes.is_none_or(|n| n >= size)
+                                ) && willing(contribution, parsed::SQL, 0)
+                                    && contribution.cpu_millicores != Some(0)
+                                    && contribution.memory_bytes.is_none_or(|n| n >= size)
                             }
                         }
                 })
@@ -446,7 +452,7 @@ impl Replication {
                     available
                         .iter()
                         .enumerate()
-                        .min_by_key(|(_, (id, offer))| {
+                        .min_by_key(|(_, (id, contribution))| {
                             (
                                 !matches!(work, Work::Archive(_))
                                     && !history.previous.contains(*id),
@@ -465,7 +471,7 @@ impl Replication {
                                         .fleets
                                         .fleet_id(**id)
                                         .is_none_or(|f| represented.contains(&f)),
-                                Reverse(offer.disk_bytes),
+                                Reverse(contribution.disk_bytes),
                                 **id,
                             )
                         })

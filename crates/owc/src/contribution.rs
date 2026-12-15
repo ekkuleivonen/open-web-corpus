@@ -6,7 +6,7 @@ use std::thread::available_parallelism;
 use iroh::EndpointAddr;
 use isocountry::CountryCode;
 use maxminddb::{Reader, geoip2};
-use owc_control::Offer;
+use owc_control::Contribution;
 use owc_fetcher::address::is_public;
 pub(crate) use owc_query::resources::disk;
 use owc_query::resources::memory;
@@ -24,7 +24,7 @@ const VERSION: u8 = 1;
 #[derive(Clone, Default, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Limits {
-    offered_roles: Option<Vec<String>>,
+    roles: Option<Vec<String>>,
     cpu_millicores: Option<u64>,
     memory_bytes: Option<u64>,
     disk_bytes: Option<u64>,
@@ -45,7 +45,7 @@ impl Limits {
     }
 
     pub fn allows(&self, role: &str) -> bool {
-        self.offered_roles
+        self.roles
             .as_ref()
             .is_none_or(|roles| roles.iter().any(|s| s == role))
     }
@@ -81,16 +81,16 @@ impl Limits {
     }
 
     pub fn read(dir: &Path) -> Result<Self, String> {
-        let path = dir.join("offer.json");
-        let invalid = || format!("cannot read valid offer limits from {}", path.display());
+        let path = dir.join("contribution.json");
+        let invalid = || format!("invalid contribution settings in {}", path.display());
         let bytes = match fs::read(&path) {
             Ok(bytes) => bytes,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
-            Err(_) => return Err(invalid()),
+            Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
         };
         let limits: Self = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
         if limits
-            .offered_roles
+            .roles
             .as_deref()
             .is_some_and(|roles| !valid_roles(roles))
         {
@@ -124,13 +124,13 @@ impl Capacity {
         }
     }
 
-    pub fn offer(&self, limits: &Limits, ip_country: Option<String>) -> Offer {
+    pub fn contribution(&self, limits: &Limits, ip_country: Option<String>) -> Contribution {
         fn share(available: Option<u64>, cap: Option<u64>) -> Option<u64> {
             available.map(|n| (n / 2).min(cap.unwrap_or(u64::MAX)))
         }
-        Offer {
-            offered_roles: limits
-                .offered_roles
+        Contribution {
+            roles: limits
+                .roles
                 .clone()
                 .unwrap_or_else(|| ROLES.map(String::from).into()),
             cpu_millicores: share(self.cpu, limits.cpu_millicores),
@@ -171,24 +171,24 @@ fn agreed_country(
     found
 }
 
-pub(crate) fn encode(offer: &Offer) -> Vec<u8> {
-    minicbor::to_vec((VERSION, offer)).unwrap()
+pub(crate) fn encode(contribution: &Contribution) -> Vec<u8> {
+    minicbor::to_vec((VERSION, contribution)).unwrap()
 }
 
-pub(crate) fn decode(bytes: &[u8]) -> Option<Offer> {
+pub(crate) fn decode(bytes: &[u8]) -> Option<Contribution> {
     if bytes.len() > 256 {
         return None;
     }
-    let (VERSION, offer): (u8, Offer) = minicbor::decode(bytes).ok()? else {
+    let (VERSION, contribution): (u8, Contribution) = minicbor::decode(bytes).ok()? else {
         return None;
     };
-    (valid_roles(&offer.offered_roles)
-        && offer
+    (valid_roles(&contribution.roles)
+        && contribution
             .ip_country
             .as_ref()
             .is_none_or(|c| CountryCode::for_alpha2(c).is_ok())
-        && bytes == encode(&offer))
-    .then_some(offer)
+        && bytes == encode(&contribution))
+    .then_some(contribution)
 }
 
 #[cfg(test)]
@@ -202,8 +202,8 @@ mod tests {
             memory: Some(16 << 30),
             disk: Some(640 << 30),
         };
-        let default = capacity.offer(&Limits::default(), Some("FI".into()));
-        assert_eq!(default.offered_roles, ROLES);
+        let default = capacity.contribution(&Limits::default(), Some("FI".into()));
+        assert_eq!(default.roles, ROLES);
         assert_eq!(default.cpu_millicores, Some(4000));
         assert_eq!(default.memory_bytes, Some(8 << 30));
         assert_eq!(default.disk_bytes, Some(320 << 30));
@@ -213,12 +213,12 @@ mod tests {
             bytes.len()
         );
         assert_eq!(decode(&bytes), Some(default));
-        let limits = serde_json::from_str(r#"{"offered_roles":["compute:sql"],"cpu_millicores":500,"memory_bytes":0,"disk_bytes":999999999999}"#).unwrap();
-        let mut offer = capacity.offer(&limits, None);
+        let limits = serde_json::from_str(r#"{"roles":["compute:sql"],"cpu_millicores":500,"memory_bytes":0,"disk_bytes":999999999999}"#).unwrap();
+        let mut contribution = capacity.contribution(&limits, None);
         assert_eq!(
-            decode(&encode(&offer)),
-            Some(Offer {
-                offered_roles: vec!["compute:sql".into()],
+            decode(&encode(&contribution)),
+            Some(Contribution {
+                roles: vec!["compute:sql".into()],
                 cpu_millicores: Some(500),
                 memory_bytes: Some(0),
                 disk_bytes: Some(320 << 30),
@@ -226,15 +226,15 @@ mod tests {
             })
         );
         for invalid in ["fi", "XX", "1.2.3.4"] {
-            offer.ip_country = Some(invalid.into());
-            assert!(decode(&encode(&offer)).is_none());
+            contribution.ip_country = Some(invalid.into());
+            assert!(decode(&encode(&contribution)).is_none());
         }
-        offer.ip_country = None;
-        offer.offered_roles.push("compute:sql".into());
-        assert!(decode(&encode(&offer)).is_none());
-        offer.offered_roles = vec!["routing".into()];
-        assert!(decode(&encode(&offer)).is_none());
-        assert!(decode(&minicbor::to_vec((2, Offer::default())).unwrap()).is_none());
+        contribution.ip_country = None;
+        contribution.roles.push("compute:sql".into());
+        assert!(decode(&encode(&contribution)).is_none());
+        contribution.roles = vec!["routing".into()];
+        assert!(decode(&encode(&contribution)).is_none());
+        assert!(decode(&minicbor::to_vec((2, Contribution::default())).unwrap()).is_none());
         assert!(decode(&[bytes, vec![1]].concat()).is_none());
     }
 

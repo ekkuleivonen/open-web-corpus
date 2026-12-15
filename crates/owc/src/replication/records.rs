@@ -19,7 +19,7 @@ use tokio::{
 
 use super::{
     History, INDEX, Limits, Replication, Reply, Statements, index,
-    maintain::{Offers, Work},
+    maintain::{Contributions, Work},
     parsed::{self, Operation, Outcome},
     protocol::MAX_METADATA,
 };
@@ -127,7 +127,7 @@ impl Replication {
         Ok(signed)
     }
 
-    pub(super) fn offers_records(&self) -> bool {
+    pub(super) fn can_serve_records(&self) -> bool {
         Limits::read(&self.dir)
             .is_ok_and(|l| l.allows(INDEX) && l.fits_in_memory(MAX_METADATA as u64))
     }
@@ -200,7 +200,7 @@ impl Replication {
             self.reached_gate.notify_one();
         }
         let _permit = self.record_write.lock().await;
-        ensure!(self.offers_records());
+        ensure!(self.can_serve_records());
         signed.verify(self.secret, self.fleets.own.binding.network_id)?;
         self.verify(&signed, &statements)?;
         ensure!(statements.get(&conn.remote_id()).is_some_and(|s| s.stored));
@@ -257,7 +257,7 @@ impl Replication {
         let dir = self.dir.clone();
         let used = self.used.clone();
         let limits = Limits::read(&dir).map_err(anyhow::Error::msg)?;
-        ensure!(self.offers_records());
+        ensure!(self.can_serve_records());
         let space = limits
             .after_storing(self.used())
             .space(&dir)
@@ -304,7 +304,7 @@ impl Replication {
         &self,
         previous: Option<Vec<u8>>,
         signed: &Signed,
-        offers: &Offers,
+        contributions: &Contributions,
         now: u64,
         full: bool,
     ) -> Result<bool> {
@@ -344,7 +344,7 @@ impl Replication {
             history.statements.insert(own, self.statement(signed, true));
         }
         self.top_up(
-            offers,
+            contributions,
             Work::Crawl(signed),
             1 + signed.summary.archived * 32,
             now,
@@ -359,7 +359,11 @@ impl Replication {
         Ok(true)
     }
 
-    async fn progress_record(&self, summary: &Summary, offers: &Offers) -> Result<()> {
+    async fn progress_record(
+        &self,
+        summary: &Summary,
+        contributions: &Contributions,
+    ) -> Result<()> {
         if summary.peer != self.endpoint.id()
             || (summary.parser != PARSER_VERSION && summary.finished_at.is_some())
         {
@@ -407,7 +411,7 @@ impl Replication {
                 let heads = match &heads {
                     Some(heads) => heads,
                     None => heads.insert(
-                        self.writer_heads(&site, self.offered_roots(offers), true)
+                        self.writer_heads(&site, self.index_roots(contributions), true)
                             .await
                             .ok(),
                     ),
@@ -433,7 +437,7 @@ impl Replication {
 
     pub(super) async fn maintain_records(
         &self,
-        offers: &Offers,
+        contributions: &Contributions,
         now: u64,
         full: bool,
     ) -> Result<()> {
@@ -441,12 +445,12 @@ impl Replication {
             return Ok(());
         };
         let mut directory = super::routes::Directory::default();
-        let roots = self.offered_roots(offers);
+        let roots = self.index_roots(contributions);
         let records = self.record_round.lock().unwrap().due(&index, full)?;
         let alone = roots.keys().all(|id| *id == self.endpoint.id())
-            && offers.keys().all(|id| *id == self.endpoint.id());
+            && contributions.keys().all(|id| *id == self.endpoint.id());
         for (summary, _) in &records {
-            if let Err(error) = self.progress_record(summary, offers).await {
+            if let Err(error) = self.progress_record(summary, contributions).await {
                 eprintln!("owc: checking crawl {}: {error:#}", summary.crawl);
             }
         }
@@ -463,10 +467,10 @@ impl Replication {
                 continue;
             }
             match self
-                .protect_record(receipts, &signed, offers, now, refresh)
+                .protect_record(receipts, &signed, contributions, now, refresh)
                 .await
             {
-                Ok(true) if self.offers_records() => {
+                Ok(true) if self.can_serve_records() => {
                     self.publish_record(&signed, &roots, &mut directory).await?
                 }
                 Ok(_) => (),
@@ -476,7 +480,7 @@ impl Replication {
         Ok(())
     }
 
-    pub(super) async fn protect_records(&self, offers: impl Fn() -> Offers) {
+    pub(super) async fn protect_records(&self, contributions: impl Fn() -> Contributions) {
         let mut periodic = interval(Duration::from_secs(2));
         periodic.set_missed_tick_behavior(MissedTickBehavior::Skip);
         let mut last = None;
@@ -486,10 +490,12 @@ impl Replication {
                 _ = periodic.tick() => (),
                 _ = self.records_changed.notified() => (),
             }
-            let offers = offers();
-            let available = offers
+            let contributions = contributions();
+            let available = contributions
                 .iter()
-                .filter_map(|(id, offer)| super::maintain::willing(offer, INDEX, 1).then_some(*id))
+                .filter_map(|(id, contribution)| {
+                    super::maintain::willing(contribution, INDEX, 1).then_some(*id)
+                })
                 .collect::<Vec<_>>();
             let now = UNIX_EPOCH.elapsed().unwrap_or_default().as_secs();
             let full = holders != available || last.is_none_or(|t| now.saturating_sub(t) >= 60);
@@ -497,7 +503,7 @@ impl Replication {
                 holders = available;
                 last = Some(now);
             }
-            if let Err(e) = self.maintain_records(&offers, now, full).await {
+            if let Err(e) = self.maintain_records(&contributions, now, full).await {
                 eprintln!("owc: crawl index: {e:#}");
             }
         }

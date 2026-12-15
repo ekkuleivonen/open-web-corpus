@@ -256,7 +256,7 @@ pub(super) enum Availability {
     Refused,
 }
 
-struct Contribution {
+struct ParsedSource {
     root: Root,
     sealed: Option<Sealed>,
     holders: Servers,
@@ -271,11 +271,11 @@ fn remember(claims: &mut Claims, claim: Claim) {
     }
 }
 
-fn contributions(
+fn parsed_sources(
     claims: Claims,
     local: &BTreeMap<Hash, LocalSource>,
     incomplete: &mut bool,
-) -> BTreeMap<Hash, Contribution> {
+) -> BTreeMap<Hash, ParsedSource> {
     let mut newest = BTreeMap::new();
     let mut all = BTreeMap::new();
     for claim in claims.values() {
@@ -292,7 +292,7 @@ fn contributions(
         if claim.addr.id == root.origin {
             all.insert(
                 root.source,
-                Contribution {
+                ParsedSource {
                     root: root.clone(),
                     sealed: None,
                     holders: Servers::new(),
@@ -301,7 +301,7 @@ fn contributions(
         }
     }
     for (source, (generation, root)) in newest {
-        let entry = all.entry(source).or_insert_with(|| Contribution {
+        let entry = all.entry(source).or_insert_with(|| ParsedSource {
             root: root.clone(),
             sealed: None,
             holders: Servers::new(),
@@ -321,7 +321,7 @@ fn contributions(
         });
     }
     for (source, tree) in local {
-        all.entry(*source).or_insert_with(|| Contribution {
+        all.entry(*source).or_insert_with(|| ParsedSource {
             root: tree.root.clone(),
             sealed: None,
             holders: Servers::new(),
@@ -426,11 +426,11 @@ impl Lookup<'_> {
 
     async fn parts(
         &mut self,
-        contribution: &Contribution,
+        source: &ParsedSource,
         local: Option<&LocalSource>,
         parts: &mut Vec<Candidate>,
     ) -> Result<()> {
-        let root = &contribution.root;
+        let root = &source.root;
         let mut todo = Vec::new();
         if let Some(top) = &root.top
             && self.filter.intersects(top)?
@@ -445,10 +445,10 @@ impl Lookup<'_> {
                 page.clone()
             } else {
                 ensure!(!self.roots.is_empty(), "missing local parsed branch");
-                match self.page(&edge, &contribution.holders).await {
+                match self.page(&edge, &source.holders).await {
                     Err(error) if error.is::<BranchChanged>() && !self.checks.is_empty() => {
                         let mut found = None;
-                        for (id, addr) in &contribution.holders {
+                        for (id, addr) in &source.holders {
                             if matches!(
                                 self.checks.get(&(root.source, *id)),
                                 Some(Some(Availability::Ready | Availability::Parts(_)))
@@ -478,14 +478,14 @@ impl Lookup<'_> {
 
     async fn check_views(
         &mut self,
-        current: &BTreeMap<Hash, Contribution>,
+        current: &BTreeMap<Hash, ParsedSource>,
         pins: &mut snapshot::Pins,
     ) {
         let mut requests = Vec::<(&EndpointAddr, Vec<(Hash, Hash)>)>::new();
-        for contribution in current.values() {
-            let root = &contribution.root;
+        for source in current.values() {
+            let root = &source.root;
             let version = root.version();
-            for addr in contribution.holders.values() {
+            for addr in source.holders.values() {
                 if addr.id == self.peer.endpoint.id() {
                     continue;
                 }
@@ -527,12 +527,12 @@ impl Lookup<'_> {
         }
     }
 
-    async fn view(&mut self, contribution: Contribution, local: Option<&LocalSource>) -> View {
-        let root = &contribution.root;
+    async fn view(&mut self, source: ParsedSource, local: Option<&LocalSource>) -> View {
+        let root = &source.root;
         let version = root.version();
         let mut parts = Vec::new();
         let missing_branch =
-            self.parts(&contribution, local, &mut parts).await.is_err() && self.budget > 0;
+            self.parts(&source, local, &mut parts).await.is_err() && self.budget > 0;
         if missing_branch {
             parts.clear();
         }
@@ -541,7 +541,7 @@ impl Lookup<'_> {
         let mut unchecked = Vec::new();
         let mut reachable = Vec::new();
         let mut partial = BTreeMap::new();
-        for addr in contribution.holders.values() {
+        for addr in source.holders.values() {
             let id = addr.id.to_string();
             let reply = if addr.id == self.peer.endpoint.id() {
                 match local {
@@ -585,14 +585,10 @@ impl Lookup<'_> {
             version: version.to_string(),
             committed: root.revision.committed,
             parsed: root.revision.ready,
-            holders: contribution
-                .holders
-                .keys()
-                .map(ToString::to_string)
-                .collect(),
+            holders: source.holders.keys().map(ToString::to_string).collect(),
             available,
             reachable: Some(reachable),
-            sealed: contribution.sealed,
+            sealed: source.sealed,
             partial: (!partial.is_empty()).then_some(partial),
             unchecked,
             stale,
@@ -708,7 +704,7 @@ impl Lookup<'_> {
 pub(super) struct WriterHeads {
     pub indexes: Vec<EndpointAddr>,
     roots: Servers,
-    all: BTreeMap<Hash, Contribution>,
+    all: BTreeMap<Hash, ParsedSource>,
     local: BTreeMap<Hash, LocalSource>,
     expired: BTreeMap<Hash, Root>,
     budget: usize,
@@ -772,16 +768,16 @@ impl WriterHeads {
         let mut lookup = peer.parsed_lookup(Selection::Url(url.into()), self.roots.clone())?;
         lookup.budget = lookup.budget.min(self.budget);
         let mut writers = Vec::new();
-        for contribution in self.all.values() {
-            let root = &contribution.root;
+        for source in self.all.values() {
+            let root = &source.root;
             if !root.matches(&lookup.filter)? {
                 continue;
             }
-            let Some(owner) = contribution.holders.get(&root.origin) else {
+            let Some(owner) = source.holders.get(&root.origin) else {
                 continue;
             };
             let mut parts = Vec::new();
-            lookup.parts(contribution, None, &mut parts).await?;
+            lookup.parts(source, None, &mut parts).await?;
             if let Some(range) = parts.last() {
                 writers.push((range.id.clone(), owner.clone()));
             } else if root.revision.ready < root.revision.committed {
@@ -870,7 +866,7 @@ impl Replication {
                 .await?;
         }
         let indexes = lookup.directory(&mut claims, &mut plan, true).await?;
-        let all = contributions(claims, &local, &mut plan.incomplete);
+        let all = parsed_sources(claims, &local, &mut plan.incomplete);
         ensure!(
             !plan.incomplete && lookup.budget > 0,
             "parsed lookup unavailable"
@@ -949,7 +945,7 @@ impl Replication {
             lookup.expired = sql.then(BTreeMap::new);
             lookup.directory(&mut claims, plan, false).await?;
         }
-        let mut current = contributions(claims, &trees, &mut plan.incomplete);
+        let mut current = parsed_sources(claims, &trees, &mut plan.incomplete);
         if let Some(expired) = lookup.expired.take() {
             for (source, prior) in expired {
                 if lookup.filter.site.as_ref().is_none_or(|s| *s == prior.site) {
@@ -963,34 +959,34 @@ impl Replication {
             current.retain(|_, c| &c.root.site == site);
         }
         lookup.check_views(&current, &mut coverage.pins).await;
-        for (source, contribution) in current {
+        for (source_id, source) in current {
             let tree = trees
-                .get(&source)
-                .filter(|tree| tree.root == contribution.root);
-            if sql && contribution.root.revision.parser != owc_parse::PARSER_VERSION {
+                .get(&source_id)
+                .filter(|tree| tree.root == source.root);
+            if sql && source.root.revision.parser != owc_parse::PARSER_VERSION {
                 plan.incomplete = true;
             }
             if sql || matches!(lookup.selection, Selection::Site(_)) {
                 coverage
                     .sites
-                    .entry(contribution.root.site.clone())
+                    .entry(source.root.site.clone())
                     .or_default()
                     .push(plan.views.len());
-                coverage.servers.extend(contribution.holders.clone());
+                coverage.servers.extend(source.holders.clone());
                 if let Some(tree) = tree {
                     coverage
                         .local
-                        .insert(source, coverage::Snapshot::new(tree.clone()));
+                        .insert(source_id, coverage::Snapshot::new(tree.clone()));
                 }
             }
-            let origin = contribution.root.origin.to_string();
-            let busy = contribution.holders.keys().any(|id| {
+            let origin = source.root.origin.to_string();
+            let busy = source.holders.keys().any(|id| {
                 matches!(
-                    lookup.checks.get(&(source, *id)),
+                    lookup.checks.get(&(source_id, *id)),
                     Some(Some(Availability::Busy))
                 )
             });
-            let view = lookup.view(contribution, tree).await;
+            let view = lookup.view(source, tree).await;
             plan.incomplete |= sql && view.stale.contains(&origin);
             let covered = !view.available.is_empty()
                 || (!view.parts.is_empty()

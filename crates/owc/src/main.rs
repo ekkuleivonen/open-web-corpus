@@ -44,7 +44,7 @@ struct Owc {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Show this peer, its offer and its direct neighbours.
+    /// Show this peer, its contribution and its direct neighbours.
     Status {
         #[arg(long)]
         json: bool,

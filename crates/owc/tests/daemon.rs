@@ -1047,8 +1047,8 @@ async fn an_unconfirmed_crawl_checks_the_same_capture_instead_of_fetching_again(
         .peer;
     let bob = Membership::load(b.path()).unwrap().0.peer;
     fs::write(
-        a.path().join("offer.json"),
-        r#"{"offered_roles":["compute:sql","storage:index"]}"#,
+        a.path().join("contribution.json"),
+        r#"{"roles":["compute:sql","storage:index"]}"#,
     )
     .unwrap();
     let args = CrawlArgs {
@@ -1058,7 +1058,7 @@ async fn an_unconfirmed_crawl_checks_the_same_capture_instead_of_fetching_again(
     };
     let fetcher = running(&server, a.path()).await;
     let connected = async || {
-        wait::until("B’s offer", || async {
+        wait::until("B’s contribution", || async {
             let status = client(a.path()).await.status().await.unwrap();
             status.neighbours.get(&bob.to_string())?.clone()
         })
@@ -1172,12 +1172,12 @@ async fn an_unconfirmed_crawl_checks_the_same_capture_instead_of_fetching_again(
 }
 
 #[tokio::test]
-async fn without_an_archive_offer_the_capture_is_fetched_but_not_counted_as_saved() {
+async fn without_an_archive_contribution_the_capture_is_fetched_but_not_counted_as_saved() {
     let server = TestServer::start().await;
     let dir = short_dir();
     let data = dir.path();
-    let offer = data.join("offer.json");
-    fs::write(&offer, r#"{"offered_roles":["compute:crawl"]}"#).unwrap();
+    let contribution = data.join("contribution.json");
+    fs::write(&contribution, r#"{"roles":["compute:crawl"]}"#).unwrap();
     let peer = running(&server, data).await;
     let crawl = async || {
         Client::connect(data)
@@ -1198,7 +1198,7 @@ async fn without_an_archive_offer_the_capture_is_fetched_but_not_counted_as_save
     assert!(error.to_string().contains("archive failed"), "{error}");
     assert_eq!(server.log().await.len(), 1);
     assert!(!data.join("archive").exists());
-    fs::remove_file(offer).unwrap();
+    fs::remove_file(contribution).unwrap();
     assert_eq!(crawl().await.unwrap().captured, 1);
     stop(data, peer).await;
     assert_eq!(Store::open(data).unwrap().verify().unwrap(), 1);

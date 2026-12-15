@@ -27,7 +27,7 @@ async fn an_interrupted_or_old_revision_cannot_replace_a_confirmed_crawl() -> Re
     let a = Peer::new(&net, &lookup).await;
     let b = Peer::new(&net, &lookup).await;
     let mut db = start(&a)?;
-    let offers = [b.offer(&[INDEX])].into();
+    let contributions = [b.contribution(&[INDEX])].into();
     let old = a.service.signed_record("1p1")?.unwrap();
     let keep = |s: &crate::replication::records::Signed| {
         Request::KeepRecord(
@@ -35,11 +35,14 @@ async fn an_interrupted_or_old_revision_cannot_replace_a_confirmed_crawl() -> Re
             [(a.id(), a.service.statement(s, true))].into(),
         )
     };
-    fs::write(b.dir.path().join("offer.json"), r#"{"disk_bytes":1}"#)?;
-    a.service.maintain_records(&offers, 0, true).await?;
+    fs::write(
+        b.dir.path().join("contribution.json"),
+        r#"{"disk_bytes":1}"#,
+    )?;
+    a.service.maintain_records(&contributions, 0, true).await?;
     assert!(b.service.signed_record("1p1")?.is_none());
-    fs::remove_file(b.dir.path().join("offer.json"))?;
-    a.service.maintain_records(&offers, 1, true).await?;
+    fs::remove_file(b.dir.path().join("contribution.json"))?;
+    a.service.maintain_records(&contributions, 1, true).await?;
     assert_eq!(
         old.summary,
         b.service.signed_record("1p1")?.unwrap().summary
@@ -64,7 +67,7 @@ async fn an_interrupted_or_old_revision_cannot_replace_a_confirmed_crawl() -> Re
         b.service.signed_record("1p1")?.unwrap().summary
     );
     a.service
-        .maintain_records(&[b.offer(&[INDEX])].into(), 2, true)
+        .maintain_records(&[b.contribution(&[INDEX])].into(), 2, true)
         .await?;
     assert_eq!(
         new.summary,
@@ -111,9 +114,9 @@ async fn a_surviving_record_waits_for_a_confirmed_holder_not_a_missing_first_cop
     db.append("1p1", [Ok([123; 32])])?;
     let running = db.summaries()?.pop().unwrap();
     a.service
-        .maintain_records(&[b.offer(&[INDEX])].into(), 0, true)
+        .maintain_records(&[b.contribution(&[INDEX])].into(), 0, true)
         .await?;
-    let spare = [c.offer(&[INDEX])].into();
+    let spare = [c.contribution(&[INDEX])].into();
     b.service.unreachable.lock().unwrap().insert(a.id());
     b.service.maintain_records(&spare, 1, true).await?;
     assert!(c.service.signed_record("1p1")?.is_none());
@@ -135,9 +138,11 @@ async fn a_surviving_record_waits_for_a_confirmed_holder_not_a_missing_first_cop
     assert!(answer.next_rows().await.unwrap().is_none());
     answer.finish(&Ok(()));
     drop(db);
-    let offers = [a.offer(&[INDEX]), c.offer(&[INDEX])].into();
-    b.service.refresh(&offers).await?;
-    b.service.maintain_records(&offers, 86400, true).await?;
+    let contributions = [a.contribution(&[INDEX]), c.contribution(&[INDEX])].into();
+    b.service.refresh(&contributions).await?;
+    b.service
+        .maintain_records(&contributions, 86400, true)
+        .await?;
     assert!(b.service.reliable.lock().unwrap().contains(&a.id()));
     assert!(c.service.signed_record("1p1")?.is_none());
     b.service.unreachable.lock().unwrap().insert(a.id());
@@ -162,8 +167,8 @@ async fn an_extra_parsed_capture_does_not_cover_a_missing_one_on_another_peer() 
     let a = Peer::new(&net, &lookup).await;
     let reader = Peer::new(&net, &lookup).await;
     fs::write(
-        reader.dir.path().join("offer.json"),
-        r#"{"offered_roles":[]}"#,
+        reader.dir.path().join("contribution.json"),
+        r#"{"roles":[]}"#,
     )?;
     reader
         .service
@@ -247,7 +252,7 @@ async fn an_extra_parsed_capture_does_not_cover_a_missing_one_on_another_peer() 
     }
     let copy = Peer::new(&net, &lookup).await;
     a.service
-        .maintain_records(&[copy.offer(&[INDEX])].into(), 1, true)
+        .maintain_records(&[copy.contribution(&[INDEX])].into(), 1, true)
         .await?;
     reader
         .service
@@ -357,8 +362,8 @@ async fn changing_progress_neither_resets_grace_nor_spreads_the_queue_to_spares(
     for _ in 0..3 {
         peers.push(Peer::new(&net, &lookup).await);
     }
-    let offers = peers.iter().map(|p| p.offer(&[INDEX])).collect();
-    a.service.maintain_records(&offers, 0, false).await?;
+    let contributions = peers.iter().map(|p| p.contribution(&[INDEX])).collect();
+    a.service.maintain_records(&contributions, 0, false).await?;
     let copies = || {
         peers
             .iter()
@@ -370,7 +375,7 @@ async fn changing_progress_neither_resets_grace_nor_spreads_the_queue_to_spares(
     let spare = peers
         .iter()
         .filter(|p| p.id() != holder.id())
-        .map(|p| p.offer(&[INDEX]))
+        .map(|p| p.contribution(&[INDEX]))
         .collect();
     a.service.unreachable.lock().unwrap().insert(holder.id());
     db.append("1p1", [Ok([1; 32])])?;
@@ -419,8 +424,8 @@ async fn a_new_parser_rechecks_open_progress_and_can_protect_historical_results(
         copy.pragma_query_value(None, "journal_mode", |r| r.get::<_, String>(0))?,
         "wal"
     );
-    let offers = [b.offer(&[INDEX])].into();
-    a.service.maintain_records(&offers, 1, true).await?;
+    let contributions = [b.contribution(&[INDEX])].into();
+    a.service.maintain_records(&contributions, 1, true).await?;
     let current = b.service.signed_record("1p1")?.unwrap().summary;
     assert!(current.succeeds(&old));
     assert_eq!(
@@ -430,7 +435,7 @@ async fn a_new_parser_rechecks_open_progress_and_can_protect_historical_results(
     db.confirmed("1p1", &[[2; 32]])?;
     assert_eq!(db.record("1p1")?.unwrap().0.status(), "indexing");
     db.confirmed("1p1", &[[1; 32]])?;
-    a.service.maintain_records(&offers, 2, true).await?;
+    a.service.maintain_records(&contributions, 2, true).await?;
     assert_eq!(
         b.service.signed_record("1p1")?.unwrap().summary.status(),
         "completed"
@@ -550,12 +555,12 @@ async fn a_busy_holder_queues_an_update_instead_of_spreading_a_third_copy() -> R
     let spare = Peer::new(&net, &lookup).await;
     let mut db = start(&a)?;
     a.service
-        .maintain_records(&[b.offer(&[INDEX])].into(), 0, true)
+        .maintain_records(&[b.contribution(&[INDEX])].into(), 0, true)
         .await?;
     db.append("1p1", [Ok([1; 32])])?;
     let lock = b.service.record_write.lock().await;
-    let offers = [b.offer(&[INDEX]), spare.offer(&[INDEX])].into();
-    let maintain = a.service.maintain_records(&offers, 1, true);
+    let contributions = [b.contribution(&[INDEX]), spare.contribution(&[INDEX])].into();
+    let maintain = a.service.maintain_records(&contributions, 1, true);
     tokio::pin!(maintain);
     tokio::select! {
         result = &mut maintain => panic!("skipped a busy holder: {result:?}"),
@@ -577,8 +582,8 @@ async fn a_reader_checks_five_hundred_crawls_at_the_pinned_holder_without_copyin
     let writer = Peer::new(&net, &lookup).await;
     let reader = Peer::new(&net, &lookup).await;
     fs::write(
-        reader.dir.path().join("offer.json"),
-        r#"{"offered_roles":[]}"#,
+        reader.dir.path().join("contribution.json"),
+        r#"{"roles":[]}"#,
     )?;
     let store = writer.attach()?;
     let mut db = Index::open(writer.dir.path())?;
@@ -614,7 +619,7 @@ async fn a_reader_checks_five_hundred_crawls_at_the_pinned_holder_without_copyin
     }
     starter
         .service
-        .maintain_records(&[writer.offer(&[INDEX])].into(), 0, true)
+        .maintain_records(&[writer.contribution(&[INDEX])].into(), 0, true)
         .await?;
     assert!(writer.dir.path().join(records::DIRECTORY).exists());
     owc_store::build_missing_rows(
@@ -679,21 +684,23 @@ async fn a_superseded_copy_cannot_repair_from_old_membership_after_restart() -> 
     let spare = Peer::new(&net, &lookup).await;
     let mut db = start(&a)?;
     a.service
-        .maintain_records(&[b.offer(&[INDEX])].into(), 0, true)
+        .maintain_records(&[b.contribution(&[INDEX])].into(), 0, true)
         .await?;
     db.append("1p1", [Ok([1; 32])])?;
     b.service
-        .maintain_records(&[a.offer(&[INDEX])].into(), 1, true)
+        .maintain_records(&[a.contribution(&[INDEX])].into(), 1, true)
         .await?;
     let b = b.restart(&net, &lookup).await;
     b.service.unreachable.lock().unwrap().insert(a.id());
-    let offers = [spare.offer(&[INDEX])].into();
-    b.service.maintain_records(&offers, 2, true).await?;
-    b.service.maintain_records(&offers, 86402, true).await?;
+    let contributions = [spare.contribution(&[INDEX])].into();
+    b.service.maintain_records(&contributions, 2, true).await?;
+    b.service
+        .maintain_records(&contributions, 86402, true)
+        .await?;
     assert!(spare.service.signed_record("1p1")?.is_none());
     assert!(planning::traffic(&b).0.is_empty());
     a.service
-        .maintain_records(&[b.offer(&[INDEX])].into(), 86403, true)
+        .maintain_records(&[b.contribution(&[INDEX])].into(), 86403, true)
         .await?;
     assert_eq!(b.service.signed_record("1p1")?.unwrap().summary.archived, 1);
     Ok(())
@@ -779,7 +786,7 @@ async fn a_crawl_growing_between_membership_batches_does_not_change_the_signed_p
 }
 
 #[tokio::test]
-async fn removing_the_starter_does_not_change_either_fleets_contribution() -> Result<()> {
+async fn removing_the_starter_does_not_change_crawl_or_visit_attribution() -> Result<()> {
     use owc_query::{QueryLimits, Value::Text};
     use owc_store::{CaptureRecord, Part, Readers, Store};
     let network = Network::new(None).unwrap();
@@ -801,7 +808,7 @@ async fn removing_the_starter_does_not_change_either_fleets_contribution() -> Re
     db.confirmed("1p1", &[capture.id()])?;
     laptop
         .service
-        .maintain_records(&[vps.offer(&[INDEX])].into(), 0, true)
+        .maintain_records(&[vps.contribution(&[INDEX])].into(), 0, true)
         .await?;
     Store::open(vps.dir.path())?.keep_rows(&Part::whole_site("example.org"), &capture)?;
     owc_store::build_missing_rows(

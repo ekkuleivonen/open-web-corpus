@@ -19,7 +19,7 @@ fn status(peer: &str) -> Response {
         fleet_ids: Default::default(),
         removed: Vec::new(),
         name: None,
-        offer: Default::default(),
+        contribution: Default::default(),
         archives: None,
         parsed: None,
         sql: None,

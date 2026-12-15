@@ -20,7 +20,7 @@ fn describe(info: &StatusInfo, copies: u8) -> String {
         "status running".to_owned(),
         format!("active crawls {}", info.active_crawls),
         format!("neighbours {}", info.neighbours.len()),
-        format!("own offer {}", json!(info.offer)),
+        format!("contribution {}", json!(info.contribution)),
     ]);
     lines.push(format!("archive target {copies} including the original"));
     match &info.archives {
@@ -46,10 +46,11 @@ fn describe(info: &StatusInfo, copies: u8) -> String {
         let state = if removed.contains(id) { " removed" } else { "" };
         lines.push(format!("known peer {id}  fleet {fleet}{state}"));
     }
-    for (id, offer) in &info.neighbours {
-        let current = offer
-            .as_ref()
-            .map_or_else(|| "no current offer".into(), |o| json!(o).to_string());
+    for (id, contribution) in &info.neighbours {
+        let current = contribution.as_ref().map_or_else(
+            || "no current contribution".into(),
+            |o| json!(o).to_string(),
+        );
         lines.push(format!("neighbour {id}  {current}"));
     }
     lines.join("\n")
@@ -110,7 +111,7 @@ pub async fn status(folder: &Path, data: Option<&Path>, json: bool) -> Result<St
         "archives": status.as_ref().and_then(|s| s.archives.as_ref()),
         "parsed": status.as_ref().and_then(|s| s.parsed.as_ref()),
         "sql": status.as_ref().and_then(|s| s.sql.as_ref()),
-        "offer": status.as_ref().map(|s| &s.offer),
+        "contribution": status.as_ref().map(|s| &s.contribution),
         "neighbourCount": status.as_ref().map(|s| s.neighbours.len()),
         "neighbours": status.as_ref().map(|s| &s.neighbours),
     });

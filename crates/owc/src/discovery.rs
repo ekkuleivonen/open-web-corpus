@@ -15,12 +15,12 @@ use iroh::{
     protocol::Router,
 };
 use iroh_gossip::{DeliveryScope, Event, Gossip, TopicId};
-use owc_control::{Offer, PROTOCOL_VERSION, StatusInfo};
+use owc_control::{Contribution, PROTOCOL_VERSION, StatusInfo};
 use tokio::time::{Instant, interval, sleep_until};
 
 use self::contacts::Contacts;
+use crate::contribution::{self, Limits};
 use crate::network::Network;
-use crate::offer::{self, Limits};
 use crate::replication::{
     self, Replication,
     fleet::{Admission, Fleets, GOSSIP_ALPN},
@@ -30,22 +30,22 @@ pub(crate) const LIFETIME: Duration = Duration::from_secs(180);
 
 #[derive(Default)]
 pub(crate) struct Neighbours {
-    direct: BTreeMap<EndpointId, Option<(Instant, Offer)>>,
+    direct: BTreeMap<EndpointId, Option<(Instant, Contribution)>>,
     pub(crate) recommended: BTreeMap<EndpointId, Candidate>,
 }
 
 #[derive(Clone)]
 pub(crate) struct Candidate {
     pub addr: EndpointAddr,
-    pub offer: Offer,
+    pub contribution: Contribution,
     pub expires: Instant,
 }
 
 impl Neighbours {
     #[cfg(test)]
-    pub(crate) fn offer(&mut self, id: EndpointId, offer: Offer) {
+    pub(crate) fn set_contribution(&mut self, id: EndpointId, contribution: Contribution) {
         self.recommended.remove(&id);
-        self.direct.insert(id, Some((Instant::now(), offer)));
+        self.direct.insert(id, Some((Instant::now(), contribution)));
     }
 
     fn receive(
@@ -57,9 +57,9 @@ impl Neighbours {
     ) -> bool {
         if scope == DeliveryScope::Neighbors
             && let Some(entry) = self.direct.get_mut(&from)
-            && let Some(offer) = offer::decode(bytes)
+            && let Some(contribution) = contribution::decode(bytes)
         {
-            return entry.replace((now, offer)).is_none();
+            return entry.replace((now, contribution)).is_none();
         }
         false
     }
@@ -76,14 +76,14 @@ impl Neighbours {
         }
     }
 
-    fn current(&mut self, now: Instant) -> BTreeMap<String, Option<Offer>> {
+    fn current(&mut self, now: Instant) -> BTreeMap<String, Option<Contribution>> {
         self.expire(now);
         self.direct
             .iter()
             .map(|(id, entry)| {
                 (
                     id.to_string(),
-                    entry.as_ref().map(|(_, offer)| offer.clone()),
+                    entry.as_ref().map(|(_, contribution)| contribution.clone()),
                 )
             })
             .collect()
@@ -107,24 +107,24 @@ impl Neighbours {
         self.direct
             .iter()
             .filter_map(|(&id, entry)| {
-                let (seen, offer) = entry.as_ref()?;
+                let (seen, contribution) = entry.as_ref()?;
                 Some(Candidate {
                     addr: id.into(),
-                    offer: offer.clone(),
+                    contribution: contribution.clone(),
                     expires: *seen + LIFETIME,
                 })
             })
             .chain(self.recommended.values().cloned())
-            .filter(move |c| c.offer.offered_roles.iter().any(|s| s == role))
+            .filter(move |c| c.contribution.roles.iter().any(|s| s == role))
     }
 
     pub(crate) fn unheard(&self) -> impl Iterator<Item = EndpointId> + '_ {
         self.direct
             .iter()
-            .filter_map(|(id, offer)| offer.is_none().then_some(*id))
+            .filter_map(|(id, contribution)| contribution.is_none().then_some(*id))
     }
 
-    pub(crate) fn offers(&mut self) -> BTreeMap<EndpointId, Offer> {
+    pub(crate) fn contributions(&mut self) -> BTreeMap<EndpointId, Contribution> {
         self.expire(Instant::now());
         self.direct
             .iter()
@@ -141,7 +141,7 @@ pub(crate) struct Discovery {
     gossip: Gossip,
     contacts: Arc<tokio::sync::Mutex<Contacts>>,
     initial_limits: Result<Limits, String>,
-    own: Mutex<Offer>,
+    own: Mutex<Contribution>,
 }
 
 fn next_refresh() -> Instant {
@@ -248,9 +248,9 @@ impl Discovery {
         );
         let limits = Limits::read(dir);
         if let Err(error) = &limits {
-            eprintln!("owc: {error}; offering no roles");
+            eprintln!("owc: {error}; no roles enabled");
         }
-        let own = replication.local_offer(
+        let own = replication.local_contribution(
             &limits.clone().map(|l| l.after_storing(replication.used())),
             None,
         );
@@ -296,7 +296,7 @@ impl Discovery {
             pid: Some(std::process::id()),
             network_id: self.network.id(),
             name: self.network.name.clone(),
-            offer: self.own.lock().unwrap().clone(),
+            contribution: self.own.lock().unwrap().clone(),
             archives: self.replication.status(Instant::now()),
             parsed: self.replication.parsed_status(Instant::now()),
             sql: Some(self.replication.sql_status()),
@@ -332,7 +332,7 @@ impl Discovery {
             .direct
             .iter()
             .filter(|(id, _)| !skip.contains(*id))
-            .max_by_key(|(_, offer)| offer.as_ref().map(|(seen, _)| *seen))
+            .max_by_key(|(_, contribution)| contribution.as_ref().map(|(seen, _)| *seen))
             .map(|(id, _)| *id)
     }
 
@@ -343,12 +343,12 @@ impl Discovery {
     pub async fn replicate(&self) {
         self.replication
             .run(|| {
-                let mut offers = self.neighbours().offers();
-                offers.insert(
+                let mut contributions = self.neighbours().contributions();
+                contributions.insert(
                     self.router.endpoint().id(),
                     self.own.lock().unwrap().clone(),
                 );
-                offers
+                contributions
             })
             .await;
     }
@@ -360,7 +360,7 @@ impl Discovery {
             peers
                 .direct
                 .iter()
-                .filter_map(|(&id, offer)| offer.as_ref().map(|_| id))
+                .filter_map(|(&id, contribution)| contribution.as_ref().map(|_| id))
                 .collect()
         };
         let active = Contacts::active(self.router.endpoint(), ids).await;
@@ -400,7 +400,7 @@ impl Discovery {
         let countries = endpoint.watch_addr().stream().then(|addr| {
             let dir = dir.to_owned();
             async move {
-                tokio::task::spawn_blocking(move || offer::country(&dir, &addr))
+                tokio::task::spawn_blocking(move || contribution::country(&dir, &addr))
                     .await
                     .unwrap_or(None)
             }
@@ -466,7 +466,7 @@ impl Discovery {
                 _ = config.tick() => {
                     let updated = Limits::read(dir);
                     if updated == limits { continue; }
-                    if let Err(error) = &updated { eprintln!("owc: {error}; offering no roles"); }
+                    if let Err(error) = &updated { eprintln!("owc: {error}; no roles enabled"); }
                     limits = updated;
                 }
                 Some(updated) = countries.next() => {
@@ -479,7 +479,7 @@ impl Discovery {
                     self.refresh_contacts(dir).await;
                 }
             }
-            let mut own = self.replication.local_offer(
+            let mut own = self.replication.local_contribution(
                 &limits
                     .clone()
                     .map(|l| l.after_storing(self.replication.used())),
@@ -492,7 +492,7 @@ impl Discovery {
             *self.own.lock().unwrap() = own.clone();
             if events.is_joined() {
                 events
-                    .broadcast_neighbors(offer::encode(&own).into())
+                    .broadcast_neighbors(contribution::encode(&own).into())
                     .await?;
             }
         }

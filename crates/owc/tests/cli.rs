@@ -764,11 +764,11 @@ impl Computer {
     async fn sees(&self, id: &str, roles: usize) -> serde_json::Value {
         tokio::time::timeout(
             Duration::from_secs(25),
-            wait::until("a direct offer", || async {
+            wait::until("a direct contribution", || async {
                 let status = self.status().await;
-                let offer = &status["neighbours"][id];
-                (status["neighbourCount"] == 1 && offer["offered_roles"].as_array()?.len() == roles)
-                    .then(|| offer.clone())
+                let contribution = &status["neighbours"][id];
+                (status["neighbourCount"] == 1 && contribution["roles"].as_array()?.len() == roles)
+                    .then(|| contribution.clone())
             }),
         )
         .await
@@ -818,20 +818,20 @@ async fn the_network_age_seals_idle_tables_without_an_open_archive() {
 }
 
 #[tokio::test]
-async fn invalid_limits_on_start_withdraw_the_offer_but_keep_local_sql_available() {
+async fn invalid_limits_on_start_withdraw_the_contribution_but_keep_local_sql_available() {
     let peer = Computer(short_dir());
     create_stopped(peer.0.path().to_str().unwrap()).await;
     let dir = peer_dir(peer.0.path());
-    let limits = dir.join("offer.json");
-    fs::write(&limits, r#"{"offered_roles":["unknown"]}"#).unwrap();
+    let limits = dir.join("contribution.json");
+    fs::write(&limits, r#"{"roles":["unknown"]}"#).unwrap();
     peer.run(&["peer", "start"]).await;
     let status = peer.status().await;
-    assert_eq!(status["offer"]["offered_roles"], serde_json::json!([]));
-    assert!(status["offer"]["cpu_millicores"].is_null());
+    assert_eq!(status["contribution"]["roles"], serde_json::json!([]));
+    assert!(status["contribution"]["cpu_millicores"].is_null());
     assert!(
         fs::read_to_string(dir.join("run/peer.log"))
             .unwrap()
-            .contains("offering no roles")
+            .contains("no roles enabled")
     );
     let answer = peer
         .run(&["sql", "SELECT count(*) AS n FROM captures"])
@@ -842,11 +842,11 @@ async fn invalid_limits_on_start_withdraw_the_offer_but_keep_local_sql_available
     assert_eq!(stats[0]["workers"], 0);
     assert_eq!(stats[0]["rows"], 1);
     assert!(!stats.to_string().contains("captures"));
-    fs::write(limits, r#"{"offered_roles":["compute:sql"]}"#).unwrap();
+    fs::write(limits, r#"{"roles":["compute:sql"]}"#).unwrap();
     tokio::time::timeout(
         Duration::from_secs(10),
-        wait::until("the corrected offer", || async {
-            (peer.status().await["offer"]["offered_roles"] == serde_json::json!(["compute:sql"]))
+        wait::until("the corrected contribution", || async {
+            (peer.status().await["contribution"]["roles"] == serde_json::json!(["compute:sql"]))
                 .then_some(())
         }),
     )
@@ -855,7 +855,7 @@ async fn invalid_limits_on_start_withdraw_the_offer_but_keep_local_sql_available
 }
 
 #[tokio::test]
-async fn invitation_links_distinct_identities_and_exchanges_only_current_offers() {
+async fn invitation_links_distinct_identities_and_exchanges_only_current_contributions() {
     let a = Computer(short_dir());
     let b = Computer(short_dir());
     a.run(&[
@@ -874,8 +874,8 @@ async fn invitation_links_distinct_identities_and_exchanges_only_current_offers(
     assert_ne!(first["networkId"], alice);
     assert!(first["name"].is_null());
     assert_eq!(first["neighbourCount"], 0);
-    assert_eq!(first["offer"]["offered_roles"].as_array().unwrap().len(), 5);
-    assert!(first["offer"]["inbound_bytes_per_second"].is_null());
+    assert_eq!(first["contribution"]["roles"].as_array().unwrap().len(), 5);
+    assert!(first["contribution"]["inbound_bytes_per_second"].is_null());
     let ticket = a.run(&["network", "invite"]).await;
     let ticket = ticket.trim();
     assert!(!first.to_string().contains(ticket));
@@ -911,13 +911,13 @@ async fn invitation_links_distinct_identities_and_exchanges_only_current_offers(
     b.sees(alice, 5).await;
     let folder = peer_dir(b.0.path());
     fs::write(
-        folder.join("offer.json"),
-        r#"{"offered_roles":["storage:index"],"cpu_millicores":7}"#,
+        folder.join("contribution.json"),
+        r#"{"roles":["storage:index"],"cpu_millicores":7}"#,
     )
     .unwrap();
     let changed = a.sees(bob, 1).await;
     assert_eq!(changed["cpu_millicores"], 7);
-    assert_eq!(changed, b.status().await["offer"]);
+    assert_eq!(changed, b.status().await["contribution"]);
     b.run(&["peer", "stop"]).await;
     tokio::time::timeout(
         Duration::from_secs(10),
@@ -965,7 +965,7 @@ async fn the_creator_rejoins_after_visitors_and_the_first_invitee_leave() {
     let dave_id = dave.status().await["peerId"].as_str().unwrap().to_owned();
     let eve_id = eve.status().await["peerId"].as_str().unwrap().to_owned();
     tokio::time::timeout(Duration::from_secs(30), async {
-        wait::until("three direct offers", || async {
+        wait::until("three direct contributions", || async {
             let status = alice.status().await;
             [&bob_id, &dave_id, &eve_id]
                 .iter()
@@ -981,7 +981,7 @@ async fn the_creator_rejoins_after_visitors_and_the_first_invitee_leave() {
                 .as_str()
                 .unwrap()
                 .to_owned();
-            wait::until("the visitor's offer", || async {
+            wait::until("the visitor's contribution", || async {
                 alice.status().await["neighbours"][&id]
                     .is_object()
                     .then_some(())

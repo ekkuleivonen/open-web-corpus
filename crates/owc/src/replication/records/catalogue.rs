@@ -102,7 +102,7 @@ impl Replication {
         from: EndpointId,
         n: Notice,
     ) -> Result<Reply> {
-        ensure!(self.offers_records() && n.holder.addr.id == from);
+        ensure!(self.can_serve_records() && n.holder.addr.id == from);
         self.verify_notice(&n)?;
         let _permit = self.database.lock().await;
         let dir = self.dir.clone();
@@ -366,7 +366,7 @@ impl Replication {
         local: Option<&parsed::Coverage>,
         expected: Option<Hash>,
     ) -> Result<Reply> {
-        ensure!(local.is_some() || self.offers_records());
+        ensure!(local.is_some() || self.can_serve_records());
         let revision = || {
             owc_crawl::index::revision(&self.dir, &[owc_crawl::index::DATABASE, DIRECTORY])
                 .map(Hash::from_bytes)
@@ -666,7 +666,7 @@ impl Replication {
         through: u64,
         from: u64,
     ) -> Result<Reply> {
-        ensure!(self.offers_records());
+        ensure!(self.can_serve_records());
         let s = self.signed_record(crawl)?.context("missing crawl")?.summary;
         ensure!(from < through && through <= s.archived);
         ensure!(through < s.archived || s.digest == *digest.as_bytes());

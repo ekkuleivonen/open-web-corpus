@@ -6,7 +6,7 @@ mod sealed;
 
 use super::*;
 use iroh::{SecretKey, address_lookup::memory::MemoryLookup, endpoint::presets, protocol::Router};
-use owc_control::Offer;
+use owc_control::Contribution;
 use std::{fs, sync::Arc, time::Duration};
 use tempfile::TempDir;
 use tokio::time::timeout;
@@ -64,11 +64,11 @@ impl Peer {
         self.service.endpoint.id()
     }
 
-    fn offer(&self, roles: &[&str]) -> (EndpointId, Offer) {
+    fn contribution(&self, roles: &[&str]) -> (EndpointId, Contribution) {
         (
             self.id(),
-            Offer {
-                offered_roles: roles.iter().map(|s| s.to_string()).collect(),
+            Contribution {
+                roles: roles.iter().map(|s| s.to_string()).collect(),
                 disk_bytes: Some(1 << 30),
                 ..Default::default()
             },
@@ -161,15 +161,26 @@ async fn a_refusal_a_lost_reply_and_a_missing_index_do_not_create_phantom_copies
     let bytes = fs::read(&original)?;
     let replica = segment.path(b.dir.path(), "replicas");
     let index = segment.index(c.dir.path());
-    let offers = [a.offer(&[ARCHIVE]), b.offer(&[ARCHIVE]), c.offer(&[INDEX])].into();
-    let limits = b.dir.path().join("offer.json");
+    let contributions = [
+        a.contribution(&[ARCHIVE]),
+        b.contribution(&[ARCHIVE]),
+        c.contribution(&[INDEX]),
+    ]
+    .into();
+    let limits = b.dir.path().join("contribution.json");
     fs::write(&limits, r#"{"disk_bytes":1}"#)?;
-    let status = a.service.maintain(&offers, 0).await?;
+    let status = a.service.maintain(&contributions, 0).await?;
     assert_eq!(status.under_replicated, 1);
     assert!(!replica.exists());
     assert_eq!(disk::read::<Statements>(&index)?.len(), 1);
-    fs::write(&limits, r#"{"offered_roles":["storage:index"]}"#)?;
-    assert_eq!(a.service.maintain(&offers, 1).await?.under_replicated, 1);
+    fs::write(&limits, r#"{"roles":["storage:index"]}"#)?;
+    assert_eq!(
+        a.service
+            .maintain(&contributions, 1)
+            .await?
+            .under_replicated,
+        1
+    );
     assert!(!replica.exists());
     fs::remove_file(&limits)?;
     let outsider = Peer::new(&Network::new(None).unwrap(), &lookup).await;
@@ -205,7 +216,7 @@ async fn a_refusal_a_lost_reply_and_a_missing_index_do_not_create_phantom_copies
     assert_eq!(fs::read(&replica)?, bytes);
     let before = disk::Stamp::read(&replica)?;
     assert_eq!(disk::read::<Statements>(&index)?.len(), 1);
-    assert_eq!(a.service.maintain(&offers, 2).await?.protected, 1);
+    assert_eq!(a.service.maintain(&contributions, 2).await?.protected, 1);
     assert_eq!(before, disk::Stamp::read(&replica)?);
     assert_eq!(disk::read::<Statements>(&index)?.len(), 2);
     println!(
@@ -217,8 +228,12 @@ async fn a_refusal_a_lost_reply_and_a_missing_index_do_not_create_phantom_copies
     assert!(!segment.path(c.dir.path(), "replicas").exists());
     a.wait_for_collection(segment).await?;
     assert_eq!(fs::read(original)?, bytes);
-    fs::write(c.dir.path().join("offer.json"), r#"{"offered_roles":[]}"#)?;
-    let replacement = [a.offer(&[ARCHIVE, INDEX]), b.offer(&[ARCHIVE])].into();
+    fs::write(c.dir.path().join("contribution.json"), r#"{"roles":[]}"#)?;
+    let replacement = [
+        a.contribution(&[ARCHIVE, INDEX]),
+        b.contribution(&[ARCHIVE]),
+    ]
+    .into();
     assert_eq!(a.service.maintain(&replacement, 3).await?.unknown, 1);
     assert!(!segment.index(a.dir.path()).exists());
     let a = a.restart(&net, &lookup).await;
@@ -245,9 +260,18 @@ async fn the_survivor_waits_for_a_returning_holder_then_repairs_without_the_star
     let c = Peer::new(&net, &lookup).await;
     let segment = a.original(b"original bytes");
     let spare = segment.path(c.dir.path(), "replicas");
-    let offered = |a: &Peer| [a.offer(&[INDEX, ARCHIVE]), b.offer(&[INDEX, ARCHIVE])].into();
+    let contributions = |a: &Peer| {
+        [
+            a.contribution(&[INDEX, ARCHIVE]),
+            b.contribution(&[INDEX, ARCHIVE]),
+        ]
+        .into()
+    };
     assert_eq!(a.copies()?, None);
-    assert_eq!(a.service.maintain(&offered(&a), 0).await?.protected, 1);
+    assert_eq!(
+        a.service.maintain(&contributions(&a), 0).await?.protected,
+        1
+    );
     let confirmed = |confirmed, unknown| Some(owc_control::Copies { confirmed, unknown });
     assert_eq!(a.copies()?, confirmed(2, 0));
     for peer in [&a, &b] {
@@ -256,9 +280,15 @@ async fn the_survivor_waits_for_a_returning_holder_then_repairs_without_the_star
             2
         );
     }
-    let remaining = [b.offer(&[INDEX, ARCHIVE]), c.offer(&[INDEX, ARCHIVE])].into();
+    let remaining = [
+        b.contribution(&[INDEX, ARCHIVE]),
+        c.contribution(&[INDEX, ARCHIVE]),
+    ]
+    .into();
     a.router.shutdown().await.unwrap();
-    c.service.maintain(&[b.offer(&[INDEX])].into(), 1).await?;
+    c.service
+        .maintain(&[b.contribution(&[INDEX])].into(), 1)
+        .await?;
     let server = c.service.book.lock().unwrap()[&b.id()].clone();
     let Reply::Index(_, known) = c
         .service
@@ -278,7 +308,7 @@ async fn the_survivor_waits_for_a_returning_holder_then_repairs_without_the_star
     assert_eq!(b.copies()?, confirmed(1, 1));
     assert!(!spare.exists());
     let a = a.restart(&net, &lookup).await;
-    let status = b.service.maintain(&offered(&a), 86400).await?;
+    let status = b.service.maintain(&contributions(&a), 86400).await?;
     assert_eq!(status.offline_copies, 0);
     assert_eq!(status.protected, 1);
     a.router.shutdown().await.unwrap();
@@ -316,9 +346,13 @@ async fn disconnecting_mid_blob_leaves_no_holder_and_the_same_file_can_be_retrie
     let segment = a.original(&bytes);
     let replica = segment.path(b.dir.path(), "replicas");
     let staging = b.dir.path().join("replicas");
-    let offers = [a.offer(&[INDEX, ARCHIVE]), b.offer(&[ARCHIVE])].into();
+    let contributions = [
+        a.contribution(&[INDEX, ARCHIVE]),
+        b.contribution(&[ARCHIVE]),
+    ]
+    .into();
     let source = Arc::clone(&a.service);
-    let transfer = tokio::spawn(async move { source.maintain(&offers, 0).await });
+    let transfer = tokio::spawn(async move { source.maintain(&contributions, 0).await });
     timeout(Duration::from_secs(15), async {
         loop {
             if disk::files(&staging)
@@ -343,8 +377,12 @@ async fn disconnecting_mid_blob_leaves_no_holder_and_the_same_file_can_be_retrie
     );
     drop(permit);
     let a = a.restart(&net, &lookup).await;
-    let offers = [a.offer(&[INDEX, ARCHIVE]), b.offer(&[ARCHIVE])].into();
-    assert_eq!(a.service.maintain(&offers, 1).await?.protected, 1);
+    let contributions = [
+        a.contribution(&[INDEX, ARCHIVE]),
+        b.contribution(&[ARCHIVE]),
+    ]
+    .into();
+    assert_eq!(a.service.maintain(&contributions, 1).await?.protected, 1);
     let mut captures = Vec::new();
     owc_store::read_warc(&replica, |stored, _| {
         captures.push(stored);
@@ -367,32 +405,35 @@ async fn only_the_shortfall_goes_to_willing_peers_even_with_three_to_choose_from
     let c = Peer::new(&net, &lookup).await;
     let d = Peer::new(&net, &lookup).await;
     a.original(b"first capture");
-    let mut offers = BTreeMap::from([a.offer(&[INDEX, ARCHIVE]), b.offer(&[ARCHIVE])]);
-    assert_eq!(a.service.maintain(&offers, 0).await?.protected, 1);
-    offers.get_mut(&b.id()).unwrap().disk_bytes = Some(1 << 20);
-    offers.extend([c.offer(&[ARCHIVE]), d.offer(&[ARCHIVE])]);
+    let mut contributions = BTreeMap::from([
+        a.contribution(&[INDEX, ARCHIVE]),
+        b.contribution(&[ARCHIVE]),
+    ]);
+    assert_eq!(a.service.maintain(&contributions, 0).await?.protected, 1);
+    contributions.get_mut(&b.id()).unwrap().disk_bytes = Some(1 << 20);
+    contributions.extend([c.contribution(&[ARCHIVE]), d.contribution(&[ARCHIVE])]);
     let next = a.original(b"next capture");
-    assert_eq!(a.service.maintain(&offers, 1).await?.protected, 2);
+    assert_eq!(a.service.maintain(&contributions, 1).await?.protected, 2);
     let copy = next.path(b.dir.path(), "replicas");
     assert!(copy.exists());
     assert_eq!(c.service.used() + d.service.used(), 0);
-    assert_eq!(b.service.maintain(&offers, 1).await?.protected, 2);
+    assert_eq!(b.service.maintain(&contributions, 1).await?.protected, 2);
     let stale = a.service.index(next, Statements::new())?;
     let mut forged = stale[&b.id()].clone();
     forged.stored = false;
     assert!(a.service.index(next, [(b.id(), forged)].into()).is_err());
     let saved = fs::read(&copy)?;
     fs::remove_file(&copy)?;
-    assert_eq!(b.service.maintain(&offers, 2).await?.unknown, 1);
+    assert_eq!(b.service.maintain(&contributions, 2).await?.unknown, 1);
     assert!(b.replicas().is_err());
-    assert_eq!(a.service.maintain(&offers, 3).await?.protected, 2);
+    assert_eq!(a.service.maintain(&contributions, 3).await?.protected, 2);
     assert_ne!(c.service.used() == 0, d.service.used() == 0);
     a.service.index(next, stale)?;
     let current = a.service.index(next, Statements::new())?;
     assert!(!current.contains_key(&b.id()));
     assert_eq!(current.len(), 2);
     fs::write(copy, saved)?;
-    b.service.maintain(&offers, 4).await?;
+    b.service.maintain(&contributions, 4).await?;
     assert!(
         a.service
             .index(next, Statements::new())?
@@ -417,13 +458,28 @@ async fn the_invited_target_counts_the_original_and_two_distinct_replicas() -> R
     let b = Peer::new(&invited, &lookup).await;
     let c = Peer::new(&invited, &lookup).await;
     let segment = a.original(b"one capture");
-    let mut offers = BTreeMap::from([a.offer(&[INDEX, ARCHIVE]), b.offer(&[INDEX, ARCHIVE])]);
-    assert_eq!(a.service.maintain(&offers, 0).await?.under_replicated, 1);
-    assert_eq!(b.service.maintain(&offers, 1).await?.under_replicated, 1);
-    let (id, offer) = c.offer(&[ARCHIVE]);
-    offers.insert(id, offer);
-    assert_eq!(b.service.maintain(&offers, 2).await?.protected, 1);
-    assert_eq!(a.service.maintain(&offers, 3).await?.protected, 1);
+    let mut contributions = BTreeMap::from([
+        a.contribution(&[INDEX, ARCHIVE]),
+        b.contribution(&[INDEX, ARCHIVE]),
+    ]);
+    assert_eq!(
+        a.service
+            .maintain(&contributions, 0)
+            .await?
+            .under_replicated,
+        1
+    );
+    assert_eq!(
+        b.service
+            .maintain(&contributions, 1)
+            .await?
+            .under_replicated,
+        1
+    );
+    let (id, contribution) = c.contribution(&[ARCHIVE]);
+    contributions.insert(id, contribution);
+    assert_eq!(b.service.maintain(&contributions, 2).await?.protected, 1);
+    assert_eq!(a.service.maintain(&contributions, 3).await?.protected, 1);
     assert_eq!(
         disk::read::<Statements>(&segment.index(a.dir.path()))?.len(),
         3
@@ -438,7 +494,7 @@ async fn exhausting_the_receiving_allowance_does_not_shrink_local_archives() -> 
     let peer = Peer::new(&Network::new(None).unwrap(), &MemoryLookup::new()).await;
     for cap in [0, 1234] {
         fs::write(
-            peer.dir.path().join("offer.json"),
+            peer.dir.path().join("contribution.json"),
             format!(r#"{{"disk_bytes":{cap}}}"#),
         )?;
         peer.service.reserve(cap)?.commit(cap);
@@ -456,14 +512,23 @@ async fn losing_both_indexes_does_not_delay_a_first_copy_or_prevent_rebuilding()
     let b = Peer::new(&net, &lookup).await;
     let c = Peer::new(&net, &lookup).await;
     let segment = a.original(b"only copy");
-    let before = [a.offer(&[ARCHIVE]), b.offer(&[INDEX]), c.offer(&[INDEX])].into();
+    let before = [
+        a.contribution(&[ARCHIVE]),
+        b.contribution(&[INDEX]),
+        c.contribution(&[INDEX]),
+    ]
+    .into();
     assert_eq!(a.service.maintain(&before, 0).await?.under_replicated, 1);
     for index in [&b, &c] {
         assert!(segment.index(index.dir.path()).exists());
         index.router.shutdown().await?;
     }
     let d = Peer::new(&net, &lookup).await;
-    let after = [a.offer(&[ARCHIVE]), d.offer(&[ARCHIVE, INDEX])].into();
+    let after = [
+        a.contribution(&[ARCHIVE]),
+        d.contribution(&[ARCHIVE, INDEX]),
+    ]
+    .into();
     assert_eq!(a.service.maintain(&after, 1).await?.unknown, 1);
     assert_eq!(d.replicas()?, 1);
     assert!(!segment.index(d.dir.path()).exists());
@@ -482,10 +547,14 @@ async fn a_new_check_keeps_recent_results_visible_while_waiting_for_a_peer() -> 
     let lookup = MemoryLookup::new();
     let a = Peer::new(&net, &lookup).await;
     let b = Peer::new(&net, &lookup).await;
-    let offers = [a.offer(&[ARCHIVE, INDEX]), b.offer(&[ARCHIVE])].into();
+    let contributions = [
+        a.contribution(&[ARCHIVE, INDEX]),
+        b.contribution(&[ARCHIVE]),
+    ]
+    .into();
     a.original(b"first");
     a.service.open.store(true, Ordering::Relaxed);
-    let mut first = std::pin::pin!(a.service.maintain(&offers, 0));
+    let mut first = std::pin::pin!(a.service.maintain(&contributions, 0));
     assert!(futures::poll!(&mut first).is_pending());
     let status = a.service.status(tokio::time::Instant::now()).unwrap();
     assert_eq!(status.unknown, 1);
@@ -494,7 +563,7 @@ async fn a_new_check_keeps_recent_results_visible_while_waiting_for_a_peer() -> 
     a.service.open.store(false, Ordering::Relaxed);
     a.original(b"second");
     a.service.new_segment();
-    let mut next = std::pin::pin!(a.service.maintain(&offers, 1));
+    let mut next = std::pin::pin!(a.service.maintain(&contributions, 1));
     assert!(futures::poll!(&mut next).is_pending());
     let status = a.service.status(tokio::time::Instant::now()).unwrap();
     assert_eq!(status.protected, 1);
@@ -558,9 +627,9 @@ async fn interrupted_and_damaged_captures_do_not_commit_and_a_lost_reply_survive
     let text = b"<h2>Cancellation</h2>";
     let capture = store.prepare(record, Some(&body), Some(text))?;
     let request = || Request::Capture(capture.encoded().len(), body.len());
-    let limits = b.dir.path().join("offer.json");
+    let limits = b.dir.path().join("contribution.json");
     for setting in [
-        r#"{"offered_roles":[]}"#,
+        r#"{"roles":[]}"#,
         r#"{"disk_bytes":1}"#,
         r#"{"memory_bytes":0}"#,
     ] {
@@ -679,14 +748,18 @@ async fn a_departed_index_root_is_forgotten() -> Result<()> {
     let retired = Peer::new(&net, &lookup).await;
     holder.original(b"terms");
     let first = [
-        holder.offer(&[ARCHIVE]),
-        entry.offer(&[INDEX]),
-        retired.offer(&[INDEX]),
+        holder.contribution(&[ARCHIVE]),
+        entry.contribution(&[INDEX]),
+        retired.contribution(&[INDEX]),
     ]
     .into();
     holder.service.maintain(&first, 1).await?;
     retired.router.shutdown().await?;
-    let remaining = [holder.offer(&[ARCHIVE]), entry.offer(&[INDEX])].into();
+    let remaining = [
+        holder.contribution(&[ARCHIVE]),
+        entry.contribution(&[INDEX]),
+    ]
+    .into();
     holder.service.maintain(&remaining, 2).await?;
     assert!(
         !holder

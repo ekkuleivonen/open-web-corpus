@@ -11,7 +11,7 @@ async fn a_pinned_assignment_survives_publication_and_retirement_until_the_reade
     let writer = Peer::new(&net, &lookup).await;
     let reader = Peer::new(&net, &lookup).await;
     let store = attach(&writer)?;
-    settings(&reader, r#"{"offered_roles":[]}"#)?;
+    settings(&reader, r#"{"roles":[]}"#)?;
     reader
         .service
         .routes([(writer.id(), writer.service.endpoint.addr())].into())?;
@@ -83,8 +83,8 @@ async fn an_announced_head_remains_readable_after_the_directory_loses_its_acknow
     let directory = Peer::new(&net, &lookup).await;
     let reader = Peer::new(&net, &lookup).await;
     let store = attach(&writer)?;
-    settings(&reader, r#"{"offered_roles":[]}"#)?;
-    settings(&writer, r#"{"offered_roles":["compute:sql"]}"#)?;
+    settings(&reader, r#"{"roles":[]}"#)?;
+    settings(&writer, r#"{"roles":["compute:sql"]}"#)?;
     for peer in [&writer, &reader] {
         peer.service
             .routes([(directory.id(), directory.service.endpoint.addr())].into())?;
@@ -119,8 +119,8 @@ async fn readers(writer: &Peer, net: &Network, lookup: &MemoryLookup) -> Result<
     let reader = Peer::new(net, lookup).await;
     let replica = Peer::new(net, lookup).await;
     settings(writer, "{}")?;
-    settings(&reader, r#"{"offered_roles":[]}"#)?;
-    settings(&replica, r#"{"offered_roles":["storage:archive"]}"#)?;
+    settings(&reader, r#"{"roles":[]}"#)?;
+    settings(&replica, r#"{"roles":["storage:archive"]}"#)?;
     for peer in [&reader, &replica] {
         peer.service
             .routes([(writer.id(), writer.service.endpoint.addr())].into())?;
@@ -129,9 +129,13 @@ async fn readers(writer: &Peer, net: &Network, lookup: &MemoryLookup) -> Result<
 }
 
 async fn replicate(writer: &Peer, replica: &Peer, count: usize) -> Result<()> {
-    let offers = [writer.offer(&[INDEX]), replica.offer(&[ARCHIVE])].into();
+    let contributions = [
+        writer.contribution(&[INDEX]),
+        replica.contribution(&[ARCHIVE]),
+    ]
+    .into();
     assert_eq!(
-        writer.service.maintain(&offers, 0).await?.protected,
+        writer.service.maintain(&contributions, 0).await?.protected,
         count as u64
     );
     assert_eq!(replica.replicas()?, count);
@@ -357,7 +361,7 @@ async fn cancelling_plans_releases_the_holders_limited_reservations() -> Result<
     let writer = Peer::new(&net, &lookup).await;
     let reader = Peer::new(&net, &lookup).await;
     let store = attach(&writer)?;
-    settings(&reader, r#"{"offered_roles":[]}"#)?;
+    settings(&reader, r#"{"roles":[]}"#)?;
     reader
         .service
         .routes([(writer.id(), writer.service.endpoint.addr())].into())?;
@@ -391,8 +395,8 @@ async fn membership_batches_share_one_check_per_pinned_writer_and_reject_duplica
     let reader = Peer::new(&net, &lookup).await;
     let a = attach(&first)?;
     let b = attach(&second)?;
-    settings(&reader, r#"{"offered_roles":[]}"#)?;
-    settings(&second, r#"{"offered_roles":["compute:sql"]}"#)?;
+    settings(&reader, r#"{"roles":[]}"#)?;
+    settings(&second, r#"{"roles":["compute:sql"]}"#)?;
     for peer in [&reader, &second] {
         peer.service
             .routes([(first.id(), first.service.endpoint.addr())].into())?;
