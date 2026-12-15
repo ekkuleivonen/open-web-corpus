@@ -219,6 +219,9 @@ async fn text_stays_with_the_visits_in_either_join_order_and_summaries_match_cov
             .await
             .map_err(anyhow::Error::msg)?;
             let run = start(&reader, &sql).await?;
+            if sql == list {
+                println!("requester: {}", run.answer.cost.display());
+            }
             assert_eq!(run.answer.columns, local.columns, "{sql}");
             let expected = rows(local).await;
             assert_eq!(expected.len(), n);
@@ -292,13 +295,17 @@ async fn text_stays_with_the_visits_in_either_join_order_and_summaries_match_cov
     );
     assert_eq!(operation_count("holder_like"), likes);
     assert!(operation_count("coordinator_filter") > filters);
+    book(&b, site, "4p4", 7, None)?;
+    build(&second, &b, RowsPolicy::default()).await?;
+    publish(&second).await?;
+    fails(&reader, query, "missing required crawl summary").await;
     let mut conflict = Index::open(reader.dir.path())?;
     conflict.start(
         &crawl("1p1", site),
         reader.id(),
         reader.service.fleets.own.binding,
     )?;
-    fails(&reader, query, "incomplete").await;
+    fails(&reader, query, "incomplete crawl directory").await;
     assert!(owc_store::snapshot(reader.dir.path())?.is_empty());
     for peer in [&reader, &first, &replica, &second] {
         if peer.id() != reader.id() {

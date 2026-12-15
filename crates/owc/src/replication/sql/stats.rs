@@ -46,6 +46,7 @@ impl super::Replication {
 
 pub(in crate::replication) struct Service {
     statistics: Statistics,
+    pub(super) crawls: super::crawls::Cache,
     pub(in crate::replication) workers: Semaphore,
     pub(in crate::replication) inputs: Arc<Semaphore>,
     #[cfg(test)]
@@ -64,6 +65,7 @@ impl Default for Service {
     fn default() -> Self {
         Self {
             statistics: Default::default(),
+            crawls: Default::default(),
             workers: Semaphore::new(CAPACITY),
             inputs: Arc::new(Semaphore::new(super::COVERAGE_BYTES)),
             #[cfg(test)]
@@ -130,7 +132,6 @@ pub(super) fn resource(error: &str) -> Option<&'static str> {
         "Execution error: ",
         "Error during planning: ",
         "incomplete SQL coverage: ",
-        "reading SQL holder reply: ",
         "External error: code: 'Some resource has been exhausted', message: ",
     ]
     .iter()
@@ -241,6 +242,9 @@ impl Service {
                     (direct, other + n)
                 }
             })
+    }
+    pub fn crawl_scans(&self) -> usize {
+        self.crawls.scans.load(std::sync::atomic::Ordering::Relaxed)
     }
     pub fn free(&self) -> usize {
         self.workers.available_permits()

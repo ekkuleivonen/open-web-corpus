@@ -494,6 +494,7 @@ async fn membership_batches_share_one_check_per_pinned_writer_and_reject_duplica
                 peer.service.sql.scans.load(Ordering::Relaxed),
                 if archived == 257 { 2 } else { 3 }
             );
+            assert_eq!(peer.service.sql.crawl_scans(), 1);
         }
     }
     b.with_store(|s| s.keep_rows(&part, &left))?;

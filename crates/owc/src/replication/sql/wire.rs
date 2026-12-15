@@ -5,7 +5,7 @@ use std::{
     sync::{Arc, Mutex},
     task::{Context, Poll, ready},
 };
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 #[derive(Default, Debug, Clone, Copy)]
 pub(super) struct Traffic {
@@ -55,20 +55,8 @@ impl Budget {
         Ok(())
     }
 
-    pub(super) async fn reply(
-        &self,
-        rx: impl AsyncRead + Unpin,
-        max: usize,
-    ) -> io::Result<Vec<u8>> {
-        let mut bytes = Vec::new();
+    pub(super) fn reader<T: AsyncRead + Unpin>(&self, rx: T) -> impl AsyncRead + Unpin {
         Metered(rx, self)
-            .take(max as u64 + 1)
-            .read_to_end(&mut bytes)
-            .await?;
-        if bytes.len() > max {
-            return Err(io::Error::other("SQL reply message limit exceeded"));
-        }
-        Ok(bytes)
     }
 }
 
@@ -138,14 +126,24 @@ impl<T: AsyncRead + Unpin> AsyncRead for Metered<'_, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::io::AsyncReadExt;
 
     #[tokio::test]
     async fn crawl_replies_stop_reading_at_the_combined_transfer_limit() {
         let budget = Budget::new(16);
         budget.charge(5, true).unwrap();
-        budget.reply(&[0; 8][..], 128).await.unwrap();
+        let mut bytes = Vec::new();
+        budget
+            .reader(&[0; 8][..])
+            .read_to_end(&mut bytes)
+            .await
+            .unwrap();
         let mut second = &[0; 10][..];
-        let error = budget.reply(&mut second, 128).await.unwrap_err();
+        let error = budget
+            .reader(&mut second)
+            .read_to_end(&mut bytes)
+            .await
+            .unwrap_err();
         assert!(error.to_string().contains("transfer limit"));
         assert_eq!(second.len(), 7);
         assert_eq!(budget.traffic().received, 11);

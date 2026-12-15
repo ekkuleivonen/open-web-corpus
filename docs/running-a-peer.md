@@ -139,7 +139,9 @@ WHERE c.site = 'books.test'
 GROUP BY r.status;
 ```
 
-The holders can test this phrase without sending the document text. The requesting peer joins the matches to the same signed summaries it used to check coverage. A missing required summary is an error, not a missing result row. You can also ask about different visits to the same URL, use subqueries or read `pages` and `hosts`. [Some questions transfer more data](schema.md#coverage-and-remote-work) even if they return fewer rows.
+The holders can test this phrase without sending the document text. The requesting peer joins the matches to the same signed summaries it used to check coverage. A missing required summary is an error, not a missing result row. Holders may need to read the metadata for every assigned visit to check which crawl IDs are required. They can [reuse those IDs in memory](schema.md#query-limits) while the assignment stays the same.
+
+You can also ask about different visits to the same URL, use subqueries or read `pages` and `hosts`. [Some questions transfer more data](schema.md#coverage-and-remote-work) even if they return fewer rows.
 
 The peer you ask coordinates the query. On your own it reads local tables. In a shared network it can still do all the work locally if it confirms that it has the whole selected view. Otherwise it asks just the holders it needs. A disconnected member can’t assume its copy is complete, even after a restart. If a required holder is unavailable, a worker stops or the peer can’t check the evidence, the query fails. **Discard all rows after an error**, even if they look complete. See [query limits](schema.md#query-limits).
 

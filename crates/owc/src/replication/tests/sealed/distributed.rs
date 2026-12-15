@@ -671,6 +671,12 @@ async fn thirteen_sites_on_one_holder_need_one_availability_request() -> Result<
             .count(),
         1
     );
+    fails(
+        &charlie,
+        "SELECT count(*) FROM captures JOIN crawls USING(crawl)",
+        "invalid crawl ID",
+    )
+    .await;
     Ok(())
 }
 

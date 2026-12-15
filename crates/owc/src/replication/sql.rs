@@ -1,3 +1,4 @@
+mod crawls;
 mod grpc;
 mod stats;
 mod wire;
@@ -13,7 +14,7 @@ use owc_query::{
     Answer, QueryLimits, Value,
     distributed::{self, BoxCloneSyncChannel, Fragment},
 };
-use owc_store::{Bodies, PartFiles, ReaderGuard, Readers, Records};
+use owc_store::Readers;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -51,6 +52,7 @@ pub(super) enum Failure {
     Scratch,
     Streams,
     Unfinished,
+    Unreadable,
 }
 
 impl Failure {
@@ -61,6 +63,7 @@ impl Failure {
             Self::Memory => "worker SQL memory limit exceeded",
             Self::Scratch => "worker SQL temporary storage limit exceeded",
             Self::Streams => "SQL input stream limit exceeded",
+            Self::Unreadable => "could not read SQL snapshot metadata",
             Self::Unfinished => "SQL snapshot contains unfinished rows",
         }
     }
@@ -75,45 +78,6 @@ fn preparation_error(error: String) -> Reply {
         Some("scratch") => Reply::SqlError(Failure::Scratch),
         _ => Reply::Refused,
     }
-}
-
-fn check_summaries(known: &BTreeSet<&str>, required: &[String]) -> Result<()> {
-    ensure!(
-        required.iter().all(|id| known.contains(id.as_str())),
-        "incomplete SQL coverage: missing required crawl summary"
-    );
-    Ok(())
-}
-
-async fn required_crawls(
-    parts: Vec<PartFiles>,
-    guard: &Arc<ReaderGuard>,
-) -> Result<Option<(Vec<PartFiles>, Vec<String>)>> {
-    let guard = guard.clone();
-    let (cancel, _running) = tokio::sync::oneshot::channel::<()>();
-    tokio::task::spawn_blocking(move || {
-        let _guard = guard;
-        let mut keys = BTreeSet::new();
-        for files in &parts {
-            for of in &files.archives {
-                let mut records = Records::open(&files.part, &of.archive, Bodies::None)?;
-                while let Some(row) = records.read()? {
-                    ensure!(!cancel.is_closed(), "SQL cancelled");
-                    let id = row.record.crawl;
-                    ensure!(
-                        id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric()),
-                        "invalid crawl ID"
-                    );
-                    keys.insert(id);
-                    if keys.len() > MAX_METADATA / 128 {
-                        return Ok(None);
-                    }
-                }
-            }
-        }
-        Ok(Some((parts, keys.into_iter().collect())))
-    })
-    .await?
 }
 
 fn pattern(fragments: &[Fragment]) -> &'static str {
@@ -358,14 +322,21 @@ impl Replication {
             return Ok((answer, vec![], status));
         }
         let parts = if let Some(local) = work.remove(&own) {
+            let version = mixed.then(|| crawls::version(&local)).transpose()?;
             let parts = self
                 .open_assigned(local, Some(&coverage), &guard, deadline.into_std())
                 .await?;
-            if let Some(keys) = &keys {
-                let (parts, required) = required_crawls(parts, &guard)
-                    .await?
-                    .context("SQL crawl key limit exceeded")?;
-                check_summaries(keys, &required)?;
+            if let (Some(keys), Some(version)) = (&keys, version) {
+                let (parts, required) = self
+                    .sql
+                    .crawls
+                    .required(version, parts, &guard, limits.memory)
+                    .await
+                    .map_err(|e| match e {
+                        Failure::CrawlKeys => anyhow::anyhow!("SQL crawl key limit exceeded"),
+                        _ => anyhow::anyhow!(e.message()),
+                    })?;
+                crawls::check(keys, &required)?;
                 parts
             } else {
                 parts
@@ -445,25 +416,13 @@ impl Replication {
             conn,
             completed: false,
         };
-        let response = budget
-            .reply(reply, if keys.is_some() { MAX_METADATA } else { 128 })
-            .await
-            .with_context(|| {
-                remote
-                    .conn
-                    .close_reason()
-                    .map_or("reading SQL holder reply", worker_error)
-            })?;
-        match serde_json::from_slice(&response)? {
-            Reply::Ready if keys.is_none() => (),
-            Reply::SqlCrawls(required) if let Some(keys) = keys => {
-                check_summaries(keys, &required)?
+        if let Err(error) = crawls::ready(reply, &budget, keys).await {
+            if error.is::<std::io::Error>()
+                && let Some(reason) = remote.conn.close_reason()
+            {
+                anyhow::bail!(worker_error(reason));
             }
-            Reply::SqlError(failure) => anyhow::bail!(failure.message()),
-            Reply::Stale => anyhow::bail!("SQL snapshot is stale or missing"),
-            _ => anyhow::bail!(
-                "worker refused SQL: check permission, capacity and supported operations"
-            ),
+            return Err(error);
         }
         if coverage_only {
             return Ok((remote, None));
@@ -523,18 +482,25 @@ impl Replication {
                 if !job.check_crawls && job.fragments.is_empty() {
                     return Err(Reply::Refused);
                 }
+                let version = job
+                    .check_crawls
+                    .then(|| crawls::version(&job.work))
+                    .transpose()
+                    .map_err(|_| Reply::Refused)?;
                 let parts = self
                     .open_assigned(job.work, None, &guard, deadline.into_std())
                     .await
                     .map_err(|_| Reply::Stale)?;
-                let (parts, reply) = if job.check_crawls {
-                    let (parts, crawls) = required_crawls(parts, &guard)
+                let (parts, required) = if let Some(version) = version {
+                    let (parts, required) = self
+                        .sql
+                        .crawls
+                        .required(version, parts, &guard, limits.memory)
                         .await
-                        .map_err(|_| Reply::Stale)?
-                        .ok_or(Reply::SqlError(Failure::CrawlKeys))?;
-                    (parts, Reply::SqlCrawls(crawls))
+                        .map_err(Reply::SqlError)?;
+                    (parts, Some(required))
                 } else {
-                    (parts, Reply::Ready)
+                    (parts, None)
                 };
                 let holder = if job.fragments.is_empty() {
                     None
@@ -551,9 +517,9 @@ impl Replication {
                         .map_err(preparation_error)?,
                     )
                 };
-                Ok::<_, Reply>((holder, reply))
+                Ok::<_, Reply>((holder, required))
             };
-            let (holder, ready) = match prepare.await {
+            let (holder, required) = match prepare.await {
                 Ok(prepared) => prepared,
                 Err(reply) => {
                     if let Reply::SqlError(failure) = reply {
@@ -567,10 +533,13 @@ impl Replication {
                     anyhow::bail!("SQL task rejected")
                 }
             };
+            if let Some(required) = required {
+                crawls::send(&mut tx, &report.budget, &required).await?;
+            }
             report
                 .budget
-                .charge(serde_json::to_vec(&ready)?.len(), true)?;
-            send(&mut tx, &ready).await?;
+                .charge(serde_json::to_vec(&Reply::Ready)?.len(), true)?;
+            send(&mut tx, &Reply::Ready).await?;
             if let Some(holder) = holder {
                 #[cfg(test)]
                 self.sql
