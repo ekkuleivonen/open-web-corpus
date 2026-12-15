@@ -915,11 +915,11 @@ impl Replication {
         let (parts, pending) = tokio::task::spawn_blocking(move || {
             (
                 owc_store::discovery_parts(&dir),
-                super::catchup::pending(&dir),
+                !sql && super::catchup::pending(&dir).unwrap_or(true),
             )
         })
         .await?;
-        plan.incomplete |= parts.is_err() || pending.unwrap_or(true);
+        plan.incomplete |= parts.is_err() || pending;
         for part in parts.unwrap_or_default() {
             match self.tree(part, Some(lookup.filter.clone())).await {
                 Ok(Some(tree)) if tree.root.matches(&lookup.filter)? => {
