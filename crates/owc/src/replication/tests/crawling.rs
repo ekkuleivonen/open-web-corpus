@@ -210,6 +210,7 @@ async fn four_fetchers_follow_the_same_feeds_without_waiting_for_sql_or_moving_o
     let index = owc_crawl::index::Index::read(first.dir.path())?.unwrap();
     let summary = index.record(&report.crawl)?.unwrap().0;
     assert_eq!(summary.phase, owc_crawl::index::Phase::Finished);
+    assert_eq!(summary.fleet, first.service().fleets.own.binding);
     assert_eq!(
         (summary.capture_limit, summary.archived, summary.indexed),
         (100, 13, 0)
@@ -230,6 +231,14 @@ async fn four_fetchers_follow_the_same_feeds_without_waiting_for_sql_or_moving_o
         for stored in originals {
             assert!(accepted.remove(&stored.capture_id));
             assert_eq!(*stored.record.peer, *m.id().as_bytes());
+            assert_eq!(
+                stored.record.fleet_binding()?,
+                m.service().fleets.own.binding
+            );
+            assert_eq!(
+                stored.record.fleet_binding()?.fleet_id == summary.fleet.fleet_id,
+                i == 0
+            );
             assert_eq!(stored.record.crawl, report.crawl);
             assert!(urls.insert(stored.record.url));
         }
@@ -434,6 +443,10 @@ async fn a_hundred_peers_discover_fetchers_beyond_the_starters_neighbours() -> R
         for stored in m.originals()? {
             if stored.record.crawl == report.crawl {
                 assert_eq!(*stored.record.peer, *m.id().as_bytes());
+                assert_eq!(
+                    stored.record.fleet_binding()?,
+                    m.service().fleets.own.binding
+                );
                 assert!(urls.insert(stored.record.url));
                 archived += stored.record.byte_length.unwrap();
                 remote += usize::from(m.id() != first.id());

@@ -68,5 +68,6 @@ pub const CAPTURES: &[Column<Capture>] = &[
             .map(|fingerprint| hex(&fingerprint[..]))
     }),
     Column::Text("crawl", |c| Some(c.stored.record.crawl.clone())),
+    Column::Text("fleet_id", |c| Some(hex(&c.stored.record.fleet_id[..]))),
     Column::Text("peer", |c| Some(hex(&c.stored.record.peer[..]))),
 ];

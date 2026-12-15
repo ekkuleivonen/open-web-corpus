@@ -65,6 +65,7 @@ pub(crate) fn reconcile(
     path: &Path,
     file: &CrawlFile,
     peer: EndpointId,
+    fleet: owc_keys::FleetBinding,
 ) -> Result<Index> {
     let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     ensure!(
@@ -72,7 +73,7 @@ pub(crate) fn reconcile(
             .exists([&file.id])?
     );
     let mut index = Index::open(data)?;
-    index.start(file, peer)?;
+    index.start(file, peer, fleet)?;
     let saved: u64 = db.query_row("SELECT count(*) FROM pages WHERE done AND keep", [], |r| {
         r.get(0)
     })?;
@@ -88,9 +89,10 @@ impl Queue {
         path: &Path,
         file: &CrawlFile,
         peer: EndpointId,
+        fleet: owc_keys::FleetBinding,
     ) -> Result<()> {
         self.db.execute_batch("CREATE UNIQUE INDEX IF NOT EXISTS accepted ON pages(capture) WHERE capture IS NOT NULL")?;
-        self.index = Some(reconcile(data, path, file, peer)?);
+        self.index = Some(reconcile(data, path, file, peer, fleet)?);
         Ok(())
     }
 
@@ -493,7 +495,7 @@ mod tests {
         let path = dir.path().join("crawls/1p1.sqlite");
         std::fs::create_dir_all(path.parent().unwrap())?;
         let mut queue = Queue::open(&path, &file.id, &request(), SystemTime::now())?;
-        Index::open(dir.path())?.start(&file, peer)?;
+        Index::open(dir.path())?.start(&file, peer, store.fleet_binding())?;
         let job = queue.assign(peer, false)?.unwrap();
         let page = answer(&job, &mut store, &[])?;
         assert!(queue.accept(peer, &page)?);

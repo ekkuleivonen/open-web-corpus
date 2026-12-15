@@ -179,6 +179,12 @@ async fn a_refusal_a_lost_reply_and_a_missing_index_do_not_create_phantom_copies
             .await
             .is_err()
     );
+    let foreign = outsider.original(b"another network");
+    let copied = foreign.path(b.dir.path(), "replicas");
+    fs::create_dir_all(copied.parent().unwrap())?;
+    fs::copy(foreign.path(outsider.dir.path(), "archive"), &copied)?;
+    assert!(b.service.local(foreign).await.is_err());
+    fs::remove_file(copied)?;
     let wrong = Segment {
         day: segment.day.succ_opt().unwrap(),
         ..segment

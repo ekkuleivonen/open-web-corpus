@@ -33,6 +33,7 @@ pub enum Phase {
 pub struct Summary {
     pub crawl: String,
     pub peer: EndpointId,
+    pub fleet: owc_keys::FleetBinding,
     pub pattern: String,
     pub capture_limit: u64,
     pub phase: Phase,
@@ -85,6 +86,7 @@ impl Summary {
     }
 
     pub fn validate(&self) -> Result<()> {
+        self.fleet.verify(self.peer)?;
         ensure!(valid_id(&self.crawl) && self.crawl.len() <= 64);
         self.site()?;
         ensure!(
@@ -106,6 +108,7 @@ impl Summary {
     pub fn succeeds(&self, old: &Self) -> bool {
         self.crawl == old.crawl
             && self.peer == old.peer
+            && self.fleet == old.fleet
             && self.pattern == old.pattern
             && self.capture_limit == old.capture_limit
             && self.started_at == old.started_at
@@ -316,7 +319,13 @@ impl Index {
         Ok(files)
     }
 
-    pub fn start(&mut self, file: &CrawlFile, peer: EndpointId) -> Result<()> {
+    pub fn start(
+        &mut self,
+        file: &CrawlFile,
+        peer: EndpointId,
+        fleet: owc_keys::FleetBinding,
+    ) -> Result<()> {
+        fleet.verify(peer)?;
         let started_at = file
             .id
             .split_once('p')
@@ -326,6 +335,7 @@ impl Index {
         let summary = Summary {
             crawl: file.id.clone(),
             peer,
+            fleet,
             pattern: file.pattern.clone(),
             capture_limit: file.limit,
             phase: Phase::Crawling,
@@ -341,6 +351,7 @@ impl Index {
             ensure!(
                 signature.is_none()
                     && old.peer == peer
+                    && old.fleet == summary.fleet
                     && old.pattern == summary.pattern
                     && old.capture_limit == file.limit
                     && matches!(old.phase, Phase::Crawling | Phase::Archiving),
@@ -669,7 +680,7 @@ mod tests {
     #[test]
     fn a_retry_an_extra_outcome_and_a_restart_cannot_complete_the_wrong_visits() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let peer = Store::open(dir.path())?.peer();
+        let store = Store::open(dir.path())?;
         let mut index = Index::open(dir.path())?;
         let id = "1p2";
         let file = CrawlFile {
@@ -679,7 +690,7 @@ mod tests {
             limit: 10,
             state: State::Running,
         };
-        index.start(&file, peer)?;
+        index.start(&file, store.peer(), store.fleet_binding())?;
         let read =
             || -> Result<Summary> { Ok(Index::read(dir.path())?.unwrap().record(id)?.unwrap().0) };
         let started = read()?;

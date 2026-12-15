@@ -15,6 +15,7 @@ pub(super) fn start(peer: &Peer) -> Result<Index> {
             state: State::Running,
         },
         peer.id(),
+        peer.service.fleets.own.binding,
     )?;
     Ok(db)
 }
@@ -303,6 +304,7 @@ async fn recent_summaries_are_bounded_even_on_a_peer_with_more_than_one_frame_of
                 state: State::Running,
             },
             a.id(),
+            a.service.fleets.own.binding,
         )?;
     }
     let limits = owc_query::QueryLimits::of_this_machine().unwrap();
@@ -489,6 +491,7 @@ async fn conflicting_starters_and_forks_do_not_hide_unrelated_crawls() -> Result
             state: State::Running,
         },
         a.id(),
+        a.service.fleets.own.binding,
     )?;
     let reader = Peer::new(&net, &lookup).await;
     reader.service.routes(
@@ -591,11 +594,11 @@ async fn a_reader_checks_five_hundred_crawls_at_the_pinned_holder_without_copyin
             state: State::Running,
         };
         let (db, peer) = if i == 1 {
-            (&mut remote, starter.id())
+            (&mut remote, &starter)
         } else {
-            (&mut db, writer.id())
+            (&mut db, &writer)
         };
-        db.start(&file, peer)?;
+        db.start(&file, peer.id(), peer.service.fleets.own.binding)?;
         let capture = store.with_store(|s| {
             let visit = s.prepare(
                 CaptureRecord::new("https://example.org/", i, &file.id),
@@ -772,5 +775,61 @@ async fn a_crawl_growing_between_membership_batches_does_not_change_the_signed_p
         owc_crawl::index::extend(digest, *id.as_bytes())
     });
     assert_eq!(digest, head.digest);
+    Ok(())
+}
+
+#[tokio::test]
+async fn removing_the_starter_does_not_change_either_fleets_contribution() -> Result<()> {
+    use owc_query::{QueryLimits, Value::Text};
+    use owc_store::{CaptureRecord, Part, Readers, Store};
+    let network = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let laptop = Peer::new(&network, &lookup).await;
+    let vps = laptop.in_fleet(&network, &lookup).await?;
+    let alice = Peer::new(&network, &lookup).await;
+    let mine = laptop.service.fleets.own.binding.fleet_id;
+    let hers = alice.service.fleets.own.binding.fleet_id;
+    assert_ne!(mine, hers);
+    let visit = Store::open(alice.dir.path())?.prepare(
+        CaptureRecord::new("https://example.org/", 1, "1p1"),
+        None,
+        None,
+    )?;
+    let mut db = start(&laptop)?;
+    db.append("1p1", [Ok(visit.id())])?;
+    db.phase("1p1", Phase::Finished, None, None)?;
+    db.confirmed("1p1", &[visit.id()])?;
+    laptop
+        .service
+        .maintain_records(&[vps.offer(&[INDEX])].into(), 0, true)
+        .await?;
+    Store::open(vps.dir.path())?.keep_rows(&Part::whole_site("example.org"), &visit)?;
+    owc_store::build_missing_rows(
+        vps.dir.path(),
+        &owc_parse::ParseProgram::new("unused", Default::default()),
+        &AtomicBool::new(false),
+    )?;
+    laptop.router.shutdown().await?;
+    alice.router.shutdown().await?;
+    vps.service.fleets.remove(laptop.id())?;
+    let vps = vps.restart(&network, &lookup).await;
+    assert!(vps.service.fleets.removed(laptop.id()));
+    let mut answer = owc_query::ask(
+        vps.dir.path(),
+        "SELECT s.peer, s.fleet_id, c.peer, c.fleet_id FROM crawls s JOIN captures c USING (crawl)",
+        QueryLimits::of_this_machine().unwrap(),
+        &Readers::new(),
+    )
+    .await
+    .map_err(anyhow::Error::msg)?;
+    assert_eq!(
+        answer.next_rows().await.unwrap().unwrap(),
+        [vec![
+            Text(laptop.id().to_string()),
+            Text(mine.to_string()),
+            Text(alice.id().to_string()),
+            Text(hers.to_string())
+        ]]
+    );
     Ok(())
 }

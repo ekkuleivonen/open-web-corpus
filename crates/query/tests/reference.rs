@@ -539,7 +539,7 @@ const SEALED_BATCH_TWO: &[Fetch] = &[
     },
     Fetch {
         second: 32,
-        nanos: 500_000_001,
+        nanos: 500_000_003,
         crawl: "crawl-2",
         url: "https://example.com/subsecond",
         requested: None,
@@ -553,7 +553,7 @@ const SEALED_BATCH_TWO: &[Fetch] = &[
     },
     Fetch {
         second: 32,
-        nanos: 500_000_009,
+        nanos: 500_000_011,
         crawl: "crawl-2",
         url: "https://example.com/subsecond",
         requested: None,
@@ -1080,6 +1080,7 @@ fn create_reference_schema(conn: &Connection) {
             byte_length INTEGER,
             content_sha256 TEXT,
             crawl TEXT,
+            fleet_id TEXT,
             peer TEXT
         );
 
@@ -1216,7 +1217,7 @@ fn populate_reference_db(captures: &[StoredCapture], peer: &str) -> Connection {
         };
 
         conn.execute(
-            "INSERT INTO captures VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20)",
+            "INSERT INTO captures VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21)",
             params![
                 rc.capture_id,
                 rc.url,
@@ -1237,6 +1238,7 @@ fn populate_reference_db(captures: &[StoredCapture], peer: &str) -> Connection {
                 rc.byte_length,
                 rc.content_sha256,
                 rc.crawl,
+                fixture::fleet().key.public().to_string(),
                 rc.peer,
             ],
         )

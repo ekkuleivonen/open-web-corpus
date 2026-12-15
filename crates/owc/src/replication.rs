@@ -290,8 +290,10 @@ impl Replication {
         if self.checked.lock().unwrap().get(&segment) == Some(&stamp) {
             return Ok((path, stamp.size()));
         }
+        let network_id = self.fleets.own.binding.network_id;
         let file = path.clone();
-        let checked = tokio::task::spawn_blocking(move || segment.check(&file)).await??;
+        let checked =
+            tokio::task::spawn_blocking(move || segment.check(&file, network_id)).await??;
         ensure!(stamp == checked);
         std::fs::File::open(path.parent().unwrap())?.sync_all()?;
         self.checked.lock().unwrap().insert(segment, checked);

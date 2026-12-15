@@ -232,6 +232,7 @@ async fn only_the_ready_prefix_counts_even_when_progress_lags_and_the_query_matc
             state: owc_crawl::file::State::Running,
         },
         writer.id(),
+        writer.service.fleets.own.binding,
     )?;
     db.append("2p2", [Ok(visits[0].id())])?;
     fails(&reader, headings, "conflicting crawl membership").await;

@@ -545,10 +545,13 @@ impl Store {
 
     pub fn prepare_bytes(
         &self,
-        record: CaptureRecord,
+        mut record: CaptureRecord,
         body: Option<Bytes>,
         document: Option<Bytes>,
     ) -> io::Result<SignedCapture> {
+        record.fleet_id = (*self.fleet.fleet_id.as_bytes()).into();
+        record.network_id = self.fleet.network_id.into();
+        record.fleet_signature = self.fleet.signature.to_bytes().into();
         SignedCapture::prepare(&self.key, record, body, document)
     }
 

@@ -167,7 +167,7 @@ impl CrawlFile {
                     eprintln!("owc: {reason}; cannot resume this crawl");
                     continue;
                 }
-                crate::queue::reconcile(data, &path, &file, store.peer())
+                crate::queue::reconcile(data, &path, &file, store.peer(), store.fleet_binding())
                     .map_err(io::Error::other)?;
             }
             if matches!(file.state, State::Running | State::Unconfirmed { .. }) {
@@ -338,10 +338,14 @@ mod tests {
         let file = crawl("18eea1p7");
         let mut index = crate::index::Index::open(data.path()).unwrap();
         let mut store = owc_store::Store::open(data.path()).unwrap();
-        index.start(&file, store.peer()).unwrap();
+        index
+            .start(&file, store.peer(), store.fleet_binding())
+            .unwrap();
         index.append(&file.id, [Ok([1; 32])]).unwrap();
         let other = crawl("18eea2p7");
-        index.start(&other, store.peer()).unwrap();
+        index
+            .start(&other, store.peer(), store.fleet_binding())
+            .unwrap();
         let mut done = crawl("18eea3p7");
         done.state = State::Finished;
         done.write(data.path()).unwrap();

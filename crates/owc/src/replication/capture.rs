@@ -373,6 +373,12 @@ impl Replication {
         let Some((capture, site)) = verified else {
             return Ok(Reply::Refused);
         };
+        if *capture.record().network_id != self.fleets.own.binding.network_id
+            || (original.is_none()
+                && self.fleets.fleet_id(peer) != Some(capture.record().fleet_binding()?.fleet_id))
+        {
+            return Ok(Reply::Refused);
+        }
         if let Some(job) = live
             && (!reservation.fits_capture(&self.dir, INDEX)
                 || self.assign(job, &capture).await.is_err())

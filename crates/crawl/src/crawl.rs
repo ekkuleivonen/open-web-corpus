@@ -925,7 +925,7 @@ async fn crawl_with<L: Lookup, C: AddressCheck, S: StoreLock>(
         state: State::Running,
     };
     let reader_guard = store.enter_reader();
-    let (mut file, carried_on, snapshot, path, own) =
+    let (mut file, carried_on, snapshot, path, own, fleet) =
         store.with_state(|store, active, last_id| -> io::Result<_> {
             if store.is_broken() {
                 return Err(io::Error::other(
@@ -966,7 +966,14 @@ async fn crawl_with<L: Lookup, C: AddressCheck, S: StoreLock>(
                 None
             };
             active.insert(file.id.clone());
-            Ok((file, carried_on, snapshot, path, store.peer()))
+            Ok((
+                file,
+                carried_on,
+                snapshot,
+                path,
+                store.peer(),
+                store.fleet_binding(),
+            ))
         })?;
     store.mark_active(file.id.clone());
     let started = Line::new(if carried_on {
@@ -1022,7 +1029,7 @@ async fn crawl_with<L: Lookup, C: AddressCheck, S: StoreLock>(
         drop(reader_guard);
         let mut queue = Queue::open(&path, &file.id, request, SystemTime::now())?;
         file.state = State::Running;
-        queue.track(data, &path, &file, own)?;
+        queue.track(data, &path, &file, own, fleet)?;
         store.with_state(|_, _, _| -> io::Result<()> {
             let marker = data.join("crawls").join(&file.id);
             if marker.try_exists()? {
@@ -1084,7 +1091,7 @@ async fn crawl_with<L: Lookup, C: AddressCheck, S: StoreLock>(
         Err(_) => return Err(run.unwrap_err()),
     };
     let mut index = Index::open(data)?;
-    index.start(&file, own)?;
+    index.start(&file, own, fleet)?;
     let evidence = if let Some(problem) = &reason {
         let checks = if path.try_exists()? {
             Queue::evidence(&path)?
