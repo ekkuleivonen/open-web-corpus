@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::io;
 use std::path::Path;
 
@@ -40,12 +41,9 @@ fn describe(info: &StatusInfo, copies: u8) -> String {
         )),
         None => lines.push("parsed parts: protection unknown".into()),
     }
+    let removed: HashSet<_> = info.removed.iter().collect();
     for (id, fleet) in &info.fleet_ids {
-        let state = if info.removed.contains(id) {
-            " removed"
-        } else {
-            ""
-        };
+        let state = if removed.contains(id) { " removed" } else { "" };
         lines.push(format!("known peer {id}  fleet {fleet}{state}"));
     }
     for (id, offer) in &info.neighbours {

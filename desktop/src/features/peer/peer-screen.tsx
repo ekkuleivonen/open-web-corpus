@@ -9,6 +9,7 @@ import { useStatus } from "./queries";
 export function PeerScreen() {
   const status = useStatus();
   const peer = status.data?.peer;
+  const removed = new Set(peer?.removed);
 
   const run = useContext(RunPeerAction);
   const [action, select] = useState<"stop" | "restart" | null>(null);
@@ -43,7 +44,7 @@ export function PeerScreen() {
           <h2 className="font-medium">Known peers</h2>
           {Object.entries(peer.fleetIds).map(([id, fleet]) => (
             <div key={id} className="break-all select-text">
-              <p>Peer <span className="font-mono">{id}</span>{peer.removed.includes(id) && " (removed)"}</p>
+              <p>Peer <span className="font-mono">{id}</span>{removed.has(id) && " (removed)"}</p>
               <p>Fleet <span className="font-mono">{fleet}</span>{fleet === peer.fleetId && " (this peer’s fleet)"}</p>
             </div>
           ))}

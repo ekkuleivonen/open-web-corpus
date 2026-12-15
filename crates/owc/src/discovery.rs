@@ -269,23 +269,20 @@ impl Discovery {
     }
 
     pub fn status(&self, active_crawls: u32) -> StatusInfo {
+        let mut fleet_ids = BTreeMap::new();
+        let mut removed = Vec::new();
+        for (peer, fleet, is_removed) in self.replication.fleets.known_peers() {
+            let id = peer.to_string();
+            if is_removed {
+                removed.push(id.clone());
+            }
+            fleet_ids.insert(id, fleet.to_string());
+        }
         StatusInfo {
             peer_id: self.router.endpoint().id().to_string(),
             fleet_id: self.replication.fleets.own.binding.fleet_id.to_string(),
-            fleet_ids: self
-                .replication
-                .fleets
-                .ids()
-                .into_iter()
-                .map(|(id, fleet)| (id.to_string(), fleet.to_string()))
-                .collect(),
-            removed: self
-                .replication
-                .fleets
-                .removals()
-                .into_iter()
-                .map(|e| e.signed.peer.to_string())
-                .collect(),
+            fleet_ids,
+            removed,
             protocol_version: PROTOCOL_VERSION,
             active_crawls,
             pid: Some(std::process::id()),

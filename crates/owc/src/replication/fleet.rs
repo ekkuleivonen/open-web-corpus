@@ -383,6 +383,7 @@ impl Fleets {
         }
     }
 
+    #[cfg(test)]
     pub fn removals(&self) -> Vec<FleetUpdate> {
         self.state
             .lock()
@@ -394,13 +395,13 @@ impl Fleets {
             .collect()
     }
 
-    pub fn ids(&self) -> BTreeMap<EndpointId, EndpointId> {
+    pub fn known_peers(&self) -> Vec<(EndpointId, EndpointId, bool)> {
         self.state
             .lock()
             .unwrap()
             .known
             .iter()
-            .map(|(peer, entry)| (*peer, entry.signed.binding.fleet_id))
+            .map(|(&id, entry)| (id, entry.signed.binding.fleet_id, entry.removal.is_some()))
             .collect()
     }
 }
@@ -524,7 +525,7 @@ mod tests {
                 )
                 .is_err()
         );
-        assert_eq!(fleets.ids().len(), 1);
+        assert_eq!(fleets.known_peers().len(), 1);
         fleets.admit(peer.public(), valid)?;
         assert!(fleets.remove(peer.public()).is_err());
         fleets.flush()?;
@@ -544,7 +545,7 @@ mod tests {
             .map(|_| FleetUpdate::from(SignedFleetBinding::new(&SecretKey::generate(), &other)))
             .collect::<Vec<_>>();
         assert!(fleets.learn(&updates[..BATCH + 1], false).is_err());
-        assert_eq!(fleets.ids().len(), 1);
+        assert_eq!(fleets.known_peers().len(), 1);
         let mut cursor = 0;
         for batch in updates.chunks(BATCH) {
             fleets.learn(batch, false)?;
@@ -552,7 +553,7 @@ mod tests {
             fleets.learn(batch, false)?;
             assert!(fleets.next_batch(&mut cursor).is_empty());
         }
-        assert_eq!(fleets.ids().len(), RELAYED_BINDINGS);
+        assert_eq!(fleets.known_peers().len(), RELAYED_BINDINGS);
         let signed = updates[RELAYED_BINDINGS].signed;
         assert_eq!(fleets.fleet_id(signed.peer), None);
         fleets.admit(signed.peer, signed)?;
