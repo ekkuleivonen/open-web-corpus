@@ -105,7 +105,13 @@ fn cost(peers: &[Peer]) -> Cost {
     cost
 }
 
-fn record(peers: &[Peer], label: &str, start: Instant, before: Cost, extra: Cost) -> usize {
+fn record(
+    peers: &[Peer],
+    label: &str,
+    start: Instant,
+    before: Cost,
+    extra: Cost,
+) -> (usize, usize) {
     let after = cost(peers);
     let mut fresh = 0;
     let mut latest = 0;
@@ -134,7 +140,7 @@ fn record(peers: &[Peer], label: &str, start: Instant, before: Cost, extra: Cost
         after.connections + extra.connections - before.connections,
         after.report_bytes + extra.report_bytes - before.report_bytes
     );
-    latest
+    (fresh, latest)
 }
 
 async fn round(peers: &mut [Peer], at: u64, publish: bool) {
@@ -179,7 +185,6 @@ async fn run(n: usize, on: bool) -> Result<()> {
     };
     wait(|| peers.iter().all(ready)).await;
     let mut at = now();
-    let mut latest = 0;
     let span = Duration::from_millis(50);
     for (label, ticks, publish) in [
         ("initial", 24, false),
@@ -215,12 +220,20 @@ async fn run(n: usize, on: bool) -> Result<()> {
             }
             tokio::time::sleep_until(began + span).await;
         }
-        latest = record(&peers, label, start, before, Cost::default());
-    }
-    if on {
-        assert!(latest >= n && (n == 1 || latest > n));
-    } else {
-        assert_eq!(latest, 0);
+        let (fresh, latest) = record(&peers, label, start, before, Cost::default());
+        if !on {
+            assert_eq!((fresh, latest), (0, 0));
+        } else if label == "initial" || publish {
+            let expected = n * n;
+            assert!(
+                fresh * 100 >= expected * 95,
+                "{label}: {fresh}/{expected} fresh"
+            );
+            assert!(
+                latest * 3 >= expected * 2,
+                "{label}: {latest}/{expected} latest"
+            );
+        }
     }
     let mut extra = Cost::default();
     let mut before = cost(&peers);

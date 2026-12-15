@@ -23,9 +23,10 @@ const FRESH: u64 = 2 * PERIOD;
 const EXCHANGE: u64 = 5 * 60;
 const LIMIT: usize = 1024;
 const BATCH: usize = 32;
+const MAX_BATCHES: usize = 4;
 const MAX_REPORT: usize = 2048;
 const MAX_BYTES: u64 = (1 << 53) - 1;
-const MAX_CORES: u64 = 1_000_000;
+const MAX_CORES: u64 = 8192;
 
 fn now() -> u64 {
     SystemTime::UNIX_EPOCH
@@ -116,6 +117,7 @@ impl Signed {
 pub(super) struct Reports {
     latest: BTreeMap<EndpointId, Signed>,
     caught_up: bool,
+    revised: bool,
     #[cfg(test)]
     time: Option<u64>,
 }
@@ -168,6 +170,10 @@ impl Replication {
                 })
                 .collect(),
         }
+    }
+
+    pub(crate) fn revise_report(&self) {
+        self.contribution_reports.lock().unwrap().revised = true;
     }
 
     fn publish(&self, at: u64, mut contribution: Contribution, usage: Usage) {
@@ -233,7 +239,7 @@ impl Replication {
         batch: Vec<Signed>,
         more: bool,
         at: u64,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         ensure!(batch.len() <= BATCH && self.report_neighbour(peer));
         let mut complete = !more;
         let network = self.fleets.own.binding.network_id;
@@ -246,6 +252,7 @@ impl Replication {
             }
         }
         ensure!(self.report_neighbour(peer));
+        let mut progress = false;
         let mut reports = self.current_reports(at);
         for report in verified {
             let id = report.author.peer;
@@ -261,15 +268,29 @@ impl Replication {
                 >= LIMIT - usize::from(!reports.latest.contains_key(&self.endpoint.id()))
             {
                 complete = false;
-                continue;
+                let neighbours = self.neighbours.lock().unwrap();
+                if !neighbours.direct(&id) {
+                    continue;
+                }
+                let oldest = reports
+                    .latest
+                    .iter()
+                    .filter(|(author, _)| {
+                        **author != self.endpoint.id() && !neighbours.direct(author)
+                    })
+                    .min_by_key(|(_, r)| r.published)
+                    .map(|(&id, _)| id);
+                let Some(oldest) = oldest else { continue };
+                reports.latest.remove(&oldest);
             }
             reports.latest.insert(id, report);
+            progress = true;
         }
         reports.caught_up = complete;
-        Ok(())
+        Ok(more && progress && reports.latest.len() < LIMIT)
     }
 
-    async fn ask_reports(self: &Arc<Self>, peer: EndpointId) -> Result<()> {
+    async fn ask_reports(self: &Arc<Self>, peer: EndpointId) -> Result<bool> {
         ensure!(self.report_neighbour(peer));
         let inventory = self
             .current_reports(self.report_time())
@@ -304,11 +325,20 @@ impl Replication {
             let after = last.unwrap_or(self.endpoint.id());
             ids.clone().find(|id| *id > after).or_else(|| ids.next())
         };
+        let joining = last.is_none();
         *last = peer;
-        if let Some(peer) = peer
-            && self.ask_reports(peer).await.is_err()
-        {
-            self.contribution_reports.lock().unwrap().caught_up = false;
+        let Some(peer) = peer else { return };
+        for round in 0..MAX_BATCHES {
+            match self.ask_reports(peer).await {
+                Ok(true) => continue,
+                Ok(false) if self.contribution_reports.lock().unwrap().caught_up => break,
+                Ok(false) => (),
+                Err(_) => self.contribution_reports.lock().unwrap().caught_up = false,
+            }
+            if !joining || round != 0 || !self.report_neighbour(peer) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
         }
     }
 }
@@ -341,15 +371,20 @@ impl Discovery {
             let wake = at.abs_diff(clock.0 + clock.1.elapsed().as_secs()) > 5
                 || at.saturating_sub(clock.0) > 120;
             clock = (at, Instant::now());
-            let published = replication
-                .contribution_reports
-                .lock()
-                .unwrap()
-                .latest
-                .get(&replication.endpoint.id())
-                .map(|report| report.published);
-            let due = published.is_none_or(|time| at < time || at >= next(time, offset, PERIOD))
-                && !replication.fleets.removed(replication.endpoint.id());
+            let (published, due) = {
+                let mut reports = replication.contribution_reports.lock().unwrap();
+                let published = reports
+                    .latest
+                    .get(&replication.endpoint.id())
+                    .map(|r| r.published);
+                let due = published.is_none_or(|time| {
+                    at < time || at >= next(time, offset, PERIOD) || reports.revised && at > time
+                }) && !replication.fleets.removed(replication.endpoint.id());
+                if due {
+                    reports.revised = false;
+                }
+                (published, due)
+            };
             if due || wake || at >= sample {
                 let contribution = self.contribution();
                 let reading = tokio::task::spawn_blocking(usage::read)
@@ -380,6 +415,7 @@ impl Discovery {
                 _ = tokio::time::sleep(Duration::from_secs(deadline.saturating_sub(replication.report_time()))) => (),
                 _ = replication.reconnected.notified() => {
                     replication.contribution_reports.lock().unwrap().caught_up = false;
+                    last = None;
                     exchange = 0;
                 }
             }

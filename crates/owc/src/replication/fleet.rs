@@ -267,7 +267,7 @@ impl Fleets {
             .unwrap()
             .known
             .get(&signed.peer)
-            .is_none_or(|known| known.removal.is_none() && known.signed == *signed)
+            .is_some_and(|known| known.removal.is_none() && known.signed == *signed)
     }
 
     pub fn fleet_id(&self, peer: EndpointId) -> Option<EndpointId> {

@@ -422,6 +422,7 @@ impl Discovery {
         let mut country = self.country();
         let mut refresh = next_refresh();
         loop {
+            let mut revised = false;
             tokio::select! {
                 Some(result) = deliveries.join_next() => {
                     if let Err(error) = result && error.is_panic()
@@ -503,16 +504,20 @@ impl Discovery {
                     continue;
                 }
                 _ = self.replication.limits_changed.notified() => {
-                    limits = Limits::read(dir);
+                    let updated = Limits::read(dir);
+                    revised = updated != limits;
+                    limits = updated;
                 }
                 _ = config.tick() => {
                     let updated = Limits::read(dir);
                     if updated == limits { continue; }
                     if let Err(error) = &updated { eprintln!("owc: {error}; no roles enabled"); }
+                    revised = true;
                     limits = updated;
                 }
                 Some(updated) = countries.next() => {
                     if country == updated { continue; }
+                    revised = true;
                     country = updated;
                 }
                 _ = sleep_until(refresh) => {
@@ -532,6 +537,9 @@ impl Discovery {
             }
             self.replication.changed.notify_one();
             *self.own.lock().unwrap() = own.clone();
+            if revised {
+                self.replication.revise_report();
+            }
             if events.is_joined() {
                 events
                     .broadcast_neighbors(contribution::encode(&own).into())

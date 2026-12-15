@@ -221,6 +221,14 @@ async fn start(
 }
 
 impl Request {
+    fn decode_reply(&self, bytes: &[u8]) -> Result<Reply> {
+        let reply = serde_json::from_slice(bytes)?;
+        if matches!(self, Self::ContributionReports(..)) {
+            ensure!(serde_json::to_vec(&reply)? == bytes);
+        }
+        Ok(reply)
+    }
+
     fn wait(&self) -> Duration {
         match self {
             Self::Confirm(..) | Self::ConfirmForV1(..) => super::capture::CAPTURE,
@@ -362,16 +370,14 @@ impl Replication {
         .lock()
         .unwrap()
         .push((id, serde_json::to_vec(&request)?.len() + bytes.len()));
-        let reply = serde_json::from_slice(&bytes)?;
+        #[cfg(test)]
         if matches!(request, Request::ContributionReports(..)) {
-            #[cfg(test)]
             self.requests.report_bytes.fetch_add(
                 (serde_json::to_vec(&request)?.len() + bytes.len()) as u64,
                 super::Ordering::Relaxed,
             );
-            ensure!(serde_json::to_vec(&reply)? == bytes);
         }
-        Ok(reply)
+        request.decode_reply(&bytes)
     }
 
     pub(super) async fn begin(
@@ -703,4 +709,13 @@ impl ProtocolHandler for Replication {
             let _ = cache.shutdown().await;
         }
     }
+}
+
+#[test]
+fn a_contribution_report_reply_cannot_carry_extra_bytes() {
+    let request = Request::ContributionReports(vec![]);
+    let mut bytes = serde_json::to_vec(&Reply::ContributionReports(vec![], false)).unwrap();
+    assert!(request.decode_reply(&bytes).is_ok());
+    bytes.push(b' ');
+    assert!(request.decode_reply(&bytes).is_err());
 }
