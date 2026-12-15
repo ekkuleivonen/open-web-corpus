@@ -90,6 +90,10 @@ impl Neighbours {
             .collect()
     }
 
+    pub(crate) fn direct_ids(&self) -> impl Iterator<Item = EndpointId> + Clone + '_ {
+        self.direct.keys().copied()
+    }
+
     pub(crate) fn direct(&self, id: &EndpointId) -> bool {
         self.direct.contains_key(id)
     }
@@ -303,7 +307,7 @@ impl Discovery {
             pid: Some(std::process::id()),
             network_id: self.network.id(),
             name: self.network.name.clone(),
-            contribution: self.own.lock().unwrap().clone(),
+            contribution: self.contribution(),
             archives: self.replication.status(Instant::now()),
             parsed: self.replication.parsed_status(Instant::now()),
             sql: Some(self.replication.sql_status()),
@@ -343,6 +347,10 @@ impl Discovery {
             .map(|(id, _)| *id)
     }
 
+    pub(crate) fn contribution(&self) -> Contribution {
+        self.own.lock().unwrap().clone()
+    }
+
     pub(crate) fn country(&self) -> Option<String> {
         self.own.lock().unwrap().ip_country.clone()
     }
@@ -351,10 +359,7 @@ impl Discovery {
         self.replication
             .run(|| {
                 let mut contributions = self.neighbours().contributions();
-                contributions.insert(
-                    self.router.endpoint().id(),
-                    self.own.lock().unwrap().clone(),
-                );
+                contributions.insert(self.router.endpoint().id(), self.contribution());
                 contributions
             })
             .await;
@@ -440,6 +445,9 @@ impl Discovery {
                             }
                             let mut peers = self.neighbours();
                             peers.recommended.remove(&id);
+                            if peers.direct.is_empty() {
+                                self.replication.reconnected.notify_one();
+                            }
                             peers.direct.entry(id).or_default();
                             sharing.entry(id).or_insert_with(|| {
                                 deliveries.spawn(self.replication.clone().share_fleets(id))

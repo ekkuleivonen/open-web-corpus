@@ -198,6 +198,7 @@ where
 
     let exchange = discovery.exchange(&data);
     let replicate = discovery.replicate();
+    let mut reporting = Box::pin(discovery.reporting());
     let mut catch_up = Box::pin(discovery.replication.check_sealed_warcs(logs.clone()));
     let mut sealing = Box::pin(seal_when_due(Arc::clone(&crawl_store), due.clone()));
     tokio::pin!(exchange, shutdown, replicate);
@@ -208,6 +209,7 @@ where
                 fatal_error = Some(format!("sealing archive: {result}"));
                 break;
             }
+            _ = &mut reporting => unreachable!(),
             _ = &mut replicate => unreachable!(),
             _ = &mut catch_up => unreachable!(),
             result = &mut exchange => {
@@ -269,6 +271,7 @@ where
         }
     }
 
+    drop(reporting);
     drop(conn_ctx);
     drop(sealing);
     drop(catch_up);
@@ -539,6 +542,10 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
         checked = true;
     };
     match request.command {
+        owc_control::protocol::COMMAND_REPORTS => {
+            let response = Response::reports(discovery.replication.network_view());
+            let _ = write_bounded(&mut stream, &response, write_timeout).await;
+        }
         owc_control::protocol::COMMAND_PARSED => {
             let (mut reader, mut writer) = stream.split();
             let lookup = async {

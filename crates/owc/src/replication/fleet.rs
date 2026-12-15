@@ -34,7 +34,7 @@ fn message(label: &str, peer: EndpointId, binding: &FleetBinding) -> Vec<u8> {
 }
 
 impl SignedFleetBinding {
-    fn new(key: &SecretKey, fleet: &FleetSecret) -> Self {
+    pub(super) fn new(key: &SecretKey, fleet: &FleetSecret) -> Self {
         let peer = key.public();
         let binding = fleet.bind(peer);
         let signature = key.sign(&message("owc:peer", peer, &binding));
@@ -45,7 +45,7 @@ impl SignedFleetBinding {
         }
     }
 
-    fn verify(&self, network: [u8; 32]) -> Result<()> {
+    pub(super) fn verify(&self, network: [u8; 32]) -> Result<()> {
         ensure!(self.binding.network_id == network, "wrong network");
         self.binding.verify(self.peer)?;
         self.peer.verify(
@@ -259,6 +259,15 @@ impl Fleets {
         }
         let fleets = self.clone();
         tokio::task::spawn_blocking(move || fleets.admit(peer, signed)).await?
+    }
+
+    pub(super) fn accepts_report(&self, signed: &SignedFleetBinding) -> bool {
+        self.state
+            .lock()
+            .unwrap()
+            .known
+            .get(&signed.peer)
+            .is_none_or(|known| known.removal.is_none() && known.signed == *signed)
     }
 
     pub fn fleet_id(&self, peer: EndpointId) -> Option<EndpointId> {

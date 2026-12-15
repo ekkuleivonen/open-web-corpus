@@ -122,6 +122,20 @@ impl Client {
         }
     }
 
+    pub async fn reports(mut self) -> Result<crate::reports::NetworkView, ClientError> {
+        write_frame(&mut self.stream, &Request::reports()).await?;
+        let response = Self::read_response(&mut self.stream).await?;
+        match response.kind {
+            crate::protocol::RESPONSE_REPORTS => response
+                .reports
+                .ok_or_else(|| ClientError::Protocol("missing contribution reports".into())),
+            RESPONSE_ERROR => Err(remote_error(response)),
+            other => Err(ClientError::Protocol(format!(
+                "unexpected response kind {other} for contribution reports"
+            ))),
+        }
+    }
+
     pub async fn parsed(
         mut self,
         selection: crate::parsed::Selection,

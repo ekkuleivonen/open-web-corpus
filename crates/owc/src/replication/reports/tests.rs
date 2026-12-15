@@ -1,0 +1,430 @@
+mod scale;
+
+use super::*;
+use crate::network::Network;
+use iroh::{Endpoint, endpoint::presets};
+use owc_keys::FleetSecret;
+use tokio::time::timeout;
+
+async fn peer(dir: &std::path::Path, network: Network) -> Arc<Discovery> {
+    let builder = Endpoint::builder(presets::Minimal)
+        .clear_ip_transports()
+        .bind_addr("127.0.0.1:0")
+        .unwrap();
+    Arc::new(
+        Discovery::with_builder(dir, network, builder)
+            .await
+            .unwrap(),
+    )
+}
+
+fn make(key: &SecretKey, fleet: &FleetSecret, time: u64, contribution: Contribution) -> Signed {
+    Signed::new(
+        key,
+        SignedFleetBinding::new(key, fleet),
+        time,
+        contribution,
+        Usage::default(),
+    )
+}
+
+#[tokio::test]
+async fn only_the_latest_valid_report_can_be_passed_on_and_it_never_admits_an_author() -> Result<()>
+{
+    let dir = tempfile::tempdir()?;
+    let middle = peer(dir.path(), Network::new(None).unwrap()).await;
+    let service = &middle.replication;
+    let fleet = FleetSecret::load(dir.path())?;
+    let key = SecretKey::generate();
+    let id = key.public();
+    let at = now();
+    let neighbour = SecretKey::generate();
+    let other = neighbour.public();
+    let signed = |when| make(&key, &fleet, when, Contribution::default());
+    let good = signed(at - 100);
+    let receive = |report| service.receive_reports(other, vec![report], false, at);
+    assert!(receive(good.clone()).is_err());
+    assert!(service.report_reply(other, vec![]).is_err());
+    service
+        .fleets
+        .admit(other, SignedFleetBinding::new(&neighbour, &fleet))?;
+    service
+        .neighbours
+        .lock()
+        .unwrap()
+        .set_contribution(other, Contribution::default());
+    let mut forged = signed(at);
+    forged.signature = neighbour.sign(&message(
+        &forged.author,
+        at,
+        &forged.contribution,
+        &forged.usage,
+    ));
+    let mut mismatched = good.author;
+    mismatched.binding = fleet.bind(other);
+    let forged_binding = Signed::new(
+        &key,
+        mismatched,
+        at,
+        Contribution::default(),
+        Usage::default(),
+    );
+    let cross = make(
+        &key,
+        &FleetSecret::generate([31; 32]),
+        at,
+        Contribution::default(),
+    );
+    let oversized = make(
+        &key,
+        &fleet,
+        at,
+        Contribution {
+            roles: vec!["X".repeat(MAX_REPORT)],
+            ..Default::default()
+        },
+    );
+    let invalid = make(
+        &key,
+        &fleet,
+        at,
+        Contribution {
+            memory_bytes: Some(u64::MAX),
+            ..Default::default()
+        },
+    );
+    let bad_usage = Signed::new(
+        &key,
+        good.author,
+        at,
+        Contribution::default(),
+        Usage {
+            cpu: Some(owc_control::reports::CpuUsage {
+                elapsed_ms: 0,
+                cpu_ms: 10,
+                contributed_millicore_ms: 0,
+            }),
+            ..Default::default()
+        },
+    );
+    for report in [&cross, &forged_binding, &oversized, &bad_usage] {
+        receive(report.clone())?;
+        assert!(service.network_view().reports.is_empty());
+    }
+    receive(good.clone())?;
+    for report in [
+        good.clone(),
+        signed(at - 101),
+        signed(at - FRESH),
+        forged,
+        forged_binding,
+        cross,
+        oversized,
+        invalid,
+        bad_usage,
+        signed(at + 3600),
+    ] {
+        receive(report)?;
+        let Reply::ContributionReports(sent, more) = service.report_reply(other, vec![])? else {
+            unreachable!()
+        };
+        assert!(!more);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].published, good.published);
+        assert_eq!(sent[0].author.peer, id);
+        assert!(service.fleets.fleet_id(id).is_none());
+        assert_eq!(service.network_view().reports.len(), 1);
+    }
+    assert_eq!(
+        service
+            .current_reports(good.published + FRESH - 1)
+            .latest
+            .len(),
+        1
+    );
+    assert!(
+        service
+            .current_reports(good.published + FRESH)
+            .latest
+            .is_empty()
+    );
+    receive(good)?;
+    receive(signed(at))?;
+    assert_eq!(service.network_view().reports[0].published, at);
+    service.fleets.admit(id, signed(at).author)?;
+    service.fleets.remove(id)?;
+    assert!(service.network_view().reports.is_empty());
+    receive(signed(at))?;
+    assert!(
+        matches!(service.report_reply(other, vec![])?,Reply::ContributionReports(sent, _) if sent.is_empty())
+    );
+    service.fleets.remove(other)?;
+    assert!(service.report_reply(other, vec![]).is_err());
+    assert!(receive(signed(at)).is_err());
+    assert!(service.ask_reports(other).await.is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn catch_up_continues_after_a_full_reply_but_does_not_displace_the_local_peer() -> Result<()>
+{
+    let dir = tempfile::tempdir()?;
+    let middle = peer(dir.path(), Network::new(None).unwrap()).await;
+    let service = &middle.replication;
+    let fleet = FleetSecret::load(dir.path())?;
+    let key = SecretKey::generate();
+    let other = key.public();
+    service
+        .fleets
+        .admit(other, SignedFleetBinding::new(&key, &fleet))?;
+    service
+        .neighbours
+        .lock()
+        .unwrap()
+        .set_contribution(other, Contribution::default());
+    let at = now();
+    let fresh = || make(&SecretKey::generate(), &fleet, at, Contribution::default());
+    assert!(
+        service
+            .report_reply(other, vec![(other, at); LIMIT + 1])
+            .is_err()
+    );
+    assert!(
+        service
+            .receive_reports(other, vec![fresh(); BATCH + 1], false, at)
+            .is_err()
+    );
+    let batch = || (0..BATCH).map(|_| fresh()).collect();
+    service.receive_reports(other, batch(), true, at)?;
+    assert!(service.network_view().catching_up);
+    service.receive_reports(other, vec![fresh()], false, at)?;
+    assert!(!service.network_view().catching_up);
+    let Reply::ContributionReports(first, true) = service.report_reply(other, vec![])? else {
+        panic!()
+    };
+    assert_eq!(first.len(), BATCH);
+    let inventory = first
+        .into_iter()
+        .map(|r| (r.author.peer, r.published))
+        .collect();
+    assert!(
+        matches!(service.report_reply(other,inventory)?,Reply::ContributionReports(sent,false) if sent.len()==1)
+    );
+    for _ in 0..LIMIT / BATCH {
+        service.receive_reports(other, batch(), false, at)?;
+    }
+    assert_eq!(service.network_view().reports.len(), LIMIT - 1);
+    service.publish(at, Contribution::default(), Usage::default());
+    service.receive_reports(other, batch(), false, at)?;
+    let view = service.network_view();
+    assert!(view.catching_up);
+    assert!(
+        view.reports
+            .iter()
+            .any(|r| r.peer_id == view.connected_peer)
+    );
+    assert_eq!(view.reports.len(), LIMIT);
+    assert!(service.current_reports(at + FRESH).latest.is_empty());
+    Ok(())
+}
+
+#[test]
+fn process_deltas_and_contributions_cover_only_matching_intervals() {
+    let mut totals = usage::Totals::default();
+    let start = Instant::now();
+    let at = |n| start + Duration::from_secs(n);
+    let contribution = |cpu, memory| Contribution {
+        cpu_millicores: cpu,
+        memory_bytes: memory,
+        ..Default::default()
+    };
+    totals.observe(start, Some((30, 70)), &Contribution::default());
+    assert_eq!(totals.take(0), Usage::default());
+    totals.observe(
+        at(60),
+        Some((30_030, 100)),
+        &contribution(Some(1000), Some(700)),
+    );
+    totals.observe(at(90), Some((32_030, 400)), &contribution(None, Some(100)));
+    totals.observe(at(150), Some((32_030, 400)), &contribution(Some(0), None));
+    totals.observe(
+        at(400),
+        Some((65_030, 400)),
+        &contribution(Some(1000), Some(400)),
+    );
+    let usage = totals.take(800);
+    let cpu = usage.cpu.unwrap();
+    assert_eq!(
+        (cpu.cpu_ms, cpu.contributed_millicore_ms, cpu.elapsed_ms),
+        (30_000, 60_000_000, 120_000)
+    );
+    let memory = usage.memory.unwrap();
+    assert_eq!(
+        (
+            memory.resident_bytes,
+            memory.contributed_bytes,
+            memory.elapsed_ms
+        ),
+        (200, 500, 90_000)
+    );
+    assert_eq!(usage.stored_bytes, 800);
+    totals.observe(at(410), None, &Contribution::default());
+    totals.observe(at(420), Some((1, 2)), &contribution(Some(2000), Some(100)));
+    assert_eq!(totals.take(0), Usage::default());
+}
+
+async fn wait(mut ready: impl FnMut() -> bool) {
+    timeout(Duration::from_secs(20), async {
+        while !ready() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn a_late_joiner_gets_the_stopped_authors_report_and_rechecks_after_waking() -> Result<()> {
+    let dirs = [
+        tempfile::tempdir()?,
+        tempfile::tempdir()?,
+        tempfile::tempdir()?,
+    ];
+    let middle = peer(dirs[0].path(), Network::new(None).unwrap()).await;
+    let join = || Network::join(&middle.invite()).unwrap().network;
+    let start = |peer: Arc<Discovery>| {
+        tokio::spawn(async move {
+            tokio::select! { result = peer.exchange(peer.replication.dir()) => result.unwrap(), _ = peer.reporting()=> unreachable!() }
+        })
+    };
+    let a = peer(dirs[1].path(), join()).await;
+    let author = a.replication.endpoint.id();
+    let middle_task = start(middle.clone());
+    let task = start(a.clone());
+    wait(|| {
+        middle.replication.report_neighbour(author)
+            && a.replication
+                .report_neighbour(middle.replication.endpoint.id())
+            && !a.replication.network_view().reports.is_empty()
+    })
+    .await;
+    middle.replication.ask_reports(author).await?;
+    assert_eq!(middle.replication.network_view().reports.len(), 2);
+    task.abort();
+    a.shutdown().await;
+    wait(|| !middle.replication.report_neighbour(author)).await;
+    let c = peer(dirs[2].path(), join()).await;
+    let late = start(c.clone());
+    let service = &c.replication;
+    wait(|| service.network_view().reports.len() == 3).await;
+    assert!(!service.report_neighbour(author));
+    let before = service.traffic.lock().unwrap().len();
+    for _ in 0..10 {
+        assert_eq!(service.network_view().reports.len(), 3);
+    }
+    assert_eq!(service.traffic.lock().unwrap().len(), before);
+    let time = now() + FRESH;
+    for p in [&c, &middle] {
+        p.replication.contribution_reports.lock().unwrap().time = Some(time);
+    }
+    wait(|| {
+        service
+            .network_view()
+            .reports
+            .iter()
+            .any(|r| r.published == time && r.peer_id == service.endpoint.id().to_string())
+    })
+    .await;
+    wait(|| service.traffic.lock().unwrap().len() > before).await;
+    assert!(
+        service
+            .network_view()
+            .reports
+            .iter()
+            .all(|r| r.peer_id != author.to_string())
+    );
+    late.abort();
+    c.shutdown().await;
+    let restarted = peer(dirs[2].path(), join()).await;
+    assert_eq!(service.endpoint.id(), restarted.replication.endpoint.id());
+    assert!(restarted.replication.network_view().reports.is_empty());
+    middle_task.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_blocked_report_request_cannot_block_a_removal_on_the_same_pool() -> Result<()> {
+    let first = tempfile::tempdir()?;
+    let second = tempfile::tempdir()?;
+    let a = peer(first.path(), Network::new(None).unwrap()).await;
+    let b = peer(second.path(), Network::join(&a.invite()).unwrap().network).await;
+    let run = |peer: Arc<Discovery>| {
+        tokio::spawn(async move { peer.exchange(peer.replication.dir()).await.unwrap() })
+    };
+    let tasks = [run(a.clone()), run(b.clone())];
+    let server = &b.replication;
+    let client = &a.replication;
+    let id = server.endpoint.id();
+    wait(|| client.report_neighbour(id) && server.report_neighbour(client.endpoint.id())).await;
+    let fleet = FleetSecret::load(second.path())?;
+    let target = SecretKey::generate();
+    let signed = make(&target, &fleet, now(), Contribution::default());
+    server.fleets.admit(target.public(), signed.author)?;
+    client.receive_reports(id, vec![signed], false, now())?;
+    assert_eq!(client.network_view().reports.len(), 1);
+    let gate = server.reply_gate.lock().await;
+    let mut request = std::pin::pin!(client.ask_reports(id));
+    timeout(Duration::from_secs(4), async {
+        tokio::select! {
+            _ = &mut request => panic!("not blocked"),
+            _ = server.reached_gate.notified() => (),
+        }
+        server.fleets.remove(target.public()).unwrap();
+        wait(|| client.fleets.removed(target.public())).await;
+    })
+    .await?;
+    assert!(client.network_view().reports.is_empty());
+    drop(gate);
+    request.await?;
+    for task in tasks {
+        task.abort();
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn even_an_unchanged_peer_renews_before_expiry_on_its_three_hour_schedule() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let local = peer(dir.path(), Network::new(None).unwrap()).await;
+    let service = &local.replication;
+    let offset = service.report_offset() % PERIOD;
+    let start = PERIOD + offset + 60;
+    let advance = |at| {
+        service.contribution_reports.lock().unwrap().time = Some(at);
+        service.reconnected.notify_one();
+    };
+    advance(start);
+    let peer = local.clone();
+    let task = tokio::spawn(async move { peer.reporting().await });
+    wait(|| !service.network_view().reports.is_empty()).await;
+    let first = service.network_view().reports.remove(0);
+    assert_eq!(first.published, start);
+    for at in [2 * PERIOD + offset, 3 * PERIOD + offset] {
+        advance(at);
+        wait(|| {
+            service
+                .network_view()
+                .reports
+                .iter()
+                .any(|r| r.published == at)
+        })
+        .await;
+        assert_eq!(
+            service.network_view().reports[0].contribution,
+            first.contribution
+        );
+        assert!(service.traffic.lock().unwrap().is_empty());
+    }
+    task.abort();
+    Ok(())
+}
