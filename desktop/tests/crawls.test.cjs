@@ -178,7 +178,32 @@ test("local crawl times keep exact capture precision and distinguish intervals a
   assert.match(time(), />15 Dec 2026, 14:34:12 [^<]+<\/time>/);
   assert.match(time({ short: true }), /title="15 Dec 2026, 14:34:12.123456789 /);
   assert.match(time({ now: at.getTime() + 1000 }), />just now</);
-  assert.match(display.intervalLabel(at.getTime(), 1), /14:34:12\.123.*14:34:12\.124/);
+  assert.match(display.intervalLabel(at.getTime(), 1).text, /14:34:12\.123.*14:34:12\.124/);
   const midnight = new Date(2026, 11, 16).getTime();
-  assert.match(display.intervalLabel(midnight - 1000, 2000), /15 Dec 2026.*23:59:59.*16 Dec 2026.*00:00:01/);
+  assert.match(display.intervalLabel(midnight - 1000, 2000).text, /15 Dec 2026.*23:59:59.*16 Dec 2026.*00:00:01/);
+});
+
+test("both activity lines share one selected interval and only peers in this fleet get a badge", () => {
+  const { CrawlActivity } = load("activity", {
+    "@/components/ui/button": {},
+    "@/lib/text": load("../../lib/text"),
+    "./display": display,
+  });
+  const chart = (rows) => renderToStaticMarkup(createElement(CrawlActivity, { data: activity(rows), fleet: "mine" }));
+  const html = chart([
+    [1000, 1001, 0, "vps", "mine", 10, 0],
+    [1000, 1001, 1, "vps", "mine", 1, 0],
+    [1000, 1001, 1, "alice", "other", 2, 0],
+  ]);
+  assert.equal(html.match(/<polyline /g).length, 2);
+  assert.equal(html.match(/type="range"/g).length, 1);
+  assert.match(html, /aria-valuetext="[^"]+3 captures · 2 fetching peers"/);
+  assert.match(html, /2 peers · 13 captures/);
+  const [mine, other] = html.split("<tbody>")[1].split("</tr>");
+  assert.match(mine, /vps.*Yours.*<td>1<\/td><td>11<\/td>/);
+  assert.match(other, /alice.*<td>2<\/td><td>2<\/td>/);
+  assert.doesNotMatch(other, /Yours|fleet/i);
+  const single = chart([[1000, 1000, 0, "vps", "mine", 1, 0]]);
+  assert.doesNotMatch(single, /type="range"|polyline/);
+  assert.match(single, /1 capture · 1 fetching peer/);
 });

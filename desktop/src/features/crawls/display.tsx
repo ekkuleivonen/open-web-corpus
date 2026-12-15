@@ -5,6 +5,9 @@ const clock = { hour: "2-digit", minute: "2-digit", second: "2-digit" } as const
 const local = new Intl.DateTimeFormat("en-GB", { ...date, ...clock, timeZoneName: "short" });
 const precise = new Intl.DateTimeFormat("en-GB", { ...date, ...clock, fractionalSecondDigits: 3, timeZoneName: "short" });
 const started = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+const hours = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit" });
+const seconds = new Intl.DateTimeFormat("en-GB", clock);
+const milliseconds = new Intl.DateTimeFormat("en-GB", { ...clock, fractionalSecondDigits: 3 });
 const relative = new Intl.RelativeTimeFormat("en-GB", { style: "short" });
 
 function relativeTime(seconds: number) {
@@ -26,8 +29,15 @@ export function Timestamp({ value, now, short }: { value: string; now?: number; 
   );
 }
 
+export function axisTime(first: number, span: number) {
+  if (new Date(first).toDateString() !== new Date(first + span).toDateString()) return started;
+  if (span < 1000) return milliseconds;
+  return span < 600000 ? seconds : hours;
+}
+
 export function intervalLabel(start: number, width: number) {
-  return (start % 1000 || width % 1000 ? precise : local).formatRange(start, start + width);
+  const title = precise.formatRange(start, start + width);
+  return { title, text: width < 1000 ? title : local.formatRange(start, start + width) };
 }
 
 export function PeerId({ peer, yours }: { peer: string; yours: boolean }) {
