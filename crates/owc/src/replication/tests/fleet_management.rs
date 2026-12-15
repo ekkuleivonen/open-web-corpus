@@ -176,7 +176,9 @@ async fn an_interrupted_change_is_not_replayed_and_a_removed_server_cannot_answe
             Reply::Failed(_)
         ));
     }
-    for bytes in [br#"{"File":"peer.key"}"#.to_vec(), vec![b' '; 1025]] {
+    let mut oversized = serde_json::to_vec(&rename("Should not be saved"))?;
+    oversized.resize(1025, b' ');
+    for bytes in [br#"{"File":"peer.key"}"#.to_vec(), oversized] {
         let (_conn, mut tx, mut rx) = open(&laptop, &server).await?;
         rx.read_exact(&mut [0]).await?;
         tx.write_all(&bytes).await?;
