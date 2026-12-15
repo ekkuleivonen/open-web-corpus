@@ -132,6 +132,65 @@ async fn cli_peer_run_status_stop_and_lock_contention() {
     assert!(!after.status.success());
 }
 
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn stop_cannot_claim_success_while_a_blocked_doctor_still_holds_the_store() {
+    let dir = short_dir();
+    let data = dir.path().to_str().unwrap();
+    create_stopped(data).await;
+    let mut running = Command::new(owc_bin())
+        .args(["--data", data, "peer", "run"])
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    wait_for_status(&mut running, dir.path()).await;
+    let peer = peer_dir(dir.path());
+    let index = peer.join("index");
+    fs::create_dir_all(&index).unwrap();
+    let pipe = index.join("parsed-v1.sqlite");
+    assert!(
+        Command::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .await
+            .unwrap()
+            .success()
+    );
+    let doctor = tokio::spawn(owc_control::Client::connect(&peer).await.unwrap().doctor());
+    wait::until("doctor to start its database check", || async {
+        assert!(!doctor.is_finished());
+        fs::read_dir(&index)
+            .unwrap()
+            .any(|entry| {
+                entry
+                    .unwrap()
+                    .file_name()
+                    .as_encoded_bytes()
+                    .starts_with(b".doctor-")
+            })
+            .then_some(())
+    })
+    .await;
+    let result = tokio::time::timeout(
+        Duration::from_secs(15),
+        owc_control::Client::connect(&peer).await.unwrap().stop(),
+    )
+    .await
+    .unwrap();
+    let lock = fs::File::open(peer.join("lock")).unwrap();
+    assert!(lock.try_lock().is_err());
+    let _unblock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(pipe)
+        .unwrap();
+    assert!(running.wait().await.unwrap().success());
+    lock.try_lock().unwrap();
+    assert!(
+        matches!(result, Err(owc_control::ClientError::Remote(error)) if error.error_code() == owc_control::ErrorCode::StorageFailed)
+    );
+}
+
 fn store_with_failed_fetches(peer_dir: &Path) {
     let mut store = Store::open(peer_dir).unwrap();
     let part = Part::whole_site("example.com");

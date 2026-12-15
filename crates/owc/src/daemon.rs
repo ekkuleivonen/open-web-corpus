@@ -145,7 +145,7 @@ where
         },
     );
     store.tell_when_changed(rows_builder.waker());
-    let (deadline, due) = watch::channel(None);
+    let (deadline, mut due) = watch::channel(None);
     let replication = Arc::clone(&discovery.replication);
     store.measure_resources(move || replication.resources());
     let replication = Arc::clone(&discovery.replication);
@@ -197,7 +197,7 @@ where
     let exchange = discovery.exchange(&data);
     let replicate = discovery.replicate();
     let mut catch_up = Box::pin(discovery.replication.check_sealed_warcs(logs.clone()));
-    let mut sealing = Box::pin(seal_when_due(Arc::clone(&crawl_store), due));
+    let mut sealing = Box::pin(seal_when_due(Arc::clone(&crawl_store), due.clone()));
     tokio::pin!(exchange, shutdown, replicate);
 
     loop {
@@ -302,12 +302,16 @@ where
     while let Ok(stream) = stop_rx.try_recv() {
         stop_waiters.push(stream);
     }
+    let store_closed = async { while due.changed().await.is_ok() {} };
+    let response = match timeout(write_timeout, store_closed).await {
+        Ok(()) => Response::stopped(),
+        Err(_) => Response::error(
+            ErrorCode::StorageFailed,
+            "the peer is still closing its store; wait before restarting it",
+        ),
+    };
     for mut stream in stop_waiters {
-        let _ = timeout(
-            write_timeout,
-            write_frame(&mut stream, &Response::stopped()),
-        )
-        .await;
+        let _ = timeout(write_timeout, write_frame(&mut stream, &response)).await;
     }
 
     if let Some(error) = fatal_error {
@@ -622,10 +626,7 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
             let _ = unless_hung_up(&mut reader, answering).await;
         }
         COMMAND_STOP => {
-            if let Err(error) = stop_tx.send(stream) {
-                let mut stream = error.0;
-                let _ = write_bounded(&mut stream, &Response::stopped(), write_timeout).await;
-            }
+            let _ = stop_tx.send(stream);
         }
         COMMAND_CRAWL => {
             let crawls = match crawl_requests(request.crawls) {
