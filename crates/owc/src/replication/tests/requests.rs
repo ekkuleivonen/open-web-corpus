@@ -1,4 +1,6 @@
 use super::*;
+use futures::stream::{self, BoxStream, StreamExt};
+use iroh::address_lookup::{AddressLookup, Error, Item};
 
 async fn wait_for_slots(peer: &Peer, expected: usize) -> Result<()> {
     timeout(Duration::from_secs(2), async {
@@ -68,7 +70,10 @@ async fn a_cancelled_lookup_and_bad_streams_leave_the_other_requests_running() -
         .requests
         .streams
         .try_acquire_many((slots - 1) as u32)?;
-    assert!(a.service.ask(addr.clone(), Request::Routes).await.is_err());
+    assert!(matches!(
+        a.service.ask(addr.clone(), Request::Routes).await?,
+        Reply::Busy
+    ));
     drop(busy);
     assert!(
         matches!(a.service.ask(addr.clone(), Request::Routes).await?, Reply::Routes(roots) if roots.contains_key(&b.id()))
@@ -187,5 +192,157 @@ async fn a_disconnected_confirmation_still_counts_until_the_store_is_free() -> R
     held.await?;
     wait_for_slots(&b, slots).await?;
     assert!(b.service.write.try_lock().is_ok());
+    Ok(())
+}
+
+#[derive(Debug)]
+struct PendingLookups {
+    started: Semaphore,
+    release: Arc<Semaphore>,
+}
+
+impl AddressLookup for PendingLookups {
+    fn resolve(&self, _: EndpointId) -> Option<BoxStream<'static, Result<Item, Error>>> {
+        self.started.add_permits(1);
+        Some(
+            stream::pending()
+                .take_until(self.release.clone().acquire_owned())
+                .boxed(),
+        )
+    }
+}
+
+impl PendingLookups {
+    fn hold(peer: &Peer) -> Result<Arc<Self>> {
+        let pending = Arc::new(Self {
+            started: Semaphore::new(0),
+            release: Arc::new(Semaphore::new(0)),
+        });
+        peer.service.endpoint.address_lookup()?.add(pending.clone());
+        Ok(pending)
+    }
+}
+
+#[tokio::test]
+async fn a_fresh_address_reaches_a_peer_already_being_looked_up_by_id() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let a = Peer::new(&net, &MemoryLookup::new()).await;
+    let b = Peer::new(&net, &MemoryLookup::new()).await;
+    let pending = PendingLookups::hold(&a)?;
+    let mut first = std::pin::pin!(a.service.ask(b.id().into(), Request::Routes));
+    tokio::select! {
+        _ = &mut first => panic!("did not wait for the address"),
+        started = timeout(Duration::from_secs(2), pending.started.acquire()) => started??.forget(),
+    }
+    let mut addressed = std::pin::pin!(a.service.ask(b.service.endpoint.addr(), Request::Routes));
+    assert!(futures::poll!(&mut addressed).is_pending());
+    pending.release.close();
+    let (first, second) = tokio::try_join!(first, addressed)?;
+    assert!(matches!(first, Reply::Routes(_)) && matches!(second, Reply::Routes(_)));
+    assert!(matches!(
+        a.service.ask(b.id().into(), Request::Routes).await?,
+        Reply::Routes(_)
+    ));
+    assert_eq!(
+        b.service.requests.sessions.available_permits(),
+        routes::MAX_ROOTS - 1
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_full_set_of_pending_dials_delays_only_new_connections() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    let c = Peer::new(&net, &lookup).await;
+    let warm = || a.service.ask(b.id().into(), Request::Routes);
+    assert!(matches!(warm().await?, Reply::Routes(_)));
+    let pending = PendingLookups::hold(&a)?;
+    let mut dead = std::pin::pin!(futures::future::join_all((0..routes::CONTACTS).map(|_| {
+        a.service
+            .ask(SecretKey::generate().public().into(), Request::Routes)
+    })));
+    tokio::select! {
+        _ = &mut dead => panic!("lookups did not wait"),
+        started = timeout(Duration::from_secs(2), pending.started.acquire_many(routes::CONTACTS as u32)) => started??.forget(),
+    }
+    let mut cold = std::pin::pin!(a.service.ask(c.id().into(), Request::Routes));
+    tokio::select! {
+        biased;
+        _ = &mut cold => panic!("did not wait for dial capacity"),
+        reply = timeout(Duration::from_secs(2), warm()) => assert!(matches!(reply??, Reply::Routes(_))),
+    }
+    pending.release.close();
+    assert!(matches!(
+        timeout(Duration::from_secs(2), cold).await??,
+        Reply::Routes(_)
+    ));
+    assert!(!a.service.unreachable.lock().unwrap().contains(&c.id()));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_busy_session_refuses_excess_work_without_queueing_it() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    let slots = b.service.requests.streams.available_permits();
+    let gate = b.service.reply_gate.lock().await;
+    let mut checks = std::pin::pin!(futures::future::try_join_all((0..routes::CONTACTS).map(
+        |_| {
+            a.service
+                .ask(b.id().into(), Request::CheckCrawls(None, vec![], None))
+        }
+    )));
+    tokio::select! {
+        _ = &mut checks => panic!("coverage checks did not wait"),
+        ready = wait_for_slots(&b, slots - routes::CONTACTS) => ready?,
+    }
+    let routes = || a.service.ask(b.id().into(), Request::Routes);
+    assert!(matches!(
+        timeout(Duration::from_secs(2), routes()).await??,
+        Reply::Busy
+    ));
+    drop(gate);
+    assert!(
+        checks
+            .await?
+            .iter()
+            .all(|r| matches!(r, Reply::CrawlCoverage(_, Some(0))))
+    );
+    wait_for_slots(&b, slots).await?;
+    assert!(matches!(routes().await?, Reply::Routes(_)));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_changed_address_can_use_the_time_left_after_an_older_dial_expires() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let a = Peer::new(&net, &MemoryLookup::new()).await;
+    let b = Peer::new(&net, &MemoryLookup::new()).await;
+    let pending = PendingLookups::hold(&a)?;
+    pending.release.close();
+    let old = std::net::UdpSocket::bind("127.0.0.1:0")?;
+    let stale = EndpointAddr::new(b.id()).with_ip_addr(old.local_addr()?);
+    let mut first = std::pin::pin!(a.service.ask(stale, Request::Routes));
+    tokio::select! {
+        _ = &mut first => panic!("did not start the first dial"),
+        started = timeout(Duration::from_secs(2), pending.started.acquire()) => started??.forget(),
+    }
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(3)).await;
+    let mut fresh = std::pin::pin!(a.service.ask(b.service.endpoint.addr(), Request::Routes));
+    assert!(futures::poll!(&mut fresh).is_pending());
+    tokio::time::advance(Duration::from_millis(2100)).await;
+    tokio::time::resume();
+    assert!(first.await.is_err());
+    assert!(matches!(fresh.await?, Reply::Routes(_)));
+    assert!(matches!(
+        a.service.ask(b.id().into(), Request::Routes).await?,
+        Reply::Routes(_)
+    ));
     Ok(())
 }

@@ -10,10 +10,10 @@ use futures::{StreamExt, stream::FuturesUnordered};
 use iroh::{
     Endpoint, EndpointAddr, EndpointId,
     address_lookup::MemoryLookup,
-    endpoint::{Connection, RecvStream, SendStream},
+    endpoint::{ConnectError, ConnectWithOptsError, Connection, RecvStream, SendStream},
     protocol::{AcceptError, ProtocolHandler},
 };
-use iroh_util::connection_pool::{ConnectionPool, Options, PoolConnectError};
+use iroh_util::connection_pool::{ConnectionPool, ConnectionRef, Options, PoolConnectError};
 use serde::{Deserialize, Serialize};
 use tokio::{
     sync::{OwnedSemaphorePermit, Semaphore},
@@ -171,19 +171,21 @@ impl Requests {
         })
     }
 
-    fn hint(&self, peer: EndpointAddr) {
+    fn hint(&self, peer: EndpointAddr) -> bool {
         if peer.is_empty() {
-            return;
+            return false;
         }
         let id = peer.id;
         let mut recent = self.recent.lock().unwrap();
-        if self.hints.set_endpoint_info(peer).is_some() {
+        let previous = self.hints.set_endpoint_info(peer.clone());
+        if previous.is_some() {
             recent.retain(|old| *old != id);
         }
         recent.push_back(id);
         if recent.len() > routes::MAX_ROOTS {
             self.hints.remove_endpoint_info(recent.pop_front().unwrap());
         }
+        previous.is_none_or(|old| old.addrs().ne(&peer.addrs))
     }
 }
 
@@ -225,6 +227,60 @@ async fn read_reply(rx: &mut RecvStream, remaining: &mut usize) -> Result<Vec<u8
 }
 
 impl Replication {
+    async fn request_connection(
+        &self,
+        peer: EndpointAddr,
+        deadline: Instant,
+        mut remember_failure: bool,
+    ) -> Result<ConnectionRef> {
+        let id = peer.id;
+        let fresh = self.requests.hint(peer);
+        let mut refreshed = false;
+        let mut backoff = Duration::from_millis(5);
+        loop {
+            let opening = timeout_at(deadline, self.requests.pool.get_or_connect(id)).await;
+            match &opening {
+                Ok(Err(PoolConnectError::TooManyPendingConnections { .. })) => {
+                    remember_failure = false;
+                    timeout_at(deadline, tokio::time::sleep(backoff)).await?;
+                    backoff = (backoff * 2).min(Duration::from_millis(100));
+                    continue;
+                }
+                Ok(Err(PoolConnectError::Timeout { .. }))
+                    if fresh && !refreshed && Instant::now() < deadline =>
+                {
+                    refreshed = true;
+                    continue;
+                }
+                Ok(Ok(_)) if refreshed => {
+                    self.unreachable.lock().unwrap().remove(&id);
+                }
+                Ok(Err(PoolConnectError::ConnectError { source, .. }))
+                    if matches!(
+                        source.as_ref(),
+                        ConnectError::Connect {
+                            source: ConnectWithOptsError::NoAddress { .. },
+                            ..
+                        }
+                    ) =>
+                {
+                    if !refreshed && self.requests.hints.get_endpoint_info(id).is_some() {
+                        refreshed = true;
+                        continue;
+                    }
+                }
+                Err(_)
+                | Ok(Err(
+                    PoolConnectError::ConnectError { .. } | PoolConnectError::Timeout { .. },
+                )) if remember_failure => {
+                    self.unreachable.lock().unwrap().insert(id);
+                }
+                _ => (),
+            }
+            return Ok(opening??);
+        }
+    }
+
     pub(super) async fn ask(&self, peer: EndpointAddr, request: Request) -> Result<Reply> {
         let mut remaining = MAX_METADATA;
         self.ask_bounded(peer, request, &mut remaining).await
@@ -243,20 +299,10 @@ impl Replication {
                 || !self.unreachable.lock().unwrap().contains(&id),
             "peer unreachable this round"
         );
-        self.requests.hint(peer);
         let deadline = Instant::now() + HANDSHAKE;
-        let opening = timeout_at(deadline, self.requests.pool.get_or_connect(id)).await;
-        if matches!(
-            opening,
-            Err(_)
-                | Ok(Err(
-                    PoolConnectError::ConnectError { .. } | PoolConnectError::Timeout { .. }
-                ))
-        ) && !matches!(request, Request::RecommendV1(..))
-        {
-            self.unreachable.lock().unwrap().insert(id);
-        }
-        let conn = opening??;
+        let conn = self
+            .request_connection(peer, deadline, !matches!(request, Request::RecommendV1(..)))
+            .await?;
         let mut rx = timeout_at(deadline, async {
             let (mut tx, rx) = conn.open_bi().await?;
             ensure!(!self.fleets.removed(id), "removed peer ID");
@@ -351,18 +397,31 @@ impl Replication {
             tokio::select! {
                 _ = conn.closed() => return Ok(()),
                 Some(()) = active.next() => (),
-                incoming = conn.accept_bi(), if active.len() < routes::CONTACTS => {
+                incoming = conn.accept_bi(), if active.len() <= routes::CONTACTS => {
                     let (tx, rx) = incoming?;
-                    active.push(self.serve_request(&conn, tx, rx));
+                    let slot = if active.len() == routes::CONTACTS {
+                        None
+                    } else {
+                        self.requests.streams.clone().try_acquire_owned().ok()
+                    };
+                    active.push(self.serve_request(&conn, tx, rx, slot));
                 }
                 _ = tokio::time::sleep(HANDSHAKE * 2), if active.is_empty() => return Ok(()),
             }
         }
     }
 
-    async fn serve_request(&self, conn: &Connection, mut tx: SendStream, rx: RecvStream) {
+    async fn serve_request(
+        &self,
+        conn: &Connection,
+        mut tx: SendStream,
+        rx: RecvStream,
+        slot: Option<OwnedSemaphorePermit>,
+    ) {
         let handle = async {
-            let slot = Arc::new(self.requests.streams.clone().try_acquire_owned()?);
+            let Some(slot) = slot.map(Arc::new) else {
+                return timeout(HANDSHAKE, send(&mut tx, &Reply::Busy)).await?;
+            };
             let reply = tokio::select! {
                 _ = tx.stopped() => return Ok(()),
                 reply = REQUEST_SLOT.scope(slot.clone(), self.read_request(conn, rx)) => reply?,
