@@ -176,6 +176,7 @@ impl Replication {
         ensure!(root.top == child);
         Ok(Tree {
             read: None,
+            inputs: None,
             part: entry.view.part.clone(),
             root,
             pages,

@@ -455,6 +455,13 @@ async fn membership_batches_share_one_check_per_pinned_writer_and_reject_duplica
             .chain(missing)
             .chain([Ok(right.id())]),
     )?;
+    let held = second
+        .service
+        .sql
+        .inputs
+        .try_acquire_many(sql::COVERAGE_BYTES as u32)?;
+    fails(&reader, sql, "refused the coverage check").await;
+    drop(held);
     let busy = second.service.sql.workers.try_acquire_many(2)?;
     let err = reader
         .service

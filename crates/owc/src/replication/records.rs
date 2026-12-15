@@ -1,5 +1,5 @@
 mod catalogue;
-pub(super) use catalogue::{DIRECTORY, List, Notice};
+pub(super) use catalogue::{DIRECTORY, List, Membership, Notice};
 use std::{
     collections::BTreeMap,
     io::BufReader,

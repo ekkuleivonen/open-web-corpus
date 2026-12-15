@@ -118,7 +118,11 @@ Charlie checks the [published views](#find-parsed-parts-before-running-sql) for 
 
 Use the same build of `main` on all peers. Charlie’s peer can reuse its connections to Alice and Bob for lookups without reusing the SQL result. Cancelling one query doesn’t stop another query, a crawl or a file copy. If a required holder goes offline and no other copy can answer, the query fails rather than counting missing captures as zero.
 
-When Charlie asks again, his peer can reuse the coverage check if the crawl records and parsed versions are unchanged. If a holder’s SQLite write-ahead log changes during the check or exceeds 8 MiB, the peer checks coverage again. Once SQLite resets the log and it fits within that limit, the peer can reuse the next check. The holders still run the SQL.
+When Charlie asks again, his peer can reuse the coverage check if the crawl records and parsed versions are unchanged. A change to a holder’s SQLite write-ahead log during the check or a log over 8 MiB can prevent reuse. The holders still run the SQL.
+
+As new pages arrive, the crawl starter updates a capture fingerprint for confirmed captures. Each writer separately updates one for the inputs it has accepted and one for the rows it has made ready. A new page needn’t make Charlie download every capture ID again. His peer compares these counts and fingerprints for the versions it selected. For a small gap it can use difference sketches to find and check just the differing IDs. A page can even be ready before it appears in the selected crawl records. It counts separately until it’s confirmed there.
+
+A match isn’t proof that someone has a copy. Charlie still needs an available holder for each part. Large gaps, older data or a copy without a difference sketch can require a [check in batches](schema.md#query-limits). If the check fails, don’t use a partial answer. Try a narrower question or wait for indexing to catch up.
 
 To find captures that mentioned a phrase and see how far each crawl got, try this on a site you collected. Replace `books.test` and the search term with your own:
 

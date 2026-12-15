@@ -1,3 +1,4 @@
+mod fingerprints;
 mod live;
 mod parity;
 

@@ -1,3 +1,6 @@
+mod differences;
+pub(in crate::replication) use differences::Membership;
+
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
@@ -423,14 +426,16 @@ impl Replication {
         } else {
             self.worker_limits()?
         };
-        let guard = self.readers().context("missing SQL reader")?.enter();
         let deadline = std::time::Instant::now() + limits.time;
-        let parts = self.open_assigned(work, local, &guard, deadline).await?;
+        let guard = self.readers().context("missing SQL reader")?.enter();
+        let (_, Some(inputs)) = self.open_inputs(work, local, &guard, deadline).await? else {
+            return Ok(response(None));
+        };
         let own = self.endpoint.id();
         let secret = self.secret;
-        let network_id = self.fleets.own.binding.network_id;
+        let fleet = self.fleets.own.binding;
+        let network_id = fleet.network_id;
         let checked = blocking(move || -> Result<Option<u64>> {
-            let _guard = guard;
             let mut summaries = Vec::new();
             let mut left = limits.memory / 8;
             db.list(
@@ -450,7 +455,7 @@ impl Replication {
                         signed.verify(secret, network_id)?;
                         signed.summary
                     } else {
-                        ensure!(s.peer == own, "not the crawl starter");
+                        ensure!(s.peer == own && s.fleet == fleet, "not the crawl starter");
                         s.validate()?;
                         s
                     };
@@ -488,14 +493,19 @@ impl Replication {
                     return Ok(None);
                 }
             }
-            let total = summaries
-                .iter()
-                .map(|s| s.archived)
-                .try_fold(0u64, u64::checked_add)
-                .context("too many archived captures")?;
-            let covered = db.covers(&summaries, &parts, left, deadline)?
-                && revision().is_ok_and(|now| now == stamp);
-            Ok(covered.then_some(total))
+            let mut membership = owc_store::fingerprint::Fingerprint::default();
+            for s in summaries.iter().filter(|s| s.archived > 0) {
+                ensure!(
+                    std::time::Instant::now() < deadline,
+                    "crawl coverage time limit exceeded"
+                );
+                let Some(evidence) = db.evidence(s)? else {
+                    return Ok(None);
+                };
+                membership.combine(evidence.value, s.archived)?;
+            }
+            let covered = membership == inputs && revision().is_ok_and(|now| now == stamp);
+            Ok(covered.then_some(membership.count))
         })
         .await??;
         if let Some(archived) = checked {
@@ -568,21 +578,41 @@ impl Replication {
         let catalogue = match catalogue {
             Some(catalogue) => catalogue,
             None => {
-                self.read_catalogue(site, None, peers, false, budget)
+                self.read_catalogue(site, None, peers.clone(), false, budget)
                     .await?
             }
         };
         let limits = Limits::read(&self.dir).map_err(anyhow::Error::msg)?;
         let mut transfer =
             (limits.memory_allowance() as usize / 2).min(4 * owc_control::MAX_FRAME_BYTES);
-        let captures = self
-            .check_coverage(&catalogue, coverage, ready, inputs - ready, &mut transfer)
-            .await?;
+        ensure!(
+            !catalogue.partial && *budget > 0,
+            "incomplete crawl directory"
+        );
+        ensure!(ready <= inputs, "invalid coverage total");
+        for (s, _) in catalogue.records.values() {
+            ensure!(
+                s.archived == 0 || coverage.sites.contains_key(&s.site()?),
+                "missing SQL view for crawl"
+            );
+        }
+        let captures = match self.compare(&catalogue, coverage, &mut transfer).await? {
+            Some(checked) => checked,
+            None => {
+                self.check_coverage(&catalogue, coverage, ready, inputs - ready, &mut transfer)
+                    .await?
+            }
+        };
         ensure!(
             captures.archived == 0 || captures.ready > 0,
             "no verified SQL snapshot"
         );
-        if let Some(key) = cache {
+        if let Some(key) = cache
+            && catalogue
+                .records
+                .values()
+                .all(|(_, holders)| holders.keys().all(|id| peers.contains_key(id)))
+        {
             self.remember_coverage(key, captures);
         }
         Ok((
@@ -617,7 +647,13 @@ impl Replication {
         let mut complete = inputs == ready && coverage.sites.values().all(|views| views.len() == 1);
         let mut archived = 0;
         for addr in peers.values() {
-            let work = if complete {
+            let work = if complete
+                && coverage
+                    .plan
+                    .views
+                    .iter()
+                    .all(|v| v.available.contains(&addr.id.to_string()))
+            {
                 coverage
                     .assign(addr.id)?
                     .remove(&addr.id)
@@ -658,8 +694,7 @@ impl Replication {
                 .context("too many archived captures")?;
             complete &= total == archived;
         }
-        if complete {
-            ensure!(archived <= ready, "invalid coverage total");
+        if complete && (archived == 0 || archived == ready) {
             return Ok((
                 Some(CaptureCoverage {
                     ready: archived,
@@ -739,6 +774,7 @@ impl Replication {
         &self,
         coverage: &parsed::Coverage,
         index: usize,
+        scope: Hash,
         ids: &[[u8; 32]],
         budget: &mut usize,
     ) -> Result<Vec<Outcome>> {
@@ -762,10 +798,10 @@ impl Replication {
                     .context("missing local SQL view")?;
                 let limits =
                     owc_query::QueryLimits::of_this_machine().map_err(anyhow::Error::msg)?;
-                snapshot.outcomes(self, ids, limits).await
+                snapshot.outcomes(scope, self, ids, limits).await
             } else {
                 let addr = coverage.servers[&id].clone();
-                let op = Operation::SnapshotOutcomes(source, version, ids.to_vec());
+                let op = Operation::SnapshotOutcomes(source, version, scope, ids.to_vec());
                 self.exchange_parsed(addr, op, budget).await
             };
             busy |= matches!(reply, Ok(Reply::Busy));
@@ -810,11 +846,9 @@ impl Replication {
         let max_ids = *budget / 96;
         for (s, holders) in catalogue.records.values() {
             let site = s.site()?;
-            ensure!(
-                s.archived == 0 || coverage.sites.contains_key(&site),
-                "missing SQL view for crawl"
-            );
+            let scope = Hash::from_bytes(s.scope()?);
             let mut digest = [0; 32];
+            let mut inputs = owc_store::fingerprint::Fingerprint::default();
             for from in (0..s.archived).step_by(parsed::BATCH) {
                 let ids = self.member_batch(s, holders, from, budget).await?;
                 ensure!(
@@ -823,11 +857,16 @@ impl Replication {
                 );
                 for id in &ids {
                     digest = extend(digest, *id);
+                    if s.fingerprint.is_some() {
+                        inputs.insert(*scope.as_bytes(), *id);
+                    }
                     ensure!(seen.insert(*id), "conflicting crawl membership");
                 }
                 let mut states = vec![Outcome::Absent; ids.len()];
                 for &i in coverage.sites.get(&site).into_iter().flatten() {
-                    let outcomes = self.snapshot_outcomes(coverage, i, &ids, budget).await?;
+                    let outcomes = self
+                        .snapshot_outcomes(coverage, i, scope, &ids, budget)
+                        .await?;
                     for (state, found) in states.iter_mut().zip(outcomes) {
                         if found != Outcome::Absent {
                             ensure!(*state == Outcome::Absent, "duplicate SQL input");
@@ -852,6 +891,10 @@ impl Replication {
                 }
             }
             ensure!(digest == s.digest, "damaged crawl membership");
+            ensure!(
+                s.fingerprint.is_none_or(|v| inputs.value() == v),
+                "conflicting crawl fingerprint"
+            );
         }
         Ok(captures)
     }

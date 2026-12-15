@@ -129,6 +129,8 @@ pub(super) struct Root {
     pub revision: Revision,
     pub site: String,
     pub top: Option<Edge>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fingerprints: Option<(Hash, Hash)>,
 }
 
 impl Root {
@@ -263,6 +265,10 @@ pub(super) fn part(range: &ParsedRange) -> (BTreeSet<String>, Candidate) {
 
 pub(in crate::replication) struct Tree {
     pub(super) read: Option<owc_store::ReadView>,
+    pub(super) inputs: Option<(
+        owc_store::fingerprint::Evidence,
+        owc_store::fingerprint::Evidence,
+    )>,
     pub(super) seal: Option<super::proof::Certificate>,
     pub(super) held: BTreeMap<String, owc_store::sealed::Entry>,
     pub(super) pin: Option<std::sync::Arc<owc_store::FilePin>>,
@@ -307,8 +313,13 @@ impl Tree {
             ready: view.ready,
             parts: view.ranges.len() as u64,
         };
+        let fingerprints = view
+            .inputs
+            .as_ref()
+            .map(|(all, ready)| (Hash::from_bytes(all.value), Hash::from_bytes(ready.value)));
         Ok(Self {
             read: None,
+            inputs: view.inputs,
             seal: None,
             held: BTreeMap::new(),
             pin: None,
@@ -320,6 +331,7 @@ impl Tree {
                 revision,
                 site: view.part.site.clone(),
                 top,
+                fingerprints,
             },
             part: view.part,
             pages,

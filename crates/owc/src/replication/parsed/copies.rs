@@ -1005,6 +1005,7 @@ impl Replication {
             let head = self.successor(&folder, PartKey::new(source, first)?)?;
             return Ok(Tree {
                 read: None,
+                inputs: None,
                 part: first.view.part.clone(),
                 root: head.root,
                 pages: BTreeMap::new(),

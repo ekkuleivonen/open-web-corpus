@@ -5,7 +5,7 @@ use anyhow::{Context, Result, ensure};
 use iroh::{EndpointId, endpoint::Connection};
 use iroh_blobs::Hash;
 use owc_control::parsed::Plan;
-use owc_store::{PartFiles, ReaderGuard, sealed};
+use owc_store::{PartFiles, ReaderGuard, fingerprint::Fingerprint, sealed};
 use serde::{Deserialize, Serialize};
 
 use super::{Page, Replication, Servers, blocking, coverage::Snapshot};
@@ -28,6 +28,7 @@ pub(in crate::replication) struct Coverage {
     pub captures: Option<owc_control::CaptureCoverage>,
     pub summaries: Vec<owc_crawl::index::Summary>,
     pub sites: BTreeMap<String, Vec<usize>>,
+    pub fingerprints: BTreeMap<Hash, (Hash, Hash, Hash)>,
     pub servers: Servers,
     pub local: BTreeMap<Hash, Arc<Snapshot>>,
 }
@@ -109,7 +110,18 @@ impl Replication {
         guard: &Arc<ReaderGuard>,
         deadline: std::time::Instant,
     ) -> Result<Vec<PartFiles>> {
+        Ok(self.open_inputs(work, local, guard, deadline).await?.0)
+    }
+
+    pub(in crate::replication) async fn open_inputs(
+        &self,
+        work: Vec<Assignment>,
+        local: Option<&Coverage>,
+        guard: &Arc<ReaderGuard>,
+        deadline: std::time::Instant,
+    ) -> Result<(Vec<PartFiles>, Option<Fingerprint>)> {
         ensure!(!work.is_empty(), "empty SQL assignment");
+        let mut inputs = Some(Fingerprint::default());
         let mut parts = Vec::new();
         let mut sources = BTreeSet::new();
         for pin in work {
@@ -127,13 +139,24 @@ impl Replication {
                 source.root.source == pin.source && source.root.version() == pin.version,
                 "stale SQL assignment"
             );
+            let revision = source.root.revision;
+            if let Some((all, ready)) = source.root.fingerprints
+                && revision.committed == revision.ready
+                && all == ready
+                && revision.parts == pin.parts.len() as u64
+            {
+                if let Some(inputs) = &mut inputs {
+                    inputs.combine(*ready.as_bytes(), revision.ready)?;
+                }
+            } else {
+                inputs = None;
+            }
             if source.seal.is_some() {
                 ensure!(
                     local.is_some() || self.shares_parts(),
                     "SQL replica unavailable"
                 );
                 let folder = sealed::folder(&self.dir, false, pin.source.as_bytes());
-                let revision = source.root.revision;
                 ensure!(revision.ready == revision.committed, "stale SQL replica");
                 if let Some(pin) = &source.pin {
                     guard.retain(pin.clone());
@@ -175,6 +198,6 @@ impl Replication {
                 );
             }
         }
-        Ok(parts)
+        Ok((parts, inputs))
     }
 }
