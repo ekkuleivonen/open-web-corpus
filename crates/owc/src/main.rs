@@ -34,7 +34,11 @@ const START_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Open Web Corpus: the public web, kept as tables.
 #[derive(Parser)]
-#[command(name = "owc", version)]
+#[command(
+    name = "owc",
+    version,
+    after_help = "IP Geolocation by DB-IP (https://db-ip.com/) · Country Lite, CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/)"
+)]
 struct Owc {
     /// Where OWC keeps its data. Defaults to ~/.local/share/owc.
     #[arg(long, global = true)]

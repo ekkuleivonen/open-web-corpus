@@ -255,7 +255,7 @@ impl Discovery {
         }
         let own = replication.local_contribution(
             &limits.clone().map(|l| l.after_storing(replication.used())),
-            None,
+            contribution::country(&endpoint.addr()),
         );
         let contacts = Contacts::load(dir, &network, endpoint.id());
         let gossip = Gossip::builder().alpn(GOSSIP_ALPN).spawn(endpoint.clone());
@@ -406,18 +406,15 @@ impl Discovery {
         let mut events = subscribe().await?;
         let mut deliveries = tokio::task::JoinSet::new();
         let mut sharing = BTreeMap::<_, tokio::task::AbortHandle>::new();
-        let countries = endpoint.watch_addr().stream().then(|addr| {
-            let dir = dir.to_owned();
-            async move {
-                tokio::task::spawn_blocking(move || contribution::country(&dir, &addr))
-                    .await
-                    .unwrap_or(None)
-            }
+        let countries = endpoint.watch_addr().stream().then(|addr| async move {
+            tokio::task::spawn_blocking(move || contribution::country(&addr))
+                .await
+                .unwrap_or(None)
         });
         tokio::pin!(countries);
         let mut config = interval(Duration::from_secs(2));
         let mut limits = self.initial_limits.clone();
-        let mut country = None;
+        let mut country = self.country();
         let mut refresh = next_refresh();
         loop {
             tokio::select! {
