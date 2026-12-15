@@ -651,18 +651,6 @@ pub(crate) fn visit(
     Ok(meta.stored(record, document, true))
 }
 
-pub fn verify_visit(bytes: &[u8], id: [u8; 32]) -> io::Result<Stored> {
-    let mut reader = io::Cursor::new(bytes);
-    let size = bytes.len() as u64;
-    let stored = visit(&mut reader, None, Bodies::All, size)?;
-    if stored.capture_id != id || reader.position() != size {
-        return Err(corrupt(
-            "range does not contain exactly the requested visit".into(),
-        ));
-    }
-    Ok(stored)
-}
-
 pub fn read_warc(
     path: &Path,
     mut take: impl FnMut(Stored, std::ops::Range<u64>) -> io::Result<()>,

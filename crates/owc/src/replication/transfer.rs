@@ -1,33 +1,28 @@
 use std::collections::BTreeMap;
 use std::fs::File;
-use std::ops::Range;
 use std::path::Path;
 use std::path::PathBuf;
 use std::time::Duration;
 
 use anyhow::{Result, bail, ensure};
-use bao_tree::{ChunkNum, ChunkRanges, io::BaoContentItem};
+use bao_tree::io::BaoContentItem;
 use futures::StreamExt;
-use iroh::{EndpointAddr, endpoint::Connection};
+use iroh::endpoint::Connection;
 use iroh_blobs::{
     BlobFormat, Hash,
     api::blobs::{AddPathOptions, ImportMode},
-    get::{
-        fsm,
-        request::{GetBlobItem, get_blob},
-    },
-    protocol::{ChunkRangesExt, GetRequest, Request},
+    get::request::{GetBlobItem, get_blob},
+    protocol::{GetRequest, Request},
     provider::{StreamPair, events::EventSender, handle_get},
     store::{
         GcConfig,
         fs::{FsStore, options::Options},
     },
 };
-use owc_control::Visit;
 use tokio::io::AsyncWriteExt;
 use tokio::time::timeout;
 
-use super::{ARCHIVE, Pointer, Replication, Segment, Servers, Statements, disk};
+use super::{ARCHIVE, Replication, Segment, Servers, Statements, disk};
 
 pub(super) async fn cache(dir: &Path, interval: Duration) -> Result<FsStore> {
     let root = dir.join("blob-cache");
@@ -41,7 +36,7 @@ pub(super) async fn cache(dir: &Path, interval: Duration) -> Result<FsStore> {
 }
 
 enum Upload<'a> {
-    Archive(Segment, Option<Range<u64>>),
+    Archive(Segment),
     Collection(&'a BTreeMap<Hash, PathBuf>),
 }
 
@@ -71,15 +66,9 @@ impl Replication {
         Ok(())
     }
 
-    pub(super) async fn provide(
-        &self,
-        connection: &Connection,
-        segment: Segment,
-        range: Option<Range<u64>>,
-    ) -> Result<()> {
+    pub(super) async fn provide(&self, connection: &Connection, segment: Segment) -> Result<()> {
         ensure!(self.allows(ARCHIVE, 0));
-        self.serve(connection, Upload::Archive(segment, range))
-            .await?;
+        self.serve(connection, Upload::Archive(segment)).await?;
         Ok(())
     }
 
@@ -95,25 +84,19 @@ impl Replication {
             bail!("expected a blob request")
         };
         let hash = request.hash;
-        let (path, size, whole) = match upload {
-            Upload::Archive(segment, range) => {
-                let expected = match &range {
-                    Some(range) => {
-                        GetRequest::blob_ranges(segment.hash, ChunkRanges::bytes(range.clone()))
-                    }
-                    None => GetRequest::blob(segment.hash),
-                };
-                ensure!(request == expected);
-                let (path, size) = self.local(segment, false).await?;
-                ensure!(range.as_ref().is_none_or(|r| r.end <= size) && self.allows(ARCHIVE, 0));
-                (path, size, range.is_none())
+        let (path, size) = match upload {
+            Upload::Archive(segment) => {
+                ensure!(request == GetRequest::blob(segment.hash));
+                let (path, size) = self.local(segment).await?;
+                ensure!(self.allows(ARCHIVE, 0));
+                (path, size)
             }
             Upload::Collection(files) => {
                 ensure!(request == GetRequest::blob(hash) && self.shares_parts());
                 let path = files
                     .get(&hash)
                     .ok_or_else(|| anyhow::anyhow!("not in this collection"))?;
-                (path.clone(), path.metadata()?.len(), true)
+                (path.clone(), path.metadata()?.len())
             }
         };
         let cache = self
@@ -138,7 +121,7 @@ impl Replication {
         writer.stopped().await?;
         drop(pin);
         let elapsed = started.elapsed();
-        if whole && elapsed >= Duration::from_secs(1) {
+        if elapsed >= Duration::from_secs(1) {
             let sample = (size as f64 / elapsed.as_secs_f64()) as u64;
             let previous = self.uploaded.load(super::Ordering::Relaxed);
             self.uploaded.store(
@@ -151,37 +134,6 @@ impl Replication {
             );
         }
         Ok(hash)
-    }
-
-    pub(super) async fn range(&self, peer: EndpointAddr, pointer: Pointer) -> Result<Visit> {
-        let end = pointer.end()?;
-        let request =
-            GetRequest::blob_ranges(pointer.segment.hash, ChunkRanges::bytes(pointer.start..end));
-        let (conn, _reply) = self.begin(peer, &super::Request::ReadV1(pointer)).await?;
-        timeout(pointer.deadline(), async {
-            let connection = fsm::start(conn, request, Default::default()).next().await?;
-            let fsm::ConnectedNext::StartRoot(root) = connection.next().await? else {
-                bail!("missing WARC range")
-            };
-            let (content, size) = root.next().next().await?;
-            ensure!(end <= size && size <= i64::MAX as u64);
-            let (done, mut bytes) = content.concatenate_into_vec().await?;
-            let fsm::EndBlobNext::Closing(closing) = done.next() else {
-                bail!("unexpected blob after WARC range")
-            };
-            let stats = closing.next().await?;
-            let first = ChunkNum::full_chunks(pointer.start).to_bytes();
-            let last = ChunkNum::chunks(end).to_bytes().min(size);
-            ensure!(bytes.len() as u64 == last - first);
-            bytes.truncate((end - first) as usize);
-            bytes.drain(..(pointer.start - first) as usize);
-            Ok(Visit {
-                warc: bytes,
-                chunk_bytes: stats.payload_bytes_read,
-                proof_bytes: stats.other_bytes_read,
-            })
-        })
-        .await?
     }
 
     pub(super) async fn receive(
@@ -207,7 +159,7 @@ impl Replication {
         receive_blob(connection, segment.hash, size, &temp).await?;
         ensure!(reservation.fits_segment(&self.dir));
         let staged = temp.path().to_owned();
-        tokio::task::spawn_blocking(move || segment.check(&staged, |_| {})).await??;
+        tokio::task::spawn_blocking(move || segment.check(&staged)).await??;
         self.remember(segment, statements, servers)?;
         temp.persist_noclobber(&path)?;
         reservation.commit(size);

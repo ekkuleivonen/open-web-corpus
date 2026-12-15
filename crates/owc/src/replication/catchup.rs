@@ -1,4 +1,6 @@
 use std::collections::BTreeMap;
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -6,7 +8,7 @@ use anyhow::{Context, Result, ensure};
 use iroh::EndpointId;
 use iroh_blobs::Hash;
 use owc_crawl::archival::WriteResult;
-use owc_diary::{Diary, Line};
+use owc_logs::{Line, Logs};
 use owc_parse::PARSER_VERSION;
 use owc_store::{Bodies, ParsedKey};
 use serde::{Deserialize, Serialize};
@@ -14,7 +16,7 @@ use tokio::time::{Instant, MissedTickBehavior, interval, timeout};
 use url::Url;
 
 use super::{
-    Limits, Pointer, Replication, Reply, Segment, Servers,
+    Limits, Replication, Reply, Segment, Servers,
     capture::Live,
     disk,
     live::{Choices, Placement, Source},
@@ -166,6 +168,25 @@ fn a_stalled_pass_yields_the_claim_without_delaying_the_next_batch_or_new_work()
     assert!(retry.ready(resumed));
 }
 
+#[derive(Clone, Copy)]
+struct Pointer {
+    segment: Segment,
+    start: u64,
+    length: u64,
+}
+
+impl Pointer {
+    fn end(self) -> Result<u64> {
+        ensure!((1..=owc_store::MAX_VISIT).contains(&self.length));
+        let end = self
+            .start
+            .checked_add(self.length)
+            .context("invalid archive range")?;
+        ensure!(end <= i64::MAX as u64);
+        Ok(end)
+    }
+}
+
 struct Site {
     keys: Vec<ParsedKey>,
     slots: Vec<Hash>,
@@ -216,6 +237,34 @@ fn scan(
 }
 
 impl Replication {
+    async fn local_bytes<T: Send + 'static>(
+        &self,
+        pointer: Pointer,
+        read: impl FnOnce(Vec<u8>) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let end = pointer.end()?;
+        ensure!(
+            Limits::read(&self.dir)
+                .is_ok_and(|limits| limits.fits_in_memory(pointer.length + 2048))
+        );
+        let dir = self.dir.clone();
+        tokio::task::spawn_blocking(move || {
+            let path = pointer.segment.path(&dir, "archive");
+            let path = if path.try_exists()? {
+                path
+            } else {
+                pointer.segment.path(&dir, "replicas")
+            };
+            ensure!(end <= disk::Stamp::read(&path)?.size());
+            let mut file = File::open(path)?;
+            file.seek(SeekFrom::Start(pointer.start))?;
+            let mut warc = vec![0; pointer.length as usize];
+            file.read_exact(&mut warc)?;
+            read(warc)
+        })
+        .await?
+    }
+
     fn building(&self, bytes: u64) -> bool {
         Limits::read(&self.dir).is_ok_and(|l| {
             l.can_build(bytes)
@@ -232,7 +281,7 @@ impl Replication {
         group: Site,
         known: &mut Known,
         batch: &mut Batch,
-        diary: &Diary,
+        logs: &Logs,
     ) -> Result<()> {
         ensure!(
             self.building(MAX_METADATA as u64),
@@ -264,7 +313,7 @@ impl Replication {
                 .number("parser", PARSER_VERSION.into());
             let memory = (pointer.length + owc_store::MAX_VISIT).saturating_add(document);
             if !self.building(memory) {
-                diary.write(
+                logs.write(
                     line.text("outcome", "pending")
                         .text("problem", "not offering archive reads"),
                 );
@@ -277,7 +326,7 @@ impl Replication {
             let bytes = job.space(capture.encoded().len(), capture.body().len())?;
             line = line.text("crawl", &capture.record().crawl);
             if !self.building(bytes) {
-                diary.write(
+                logs.write(
                     line.text("outcome", "pending")
                         .text("problem", "not offering enough memory to forward visit"),
                 );
@@ -299,7 +348,7 @@ impl Replication {
                     known.assigned(at, peer);
                 }
             }
-            diary.write(match outcome {
+            logs.write(match outcome {
                 WriteResult::Confirmed => {
                     batch.accepted += 1;
                     line.text("outcome", "accepted")
@@ -326,12 +375,12 @@ impl Replication {
         Ok(())
     }
 
-    pub(super) async fn check_segment(&self, segment: Segment, diary: &Diary) -> Result<Batch> {
+    pub(super) async fn check_segment(&self, segment: Segment, logs: &Logs) -> Result<Batch> {
         ensure!(
             self.building(MAX_METADATA as u64),
             "not offering sealed checks"
         );
-        let (path, size) = self.local(segment, false).await?;
+        let (path, size) = self.local(segment).await?;
         let file = segment.checkpoint(&self.dir, PARSER_VERSION);
         let checkpoint: Checkpoint = disk::read(&file)?;
         if checkpoint.complete(size) {
@@ -366,7 +415,6 @@ impl Replication {
             .unwrap()
             .get(&segment)
             .context("not verified")?
-            .stamp
             .clone();
         let (mut checkpoint, end, sites) = tokio::task::spawn_blocking(move || {
             let (end, sites) = scan(&path, segment, &checkpoint)?;
@@ -384,7 +432,7 @@ impl Replication {
             batch.visits += group.keys.len();
             let known = sources.entry(site.clone()).or_default();
             if let Err(error) = self
-                .check_site(&roots, &site, group, known, &mut batch, diary)
+                .check_site(&roots, &site, group, known, &mut batch, logs)
                 .await
             {
                 eprintln!("owc: sealed check for {site}: {error:#}");
@@ -401,7 +449,7 @@ impl Replication {
         batch.complete = checkpoint.complete(size);
         batch.wrapped = checkpoint.next <= start;
         self.save_check(file, checkpoint).await?;
-        diary.write(
+        logs.write(
             Line::new("index_check")
                 .text("segment", segment.hash)
                 .number("parser", PARSER_VERSION.into())
@@ -420,7 +468,7 @@ impl Replication {
         Ok(batch)
     }
 
-    pub(crate) async fn check_sealed_warcs(&self, diary: Diary) {
+    pub(crate) async fn check_sealed_warcs(&self, logs: Logs) {
         let mut retries = BTreeMap::<Segment, Retry>::new();
         let mut periodic = interval(PERIOD);
         periodic.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -434,7 +482,7 @@ impl Replication {
             let segments = match inventory.map_err(anyhow::Error::from).and_then(|s| s) {
                 Ok(segments) => segments,
                 Err(error) => {
-                    diary.write(
+                    logs.write(
                         Line::new("index_check")
                             .text("outcome", "pending")
                             .text("problem", error),
@@ -451,7 +499,7 @@ impl Replication {
                     continue;
                 }
                 tokio::task::yield_now().await;
-                let result = self.check_segment(segment, &diary).await;
+                let result = self.check_segment(segment, &logs).await;
                 if result.as_ref().is_ok_and(|batch| batch.complete) {
                     retries.remove(&segment);
                     continue;
@@ -461,7 +509,7 @@ impl Replication {
                     .or_default()
                     .checked(Instant::now(), result.as_ref().ok());
                 if let Err(error) = result {
-                    diary.write(
+                    logs.write(
                         Line::new("index_check")
                             .text("segment", segment.hash)
                             .number("parser", PARSER_VERSION.into())

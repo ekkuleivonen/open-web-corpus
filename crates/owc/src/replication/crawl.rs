@@ -15,8 +15,8 @@ use owc_crawl::{
     archival::{Fetchers, Indexing, Invitation, Pending},
     work::{Archive, Job, MAX_LINKS, MAX_REPORT, Pull, ResultPage, SILENCE},
 };
-use owc_diary::Diary;
 use owc_fetcher::{AddressCheck, Fetcher, Lookup, site};
+use owc_logs::Logs;
 use rand::seq::IteratorRandom;
 use tokio::{
     sync::{OwnedSemaphorePermit, mpsc, oneshot},
@@ -44,7 +44,7 @@ pub(super) trait Helper: Send + Sync {
 
 struct Local<L, C> {
     fetcher: Arc<Fetcher<L, C>>,
-    diary: Diary,
+    logs: Logs,
 }
 
 impl<L: Lookup, C: AddressCheck> Helper for Local<L, C> {
@@ -57,7 +57,7 @@ impl<L: Lookup, C: AddressCheck> Helper for Local<L, C> {
         job: Job,
         indexing: &'a dyn Indexing,
     ) -> Pending<'a, Result<ResultPage>> {
-        Box::pin(store.help(&self.fetcher, job, &self.diary, indexing))
+        Box::pin(store.help(&self.fetcher, job, &self.logs, indexing))
     }
 }
 
@@ -292,9 +292,9 @@ impl Replication {
     pub(crate) fn enable_crawling<L: Lookup, C: AddressCheck>(
         &self,
         fetcher: Arc<Fetcher<L, C>>,
-        diary: Diary,
+        logs: Logs,
     ) {
-        assert!(self.helper.set(Box::new(Local { fetcher, diary })).is_ok());
+        assert!(self.helper.set(Box::new(Local { fetcher, logs })).is_ok());
     }
 
     pub(super) fn fetchers(

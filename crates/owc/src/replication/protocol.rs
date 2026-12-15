@@ -9,7 +9,7 @@ use iroh::{
 use serde::{Deserialize, Serialize};
 use tokio::time::timeout;
 
-use super::{Key, Pointer, Replication, Segment, Servers, Statement, Statements, routes::Hit};
+use super::{Replication, Segment, Servers, Statement, Statements};
 
 pub(crate) const ALPN: &[u8] = b"owc/archive/1";
 pub(super) const MAX_METADATA: usize = 512 << 10;
@@ -21,9 +21,6 @@ pub(super) enum Request {
     Routes,
     ParsedV1(Box<super::parsed::Operation>),
     SqlV1(super::sql::Job),
-    Find(Key),
-    ReadV1(Pointer),
-    PublishV1(super::index::Batch),
     FindArchive(u64),
     Capture(usize, usize),
     LiveV2(usize, usize, super::capture::Live),
@@ -69,7 +66,6 @@ pub(super) enum Reply {
     Superseded(Box<super::parsed::Head>),
     Checked(Vec<super::parsed::Availability>),
     ParsedPage(super::parsed::Page),
-    Found(Servers, Option<Hit>),
     Published,
     Index(EndpointAddr, Statements),
     State(Statement),
@@ -165,7 +161,7 @@ impl Replication {
             let serving = async {
                 match &request {
                     Request::KeepRecord(signed, ..) => self.provide_record(&conn, signed).await,
-                    Request::Keep(segment, ..) => self.provide(&conn, *segment, None).await,
+                    Request::Keep(segment, ..) => self.provide(&conn, *segment).await,
                     Request::KeepPart(key, ..) => self.provide_part(&conn, *key).await,
                     _ => unreachable!(),
                 }
@@ -248,17 +244,6 @@ impl Replication {
                 .await
                 .unwrap_or(Reply::Refused),
             Request::Routes => Reply::Routes(self.roots()),
-            Request::Find(key) => self.find(key).await,
-            Request::ReadV1(pointer) => {
-                let range = pointer.start..pointer.end()?;
-                timeout(
-                    pointer.deadline(),
-                    self.provide(&conn, pointer.segment, Some(range)),
-                )
-                .await??;
-                Reply::Ready
-            }
-            Request::PublishV1(batch) => self.receive_batch(&conn, &mut tx, batch).await?,
             Request::Index(segment, statements) => match self.index(segment, statements) {
                 Ok(found) => Reply::Index(self.endpoint.addr(), found),
                 Err(_) => Reply::Refused,
@@ -305,7 +290,7 @@ impl Replication {
                     .unwrap_or(Reply::Refused)
             }
             Request::Check(segment) => {
-                let stored = self.local(segment, false).await.is_ok();
+                let stored = self.local(segment).await.is_ok();
                 Reply::State(self.statement(segment, stored))
             }
             Request::Keep(segment, size, statements, servers) => {
@@ -315,7 +300,7 @@ impl Replication {
                 );
                 ensure!(statements.get(&conn.remote_id()).is_some_and(|s| s.stored));
                 self.verify(segment, &statements)?;
-                if self.local(segment, false).await.is_ok() {
+                if self.local(segment).await.is_ok() {
                     Reply::State(self.statement(segment, true))
                 } else {
                     match timeout(

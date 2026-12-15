@@ -5,14 +5,14 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, SystemTime};
 
 use owc_control::{
-    COMMAND_CRAWL, COMMAND_INVITE, COMMAND_SQL, COMMAND_STATUS, COMMAND_STOP, COMMAND_VISIT,
-    CaptureEvent, ControlError, ControlListener, CrawlReport, ErrorCode, MAX_FRAME_BYTES,
-    MAX_REQUEST_FRAME_BYTES, PROTOCOL_VERSION, QueryAnswer, Request, Response, Value,
-    read_frame_with_limit, write_frame,
+    COMMAND_CRAWL, COMMAND_DOCTOR, COMMAND_INVITE, COMMAND_LOGS, COMMAND_SQL, COMMAND_STATUS,
+    COMMAND_STOP, CaptureEvent, ControlError, ControlListener, CrawlReport, ErrorCode, LogEntry,
+    MAX_FRAME_BYTES, MAX_LOG_ENTRIES, MAX_REQUEST_FRAME_BYTES, PROTOCOL_VERSION, QueryAnswer,
+    RecentLogs, Request, Response, Value, read_frame_with_limit, write_frame,
 };
 use owc_crawl::{CrawlOutcome, CrawlRequest, CrawlStore, Ending, crawl_shared};
-use owc_diary::{Diary, Line};
 use owc_fetcher::{AddressCheck, Fetcher, Lookup};
+use owc_logs::{Line, Logs};
 use owc_parse::ParseProgram;
 use owc_query::QueryLimits;
 use owc_store::{Readers, RowsBuilder, RowsPolicy};
@@ -53,6 +53,10 @@ struct ConnectionContext {
     stop_tx: mpsc::UnboundedSender<UnixStream>,
     crawl_req_tx: mpsc::UnboundedSender<CrawlSubmission>,
     readers: Arc<Readers>,
+    crawl_store: Arc<CrawlStore>,
+    peer_id: Arc<str>,
+    doctor: Arc<tokio::sync::Mutex<()>>,
+    folder: Arc<PathBuf>,
 }
 
 struct CrawlSubmission {
@@ -116,14 +120,14 @@ where
     let peer_id = store.peer().to_string();
     let max_age = saved.network.protection.max_age();
     let discovery = Arc::new(Discovery::start(&data, saved.network, key).await?);
-    let diary = Diary::open(&data);
+    let logs = Logs::open(&data);
     let started = tokio::time::Instant::now();
-    diary.write(Line::new("peer_started").text("peer", &peer_id));
+    logs.write(Line::new("peer_started").text("peer", &peer_id));
     let listener = match ControlListener::bind(&data) {
         Ok(listener) => listener,
         Err(error) => {
             let error = format!("{}: {error}", data.display());
-            close_diary(diary, &peer_id, started, Some(&error)).await;
+            close_logs(logs, &peer_id, started, Some(&error)).await;
             return Err(error);
         }
     };
@@ -162,7 +166,7 @@ where
     let fetcher = Arc::new(fetcher);
     discovery
         .replication
-        .enable_crawling(fetcher.clone(), diary.clone());
+        .enable_crawling(fetcher.clone(), logs.clone());
     let data = Arc::new(data);
     let active_crawls = Arc::new(AtomicU32::new(0));
 
@@ -184,11 +188,15 @@ where
         stop_tx: stop_tx.clone(),
         crawl_req_tx: crawl_req_tx.clone(),
         readers,
+        crawl_store: Arc::clone(&crawl_store),
+        peer_id: peer_id.as_str().into(),
+        doctor: Arc::default(),
+        folder: Arc::clone(&data),
     };
 
     let exchange = discovery.exchange(&data);
     let replicate = discovery.replicate();
-    let mut catch_up = Box::pin(discovery.replication.check_sealed_warcs(diary.clone()));
+    let mut catch_up = Box::pin(discovery.replication.check_sealed_warcs(logs.clone()));
     let mut sealing = Box::pin(seal_when_due(Arc::clone(&crawl_store), due));
     tokio::pin!(exchange, shutdown, replicate);
 
@@ -225,7 +233,7 @@ where
                 let active_crawls = Arc::clone(&active_crawls);
                 let cancel = cancel_rx.clone();
                 let fatal_tx = fatal_tx.clone();
-                let diary = diary.clone();
+                let logs = logs.clone();
                 crawl_tasks.spawn(async move {
                     run_crawl_worker(
                         fetcher,
@@ -234,7 +242,7 @@ where
                         active_crawls,
                         cancel,
                         fatal_tx,
-                        diary,
+                        logs,
                         submission,
                     )
                     .await;
@@ -287,7 +295,7 @@ where
 
     let _ = tokio::task::spawn_blocking(move || drop(rows_builder)).await;
     let remove_result = listener.remove();
-    close_diary(diary, &peer_id, started, fatal_error.as_deref()).await;
+    close_logs(logs, &peer_id, started, fatal_error.as_deref()).await;
     drop(crawl_store);
 
     while let Ok(stream) = stop_rx.try_recv() {
@@ -331,8 +339,8 @@ async fn seal_when_due(
     }
 }
 
-async fn close_diary(
-    diary: Diary,
+async fn close_logs(
+    logs: Logs,
     peer_id: &str,
     started: tokio::time::Instant,
     problem: Option<&str>,
@@ -342,8 +350,8 @@ async fn close_diary(
         Some(problem) => stopped.text("problem", problem),
         None => stopped,
     };
-    diary.write(stopped.took(started.elapsed()));
-    let _ = tokio::task::spawn_blocking(move || diary.close()).await;
+    logs.write(stopped.took(started.elapsed()));
+    let _ = tokio::task::spawn_blocking(move || logs.close()).await;
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -354,7 +362,7 @@ async fn run_crawl_worker<L, C>(
     active_crawls: Arc<AtomicU32>,
     mut cancel: watch::Receiver<owc_crawl::Signal>,
     fatal_tx: mpsc::UnboundedSender<String>,
-    diary: Diary,
+    logs: Logs,
     submission: CrawlSubmission,
 ) where
     L: Lookup + Send + Sync + 'static,
@@ -371,7 +379,7 @@ async fn run_crawl_worker<L, C>(
         &data,
         &submission.request,
         signal.subscribe(),
-        &diary,
+        &logs,
         |capture| {
             let Some(sender) = progress.as_ref() else {
                 return;
@@ -474,6 +482,10 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
         stop_tx,
         crawl_req_tx,
         readers,
+        crawl_store,
+        peer_id,
+        doctor,
+        folder,
     } = ctx;
     let mut checked = false;
     let request = loop {
@@ -538,19 +550,62 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
             };
             let _ = unless_hung_up(&mut reader, lookup).await;
         }
-        COMMAND_VISIT => {
+        COMMAND_DOCTOR => {
             let (mut reader, mut writer) = stream.split();
-            let lookup = async {
-                let response = match request.visit {
-                    None => Response::error(ErrorCode::InvalidRequest, "missing capture ID"),
-                    Some((id, local)) => match discovery.replication.visit(id, local).await {
-                        Ok(visit) => Response::visit(visit),
-                        Err(error) => Response::error(error.error_code(), error.message),
+            let examining = async {
+                let response = match doctor.try_lock_owned() {
+                    Err(_) => Response::error(
+                        ErrorCode::InvalidRequest,
+                        "another check is still running; try again when it finishes",
+                    ),
+                    Ok(one) => match crate::doctor::examine(
+                        peer_id.to_string(),
+                        crawl_store,
+                        Arc::clone(&discovery.replication),
+                        readers,
+                        one,
+                    )
+                    .await
+                    {
+                        Ok(report) => Response::doctor(report),
+                        Err(error) => Response::error(ErrorCode::Internal, error),
                     },
                 };
                 write_bounded(&mut writer, &response, write_timeout).await
             };
-            let _ = unless_hung_up(&mut reader, lookup).await;
+            let _ = unless_hung_up(&mut reader, examining).await;
+        }
+        COMMAND_LOGS => {
+            let response = match request.logs {
+                Some(limit @ 1..=MAX_LOG_ENTRIES) => {
+                    match tokio::task::spawn_blocking(move || {
+                        owc_logs::recent(&folder, usize::from(limit))
+                    })
+                    .await
+                    {
+                        Ok(Ok(entries)) => Response::logs(RecentLogs {
+                            peer_id: peer_id.to_string(),
+                            entries: entries
+                                .into_iter()
+                                .map(|entry| LogEntry {
+                                    id: entry.id,
+                                    line: entry.line,
+                                })
+                                .collect(),
+                        }),
+                        Ok(Err(error)) => Response::error(
+                            ErrorCode::StorageFailed,
+                            format!("reading logs: {error}"),
+                        ),
+                        Err(error) => Response::error(ErrorCode::Internal, error.to_string()),
+                    }
+                }
+                _ => Response::error(
+                    ErrorCode::InvalidRequest,
+                    format!("ask for 1 to {MAX_LOG_ENTRIES} log entries"),
+                ),
+            };
+            let _ = write_bounded(&mut stream, &response, write_timeout).await;
         }
         COMMAND_INVITE => {
             let _ = write_bounded(
@@ -1006,7 +1061,7 @@ mod tests {
             Arc::clone(&active_crawls),
             cancel_rx,
             fatal_tx,
-            Diary::default(),
+            Logs::default(),
             CrawlSubmission {
                 pattern: "http://example.test/a/*".to_owned(),
                 request,

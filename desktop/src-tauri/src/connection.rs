@@ -70,13 +70,6 @@ impl Session {
         }
     }
 
-    pub fn matches_peer(&self, peer: &str) -> bool {
-        self.0
-            .saved
-            .as_ref()
-            .is_some_and(|saved| saved.peer_id == peer)
-    }
-
     async fn stopped(&self) -> Result<(), String> {
         let target = self.target();
         let entry = if target.ssh.is_some() {

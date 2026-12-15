@@ -4,7 +4,7 @@ use minicbor::data::Type;
 use minicbor::encode::Write;
 use minicbor::{Decode, Decoder, Encode, Encoder, decode, encode};
 
-pub const PROTOCOL_VERSION: u32 = 10;
+pub const PROTOCOL_VERSION: u32 = 11;
 
 pub const COMMAND_STATUS: u32 = 1;
 pub const COMMAND_CRAWL: u32 = 2;
@@ -13,8 +13,9 @@ pub const COMMAND_STOP: u32 = 3;
 pub const COMMAND_SQL: u32 = 4;
 pub const COMMAND_CHECK_TARGET: u32 = 5;
 pub const COMMAND_INVITE: u32 = 6;
-pub const COMMAND_VISIT: u32 = 7;
 pub const COMMAND_PARSED: u32 = 8;
+pub const COMMAND_DOCTOR: u32 = 9;
+pub const COMMAND_LOGS: u32 = 10;
 
 pub const RESPONSE_STATUS: u32 = 1;
 pub const RESPONSE_CAPTURE: u32 = 2;
@@ -24,8 +25,11 @@ pub const RESPONSE_ERROR: u32 = 5;
 pub const RESPONSE_ANSWER: u32 = 6;
 pub const RESPONSE_ANSWER_DONE: u32 = 7;
 pub const RESPONSE_INVITATION: u32 = 8;
-pub const RESPONSE_VISIT: u32 = 9;
 pub const RESPONSE_PARSED: u32 = 10;
+pub const RESPONSE_DOCTOR: u32 = 11;
+pub const RESPONSE_LOGS: u32 = 12;
+
+pub const MAX_LOG_ENTRIES: u16 = 250;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ErrorCode {
@@ -35,9 +39,6 @@ pub enum ErrorCode {
     StorageFailed,
     Cancelled,
     Internal,
-    VisitPending,
-    VisitUnavailable,
-    VisitMissing,
     Unknown(u32),
 }
 
@@ -50,9 +51,6 @@ impl ErrorCode {
             ErrorCode::StorageFailed => 4,
             ErrorCode::Cancelled => 5,
             ErrorCode::Internal => 6,
-            ErrorCode::VisitPending => 7,
-            ErrorCode::VisitUnavailable => 8,
-            ErrorCode::VisitMissing => 9,
             ErrorCode::Unknown(code) => code,
         }
     }
@@ -65,9 +63,6 @@ impl ErrorCode {
             4 => ErrorCode::StorageFailed,
             5 => ErrorCode::Cancelled,
             6 => ErrorCode::Internal,
-            7 => ErrorCode::VisitPending,
-            8 => ErrorCode::VisitUnavailable,
-            9 => ErrorCode::VisitMissing,
             other => ErrorCode::Unknown(other),
         }
     }
@@ -198,6 +193,64 @@ pub struct ArchiveStatus {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Encode, Decode, serde::Serialize)]
+pub struct DoctorReport {
+    #[n(0)]
+    pub peer_id: String,
+    #[n(1)]
+    pub visits: u64,
+    #[n(2)]
+    pub sql_parts: u64,
+    #[n(3)]
+    pub databases: u64,
+    #[n(4)]
+    pub copies_goal: u64,
+    #[n(5)]
+    pub sealed: Vec<SealedFile>,
+    #[n(6)]
+    pub problems: Vec<Problem>,
+}
+
+impl DoctorReport {
+    pub fn healthy(&self) -> bool {
+        self.problems.is_empty()
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Encode, Decode, serde::Serialize)]
+pub struct SealedFile {
+    #[n(0)]
+    pub kind: String,
+    #[n(1)]
+    pub path: String,
+    #[n(2)]
+    pub hash: String,
+    #[n(3)]
+    pub bytes: u64,
+    #[n(4)]
+    pub intact: bool,
+    #[n(5)]
+    pub copies: Option<Copies>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Encode, Decode, serde::Serialize)]
+pub struct Copies {
+    #[n(0)]
+    pub confirmed: u64,
+    #[n(1)]
+    pub unknown: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Encode, Decode, serde::Serialize)]
+pub struct Problem {
+    #[n(0)]
+    pub what: String,
+    #[n(1)]
+    pub detail: String,
+    #[n(2)]
+    pub next: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Encode, Decode, serde::Serialize)]
 pub struct Offer {
     #[n(0)]
     pub offered_roles: Vec<String>,
@@ -320,10 +373,10 @@ pub struct Request {
     pub crawls: Option<Vec<CrawlArgs>>,
     #[n(3)]
     pub sql: Option<String>,
-    #[n(4)]
-    pub visit: Option<([u8; 32], bool)>,
     #[n(5)]
     pub parsed: Option<(crate::parsed::Selection, bool)>,
+    #[n(6)]
+    pub logs: Option<u16>,
 }
 
 impl Request {
@@ -333,14 +386,14 @@ impl Request {
             command,
             crawls: None,
             sql: None,
-            visit: None,
             parsed: None,
+            logs: None,
         }
     }
 
-    pub fn visit(id: [u8; 32], local: bool) -> Request {
-        let mut req = Request::base(COMMAND_VISIT);
-        req.visit = Some((id, local));
+    pub fn logs(limit: u16) -> Request {
+        let mut req = Request::base(COMMAND_LOGS);
+        req.logs = Some(limit);
         req
     }
 
@@ -348,6 +401,10 @@ impl Request {
         let mut request = Self::base(COMMAND_PARSED);
         request.parsed = Some((selection, local));
         request
+    }
+
+    pub fn doctor() -> Request {
+        Request::base(COMMAND_DOCTOR)
     }
 
     pub fn check_target() -> Request {
@@ -383,14 +440,22 @@ impl Request {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Encode, Decode)]
-pub struct Visit {
-    #[cbor(n(0), with = "minicbor::bytes")]
-    pub warc: Vec<u8>,
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
+#[cbor(map)]
+pub struct LogEntry {
+    #[n(0)]
+    pub id: String,
     #[n(1)]
-    pub chunk_bytes: u64,
-    #[n(2)]
-    pub proof_bytes: u64,
+    pub line: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
+#[cbor(map)]
+pub struct RecentLogs {
+    #[n(0)]
+    pub peer_id: String,
+    #[n(1)]
+    pub entries: Vec<LogEntry>,
 }
 
 #[derive(Clone, Debug, PartialEq, Encode, Decode)]
@@ -412,12 +477,14 @@ pub struct Response {
     pub answer: Option<QueryAnswer>,
     #[n(7)]
     pub invitation: Option<String>,
-    #[n(8)]
-    pub visit: Option<Visit>,
     #[n(9)]
     pub parsed: Option<crate::parsed::Plan>,
     #[n(10)]
     pub local_index_pending: Option<bool>,
+    #[n(11)]
+    pub doctor: Option<DoctorReport>,
+    #[n(12)]
+    pub logs: Option<RecentLogs>,
 }
 
 impl Response {
@@ -431,10 +498,23 @@ impl Response {
             error: None,
             answer: None,
             invitation: None,
-            visit: None,
             parsed: None,
             local_index_pending: None,
+            doctor: None,
+            logs: None,
         }
+    }
+
+    pub fn doctor(report: DoctorReport) -> Response {
+        let mut resp = Response::base(RESPONSE_DOCTOR);
+        resp.doctor = Some(report);
+        resp
+    }
+
+    pub fn logs(logs: RecentLogs) -> Response {
+        let mut resp = Response::base(RESPONSE_LOGS);
+        resp.logs = Some(logs);
+        resp
     }
 
     pub fn status(info: StatusInfo) -> Response {
@@ -452,12 +532,6 @@ impl Response {
     pub fn crawl_done(report: CrawlReport) -> Response {
         let mut resp = Response::base(RESPONSE_CRAWL_DONE);
         resp.crawl_done = Some(report);
-        resp
-    }
-
-    pub fn visit(visit: Visit) -> Response {
-        let mut resp = Response::base(RESPONSE_VISIT);
-        resp.visit = Some(visit);
         resp
     }
 

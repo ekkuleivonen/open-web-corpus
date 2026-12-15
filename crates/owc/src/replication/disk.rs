@@ -148,10 +148,6 @@ pub(super) fn inventory(dir: &Path) -> Result<BTreeMap<Segment, bool>> {
 
 pub(super) fn stored(dir: &Path) -> Result<u64> {
     let mut total = dir
-        .join(super::index::DATABASE)
-        .metadata()
-        .map_or(0, |m| m.len());
-    total += dir
         .join(super::parsed::DATABASE)
         .metadata()
         .map_or(0, |m| m.len());
@@ -232,16 +228,9 @@ impl Segment {
             .join(self.hash.to_hex())
     }
 
-    pub(super) fn check(&self, path: &Path, mut take: impl FnMut(super::Span)) -> Result<Stamp> {
+    pub(super) fn check(&self, path: &Path) -> Result<Stamp> {
         let stamp = Stamp::read(path)?;
-        owc_store::read_warc(path, |stored, range| {
-            take(super::Span {
-                id: stored.capture_id,
-                start: range.start,
-                length: range.end - range.start,
-            });
-            Ok(())
-        })?;
+        owc_store::read_warc(path, |_, _| Ok(()))?;
         let mut hasher = blake3::Hasher::new();
         hasher.update_reader(File::open(path)?)?;
         ensure!(

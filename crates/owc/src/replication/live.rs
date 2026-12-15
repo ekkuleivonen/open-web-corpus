@@ -9,7 +9,7 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use iroh::{EndpointAddr, EndpointId};
 use owc_crawl::archival::{Indexing, WriteResult};
-use owc_diary::{Diary, Line};
+use owc_logs::{Line, Logs};
 use owc_store::{Part, SignedCapture, hex};
 use tokio::{sync::OnceCell, time::timeout};
 use url::Url;
@@ -91,7 +91,7 @@ fn line(capture: &SignedCapture) -> Line {
 }
 
 fn report(
-    diary: &Diary,
+    logs: &Logs,
     capture: &SignedCapture,
     peer: Option<EndpointId>,
     outcome: WriteResult,
@@ -101,7 +101,7 @@ fn report(
     if let Some(peer) = peer {
         line = line.text("peer", peer);
     }
-    diary.write(match outcome {
+    logs.write(match outcome {
         WriteResult::Confirmed => line.text("outcome", "accepted"),
         WriteResult::Unconfirmed => line.text("outcome", "unconfirmed"),
         WriteResult::Failed(problem) => line.text("outcome", "pending").text("problem", problem),
@@ -109,13 +109,13 @@ fn report(
 }
 
 pub(super) async fn awaiting_receipt<T>(
-    diary: Option<&Diary>,
+    logs: Option<&Logs>,
     capture: &SignedCapture,
     peer: EndpointId,
     work: impl Future<Output = T>,
 ) -> T {
     struct Pending<'a> {
-        diary: Option<&'a Diary>,
+        logs: Option<&'a Logs>,
         capture: &'a SignedCapture,
         peer: EndpointId,
         started: Instant,
@@ -123,9 +123,9 @@ pub(super) async fn awaiting_receipt<T>(
 
     impl Drop for Pending<'_> {
         fn drop(&mut self) {
-            if let Some(diary) = self.diary {
+            if let Some(logs) = self.logs {
                 report(
-                    diary,
+                    logs,
                     self.capture,
                     Some(self.peer),
                     WriteResult::Unconfirmed,
@@ -136,24 +136,24 @@ pub(super) async fn awaiting_receipt<T>(
     }
 
     let mut pending = Pending {
-        diary,
+        logs,
         capture,
         peer,
         started: Instant::now(),
     };
     let result = work.await;
-    pending.diary = None;
+    pending.logs = None;
     result
 }
 
 impl Indexing for Crawl {
-    fn submit(&self, capture: SignedCapture, diary: &Diary) {
+    fn submit(&self, capture: SignedCapture, logs: &Logs) {
         let started = Instant::now();
         let service = self.peer.replication.clone();
         let live = Live::new(&capture);
         let Ok(space) = live.space(capture.encoded().len(), capture.body().len()) else {
             return report(
-                diary,
+                logs,
                 &capture,
                 None,
                 WriteResult::Failed("visit exceeds live transfer limit"),
@@ -168,7 +168,7 @@ impl Indexing for Crawl {
             .try_acquire_many_owned(space as u32);
         let Some(permit) = permit.ok().filter(|_| jobs.len() < IN_FLIGHT) else {
             return report(
-                diary,
+                logs,
                 &capture,
                 None,
                 WriteResult::Failed("live queue full"),
@@ -176,14 +176,14 @@ impl Indexing for Crawl {
             );
         };
         let choices = self.choices.clone();
-        let diary = diary.clone();
-        diary.write(line(&capture).text("outcome", "pending"));
+        let logs = logs.clone();
+        logs.write(line(&capture).text("outcome", "pending"));
         jobs.spawn(async move {
             let _permit = permit;
             let (peer, result) = service
-                .index_visit(&choices, &capture, live, space, &diary)
+                .index_visit(&choices, &capture, live, space, &logs)
                 .await;
-            report(&diary, &capture, peer, result, started);
+            report(&logs, &capture, peer, result, started);
         });
     }
 }
@@ -220,14 +220,14 @@ pub(super) fn accept(
 
 #[derive(Clone, Copy)]
 pub(super) enum Source<'a> {
-    Fetcher(&'a Diary),
+    Fetcher(&'a Logs),
     Sealed,
 }
 
 impl<'a> Source<'a> {
-    pub(super) fn diary(self) -> Option<&'a Diary> {
+    pub(super) fn logs(self) -> Option<&'a Logs> {
         match self {
-            Self::Fetcher(diary) => Some(diary),
+            Self::Fetcher(logs) => Some(logs),
             Self::Sealed => None,
         }
     }
@@ -355,7 +355,7 @@ impl Replication {
         capture: &SignedCapture,
         live: Live,
         space: u64,
-        diary: &Diary,
+        logs: &Logs,
     ) -> (Option<EndpointId>, WriteResult) {
         let url = &capture.record().url;
         let Some(site) = Url::parse(url).ok().and_then(|url| owc_fetcher::site(&url)) else {
@@ -378,7 +378,7 @@ impl Replication {
                 writers: heads.writers(self, url).await?,
                 indexes: &heads.indexes,
                 owner: None,
-                source: Source::Fetcher(diary),
+                source: Source::Fetcher(logs),
             })
         };
         let Ok(Ok(placement)) = timeout(HANDSHAKE * 2, lookup).await else {
@@ -426,8 +426,7 @@ impl Replication {
                         let saving = tokio::task::spawn_blocking(move || {
                             accept(&dir, &writer, &site, &signed, space, yield_to.as_deref())
                         });
-                        match awaiting_receipt(placement.source.diary(), capture, id, saving).await
-                        {
+                        match awaiting_receipt(placement.source.logs(), capture, id, saving).await {
                             Ok(Ok(Reply::Accepted(_))) => WriteResult::Confirmed,
                             Err(_) | Ok(Err(_)) => WriteResult::Unconfirmed,
                             _ => WriteResult::Failed("local writer refused the visit"),

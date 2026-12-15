@@ -50,7 +50,7 @@ async fn publish(peer: &Peer) -> Result<()> {
 }
 
 async fn check(peer: &Peer, segment: Segment) -> Result<catchup::Batch> {
-    peer.service.check_segment(segment, &Diary::default()).await
+    peer.service.check_segment(segment, &Logs::default()).await
 }
 
 #[tokio::test]
@@ -451,10 +451,7 @@ async fn a_new_parser_restarts_at_the_next_batch_without_rewriting_the_archive_o
         &previous,
     )?;
     let before = fs::read(&previous)?;
-    peer.service.local(segment, true).await?;
-    let id = captures.last().unwrap().id();
-    let pointer = peer.service.lookup(id).await?.unwrap().0;
-    let visit = peer.service.visit(id, true).await.unwrap().warc;
+    peer.service.local(segment).await?;
     let program = counting(&peer)?;
     let rows = peer.attach()?;
     let site = Selection::Site("example.com".into());
@@ -499,8 +496,6 @@ async fn a_new_parser_restarts_at_the_next_batch_without_rewriting_the_archive_o
         captures.len()
     );
     assert_eq!(fs::read(previous)?, before);
-    assert_eq!(peer.service.lookup(id).await?.unwrap().0, pointer);
-    assert_eq!(peer.service.visit(id, true).await.unwrap().warc, visit);
     assert_eq!(fs::read(path)?, original);
     assert!(peer.service.traffic.lock().unwrap().is_empty());
     Ok(())
@@ -518,7 +513,7 @@ async fn background_checks_start_without_a_notification_and_reject_changed_evide
     let segment = sealed(&peer, std::slice::from_ref(&capture))?;
     let path = segment.path(peer.dir.path(), "archive");
     let (rows, _builder) = writer(&peer.service, None)?;
-    peer.service.local(segment, false).await?;
+    peer.service.local(segment).await?;
     let original = fs::read(&path)?;
     let mut broken = original.clone();
     broken[0] ^= 1;
@@ -544,13 +539,13 @@ async fn background_checks_start_without_a_notification_and_reject_changed_evide
     assert!(!peer.service.book.lock().unwrap().contains_key(&signer.id()));
     assert!(attempts(&peer).is_empty());
     signer.router.shutdown().await?;
-    let diary = Diary::open(peer.dir.path());
+    let logs = Logs::open(peer.dir.path());
     tokio::select! {
-        _ = peer.service.check_sealed_warcs(diary.clone()) => unreachable!(),
+        _ = peer.service.check_sealed_warcs(logs.clone()) => unreachable!(),
         result = ready(&peer.service,1) => result?,
     }
-    diary.close();
-    assert!(fs::read_to_string(peer.dir.path().join(owc_diary::NEWEST))?.contains("index_repair"));
+    logs.close();
+    assert!(written(peer.dir.path()).contains("index_repair"));
     assert_eq!(attempts(&peer), [peer.id()]);
     assert_eq!(
         headings(&peer.service, &rows, "terms").await[0][0],

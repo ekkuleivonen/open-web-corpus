@@ -24,12 +24,15 @@ use super::{
     proof::{Head, PartKey, Proof},
 };
 
+type CopyChecks = BTreeMap<(PathBuf, [u8; 32]), (Instant, owc_control::Copies)>;
+
 #[derive(Default)]
 pub(in crate::replication) struct Copies {
     pub(in crate::replication) dirty: Notify,
     pub(super) sealed: Mutex<BTreeSet<owc_store::Part>>,
     pub(super) published: Mutex<BTreeSet<Hash>>,
     status: Mutex<Option<(Instant, ParsedStatus)>>,
+    pub(in crate::replication) checks: Mutex<CopyChecks>,
     checked: Arc<Mutex<BTreeMap<PathBuf, disk::Stamp>>>,
     retired: Mutex<BTreeMap<PathBuf, u64>>,
     #[cfg(test)]
@@ -852,6 +855,7 @@ impl Replication {
         at: u64,
     ) -> Result<ParsedStatus> {
         let mut status = ParsedStatus::default();
+        let mut checks = BTreeMap::new();
         let mut folders = Vec::new();
         for part in owc_store::discovery_parts(&self.dir)? {
             if !self.shares_parts() {
@@ -920,6 +924,16 @@ impl Replication {
                 }
                 match self.repair_part(offers, key, at).await {
                     Ok(check) => {
+                        checks.insert(
+                            (folder.clone(), entry.view.range.id),
+                            (
+                                Instant::now(),
+                                owc_control::Copies {
+                                    confirmed: check.live as u64,
+                                    unknown: check.offline,
+                                },
+                            ),
+                        );
                         status.local_visits += entry.view.range.visits;
                         status.confirmed_copies += check.stored as u64;
                         status.ready_copies += check.live as u64;
@@ -947,6 +961,7 @@ impl Replication {
             }
         }
         *self.copies.status.lock().unwrap() = Some((Instant::now(), status.clone()));
+        *self.copies.checks.lock().unwrap() = checks;
         Ok(status)
     }
 
@@ -967,6 +982,7 @@ impl Replication {
             self.copies.dirty.notified().await;
             if let Err(error) = self.maintain_parts(&offers(), now() / 1_000_000_000).await {
                 *self.copies.status.lock().unwrap() = None;
+                self.copies.checks.lock().unwrap().clear();
                 eprintln!("owc: parsed protection: {error:#}");
             }
         }

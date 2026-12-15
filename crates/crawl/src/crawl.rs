@@ -10,8 +10,8 @@ use crate::work::{Archive, Job, Pull, ResultPage, SILENCE, Visit};
 use anyhow::{Context, Result, ensure};
 use iroh_base::{EndpointAddr, EndpointId};
 use minicbor::bytes::ByteArray;
-use owc_diary::{Diary, Line};
 use owc_fetcher::{AddressCheck, Capture, Fetcher, Format, Lookup, site};
+use owc_logs::{Line, Logs};
 use owc_store::{
     CaptureRecord, Part, PartSnapshot, Readable, ReaderGuard, Readers, SignedCapture, Store,
     first_header, header, hex, readable,
@@ -314,7 +314,7 @@ async fn wait_cancelled(cancel: &mut Option<watch::Receiver<Signal>>) {
 }
 
 struct Ended<'a> {
-    diary: &'a Diary,
+    logs: &'a Logs,
     crawl: String,
     started: Instant,
     ending: &'static str,
@@ -323,7 +323,7 @@ struct Ended<'a> {
 
 impl Drop for Ended<'_> {
     fn drop(&mut self) {
-        self.diary.write(
+        self.logs.write(
             Line::new("crawl_ended")
                 .text("crawl", &self.crawl)
                 .text("ending", self.ending)
@@ -358,9 +358,9 @@ impl Found {
     }
 }
 
-fn log_discovery(diary: &Diary, visit: &Visit) {
+fn log_discovery(logs: &Logs, visit: &Visit) {
     if visit.truncated {
-        diary.write(
+        logs.write(
             Line::new("crawl_links_capped")
                 .text("crawl", &visit.crawl)
                 .text("address", &visit.address)
@@ -370,14 +370,14 @@ fn log_discovery(diary: &Diary, visit: &Visit) {
     }
 }
 
-fn log_archive(diary: &Diary, fetcher: EndpointId, visit: &Visit) {
+fn log_archive(logs: &Logs, fetcher: EndpointId, visit: &Visit) {
     let Some(id) = visit.id else { return };
     let line = Line::new("archive")
         .text("fetcher", fetcher)
         .text("address", &visit.address)
         .text("crawl", &visit.crawl)
         .text("capture_id", hex(&id));
-    diary.write(match &visit.archive {
+    logs.write(match &visit.archive {
         Archive::NotKept => return,
         Archive::Confirmed(peer) => line.text("peer", peer).text("outcome", "confirmed"),
         Archive::Unconfirmed(peer) => line
@@ -421,7 +421,7 @@ fn write_outcome(peer: EndpointAddr, result: WriteResult) -> Archive {
 struct Worker<'a, L, C, S> {
     fetcher: &'a Fetcher<L, C>,
     store: &'a mut S,
-    diary: &'a Diary,
+    logs: &'a Logs,
     program: &'a ParseProgram,
     queue: Option<&'a Mutex<Queue>>,
     indexing: Option<&'a dyn Indexing>,
@@ -450,7 +450,7 @@ impl<L: Lookup, C: AddressCheck, S: StoreLock> Worker<'_, L, C, S> {
         match local {
             Ok(true) => Ok(Archive::Confirmed(own)),
             Err(error) if self.store.with_state(|s, _, _| s.unconfirmed()) => {
-                self.diary
+                self.logs
                     .write(Line::new("archive_error").text("problem", error));
                 Ok(Archive::Unconfirmed(own.into()))
             }
@@ -459,7 +459,7 @@ impl<L: Lookup, C: AddressCheck, S: StoreLock> Worker<'_, L, C, S> {
                     return Ok(Archive::Failed(error.to_string()));
                 };
                 page.visit.archive = Archive::Failed(error.to_string());
-                log_archive(self.diary, own, &page.visit);
+                log_archive(self.logs, own, &page.visit);
                 Err(ArchiveError {
                     retire: false,
                     message: format!(
@@ -518,7 +518,7 @@ impl<L: Lookup, C: AddressCheck, S: StoreLock> Worker<'_, L, C, S> {
         if rows.is_none() && page_readable(&record, capture.document.as_deref()).is_some() {
             line = line.text("parse_error", "no links from document parser");
         }
-        self.diary.write(line);
+        self.logs.write(line);
         let links = found(&record, &job.address, rows);
         let visit = Visit {
             crawl: job.crawl,
@@ -543,11 +543,11 @@ impl<L: Lookup, C: AddressCheck, S: StoreLock> Worker<'_, L, C, S> {
                 .archive(&Part::whole_site(&site), &mut signed, &mut page)
                 .await;
             if let Some(indexing) = self.indexing {
-                indexing.submit(signed, self.diary);
+                indexing.submit(signed, self.logs);
             }
             page.visit.archive = outcome?;
             log_archive(
-                self.diary,
+                self.logs,
                 self.store.with_state(|s, _, _| s.peer()),
                 &page.visit,
             );
@@ -565,7 +565,7 @@ impl CrawlStore {
         &self,
         fetcher: &Fetcher<L, C>,
         job: Job,
-        diary: &Diary,
+        logs: &Logs,
         indexing: &dyn Indexing,
     ) -> Result<ResultPage> {
         let mut lock = SharedLock {
@@ -577,7 +577,7 @@ impl CrawlStore {
             store: &mut lock,
             program: &self.program,
             queue: None,
-            diary,
+            logs,
             indexing: Some(indexing),
         }
         .visit(job)
@@ -589,7 +589,7 @@ async fn recover_checks(
     store: &mut impl StoreLock,
     queue: &mut Queue,
     part: &Part,
-    diary: &Diary,
+    logs: &Logs,
 ) -> Result<()> {
     let own = store.with_state(|s, _, _| s.peer());
     while let Some((fetcher, mut page)) = queue.checking()? {
@@ -622,10 +622,10 @@ async fn recover_checks(
             Archive::Confirmed(own)
         };
         page.visit.archive = result;
-        log_archive(diary, fetcher, &page.visit);
+        log_archive(logs, fetcher, &page.visit);
         check_archive(&page.visit, queue, (fetcher != own).then_some(fetcher))?;
         ensure!(queue.accept(fetcher, &page)?);
-        log_discovery(diary, &page.visit);
+        log_discovery(logs, &page.visit);
     }
     Ok(())
 }
@@ -633,7 +633,7 @@ async fn recover_checks(
 async fn import_unfinished(
     snapshot: PartSnapshot,
     file: &CrawlFile,
-    diary: &Diary,
+    logs: &Logs,
     queue: &mut Queue,
     store: &mut impl StoreLock,
     program: &ParseProgram,
@@ -703,12 +703,12 @@ async fn import_unfinished(
             permission: None,
         };
         if !matches!(visit.archive, Archive::Confirmed(_)) {
-            log_archive(diary, own, &visit);
+            log_archive(logs, own, &visit);
         }
         check_archive(&visit, queue, None)?;
         let page = ResultPage::new(visit, &pattern, links.candidates())?;
         queue.import(own, &page)?;
-        log_discovery(diary, &page.visit);
+        log_discovery(logs, &page.visit);
     }
     reader.await??;
     if !checked && let State::Unconfirmed { id, .. } = file.state {
@@ -716,7 +716,7 @@ async fn import_unfinished(
             "archive failed for {}: interrupted before sending the visit",
             hex(&id)
         );
-        diary.write(
+        logs.write(
             Line::new("archive")
                 .text("crawl", &file.id)
                 .text("capture_id", hex(&id))
@@ -784,7 +784,7 @@ async fn drive<L: Lookup, C: AddressCheck, S: StoreLock>(
         let fetcher = worker.fetcher;
         let (mine, cooling) = {
             let mut q = queue.lock().unwrap();
-            q.expire(Tick::now(), ended.diary)?;
+            q.expire(Tick::now(), ended.logs)?;
             if let Some(ending) = q.ending()? {
                 return Ok(Some(ending));
             }
@@ -850,7 +850,7 @@ async fn drive<L: Lookup, C: AddressCheck, S: StoreLock>(
                     }
                 } => continue,
                 _ = expiry => {
-                    queue.lock().unwrap().expire(Tick::now(), ended.diary)?;
+                    queue.lock().unwrap().expire(Tick::now(), ended.logs)?;
                     continue;
                 }
                 Some(joined) = sessions.join_next(), if !sessions.is_empty() => {
@@ -858,7 +858,7 @@ async fn drive<L: Lookup, C: AddressCheck, S: StoreLock>(
                     connected.remove(&peer);
                     if let Err(error) = &result && queue.lock().unwrap().due.contains_key(&peer) {
                         invitations.interrupted.insert(peer);
-                        ended.diary.write(Line::new("crawl_interrupted")
+                        ended.logs.write(Line::new("crawl_interrupted")
                             .text("crawl", &ended.crawl).text("fetcher", peer).text("problem", error));
                     } else {
                         invitations.postpone(peer, result.is_err());
@@ -878,10 +878,10 @@ async fn drive<L: Lookup, C: AddressCheck, S: StoreLock>(
                     continue;
                 }
                 ended.captured = q.saved;
-                log_discovery(ended.diary, &page.visit);
+                log_discovery(ended.logs, &page.visit);
                 log(&page.visit);
                 if peer != own {
-                    log_archive(ended.diary, peer, &page.visit);
+                    log_archive(ended.logs, peer, &page.visit);
                 }
                 check_archive(&page.visit, &mut q, (peer != own).then_some(peer))?;
             }
@@ -908,7 +908,7 @@ async fn crawl_with<L: Lookup, C: AddressCheck, S: StoreLock>(
     request: &CrawlRequest,
     program: &ParseProgram,
     mut cancel: Option<watch::Receiver<Signal>>,
-    diary: &Diary,
+    logs: &Logs,
     log: impl FnMut(&Visit),
 ) -> Result<CrawlOutcome> {
     if is_cancelled(&cancel) {
@@ -977,12 +977,12 @@ async fn crawl_with<L: Lookup, C: AddressCheck, S: StoreLock>(
     .text("crawl", &file.id)
     .text("pattern", &file.pattern)
     .number("limit", file.limit);
-    diary.write(match &file.from {
+    logs.write(match &file.from {
         Some(from) => started.text("from", from),
         None => started,
     });
     let mut ended = Ended {
-        diary,
+        logs,
         crawl: file.id.clone(),
         started: Instant::now(),
         ending: "stopped",
@@ -1000,7 +1000,7 @@ async fn crawl_with<L: Lookup, C: AddressCheck, S: StoreLock>(
                 && !import_unfinished(
                     snapshot,
                     &file,
-                    diary,
+                    logs,
                     &mut queue,
                     store,
                     program,
@@ -1031,14 +1031,14 @@ async fn crawl_with<L: Lookup, C: AddressCheck, S: StoreLock>(
             Ok(())
         })?;
         ended.captured = queue.saved;
-        recover_checks(store, &mut queue, &archive_part, diary).await?;
+        recover_checks(store, &mut queue, &archive_part, logs).await?;
         ended.captured = queue.saved;
         let queue = Mutex::new(queue);
         let indexing = store.network().map(|network| network.indexing());
         let mut worker = Worker {
             fetcher,
             store,
-            diary,
+            logs,
             program,
             queue: Some(&queue),
             indexing: indexing.as_deref(),
@@ -1091,7 +1091,7 @@ async fn crawl_with<L: Lookup, C: AddressCheck, S: StoreLock>(
         } else {
             Vec::new()
         };
-        diary.write(
+        logs.write(
             Line::new("crawl_retired")
                 .text("crawl", &file.id)
                 .text("problem", problem)
@@ -1156,7 +1156,7 @@ pub async fn crawl<L: Lookup, C: AddressCheck>(
         request,
         program,
         None,
-        &Diary::default(),
+        &Logs::default(),
         log,
     )
     .await
@@ -1173,7 +1173,7 @@ pub async fn crawl_shared<L: Lookup, C: AddressCheck>(
     data: &Path,
     request: &CrawlRequest,
     cancel: watch::Receiver<Signal>,
-    diary: &Diary,
+    logs: &Logs,
     log: impl FnMut(&Visit),
 ) -> io::Result<CrawlOutcome> {
     let mut lock = SharedLock {
@@ -1187,7 +1187,7 @@ pub async fn crawl_shared<L: Lookup, C: AddressCheck>(
         request,
         &store.program,
         Some(cancel),
-        diary,
+        logs,
         log,
     )
     .await

@@ -75,7 +75,7 @@ export type NewCrawl = {
   limit: number | null;
 };
 
-export type DiaryEntry = {
+export type LogEntry = {
   id: string;
   fields: Record<string, string | number> & { time: string; what: string; took_ms?: number };
 };

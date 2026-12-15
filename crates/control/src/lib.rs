@@ -14,11 +14,12 @@ pub use frame::{
     write_frame,
 };
 pub use protocol::{
-    ArchiveStatus, COMMAND_CRAWL, COMMAND_INVITE, COMMAND_SQL, COMMAND_STATUS, COMMAND_STOP,
-    COMMAND_VISIT, CaptureEvent, ControlError, CrawlArgs, CrawlReport, ErrorCode, Offer,
-    PROTOCOL_VERSION, QueryAnswer, RESPONSE_ANSWER, RESPONSE_ANSWER_DONE, RESPONSE_CAPTURE,
-    RESPONSE_CRAWL_DONE, RESPONSE_ERROR, RESPONSE_STATUS, RESPONSE_STOPPED, Request, Response,
-    StatusInfo, Value, Visit,
+    ArchiveStatus, COMMAND_CRAWL, COMMAND_DOCTOR, COMMAND_INVITE, COMMAND_LOGS, COMMAND_SQL,
+    COMMAND_STATUS, COMMAND_STOP, CaptureEvent, ControlError, Copies, CrawlArgs, CrawlReport,
+    DoctorReport, ErrorCode, LogEntry, MAX_LOG_ENTRIES, Offer, PROTOCOL_VERSION, Problem,
+    QueryAnswer, RESPONSE_ANSWER, RESPONSE_ANSWER_DONE, RESPONSE_CAPTURE, RESPONSE_CRAWL_DONE,
+    RESPONSE_ERROR, RESPONSE_STATUS, RESPONSE_STOPPED, RecentLogs, Request, Response, SealedFile,
+    StatusInfo, Value,
 };
 
 #[cfg(unix)]

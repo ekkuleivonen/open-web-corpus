@@ -1,10 +1,10 @@
 pub mod daemon;
 mod discovery;
+mod doctor;
 pub mod format;
 pub mod network;
 mod offer;
 mod replication;
-pub use replication::verify_archives;
 
 #[cfg(test)]
 #[path = "../../parse_program.rs"]

@@ -11,7 +11,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-rusqlite = { version = "0.44.0", default-features = false, features = ["bundled", "fallible_uint"] }
+rusqlite = { version = "0.44.0", default-features = false, features = ["backup", "bundled", "fallible_uint"] }
 tempfile = "3.27.0"
 anyhow = "1"
 blake3 = "1"
@@ -38,7 +38,7 @@ clap = { version = "4.6.10", features = ["derive"] }
 minicbor = { version = "2", features = ["alloc"] }
 owc-control = { path = "../control" }
 owc-crawl = { path = "../crawl" }
-owc-diary = { path = "../diary" }
+owc-logs = { path = "../logs" }
 owc-fetcher = { path = "../fetcher" }
 owc-keys = { path = "../keys" }
 owc-parse = { path = "../parse" }
