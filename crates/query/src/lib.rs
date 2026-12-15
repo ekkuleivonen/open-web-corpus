@@ -430,9 +430,7 @@ async fn context_over(
             .register_table(*name, view)
             .map_err(|error| error.to_string())?;
     }
-    for function in &functions {
-        context.deregister_udf(function.name());
-    }
+    context.deregister_udf("suffix_of");
     Ok(context)
 }
 

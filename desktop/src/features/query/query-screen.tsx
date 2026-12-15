@@ -1,4 +1,5 @@
-import { Play, Square } from "lucide-react";
+import { Link } from "@tanstack/react-router";
+import { ArrowLeft, Play, Square } from "lucide-react";
 import { useRef } from "react";
 import { queryDraft } from "@/app/session";
 import type { CodeEditorHandle } from "@/components/code-editor";
@@ -11,7 +12,7 @@ import { useStore } from "@/lib/store";
 import { useTables } from "./queries";
 import { QueryProgress } from "./query-progress";
 import { ResultsTable } from "./results-table";
-import { cancelQuery, queryRun, runQuery } from "./run";
+import { cancelQuery, clearQuery, queryRun, runQuery } from "./run";
 import { SqlEditor } from "./sql-editor";
 import { previewQuery, starterQueries } from "./sql-templates";
 import { TableBrowser } from "./table-browser";
@@ -19,45 +20,53 @@ import { TableBrowser } from "./table-browser";
 const NO_TABLES: TableInfo[] = [];
 
 export function QueryScreen() {
-  const sql = useStore(queryDraft) ?? starterQueries[0].sql;
+  const draft = useStore(queryDraft);
+  const sql = draft?.sql ?? starterQueries[0].sql;
   const run = useStore(queryRun);
   const editor = useRef<CodeEditorHandle>(null);
   const tables = useTables().data;
 
+  const submit = () => runQuery(sql, draft?.scope);
   const pickStarter = (starter: string) => {
-    queryDraft.set(starter);
+    clearQuery();
+    queryDraft.set({ sql: starter });
     editor.current?.focus();
   };
 
   return (
     <Screen
       title="Query"
-      subtitle="Read-only SQL over this peer’s data"
+      subtitle="Read-only SQL over indexed data on this network"
       actions={
-        run.status === "running" ? (
-          <Button variant="outline" size="sm" onClick={cancelQuery}>
-            <Square />
-            Cancel
-            <Kbd>esc</Kbd>
-          </Button>
-        ) : (
-          <Button size="sm" onClick={() => runQuery(sql)} disabled={sql.trim() === ""}>
-            <Play />
-            Run
-            <Kbd>{shortcut("↩")}</Kbd>
-          </Button>
-        )
+        <>
+          {draft?.from && <Button variant="ghost" size="sm" asChild>
+            <Link to={draft.from}><ArrowLeft />Back to {draft.from === "/explore" ? "Explore" : "Crawls"}</Link>
+          </Button>}
+          {run.status === "running" ? (
+            <Button variant="outline" size="sm" onClick={cancelQuery}>
+              <Square />
+              Cancel
+              <Kbd>esc</Kbd>
+            </Button>
+          ) : (
+            <Button size="sm" onClick={submit} disabled={sql.trim() === ""}>
+              <Play />
+              Run
+              <Kbd>{shortcut("↩")}</Kbd>
+            </Button>
+          )}
+        </>
       }
       inspector={
         <Inspector>
           <TableBrowser
-            onPreview={(table) => queryDraft.set(previewQuery(table.name))}
+            onPreview={(table) => pickStarter(previewQuery(table.name))}
             onInsert={(text) => editor.current?.insert(text)}
           />
         </Inspector>
       }
     >
-      <SqlEditor ref={editor} value={sql} onChange={queryDraft.set} onRun={() => runQuery(sql)} tables={tables ?? NO_TABLES} />
+      <SqlEditor ref={editor} value={sql} onChange={(sql) => queryDraft.set({ ...draft, sql })} onRun={submit} tables={tables ?? NO_TABLES} />
       {run.status === "running" ? (
         <QueryProgress startedAt={run.startedAt} onCancel={cancelQuery} />
       ) : run.status === "failed" ? (

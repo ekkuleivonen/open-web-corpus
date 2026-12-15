@@ -140,14 +140,24 @@ async fn only_questions_are_answered() {
 }
 
 #[tokio::test]
-async fn the_functions_hosts_is_made_with_are_not_offered() {
+async fn link_targets_can_be_grouped_by_site_without_exposing_the_suffix_helper() {
     let dir = tempfile::tempdir().unwrap();
-    for question in [
-        "SELECT site_of('shop.example.com')",
-        "SELECT suffix_of('shop.example.com')",
-    ] {
-        assert!(whole(dir.path(), question).await.is_err(), "{question}");
-    }
+    let sql = "SELECT site_of(host), site_of('shop.example.com') FROM (VALUES ('a.b.co.uk'), ('static.github.io'), (NULL)) AS targets(host)";
+    let (_, rows) = whole(dir.path(), sql).await.unwrap();
+    assert_eq!(
+        rows,
+        [
+            Value::Text("b.co.uk".into()),
+            Value::Text("github.io".into()),
+            Value::Null
+        ]
+        .map(|site| vec![site, Value::Text("example.com".into())])
+    );
+    assert!(
+        whole(dir.path(), "SELECT suffix_of('shop.example.com')")
+            .await
+            .is_err()
+    );
 }
 
 #[tokio::test]

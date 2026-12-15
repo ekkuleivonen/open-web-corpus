@@ -1,3 +1,4 @@
+import { quote } from "@/lib/sql";
 import type { Value } from "@/lib/control";
 
 export const statuses = ["crawling", "archiving", "indexing", "completed", "failed", "cancelled"] as const;
@@ -38,10 +39,6 @@ export const initialHistory: History = { mine: false, pattern: "", status: "", s
 
 export function changeHistory(history: History, change: Partial<History>) {
   return { ...history, page: 1, ...change };
-}
-
-export function quote(text: string) {
-  return `'${text.replaceAll("'", "''")}'`;
 }
 
 export function historySql({ mine, pattern, status, sort, page }: History, fleet: string) {

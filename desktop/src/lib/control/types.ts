@@ -53,6 +53,7 @@ export type Value = string | number | boolean | null;
 
 export type QueryResult = {
   incompleteSummaries: boolean;
+  indexingUncertain: boolean;
   coverage: string;
   columns: string[];
   rows: Value[][];

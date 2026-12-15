@@ -1,9 +1,12 @@
-import type { NewCrawl } from "@/lib/control";
+import { useNavigate } from "@tanstack/react-router";
+import { clearQuery } from "@/features/query/run";
+import type { NewCrawl, Scope } from "@/lib/control";
 import { createStore } from "@/lib/store";
 
 export const newCrawlSheet = createStore<NewCrawl | null>(null);
 
-export const queryDraft = createStore<string | null>(null);
+type QueryOrigin = "/crawls" | "/explore";
+export const queryDraft = createStore<{ sql: string; from?: QueryOrigin; scope?: Scope } | null>(null);
 
 export type ActionError = { message: string; at: number };
 
@@ -13,8 +16,13 @@ export function openNewCrawl() {
   newCrawlSheet.set({ pattern: "", from: null, limit: null });
 }
 
-export function openQuery(sql: string) {
-  queryDraft.set(sql);
+export function useOpenQuery(from: QueryOrigin, scope: Scope) {
+  const navigate = useNavigate();
+  return (sql: string) => {
+    clearQuery();
+    queryDraft.set({ sql, from, scope });
+    void navigate({ to: "/query" });
+  };
 }
 
 export function reportActionError(error: unknown) {

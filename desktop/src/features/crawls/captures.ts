@@ -1,5 +1,5 @@
 import type { Value } from "@/lib/control";
-import { quote } from "./history";
+import { quote } from "@/lib/sql";
 
 const conditions = {
   "No response": "http_status IS NULL",

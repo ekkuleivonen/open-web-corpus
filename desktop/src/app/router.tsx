@@ -15,6 +15,7 @@ const routeTree = rootRoute.addChildren([
       throw redirect({ to: "/crawls" });
     },
   }),
+  createRoute({ getParentRoute: () => rootRoute, path: "/explore" }),
   createRoute({ getParentRoute: () => rootRoute, path: "/query", component: QueryScreen }),
   createRoute({ getParentRoute: () => rootRoute, path: "/logs", component: LogsScreen }),
   createRoute({ getParentRoute: () => rootRoute, path: "/crawls", component: CrawlsScreen }),

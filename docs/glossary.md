@@ -36,6 +36,16 @@
 
 **Starter** — The peer that started a crawl. The crawl belongs to its fleet.
 
+**Site** — A group of hosts under the same registered domain, ignoring private suffix entries. An IP address or a host consisting entirely of a registry suffix is its own site.
+
+**Page** — A normalised URL with an unflagged capture, unless its latest unflagged capture redirects. The `pages` table points to the selected capture. The history of the URL includes other attempts too.
+
+**Explore** — The desktop view for following one site, page and capture down to its elements. Its four **layers** are Sites, Pages, Captures and Elements. A **branch** groups pages under a host or a shared URL path, or elements under a parent. A **portion** is the group of rows shown at one time in a long list or branch.
+
+**Linked site** — A site with indexed pages that the centre site links to. The **centre site** is the result of the site search. Sites in this graph are not peers.
+
+**Element** — In Explore, a DOM node, a JSON value or a cell in a CSV or TSV row, as indexed for one capture.
+
 **Capture** — The record of one attempt to fetch a URL, including a redirect, a failure or an attempt with no response. Copies share the same **capture ID**. Fetching the same URL again creates a new capture. The `captures` table contains indexed captures.
 
 **Fetcher** — The peer that made the capture. The capture is attributed to its fleet, even if another peer started the crawl or holds the saved page.

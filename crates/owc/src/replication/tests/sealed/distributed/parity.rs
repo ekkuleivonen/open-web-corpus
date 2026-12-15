@@ -26,6 +26,15 @@ async fn saved_questions_match_local_answers_with_split_url_histories() -> Resul
         build(peer, store, RowsPolicy::default()).await?;
         publish(peer).await?;
     }
+    let mut explore = include_str!("explore.sql").to_owned();
+    for page in ["product", "table.csv"] {
+        let sql = format!("SELECT capture_id FROM pages WHERE url = 'https://example.com/{page}'");
+        let ids = reference(&[&first, &second], &sql).await?;
+        let Some(Value::Text(id)) = ids.first().and_then(|row| row.first()) else {
+            panic!("missing capture ID for {page}")
+        };
+        explore = explore.replace(&format!("'{page}'"), &format!("'{id}'"));
+    }
     let extra = [
         "SELECT a.url FROM captures a JOIN captures b ON a.url=b.url ORDER BY a.url",
         "SELECT url FROM captures WHERE observed_at = (SELECT max(observed_at) FROM captures)",
@@ -37,7 +46,9 @@ async fn saved_questions_match_local_answers_with_split_url_histories() -> Resul
         "WITH history AS (SELECT url AS capture_id, observed_at FROM captures) SELECT a.observed_at, b.observed_at FROM history a JOIN history b USING (capture_id)",
         "SELECT count(*) FROM captures WHERE byte_length > (SELECT avg(byte_length) FROM captures)",
     ];
-    for (i, &sql) in QUESTIONS.iter().chain(&extra).enumerate() {
+    let saved = QUESTIONS.iter().chain(&extra).copied();
+    let reads = explore.trim().split_terminator(';').map(str::trim);
+    for (i, sql) in saved.chain(reads).enumerate() {
         if i == QUESTIONS.len() {
             println!(
                 "saved suite: {}",
@@ -50,6 +61,9 @@ async fn saved_questions_match_local_answers_with_split_url_histories() -> Resul
         assert_eq!(run.answer.columns, answer.columns, "{sql}");
         let (found, _) = collect(run).await?;
         let local = rows(answer).await;
+        if i >= QUESTIONS.len() + extra.len() {
+            assert!(!local.is_empty(), "{sql}");
+        }
         if sql.contains("ORDER BY") {
             assert_eq!(found, local, "{sql}");
         } else {

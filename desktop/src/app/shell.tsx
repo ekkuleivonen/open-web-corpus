@@ -2,6 +2,7 @@ import { useState } from "react";
 import { RunPeerAction, type PeerAction } from "@/features/peer/peer-action";
 import { Button } from "@/components/ui/button";
 import { Outlet } from "@tanstack/react-router";
+import { ExploreScreen } from "@/features/explore/explore-screen";
 import { CrawlView } from "@/features/crawls/crawls-screen";
 import { NewCrawlDialog } from "@/features/crawls/new-crawl-dialog";
 import { useStatus } from "@/features/peer/queries";
@@ -9,7 +10,7 @@ import { Finish, type Completion } from "@/features/network/setup";
 import { StartPage } from "@/features/network/start-page";
 import { connectionState } from "@/features/network/connection-state";
 import { useChoices, useChangeConnection } from "@/features/network/queries";
-import { control } from "@/lib/control";
+import { control, type Scope } from "@/lib/control";
 import { MenuBar } from "./menu-bar";
 import { MenuCommands } from "./menu-commands";
 import { NetworkScope } from "./network-scope";
@@ -63,7 +64,7 @@ export function Shell() {
         completion?.generation === status.data.generation ? (
           <Finish status={status.data} action={completion.action} done={() => finish(null)} />
         ) : (
-          <Workspace key={`${status.data.generation}/${status.data.peer.networkId}`} />
+          <Workspace scope={{ generation: status.data.generation, networkId: status.data.peer.networkId }} key={`${status.data.generation}/${status.data.peer.networkId}`} />
         )
       ) : (
         <StartPage finish={finish} choices={choices} status={status} state={state} />
@@ -72,11 +73,12 @@ export function Shell() {
   );
 }
 
-function Workspace() {
+function Workspace({ scope }: { scope: Scope }) {
   return (
     <div className="flex h-screen overflow-hidden text-foreground">
       <Sidebar />
       <main className="flex min-w-0 flex-1 flex-col bg-background">
+        <ExploreScreen scope={scope} />
         <CrawlView>
           <Outlet />
         </CrawlView>

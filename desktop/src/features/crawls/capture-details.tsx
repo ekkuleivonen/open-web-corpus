@@ -1,9 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
-import { useNavigate } from "@tanstack/react-router";
 import { SquareTerminal } from "lucide-react";
 import { useState } from "react";
-import { openQuery } from "@/app/session";
-import { clearQuery, queryRun } from "@/features/query/run";
+import { useOpenQuery } from "@/app/session";
 import { InspectorSection } from "@/components/layout/screen";
 import { Button } from "@/components/ui/button";
 import type { Scope } from "@/lib/control";
@@ -19,12 +17,7 @@ export function CaptureDetails({ scope, crawl, fleet }: { scope: Scope; crawl: C
   const groups = useQuery(activityQuery(scope, crawl));
   const preview = useQuery(previewQuery(scope, crawl, filters));
   const data = groups.data?.value;
-  const navigate = useNavigate();
-  function edit() {
-    if (queryRun.get().status !== "running") clearQuery();
-    openQuery(capturesSql(crawl.id, filters));
-    void navigate({ to: "/query" });
-  }
+  const openQuery = useOpenQuery("/crawls", scope);
   return (
     <>
       <InspectorSection>
@@ -61,7 +54,7 @@ export function CaptureDetails({ scope, crawl, fleet }: { scope: Scope; crawl: C
           <input type="checkbox" checked={filters.flagged} onChange={(event) => setFilters({ ...filters, flagged: event.target.checked })} />
           Flagged only{data && ` · ${formatNumber(data.flagged)} across all outcomes`}
         </label>
-        <Button className="w-full" size="sm" variant="outline" onClick={edit}><SquareTerminal />Open in SQL</Button>
+        <Button className="w-full" size="sm" variant="outline" onClick={() => openQuery(capturesSql(crawl.id, filters))}><SquareTerminal />Open in SQL</Button>
         <p className="text-[11px] text-muted-foreground">Latest {previewSize} matching captures. {preview.data?.coverage}</p>
         {preview.isPending && <p className="text-xs">Reading captures…</p>}
         {preview.isError && <p role="alert" className="text-xs text-destructive-foreground wrap-anywhere select-text">

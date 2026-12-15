@@ -1,4 +1,4 @@
-import { control, type QueryResult } from "@/lib/control";
+import { control, type QueryResult, type Scope } from "@/lib/control";
 import { createStore } from "@/lib/store";
 
 export type QueryRun =
@@ -9,13 +9,13 @@ export type QueryRun =
 
 export const queryRun = createStore<QueryRun>({ status: "idle", id: 0 });
 
-export function runQuery(sql: string) {
+export function runQuery(sql: string, scope?: Scope) {
   const current = queryRun.get();
   if (current.status === "running" || sql.trim() === "") return;
   const id = current.id + 1;
   const controller = new AbortController();
   queryRun.set({ status: "running", id, startedAt: Date.now(), controller });
-  control.sql(sql, controller.signal).then(
+  control.sql(sql, controller.signal, scope).then(
     (result) => {
       if (queryRun.get().id === id) queryRun.set({ status: "done", id, result });
     },

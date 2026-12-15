@@ -83,7 +83,7 @@ export function ResultsTable({ result }: { result: QueryResult }) {
         {result.coverage}
       </p>
       {result.rows.length === 0 ? (
-        <NoRows />
+        <NoRows incomplete={result.indexingUncertain || result.incompleteSummaries} />
       ) : (
         <DataTable
           label="Query results"
@@ -101,12 +101,12 @@ export function ResultsTable({ result }: { result: QueryResult }) {
   );
 }
 
-function NoRows() {
+function NoRows({ incomplete }: { incomplete: boolean }) {
   return (
     <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
       <p className="text-[13px]">No rows</p>
       <p className="max-w-sm text-xs text-muted-foreground">
-        No matches in the rows available on this peer when the query ran.
+        {incomplete ? "Check coverage before ruling out a match." : "No matches in the rows covered by this query."}
       </p>
     </div>
   );

@@ -12,6 +12,7 @@ function screen(target, data, error, saved = []) {
       useChangeConnection: () => ({}),
     },
     "@/features/peer/queries": { useStatus: () => ({ data, error }) },
+    "@/features/explore/explore-screen": { ExploreScreen: () => null },
     "@/features/crawls/crawls-screen": { CrawlView: React.Fragment },
     "@/features/crawls/new-crawl-dialog": { NewCrawlDialog: () => "crawl-dialog" },
     "@tanstack/react-router": { Outlet: () => "workspace-screen" },
