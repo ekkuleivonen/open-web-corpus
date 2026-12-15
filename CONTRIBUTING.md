@@ -64,3 +64,5 @@ This keeps the same dependency features as `make test`. Selecting just `-p owc-q
 | Website or installer | `python3 -m unittest scripts.tests.test_install` |
 
 The [desktop logo](desktop/app-icon.svg) uses the letters OWC from Inter ExtraBold (SIL Open Font License).
+
+The peer embeds [DB-IP Country Lite](https://db-ip.com/db/download/ip-to-country-lite) (IP Geolocation by DB-IP, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)). The checked-in MMDB is the unmodified December 2026 edition. `python3 scripts/refresh_country.py` downloads the current edition and checks the published checksum before replacing it. The release workflow runs it once for all targets. The desktop’s [offline map](desktop/src/features/network/world.json) contains continent names and projected, simplified SVG paths from [Natural Earth 1:50m map units, v5.1.2](https://github.com/nvkelso/natural-earth-vector/blob/v5.1.2/geojson/ne_50m_admin_0_map_units.geojson) (public domain), grouped by two-letter country code.
