@@ -16,11 +16,11 @@ The tests of single parts, such as the fetcher and the crawl, do not use it. The
 - **`router-1`** is a home router. It passes its peers' traffic on to the fake internet under its own address, and drops what nobody inside asked for.
 - **`laptop-1`** is a peer. It holds `owc` as built from your working tree, creates a network of one with `owc network create --no-start` on first start, runs `owc peer run`, and reaches the fake internet only through its router.
 
-The running world's networks are isolated from the real internet and your machine. Building the image and `owc` can download dependencies. One archive test queries two crawls while their shared WARC is open. It waits for idle sealing, then joins a laptop behind the router. With the original peer stopped, it restarts the laptop, verifies the replica and uses `warcio` to seek to both responses independently. The file must match byte for byte without more website requests or new SQL visits. A separate test gives the laptop only the index and SQL roles. With no WARCs it compares both visits’ headings, metadata and full document text with the first peer. After an isolated restart SQL reports incomplete coverage. Another test lets the laptop index visits but only the open peer keep originals. The laptop fetches `/terms` once. Both peers query the same heading while the open peer’s WARC is still open. After sealing, the archive peer’s original gzip body and repeated headers are checked with `warcio`. The laptop then offers space and receives a full replica. A fourth test starts with the laptop offering index storage but no CPU to write rows. It stops the laptop after the fetch, cuts the archive peer off from the site and enables indexing there. SQL must report incomplete coverage both before and after offline repair. On reconnection the heading and original fetching peer appear without another request.
+The running world's networks are isolated from the real internet and your machine. Building the image and `owc` can download dependencies. One archive test queries two crawls while their shared WARC is open. It waits for idle sealing, then joins a laptop behind the router. With the original peer stopped, it restarts the laptop, verifies the replica and uses `warcio` to seek to both responses independently. The file must match byte for byte without more website requests or new SQL captures. A separate test gives the laptop only the index and SQL roles. With no WARCs it compares both captures’ headings, metadata and full document text with the first peer. After an isolated restart SQL reports incomplete coverage. Another test lets the laptop index captures but only the open peer keep originals. The laptop fetches `/terms` once. Both peers query the same heading while the open peer’s WARC is still open. After sealing, the archive peer’s original gzip body and repeated headers are checked with `warcio`. The laptop then offers space and receives a full replica. A fourth test starts with the laptop offering index storage but no CPU to write rows. It stops the laptop after the fetch, cuts the archive peer off from the site and enables indexing there. SQL must report incomplete coverage both before and after offline repair. On reconnection the heading and original fetching peer appear without another request.
 
 The restart tests leave two peers connected while the archive peer restarts. In one run it created the network; in the other it joined through the index writer. The site is unreachable after five requests. The reader must get the five original capture IDs exactly once after indexing resumes.
 
-The crawl tests run `owc crawl 'http://big.test/*' --limit 5` on the laptop alone and with an open peer. The server sees five requests in each case. With help it sees requests from both the router’s outside address and the open peer. A separate seven-peer test runs `owc crawl 'http://feeds.test/*' --limit 100` with just one willing helper, outside the starter’s neighbours. It compares the server’s requests with the starter’s archive receipts and verifies the helper’s signed visits.
+The crawl tests run `owc crawl 'http://big.test/*' --limit 5` on the laptop alone and with an open peer. The server sees five requests in each case. With help it sees requests from both the router’s outside address and the open peer. A separate seven-peer test runs `owc crawl 'http://feeds.test/*' --limit 100` with just one willing helper, outside the starter’s neighbours. It compares the server’s requests with the starter’s archive receipts and verifies the helper’s signed captures.
 
 ## What you need
 
@@ -100,7 +100,7 @@ Tests can also define multiple home routers (such as `World(peers=2, open_peers=
 
 Carrier NAT mode supports only one home router per world.
 
-A canary is a listener that the program must never reach. Each one prints a line for every visit, and `canary_visits()` reads them.
+A canary is a listener that the program must never reach. Each one prints a line for every request, and `canary_requests()` reads them.
 
 A second world gets the next ranges, `30.77.1.0/24` and `192.168.2.0/24`, because Docker refuses two networks on one range. `make world-status` shows the addresses of a world.
 
@@ -139,7 +139,7 @@ What a test can use:
 | `requests()` | The test server's request log, one entry per request |
 | `events()` | Every line of every peer's logs, joined in time order, each with `on` set to the peer that wrote it |
 | `hosts()` | The test server's `GET /hosts`: its names, and the private addresses it knows |
-| `canary_visits()` | The visits each canary logged, by peer and router |
+| `canary_requests()` | The requests each canary logged, by peer and router |
 | `fetch_without_owc(peer, address)` | Fetches an address from that peer with no rules at all, to show that a canary can be reached |
 | `send_udp_without_owc(peer, address, port)` | Sends a raw UDP packet from that peer with no rules at all, to show that a UDP canary can be reached |
 | `router_mappings()` | Lists active UPnP DNAT rules on `router-1` |

@@ -67,7 +67,7 @@ async fn ready(peer: &Replication, count: u64) -> Result<()> {
     Ok(())
 }
 
-fn visit(store: &CrawlStore, url: &str, at: i64) -> SignedCapture {
+fn prepare_capture(store: &CrawlStore, url: &str, at: i64) -> SignedCapture {
     let mut record = CaptureRecord::new(url, at, "terms");
     record.http_status = Some(200);
     record.format = Some("html".into());
@@ -139,7 +139,7 @@ async fn terms(remote: bool, stall: Stall) -> Result<()> {
         settings(&c.service, r#"{"offered_roles":["storage:archive"]}"#);
         offer(a, b.id(), INDEX, 1 << 30);
         offer(a, c.id(), ARCHIVE, 1 << 30);
-        let prior = visit(&history, &url, 1);
+        let prior = prepare_capture(&history, &url, 1);
         history.with_store(|s| s.keep_rows(&part, &prior))?;
         ready(&b.service, 1).await?;
         b.service
@@ -285,7 +285,7 @@ async fn submit(
         .space(capture.encoded().len(), capture.body().len())
         .unwrap();
     a.service
-        .index_visit(choices, capture, live, space, &Logs::default())
+        .index_capture(choices, capture, live, space, &Logs::default())
         .await
 }
 
@@ -297,8 +297,8 @@ fn attempts(peer: &Peer) -> Vec<EndpointId> {
 async fn a_second_crawl_can_look_up_a_writer_while_the_first_creates_the_directory() -> Result<()> {
     let peer = Peer::new(&Network::new(None).unwrap(), &MemoryLookup::new()).await;
     let (store, _rows) = writer(&peer.service, None)?;
-    let first = visit(&store, TERMS, 1);
-    let second = visit(&store, "https://example.org/news", 2);
+    let first = prepare_capture(&store, TERMS, 1);
+    let second = prepare_capture(&store, "https://example.org/news", 2);
     let path = peer.dir.path().join(parsed::DATABASE);
     fs::create_dir_all(path.parent().unwrap())?;
     let opening = peer.service.database.lock().await;
@@ -340,14 +340,14 @@ async fn at_most_three_writers_and_no_fallback_on_an_uncertain_reply() -> Result
         offer(&a.service, id, INDEX, (4 - i as u64) << 20);
     }
     settings(&b.service, r#"{"disk_bytes":0}"#);
-    let first = visit(&fetcher, TERMS, 1);
+    let first = prepare_capture(&fetcher, TERMS, 1);
     let public_id = parsed::Operation::Assign(owc_parse::PARSER_VERSION, first.id().into());
     index.service.parsed_request(d.id(), public_id).await?;
     let choices = Choices::default();
     let confirmed = (Some(c.id()), WriteResult::Confirmed);
     assert_eq!(submit(&a, &choices, &first).await, confirmed);
     assert_eq!(attempts(&a), [offline, b.id(), c.id()]);
-    let next = visit(&fetcher, TERMS, 2);
+    let next = prepare_capture(&fetcher, TERMS, 2);
     c.service.lose_acceptance.store(true, Ordering::Relaxed);
     assert_eq!(
         submit(&a, &choices, &next).await,
@@ -364,7 +364,7 @@ async fn at_most_three_writers_and_no_fallback_on_an_uncertain_reply() -> Result
     assert_eq!(submit(&a, &choices, &next).await, confirmed);
     assert_eq!(attempts(&a), [c.id()]);
     assert_eq!(c.service.used(), used);
-    let third = visit(&fetcher, TERMS, 3);
+    let third = prepare_capture(&fetcher, TERMS, 3);
     assert_eq!(submit(&a, &choices, &third).await, confirmed);
     assert_eq!(attempts(&a), [c.id()]);
     ready(&c.service, 3).await?;
@@ -379,7 +379,7 @@ async fn at_most_three_writers_and_no_fallback_on_an_uncertain_reply() -> Result
     offer(&a.service, full.id(), INDEX, 4 << 20);
     settings(&full.service, r#"{"memory_bytes":0}"#);
     settings(&c.service, r#"{"offered_roles":[]}"#);
-    let result = submit(&a, &choices, &visit(&fetcher, TERMS, 4)).await;
+    let result = submit(&a, &choices, &prepare_capture(&fetcher, TERMS, 4)).await;
     assert!(matches!(result.1, WriteResult::Failed(_)));
     assert_eq!(attempts(&a), [c.id(), full.id(), b.id()]);
     assert!(spare.with_store(|s| s.parts()).is_empty());
@@ -397,7 +397,7 @@ async fn live_input_needs_membership_verified_bytes_the_right_version_and_curren
     let other = Peer::new(&Network::new(None).unwrap(), &lookup).await;
     let (fetcher, _builder) = writer(&a.service, None)?;
     let rows = b.attach()?;
-    let capture = visit(&fetcher, TERMS, 1);
+    let capture = prepare_capture(&fetcher, TERMS, 1);
     let job = Live::new(&capture).with_indexes(&[b.service.endpoint.addr()]);
     let space = job.space(capture.encoded().len(), capture.body().len())?;
     let (_permit, local, reservation) = a.service.admit(INDEX, space).await.unwrap();
@@ -546,7 +546,7 @@ async fn twenty_first_arrivals_share_a_writer_but_independent_histories_survive_
     offer(&other.service, c.id(), INDEX, 1 << 20);
     let choices = Choices::default();
     let arrivals = (1..=20)
-        .map(|i| visit(&fetcher, &format!("{TERMS}/{i:02}"), i))
+        .map(|i| prepare_capture(&fetcher, &format!("{TERMS}/{i:02}"), i))
         .collect::<Vec<_>>();
     let results =
         futures::future::join_all(arrivals.iter().map(|capture| submit(&a, &choices, capture)))
@@ -562,11 +562,16 @@ async fn twenty_first_arrivals_share_a_writer_but_independent_histories_survive_
     offer(&a.service, c.id(), INDEX, 10 << 20);
     let overlap = format!("{TERMS}/01");
     assert_eq!(
-        submit(&a, &choices, &visit(&fetcher, &overlap, 21)).await,
+        submit(&a, &choices, &prepare_capture(&fetcher, &overlap, 21)).await,
         (Some(b.id()), WriteResult::Confirmed)
     );
     assert_eq!(
-        submit(&other, &Choices::default(), &visit(&second, &overlap, 22)).await,
+        submit(
+            &other,
+            &Choices::default(),
+            &prepare_capture(&second, &overlap, 22)
+        )
+        .await,
         (Some(c.id()), WriteResult::Confirmed)
     );
     ready(&b.service, 21).await?;
@@ -619,13 +624,13 @@ async fn twenty_first_arrivals_share_a_writer_but_independent_histories_survive_
         plan.views
             .iter()
             .flat_map(|v| &v.parts)
-            .map(|p| p.visits)
+            .map(|p| p.captures)
             .sum::<u64>(),
         3
     );
     a.service.reliable.lock().unwrap().insert(c.id());
-    let left = visit(&fetcher, &overlap, 23);
-    let right = visit(&fetcher, &format!("{TERMS}/20"), 24);
+    let left = prepare_capture(&fetcher, &overlap, 23);
+    let right = prepare_capture(&fetcher, &format!("{TERMS}/20"), 24);
     let (one, two) = tokio::join!(submit(&a, &choices, &left), submit(&a, &choices, &right));
     assert_eq!(one, (Some(c.id()), WriteResult::Confirmed));
     assert_eq!(two, (Some(b.id()), WriteResult::Confirmed));
@@ -644,7 +649,7 @@ async fn twenty_first_arrivals_share_a_writer_but_independent_histories_survive_
 }
 
 #[tokio::test]
-async fn no_writer_a_full_queue_and_a_failed_lookup_leave_an_archived_visit_pending() -> Result<()>
+async fn no_writer_a_full_queue_and_a_failed_lookup_leave_an_archived_capture_pending() -> Result<()>
 {
     let server = TestServer::start().await;
     let network = Network::new(None).unwrap();
@@ -731,7 +736,7 @@ async fn one_refusal_does_not_displace_the_history_writer_for_the_rest_of_the_cr
     let b = Peer::new(&net, &lookup).await;
     let (fetcher, _a) = writer(&a.service, None)?;
     let (history, _b) = writer(&b.service, None)?;
-    let prior = visit(&history, TERMS, 1);
+    let prior = prepare_capture(&history, TERMS, 1);
     history.with_store(|s| s.keep_rows(&Part::whole_site("example.com"), &prior))?;
     ready(&b.service, 1).await?;
     b.service
@@ -741,13 +746,13 @@ async fn one_refusal_does_not_displace_the_history_writer_for_the_rest_of_the_cr
     let choices = Choices::default();
     settings(&b.service, r#"{"disk_bytes":0}"#);
     assert_eq!(
-        submit(&a, &choices, &visit(&fetcher, TERMS, 2)).await,
+        submit(&a, &choices, &prepare_capture(&fetcher, TERMS, 2)).await,
         (Some(a.id()), WriteResult::Confirmed)
     );
     assert_eq!(attempts(&a), [b.id(), a.id()]);
     settings(&b.service, "{}");
     assert_eq!(
-        submit(&a, &choices, &visit(&fetcher, TERMS, 3)).await,
+        submit(&a, &choices, &prepare_capture(&fetcher, TERMS, 3)).await,
         (Some(b.id()), WriteResult::Confirmed)
     );
     assert_eq!(attempts(&a), [b.id()]);
@@ -764,7 +769,12 @@ async fn a_new_member_waiting_for_offers_does_not_assume_a_missing_inviter_has_n
     let a = Peer::new(&joining, &lookup).await;
     let (fetcher, _a) = writer(&a.service, None)?;
     a.service.unreachable.lock().unwrap().insert(b.id());
-    let result = submit(&a, &Choices::default(), &visit(&fetcher, TERMS, 1)).await;
+    let result = submit(
+        &a,
+        &Choices::default(),
+        &prepare_capture(&fetcher, TERMS, 1),
+    )
+    .await;
     assert_eq!(
         result,
         (None, WriteResult::Failed("parsed head lookup unavailable"))
@@ -791,7 +801,7 @@ async fn stopping_after_the_writer_commits_reports_an_uncertain_receipt() -> Res
     let (fetcher, _a) = writer(a, Some(peer.clone()))?;
     settings(a, r#"{"offered_roles":[]}"#);
     offer(a, b.id(), INDEX, 1 << 30);
-    let capture = visit(&fetcher, TERMS, 1);
+    let capture = prepare_capture(&fetcher, TERMS, 1);
     let id = hex(&capture.id());
     let logs = Logs::open(dir.path());
     let _held = b.service.reply_gate.lock().await;
@@ -832,7 +842,7 @@ async fn overlapping_publications_during_discovery_still_lead_to_one_verified_de
     offer(&fetch.service, holder.id(), INDEX, 1 << 30);
     let part = Part::whole_site("example.com");
     let publish = async |n| {
-        let capture = visit(&fetcher, TERMS, n);
+        let capture = prepare_capture(&fetcher, TERMS, n);
         rows.with_store(|s| s.keep_rows(&part, &capture))?;
         ready(&holder.service, n as u64).await?;
         holder
@@ -851,7 +861,7 @@ async fn overlapping_publications_during_discovery_still_lead_to_one_verified_de
     let previous = head()?;
     let gate = directory.service.reply_gate.lock().await;
     let choices = Choices::default();
-    let capture = visit(&fetcher, TERMS, 4);
+    let capture = prepare_capture(&fetcher, TERMS, 4);
     let delivery = submit(&fetch, &choices, &capture);
     tokio::pin!(delivery);
     tokio::select! {
@@ -892,7 +902,7 @@ async fn overlapping_publications_during_discovery_still_lead_to_one_verified_de
         db.execute("UPDATE entries SET data=? WHERE level=0", [old])?,
         1
     );
-    let failed = visit(&fetcher, TERMS, 5);
+    let failed = prepare_capture(&fetcher, TERMS, 5);
     assert_eq!(
         timeout(Duration::from_secs(5), submit(&fetch, &choices, &failed)).await?,
         (

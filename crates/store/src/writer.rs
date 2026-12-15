@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use chrono::DateTime;
 
-use crate::archive::{Bodies, Metadata, visit};
+use crate::archive::{Bodies, Metadata, read_capture};
 use crate::disk::{make_dirs, sync_dir};
 use crate::segment::Checkpoint;
 use crate::store::corrupt;
@@ -296,7 +296,7 @@ impl Writer {
         reader.rewind()?;
         while reader.stream_position()? < self.length {
             self.pending
-                .insert(visit(&mut reader, None, Bodies::None, self.length)?.capture_id);
+                .insert(read_capture(&mut reader, None, Bodies::None, self.length)?.capture_id);
         }
         Ok(())
     }

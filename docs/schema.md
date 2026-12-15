@@ -4,17 +4,17 @@ Use `owc sql` or the desktop app for read-only questions. In v0.1.0 these read t
 
 ## Coverage and remote work
 
-A network of one uses the local tables. In a shared network, each question about the collection covers local data and the [published views](running-a-peer.md#find-parsed-parts-before-running-sql) found through the directory. An equality on `captures.site` can narrow the lookup. Otherwise the peer may need all eight directory groups. The peer checks the IDs in the [crawl records](#crawls) it finds against the selected versions. An archived visit missing from the index cannot be replaced by another visit. Zero matches still tells you nothing about unpublished visits for which no record was found. A truncated lookup, missing or conflicting evidence, isolation from the network or a missing required holder is an error. SQL reports known indexing gaps alongside the answer. If the records show archived visits but none is ready in the selected views, the query fails.
+A network of one uses the local tables. In a shared network, each question about the collection covers local data and the [published views](running-a-peer.md#find-parsed-parts-before-running-sql) found through the directory. An equality on `captures.site` can narrow the lookup. Otherwise the peer may need all eight directory groups. The peer checks the IDs in the [crawl records](#crawls) it finds against the selected versions. An archived capture missing from the index cannot be replaced by another capture. Zero matches still tells you nothing about unpublished captures for which no record was found. A truncated lookup, missing or conflicting evidence, isolation from the network or a missing required holder is an error. SQL reports known indexing gaps alongside the answer. If the records show archived captures but none is ready in the selected views, the query fails.
 
-For example, **Coverage: 1,089 of 1,100 archived visits. 11 awaiting indexing.** means the selected snapshots contain ready rows for 1,089 distinct IDs from those records. It doesn’t count result rows. Joins, other filters, aggregation and `LIMIT` don’t change it. Zero matches don’t rule out matches in the other 11. This isn’t the `indexed` progress counter: one can advance before the other. An input outside those records is shown separately, not counted as an archived visit. If there are no confirmed visits in the records found, the answer says **Published views only**.
+For example, **Coverage: 1,089 of 1,100 archived captures. 11 awaiting indexing.** means the selected snapshots contain ready rows for 1,089 distinct IDs from those records. It doesn’t count result rows. Joins, other filters, aggregation and `LIMIT` don’t change it. Zero matches don’t rule out matches in the other 11. This isn’t the `indexed` progress counter: one can advance before the other. An input outside those records is shown separately, not counted as an archived capture. If there are no confirmed captures in the records found, the answer says **Published views only**.
 
-Use the same read-only SQL over OWC tables and views whether the visits are here or on another peer. The peer you ask chooses one source for each part and uses the same versions for every scan, including subqueries and joins of a table to itself. It never substitutes just the local rows for an unavailable input.
+Use the same read-only SQL over OWC tables and views whether the captures are here or on another peer. The peer you ask chooses one source for each part and uses the same versions for every scan, including subqueries and joins of a table to itself. It never substitutes just the local rows for an unavailable input.
 
 Holders can select columns, filter, join different tables on `capture_id`, count rows and send candidates for `ORDER BY … LIMIT`. For example, a holder can test `d.text LIKE '%silver lighthouse%'` in a join and send only the matching IDs and URLs. These operations have limits: a literal `LIKE` or `ILIKE` pattern can use up to 4,096 bytes on a holder, and an ordered selection up to 16 column keys and 100,000 candidates.
 
 If a holder can’t do an operation, it streams the necessary columns in batches for DataFusion on the requesting peer to finish the question. That can cost much more than the answer: a more complex text condition can transfer whole documents, even those that don’t match. No archive files are downloaded for SQL. [Check who can see your conditions](running-a-peer.md#what-others-learn).
 
-The requester combines visits across holders for joins on URL, `pages`, `hosts`, windows, distinct counts, ordering, offsets and limits. The latest visit to a URL can be on a different holder from an earlier visit. For predictable ordering, include a tie-breaker such as `capture_id`.
+The requester combines captures across holders for joins on URL, `pages`, `hosts`, windows, distinct counts, ordering, offsets and limits. The latest capture of a URL can be on a different holder from an earlier capture. For predictable ordering, include a tie-breaker such as `capture_id`.
 
 `EXPLAIN` checks coverage and can contact holders to prepare the work. When work is remote, it shows the requesting peer’s plan with assigned inputs, not the plans inside each holder. `EXPLAIN ANALYZE` also runs the question.
 
@@ -30,13 +30,13 @@ The requester and each holder separately limit SQL traffic in both directions co
 
 If a query runs out of memory, temporary space, transfer allowance or time, try a narrower question. **Discard any partial answer after an error.** For errors building or reading parsed rows, [check the saved data](running-a-peer.md#recover-a-damaged-parsed-index). Zero matches describe only the rows covered by this query.
 
-On a network of one, **indexing pending** warns of missing visits in known crawls, unfinished rows or [sealed archive checks](running-a-peer.md#fill-gaps-from-sealed-archives) on this peer. Damage to the local membership list is an error, not just a backlog. Shared SQL checks coverage against the crawl records without waiting for this peer to finish checking its archive copies.
+On a network of one, **indexing pending** warns of missing captures in known crawls, unfinished rows or [sealed archive checks](running-a-peer.md#fill-gaps-from-sealed-archives) on this peer. Damage to the local membership list is an error, not just a backlog. Shared SQL checks coverage against the crawl records without waiting for this peer to finish checking its archive copies.
 
-For Rust clients, `Client::sql` returns `QueryStatus` only after the last batch. Discard earlier batches if the call fails. `Local(Some(true))` signals the local warning, `Local(Some(false))` no known local backlog and `Local(None)` unknown status. `Shared(VisitCoverage)` gives `ready` and `archived` for the records checked, plus `ready_outside` and `pending_outside` for inputs not in those records. `Summaries` describes a query about `crawls` alone.
+For Rust clients, `Client::sql` returns `QueryStatus` only after the last batch. Discard earlier batches if the call fails. `Local(Some(true))` signals the local warning, `Local(Some(false))` no known local backlog and `Local(None)` unknown status. `Shared(CaptureCoverage)` gives `ready` and `archived` for the records checked, plus `ready_outside` and `pending_outside` for inputs not in those records. `Summaries` describes a query about `crawls` alone.
 
-A holder with the crawl records and the selected page data can check the exact capture IDs there. The peer can reuse a check for unchanged records and the same parsed versions. If the data is split or some visits are pending, the first check may need the signed summaries and batches of up to 128 IDs. Each holder reads the IDs for a reserved view once for those batches and releases the list with the last reservation. It budgets up to one eighth of the query’s memory for these lists, with a shared ceiling of 64 MiB per peer. These checks have a separate reply allowance of up to 320 MiB or half the requester’s memory allowance, whichever is less. Large histories can exceed the memory, time or transfer limits. A `site = 'example.org'` condition can reduce the work.
+A holder with the crawl records and the selected page data can check the exact capture IDs there. The peer can reuse a check for unchanged records and the same parsed versions. If the data is split or some captures are pending, the first check may need the signed summaries and batches of up to 128 IDs. Each holder reads the IDs for a reserved view once for those batches and releases the list with the last reservation. It budgets up to one eighth of the query’s memory for these lists, with a shared ceiling of 64 MiB per peer. These checks have a separate reply allowance of up to 320 MiB or half the requester’s memory allowance, whichever is less. Large histories can exceed the memory, time or transfer limits. A `site = 'example.org'` condition can reduce the work.
 
-A question combining `crawls` with pages always fetches and checks the relevant signed summaries. A previous coverage check must match those summaries as well as the selected versions. To detect missing summaries, each holder also reads the crawl IDs from the assigned visit metadata, not the document bodies. This can mean a full metadata scan even for `LIMIT 0`. Each peer can keep up to 8,192 of these IDs across 64 assignments in memory, so an unchanged assignment needn’t repeat the scan. A change to the assignment or a cache miss can make the next question more expensive.
+A question combining `crawls` with pages always fetches and checks the relevant signed summaries. A previous coverage check must match those summaries as well as the selected versions. To detect missing summaries, each holder also reads the crawl IDs from the assigned capture metadata, not the document bodies. This can mean a full metadata scan even for `LIMIT 0`. Each peer can keep up to 8,192 of these IDs across 64 assignments in memory, so an unchanged assignment needn’t repeat the scan. A change to the assignment or a cache miss can make the next question more expensive.
 
 ## Reading the tables
 
@@ -54,7 +54,7 @@ hosts ──< pages ──1 captures ──1 documents
                          └──< csv
 ```
 
-- **`captures` records indexed visits**, failed fetches included. Each has a `capture_id`. In builds from `main` the [index writer](running-a-peer.md#where-to-query-a-visit) can differ from both the fetching peer (`peer`) and the archive peer. A local fetch needn’t appear here. A visit can be queryable before its archive seals. A row does not confirm that the original was saved. [Archive copies](running-a-peer.md#check-for-another-copy) keep the same ID and signature; copying a WARC doesn’t copy SQL tables. A holder can later [fill missing visits](running-a-peer.md#fill-gaps-from-sealed-archives) here or at another writer. A separate [sealed parsed copy](running-a-peer.md#query-a-parsed-copy) supplies the same capture columns and `documents.text` without a local WARC. `peer` still identifies the fetcher, not the holder.
+- **`captures` has one row per indexed capture**, failed fetches included. Each has a `capture_id`. In builds from `main` the [index writer](running-a-peer.md#where-to-query-a-capture) can differ from both the fetching peer (`peer`) and the archive peer. A local fetch needn’t appear here. A capture can be queryable before its archive seals. A row does not confirm that the original was saved. [Archive copies](running-a-peer.md#check-for-another-copy) keep the same ID and signature; copying a WARC doesn’t copy SQL tables. A holder can later [fill missing captures](running-a-peer.md#fill-gaps-from-sealed-archives) here or at another writer. A separate [sealed parsed copy](running-a-peer.md#query-a-parsed-copy) supplies the same capture columns and `documents.text` without a local WARC. `peer` still identifies the fetcher, not the holder.
 - **`pages` is the present.** It has one row per address, pointing at that address's latest unflagged capture.
 - **`documents` holds the whole text of each kept capture**, whatever its format.
 - **`dom`, `links`, `json` and `csv` hold what the parsers made of it.** A capture that no parser reads has only its `documents` row. A failed parse also has only that row, with `parse_error` saying why. A successful parse can produce no rows in a particular table without an error.
@@ -112,7 +112,7 @@ WHERE url = 'https://example.com/'
 ORDER BY observed_at, capture_id;
 ```
 
-Find repeat visits that returned identical bytes:
+Find repeat captures that returned identical bytes:
 
 ```sql
 SELECT content_sha256, count(*) AS captures
@@ -126,9 +126,9 @@ HAVING count(*) > 1;
 
 ### `crawls`
 
-In builds from `main`, one row per recorded crawl, including crawls with no indexed visits. A [progress query](running-a-peer.md#check-crawl-progress) just about `crawls` reads the local records directly on a network of one. On a shared network it uses the latest signed summaries it can find. It doesn’t need page rows or visit lists. Copies don’t add rows. If the lookup is incomplete, the command warns you or reports an error. `Client::sql` returns `QueryStatus::Summaries(true)` for that warning. `completed` describes confirmed progress, not whether those pages are available now.
+In builds from `main`, one row per recorded crawl, including crawls with no indexed captures. A [progress query](running-a-peer.md#check-crawl-progress) just about `crawls` reads the local records directly on a network of one. On a shared network it uses the latest signed summaries it can find. It doesn’t need page rows or capture lists. Copies don’t add rows. If the lookup is incomplete, the command warns you or reports an error. `Client::sql` returns `QueryStatus::Summaries(true)` for that warning. `completed` describes confirmed progress, not whether those pages are available now.
 
-[Join `captures` to `crawls` using `crawl`](running-a-peer.md#ask-from-any-peer) to see the status with each visit. On a shared network the rows come from the same verified summaries used to check page coverage. OWC checks the distinct crawl IDs in the selected page inputs before applying your filters or limit. A missing required summary or conflicting evidence stops the query, even if a join would have hidden the problem. This kind of question returns `QueryStatus::Shared` on a shared network.
+[Join `captures` to `crawls` using `crawl`](running-a-peer.md#ask-from-any-peer) to see the status with each capture. On a shared network the rows come from the same verified summaries used to check page coverage. OWC checks the distinct crawl IDs in the selected page inputs before applying your filters or limit. A missing required summary or conflicting evidence stops the query, even if a join would have hidden the problem. This kind of question returns `QueryStatus::Shared` on a shared network.
 
 For recent crawls, use `SELECT crawl, status FROM crawls ORDER BY started_at DESC LIMIT 10`. This limits how many summaries each peer needs to return. Filters and aggregates can require the full history. Directory replies are paged, with up to 64 crawls and 512 KiB per reply. A shared lookup has a budget of up to 40 MiB, reduced when memory is limited. These network limits don’t apply to a local collection of one peer.
 
@@ -140,10 +140,10 @@ If two starters claim the same crawl ID, or a newer report contradicts confirmed
 | `fleet_id` | text | Fleet ID of the starter, even if other fleets helped |
 | `peer` | text | Peer ID of the starter, not necessarily the fetcher |
 | `pattern` | text | The address pattern as understood by OWC |
-| `capture_limit` | integer | Maximum number of visits to keep, not a predicted total |
+| `capture_limit` | integer | Maximum number of captures to keep, not a predicted total |
 | `status` | text | `crawling`, `archiving`, `indexing`, `completed`, `failed` or `cancelled` |
-| `archived` | integer | Distinct accepted visits with confirmed archive writes |
-| `indexed` | integer | Those visits with confirmed indexing outcomes, including recorded parse errors |
+| `archived` | integer | Distinct accepted captures with confirmed archive writes |
+| `indexed` | integer | Those captures with confirmed indexing outcomes, including recorded parse errors |
 | `started_at` | timestamp | When the crawl started |
 | `updated_at` | timestamp | Last change of state or confirmed progress, not the last time the starter was seen |
 | `finished_at` | timestamp | When the crawl completed, failed or was cancelled; otherwise `NULL` |
@@ -183,7 +183,7 @@ A flagged capture never replaces a page. If the last attempt was flagged, `captu
 
 ### `captures`
 
-One row per fetch. On `main` the [WARC archive](running-a-peer.md#read-a-saved-response-offline) keeps the original body of a complete response. The SQL columns below still describe the document after content decoding. A binary response can be in the archive without a `documents` row. Refused, failed and incomplete visits remain visible here even when there is no response body.
+One row per fetch. On `main` the [WARC archive](running-a-peer.md#read-a-saved-response-offline) keeps the original body of a complete response. The SQL columns below still describe the document after content decoding. A binary response can be in the archive without a `documents` row. Refused, failed and incomplete captures remain visible here even when there is no response body.
 
 | Column | Type | Meaning |
 |---|---|---|
@@ -207,7 +207,7 @@ One row per fetch. On `main` the [WARC archive](running-a-peer.md#read-a-saved-r
 | `content_sha256` | text | SHA-256 of the kept document bytes after decompression, before character decoding. Different gzip streams can have the same document fingerprint. |
 | `crawl` | text | The crawl the fetch was part of |
 | `fleet_id` | text | Fleet ID of the fetcher, not necessarily the starter or holder |
-| `peer` | text | Peer ID of the fetcher that signed the visit |
+| `peer` | text | Peer ID of the fetcher that signed the capture |
 
 ### `documents`
 

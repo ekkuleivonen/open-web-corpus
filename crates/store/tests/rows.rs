@@ -100,7 +100,7 @@ fn link_count(file: &RowsFile) -> usize {
 }
 
 #[test]
-fn each_table_keeps_the_rows_of_a_visit_in_index_order() {
+fn each_table_keeps_the_rows_of_a_capture_in_index_order() {
     let dir = test_peer::folder().unwrap();
     let mut store = Store::open(dir.path()).unwrap();
     keep(
@@ -273,9 +273,9 @@ fn existing_parquet_pieces_and_new_streams_share_one_part_without_a_reparse() {
         .sum::<u64>();
     let id = store.records(&part()).unwrap()[0].capture_id;
     let key = owc_store::ParsedKey::new("https://example.com/a", Some((1, id))).unwrap();
-    let mut visits = minicbor::to_vec([(key, bytes, true)]).unwrap();
-    visits.extend(sha256(&visits));
-    fs::write(old.join("visits"), visits).unwrap();
+    let mut captures = minicbor::to_vec([(key, bytes, true)]).unwrap();
+    captures.extend(sha256(&captures));
+    fs::write(old.join("visits"), captures).unwrap();
     let mut head = minicbor::to_vec((2, vec![(None::<u8>, vec![(1, 1, 1, 1, bytes)])])).unwrap();
     head.extend(sha256(&head));
     fs::write(
@@ -298,7 +298,7 @@ fn existing_parquet_pieces_and_new_streams_share_one_part_without_a_reparse() {
         .unwrap();
     assert_eq!(after.source, before.source);
     assert_eq!(after.ranges[0].version, before.ranges[0].version);
-    assert_eq!(after.ranges[0].first.visit, Some((1, id.into())));
+    assert_eq!(after.ranges[0].first.capture, Some((1, id.into())));
     keep(&mut store, "/b", "html", Some("<a href=/a>a</a>"));
     assert_eq!(build(dir, &program()).unwrap(), 1);
     assert_eq!(build(dir, &missing).unwrap(), 0);

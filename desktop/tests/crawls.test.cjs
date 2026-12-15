@@ -17,7 +17,7 @@ function load(name, imports = {}) {
 
 const history = load("history");
 const { initialHistory, historySql, changeHistory, summaries, pageSize } = history;
-const { activity, activitySql, outcomes, visitsSql } = load("visits", { "./history": history });
+const { activity, activitySql, outcomes, capturesSql } = load("captures", { "./history": history });
 
 function rows(db, sql) {
   const statement = db.prepare(sql);
@@ -87,32 +87,32 @@ test("repeated fetchers, gaps and overlapping flags agree with the bounded previ
   const groups = rows(db, activitySql("1p1"));
   const data = activity(groups);
   assert.equal(data.total.peers.size, 2);
-  assert.deepEqual(data.total.peers.get("vps"), { peer: "vps", fleet: "my", visits: 2 });
-  assert.equal(data.total.peers.get("alice").visits, 31);
+  assert.deepEqual(data.total.peers.get("vps"), { peer: "vps", fleet: "my", captures: 2 });
+  assert.equal(data.total.peers.get("alice").captures, 31);
   assert.equal(data.buckets[0].peers.size, 2);
-  assert.equal(data.buckets[1].visits, 0);
-  assert.equal(data.buckets.at(-1).peers.get("vps").visits, 1);
+  assert.equal(data.buckets[1].captures, 0);
+  assert.equal(data.buckets.at(-1).peers.get("vps").captures, 1);
   assert.equal(data.flagged, 2);
   assert.equal(data.counts[outcomes.indexOf("No response")], 1);
   assert.equal(data.counts[outcomes.indexOf("3xx")], 1);
   assert.equal(data.counts[outcomes.indexOf("2xx")], 31);
   for (const flagged of [false, true]) {
     for (const outcome of ["", ...outcomes]) {
-      const sql = visitsSql("1p1", { outcome, flagged });
+      const sql = capturesSql("1p1", { outcome, flagged });
       assert.match(sql, /ORDER BY observed_at DESC, capture_id\s+LIMIT 1000$/);
       const selected = rows(db, sql);
       if (flagged && outcome === "2xx") assert.deepEqual(selected.map((r) => r.at(-1)), [3]);
       if (!flagged && !outcome) assert.equal(selected.length, 33);
-      const preview = rows(db, visitsSql("1p1", { outcome, flagged }, true));
+      const preview = rows(db, capturesSql("1p1", { outcome, flagged }, true));
       assert.deepEqual(preview, selected.slice(0, 15).map((row) => row.slice(0, 4)));
     }
   }
-  assert.deepEqual(rows(db, visitsSql("' OR true --", { outcome: "", flagged: false })), []);
+  assert.deepEqual(rows(db, capturesSql("' OR true --", { outcome: "", flagged: false })), []);
   assert.throws(() => activity(Array(8193).fill(groups[0])), /Too many/);
   db.close();
 });
 
-test("summary refreshes reuse historical activity and switching crawl or network discards late visit replies", async () => {
+test("summary refreshes reuse historical activity and switching crawl or network discards late capture replies", async () => {
   const { QueryClient, QueryObserver } = require("@tanstack/react-query");
   const calls = [];
   const control = { sql: (sql, signal, scope) => new Promise((resolve) => calls.push({ sql, signal, scope, resolve })) };
@@ -120,7 +120,7 @@ test("summary refreshes reuse historical activity and switching crawl or network
     "@/lib/control": { control },
     "@/features/peer/queries": {},
     "./history": history,
-    "./visits": load("visits", { "./history": history }),
+    "./captures": load("captures", { "./history": history }),
   });
   const client = new QueryClient();
   const scope = { generation: 1, networkId: "first" };

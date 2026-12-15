@@ -51,7 +51,7 @@ async fn check(peer: &Peer, segment: Segment) -> Result<catchup::Batch> {
 
 #[tokio::test]
 #[ignore]
-async fn only_three_of_a_thousand_signed_visits_need_the_writer_after_the_fetcher_stops()
+async fn only_three_of_a_thousand_signed_captures_need_the_writer_after_the_fetcher_stops()
 -> Result<()> {
     let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
@@ -124,7 +124,7 @@ async fn only_three_of_a_thousand_signed_visits_need_the_writer_after_the_fetche
     for _ in 0..1000usize.div_ceil(parsed::BATCH) {
         let batch = check(&archive, segment).await?;
         assert!(!batch.complete);
-        batches.push(batch.visits);
+        batches.push(batch.captures);
         delivered += batch.accepted;
         checked += batch.confirmed;
         if batch.accepted > 0 {
@@ -135,7 +135,7 @@ async fn only_three_of_a_thousand_signed_visits_need_the_writer_after_the_fetche
     assert_eq!(calls(&index), 997);
     let pending = check(&archive, segment).await?;
     assert!(!pending.complete && pending.accepted == 0);
-    batches.push(pending.visits);
+    batches.push(pending.captures);
     assert_eq!(archive.service.payloads.lock().unwrap().len(), 3);
     build(&index, &program)?;
     publish(&index).await?;
@@ -143,7 +143,7 @@ async fn only_three_of_a_thousand_signed_visits_need_the_writer_after_the_fetche
     for _ in 0..batches.len() {
         let batch = check(&archive, segment).await?;
         assert_eq!(batch.accepted, 0);
-        batches.push(batch.visits);
+        batches.push(batch.captures);
         if batch.complete {
             complete = true;
             break;
@@ -168,7 +168,7 @@ async fn only_three_of_a_thousand_signed_visits_need_the_writer_after_the_fetche
     let metadata = traffic.iter().map(|(_, n)| n).sum::<usize>();
     let archive = archive.restart(&net, &lookup).await;
     let repeat = check(&archive, segment).await?;
-    assert!(repeat.complete && repeat.visits == 0);
+    assert!(repeat.complete && repeat.captures == 0);
     assert_eq!(build(&index, &program)?, 0);
     assert_eq!(calls(&index), 1000);
     assert!(archive.service.traffic.lock().unwrap().is_empty());
@@ -198,7 +198,7 @@ async fn a_lost_receipt_an_expired_claim_and_a_late_fetcher_cannot_publish_twice
     let other = Peer::new(&net, &lookup).await;
     let (fetcher, _a) = writer(&a.service, None)?;
     let captures = (1..=3)
-        .map(|at| visit(&fetcher, TERMS, at))
+        .map(|at| prepare_capture(&fetcher, TERMS, at))
         .collect::<Vec<_>>();
     let segment = sealed(&archive, &captures)?;
     let path = segment.path(replica.dir.path(), "replicas");
@@ -230,7 +230,7 @@ async fn a_lost_receipt_an_expired_claim_and_a_late_fetcher_cannot_publish_twice
     let resumed = check(&replica, segment);
     tokio::pin!(resumed);
     tokio::select! {
-        result = &mut resumed => panic!("repair never tried the unassigned visit: {result:?}"),
+        result = &mut resumed => panic!("repair never tried the unassigned capture: {result:?}"),
         result = timeout(Duration::from_secs(5), async {
             while replica.service.attempts.lock().unwrap().is_empty() {
                 tokio::task::yield_now().await;
@@ -284,15 +284,15 @@ async fn a_lost_receipt_an_expired_claim_and_a_late_fetcher_cannot_publish_twice
 }
 
 #[tokio::test]
-async fn losing_a_directory_after_acceptance_cannot_send_the_visit_to_a_second_writer() -> Result<()>
-{
+async fn losing_a_directory_after_acceptance_cannot_send_the_capture_to_a_second_writer()
+-> Result<()> {
     let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
     let archive = Peer::new(&net, &lookup).await;
     let first = Peer::new(&net, &lookup).await;
     let replacement = Peer::new(&net, &lookup).await;
     let writer = first.attach()?;
-    let capture = visit(&writer, TERMS, 1);
+    let capture = prepare_capture(&writer, TERMS, 1);
     let segment = sealed(&archive, &[capture])?;
     route(&archive, &first)?;
     assert_eq!(check(&archive, segment).await?.accepted, 1);
@@ -334,7 +334,7 @@ async fn an_unreachable_or_stale_history_leaves_only_its_own_ids_unresolved() ->
     let holder = Peer::new(&net, &lookup).await;
     let (rows, _builder) = writer(&holder.service, None)?;
     let (new, _index) = writer(&index.service, None)?;
-    let mut visits = Vec::new();
+    let mut captures = Vec::new();
     for (at, format, text) in [(1, "html", "<p>No heading</p>"), (2, "json", "{")] {
         let mut record = CaptureRecord::new(TERMS, at, "terms");
         record.http_status = Some(200);
@@ -342,10 +342,10 @@ async fn an_unreachable_or_stale_history_leaves_only_its_own_ids_unresolved() ->
         let capture =
             rows.with_store(|s| s.prepare(record, Some(text.as_bytes()), Some(text.as_bytes())))?;
         rows.with_store(|s| s.keep_rows(&Part::whole_site("example.com"), &capture))?;
-        visits.push(capture);
+        captures.push(capture);
     }
-    visits.push(visit(&rows, "https://example.com/z", 3));
-    let segment = sealed(&archive, &visits)?;
+    captures.push(prepare_capture(&rows, "https://example.com/z", 3));
+    let segment = sealed(&archive, &captures)?;
     route(&archive, &index)?;
     holder
         .service
@@ -375,7 +375,7 @@ async fn an_unreachable_or_stale_history_leaves_only_its_own_ids_unresolved() ->
     ready(&index.service, 1).await?;
     assert_eq!(
         headings(&index.service, &new, "terms").await[0][0],
-        Value::Text(hex(&visits[2].id()))
+        Value::Text(hex(&captures[2].id()))
     );
     publish(&holder).await?;
     let offline = check(&archive, segment).await?;
@@ -395,7 +395,12 @@ async fn an_unreachable_or_stale_history_leaves_only_its_own_ids_unresolved() ->
         (truncated.confirmed, truncated.accepted, truncated.complete),
         (1, 0, false)
     );
-    rows.with_store(|s| s.keep_rows(&Part::whole_site("example.com"), &visit(&new, TERMS, 4)))?;
+    rows.with_store(|s| {
+        s.keep_rows(
+            &Part::whole_site("example.com"),
+            &prepare_capture(&new, TERMS, 4),
+        )
+    })?;
     ready(&holder.service, 3).await?;
     let stale = check(&archive, segment).await?;
     assert_eq!(
@@ -434,7 +439,7 @@ async fn a_new_parser_restarts_at_the_next_batch_without_rewriting_the_archive_o
     let signer = Peer::new(&net, &lookup).await;
     let (fetcher, _builder) = writer(&signer.service, None)?;
     let captures = (0..=parsed::BATCH)
-        .map(|i| visit(&fetcher, TERMS, i as i64))
+        .map(|i| prepare_capture(&fetcher, TERMS, i as i64))
         .collect::<Vec<_>>();
     let segment = sealed(&peer, &captures)?;
     let path = segment.path(peer.dir.path(), "archive");
@@ -484,7 +489,7 @@ async fn a_new_parser_restarts_at_the_next_batch_without_rewriting_the_archive_o
     let peer = peer.restart(&net, &lookup).await;
     let rows = peer.attach()?;
     let last = check(&peer, segment).await?;
-    assert_eq!((last.visits, last.accepted, last.complete), (1, 1, false));
+    assert_eq!((last.captures, last.accepted, last.complete), (1, 1, false));
     build_missing_rows(peer.dir.path(), &program, &AtomicBool::new(false))?;
     assert_eq!(calls(&peer), captures.len() as u64);
     assert!(!check(&peer, segment).await?.complete);
@@ -526,7 +531,7 @@ async fn background_checks_start_without_a_notification_and_reject_changed_evide
     let peer = Peer::new(&net, &lookup).await;
     let signer = Peer::new(&net, &lookup).await;
     let (fetcher, _builder) = writer(&signer.service, None)?;
-    let capture = visit(&fetcher, TERMS, 1);
+    let capture = prepare_capture(&fetcher, TERMS, 1);
     let segment = sealed(&peer, std::slice::from_ref(&capture))?;
     let path = segment.path(peer.dir.path(), "archive");
     let (rows, _builder) = writer(&peer.service, None)?;
@@ -573,7 +578,7 @@ async fn background_checks_start_without_a_notification_and_reject_changed_evide
 }
 
 #[tokio::test]
-async fn one_visit_over_the_memory_offer_does_not_hold_up_a_smaller_gap() -> Result<()> {
+async fn one_capture_over_the_memory_offer_does_not_hold_up_a_smaller_gap() -> Result<()> {
     let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
     let peer = Peer::new(&net, &lookup).await;
@@ -584,13 +589,13 @@ async fn one_visit_over_the_memory_offer_does_not_hold_up_a_smaller_gap() -> Res
     record.format = Some("html".into());
     let text = vec![b'x'; 16 << 10];
     let large = source.with_store(|s| s.prepare(record, Some(&text), Some(&text)))?;
-    let small = visit(&source, TERMS, 2);
+    let small = prepare_capture(&source, TERMS, 2);
     let id = small.id();
     let segment = sealed(&peer, &[large, small])?;
     let rows = peer.attach()?;
     settings(
         &peer.service,
-        &format!(r#"{{"memory_bytes":{}}}"#, owc_store::MAX_VISIT + 4096),
+        &format!(r#"{{"memory_bytes":{}}}"#, owc_store::MAX_CAPTURE + 4096),
     );
     let live = peer.service.live_write.lock().await;
     let deferred = timeout(Duration::from_secs(2), check(&peer, segment)).await??;
@@ -603,7 +608,7 @@ async fn one_visit_over_the_memory_offer_does_not_hold_up_a_smaller_gap() -> Res
     drop(live);
     let first = check(&peer, segment).await?;
     assert_eq!(
-        (first.visits, first.accepted, first.complete),
+        (first.captures, first.accepted, first.complete),
         (2, 1, false)
     );
     let kept = rows.with_store(|s| s.records(&Part::whole_site("example.com")))?;

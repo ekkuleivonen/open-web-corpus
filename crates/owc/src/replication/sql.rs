@@ -303,7 +303,7 @@ impl Replication {
                 .collect::<BTreeSet<_>>()
         });
         let mut work = coverage.assign(own)?;
-        let status = QueryStatus::Shared(coverage.visits.context("missing SQL coverage")?);
+        let status = QueryStatus::Shared(coverage.captures.context("missing SQL coverage")?);
         if !remote_contact {
             let own = own.to_string();
             ensure!(

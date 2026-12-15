@@ -224,13 +224,13 @@ fn one_deadline_survives_a_second_site_finishing_its_crawl_and_a_restart() {
         now.store(deadline - 60.min(deadline - start), Ordering::Relaxed);
         let other = Part::whole_site("another.test");
         let record = CaptureRecord::new("https://another.test/", 2, "r2");
-        let visit = store.record_response(&other, record, None, None).unwrap();
+        let capture = store.record_response(&other, record, None, None).unwrap();
         assert_eq!(store.verify().unwrap(), 2);
         assert_eq!(open_warc(dir.path()).as_ref(), Some(&path));
         let bytes = fs::read(&path).unwrap();
         drop(store);
         let mut store = open(dir.path());
-        assert_eq!(store.pending(visit.capture_id), Some(true));
+        assert_eq!(store.pending(capture.capture_id), Some(true));
         now.store(deadline, Ordering::Relaxed);
         if start == 36000 {
             store.seal_due().unwrap();
@@ -239,22 +239,22 @@ fn one_deadline_survives_a_second_site_finishing_its_crawl_and_a_restart() {
             store = open(dir.path());
         }
         assert!(open_warc(dir.path()).is_none());
-        assert_eq!(store.pending(visit.capture_id), Some(false));
+        assert_eq!(store.pending(capture.capture_id), Some(false));
         assert_eq!(store.verify().unwrap(), 2);
         let sealed = dir
             .path()
             .join("archive/1970-01-01")
             .join(format!("{}.warc.gz", blake3::hash(&bytes)));
         let mut crawls = Vec::new();
-        owc_store::read_warc(&sealed, |visit, span| {
+        owc_store::read_warc(&sealed, |capture, span| {
             let one = &bytes[span.start as usize..span.end as usize];
-            let signed = owc_store::signed_visit(one, visit.capture_id)?;
-            assert_eq!(signed.record(), &visit.record);
-            assert_eq!(*signed.signature(), visit.signature);
-            assert!(owc_store::signed_visit(one, [0; 32]).is_err());
-            assert!(owc_store::signed_visit(&bytes, visit.capture_id).is_err());
-            assert!(owc_store::signed_visit(&one[..one.len() - 1], visit.capture_id).is_err());
-            crawls.push(visit.record.crawl);
+            let signed = owc_store::signed_capture(one, capture.capture_id)?;
+            assert_eq!(signed.record(), &capture.record);
+            assert_eq!(*signed.signature(), capture.signature);
+            assert!(owc_store::signed_capture(one, [0; 32]).is_err());
+            assert!(owc_store::signed_capture(&bytes, capture.capture_id).is_err());
+            assert!(owc_store::signed_capture(&one[..one.len() - 1], capture.capture_id).is_err());
+            crawls.push(capture.record.crawl);
             Ok(())
         })
         .unwrap();
@@ -497,7 +497,8 @@ fn a_stray_file_beside_the_parts_does_not_stop_the_store() {
 }
 
 #[test]
-fn truncating_a_confirmed_visit_or_corrupting_the_checkpoint_does_not_look_like_an_interruption() {
+fn truncating_a_confirmed_capture_or_corrupting_the_checkpoint_does_not_look_like_an_interruption()
+{
     let dir = test_peer::folder().unwrap();
     let mut store = Store::open(dir.path()).unwrap();
     record_pages(&mut store, &[("/a", 2), ("/b", 2)]);
@@ -610,7 +611,7 @@ fn an_open_file_numbered_from_zero_is_refused_not_crashed_on() {
 }
 
 #[test]
-fn a_failed_checkpoint_never_publishes_a_complete_but_unconfirmed_visit() {
+fn a_failed_checkpoint_never_publishes_a_complete_but_unconfirmed_capture() {
     let dir = test_peer::folder().unwrap();
     let mut store = Store::open(dir.path()).unwrap();
     record_pages(&mut store, &[("/a", 2)]);
@@ -633,13 +634,13 @@ fn a_failed_checkpoint_never_publishes_a_complete_but_unconfirmed_visit() {
 }
 
 #[test]
-fn only_the_original_signed_visit_can_be_replayed_after_a_restart() {
+fn only_the_original_signed_capture_can_be_replayed_after_a_restart() {
     use owc_store::SignedCapture;
     let a = test_peer::folder().unwrap();
     let b = test_peer::folder().unwrap();
     let fetcher = Store::open(a.path()).unwrap();
     let mut receiver = Store::open(b.path()).unwrap();
-    let visit = |at| {
+    let capture = |at| {
         let mut record = CaptureRecord::new("https://example.com/terms", at, "crawl-1");
         record.http_status = Some(200);
         record.fetch_country = Some(("FI".into(), "operator".into()));
@@ -647,7 +648,7 @@ fn only_the_original_signed_visit_can_be_replayed_after_a_restart() {
             .prepare(record, Some(b"terms"), Some(b"terms"))
             .unwrap()
     };
-    let first = visit(1);
+    let first = capture(1);
     let decode = |peer, signature, body: &'static [u8]| {
         SignedCapture::from_peer(peer, first.encoded().into(), signature, body.into(), None)
     };
@@ -669,7 +670,7 @@ fn only_the_original_signed_visit_can_be_replayed_after_a_restart() {
     drop(receiver);
     let mut receiver = Store::open(b.path()).unwrap();
     assert_eq!(receiver.receive("example.com", &original).unwrap(), 0);
-    assert!(receiver.receive("example.com", &visit(2)).unwrap() > 0);
+    assert!(receiver.receive("example.com", &capture(2)).unwrap() > 0);
     assert_eq!(receiver.receive("example.com", &original).unwrap(), 0);
     assert_eq!(receiver.verify().unwrap(), 2);
     let captures = receiver.captures(&part).unwrap();
@@ -684,7 +685,7 @@ fn only_the_original_signed_visit_can_be_replayed_after_a_restart() {
     assert!(receiver.receive("example.com", &original).is_err());
     assert!(
         receiver
-            .has_received("example.com", fetcher.peer(), visit(2).id())
+            .has_received("example.com", fetcher.peer(), capture(2).id())
             .unwrap()
     );
     assert!(receiver.verify().is_err());
@@ -700,8 +701,8 @@ fn receiving_many_sites_does_not_keep_a_file_open_for_each_site() {
     for n in 0..64 {
         let site = format!("company{n}.test");
         let record = CaptureRecord::new(&format!("https://{site}/terms"), n, "terms");
-        let visit = fetcher.prepare(record, None, None).unwrap();
-        receiver.receive(&site, &visit).unwrap();
+        let capture = fetcher.prepare(record, None, None).unwrap();
+        receiver.receive(&site, &capture).unwrap();
     }
     let open_parts = || {
         fs::read_dir("/proc/self/fd")
@@ -721,26 +722,29 @@ fn receiving_many_sites_does_not_keep_a_file_open_for_each_site() {
 fn local_sql_offsets_follow_the_signed_original_across_reordering_and_sealing() {
     let dir = test_peer::folder().unwrap();
     let mut store = Store::open(dir.path()).unwrap();
-    let mut visits = Vec::new();
+    let mut captures = Vec::new();
     for n in 1..=3 {
         let mut record = CaptureRecord::new("https://example.com/terms", n, "r1");
         record.http_status = Some(200);
         let body = [n as u8; 512];
-        let mut visit = store.prepare(record, Some(&body), Some(&body)).unwrap();
-        store.original(&part(), &mut visit).unwrap();
-        visits.push(visit);
+        let mut capture = store.prepare(record, Some(&body), Some(&body)).unwrap();
+        store.original(&part(), &mut capture).unwrap();
+        captures.push(capture);
     }
-    store.keep_rows(&part(), &visits[2]).unwrap();
+    store.keep_rows(&part(), &captures[2]).unwrap();
     store.seal().unwrap();
-    store.keep_rows(&part(), &visits[0]).unwrap();
+    store.keep_rows(&part(), &captures[0]).unwrap();
     drop(store);
     let mut store = Store::open(dir.path()).unwrap();
-    assert_eq!(store.keep_rows(&part(), &visits[2]).unwrap().input_bytes, 0);
+    assert_eq!(
+        store.keep_rows(&part(), &captures[2]).unwrap().input_bytes,
+        0
+    );
     assert_eq!(store.verify().unwrap(), 3);
     let rows = store.captures(&part()).unwrap();
     assert_eq!(rows.len(), 2);
     for (row, n) in rows.iter().zip([3, 1]) {
-        assert_eq!(row.capture_id, visits[n - 1].id());
+        assert_eq!(row.capture_id, captures[n - 1].id());
         assert_eq!(row.document.as_deref(), Some([n as u8; 512].as_slice()));
     }
     let path = &files(dir.path(), "open-")[0];
@@ -752,7 +756,7 @@ fn local_sql_offsets_follow_the_signed_original_across_reordering_and_sealing() 
 }
 
 #[test]
-fn a_stale_replay_check_cannot_duplicate_a_visit_or_stop_the_next_archive() {
+fn a_stale_replay_check_cannot_duplicate_a_capture_or_stop_the_next_archive() {
     let dir = test_peer::folder().unwrap();
     let mut store = Store::open(dir.path()).unwrap();
     let mut first = store
@@ -806,7 +810,7 @@ fn a_stale_replay_check_cannot_duplicate_a_visit_or_stop_the_next_archive() {
 fn a_local_write_after_restart_cannot_hide_a_later_dated_remote_original_from_replay_checks() {
     let dir = test_peer::folder().unwrap();
     let partner = test_peer::folder().unwrap();
-    let visit = |store: &Store, at| {
+    let capture = |store: &Store, at| {
         store
             .prepare(
                 CaptureRecord::new("https://example.com/terms", at, "r1"),
@@ -815,12 +819,12 @@ fn a_local_write_after_restart_cannot_hide_a_later_dated_remote_original_from_re
             )
             .unwrap()
     };
-    let remote = visit(&Store::open(partner.path()).unwrap(), 2);
+    let remote = capture(&Store::open(partner.path()).unwrap(), 2);
     let mut store = Store::open(dir.path()).unwrap();
     assert!(store.receive("example.com", &remote).unwrap() > 0);
     drop(store);
     let mut store = Store::open(dir.path()).unwrap();
-    let mut local = visit(&store, 1);
+    let mut local = capture(&store, 1);
     store.original(&part(), &mut local).unwrap();
     assert_eq!(store.receive("example.com", &remote).unwrap(), 0);
     assert_eq!(store.verify().unwrap(), 2);

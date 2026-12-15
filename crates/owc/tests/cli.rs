@@ -292,7 +292,7 @@ async fn doctor_reports_a_recovered_peer_healthy_and_names_each_damaged_file() {
     let (healthy, text, json) = doctor(data).await;
     assert!(healthy, "{text}");
     assert!(
-        text.contains("verified 2 signed visits and their bodies"),
+        text.contains("verified 2 signed captures and their bodies"),
         "{text}"
     );
     assert!(text.ends_with("healthy\n"), "{text}");
@@ -312,7 +312,7 @@ async fn doctor_reports_a_recovered_peer_healthy_and_names_each_damaged_file() {
         settled(json),
         settled(serde_json::to_value(&report).unwrap())
     );
-    assert_eq!(report.visits, 2);
+    assert_eq!(report.captures, 2);
     assert!(report.databases >= 1);
     let sealed = report
         .sealed

@@ -20,49 +20,50 @@ pub(crate) async fn examine(
     };
     let files = Arc::clone(&replication);
     let dir = replication.dir().to_owned();
-    let (visits, sql_parts, sealed, databases, problems) = tokio::task::spawn_blocking(move || {
-        let _one = one;
-        let mut problems = Vec::new();
-        let visits = visits(&store, &mut problems);
-        let sql_parts = {
-            let _reading = readers.enter();
-            match owc_store::snapshot(&dir) {
-                Ok(parts) => parts.len() as u64,
-                Err(error) => {
-                    problems.push(damaged(&dir.join("parts"), error));
-                    0
+    let (captures, sql_parts, sealed, databases, problems) =
+        tokio::task::spawn_blocking(move || {
+            let _one = one;
+            let mut problems = Vec::new();
+            let captures = captures(&store, &mut problems);
+            let sql_parts = {
+                let _reading = readers.enter();
+                match owc_store::snapshot(&dir) {
+                    Ok(parts) => parts.len() as u64,
+                    Err(error) => {
+                        problems.push(damaged(&dir.join("parts"), error));
+                        0
+                    }
                 }
-            }
-        };
-        let mut sealed = files
-            .sealed_archives(&mut problems)
-            .map_err(|error| format!("listing sealed archives: {error:#}"))?;
-        sealed.extend(
-            files
-                .sealed_parts(&mut problems)
-                .map_err(|error| format!("listing sealed parsed files: {error:#}"))?,
-        );
-        let databases = files
-            .check_databases(&mut problems)
-            .map_err(|error| format!("checking SQLite files: {error:#}"))?;
-        Ok::<_, String>((visits, sql_parts, sealed, databases, problems))
-    })
-    .await
-    .map_err(|error| error.to_string())??;
+            };
+            let mut sealed = files
+                .sealed_archives(&mut problems)
+                .map_err(|error| format!("listing sealed archives: {error:#}"))?;
+            sealed.extend(
+                files
+                    .sealed_parts(&mut problems)
+                    .map_err(|error| format!("listing sealed parsed files: {error:#}"))?,
+            );
+            let databases = files
+                .check_databases(&mut problems)
+                .map_err(|error| format!("checking SQLite files: {error:#}"))?;
+            Ok::<_, String>((captures, sql_parts, sealed, databases, problems))
+        })
+        .await
+        .map_err(|error| error.to_string())??;
     report.databases = databases;
-    report.visits = visits;
+    report.captures = captures;
     report.sql_parts = sql_parts;
     report.sealed = sealed;
     report.problems = problems;
     Ok(report)
 }
 
-fn visits(store: &CrawlStore, problems: &mut Vec<Problem>) -> u64 {
+fn captures(store: &CrawlStore, problems: &mut Vec<Problem>) -> u64 {
     let checks = match store.with_store(|store| store.part_checks()) {
         Ok(checks) => checks,
         Err(error) => {
             problems.push(Problem {
-                what: "signed visits".into(),
+                what: "signed captures".into(),
                 detail: error.to_string(),
                 next: crate::replication::health::KEEP.into(),
             });
@@ -80,7 +81,7 @@ fn visits(store: &CrawlStore, problems: &mut Vec<Problem>) -> u64 {
         match result {
             Ok(n) => count += n,
             Err(error) => problems.push(Problem {
-                what: format!("visits of {}", check.part()),
+                what: format!("captures of {}", check.part()),
                 detail: error.to_string(),
                 next: crate::replication::health::KEEP.into(),
             }),

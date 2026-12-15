@@ -37,7 +37,7 @@ pub enum Archive {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-pub struct Visit {
+pub struct CaptureReport {
     pub crawl: String,
     pub attempt: u64,
     pub address: Url,
@@ -54,7 +54,7 @@ pub struct Visit {
 
 #[derive(Debug)]
 pub struct ResultPage {
-    pub visit: Visit,
+    pub capture: CaptureReport,
     pub(crate) links: Vec<u8>,
 }
 
@@ -68,7 +68,7 @@ pub struct Pull {
 
 impl ResultPage {
     pub fn encode(&self) -> Result<Vec<u8>> {
-        let mut bytes = serde_json::to_vec(&self.visit)?;
+        let mut bytes = serde_json::to_vec(&self.capture)?;
         bytes.push(b'\n');
         bytes.extend_from_slice(&self.links);
         ensure!(bytes.len() <= MAX_REPORT, "crawl report too large");
@@ -81,41 +81,41 @@ impl ResultPage {
             .iter()
             .position(|b| *b == b'\n')
             .ok_or_else(|| anyhow::anyhow!("incomplete crawl report"))?;
-        let visit: Visit = serde_json::from_slice(&bytes[..split])?;
-        if let Archive::Failed(reason) = &visit.archive {
+        let capture: CaptureReport = serde_json::from_slice(&bytes[..split])?;
+        if let Archive::Failed(reason) = &capture.archive {
             ensure!(reason.len() <= 4096 && !reason.contains(char::is_control));
         }
-        ensure!(visit.flag.as_ref().is_none_or(|s| matches!(
+        ensure!(capture.flag.as_ref().is_none_or(|s| matches!(
             s.as_str(),
             "refused" | "network_error" | "document_too_large" | "not_text" | "http_error"
         )));
         ensure!(
-            visit.status.is_some_and(|n| (100..=999).contains(&n))
-                || (visit.status.is_none() && visit.flag.is_some())
+            capture.status.is_some_and(|n| (100..=999).contains(&n))
+                || (capture.status.is_none() && capture.flag.is_some())
         );
         Ok(Self {
-            visit,
+            capture,
             links: bytes[split + 1..].to_vec(),
         })
     }
 
     pub fn from_helper(bytes: &[u8]) -> Result<Self> {
         let mut page = Self::decode(bytes)?;
-        ensure!(page.visit.id.is_some() && !matches!(page.visit.archive, Archive::NotKept));
-        ensure!(i64::try_from(page.visit.attempt).is_ok());
+        ensure!(page.capture.id.is_some() && !matches!(page.capture.archive, Archive::NotKept));
+        ensure!(i64::try_from(page.capture.attempt).is_ok());
         if let Err(problem) = page.candidates(|_, _| Ok(())) {
-            if matches!(page.visit.archive, Archive::Confirmed(_)) {
+            if matches!(page.capture.archive, Archive::Confirmed(_)) {
                 return Err(problem);
             }
-            page.visit.truncated = true;
-            page.visit.count = 0;
+            page.capture.truncated = true;
+            page.capture.count = 0;
             page.links.clear();
         }
         Ok(page)
     }
 
     pub(crate) fn new(
-        mut visit: Visit,
+        mut capture: CaptureReport,
         pattern: &Pattern,
         links: impl Iterator<Item = (Url, bool)>,
     ) -> Result<Self> {
@@ -127,20 +127,20 @@ impl ResultPage {
                 continue;
             }
             if linked.as_str().len() > MAX_URL {
-                visit.truncated = true;
+                capture.truncated = true;
                 continue;
             }
             if !seen.insert((address, jump)) {
                 continue;
             }
             if seen.len() > MAX_COUNT || lines.len() + linked.as_str().len() + 2 > MAX_LINKS {
-                visit.truncated = true;
+                capture.truncated = true;
                 break;
             }
             writeln!(lines, "{}{linked}", if jump { '>' } else { '+' })?;
         }
         let links = loop {
-            visit.count = lines.iter().filter(|&&b| b == b'\n').count();
+            capture.count = lines.iter().filter(|&&b| b == b'\n').count();
             if lines.is_empty() {
                 break Vec::new();
             }
@@ -150,16 +150,16 @@ impl ResultPage {
             if compressed.len() <= MAX_REPORT - 2 * MAX_URL {
                 break compressed;
             }
-            visit.truncated = true;
+            capture.truncated = true;
             let half = &lines[..lines.len() / 2];
             lines.truncate(half.iter().rposition(|&b| b == b'\n').map_or(0, |n| n + 1));
         };
-        Ok(Self { visit, links })
+        Ok(Self { capture, links })
     }
 
     pub(crate) fn candidates(&self, mut take: impl FnMut(Url, bool) -> Result<()>) -> Result<()> {
-        ensure!(self.visit.count <= MAX_COUNT);
-        if self.visit.count == 0 {
+        ensure!(self.capture.count <= MAX_COUNT);
+        if self.capture.count == 0 {
             ensure!(self.links.is_empty());
             return Ok(());
         }
@@ -170,13 +170,13 @@ impl ResultPage {
         let mut count = 0;
         for line in std::str::from_utf8(&data)?.lines() {
             count += 1;
-            ensure!(count <= self.visit.count);
+            ensure!(count <= self.capture.count);
             let jump = line.starts_with('>');
             ensure!(jump || line.starts_with('+'));
             ensure!(line.len() <= MAX_URL + 1, "candidate URL too long");
             take(Url::parse(&line[1..])?, jump)?;
         }
-        ensure!(count == self.visit.count, "incomplete crawl report");
+        ensure!(count == self.capture.count, "incomplete crawl report");
         Ok(())
     }
 }

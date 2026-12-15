@@ -105,7 +105,7 @@ pub(crate) fn pending(dir: &Path) -> Result<bool> {
 
 #[derive(Default, Debug)]
 pub(super) struct Batch {
-    pub visits: usize,
+    pub captures: usize,
     pub confirmed: usize,
     pub accepted: usize,
     pub complete: bool,
@@ -125,7 +125,7 @@ impl Retry {
 
     fn checked(&mut self, now: Instant, batch: Option<&Batch>) {
         if let Some(batch) = batch {
-            if batch.accepted > 0 || batch.confirmed == batch.visits {
+            if batch.accepted > 0 || batch.confirmed == batch.captures {
                 *self = Self::default();
                 return;
             }
@@ -148,7 +148,7 @@ fn a_stalled_pass_yields_the_claim_without_delaying_the_next_batch_or_new_work()
     let mut retry = Retry::default();
     let now = Instant::now();
     let mut batch = Batch {
-        visits: 128,
+        captures: 128,
         confirmed: 127,
         ..Default::default()
     };
@@ -177,7 +177,7 @@ struct Pointer {
 
 impl Pointer {
     fn end(self) -> Result<u64> {
-        ensure!((1..=owc_store::MAX_VISIT).contains(&self.length));
+        ensure!((1..=owc_store::MAX_CAPTURE).contains(&self.length));
         let end = self
             .start
             .checked_add(self.length)
@@ -207,7 +207,7 @@ fn scan(
         let site = Url::parse(&record.url)
             .ok()
             .and_then(|url| owc_fetcher::site(&url))
-            .context("missing site for archived visit")
+            .context("missing site for archived capture")
             .map_err(std::io::Error::other)?;
         let group = sites.entry(site).or_insert_with(|| Site {
             keys: Vec::new(),
@@ -306,12 +306,12 @@ impl Replication {
             if result.unresolved {
                 continue;
             }
-            let id = *key.visit.unwrap().1;
+            let id = *key.capture.unwrap().1;
             let mut line = Line::new("index_repair")
                 .text("capture_id", owc_store::hex(&id))
                 .text("segment", pointer.segment.hash)
                 .number("parser", PARSER_VERSION.into());
-            let memory = (pointer.length + owc_store::MAX_VISIT).saturating_add(document);
+            let memory = (pointer.length + owc_store::MAX_CAPTURE).saturating_add(document);
             if !self.building(memory) {
                 logs.write(
                     line.text("outcome", "pending")
@@ -320,7 +320,9 @@ impl Replication {
                 continue;
             }
             let capture = self
-                .local_bytes(pointer, move |warc| Ok(owc_store::signed_visit(&warc, id)?))
+                .local_bytes(pointer, move |warc| {
+                    Ok(owc_store::signed_capture(&warc, id)?)
+                })
                 .await?;
             let job = Live::new(&capture);
             let bytes = job.space(capture.encoded().len(), capture.body().len())?;
@@ -328,7 +330,7 @@ impl Replication {
             if !self.building(bytes) {
                 logs.write(
                     line.text("outcome", "pending")
-                        .text("problem", "not offering enough memory to forward visit"),
+                        .text("problem", "not offering enough memory to forward capture"),
                 );
                 continue;
             }
@@ -340,7 +342,7 @@ impl Replication {
                 source: Source::Sealed,
             };
             let (writer, outcome) = self
-                .place_visit(&choices, &capture, job, bytes, placement)
+                .place_capture(&choices, &capture, job, bytes, placement)
                 .await;
             if let Some(peer) = writer {
                 line = line.text("peer", peer);
@@ -429,7 +431,7 @@ impl Replication {
         let start = checkpoint.next;
         let sources = checkpoint.sources.entry(start).or_default();
         for (site, group) in sites {
-            batch.visits += group.keys.len();
+            batch.captures += group.keys.len();
             let known = sources.entry(site.clone()).or_default();
             if let Err(error) = self
                 .check_site(&roots, &site, group, known, &mut batch, logs)
@@ -441,7 +443,7 @@ impl Replication {
                 sources.remove(&site);
             }
         }
-        let ready = batch.visits == batch.confirmed;
+        let ready = batch.captures == batch.confirmed;
         if ready || sources.is_empty() {
             checkpoint.sources.remove(&start);
         }
@@ -453,7 +455,7 @@ impl Replication {
             Line::new("index_check")
                 .text("segment", segment.hash)
                 .number("parser", PARSER_VERSION.into())
-                .number("checked", batch.visits as u64)
+                .number("checked", batch.captures as u64)
                 .number("confirmed", batch.confirmed as u64)
                 .number("accepted", batch.accepted as u64)
                 .text(

@@ -12,10 +12,10 @@ use url::Url;
 
 use crate::disk::{make_dirs, sync_dir};
 use crate::record::sha256;
-use crate::rows_folder::{ids_of, parse_visit, stopped};
+use crate::rows_folder::{ids_of, parse_capture, stopped};
 use crate::segment::Archive;
 use crate::store::corrupt;
-use crate::streams::{Streams, legacy_files, resume};
+use crate::streams::{CAPTURE_FILE, Streams, legacy_files, resume};
 use crate::{Part, RowsFile, RowsFormat, RowsPolicy, RowsTable, Stored, hex, read_rows_batches};
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Encode, Decode)]
@@ -29,11 +29,11 @@ pub struct Key {
     #[n(3)]
     pub url: String,
     #[n(4)]
-    pub visit: Option<(i64, ByteArray<32>)>,
+    pub capture: Option<(i64, ByteArray<32>)>,
 }
 
 impl Key {
-    pub fn new(address: &str, visit: Option<(i64, [u8; 32])>) -> io::Result<Self> {
+    pub fn new(address: &str, capture: Option<(i64, [u8; 32])>) -> io::Result<Self> {
         let url = Url::parse(address).map_err(io::Error::other)?;
         Ok(Self {
             host: url
@@ -45,13 +45,13 @@ impl Key {
             path: url.path().into(),
             query: url.query().map(String::from),
             url: address.into(),
-            visit: visit.map(|(at, id)| (at, id.into())),
+            capture: capture.map(|(at, id)| (at, id.into())),
         })
     }
 }
 
 #[derive(Encode, Decode)]
-struct Visit {
+struct Capture {
     #[n(0)]
     key: Key,
     #[n(1)]
@@ -60,7 +60,7 @@ struct Visit {
     document: bool,
 }
 
-impl Visit {
+impl Capture {
     fn new(row: &Stored) -> io::Result<Self> {
         Ok(Self {
             key: Key::new(
@@ -74,20 +74,20 @@ impl Visit {
 
     fn id(&self) -> io::Result<String> {
         self.key
-            .visit
+            .capture
             .as_ref()
             .map(|(_, id)| hex(id.as_slice()))
             .ok_or_else(|| corrupt("missing capture id".into()))
     }
 }
 
-fn boundary(visits: &mut [&Visit]) -> io::Result<Key> {
-    visits.sort_unstable_by_key(|v| &v.key);
-    let history = visits[0].key.url == visits[visits.len() - 1].key.url;
-    let total = visits.iter().map(|v| v.bytes).sum::<u64>();
+fn boundary(captures: &mut [&Capture]) -> io::Result<Key> {
+    captures.sort_unstable_by_key(|v| &v.key);
+    let history = captures[0].key.url == captures[captures.len() - 1].key.url;
+    let total = captures.iter().map(|v| v.bytes).sum::<u64>();
     let mut left = 0;
     let mut best = None;
-    for pair in visits.windows(2) {
+    for pair in captures.windows(2) {
         left += pair[0].bytes;
         if pair[0].key == pair[1].key {
             return Err(corrupt("duplicate capture in parsed index".into()));
@@ -100,11 +100,11 @@ fn boundary(visits: &mut [&Visit]) -> io::Result<Key> {
         }
     }
     let mut key = best
-        .ok_or_else(|| corrupt("no distinct visits to split".into()))?
+        .ok_or_else(|| corrupt("no distinct captures to split".into()))?
         .1
         .clone();
     if !history {
-        key.visit = None;
+        key.capture = None;
     }
     Ok(key)
 }
@@ -124,17 +124,17 @@ pub(crate) struct Summary {
 impl Summary {
     fn extend<'a>(
         prior: Option<Self>,
-        visits: impl Iterator<Item = &'a Visit>,
+        captures: impl Iterator<Item = &'a Capture>,
     ) -> io::Result<Self> {
         let mut digest = blake3::Hasher::new();
         let mut summary = prior;
         if let Some(previous) = &summary {
             digest.update(previous.digest.as_slice());
         }
-        for visit in visits {
-            let key = &visit.key;
+        for capture in captures {
+            let key = &capture.key;
             let (_, id) = key
-                .visit
+                .capture
                 .ok_or_else(|| corrupt("missing capture id".into()))?;
             digest.update(id.as_slice());
             let current = summary.get_or_insert_with(|| Self {
@@ -191,17 +191,18 @@ impl Piece {
         Ok(files)
     }
 
-    fn visits(&self, root: &Path) -> io::Result<Vec<Visit>> {
+    fn captures(&self, root: &Path) -> io::Result<Vec<Capture>> {
         let folder = self.folder(root);
-        let path = folder.join("visits");
-        let visits: Vec<Visit> = minicbor::decode(&checked(&path)?).map_err(|_| damaged(&path))?;
-        if visits.len() != self.count {
+        let path = folder.join(CAPTURE_FILE);
+        let captures: Vec<Capture> =
+            minicbor::decode(&checked(&path)?).map_err(|_| damaged(&path))?;
+        if captures.len() != self.count {
             return Err(corrupt(format!(
-                "wrong visit count in {}",
+                "wrong capture count in {}",
                 folder.display()
             )));
         }
-        Ok(visits)
+        Ok(captures)
     }
 }
 
@@ -350,7 +351,7 @@ impl Index {
         self.origin = Some((*owc_keys::load(dir)?.public().as_bytes()).into());
         if self.next != 0 {
             for piece in self.ranges.iter_mut().flat_map(|r| &mut r.pieces) {
-                piece.summary = Some(Summary::extend(None, piece.visits(&self.root)?.iter())?);
+                piece.summary = Some(Summary::extend(None, piece.captures(&self.root)?.iter())?);
             }
             self.publish()?;
         }
@@ -361,31 +362,31 @@ impl Index {
         &self,
         mut take: impl FnMut([u8; 32]) -> io::Result<()>,
     ) -> io::Result<()> {
-        let mut record = |visit: Visit| {
-            let (_, id) = visit
+        let mut record = |capture: Capture| {
+            let (_, id) = capture
                 .key
-                .visit
+                .capture
                 .ok_or_else(|| corrupt("missing capture id".into()))?;
             take(*id)
         };
         for range in &self.ranges {
             range.check_files(&self.root)?;
             for piece in &range.pieces {
-                let visits = piece.visits(&self.root)?;
-                let summary = Summary::extend(None, visits.iter())?;
+                let captures = piece.captures(&self.root)?;
+                let summary = Summary::extend(None, captures.iter())?;
                 if piece
                     .summary
                     .as_ref()
                     .is_none_or(|s| s.digest != summary.digest)
                 {
-                    return Err(damaged(&piece.folder(&self.root).join("visits")));
+                    return Err(damaged(&piece.folder(&self.root).join(CAPTURE_FILE)));
                 }
-                for visit in visits {
-                    record(visit)?;
+                for capture in captures {
+                    record(capture)?;
                 }
             }
             if let Some(streams) = &range.streams {
-                streams.each_visit(&streams.folder(&self.root), |_, visit| record(visit))?;
+                streams.each_capture(&streams.folder(&self.root), |_, capture| record(capture))?;
             }
         }
         Ok(())
@@ -472,7 +473,7 @@ impl Index {
                 let folder = self.root.join(id.to_string());
                 match fs::create_dir(&folder) {
                     Ok(()) => {
-                        File::create_new(folder.join("visits"))?;
+                        File::create_new(folder.join(CAPTURE_FILE))?;
                         range.streams = Some(Streams::new(id));
                         break;
                     }
@@ -508,13 +509,13 @@ impl Index {
     ) -> io::Result<()> {
         self.prepare()?;
         let through = row.sequence;
-        let mut visit = Visit::new(&row)?;
-        let at = self.route(&visit.key);
+        let mut capture = Capture::new(&row)?;
+        let at = self.route(&capture.key);
         let root = self.root.clone();
         let streams = self.streams(at)?;
         let folder = streams.folder(&root);
-        parse_visit(row, program, stop, |table, batch| {
-            visit.bytes += streams.append(
+        parse_capture(row, program, stop, |table, batch| {
+            capture.bytes += streams.append(
                 &folder,
                 table,
                 &batch,
@@ -523,7 +524,7 @@ impl Index {
             )?;
             Ok(())
         })?;
-        streams.commit(&folder, &[(archive, visit)])?;
+        streams.commit(&folder, &[(archive, capture)])?;
         self.through.insert(archive, through);
         self.publish()
     }
@@ -536,37 +537,37 @@ impl Index {
         stop: &AtomicBool,
     ) -> io::Result<()> {
         self.prepare()?;
-        let visits = rows
+        let captures = rows
             .iter()
-            .map(|row| Ok((archive, Visit::new(row)?)))
+            .map(|row| Ok((archive, Capture::new(row)?)))
             .collect::<io::Result<_>>()?;
-        self.distribute(visits, &legacy_files(source)?, stop)?;
+        self.distribute(captures, &legacy_files(source)?, stop)?;
         self.through.insert(archive, rows.last().unwrap().sequence);
         self.publish()
     }
 
     fn distribute(
         &mut self,
-        visits: Vec<(u64, Visit)>,
+        captures: Vec<(u64, Capture)>,
         files: &[RowsFile],
         stop: &AtomicBool,
     ) -> io::Result<()> {
         let mut groups = BTreeMap::<usize, Vec<_>>::new();
-        for (archive, mut visit) in visits {
-            visit.bytes = 0;
+        for (archive, mut capture) in captures {
+            capture.bytes = 0;
             groups
-                .entry(self.route(&visit.key))
+                .entry(self.route(&capture.key))
                 .or_default()
-                .push((archive, visit));
+                .push((archive, capture));
         }
         let root = self.root.clone();
         let mut wanted = HashMap::new();
         for (&at, group) in &mut groups {
             self.streams(at)?;
-            for (archive, visit) in group {
-                if visit.document
+            for (archive, capture) in group {
+                if capture.document
                     && wanted
-                        .insert(visit.id()?, (at, *archive, &mut visit.bytes, false))
+                        .insert(capture.id()?, (at, *archive, &mut capture.bytes, false))
                         .is_some()
                 {
                     return Err(corrupt("duplicate capture in parsed index".into()));
@@ -617,9 +618,9 @@ impl Index {
         if wanted.values().any(|(_, _, _, seen)| !seen) {
             return Err(corrupt("missing documents in parsed index".into()));
         }
-        for (at, visits) in groups {
+        for (at, captures) in groups {
             let streams = self.streams(at)?;
-            streams.commit(&streams.folder(&root), &visits)?;
+            streams.commit(&streams.folder(&root), &captures)?;
         }
         Ok(())
     }
@@ -661,12 +662,12 @@ impl Index {
                 return Err(stopped());
             }
             let range = self.ranges.remove(at);
-            let mut visits = Vec::new();
+            let mut captures = Vec::new();
             let mut files = Vec::new();
             for piece in range.pieces {
-                visits.extend(
+                captures.extend(
                     piece
-                        .visits(&self.root)?
+                        .captures(&self.root)?
                         .into_iter()
                         .map(|v| (piece.archive, v)),
                 );
@@ -675,8 +676,8 @@ impl Index {
             }
             if let Some(streams) = range.streams {
                 let folder = streams.folder(&self.root);
-                streams.each_visit(&folder, |archive, visit| {
-                    visits.push((archive, visit));
+                streams.each_capture(&folder, |archive, capture| {
+                    captures.push((archive, capture));
                     Ok(())
                 })?;
                 for file in &streams.files {
@@ -684,7 +685,7 @@ impl Index {
                 }
                 retired.push(folder);
             }
-            let cut = boundary(&mut visits.iter().map(|(_, v)| v).collect::<Vec<_>>())?;
+            let cut = boundary(&mut captures.iter().map(|(_, v)| v).collect::<Vec<_>>())?;
             self.ranges.splice(
                 at..at,
                 [
@@ -698,7 +699,7 @@ impl Index {
                     },
                 ],
             );
-            self.distribute(visits, &files, stop)?;
+            self.distribute(captures, &files, stop)?;
             for range in &mut self.ranges[at..at + 2] {
                 if let Some(streams) = &mut range.streams {
                     streams.seal(&self.root, policy, stop, &mut retired)?;
@@ -713,30 +714,30 @@ impl Index {
 }
 
 impl Streams {
-    fn commit(&mut self, folder: &Path, visits: &[(u64, Visit)]) -> io::Result<()> {
+    fn commit(&mut self, folder: &Path, captures: &[(u64, Capture)]) -> io::Result<()> {
         self.summary = Some(Summary::extend(
             self.summary.take(),
-            visits.iter().map(|(_, visit)| visit),
+            captures.iter().map(|(_, capture)| capture),
         )?);
-        let bytes = minicbor::to_vec(visits).map_err(io::Error::other)?;
-        let mut file = resume(&folder.join("visits"), self.visit_bytes)?;
+        let bytes = minicbor::to_vec(captures).map_err(io::Error::other)?;
+        let mut file = resume(&folder.join(CAPTURE_FILE), self.capture_bytes)?;
         file.write_all(&bytes)?;
         file.write_all(&sha256(&bytes))?;
         file.sync_all()?;
-        self.visit_bytes += bytes.len() as u64 + 32;
-        self.count += visits.len();
+        self.capture_bytes += bytes.len() as u64 + 32;
+        self.count += captures.len();
         self.sync(folder)
     }
 
-    fn each_visit(
+    fn each_capture(
         &self,
         folder: &Path,
-        mut take: impl FnMut(u64, Visit) -> io::Result<()>,
+        mut take: impl FnMut(u64, Capture) -> io::Result<()>,
     ) -> io::Result<()> {
-        let path = folder.join("visits");
+        let path = folder.join(CAPTURE_FILE);
         let mut data = Vec::new();
         File::open(&path)?
-            .take(self.visit_bytes)
+            .take(self.capture_bytes)
             .read_to_end(&mut data)?;
         let error = || damaged(&path);
         let mut decoder = minicbor::Decoder::new(&data);
@@ -744,7 +745,7 @@ impl Streams {
         let mut digest: Option<[u8; 32]> = None;
         while decoder.position() < data.len() {
             let start = decoder.position();
-            let batch: Vec<(u64, Visit)> = decoder.decode().map_err(|_| error())?;
+            let batch: Vec<(u64, Capture)> = decoder.decode().map_err(|_| error())?;
             let end = decoder.position();
             if data.get(end..end + 32) != Some(&sha256(&data[start..end])) {
                 return Err(error());
@@ -755,15 +756,15 @@ impl Streams {
             if let Some(previous) = digest {
                 hash.update(&previous);
             }
-            for (archive, visit) in batch {
-                let (_, id) = visit.key.visit.ok_or_else(error)?;
+            for (archive, capture) in batch {
+                let (_, id) = capture.key.capture.ok_or_else(error)?;
                 hash.update(id.as_slice());
-                take(archive, visit)?;
+                take(archive, capture)?;
             }
             digest = Some(*hash.finalize().as_bytes());
         }
         if count != self.count
-            || data.len() as u64 != self.visit_bytes
+            || data.len() as u64 != self.capture_bytes
             || digest != self.summary.as_ref().map(|s| *s.digest)
         {
             return Err(error());
@@ -791,7 +792,7 @@ pub struct ParsedRange {
     #[n(5)]
     pub bytes: u64,
     #[n(6)]
-    pub visits: u64,
+    pub captures: u64,
 }
 
 pub struct Published {
@@ -866,10 +867,10 @@ impl Index {
                 last: last.clone(),
                 sites,
                 bytes: range.bytes(),
-                visits: range.count() as u64,
+                captures: range.count() as u64,
             });
         }
-        if ranges.iter().map(|r| r.visits).sum::<u64>() != ready {
+        if ranges.iter().map(|r| r.captures).sum::<u64>() != ready {
             return Err(corrupt(format!("wrong parsed coverage for {part}")));
         }
         Ok(Published {

@@ -12,10 +12,10 @@ const conditions = {
 };
 export type Outcome = keyof typeof conditions;
 export const outcomes = Object.keys(conditions) as Outcome[];
-export type VisitFilters = { outcome: Outcome | ""; flagged: boolean };
+export type CaptureFilters = { outcome: Outcome | ""; flagged: boolean };
 export const previewSize = 15;
 
-export function visitsSql(id: string, { outcome, flagged }: VisitFilters, preview = false) {
+export function capturesSql(id: string, { outcome, flagged }: CaptureFilters, preview = false) {
   const where = [`crawl = ${quote(id)}`];
   if (outcome) where.push(conditions[outcome]);
   if (flagged) where.push("flagged");
@@ -31,11 +31,11 @@ const maxGroups = 8192;
 
 export function activitySql(id: string) {
   const counts = ["flagged", ...Object.values(conditions)].map((test) => `count(CASE WHEN ${test} THEN 1 END)`);
-  return `WITH visits AS (
+  return `WITH timed AS (
   SELECT peer, fleet_id, flagged, http_status, CAST(date_part('epoch', observed_at) * 1000 AS BIGINT) AS ms
   FROM captures WHERE crawl = ${quote(id)}
 ), span AS (
-  SELECT *, min(ms) OVER () AS first_ms, max(ms) OVER () AS last_ms FROM visits
+  SELECT *, min(ms) OVER () AS first_ms, max(ms) OVER () AS last_ms FROM timed
 )
 SELECT first_ms, last_ms, (ms - first_ms) / ((last_ms - first_ms) / ${intervals} + 1) AS bucket,
        peer, fleet_id, count(*), ${counts.join(",\n       ")}
@@ -43,9 +43,9 @@ FROM span GROUP BY first_ms, last_ms, bucket, peer, fleet_id
 LIMIT ${maxGroups + 1}`;
 }
 
-export type Fetcher = { peer: string; fleet: string; visits: number };
+export type Fetcher = { peer: string; fleet: string; captures: number };
 function contributions() {
-  return { visits: 0, peers: new Map<string, Fetcher>() };
+  return { captures: 0, peers: new Map<string, Fetcher>() };
 }
 
 export function activity(rows: Value[][]) {
@@ -60,9 +60,9 @@ export function activity(rows: Value[][]) {
   for (const [, , bucket, id, fleet, n, flags, ...http] of rows) {
     const peer = String(id);
     for (const part of [total, buckets[Number(bucket)]]) {
-      part.visits += Number(n);
-      const visits = (part.peers.get(peer)?.visits ?? 0) + Number(n);
-      part.peers.set(peer, { peer, fleet: String(fleet), visits });
+      part.captures += Number(n);
+      const captures = (part.peers.get(peer)?.captures ?? 0) + Number(n);
+      part.peers.set(peer, { peer, fleet: String(fleet), captures });
     }
     flagged += Number(flags);
     http.forEach((value, index) => { counts[index] += Number(value); });

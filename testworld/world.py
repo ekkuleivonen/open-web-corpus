@@ -603,12 +603,12 @@ class World:
             input=rules,
         )
 
-    def canary_visits(self):
-        visits = {}
+    def canary_requests(self):
+        requests = {}
         for service in [*self.router_services(), *self.peers]:
             printed = run("docker", "logs", self.container(service))
-            visits[service] = [line for line in printed.splitlines() if line.startswith("VISIT ")]
-        return visits
+            requests[service] = [line for line in printed.splitlines() if line.startswith("REQUEST ")]
+        return requests
 
     def events_on(self, peer):
         lines = []

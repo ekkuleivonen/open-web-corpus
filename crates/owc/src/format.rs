@@ -2,7 +2,7 @@ use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use owc_control::{CaptureEvent, CrawlArgs, CrawlReport, DoctorReport, QueryAnswer, Value};
-use owc_crawl::work::Visit;
+use owc_crawl::work::CaptureReport;
 use owc_crawl::{CEILING, CrawlRequest, Pattern, split_scheme};
 use url::Url;
 
@@ -138,7 +138,7 @@ pub fn utc_millis(millis: u64) -> String {
     )
 }
 
-pub fn capture_event(capture: &Visit) -> CaptureEvent {
+pub fn capture_event(capture: &CaptureReport) -> CaptureEvent {
     CaptureEvent {
         observed_at_millis: capture.observed_at_millis,
         http_status: capture.status,
@@ -189,7 +189,7 @@ pub fn doctor_report(report: &DoctorReport) -> String {
         format!("peer {}", report.peer_id),
         format!(
             "verified {} and their bodies",
-            counted(report.visits, "signed visit", "signed visits")
+            counted(report.captures, "signed capture", "signed captures")
         ),
         format!(
             "checked local SQL inputs for {}",

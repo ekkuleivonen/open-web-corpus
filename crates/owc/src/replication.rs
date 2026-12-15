@@ -121,7 +121,7 @@ pub(crate) struct Replication {
     progress: Mutex<maintain::Progress>,
     records_changed: Notify,
     record_round: Mutex<records::Round>,
-    verified_crawls: Mutex<BTreeMap<Hash, owc_control::VisitCoverage>>,
+    verified_crawls: Mutex<BTreeMap<Hash, owc_control::CaptureCoverage>>,
     record_write: tokio::sync::Mutex<()>,
     copies: parsed::Copies,
     sql: sql::Service,

@@ -104,7 +104,7 @@ fn kill_at_random_moments(dir: &Path) {
             seen.push(
                 lines
                     .recv_timeout(Duration::from_secs(10))
-                    .expect("the writer should keep confirming visits"),
+                    .expect("the writer should keep confirming captures"),
             );
         }
         child.kill().unwrap();

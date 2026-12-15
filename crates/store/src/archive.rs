@@ -21,7 +21,7 @@ use crate::segment::Archive;
 use crate::store::{Stored, corrupt};
 
 pub(crate) const MAX_METADATA: u64 = 4 << 20;
-pub const MAX_VISIT: u64 = 3 * MAX_METADATA + MAX_BODY + (1 << 20);
+pub const MAX_CAPTURE: u64 = 3 * MAX_METADATA + MAX_BODY + (1 << 20);
 
 #[derive(Clone, Debug, Encode, Decode)]
 pub(crate) struct Metadata {
@@ -83,7 +83,7 @@ impl Metadata {
     fn decode(bytes: &[u8]) -> io::Result<Self> {
         let meta: Self = minicbor::decode(bytes).map_err(io::Error::other)?;
         if minicbor::to_vec(&meta).map_err(io::Error::other)? != bytes {
-            return Err(corrupt("malformed visit metadata".into()));
+            return Err(corrupt("malformed capture metadata".into()));
         }
         Ok(meta)
     }
@@ -332,7 +332,7 @@ impl Member {
     fn check(self, metadata: &Metadata, record: &CaptureRecord, kind: &str) -> io::Result<Bytes> {
         if self.header != metadata.header(record, kind, self.block.len()) {
             return Err(corrupt(format!(
-                "WARC {kind} does not match its signed visit"
+                "WARC {kind} does not match its signed capture"
             )));
         }
         Ok(self.block)
@@ -367,7 +367,7 @@ fn response_body(
     };
     let sent = Member::read(file, "request")?.check(metadata, record, "request")?;
     if sent != request(record)? {
-        return Err(corrupt("request does not match its signed visit".into()));
+        return Err(corrupt("request does not match its signed capture".into()));
     }
     let mut response = Member::read(file, "response")?.check(metadata, record, "response")?;
     let head = response_head(record)?;
@@ -505,7 +505,7 @@ impl Records {
     }
 
     pub fn read(&mut self) -> io::Result<Option<Stored>> {
-        self.read_visit().map_err(|error| {
+        self.read_capture().map_err(|error| {
             corrupt(format!(
                 "{} at byte {}: {error}",
                 self.archive.path.display(),
@@ -525,7 +525,7 @@ impl Records {
         Ok(())
     }
 
-    fn read_visit(&mut self) -> io::Result<Option<Stored>> {
+    fn read_capture(&mut self) -> io::Result<Option<Stored>> {
         if self.cursor.next > self.archive.name.last {
             self.check_end()?;
             return Ok(None);
@@ -613,7 +613,7 @@ impl Records {
         } else {
             (&self.part, self.cursor.next)
         };
-        let stored = visit(source, Some(expected), self.bodies, limit).map_err(|error| {
+        let stored = read_capture(source, Some(expected), self.bodies, limit).map_err(|error| {
             corrupt(format!(
                 "{} at byte {}: {error}",
                 path.display(),
@@ -621,7 +621,7 @@ impl Records {
             ))
         })?;
         if source.stream_position()? != position.end {
-            return Err(corrupt("wrong compressed visit length".into()));
+            return Err(corrupt("wrong compressed capture length".into()));
         }
         Ok(stored)
     }
@@ -639,20 +639,20 @@ fn metadata(
     let end = reader
         .stream_position()?
         .checked_add(meta.following)
-        .ok_or_else(|| corrupt("visit extends past the archive".into()))?;
+        .ok_or_else(|| corrupt("capture extends past the archive".into()))?;
     if end > limit {
-        return Err(corrupt("visit extends past the archive".into()));
+        return Err(corrupt("capture extends past the archive".into()));
     }
     Ok((meta, record, end))
 }
 
-pub fn signed_visit(bytes: &[u8], id: [u8; 32]) -> io::Result<crate::SignedCapture> {
+pub fn signed_capture(bytes: &[u8], id: [u8; 32]) -> io::Result<crate::SignedCapture> {
     let mut reader = io::Cursor::new(bytes);
     let (meta, record, end) = metadata(&mut reader, None, bytes.len() as u64)?;
     let body = response_body(&mut reader, &meta, &record)?.unwrap_or_default();
     if reader.position() != end || end != bytes.len() as u64 || id != meta.capture_id {
         return Err(corrupt(
-            "range does not contain exactly the requested visit".into(),
+            "range does not contain exactly the requested capture".into(),
         ));
     }
     let peer = EndpointId::from_bytes(&record.peer).map_err(io::Error::other)?;
@@ -666,7 +666,7 @@ pub fn signed_visit(bytes: &[u8], id: [u8; 32]) -> io::Result<crate::SignedCaptu
     )
 }
 
-pub(crate) fn visit(
+pub(crate) fn read_capture(
     reader: &mut (impl BufRead + Seek),
     expected: Option<(&Part, u64)>,
     bodies: Bodies,
@@ -676,7 +676,7 @@ pub(crate) fn visit(
     let document = if bodies.includes(meta.capture_id) {
         let bytes = document(reader, &meta, &record)?;
         if reader.stream_position()? != end {
-            return Err(corrupt("wrong compressed visit length".into()));
+            return Err(corrupt("wrong compressed capture length".into()));
         }
         bytes
     } else {
@@ -709,7 +709,7 @@ pub fn scan_warc(
     }
     reader.seek(SeekFrom::Start(start))?;
     while start < end {
-        let stored = visit(&mut reader, None, bodies, end)?;
+        let stored = read_capture(&mut reader, None, bodies, end)?;
         let next = reader.stream_position()?;
         if !take(stored, start..next)? {
             break;
@@ -726,7 +726,7 @@ mod tests {
     use iroh_base::SecretKey;
 
     #[test]
-    fn signed_visits_must_be_canonical_in_their_own_place_and_signed_by_the_named_peer() {
+    fn signed_captures_must_be_canonical_in_their_own_place_and_signed_by_the_named_peer() {
         let key = SecretKey::generate();
         let other = SecretKey::generate();
         let part = Part::whole_site("example.com");

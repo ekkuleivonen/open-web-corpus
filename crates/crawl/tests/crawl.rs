@@ -224,7 +224,7 @@ async fn a_chain_of_redirects_is_followed_and_each_hop_names_the_one_before() {
 }
 
 #[tokio::test]
-async fn repairing_a_local_write_error_keeps_the_earlier_visits() -> anyhow::Result<()> {
+async fn repairing_a_local_write_error_keeps_the_earlier_captures() -> anyhow::Result<()> {
     let server = TestServer::start().await;
     let Peer { data, mut store } = Peer::new();
     let parts = data.path().join("parts");
@@ -415,7 +415,7 @@ async fn crawling_a_pattern_again_after_it_finished_is_a_new_crawl_that_fetches_
 }
 
 #[tokio::test]
-async fn the_archive_distinguishes_gzip_and_binary_responses_from_an_interrupted_visit() {
+async fn the_archive_distinguishes_gzip_and_binary_responses_from_an_interrupted_capture() {
     let server = TestServer::start().await;
     let mut peer = Peer::new();
     for pattern in [
@@ -425,8 +425,8 @@ async fn the_archive_distinguishes_gzip_and_binary_responses_from_an_interrupted
     ] {
         server.crawl(&mut peer, pattern, None, 1).await.unwrap();
     }
-    let visits = peer.stored("size.test");
-    let gzip = &visits[0];
+    let captures = peer.stored("size.test");
+    let gzip = &captures[0];
     assert!(gzip.record.body_sha256.is_some());
     assert_ne!(gzip.record.body_sha256, gzip.record.fingerprint);
     assert!(
@@ -435,7 +435,7 @@ async fn the_archive_distinguishes_gzip_and_binary_responses_from_an_interrupted
             .unwrap()
             .starts_with(b"<!doctype html>")
     );
-    let interrupted = &visits[1];
+    let interrupted = &captures[1];
     assert_eq!(interrupted.record.flag.as_deref(), Some("network_error"));
     assert!(interrupted.record.body_sha256.is_none());
     assert!(interrupted.document.is_none());
@@ -446,7 +446,7 @@ async fn the_archive_distinguishes_gzip_and_binary_responses_from_an_interrupted
 }
 
 #[tokio::test]
-async fn invalid_gzip_leaves_a_failed_visit_and_the_next_text_can_still_be_read_offline() {
+async fn invalid_gzip_leaves_a_failed_capture_and_the_next_text_can_still_be_read_offline() {
     let server = TestServer::start().await;
     let mut peer = Peer::new();
     for path in ["size.test/gzip-reserved", "size.test/unknown-encoding"] {
@@ -455,17 +455,17 @@ async fn invalid_gzip_leaves_a_failed_visit_and_the_next_text_can_still_be_read_
     drop(peer.store);
     let store = owc_store::Store::open(peer.data.path()).unwrap();
     assert_eq!(store.verify().unwrap(), 2);
-    let visits = store
+    let captures = store
         .captures(&owc_store::Part::whole_site("size.test"))
         .unwrap();
-    assert_eq!(visits[0].record.flag.as_deref(), Some("network_error"));
-    assert!(visits[0].record.body_sha256.is_none());
-    assert!(visits[0].document.is_none());
-    assert_eq!(visits[1].record.flag, None);
-    assert_eq!(visits[1].record.format.as_deref(), Some("html"));
-    assert_eq!(visits[1].record.byte_length, Some(21));
+    assert_eq!(captures[0].record.flag.as_deref(), Some("network_error"));
+    assert!(captures[0].record.body_sha256.is_none());
+    assert!(captures[0].document.is_none());
+    assert_eq!(captures[1].record.flag, None);
+    assert_eq!(captures[1].record.format.as_deref(), Some("html"));
+    assert_eq!(captures[1].record.byte_length, Some(21));
     assert_eq!(
-        visits[1].document.as_deref(),
+        captures[1].document.as_deref(),
         Some(b"<h2>Cancellation</h2>".as_slice())
     );
 }

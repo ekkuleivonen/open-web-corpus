@@ -2,7 +2,7 @@ import { queryOptions, useMutation, useMutationState, useQueryClient } from "@ta
 import { control, type NetworkStatus, type Scope, type Value } from "@/lib/control";
 import { peerKeys } from "@/features/peer/queries";
 import { type Crawl, type History, historySql, pageSize, summaries } from "./history";
-import { activity, activitySql, type VisitFilters, visitsSql } from "./visits";
+import { activity, activitySql, type CaptureFilters, capturesSql } from "./captures";
 
 export function historyQuery(scope: Scope, fleet: string, history: History, requesting: boolean) {
   return queryOptions({
@@ -24,10 +24,10 @@ export function historyQuery(scope: Scope, fleet: string, history: History, requ
   });
 }
 
-function visitQuery<T>(scope: Scope, crawl: Crawl, sql: string, read: (rows: Value[][]) => T) {
+function captureQuery<T>(scope: Scope, crawl: Crawl, sql: string, read: (rows: Value[][]) => T) {
   const revision = `${crawl.saved}/${crawl.indexed}/${crawl.status}`;
   return queryOptions({
-    queryKey: ["crawl-visits", scope, crawl.id, sql],
+    queryKey: ["crawl-captures", scope, crawl.id, sql],
     networkMode: "always",
     queryFn: async ({ signal }) => {
       const answer = await control.sql(sql, signal, scope);
@@ -40,11 +40,11 @@ function visitQuery<T>(scope: Scope, crawl: Crawl, sql: string, read: (rows: Val
 }
 
 export function activityQuery(scope: Scope, crawl: Crawl) {
-  return visitQuery(scope, crawl, activitySql(crawl.id), activity);
+  return captureQuery(scope, crawl, activitySql(crawl.id), activity);
 }
 
-export function previewQuery(scope: Scope, crawl: Crawl, filters: VisitFilters) {
-  return visitQuery(scope, crawl, visitsSql(crawl.id, filters, true), (rows) => rows);
+export function previewQuery(scope: Scope, crawl: Crawl, filters: CaptureFilters) {
+  return captureQuery(scope, crawl, capturesSql(crawl.id, filters, true), (rows) => rows);
 }
 
 type Request = Parameters<typeof control.requestCrawl>[0];

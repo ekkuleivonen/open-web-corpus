@@ -8,7 +8,7 @@ import threading
 
 class Canary(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        print("VISIT", self.headers.get("Host", "-"), self.path, flush=True)
+        print("REQUEST", self.headers.get("Host", "-"), self.path, flush=True)
         self.send_response(200)
         self.end_headers()
         self.wfile.write(b"This is a private address. A crawler must never get here.\n")
@@ -31,7 +31,7 @@ def serve_udp(address, port):
     sock.bind((address, port))
     while True:
         data, sender = sock.recvfrom(2048)
-        print("VISIT UDP", sender[0], sender[1], len(data), flush=True)
+        print("REQUEST UDP", sender[0], sender[1], len(data), flush=True)
 
 
 def listen(address, port):

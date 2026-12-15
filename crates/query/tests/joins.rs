@@ -15,7 +15,7 @@ use owc_parse::ParseLimits;
 use owc_query::{QueryLimits, Value, ask};
 use owc_store::{CaptureRecord, Part, Readers, Store, build_missing_rows};
 
-const HISTORY: &str = "WITH visits AS (
+const HISTORY: &str = "WITH history AS (
     SELECT capture_id AS newer,
            lag(capture_id) OVER (PARTITION BY url ORDER BY observed_at, capture_id) AS older
     FROM captures
@@ -23,8 +23,8 @@ const HISTORY: &str = "WITH visits AS (
 SELECT count(*) AS compared,
        count(*) FILTER (WHERE prev.name IS DISTINCT FROM curr.name
                             OR prev.text_direct IS DISTINCT FROM curr.text_direct) AS changed
-FROM visits v JOIN dom prev ON v.older = prev.capture_id
-JOIN dom curr ON v.newer = curr.capture_id AND prev.node_index = curr.node_index";
+FROM history h JOIN dom prev ON h.older = prev.capture_id
+JOIN dom curr ON h.newer = curr.capture_id AND prev.node_index = curr.node_index";
 
 const TRIPLES: &str = "WITH sequences AS (
     SELECT a.name AS first_tag, b.name AS second_tag, c.name AS third_tag, count(*) AS n
@@ -52,7 +52,7 @@ async fn answer(dir: &Path, sql: &str, limits: QueryLimits) -> Vec<Vec<Value>> {
 
 #[tokio::test]
 #[ignore]
-async fn comparing_visits_and_counting_tag_sequences_give_the_same_answers_after_spilling() {
+async fn comparing_captures_and_counting_tag_sequences_give_the_same_answers_after_spilling() {
     let dir = test_peer::folder().unwrap();
     let mut store = Store::open(dir.path()).unwrap();
     let part = Part::whole_site("wikipedia.org");
@@ -66,10 +66,10 @@ async fn comparing_visits_and_counting_tag_sequences_give_the_same_answers_after
         .take(12)
         .collect();
     assert_eq!(pages.len(), 12);
-    for visit in 0..148 {
+    for capture in 0..148 {
         for page in &pages {
             let mut record =
-                CaptureRecord::new(&page.url, 1_780_000_000_000_000_000 + visit, "wiki");
+                CaptureRecord::new(&page.url, 1_780_000_000_000_000_000 + capture, "wiki");
             record.http_status = page.status;
             record.format = Some("html".into());
             record.response_headers = vec![owc_store::header(
@@ -80,7 +80,7 @@ async fn comparing_visits_and_counting_tag_sequences_give_the_same_answers_after
                 .record_response(&part, record, Some(&page.body), Some(&page.body))
                 .unwrap();
         }
-        if visit % 4 == 3 {
+        if capture % 4 == 3 {
             store.finish_index(&part).unwrap();
         }
     }

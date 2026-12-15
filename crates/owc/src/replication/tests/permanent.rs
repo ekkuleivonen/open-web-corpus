@@ -154,7 +154,7 @@ async fn a_surviving_record_waits_for_a_confirmed_holder_not_a_missing_first_cop
 }
 
 #[tokio::test]
-async fn an_extra_parsed_visit_does_not_cover_a_missing_one_on_another_peer() -> Result<()> {
+async fn an_extra_parsed_capture_does_not_cover_a_missing_one_on_another_peer() -> Result<()> {
     use owc_control::parsed::Selection;
     use owc_store::{CaptureRecord, Part, Readers, Store};
     let net = Network::new(None).unwrap();
@@ -171,14 +171,14 @@ async fn an_extra_parsed_visit_does_not_cover_a_missing_one_on_another_peer() ->
     let store = Store::open(a.dir.path())?;
     let mut db = start(&a)?;
     let part = Part::whole_site("example.org");
-    let visit = |time| {
+    let capture = |time| {
         store.prepare(
             CaptureRecord::new("https://example.org/", time, "1p1"),
             None,
             None,
         )
     };
-    let (first, extra, missing) = (visit(1)?, visit(2)?, visit(3)?);
+    let (first, extra, missing) = (capture(1)?, capture(2)?, capture(3)?);
     db.append("1p1", [Ok(first.id()), Ok(missing.id())])?;
     db.phase("1p1", Phase::Finished, None, None)?;
     let build = || {
@@ -231,7 +231,7 @@ async fn an_extra_parsed_visit_does_not_cover_a_missing_one_on_another_peer() ->
             .map_err(anyhow::Error::msg)?;
         assert_eq!(
             result.status,
-            owc_control::QueryStatus::Shared(owc_control::VisitCoverage {
+            owc_control::QueryStatus::Shared(owc_control::CaptureCoverage {
                 ready: if incomplete { 1 } else { 2 },
                 archived: 2,
                 ready_outside: 1,
@@ -600,13 +600,13 @@ async fn a_reader_checks_five_hundred_crawls_at_the_pinned_holder_without_copyin
         };
         db.start(&file, peer.id(), peer.service.fleets.own.binding)?;
         let capture = store.with_store(|s| {
-            let visit = s.prepare(
+            let capture = s.prepare(
                 CaptureRecord::new("https://example.org/", i, &file.id),
                 None,
                 None,
             )?;
-            s.keep_rows(&part, &visit)?;
-            Ok::<_, std::io::Error>(visit.id())
+            s.keep_rows(&part, &capture)?;
+            Ok::<_, std::io::Error>(capture.id())
         })?;
         db.append(&file.id, [Ok(capture)])?;
         db.phase(&file.id, Phase::Finished, None, None)?;
@@ -700,14 +700,14 @@ async fn a_superseded_copy_cannot_repair_from_old_membership_after_restart() -> 
 }
 
 #[tokio::test]
-async fn a_long_list_of_missing_visits_yields_and_checks_its_tail_next_time() -> Result<()> {
+async fn a_long_list_of_missing_captures_yields_and_checks_its_tail_next_time() -> Result<()> {
     use owc_store::{CaptureRecord, Part};
     let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
     let a = Peer::new(&net, &lookup).await;
     let mut db = start(&a)?;
     let store = a.attach()?;
-    let visit = store.with_store(|s| {
+    let capture = store.with_store(|s| {
         let v = s.prepare(
             CaptureRecord::new("https://example.org/", 1, "1p1"),
             None,
@@ -725,7 +725,7 @@ async fn a_long_list_of_missing_visits_yields_and_checks_its_tail_next_time() ->
         "1p1",
         (0..1024u32)
             .map(|n| Ok(*blake3::hash(&n.to_le_bytes()).as_bytes()))
-            .chain([Ok(visit)]),
+            .chain([Ok(capture)]),
     )?;
     for indexed in [0, 1] {
         a.service
@@ -790,20 +790,20 @@ async fn removing_the_starter_does_not_change_either_fleets_contribution() -> Re
     let mine = laptop.service.fleets.own.binding.fleet_id;
     let hers = alice.service.fleets.own.binding.fleet_id;
     assert_ne!(mine, hers);
-    let visit = Store::open(alice.dir.path())?.prepare(
+    let capture = Store::open(alice.dir.path())?.prepare(
         CaptureRecord::new("https://example.org/", 1, "1p1"),
         None,
         None,
     )?;
     let mut db = start(&laptop)?;
-    db.append("1p1", [Ok(visit.id())])?;
+    db.append("1p1", [Ok(capture.id())])?;
     db.phase("1p1", Phase::Finished, None, None)?;
-    db.confirmed("1p1", &[visit.id()])?;
+    db.confirmed("1p1", &[capture.id()])?;
     laptop
         .service
         .maintain_records(&[vps.offer(&[INDEX])].into(), 0, true)
         .await?;
-    Store::open(vps.dir.path())?.keep_rows(&Part::whole_site("example.org"), &visit)?;
+    Store::open(vps.dir.path())?.keep_rows(&Part::whole_site("example.org"), &capture)?;
     owc_store::build_missing_rows(
         vps.dir.path(),
         &owc_parse::ParseProgram::new("unused", Default::default()),

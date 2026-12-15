@@ -8,15 +8,15 @@ import type { PeerStatus, Scope } from "@/lib/control";
 import { copyText } from "@/lib/native";
 import { formatNumber } from "@/lib/text";
 import type { Crawl, Status } from "./history";
-import { VisitDetails } from "./visit-details";
+import { CaptureDetails } from "./capture-details";
 
 const phases: Record<Status, [Tone, string]> = {
-  crawling: ["info", "Following matching links. The visit limit is a ceiling, not a target."],
-  archiving: ["info", "Waiting for confirmation that visits were saved."],
+  crawling: ["info", "Following matching links. The capture limit is a ceiling, not a target."],
+  archiving: ["info", "Waiting for confirmation that captures were saved."],
   indexing: ["info", "Waiting for indexing outcomes, including any recorded parse errors."],
-  completed: ["success", "All saved visits have indexing outcomes. This does not guarantee successful responses, access or backups."],
+  completed: ["success", "All saved captures have indexing outcomes. This does not guarantee successful responses, access or backups."],
   failed: ["error", "The crawl failed. The counts show the progress confirmed before it stopped."],
-  cancelled: ["idle", "The crawl was cancelled. Confirmed visits are not discarded."],
+  cancelled: ["idle", "The crawl was cancelled. Confirmed captures are not discarded."],
 };
 
 export function CrawlStatus({ status }: { status: Status }) {
@@ -80,8 +80,8 @@ export function CrawlDetails({ crawl, scope, peer, now, stale }: Props) {
         {!crawl.finished && <p className="text-[11px] text-muted-foreground">Last update is confirmed progress, not a heartbeat. Duration is time since the start.</p>}
       </InspectorSection>
       {crawl.saved === 0 && !crawl.finished ? (
-        <InspectorSection title="Visits">No saved visits confirmed yet.</InspectorSection>
-      ) : <VisitDetails scope={scope} crawl={crawl} fleet={peer.fleetId} />}
+        <InspectorSection title="Captures">No saved captures confirmed yet.</InspectorSection>
+      ) : <CaptureDetails scope={scope} crawl={crawl} fleet={peer.fleetId} />}
     </>
   );
 }

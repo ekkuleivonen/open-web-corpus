@@ -232,7 +232,7 @@ impl Segment {
         let stamp = Stamp::read(path)?;
         owc_store::read_warc(path, |stored, _| {
             if *stored.record.network_id != network_id {
-                return Err(io::Error::other("visit belongs to another network"));
+                return Err(io::Error::other("capture belongs to another network"));
             }
             Ok(())
         })?;

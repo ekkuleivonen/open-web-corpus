@@ -63,7 +63,7 @@ pub(super) fn traffic(peer: &Peer) -> (BTreeSet<EndpointId>, usize) {
 }
 
 #[tokio::test]
-async fn parsed_replicas_offer_choices_but_overlapping_visits_are_distinct_work() -> Result<()> {
+async fn parsed_replicas_offer_choices_but_overlapping_captures_are_distinct_work() -> Result<()> {
     let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
     let a = Peer::new(&net, &lookup).await;
@@ -129,17 +129,17 @@ async fn parsed_replicas_offer_choices_but_overlapping_visits_are_distinct_work(
     assert_eq!(plan.indexes.len(), 2);
     assert_eq!(plan.views.len(), 2);
     let mut copies = Vec::new();
-    let mut visits = BTreeSet::new();
+    let mut captures = BTreeSet::new();
     for view in &plan.views {
         assert_eq!(view.holders, view.available);
         copies.push(view.available.len());
         assert_eq!(view.parts.len(), 1);
-        assert_eq!(view.parts[0].visits, 1);
-        visits.insert(view.parts[0].first.visit.unwrap().1);
+        assert_eq!(view.parts[0].captures, 1);
+        captures.insert(view.parts[0].first.capture.unwrap().1);
     }
     copies.sort();
     assert_eq!(copies, [1, 2]);
-    assert_eq!(visits, [id, another].into());
+    assert_eq!(captures, [id, another].into());
     let (asked, bytes) = traffic(&reader);
     assert_eq!(
         asked,
@@ -240,7 +240,7 @@ async fn parsed_replicas_offer_choices_but_overlapping_visits_are_distinct_work(
         .unwrap();
     assert!(!sole.missing_branch && sole.available.is_empty());
     assert_eq!(sole.holders, [other.id().to_string()]);
-    assert_eq!(sole.parts[0].first.visit.unwrap().1, another);
+    assert_eq!(sole.parts[0].first.capture.unwrap().1, another);
     Ok(())
 }
 
@@ -299,7 +299,7 @@ async fn parsed_heads_bind_live_pages_across_a_split_retry_and_index_restart() -
     }
     let point = |host| Point {
         url: format!("https://{host}/"),
-        visit: None,
+        capture: None,
     };
     let unrelated = small
         .service
@@ -326,7 +326,7 @@ async fn parsed_heads_bind_live_pages_across_a_split_retry_and_index_restart() -
     assert!(!parent.incomplete);
     assert_eq!(local.views, parent.views);
     assert_eq!(parent.views[0].parts.len(), 1);
-    assert_eq!(parent.views[0].parts[0].visits, 19);
+    assert_eq!(parent.views[0].parts[0].captures, 19);
     let shared = small
         .service
         .parsed(Selection::Site("example.org".into()), false)
@@ -396,7 +396,7 @@ async fn parsed_heads_bind_live_pages_across_a_split_retry_and_index_restart() -
         history.views[0]
             .parts
             .iter()
-            .map(|p| p.first.visit.unwrap().1)
+            .map(|p| p.first.capture.unwrap().1)
             .collect::<Vec<_>>(),
         ids
     );
@@ -421,7 +421,7 @@ async fn parsed_heads_bind_live_pages_across_a_split_retry_and_index_restart() -
     assert!(answers.iter().all(|a| a.ready));
     let point = |i: usize| Point {
         url: TERMS.into(),
-        visit: Some((7, ids[i])),
+        capture: Some((7, ids[i])),
     };
     let first = Selection::Range(point(0), point(1));
     let empty = small
@@ -527,7 +527,7 @@ async fn rebuilding_pieces_with_the_same_counts_can_replace_a_published_view() -
     assert_eq!(view.source, before.views[0].source);
     assert_ne!(view.version, before.views[0].version);
     assert_eq!(view.parts.len(), 1);
-    assert_eq!(view.parts[0].visits, 2);
+    assert_eq!(view.parts[0].captures, 2);
     let backup = tempfile::tempdir()?;
     for area in ["parts", "index"] {
         copy_fixture(&dir.join(area), &backup.path().join(area))?;
@@ -587,7 +587,7 @@ async fn a_parsed_lookup_starts_at_one_contact_and_does_not_poll_a_hundred_index
         .await?;
     assert!(!plan.incomplete, "{plan:?}");
     assert_eq!(plan.indexes.len(), INDEX_COPIES);
-    assert_eq!(plan.views[0].parts[0].first.visit.unwrap().1, id);
+    assert_eq!(plan.views[0].parts[0].first.capture.unwrap().1, id);
     let (asked, bytes) = traffic(&small);
     println!(
         "100 index peers: {} peers contacted, {bytes} metadata bytes",
@@ -844,7 +844,15 @@ async fn the_thirteenth_independent_holder_is_unchecked_and_a_full_directory_ret
             && !full.views.is_empty()
             && full.views.len() < writers.len()
     );
-    assert!(full.views.iter().all(|v| v.parts[0].visits == 2));
+    assert!(full.views.iter().all(|v| v.parts[0].captures == 2));
     truncated().await;
+    Ok(())
+}
+
+#[test]
+fn a_published_page_keeps_the_bytes_covered_by_its_signature() -> Result<()> {
+    let original = br#"{"Parts":[[["example.com"],{"id":"a","version":"b","first":{"url":"https://example.com/","visit":null},"last":{"url":"https://example.com/","visit":null},"visits":1,"bytes":128}]]}"#;
+    let page: parsed::Page = serde_json::from_slice(original)?;
+    assert_eq!(serde_json::to_vec(&page)?, original);
     Ok(())
 }

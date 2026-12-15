@@ -73,7 +73,7 @@ async fn wait_capped(data: &Path) {
 }
 
 async fn local_inputs(data: &Path, site: &str, count: u64) -> owc_control::parsed::Plan {
-    wait::until("the visits to reach the local index", || async {
+    wait::until("the captures to reach the local index", || async {
         let plan = Client::connect(data)
             .await
             .unwrap()
@@ -912,7 +912,7 @@ async fn a_peer_writes_its_logs_and_no_query_reaches_it() {
         )
         .await
         .unwrap();
-    let rows = wait::until("both visits to reach SQL", || async {
+    let rows = wait::until("both captures to reach SQL", || async {
         let mut rows = 0;
         Client::connect(dir.path())
             .await
@@ -1032,7 +1032,7 @@ async fn running(server: &TestServer, data: &Path) -> JoinHandle<Result<(), Stri
 }
 
 #[tokio::test]
-async fn an_unconfirmed_crawl_checks_the_same_visit_instead_of_fetching_again() {
+async fn an_unconfirmed_crawl_checks_the_same_capture_instead_of_fetching_again() {
     use owc::network::Membership;
     let server = TestServer::start().await;
     let b = short_dir();
@@ -1172,7 +1172,7 @@ async fn an_unconfirmed_crawl_checks_the_same_visit_instead_of_fetching_again() 
 }
 
 #[tokio::test]
-async fn without_an_archive_offer_the_visit_is_fetched_but_not_counted_as_saved() {
+async fn without_an_archive_offer_the_capture_is_fetched_but_not_counted_as_saved() {
     let server = TestServer::start().await;
     let dir = short_dir();
     let data = dir.path();

@@ -230,7 +230,7 @@ impl Index {
         site: Option<&str>,
         after: (i64, &str),
         limit: usize,
-        mut visit: impl FnMut(Summary, Option<Signature>) -> Result<()>,
+        mut take: impl FnMut(Summary, Option<Signature>) -> Result<()>,
     ) -> Result<()> {
         let mut stmt = self.0.prepare(
             "SELECT summary,signature FROM records
@@ -239,7 +239,7 @@ impl Index {
         )?;
         let mut rows = stmt.query(params![site, after.0, after.1, limit])?;
         while let Some(row) = rows.next()? {
-            visit(
+            take(
                 serde_json::from_slice(row.get_ref(0)?.as_blob()?)?,
                 row.get_ref(1)?
                     .as_blob_or_null()?
@@ -678,7 +678,7 @@ mod tests {
     use owc_store::Store;
 
     #[test]
-    fn a_retry_an_extra_outcome_and_a_restart_cannot_complete_the_wrong_visits() -> Result<()> {
+    fn a_retry_an_extra_outcome_and_a_restart_cannot_complete_the_wrong_captures() -> Result<()> {
         let dir = crate::test_peer::folder()?;
         let store = Store::open(dir.path())?;
         let mut index = Index::open(dir.path())?;

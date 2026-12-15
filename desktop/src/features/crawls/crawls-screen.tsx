@@ -83,7 +83,7 @@ function Crawls({ peer, scope }: { peer: PeerStatus; scope: Scope }) {
         <Inspector>
           {crawl ? (
             <CrawlDetails key={crawl.id} crawl={crawl} scope={scope} peer={peer} now={now} stale={!current || query.isError} />
-          ) : <EmptyState>Select a crawl to inspect its progress and visits.</EmptyState>}
+          ) : <EmptyState>Select a crawl to inspect its progress and captures.</EmptyState>}
         </Inspector>
       }
     >

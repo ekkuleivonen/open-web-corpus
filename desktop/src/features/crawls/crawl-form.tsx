@@ -58,7 +58,7 @@ export function CrawlForm({ initial, scope, onDone }: { initial: NewCrawl; scope
         </div>
         <div className="space-y-1.5">
           <Label htmlFor="crawl-limit" className="text-xs">
-            Visit limit
+            Capture limit
           </Label>
           <Input
             id="crawl-limit"

@@ -3,7 +3,7 @@ mod parity;
 
 use super::super::super::sql::Running;
 use super::*;
-use owc_control::{QueryStatus, VisitCoverage};
+use owc_control::{CaptureCoverage, QueryStatus};
 use owc_store::Readers;
 
 const HEADINGS: &str = "SELECT c.url, d.text FROM captures c JOIN dom d USING (capture_id) WHERE c.site = 'wikipedia.org' AND d.name = 'h2'";
@@ -112,7 +112,7 @@ async fn distributed_wikipedia() -> Result<()> {
         settings(p, r#"{"offered_roles":["compute:sql"]}"#)?;
         p.service.routes(root.clone())?;
     }
-    visit(&other, 0)?;
+    add_capture(&other, 0)?;
     build(&unrelated, &other, RowsPolicy::default()).await?;
     publish(&unrelated).await?;
     let page = crate::saved_responses::saved_responses()
@@ -371,7 +371,7 @@ async fn distributed_failures_discard_partial_output_and_release_snapshots() -> 
     }
     wikipedia(&a, 1, 456)?;
     publish(&alice).await?;
-    fails(&charlie, HEADINGS, "no queryable visits yet").await;
+    fails(&charlie, HEADINGS, "no queryable captures yet").await;
     build(&alice, &a, RowsPolicy::default()).await?;
     publish(&alice).await?;
     let coverage = charlie
@@ -507,7 +507,7 @@ async fn distributed_failures_discard_partial_output_and_release_snapshots() -> 
     let mut run = start(&charlie, HEADINGS).await?;
     assert_eq!(
         run.status,
-        QueryStatus::Shared(VisitCoverage {
+        QueryStatus::Shared(CaptureCoverage {
             ready: 3,
             archived: 4,
             ..Default::default()
@@ -577,7 +577,7 @@ async fn overlapping_partial_replicas_cover_each_split_child_once() -> Result<()
         )?;
     }
     for n in 0..3 {
-        visit(&store, n)?;
+        add_capture(&store, n)?;
     }
     seal(&writer, &store, 1, 1).await?;
     let expected = reference(&[&writer], SQL).await?;
@@ -618,7 +618,7 @@ async fn a_cached_non_index_offer_does_not_prove_another_peer_is_online() -> Res
     let writer = Peer::new(&net, &lookup).await;
     let neighbour = Peer::new(&net, &lookup).await;
     let store = attach(&writer)?;
-    visit(&store, 1)?;
+    add_capture(&store, 1)?;
     build(&writer, &store, RowsPolicy::default()).await?;
     publish(&writer).await?;
     settings(&neighbour, r#"{"offered_roles":[]}"#)?;

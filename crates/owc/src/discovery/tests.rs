@@ -366,7 +366,7 @@ async fn a_suggested_receiver_can_confirm_a_lost_reply_after_the_fetcher_restart
                     .unwrap();
                 let page = owc_crawl::work::ResultPage::decode(&staged).unwrap();
                 assert!(
-                    matches!(page.visit.archive, owc_crawl::work::Archive::Unconfirmed(peer) if peer.id==self.receiver)
+                    matches!(page.capture.archive, owc_crawl::work::Archive::Unconfirmed(peer) if peer.id==self.receiver)
                 );
                 *self.connection.lock().unwrap() = Some(conn.clone());
             }

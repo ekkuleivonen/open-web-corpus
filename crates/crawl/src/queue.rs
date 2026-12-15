@@ -12,7 +12,7 @@ use url::Url;
 
 use crate::file::CrawlFile;
 use crate::index::{Index, Phase};
-use crate::work::{Archive, Job, ResultPage, SILENCE, Visit};
+use crate::work::{Archive, CaptureReport, Job, ResultPage, SILENCE};
 use crate::{CrawlRequest, Ending};
 
 pub(crate) struct Queue {
@@ -170,7 +170,7 @@ impl Queue {
     }
 
     pub fn import(&mut self, owner: EndpointId, page: &ResultPage) -> Result<()> {
-        let address = page.visit.address.as_str();
+        let address = page.capture.address.as_str();
         if self.db.execute(
             "UPDATE pages SET owner=? WHERE done=0 AND address=?",
             params![owner.to_string(), address],
@@ -290,27 +290,27 @@ impl Queue {
         }))
     }
 
-    fn assigned(&self, peer: EndpointId, visit: &Visit) -> Result<Option<bool>> {
-        if visit.crawl != self.id {
+    fn assigned(&self, peer: EndpointId, capture: &CaptureReport) -> Result<Option<bool>> {
+        if capture.crawl != self.id {
             return Ok(None);
         }
         let row = self.db.query_row(
             "SELECT start, keep FROM pages WHERE done=0 AND owner=? AND address=? AND attempt=?",
-            params![peer.to_string(), visit.address.as_str(), visit.attempt],
+            params![peer.to_string(), capture.address.as_str(), capture.attempt],
             |r| Ok((r.get::<_, bool>(0)?, r.get::<_, bool>(1)?)),
         ).optional()?;
         let Some((start, keep)) = row else {
             return Ok(None);
         };
         ensure!(
-            keep == visit.id.is_some() && keep != matches!(visit.archive, Archive::NotKept),
+            keep == capture.id.is_some() && keep != matches!(capture.archive, Archive::NotKept),
             "invalid archive report"
         );
         Ok(Some(start))
     }
 
     pub fn stage(&mut self, peer: EndpointId, page: &ResultPage) -> Result<()> {
-        ensure!(self.assigned(peer, &page.visit)?.is_some());
+        ensure!(self.assigned(peer, &page.capture)?.is_some());
         self.db.execute(
             "UPDATE pages SET checking=?, expires=NULL WHERE done=0 AND owner=?",
             params![page.encode()?, peer.to_string()],
@@ -318,7 +318,7 @@ impl Queue {
         self.due.remove(&peer);
         if self.ready == 0
             && self.due.is_empty()
-            && page.visit.count == 0
+            && page.capture.count == 0
             && !self
                 .db
                 .prepare("SELECT 1 FROM pages WHERE done=0 AND checking IS NULL")?
@@ -330,7 +330,7 @@ impl Queue {
         Ok(())
     }
 
-    pub fn evidence(path: &Path) -> Result<Vec<(EndpointId, Visit)>> {
+    pub fn evidence(path: &Path) -> Result<Vec<(EndpointId, CaptureReport)>> {
         let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         let mut stmt =
             db.prepare("SELECT owner, checking FROM pages WHERE done=0 AND checking IS NOT NULL")?;
@@ -339,7 +339,7 @@ impl Queue {
         while let Some(row) = rows.next()? {
             checks.push((
                 row.get::<_, String>(0)?.parse()?,
-                ResultPage::decode(row.get_ref(1)?.as_blob()?)?.visit,
+                ResultPage::decode(row.get_ref(1)?.as_blob()?)?.capture,
             ));
         }
         Ok(checks)
@@ -361,11 +361,11 @@ impl Queue {
     }
 
     pub fn accept(&mut self, peer: EndpointId, page: &ResultPage) -> Result<bool> {
-        let visit = &page.visit;
-        let Some(start) = self.assigned(peer, visit)? else {
+        let capture = &page.capture;
+        let Some(start) = self.assigned(peer, capture)? else {
             return Ok(false);
         };
-        match visit.archive {
+        match capture.archive {
             Archive::Unconfirmed(_) => {
                 if self.due.contains_key(&peer) {
                     self.stage(peer, page)?;
@@ -379,7 +379,7 @@ impl Queue {
         tx.execute(
             "UPDATE pages SET done=1, capture=?, expires=NULL, checking=NULL
              WHERE done=0 AND owner=?",
-            params![visit.id, peer.to_string()],
+            params![capture.id, peer.to_string()],
         )?;
         let mut total = self.total;
         let mut queued = 0;
@@ -402,7 +402,7 @@ impl Queue {
                 &tx,
                 &address,
                 &linked,
-                if jump { visit.id } else { None },
+                if jump { capture.id } else { None },
                 keep,
                 false,
             )?;
@@ -410,7 +410,7 @@ impl Queue {
             queued += 1;
             Ok(())
         };
-        if start && visit.flag.is_some() && pattern.has_wildcard() {
+        if start && capture.flag.is_some() && pattern.has_wildcard() {
             let mut front = self.request.from.clone().unwrap_or_else(|| pattern.start());
             front.set_path("/");
             front.set_query(None);
@@ -418,17 +418,17 @@ impl Queue {
             add(front, false, true)?;
         }
         page.candidates(|url, jump| add(url, jump, false))?;
-        if capped || visit.truncated {
+        if capped || capture.truncated {
             tx.execute("UPDATE progress SET capped=1", [])?;
         }
         tx.commit()?;
         self.due.remove(&peer);
         if let Some(index) = &mut self.index
-            && let Some(capture) = visit.id
+            && let Some(id) = capture.id
         {
-            index.append(&self.id, [Ok(capture)])?;
+            index.append(&self.id, [Ok(id)])?;
         }
-        self.saved += u64::from(visit.id.is_some());
+        self.saved += u64::from(capture.id.is_some());
         self.total = total;
         self.ready += queued;
         if queued > 0
@@ -460,7 +460,7 @@ mod tests {
         record.http_status = Some(200);
         let kept = store.record_response(&Part::whole_site("example.com"), record, None, None)?;
         ResultPage::new(
-            Visit {
+            CaptureReport {
                 crawl: job.crawl.clone(),
                 attempt: job.attempt,
                 address: job.address.clone(),
@@ -481,7 +481,7 @@ mod tests {
     }
 
     #[test]
-    fn restart_reconciles_an_accepted_visit_but_not_a_substituted_queue() -> Result<()> {
+    fn restart_reconciles_an_accepted_capture_but_not_a_substituted_queue() -> Result<()> {
         let dir = crate::test_peer::folder()?;
         let mut store = Store::open(dir.path())?;
         let peer = store.peer();
@@ -506,7 +506,7 @@ mod tests {
         let expected = index.record(&file.id)?.unwrap().0;
         assert_eq!(
             index.batch(&expected, 0, 1, false)?,
-            [(0, page.visit.id.unwrap())]
+            [(0, page.capture.id.unwrap())]
         );
         Connection::open(&path)?.execute("UPDATE pages SET capture=?", [[99u8; 32]])?;
         assert!(CrawlFile::recover(dir.path(), &mut store).is_err());
@@ -516,7 +516,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn the_last_missing_fetch_can_be_replaced_after_two_minutes_but_neither_visit_is_lost()
+    async fn the_last_missing_fetch_can_be_replaced_after_two_minutes_but_neither_capture_is_lost()
     -> Result<()> {
         for late_first in [true, false] {
             let data = crate::test_peer::folder()?;
@@ -559,7 +559,7 @@ mod tests {
             assert_eq!(q.ending()?, Some(Ending::Finished));
             assert_eq!(q.saved, 100);
             assert_eq!(here.verify()? + there.verify()?, 101);
-            assert_ne!(fresh.visit.id, late.visit.id);
+            assert_ne!(fresh.capture.id, late.capture.id);
         }
         Ok(())
     }
@@ -578,12 +578,12 @@ mod tests {
         q.expire(Instant::now() + Duration::from_secs(29), &Logs::default())?;
         assert_eq!(q.ready, 0);
         let mut page = answer(&job, &mut store, &["/next"])?;
-        page.visit.archive = Archive::Unconfirmed(peer.into());
+        page.capture.archive = Archive::Unconfirmed(peer.into());
         let mut broken = page.encode()?;
         broken.pop();
         let notice = ResultPage::from_helper(&broken)?;
-        assert!(matches!(notice.visit.archive, Archive::Unconfirmed(_)));
-        assert!(notice.visit.truncated);
+        assert!(matches!(notice.capture.archive, Archive::Unconfirmed(_)));
+        assert!(notice.capture.truncated);
         assert!(notice.links.is_empty());
         assert!(q.accept(peer, &page)?);
         drop(q);
@@ -592,8 +592,8 @@ mod tests {
         assert_eq!((q.ready, q.saved, q.ending()?), (0, 0, None));
         let (signer, mut recovered) = q.checking()?.unwrap();
         assert_eq!(signer, peer);
-        assert!(matches!(&recovered.visit.archive, Archive::Unconfirmed(addr) if addr.id==peer));
-        recovered.visit.archive = Archive::Confirmed(peer);
+        assert!(matches!(&recovered.capture.archive, Archive::Unconfirmed(addr) if addr.id==peer));
+        recovered.capture.archive = Archive::Confirmed(peer);
         assert!(q.accept(peer, &recovered)?);
         assert_eq!((q.saved, q.ready), (1, 1));
         Ok(())
@@ -619,16 +619,18 @@ mod tests {
         for helper in [&mut left, &mut right] {
             let job = q.assign(helper.peer(), true)?.unwrap();
             let mut page = answer(&job, helper, &[])?;
-            page.visit.archive = Archive::Unconfirmed(here.peer().into());
-            expected.insert(helper.peer(), page.visit.id.unwrap());
+            page.capture.archive = Archive::Unconfirmed(here.peer().into());
+            expected.insert(helper.peer(), page.capture.id.unwrap());
             q.accept(helper.peer(), &page)?;
         }
         drop(q);
         let checks = Queue::evidence(&path)?;
         assert_eq!(checks.len(), 2);
-        for (peer, visit) in checks {
-            assert_eq!(expected.remove(&peer), visit.id);
-            assert!(matches!(visit.archive, Archive::Unconfirmed(addr) if addr.id == here.peer()));
+        for (peer, capture) in checks {
+            assert_eq!(expected.remove(&peer), capture.id);
+            assert!(
+                matches!(capture.archive, Archive::Unconfirmed(addr) if addr.id == here.peer())
+            );
         }
         Ok(())
     }
@@ -679,10 +681,10 @@ mod tests {
             SystemTime::now(),
         )?;
         let job = q.assign(peer, true)?.unwrap();
-        let visit = answer(&job, &mut store, &[])?.visit;
+        let capture = answer(&job, &mut store, &[])?.capture;
         let target: Url = "http://example.com/".parse()?;
         let page = ResultPage::new(
-            visit,
+            capture,
             &request().pattern,
             [false, false, true, true]
                 .into_iter()
@@ -692,7 +694,7 @@ mod tests {
         assert_eq!(q.ready, 1);
         let jump = q.assign(peer, false)?.unwrap();
         assert_eq!(jump.address, target);
-        assert_eq!(jump.follows, page.visit.id);
+        assert_eq!(jump.follows, page.capture.id);
         Ok(())
     }
 
@@ -734,7 +736,7 @@ mod tests {
             &mut store,
             &["/next?utm_source=a", "/next", "https://foreign.test/"],
         )?;
-        assert_eq!(page.visit.count, 1);
+        assert_eq!(page.capture.count, 1);
         let bytes = page.encode()?;
         assert!(ResultPage::decode(&vec![0; MAX_REPORT + 1]).is_err());
         page.links.pop();
@@ -756,7 +758,7 @@ mod tests {
         let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
         gzip.write_all(b"+https://foreign.test/\n+http://example.com/\n+https://example.com/next?utm_source=a\n+https://example.com/next\n>http://example.com/\n")?;
         valid.links = gzip.finish()?;
-        valid.visit.count = 5;
+        valid.capture.count = 5;
         assert!(q.accept(peer, &valid)?);
         assert_eq!(q.ready, 2);
         let next = q.assign(peer, true)?.unwrap();
@@ -767,7 +769,7 @@ mod tests {
         assert!(q.accept(peer, &page)?);
         let jump = q.assign(peer, true)?.unwrap();
         assert_eq!(jump.address.as_str(), "http://example.com/");
-        assert_eq!(jump.follows, valid.visit.id);
+        assert_eq!(jump.follows, valid.capture.id);
         Ok(())
     }
 }

@@ -353,15 +353,15 @@ impl Replication {
                 None
             } else {
                 let page = ResultPage::from_helper(bytes).context("invalid crawl report")?;
-                if let Archive::Unconfirmed(receiver) = &page.visit.archive {
+                if let Archive::Unconfirmed(receiver) = &page.capture.archive {
                     peer.verify(
                         &receipt(
                             self.endpoint.id(),
                             receiver.id,
-                            page.visit.id.context("no visit ID")?,
+                            page.capture.id.context("no capture ID")?,
                         ),
                         &page
-                            .visit
+                            .capture
                             .permission
                             .context("missing receipt permission")?,
                     )?;
@@ -444,11 +444,11 @@ impl Replication {
             let actual = site(&job.address).context("no site")?;
             ensure!(willing && ready() && helper.ready(&actual));
             let mut page = helper.fetch(&store, job, indexing.as_ref()).await?;
-            if let Archive::Unconfirmed(receiver) = &page.visit.archive {
-                page.visit.permission = Some(self.endpoint.secret_key().sign(&receipt(
+            if let Archive::Unconfirmed(receiver) = &page.capture.archive {
+                page.capture.permission = Some(self.endpoint.secret_key().sign(&receipt(
                     conn.remote_id(),
                     receiver.id,
-                    page.visit.id.unwrap(),
+                    page.capture.id.unwrap(),
                 )));
             }
             previous = page.encode()?;
