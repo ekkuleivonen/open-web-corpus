@@ -9,7 +9,8 @@ use sha2::Sha512;
 type Id = [u8; 32];
 pub const LEVELS: [usize; 4] = [9, 18, 36, 72];
 const LIMIT: usize = LEVELS[3];
-pub const INPUT_BYTES: u64 = 2 * 6144;
+pub const EVIDENCE_BYTES: u64 = 6 << 10;
+pub const INPUT_BYTES: u64 = 2 * EVIDENCE_BYTES;
 
 fn configuration() -> Config {
     Config::fixed(64).with_expected_difference(6)
@@ -101,6 +102,14 @@ impl Builder {
         self.fingerprint.insert(scope, id);
         self.cells
             .add(&encode(configuration(), [bytes.as_slice()], LIMIT));
+    }
+
+    pub(crate) fn merge(&mut self, evidence: &Evidence) -> io::Result<()> {
+        let mut sketch = Sketch::default();
+        sketch.extend(&evidence.cells, LIMIT)?;
+        self.fingerprint.combine(evidence.value, evidence.count)?;
+        self.cells.add(&sketch.0);
+        Ok(())
     }
 
     pub fn value(&self) -> Id {

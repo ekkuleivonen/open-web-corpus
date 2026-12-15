@@ -8,7 +8,10 @@ use anyhow::{Context, Result, ensure};
 use iroh::endpoint::Connection;
 use iroh_blobs::Hash;
 use owc_control::protocol::ParsedStatus;
-use owc_store::sealed::{self, Blob, Catalog, Entry};
+use owc_store::{
+    fingerprint::{Builder, EVIDENCE_BYTES, Evidence},
+    sealed::{self, Blob, Catalog, Entry},
+};
 use tokio::sync::Notify;
 use tokio::time::{Instant, timeout};
 
@@ -113,6 +116,24 @@ fn generation(catalog: &Catalog) -> u64 {
         .or_else(|| catalog.active.first())
         .map_or(0, |e| e.generation)
         .max(catalog.observed)
+}
+
+fn checked_inputs(catalog: &Catalog, root: &super::Root) -> Result<Option<(Evidence, Evidence)>> {
+    let Some((all, ready)) = root.fingerprints else {
+        return Ok(None);
+    };
+    if catalog.active.len() as u64 != root.revision.parts {
+        return Ok(None);
+    }
+    let checked = catalog.combined()?;
+    ensure!(
+        checked.count == root.revision.committed
+            && checked.count == root.revision.ready
+            && all == ready
+            && checked.value == *ready.as_bytes(),
+        "conflicting parsed fingerprint"
+    );
+    Ok(Some((checked.clone(), checked)))
 }
 
 fn include(catalog: &mut Catalog, entry: Entry) -> Result<bool> {
@@ -538,8 +559,9 @@ impl Replication {
             .iter()
             .try_fold(0u64, |n, b| n.checked_add(b.bytes))
             .context("oversized parsed part")?;
+        let verify = tree.root.fingerprints.is_some();
         let memory = footprint
-            .checked_add(bytes.len() as u64)
+            .checked_add(bytes.len() as u64 + if verify { 64 << 10 } else { 0 })
             .context("oversized parsed part")?;
         ensure!(limits.fits_in_memory(memory));
         let switching = catalog
@@ -552,7 +574,9 @@ impl Replication {
                 .pending
                 .iter()
                 .any(|e| e.view.range.id == entry.view.range.id);
-        let reuse = missing.is_empty() && catalog.active.iter().any(|e| e.view == entry.view);
+        let reuse = missing.is_empty()
+            && catalog.active.iter().any(|e| e.view == entry.view)
+            && (!verify || catalog.verified(&entry.view)?.is_some());
         let active = include(&mut catalog, entry.clone())?;
         if staged && !active {
             return Ok(Reply::Staged { fresh: false });
@@ -560,7 +584,11 @@ impl Replication {
         catalog.observed = entry.generation;
         let reservation = self.reserve(
             payload
-                .checked_add(minicbor::to_vec(&catalog)?.len() as u64 + 32)
+                .checked_add(
+                    minicbor::to_vec(&catalog)?.len() as u64
+                        + 32
+                        + if verify && !reuse { EVIDENCE_BYTES } else { 0 },
+                )
                 .context("oversized parsed part")?,
         )?;
         disk::make_dir(&folder)?;
@@ -586,8 +614,8 @@ impl Replication {
                 anyhow::bail!("interrupted update");
             }
         }
-        let stage = if reuse {
-            stage
+        let (stage, evidence) = if reuse {
+            (stage, None)
         } else {
             #[cfg(test)]
             self.copies.verifications.fetch_add(1, Ordering::Relaxed);
@@ -602,13 +630,24 @@ impl Replication {
                         ensure!(matching(blob, &installed, &checked)?);
                     }
                 }
-                entry
-                    .view
-                    .verify_update(&installed, stage.path(), &Catalog::read(&installed)?)?;
-                Ok(stage)
+                let mut inputs = verify.then(Builder::default);
+                entry.view.verify_update(
+                    &installed,
+                    stage.path(),
+                    &Catalog::read(&installed)?,
+                    inputs.as_mut(),
+                )?;
+                let key = entry.view.input_key()?;
+                Ok((stage, inputs.map(|inputs| (key, inputs.finish()))))
             })
             .await??
         };
+        if let Some((key, inputs)) = evidence {
+            catalog.remember(key, inputs)?;
+        }
+        if active {
+            checked_inputs(&catalog, &tree.root)?;
+        }
         if active && switching {
             for sibling in &catalog.active {
                 if sibling.view.range.id != *key.id.as_bytes() {
@@ -705,10 +744,8 @@ impl Replication {
             let tree = Tree::build(export.published)?;
             let source = tree.root.source;
             let generation = now().max(generation(&old).saturating_add(1));
-            let mut catalog = Catalog {
-                marks: export.marks,
-                ..Default::default()
-            };
+            let mut catalog = Catalog::default();
+            catalog.marks = export.marks;
             let mut previous = Vec::new();
             for e in &old.active {
                 let history: History = disk::read(&PartKey::new(source, e)?.receipts(&folder))?;
@@ -1032,6 +1069,7 @@ impl Replication {
             }
         }
         let mut tree = result.context("missing parsed copy")?;
+        tree.inputs = checked_inputs(&catalog, &tree.root)?;
         tree.pin = guard.map(|g| {
             g.pin(
                 catalog

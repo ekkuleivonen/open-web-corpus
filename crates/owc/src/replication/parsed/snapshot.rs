@@ -140,13 +140,22 @@ impl Replication {
                 "stale SQL assignment"
             );
             let revision = source.root.revision;
-            if let Some((all, ready)) = source.root.fingerprints
+            if let Some((all, ready)) = &source.inputs
                 && revision.committed == revision.ready
                 && all == ready
                 && revision.parts == pin.parts.len() as u64
             {
                 if let Some(inputs) = &mut inputs {
-                    inputs.combine(*ready.as_bytes(), revision.ready)?;
+                    ensure!(
+                        ready.count == revision.ready
+                            && source.root.fingerprints
+                                == Some((
+                                    Hash::from_bytes(all.value),
+                                    Hash::from_bytes(ready.value)
+                                )),
+                        "conflicting parsed fingerprint"
+                    );
+                    inputs.combine(ready.value, revision.ready)?;
                 }
             } else {
                 inputs = None;

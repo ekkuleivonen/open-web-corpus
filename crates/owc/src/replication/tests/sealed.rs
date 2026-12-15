@@ -212,6 +212,12 @@ async fn a_sealed_update_only_sends_missing_blobs_and_survives_an_offline_restar
             .await
             .is_empty()
     );
+    let site = owc_control::parsed::Selection::Site(SITE.into());
+    assert!(!b.service.parsed(site.clone(), true).await?.incomplete);
+    let mut conflicting = Catalog::read(&folder)?;
+    conflicting.active[0] = a.service.sign_wrong_inputs(&conflicting.active[0])?;
+    conflicting.publish(&folder)?;
+    assert!(b.service.parsed(site, true).await?.incomplete);
     Ok(())
 }
 

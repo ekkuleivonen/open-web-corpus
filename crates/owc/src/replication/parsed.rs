@@ -1004,6 +1004,9 @@ impl Replication {
                 )
             });
             let view = lookup.view(source, tree).await;
+            if view.available.is_empty() {
+                coverage.fingerprints.remove(&source_id);
+            }
             plan.incomplete |= sql && view.stale.contains(&origin);
             let covered = !view.available.is_empty()
                 || (!view.parts.is_empty()
