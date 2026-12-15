@@ -11,11 +11,6 @@ type ResultRow = { index: number; values: Value[] };
 
 const COPIED_MS = 1500;
 
-function coverage(pending: QueryResult["localIndexPending"]) {
-  if (pending == null) return "Local indexing status unknown.";
-  return pending ? "Indexing is pending. Results may be incomplete." : "No known local indexing backlog.";
-}
-
 export function ResultsTable({ result }: { result: QueryResult }) {
   const [selected, setSelected] = useState<number | null>(null);
   const [copied, setCopied] = useState(false);
@@ -85,7 +80,7 @@ export function ResultsTable({ result }: { result: QueryResult }) {
         )}
       </div>
       <p className="shrink-0 border-b px-4 py-1 text-xs text-muted-foreground">
-        {coverage(result.localIndexPending)}
+        {result.coverage}
       </p>
       {result.rows.length === 0 ? (
         <NoRows />

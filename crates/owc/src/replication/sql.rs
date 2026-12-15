@@ -8,7 +8,7 @@ use iroh::{
     EndpointAddr, EndpointId,
     endpoint::{Connection, ConnectionError, SendStream},
 };
-use owc_control::parsed::Selection;
+use owc_control::{QueryStatus, parsed::Selection};
 use owc_query::{
     Answer, QueryLimits, Value,
     distributed::{self, BoxCloneSyncChannel, Fragment},
@@ -64,7 +64,7 @@ impl Drop for Remote {
 
 pub(crate) struct Running {
     pub answer: Answer,
-    pub pending: Option<bool>,
+    pub status: QueryStatus,
     remotes: Vec<Remote>,
     report: Report,
 }
@@ -133,10 +133,14 @@ impl Replication {
         )
         .await
         {
-            Ok(Ok((answer, remotes, pending))) => {
+            Ok(Ok((answer, remotes, status))) => {
                 report.costs.push(answer.cost.clone());
                 Ok(Running {
-                    pending: answer.rows_pending.then_some(true).or(pending),
+                    status: if answer.rows_pending && matches!(status, QueryStatus::Local(_)) {
+                        QueryStatus::Local(Some(true))
+                    } else {
+                        status
+                    },
                     answer,
                     remotes,
                     report,
@@ -177,7 +181,7 @@ impl Replication {
         limits: QueryLimits,
         deadline: Instant,
         report: &mut Report,
-    ) -> Result<(Answer, Vec<Remote>, Option<bool>)> {
+    ) -> Result<(Answer, Vec<Remote>, QueryStatus)> {
         let own = self.endpoint.id();
         let offers = self.neighbours.lock().unwrap().offers();
         let mut roots = self.offered_roots(&offers);
@@ -194,7 +198,7 @@ impl Replication {
             let answer = owc_query::ask(&self.dir, sql, limits, readers)
                 .await
                 .map_err(anyhow::Error::msg)?;
-            return Ok((answer, vec![], Some(false)));
+            return Ok((answer, vec![], QueryStatus::Summaries(false)));
         }
         if tables == owc_query::Tables::Crawls {
             let mut budget = limits.memory.min(owc_control::MAX_FRAME_BYTES / 2);
@@ -222,14 +226,14 @@ impl Replication {
             )
             .await
             .map_err(anyhow::Error::msg)?;
-            return Ok((answer, vec![], Some(partial)));
+            return Ok((answer, vec![], QueryStatus::Summaries(partial)));
         }
         let shared = shared || !self.copies_on_disk()?.is_empty();
         if !shared {
             let answer = owc_query::ask(&self.dir, sql, limits, readers)
                 .await
                 .map_err(anyhow::Error::msg)?;
-            return Ok((answer, vec![], self.pending().await));
+            return Ok((answer, vec![], QueryStatus::Local(self.pending().await)));
         }
         ensure!(
             tables != owc_query::Tables::Both,
@@ -239,15 +243,16 @@ impl Replication {
             .await
             .map_err(anyhow::Error::msg)?;
         let guard = readers.enter();
-        if !question.needs_rows() {
+        if !question.reads_collection {
             let answer = owc_query::ask_snapshot(vec![], sql, limits, deadline, guard)
                 .await
                 .map_err(anyhow::Error::msg)?;
-            return Ok((answer, vec![], self.pending().await));
+            return Ok((answer, vec![], QueryStatus::Local(self.pending().await)));
         }
         let selection = question.site().map_or(Selection::All, Selection::Site);
         let coverage = self.coverage(selection, roots, false, true).await?;
         let mut work = coverage.assign(own)?;
+        let status = QueryStatus::Shared(coverage.visits.context("missing SQL coverage")?);
         if !remote_contact {
             let own = own.to_string();
             ensure!(
@@ -259,6 +264,12 @@ impl Replication {
                 "incomplete SQL coverage: no other member is reachable"
             );
         }
+        if !question.needs_rows() {
+            let answer = owc_query::ask_snapshot(vec![], sql, limits, deadline, guard)
+                .await
+                .map_err(anyhow::Error::msg)?;
+            return Ok((answer, vec![], status));
+        }
         let parts = if let Some(local) = work.remove(&own) {
             self.open_assigned(local, Some(&coverage), &guard).await?
         } else {
@@ -268,7 +279,7 @@ impl Replication {
             let answer = owc_query::ask_snapshot(parts, sql, limits, deadline, guard)
                 .await
                 .map_err(anyhow::Error::msg)?;
-            return Ok((answer, vec![], Some(false)));
+            return Ok((answer, vec![], status));
         }
         ensure!(work.len() <= CONTACTS, "SQL worker limit exceeded");
         let plan = question.distribute().map_err(anyhow::Error::msg)?;
@@ -304,7 +315,7 @@ impl Replication {
             .map_err(anyhow::Error::msg)?;
         #[cfg(test)]
         self.sql.plans.lock().unwrap().push(answer.cost.display());
-        Ok((answer, sessions, Some(false)))
+        Ok((answer, sessions, status))
     }
 
     async fn connect_sql(

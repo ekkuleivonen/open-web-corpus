@@ -34,7 +34,7 @@ pub(super) enum Request {
     AnnounceRecord(Box<super::records::Notice>),
     ListRecords(super::records::List),
     CheckCrawls(Option<String>, Vec<super::parsed::Assignment>),
-    ReadMembers(String, super::Hash, u64),
+    ReadMembers(String, super::Hash, u64, u64),
     CheckRecord(Box<super::records::Signed>),
     KeepRecord(Box<super::records::Signed>, Statements),
     Check(Segment),
@@ -55,7 +55,7 @@ pub(super) enum Reply {
         limited: bool,
     },
     Records(Vec<super::records::Notice>, bool),
-    CrawlCoverage(super::Hash, bool),
+    CrawlCoverage(super::Hash, Option<u64>),
     Members(Vec<super::Hash>),
     NewerRecord(Box<super::records::Signed>),
     Stale,
@@ -285,8 +285,8 @@ impl Replication {
                 .await
                 .unwrap_or(Reply::Refused),
             Request::ListRecords(query) => self.serve_records(&query).unwrap_or(Reply::Refused),
-            Request::ReadMembers(crawl, digest, from) => self
-                .read_members(&crawl, digest, from)
+            Request::ReadMembers(crawl, digest, through, from) => self
+                .read_members(&crawl, digest, through, from)
                 .unwrap_or(Reply::Refused),
             Request::AnnounceRecord(n) => self
                 .announce(conn.remote_id(), *n)

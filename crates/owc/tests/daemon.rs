@@ -756,7 +756,7 @@ async fn a_reader_that_pauses_mid_answer_still_gets_all_of_it() {
 
 async fn links_counted(data: &Path) -> (i64, Option<bool>) {
     let mut rows = Vec::new();
-    let pending = Client::connect(data)
+    let status = Client::connect(data)
         .await
         .unwrap()
         .sql("SELECT count(*) FROM links".to_owned(), |answer| {
@@ -764,6 +764,9 @@ async fn links_counted(data: &Path) -> (i64, Option<bool>) {
         })
         .await
         .unwrap();
+    let owc_control::QueryStatus::Local(pending) = status else {
+        panic!("unexpected shared coverage")
+    };
     match rows[0][0] {
         Value::Integer(count) => (count, pending),
         ref other => panic!("{other:?}"),

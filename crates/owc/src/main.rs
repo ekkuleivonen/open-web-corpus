@@ -383,8 +383,7 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
                 columns: Vec::new(),
                 rows: Vec::new(),
             };
-            let summaries = owc_query::references(&sql) == Ok(owc_query::Tables::Crawls);
-            let pending = Client::connect(&peer_dir)
+            let status = Client::connect(&peer_dir)
                 .await
                 .map_err(client_error)?
                 .sql(sql, |part| {
@@ -393,12 +392,7 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
                 })
                 .await
                 .map_err(client_error)?;
-            Ok(Some(answer_table(
-                &answer,
-                started.elapsed(),
-                pending,
-                summaries,
-            )))
+            Ok(Some(answer_table(&answer, started.elapsed(), status)))
         }
         Command::Crawl {
             pattern,

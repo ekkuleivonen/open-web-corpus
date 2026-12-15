@@ -1389,7 +1389,7 @@ async fn three_missed_live_deliveries_finish_from_the_archive_without_the_site()
         )
         .await
         .map_err(anyhow::Error::msg)?;
-    assert_eq!(answer.pending, Some(false));
+    assert_eq!(answer.status, owc_control::QueryStatus::Summaries(false));
     assert_eq!(answer.next_rows().await.unwrap().unwrap(), rows);
     assert!(answer.next_rows().await.unwrap().is_none());
     answer.finish(&Ok(()));
@@ -1402,15 +1402,23 @@ async fn three_missed_live_deliveries_finish_from_the_archive_without_the_site()
     let before = reader.service.parsed(site.clone(), false).await?;
     let zero = "SELECT count(*) FROM captures WHERE site='size.test' AND http_status=404";
     let limits = owc_query::QueryLimits::of_this_machine().unwrap();
-    assert!(
-        reader
-            .service
-            .sql(zero, &Readers::new(), limits)
-            .await
-            .err()
-            .unwrap()
-            .contains("incomplete SQL coverage")
+    let mut gap = reader
+        .service
+        .sql(zero, &Readers::new(), limits)
+        .await
+        .map_err(anyhow::Error::msg)?;
+    assert_eq!(
+        gap.status,
+        owc_control::QueryStatus::Shared(owc_control::VisitCoverage {
+            ready: 997,
+            archived: 1000,
+            ready_outside: 0,
+            pending_outside: 0,
+        })
     );
+    assert_eq!(gap.next_rows().await.unwrap().unwrap(), [vec![Integer(0)]]);
+    assert!(gap.next_rows().await.unwrap().is_none());
+    gap.finish(&Ok(()));
     assert!(before.incomplete && !before.views.is_empty(), "{before:?}");
     assert_eq!(rows.len(), 1);
     assert_eq!(

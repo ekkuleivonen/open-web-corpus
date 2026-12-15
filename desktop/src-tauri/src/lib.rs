@@ -87,7 +87,7 @@ impl From<Value> for Cell {
 #[derive(Serialize, Default)]
 #[serde(rename_all = "camelCase")]
 struct Answer {
-    local_index_pending: Option<bool>,
+    coverage: String,
     columns: Vec<String>,
     rows: Vec<Vec<Cell>>,
 }
@@ -106,7 +106,7 @@ async fn answer(session: Session, sql: String) -> Result<Answer, String> {
 
 async fn collect(client: Client, sql: String) -> Result<Answer, ClientError> {
     let mut answer = Answer::default();
-    answer.local_index_pending = client
+    let status = client
         .sql(sql, |frame| {
             answer.columns = frame.columns;
             answer.rows.extend(
@@ -117,6 +117,7 @@ async fn collect(client: Client, sql: String) -> Result<Answer, ClientError> {
             );
         })
         .await?;
+    answer.coverage = status.to_string();
     Ok(answer)
 }
 

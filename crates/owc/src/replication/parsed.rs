@@ -927,11 +927,12 @@ impl Replication {
                             .all(|part| p.values().any(|ids| ids.contains(&part.id)))
                     }));
             plan.limited |= sql && !covered && !view.unchecked.is_empty();
-            plan.incomplete |= view.missing_branch || !covered || view.parsed < view.committed;
+            plan.incomplete |=
+                view.missing_branch || !covered || (!sql && view.parsed < view.committed);
             plan.views.push(view);
         }
         if !local && !plan.incomplete && (sql || matches!(lookup.selection, Selection::Site(_))) {
-            coverage.plan.incomplete |= self
+            match self
                 .cover_records(
                     lookup.filter.site.as_deref(),
                     &coverage,
@@ -940,7 +941,16 @@ impl Replication {
                     &mut lookup.budget,
                 )
                 .await
-                .is_err();
+            {
+                Ok(visits) => {
+                    coverage.plan.incomplete |= !sql && visits.ready < visits.archived;
+                    coverage.visits = Some(visits);
+                }
+                Err(error) if sql && lookup.budget > 0 => {
+                    return Err(error.context("incomplete SQL coverage"));
+                }
+                Err(_) => coverage.plan.incomplete = true,
+            }
         }
         coverage.plan.limited |= lookup.budget == 0;
         coverage.plan.incomplete |= coverage.plan.limited || lookup.directory.partial;

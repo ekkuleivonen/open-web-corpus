@@ -22,7 +22,7 @@ fn short_dir() -> tempfile::TempDir {
 
 #[tokio::test]
 async fn wire_fixtures_decode_as_specified() {
-    let status_request_cbor: &[u8] = &[0xa2, 0x00, 0x0b, 0x01, 0x01];
+    let status_request_cbor: &[u8] = &[0xa2, 0x00, 0x0c, 0x01, 0x01];
     let mut framed = (status_request_cbor.len() as u32).to_be_bytes().to_vec();
     framed.extend_from_slice(status_request_cbor);
     let mut reader = Cursor::new(framed);
@@ -328,4 +328,39 @@ async fn stale_socket_is_replaced_when_unbound() {
         result,
         Err(ClientError::Remote(ControlError { code, .. })) if code == ErrorCode::Internal.as_u32()
     ));
+}
+
+#[tokio::test]
+async fn an_empty_answer_only_succeeds_with_its_coverage() {
+    use owc_control::{QueryStatus, VisitCoverage};
+    let status = QueryStatus::Shared(VisitCoverage {
+        ready: 1089,
+        archived: 1100,
+        ..Default::default()
+    });
+    for missing in [true, false] {
+        let (client, mut server) = UnixStream::pair().unwrap();
+        let reply = tokio::spawn(async move {
+            let _: Request = read_frame(&mut server).await.unwrap().unwrap();
+            let mut done = Response::answer_done(status);
+            if missing {
+                done.query_status = None;
+            }
+            write_frame(&mut server, &done).await.unwrap();
+        });
+        let result = Client::from_stream(client)
+            .sql("SELECT * FROM captures WHERE false".into(), |_| panic!())
+            .await;
+        reply.await.unwrap();
+        if missing {
+            assert!(matches!(result, Err(ClientError::Protocol(_))));
+        } else {
+            let received = result.unwrap();
+            assert_eq!(received, status);
+            assert_eq!(
+                received.to_string(),
+                "Coverage: 1,089 of 1,100 archived visits. 11 awaiting indexing."
+            );
+        }
+    }
 }

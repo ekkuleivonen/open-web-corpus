@@ -676,7 +676,7 @@ async fn a_parsed_lookup_starts_at_one_contact_and_does_not_poll_a_hundred_index
         .sql(recent, &readers, caps)
         .await
         .map_err(anyhow::Error::msg)?;
-    assert_eq!(run.pending, Some(false));
+    assert_eq!(run.status, owc_control::QueryStatus::Summaries(false));
     let rows = run.next_rows().await.unwrap().unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0][0], owc_query::Value::Text("1p1".into()));

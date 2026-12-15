@@ -140,7 +140,11 @@ async fn switching_closes_the_query_and_rejects_late_answers_and_errors() {
             }),
         )
         .unwrap();
-    let _ = write_frame(&mut stream, &Response::answer_done(None)).await;
+    let _ = write_frame(
+        &mut stream,
+        &Response::answer_done(owc_control::QueryStatus::Local(None)),
+    )
+    .await;
     assert_eq!(
         timeout(Duration::from_secs(2), task)
             .await

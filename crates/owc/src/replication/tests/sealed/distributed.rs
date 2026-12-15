@@ -715,3 +715,80 @@ async fn a_pinned_assignment_survives_publication_and_retirement_until_the_reade
     assert_eq!(collect(start(&reader, SQL).await?).await?.0.len(), 4);
     Ok(())
 }
+
+#[tokio::test]
+async fn only_the_ready_prefix_counts_even_when_progress_lags_and_the_query_matches_nothing()
+-> Result<()> {
+    use owc_control::{QueryStatus, VisitCoverage};
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let writer = Peer::new(&net, &lookup).await;
+    let reader = Peer::new(&net, &lookup).await;
+    let store = attach(&writer)?;
+    settings(&reader, r#"{"offered_roles":[]}"#)?;
+    reader
+        .service
+        .routes([(writer.id(), writer.service.endpoint.addr())].into())?;
+    let mut db = super::super::permanent::start(&writer)?;
+    let part = Part::whole_site("example.org");
+    let mut visits = Vec::new();
+    for n in 1..=100 {
+        let mut record = CaptureRecord::new(&format!("https://example.org/{n}"), n, "1p1");
+        record.format = Some("html".into());
+        record.http_status = Some(200);
+        let body = format!("<h1>Heading {n}</h1>");
+        visits.push(
+            store
+                .with_store(|s| s.prepare(record, Some(body.as_bytes()), Some(body.as_bytes())))?,
+        );
+    }
+    db.append("1p1", visits.iter().map(|v| Ok(v.id())))?;
+    for visit in &visits[..97] {
+        store.with_store(|s| s.keep_rows(&part, visit))?;
+    }
+    build(&writer, &store, RowsPolicy::default()).await?;
+    store.with_store(|s| s.keep_rows(&part, &visits[97]))?;
+    publish(&writer).await?;
+    assert_eq!(db.record("1p1")?.unwrap().0.indexed, 0);
+    let headings = "SELECT c.capture_id, d.text FROM captures c JOIN dom d USING (capture_id) WHERE c.site='example.org' AND d.name='h1' ORDER BY c.observed_at";
+    let expected = visits[..97]
+        .iter()
+        .enumerate()
+        .map(|(i, v)| {
+            vec![
+                Value::Text(owc_store::hex(&v.id())),
+                Value::Text(format!("Heading {}", i + 1)),
+            ]
+        })
+        .collect::<Vec<_>>();
+    let status = QueryStatus::Shared(VisitCoverage {
+        ready: 97,
+        archived: 100,
+        ..Default::default()
+    });
+    writer.service.short_reply.store(true, Ordering::Relaxed);
+    fails(&reader, headings, "unknown visit coverage").await;
+    for (sql, rows) in [
+        (format!("{headings} LIMIT 1"), expected[..1].to_vec()),
+        (format!("{headings} LIMIT 0"), vec![]),
+        (headings.replace("'h1'", "'h9'"), vec![]),
+        (
+            "SELECT count(*) FROM captures WHERE site='example.org'".into(),
+            vec![vec![Value::Integer(97)]],
+        ),
+        (headings.into(), expected),
+    ] {
+        let run = timeout(Duration::from_secs(10), start(&reader, &sql)).await??;
+        assert_eq!(run.status, status);
+        assert_eq!(collect(run).await?.0, rows);
+    }
+    let raw = rusqlite::Connection::open(writer.dir.path().join(owc_crawl::index::DATABASE))?;
+    raw.execute(
+        "UPDATE members SET capture=? WHERE ordinal=99",
+        [[42u8; 32]],
+    )?;
+    fails(&reader, headings, "damaged crawl membership").await;
+    raw.execute("DELETE FROM members WHERE ordinal=99", [])?;
+    fails(&reader, headings, "missing crawl membership").await;
+    Ok(())
+}

@@ -25,6 +25,7 @@ impl Drop for Pins {
 pub(in crate::replication) struct Coverage {
     pub(super) pins: Pins,
     pub plan: Plan,
+    pub visits: Option<owc_control::VisitCoverage>,
     pub sites: BTreeMap<String, Vec<usize>>,
     pub servers: Servers,
     pub local: BTreeMap<Hash, LocalSource>,
@@ -52,7 +53,7 @@ impl Coverage {
             ensure!(
                 !view.limited
                     && !view.missing_branch
-                    && view.committed == view.parsed
+                    && view.parsed <= view.committed
                     && view
                         .parts
                         .iter()

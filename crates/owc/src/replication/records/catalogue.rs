@@ -1,9 +1,10 @@
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use anyhow::{Context, Result, ensure};
 use iroh::{EndpointAddr, EndpointId};
 use iroh_blobs::Hash;
+use owc_control::VisitCoverage;
 use owc_crawl::index::{Index, Summary, extend};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -341,12 +342,12 @@ impl Replication {
         Ok(result)
     }
 
-    fn remember_coverage(&self, key: Hash) {
+    fn remember_coverage(&self, key: Hash, visits: VisitCoverage) {
         let mut known = self.verified_crawls.lock().unwrap();
         if known.len() >= 64 {
             known.clear();
         }
-        known.insert(key);
+        known.insert(key, visits);
     }
 
     pub(in crate::replication) async fn record_scope(
@@ -363,8 +364,8 @@ impl Replication {
         let stamp = revision()?;
         let key = Hash::new(serde_json::to_vec(&("local", stamp, &site, &work))?);
         let response = |checked| Reply::CrawlCoverage(stamp, checked);
-        if self.verified_crawls.lock().unwrap().contains(&key) {
-            return Ok(response(true));
+        if let Some(visits) = self.verified_crawls.lock().unwrap().get(&key) {
+            return Ok(response(Some(visits.archived)));
         }
         let path = self.dir.join(DIRECTORY);
         let empty_directory = || -> Result<bool> {
@@ -374,7 +375,7 @@ impl Replication {
                     .exists([&site])?)
         };
         let Some(db) = Index::read(&self.dir)? else {
-            return Ok(response(empty_directory()?));
+            return Ok(response(empty_directory()?.then_some(0)));
         };
         if work.is_empty() {
             let mut empty = true;
@@ -382,7 +383,7 @@ impl Replication {
                 empty = false;
                 Ok(())
             })?;
-            return Ok(response(empty && empty_directory()?));
+            return Ok(response((empty && empty_directory()?).then_some(0)));
         }
         let (limits, _permit) = if local.is_some() {
             (
@@ -397,7 +398,7 @@ impl Replication {
         let parts = self.open_assigned(work, local, &guard).await?;
         let own = self.endpoint.id();
         let secret = self.secret;
-        let checked = tokio::task::spawn_blocking(move || -> Result<bool> {
+        let checked = tokio::task::spawn_blocking(move || -> Result<Option<u64>> {
             let _guard = guard;
             let mut summaries = Vec::new();
             let mut left = limits.memory / 8;
@@ -419,6 +420,7 @@ impl Replication {
                         signed.summary
                     } else {
                         ensure!(s.peer == own, "not the crawl starter");
+                        s.validate()?;
                         s
                     };
                     left = left
@@ -442,21 +444,35 @@ impl Replication {
                     n.signed.verify(secret)?;
                     let advertised = n.signed.summary;
                     let Some((here, _)) = db.record(&advertised.crawl)? else {
-                        return Ok(false);
+                        return Ok(None);
                     };
                     if here != advertised && !here.succeeds(&advertised) {
-                        return Ok(false);
+                        return Ok(None);
                     }
                 }
             }
-            db.covers(&summaries, &parts, left, deadline)
+            let total = summaries
+                .iter()
+                .map(|s| s.archived)
+                .try_fold(0u64, u64::checked_add)
+                .context("too many archived visits")?;
+            Ok(db
+                .covers(&summaries, &parts, left, deadline)?
+                .then_some(total))
         })
-        .await?;
-        let covered = matches!(checked, Ok(true)) && revision()? == stamp;
-        if covered {
-            self.remember_coverage(key);
+        .await??;
+        let checked = checked.filter(|_| revision().is_ok_and(|now| now == stamp));
+        if let Some(archived) = checked {
+            self.remember_coverage(
+                key,
+                VisitCoverage {
+                    ready: archived,
+                    archived,
+                    ..Default::default()
+                },
+            );
         }
-        Ok(response(covered))
+        Ok(response(checked))
     }
 
     pub(in crate::replication) async fn cover_records(
@@ -466,7 +482,22 @@ impl Replication {
         roots: &Servers,
         directory: &mut Directory,
         budget: &mut usize,
-    ) -> Result<()> {
+    ) -> Result<VisitCoverage> {
+        let inputs = coverage
+            .plan
+            .views
+            .iter()
+            .map(|v| v.committed)
+            .try_fold(0u64, u64::checked_add)
+            .context("too many index inputs")?;
+        let ready = coverage
+            .plan
+            .views
+            .iter()
+            .map(|v| v.parsed)
+            .try_fold(0u64, u64::checked_add)
+            .context("too many ready visits")?;
+        ensure!(inputs == 0 || ready > 0, "no queryable visits yet");
         let peers = self.record_targets(site, roots, directory, budget).await;
         ensure!(
             !directory.partial && *budget > 0,
@@ -479,7 +510,8 @@ impl Replication {
             .map(|v| (&v.source, &v.version))
             .collect::<Vec<_>>();
         let mut stamps = Vec::new();
-        let mut complete = true;
+        let mut complete = inputs == ready && coverage.sites.values().all(|views| views.len() == 1);
+        let mut archived = 0;
         for addr in peers.values() {
             let work = coverage
                 .assign(addr.id)?
@@ -495,15 +527,28 @@ impl Replication {
             match scope {
                 Ok(Reply::CrawlCoverage(stamp, checked)) => {
                     stamps.push((addr.id, stamp));
-                    complete &= checked;
+                    match checked {
+                        Some(0) => (),
+                        Some(total) if archived == 0 => archived = total,
+                        _ => complete = false,
+                    }
                 }
                 _ => complete = false,
             }
         }
         let key = Hash::new(serde_json::to_vec(&("network", site, versions, &stamps))?);
         let stable = stamps.len() == peers.len();
-        if complete || (stable && self.verified_crawls.lock().unwrap().contains(&key)) {
-            return Ok(());
+        if complete {
+            ensure!(archived <= ready, "invalid coverage total");
+            return Ok(VisitCoverage {
+                ready: archived,
+                archived,
+                ready_outside: inputs - archived,
+                pending_outside: 0,
+            });
+        }
+        if stable && let Some(visits) = self.verified_crawls.lock().unwrap().get(&key) {
+            return Ok(*visits);
         }
         let catalogue = self
             .read_catalogue(site, None, peers, false, budget)
@@ -511,25 +556,37 @@ impl Replication {
         let limits = Limits::read(&self.dir).map_err(anyhow::Error::msg)?;
         let mut transfer =
             (limits.memory_allowance() as usize / 2).min(4 * owc_control::MAX_FRAME_BYTES);
-        self.check_coverage(&catalogue, coverage, &mut transfer)
+        let visits = self
+            .check_coverage(&catalogue, coverage, ready, inputs - ready, &mut transfer)
             .await?;
+        ensure!(
+            visits.archived == 0 || visits.ready > 0,
+            "no verified SQL snapshot"
+        );
         if stable {
-            self.remember_coverage(key);
+            self.remember_coverage(key, visits);
         }
-        Ok(())
+        Ok(visits)
     }
 
     pub(in crate::replication) fn read_members(
         &self,
         crawl: &str,
         digest: Hash,
+        through: u64,
         from: u64,
     ) -> Result<Reply> {
         ensure!(self.offers_records());
         let s = self.signed_record(crawl)?.context("missing crawl")?.summary;
-        ensure!(s.digest == *digest.as_bytes() && from < s.archived);
+        ensure!(from < through && through <= s.archived);
+        ensure!(through < s.archived || s.digest == *digest.as_bytes());
         let db = Index::read(&self.dir)?.context("missing crawl index")?;
-        let batch = db.batch(&s, from, parsed::BATCH, false)?;
+        let batch = db.batch(
+            &s,
+            from,
+            (through - from).min(parsed::BATCH as u64) as usize,
+            false,
+        )?;
         Ok(Reply::Members(
             batch
                 .into_iter()
@@ -556,7 +613,12 @@ impl Replication {
             }
         }
         for addr in holders.values().filter(|a| a.id != own).take(CONTACTS) {
-            let read = Request::ReadMembers(s.crawl.clone(), Hash::from_bytes(s.digest), from);
+            let read = Request::ReadMembers(
+                s.crawl.clone(),
+                Hash::from_bytes(s.digest),
+                s.archived,
+                from,
+            );
             if let Ok(Reply::Members(ids)) = self.ask_bounded(addr.clone(), read, budget).await
                 && ids.len() == count
             {
@@ -566,78 +628,125 @@ impl Replication {
         anyhow::bail!("missing crawl membership")
     }
 
+    async fn snapshot_outcomes(
+        &self,
+        coverage: &parsed::Coverage,
+        index: usize,
+        site: &str,
+        ids: &[[u8; 32]],
+        budget: &mut usize,
+    ) -> Result<Vec<Outcome>> {
+        let view = &coverage.plan.views[index];
+        let source = view.source.parse()?;
+        let version = view.version.parse()?;
+        let mut outcomes = vec![Outcome::Unknown; ids.len()];
+        for holder in view
+            .available
+            .iter()
+            .chain(view.partial.iter().flat_map(|p| p.keys()))
+            .take(CONTACTS)
+        {
+            let id: EndpointId = holder.parse()?;
+            let reply = if id == self.endpoint.id() {
+                self.view_outcomes(
+                    id,
+                    site.to_owned(),
+                    Some((source, version)),
+                    ids.to_vec(),
+                    coverage.local.get(&source),
+                )
+                .await
+            } else {
+                let addr = coverage.servers[&id].clone();
+                let op =
+                    Operation::SnapshotOutcomes(site.to_owned(), source, version, ids.to_vec());
+                self.exchange_parsed(addr, op, budget).await
+            };
+            if let Ok(Reply::Outcomes(answer)) = reply
+                && answer.len() == ids.len()
+            {
+                for (state, found) in outcomes.iter_mut().zip(answer) {
+                    if found != Outcome::Unknown {
+                        ensure!(
+                            *state == Outcome::Unknown || *state == found,
+                            "conflicting replica outcomes"
+                        );
+                        *state = found;
+                    }
+                }
+                if !outcomes.contains(&Outcome::Unknown) {
+                    break;
+                }
+            }
+        }
+        ensure!(
+            !outcomes.contains(&Outcome::Unknown),
+            "unknown visit coverage"
+        );
+        Ok(outcomes)
+    }
+
     async fn check_coverage(
         &self,
         catalogue: &Catalogue,
         coverage: &parsed::Coverage,
+        ready: u64,
+        pending: u64,
         budget: &mut usize,
-    ) -> Result<()> {
+    ) -> Result<VisitCoverage> {
         ensure!(!catalogue.partial, "incomplete crawl directory");
+        let mut seen = HashSet::new();
+        let mut visits = VisitCoverage {
+            ready_outside: ready,
+            pending_outside: pending,
+            ..Default::default()
+        };
+        let max_ids = *budget / 96;
         for (s, holders) in catalogue.records.values() {
             let site = s.site()?;
+            ensure!(
+                s.archived == 0 || coverage.sites.contains_key(&site),
+                "missing SQL view for crawl"
+            );
             let mut digest = [0; 32];
             for from in (0..s.archived).step_by(parsed::BATCH) {
-                let mut ids = self.member_batch(s, holders, from, budget).await?;
-                for id in &ids {
-                    digest = extend(digest, *id)
-                }
-                for &i in coverage.sites.get(&site).into_iter().flatten() {
-                    let view = &coverage.plan.views[i];
-                    let source = view.source.parse()?;
-                    let version = Some((source, view.version.parse()?));
-                    for holder in view
-                        .available
-                        .iter()
-                        .chain(view.partial.iter().flat_map(|p| p.keys()))
-                        .take(CONTACTS)
-                    {
-                        if ids.is_empty() {
-                            break;
-                        }
-                        let id: EndpointId = holder.parse()?;
-                        let reply = if id == self.endpoint.id() {
-                            self.view_outcomes(
-                                id,
-                                site.clone(),
-                                version,
-                                ids.clone(),
-                                coverage.local.get(&source),
-                            )
-                            .await
-                        } else {
-                            let addr = coverage.servers[&id].clone();
-                            let op = Operation::SnapshotOutcomes(
-                                site.clone(),
-                                source,
-                                view.version.parse()?,
-                                ids.clone(),
-                            );
-                            self.exchange_parsed(addr, op, budget).await
-                        };
-                        if let Ok(Reply::Outcomes(answer)) = reply
-                            && answer.len() == ids.len()
-                        {
-                            ids = ids
-                                .into_iter()
-                                .zip(answer)
-                                .filter_map(|(id, outcome)| {
-                                    (outcome != Outcome::Ready).then_some(id)
-                                })
-                                .collect();
-                        }
-                    }
-                    if ids.is_empty() {
-                        break;
-                    }
-                }
+                let ids = self.member_batch(s, holders, from, budget).await?;
                 ensure!(
-                    ids.is_empty(),
-                    "incomplete SQL coverage for crawl {}",
-                    s.crawl
+                    seen.len() + ids.len() <= max_ids,
+                    "crawl coverage memory limit exceeded"
                 );
+                for id in &ids {
+                    digest = extend(digest, *id);
+                    ensure!(seen.insert(*id), "conflicting crawl membership");
+                }
+                let mut states = vec![Outcome::Absent; ids.len()];
+                for &i in coverage.sites.get(&site).into_iter().flatten() {
+                    let outcomes = self
+                        .snapshot_outcomes(coverage, i, &site, &ids, budget)
+                        .await?;
+                    for (state, found) in states.iter_mut().zip(outcomes) {
+                        if found != Outcome::Absent {
+                            ensure!(*state == Outcome::Absent, "duplicate SQL input");
+                            *state = found;
+                        }
+                    }
+                }
+                for state in states {
+                    visits.archived += 1;
+                    let left = match state {
+                        Outcome::Ready => {
+                            visits.ready += 1;
+                            &mut visits.ready_outside
+                        }
+                        Outcome::Pending => &mut visits.pending_outside,
+                        Outcome::Absent => continue,
+                        Outcome::Unknown => anyhow::bail!("unknown visit coverage"),
+                    };
+                    *left = left.checked_sub(1).context("conflicting visit coverage")?;
+                }
             }
             ensure!(digest == s.digest, "damaged crawl membership");
         }
-        Ok(())
+        Ok(visits)
     }
 }

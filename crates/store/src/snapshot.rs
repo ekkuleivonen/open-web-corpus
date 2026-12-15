@@ -117,6 +117,9 @@ impl ReadView {
         if let Some(pin) = &self.pin {
             guard.retain(pin.clone());
         }
+        if self.archives.iter().any(|a| !a.ready()) {
+            guard.readers().check_rows().map_err(io::Error::other)?;
+        }
         let mut archives = self.archives.clone();
         archives.retain(|a| a.count() != 0);
         for of in archives.iter_mut().filter(|a| !a.ready()) {

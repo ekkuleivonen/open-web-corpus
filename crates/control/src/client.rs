@@ -198,7 +198,7 @@ impl Client {
         mut self,
         sql: String,
         mut on_rows: impl FnMut(QueryAnswer),
-    ) -> Result<Option<bool>, ClientError> {
+    ) -> Result<crate::QueryStatus, ClientError> {
         write_frame(&mut self.stream, &Request::sql(sql)).await?;
         loop {
             let response = Self::read_response(&mut self.stream).await?;
@@ -209,7 +209,11 @@ impl Client {
                     })?;
                     on_rows(answer);
                 }
-                RESPONSE_ANSWER_DONE => return Ok(response.local_index_pending),
+                RESPONSE_ANSWER_DONE => {
+                    return response
+                        .query_status
+                        .ok_or_else(|| ClientError::Protocol("missing SQL coverage".into()));
+                }
                 RESPONSE_ERROR => return Err(remote_error(response)),
                 other => {
                     return Err(ClientError::Protocol(format!(
