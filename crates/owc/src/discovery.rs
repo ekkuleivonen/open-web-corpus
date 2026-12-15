@@ -405,7 +405,7 @@ impl Discovery {
         };
         let mut events = subscribe().await?;
         let mut deliveries = tokio::task::JoinSet::new();
-        let mut sharing = BTreeMap::new();
+        let mut sharing = BTreeMap::<_, tokio::task::AbortHandle>::new();
         let countries = endpoint.watch_addr().stream().then(|addr| {
             let dir = dir.to_owned();
             async move {
@@ -422,8 +422,15 @@ impl Discovery {
         loop {
             tokio::select! {
                 Some(result) = deliveries.join_next() => {
-                    if let Err(error) = result && !error.is_cancelled() {
-                        eprintln!("owc: a fleet update task stopped unexpectedly");
+                    if let Err(error) = result && error.is_panic()
+                        && let Some((&id, task)) = sharing.iter_mut().find(|(_, task)| task.id() == error.id())
+                    {
+                        eprintln!("owc: fleet updates to {id} stopped unexpectedly; retrying");
+                        let replication = self.replication.clone();
+                        *task = deliveries.spawn(async move {
+                            tokio::time::sleep(Duration::from_secs(1)).await;
+                            replication.share_fleets(id).await;
+                        });
                     }
                     continue;
                 }

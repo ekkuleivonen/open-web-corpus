@@ -2,12 +2,26 @@ use std::{sync::Arc, time::Duration};
 
 use anyhow::{Result, ensure};
 use iroh::EndpointId;
-use tokio::time::{Instant, sleep};
+use tokio::{
+    sync::watch,
+    time::{Instant, sleep, timeout_at},
+};
 
 use super::{BATCH, FleetUpdate, Fleets};
 use crate::replication::{Replication, Reply, Request, protocol};
 
 const PACE: Duration = Duration::from_millis(250);
+pub(super) const MAX_RETRY: Duration = Duration::from_secs(60);
+
+async fn retry(delay: Duration, changes: &mut watch::Receiver<()>) -> Duration {
+    let deadline = Instant::now() + delay;
+    sleep(PACE).await;
+    if timeout_at(deadline, changes.changed()).await.is_ok() {
+        PACE
+    } else {
+        (delay * 2).min(MAX_RETRY)
+    }
+}
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct Cursor {
@@ -99,6 +113,7 @@ impl Replication {
         let mut cursor = Cursor::default();
         let mut delay = PACE;
         while !self.fleets.removed(peer) {
+            changes.mark_unchanged();
             let mut next = cursor;
             let batch = self.fleets.next_batch(peer, &mut next);
             if batch.is_empty() {
@@ -111,14 +126,37 @@ impl Replication {
                 delay = PACE;
                 sleep(PACE).await;
             } else {
-                sleep(delay).await;
-                if delay < protocol::HANDSHAKE {
-                    delay = (delay * 2).min(protocol::HANDSHAKE);
-                    if delay == protocol::HANDSHAKE {
-                        eprintln!("owc: fleet updates to {peer} delayed; retrying");
-                    }
+                let next = retry(delay, &mut changes).await;
+                if delay < protocol::HANDSHAKE && next >= protocol::HANDSHAKE {
+                    eprintln!("owc: fleet updates to {peer} delayed; retrying");
                 }
+                delay = next;
             }
         }
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_new_fleet_update_interrupts_a_long_retry_without_skipping_the_pace() {
+    let (updates, mut changes) = watch::channel(());
+    let mut delay = PACE;
+    for _ in 0..10 {
+        let start = Instant::now();
+        let next = retry(delay, &mut changes).await;
+        assert_eq!(start.elapsed(), delay);
+        delay = next;
+    }
+    assert_eq!(delay, Duration::from_secs(60));
+    let start = Instant::now();
+    let waiting = retry(delay, &mut changes);
+    let removal = async {
+        sleep(Duration::from_secs(1)).await;
+        updates.send_replace(());
+    };
+    assert_eq!(tokio::join!(waiting, removal).0, PACE);
+    assert_eq!(start.elapsed(), Duration::from_secs(1));
+    updates.send_replace(());
+    let start = Instant::now();
+    assert_eq!(retry(delay, &mut changes).await, PACE);
+    assert_eq!(start.elapsed(), PACE);
 }

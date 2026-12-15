@@ -136,6 +136,8 @@ pub(super) fn blocking<T: Send + 'static>(
 
 pub(super) struct Requests {
     pub(super) pool: ConnectionPool,
+    #[cfg(test)]
+    pub(super) fleet_attempts: std::sync::atomic::AtomicU64,
     hints: MemoryLookup,
     recent: Mutex<VecDeque<EndpointId>>,
     pub(super) sessions: Semaphore,
@@ -171,6 +173,8 @@ impl Requests {
         options.max_pending_connections = routes::CONTACTS;
         Ok(Self {
             pool: ConnectionPool::new(endpoint.clone(), ALPN, options),
+            #[cfg(test)]
+            fleet_attempts: Default::default(),
             hints,
             recent: Mutex::default(),
             sessions: Semaphore::new(routes::MAX_ROOTS),
@@ -301,13 +305,18 @@ impl Replication {
     ) -> Result<Reply> {
         let id = peer.id;
         ensure!(!self.fleets.removed(id), "removed peer ID");
-        let discovery = matches!(
+        let fleet = matches!(
             request,
-            Request::AdmitGossip
-                | Request::ConfirmGossip(..)
-                | Request::CheckFleetUpdates(..)
-                | Request::FleetUpdates(..)
+            Request::CheckFleetUpdates(..) | Request::FleetUpdates(..)
         );
+        #[cfg(test)]
+        if fleet {
+            self.requests
+                .fleet_attempts
+                .fetch_add(1, super::Ordering::Relaxed);
+        }
+        let discovery =
+            fleet || matches!(request, Request::AdmitGossip | Request::ConfirmGossip(..));
         ensure!(
             discovery
                 || matches!(request, Request::Confirm(..) | Request::ConfirmForV1(..))

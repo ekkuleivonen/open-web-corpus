@@ -2,7 +2,9 @@ use std::{fs, sync::atomic::Ordering, time::Duration};
 
 use iroh::{
     Endpoint, EndpointAddr,
-    endpoint::{BeforeConnectOutcome, EndpointHooks, presets},
+    endpoint::{
+        AfterHandshakeOutcome, BeforeConnectOutcome, EndpointHooks, QuicTransportConfig, presets,
+    },
 };
 use tokio::{sync::Barrier, task::JoinSet, time::timeout};
 
@@ -55,9 +57,24 @@ async fn simultaneous_dials_share_contributions_after_idle_request_sessions_expi
             }
             BeforeConnectOutcome::Accept
         }
+
+        async fn after_handshake(&self, conn: &Connection) -> AfterHandshakeOutcome {
+            if conn.alpn() == ALPN {
+                conn.set_max_concurrent_bi_streams(32u8.into());
+            }
+            AfterHandshakeOutcome::Accept
+        }
     }
     let barrier = Arc::new(Barrier::new(2));
-    let builder = || Endpoint::builder(presets::Minimal).hooks(Together(barrier.clone()));
+    let builder = || {
+        Endpoint::builder(presets::Minimal)
+            .transport_config(
+                QuicTransportConfig::builder()
+                    .max_concurrent_bidi_streams(0u8.into())
+                    .build(),
+            )
+            .hooks(Together(barrier.clone()))
+    };
     let first = tempfile::tempdir()?;
     let second = tempfile::tempdir()?;
     let mut network = Network::new(None).unwrap();
@@ -121,7 +138,14 @@ async fn simultaneous_dials_share_contributions_after_idle_request_sessions_expi
         })
         .await;
         assert!(gossip.iter().any(|conn| conn.close_reason().is_none()));
-        assert!(connections(&a, ALPN).is_empty());
+        for peer in [&a, &b] {
+            assert!(connections(peer, ALPN).is_empty());
+            let live = connections(peer, GOSSIP_ALPN);
+            assert!(!live.is_empty());
+            for conn in live {
+                assert_eq!(conn.stats().frame_tx.max_streams_bidi, 0);
+            }
+        }
         assert_eq!(requests(), [2, 2]);
     })
     .await?;
@@ -148,7 +172,7 @@ async fn a_returning_laptop_retries_an_interrupted_removal_with_only_the_middle_
     run(&mut tasks, &middle);
     let laptop = start(laptop_dir.path(), join()).await;
     run(&mut tasks, &laptop);
-    timeout(Duration::from_secs(20), async {
+    let (laptop, gossip) = timeout(Duration::from_secs(20), async {
         wait(|| connected(&middle, &laptop)).await;
         let id = laptop.replication.endpoint.id();
         laptop.shutdown().await;
@@ -196,8 +220,33 @@ async fn a_returning_laptop_retries_an_interrupted_removal_with_only_the_middle_
         assert!(gossip.close_reason().is_none());
         assert!(connected(&middle, &laptop));
         assert_eq!(laptop.replication.fleets.removals().len(), 1);
-        Ok::<_, anyhow::Error>(())
+        Ok::<_, anyhow::Error>((laptop, gossip))
     })
     .await??;
+    timeout(
+        Duration::from_secs(12),
+        wait(|| connections(&middle, ALPN).is_empty() && connections(&laptop, ALPN).is_empty()),
+    )
+    .await?;
+    let attempts = || {
+        [&middle, &laptop].map(|p| {
+            p.replication
+                .requests
+                .fleet_attempts
+                .load(Ordering::Relaxed)
+        })
+    };
+    let idle = attempts();
+    assert!(idle.iter().all(|count| *count > 0));
+    tokio::time::pause();
+    for _ in 0..=updates::MAX_RETRY.as_secs() {
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert_eq!(attempts(), idle);
+        assert!(connections(&middle, ALPN).is_empty());
+        assert!(connections(&laptop, ALPN).is_empty());
+    }
+    tokio::time::resume();
+    assert!(gossip.close_reason().is_none());
+    assert!(connected(&middle, &laptop));
     Ok(())
 }
