@@ -50,7 +50,7 @@ desktop/node_modules: desktop/package-lock.json
 	touch $@
 
 desktop-sidecar-dev:
-	cargo build -p owc
+	cargo build -p owc $(SIDECAR_BUILD_FLAGS)
 	mkdir -p desktop/src-tauri/binaries
 	cp target/debug/owc$(EXE) $(SIDECAR_DEST)
 
@@ -65,6 +65,7 @@ desktop-dev: desktop/node_modules desktop-sidecar-dev
 desktop-build: desktop/node_modules desktop-sidecar-release
 	cd desktop && npm run tauri build
 
+desktop-lint: SIDECAR_BUILD_FLAGS = $(if $(CI),--config 'profile.dev.package."*".opt-level=0')
 desktop-lint: desktop/node_modules version-check desktop-sidecar-dev
 	cd desktop && npm run build
 	cd desktop && OWC_TEST_PEER="../$(SIDECAR_DEST)" npm test
