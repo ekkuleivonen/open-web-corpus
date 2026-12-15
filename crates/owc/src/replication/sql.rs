@@ -22,7 +22,7 @@ use tokio::time::{Instant, timeout, timeout_at};
 use url::Url;
 
 use super::{
-    Limits, Replication, Reply, Request,
+    Limits, Replication, Reply, Session,
     parsed::{Assignment, SQL, Scope},
     protocol::{HANDSHAKE, MAX_METADATA, send},
     routes::CONTACTS,
@@ -160,8 +160,8 @@ fn target(id: EndpointId) -> Url {
 }
 
 impl Replication {
-    pub(crate) fn shared(&self) -> std::io::Result<()> {
-        let marker = self.dir.join(SHARED);
+    pub(crate) fn mark_shared(dir: &std::path::Path) -> std::io::Result<()> {
+        let marker = dir.join(SHARED);
         if !marker.try_exists()? {
             std::fs::write(marker, [])?;
         }
@@ -369,7 +369,7 @@ impl Replication {
             .min(distributed::MAX_MESSAGE);
         let mut jobs = Vec::new();
         for (id, work) in work {
-            let request = Request::SqlV2(Job {
+            let request = Session::SqlV2(Job {
                 work,
                 fragments: plan.fragments.clone(),
                 check_crawls: mixed,
@@ -401,13 +401,13 @@ impl Replication {
     async fn connect_sql(
         &self,
         addr: EndpointAddr,
-        request: Request,
+        request: Session,
         budget: Arc<Budget>,
         buffer: usize,
         keys: Option<&BTreeSet<&str>>,
     ) -> Result<(Remote, Option<(Url, BoxCloneSyncChannel)>)> {
         let url = target(addr.id);
-        let coverage_only = matches!(&request, Request::SqlV2(job) if job.fragments.is_empty());
+        let coverage_only = matches!(&request, Session::SqlV2(job) if job.fragments.is_empty());
         let (conn, reply) = self
             .begin(addr, &request)
             .await

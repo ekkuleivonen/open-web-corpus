@@ -204,7 +204,7 @@ async fn a_refusal_a_lost_reply_and_a_missing_index_do_not_create_phantom_copies
     let claims = [(a.id(), a.service.statement(segment, true))].into();
     assert!(c.service.index(wrong, claims).is_err());
     let keep = || {
-        Request::Keep(
+        Session::Keep(
             segment,
             bytes.len() as u64,
             [(a.id(), a.service.statement(segment, true))].into(),
@@ -212,7 +212,7 @@ async fn a_refusal_a_lost_reply_and_a_missing_index_do_not_create_phantom_copies
         )
     };
     a.enable_gc().await?;
-    a.service.ask(b.id().into(), keep()).await?;
+    a.service.exchange(b.id().into(), keep()).await?;
     assert_eq!(fs::read(&replica)?, bytes);
     let before = disk::Stamp::read(&replica)?;
     assert_eq!(disk::read::<Statements>(&index)?.len(), 1);
@@ -628,7 +628,7 @@ async fn interrupted_and_damaged_captures_do_not_commit_and_a_lost_reply_survive
     ];
     let text = b"<h2>Cancellation</h2>";
     let capture = store.prepare(record, Some(&body), Some(text))?;
-    let request = || Request::Capture(capture.encoded().len(), body.len());
+    let request = || Session::Capture(capture.encoded().len(), body.len());
     let limits = b.dir.path().join("contribution.json");
     for setting in [
         r#"{"roles":[]}"#,
@@ -637,14 +637,14 @@ async fn interrupted_and_damaged_captures_do_not_commit_and_a_lost_reply_survive
     ] {
         fs::write(&limits, setting)?;
         assert!(matches!(
-            a.service.ask(b.id().into(), request()).await?,
+            a.service.exchange(b.id().into(), request()).await?,
             Reply::Refused
         ));
     }
     fs::remove_file(limits)?;
     assert!(matches!(
         a.service
-            .ask(b.id().into(), Request::Capture(1, usize::MAX))
+            .exchange(b.id().into(), Session::Capture(1, usize::MAX))
             .await?,
         Reply::Refused
     ));

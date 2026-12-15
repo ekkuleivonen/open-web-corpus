@@ -20,7 +20,7 @@ use tokio::{sync::MutexGuard, time::timeout};
 use url::Url;
 
 use super::{
-    ARCHIVE, INDEX, Replication, Reply, Request, Reservation,
+    ARCHIVE, INDEX, Replication, Reply, Request, Reservation, Session,
     live::{Delivery, Source},
     maintain::willing,
     protocol::{HANDSHAKE, send},
@@ -249,10 +249,10 @@ impl Replication {
                 let Ok(signer) = EndpointId::from_bytes(&capture.record().peer) else {
                     return WriteResult::Failed("invalid fetching peer");
                 };
-                Request::ForwardV1(record, body, job, signer)
+                Session::ForwardV1(record, body, job, signer)
             }
-            Some(delivery) => Request::LiveV2(record, body, delivery.job),
-            None => Request::Capture(record, body),
+            Some(delivery) => Session::LiveV2(record, body, delivery.job),
+            None => Session::Capture(record, body),
         };
         let id = peer.id;
         let start = async {

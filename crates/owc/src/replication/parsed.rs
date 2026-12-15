@@ -20,7 +20,7 @@ use owc_control::parsed::{Candidate, Plan, Sealed, Selection, View};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    INDEX_COPIES, Limits, Replication, Reply, Request, Servers,
+    INDEX_COPIES, Limits, Replication, Reply, Request, Servers, Session,
     routes::{CONTACTS, Directory, prefix},
 };
 pub(super) use coverage::{BATCH, Known, Outcome};
@@ -507,7 +507,7 @@ impl Lookup<'_> {
                 .peer
                 .ask_connected(
                     addr.clone(),
-                    Request::PinViews(batch.clone()),
+                    Session::PinViews(batch.clone()),
                     &mut self.budget,
                 )
                 .await

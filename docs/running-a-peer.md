@@ -116,6 +116,8 @@ WHERE c.site = 'wikipedia.org' AND d.name = 'h2';
 
 Charlie checks the [published views](#find-parsed-parts-before-running-sql) for that site against the captures in the crawl records he can find. Each holder joins its captures to their headings and returns the two columns. Separate captures and repeated headings stay separate. A copy is an alternative, not another capture. Replace `c.url, d.text` with `count(*)` to send back just a count from each holder. Charlie adds them up. Neither question contacts Wikipedia, transfers a WARC or copies the parsed files.
 
+Use the same build of `main` on all peers. If Charlie asks again straight away, his peer can reuse its connections to Alice and Bob for lookups, not their answers. Cancelling one query doesn’t stop another query, a crawl or a file copy. If a required holder goes offline and no other copy can answer, the query fails rather than counting missing captures as zero.
+
 To find captures that mentioned a phrase and see how far each crawl got, try this on a site you collected. Replace `books.test` and the search term with your own:
 
 ```sql

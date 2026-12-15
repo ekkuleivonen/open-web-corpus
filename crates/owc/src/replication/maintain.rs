@@ -48,11 +48,11 @@ impl Work<'_> {
         }
     }
 
-    fn keep(self, size: u64, statements: Statements, servers: &Servers) -> Request {
+    fn keep(self, size: u64, statements: Statements, servers: &Servers) -> Session {
         match self {
-            Self::Crawl(s) => Request::KeepRecord(Box::new(s.clone()), statements),
-            Self::Archive(segment) => Request::Keep(segment, size, statements, servers.clone()),
-            Self::Parsed(key) => Request::KeepPart(key, statements),
+            Self::Crawl(s) => Session::KeepRecord(Box::new(s.clone()), statements),
+            Self::Archive(segment) => Session::Keep(segment, size, statements, servers.clone()),
+            Self::Parsed(key) => Session::KeepPart(key, statements),
         }
     }
 }
@@ -481,7 +481,7 @@ impl Replication {
                 let (&id, _) = available.swap_remove(index);
                 self.reliable.lock().unwrap().remove(&id);
                 let result = self
-                    .ask(id.into(), work.keep(size, statements.clone(), servers))
+                    .exchange(id.into(), work.keep(size, statements.clone(), servers))
                     .await;
                 let reply = match result {
                     Ok(reply) => reply,

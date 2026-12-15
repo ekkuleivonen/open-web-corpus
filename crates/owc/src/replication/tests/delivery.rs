@@ -415,17 +415,17 @@ async fn live_input_needs_membership_verified_bytes_the_right_version_and_curren
     ));
     assert!(local.with_store(|s| s.parts()).is_empty());
     assert_eq!(a.service.used(), 0);
-    let request = |job| Request::LiveV2(capture.encoded().len(), capture.body().len(), job);
+    let request = |job| Session::LiveV2(capture.encoded().len(), capture.body().len(), job);
     assert!(
         other
             .service
-            .ask(b.id().into(), request(job))
+            .exchange(b.id().into(), request(job))
             .await
             .is_err()
     );
     assert!(matches!(
         a.service
-            .ask(
+            .exchange(
                 b.id().into(),
                 request(Live {
                     parser: job.parser + 1,
@@ -437,11 +437,11 @@ async fn live_input_needs_membership_verified_bytes_the_right_version_and_curren
     ));
     let forwarder = Peer::new(&network, &lookup).await;
     let forward =
-        |signer| Request::ForwardV1(capture.encoded().len(), capture.body().len(), job, signer);
+        |signer| Session::ForwardV1(capture.encoded().len(), capture.body().len(), job, signer);
     assert!(
         other
             .service
-            .ask(b.id().into(), forward(a.id()))
+            .exchange(b.id().into(), forward(a.id()))
             .await
             .is_err()
     );

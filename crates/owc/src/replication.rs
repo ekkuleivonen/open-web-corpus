@@ -37,7 +37,7 @@ use crate::{
 };
 use disk::Reservation;
 pub(crate) use protocol::ALPN;
-use protocol::{Reply, Request};
+use protocol::{Reply, Request, Session};
 
 pub(crate) const ARCHIVE: &str = "storage:archive";
 const INDEX: &str = "storage:index";
@@ -84,6 +84,7 @@ struct History {
 pub(crate) struct Replication {
     dir: PathBuf,
     endpoint: Endpoint,
+    requests: protocol::Requests,
     pub fleets: Arc<fleet::Fleets>,
     policy: Protection,
     secret: [u8; 32],
@@ -163,6 +164,12 @@ impl Replication {
         let book = Self::load_roots(dir, endpoint.id())?;
         Ok(Self {
             dir: dir.to_owned(),
+            requests: protocol::Requests::new(
+                &endpoint,
+                fleets.clone(),
+                network.membership_key(),
+                dir,
+            )?,
             endpoint,
             fleets,
             policy: network.protection,

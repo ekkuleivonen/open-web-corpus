@@ -30,7 +30,7 @@ async fn an_interrupted_or_old_revision_cannot_replace_a_confirmed_crawl() -> Re
     let contributions = [b.contribution(&[INDEX])].into();
     let old = a.service.signed_record("1p1")?.unwrap();
     let keep = |s: &crate::replication::records::Signed| {
-        Request::KeepRecord(
+        Session::KeepRecord(
             Box::new(s.clone()),
             [(a.id(), a.service.statement(s, true))].into(),
         )
@@ -74,13 +74,13 @@ async fn an_interrupted_or_old_revision_cannot_replace_a_confirmed_crawl() -> Re
         b.service.signed_record("1p1")?.unwrap().summary
     );
     assert!(matches!(
-        a.service.ask(b.id().into(), keep(&old)).await?,
+        a.service.exchange(b.id().into(), keep(&old)).await?,
         Reply::Stale
     ));
     let mut forged = new.clone();
     forged.summary.phase = Phase::Capped;
     assert!(matches!(
-        a.service.ask(b.id().into(), keep(&forged)).await?,
+        a.service.exchange(b.id().into(), keep(&forged)).await?,
         Reply::Refused
     ));
     assert_eq!(
@@ -93,7 +93,7 @@ async fn an_interrupted_or_old_revision_cannot_replace_a_confirmed_crawl() -> Re
     db.phase("1p1", Phase::Finished, None, None)?;
     let changed = a.service.signed_record("1p1")?.unwrap();
     assert!(matches!(
-        a.service.ask(b.id().into(), keep(&changed)).await?,
+        a.service.exchange(b.id().into(), keep(&changed)).await?,
         Reply::Refused
     ));
     assert_eq!(
@@ -414,11 +414,11 @@ async fn a_new_parser_rechecks_open_progress_and_can_protect_historical_results(
     let raw = rusqlite::Connection::open(a.dir.path().join(owc_crawl::index::DATABASE))?;
     raw.execute("UPDATE records SET summary=?", [serde_json::to_vec(&old)?])?;
     let signed = a.service.signed_record("1p1")?.unwrap();
-    let request = Request::KeepRecord(
+    let request = Session::KeepRecord(
         Box::new(signed.clone()),
         [(a.id(), a.service.statement(&signed, true))].into(),
     );
-    assert!(matches!(a.service.ask(b.id().into(),request).await?,Reply::State(s) if s.stored));
+    assert!(matches!(a.service.exchange(b.id().into(),request).await?,Reply::State(s) if s.stored));
     let copy = rusqlite::Connection::open(b.dir.path().join(owc_crawl::index::DATABASE))?;
     assert_eq!(
         copy.pragma_query_value(None, "journal_mode", |r| r.get::<_, String>(0))?,

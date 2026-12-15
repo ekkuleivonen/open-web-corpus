@@ -419,7 +419,7 @@ impl Discovery {
                             if fleets.removed(id) || fleets.fleet_id(id).is_none() {
                                 continue;
                             }
-                            if let Err(e) = self.replication.shared() {
+                            if let Err(e) = Replication::mark_shared(dir) {
                                 eprintln!("owc: recording network membership: {e}");
                             }
                             let mut peers = self.neighbours();

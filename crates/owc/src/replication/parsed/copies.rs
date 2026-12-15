@@ -13,7 +13,7 @@ use tokio::sync::Notify;
 use tokio::time::{Instant, timeout};
 
 use super::super::{
-    History, INDEX, Limits, Replication, Reply, Request, Servers, Statements, disk,
+    History, INDEX, Limits, Replication, Reply, Servers, Session, Statements, disk,
     maintain::{Contributions, Work},
     merge,
     protocol::{HANDSHAKE, MAX_METADATA},
@@ -240,7 +240,7 @@ impl Replication {
             }
         }
         targets.remove(&self.endpoint.id());
-        let request = Request::RefreshPart(source, need, lower);
+        let request = Session::RefreshPart(source, need, lower);
         for (id, addr) in targets.into_iter().take(routes::CONTACTS) {
             if self.unreachable.lock().unwrap().contains(&id) {
                 continue;

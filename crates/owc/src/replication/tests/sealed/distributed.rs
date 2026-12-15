@@ -333,7 +333,7 @@ async fn distributed_failures_discard_partial_output_and_release_snapshots() -> 
     let bob = Peer::new(&net, &lookup).await;
     let charlie = Peer::new(&net, &lookup).await;
     let index = Peer::new(&net, &lookup).await;
-    charlie.service.shared()?;
+    Replication::mark_shared(charlie.dir.path())?;
     for sql in ["SHOW TABLES", "DESCRIBE captures", "DESCRIBE pages"] {
         let schema = start(&charlie, sql).await?;
         assert!(schema.workers().is_empty());
@@ -391,7 +391,7 @@ async fn distributed_failures_discard_partial_output_and_release_snapshots() -> 
     assert!(matches!(
         charlie
             .service
-            .ask(alice.id().into(), Request::SqlV2(job.clone()))
+            .exchange(alice.id().into(), Session::SqlV2(job.clone()))
             .await?,
         Reply::Refused
     ));
@@ -401,7 +401,7 @@ async fn distributed_failures_discard_partial_output_and_release_snapshots() -> 
     assert!(matches!(
         charlie
             .service
-            .ask(alice.id().into(), Request::SqlV2(empty))
+            .exchange(alice.id().into(), Session::SqlV2(empty))
             .await?,
         Reply::Refused
     ));
@@ -415,7 +415,7 @@ async fn distributed_failures_discard_partial_output_and_release_snapshots() -> 
     assert!(matches!(
         charlie
             .service
-            .ask(alice.id().into(), Request::SqlV2(forbidden))
+            .exchange(alice.id().into(), Session::SqlV2(forbidden))
             .await?,
         Reply::Refused
     ));
@@ -423,7 +423,7 @@ async fn distributed_failures_discard_partial_output_and_release_snapshots() -> 
     assert!(matches!(
         charlie
             .service
-            .ask(alice.id().into(), Request::SqlV2(job))
+            .exchange(alice.id().into(), Session::SqlV2(job))
             .await?,
         Reply::Ready
     ));
@@ -584,7 +584,7 @@ async fn overlapping_partial_replicas_cover_each_split_child_once() -> Result<()
             let receipts = [(writer.id(), writer.service.statement(key, true))].into();
             let reply = writer
                 .service
-                .ask(peer.id().into(), Request::KeepPart(key, receipts))
+                .exchange(peer.id().into(), Session::KeepPart(key, receipts))
                 .await?;
             assert!(matches!(reply, Reply::State(s) if s.stored));
         }

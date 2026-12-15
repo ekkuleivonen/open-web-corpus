@@ -1117,7 +1117,7 @@ async fn an_invitation_needs_membership_and_spare_resources_on_both_sides() -> R
     let lookup = MemoryLookup::new();
     let (first, helper) = pair(&server, &net, &lookup).await?;
     let outsider = Peer::new(&Network::new(None).unwrap(), &lookup).await;
-    let invite = || Request::CrawlV1("feeds.test".into());
+    let invite = || Session::CrawlV1("feeds.test".into());
     assert!(
         outsider
             .service
