@@ -886,3 +886,38 @@ async fn a_network_without_protection_settings_needs_a_separate_collection() {
     assert!(String::from_utf8_lossy(&result.stderr).contains("start a separate collection"));
     assert_eq!(fs::read(path).unwrap(), bytes);
 }
+
+#[tokio::test]
+async fn the_creator_rejoins_through_another_neighbour_when_one_is_offline() {
+    let [alice, bob, dave, eve] = std::array::from_fn(|_| Computer(short_dir()));
+    alice.run(&["network", "create"]).await;
+    for (inviter, joiner) in [(&alice, &bob), (&bob, &dave), (&dave, &eve)] {
+        let ticket = inviter.run(&["network", "invite"]).await;
+        joiner.run(&["network", "join", ticket.trim()]).await;
+    }
+    let bob_id = bob.status().await["peerId"].as_str().unwrap().to_owned();
+    let dave_id = dave.status().await["peerId"].as_str().unwrap().to_owned();
+    let eve_id = eve.status().await["peerId"].as_str().unwrap().to_owned();
+    tokio::time::timeout(Duration::from_secs(30), async {
+        wait::until("three direct offers", || async {
+            let status = alice.status().await;
+            [&bob_id, &dave_id, &eve_id]
+                .iter()
+                .all(|id| status["neighbours"][*id].is_object())
+                .then_some(())
+        })
+        .await;
+        alice.run(&["peer", "stop"]).await;
+        bob.run(&["peer", "stop"]).await;
+        dave.sees(&eve_id, 5).await;
+        alice.run(&["peer", "start"]).await;
+        wait::until("a surviving contact", || async {
+            let neighbours = &alice.status().await["neighbours"];
+            assert!(neighbours[&bob_id].is_null());
+            (neighbours[&dave_id].is_object() || neighbours[&eve_id].is_object()).then_some(())
+        })
+        .await;
+    })
+    .await
+    .unwrap();
+}

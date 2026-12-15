@@ -1,3 +1,5 @@
+mod contacts;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::net::{Ipv4Addr, Ipv6Addr};
@@ -42,13 +44,20 @@ impl Neighbours {
         self.direct.insert(id, Some((Instant::now(), offer)));
     }
 
-    fn receive(&mut self, from: EndpointId, scope: DeliveryScope, bytes: &[u8], now: Instant) {
+    fn receive(
+        &mut self,
+        from: EndpointId,
+        scope: DeliveryScope,
+        bytes: &[u8],
+        now: Instant,
+    ) -> bool {
         if scope == DeliveryScope::Neighbors
             && let Some(entry) = self.direct.get_mut(&from)
             && let Some(offer) = offer::decode(bytes)
         {
-            *entry = Some((now, offer));
+            return entry.replace((now, offer)).is_none();
         }
+        false
     }
 
     fn expire(&mut self, now: Instant) {
@@ -185,10 +194,6 @@ async fn bind(dir: &Path, builder: impl Fn() -> Builder) -> Result<Endpoint, Str
 
 impl Discovery {
     pub async fn start(dir: &Path, network: Network, key: SecretKey) -> Result<Self, String> {
-        let lookup = MemoryLookup::new();
-        if let Some(inviter) = &network.bootstrap {
-            lookup.add_endpoint_info(inviter.endpoint_addr().clone());
-        }
         let direct_only = std::env::var("OWC_DIRECT_ONLY").as_deref() == Ok("1");
         let endpoint = bind(dir, || {
             let builder = if direct_only {
@@ -196,9 +201,7 @@ impl Discovery {
             } else {
                 Endpoint::builder(presets::N0)
             };
-            builder
-                .secret_key(key.clone())
-                .address_lookup(lookup.clone())
+            builder.secret_key(key.clone())
         })
         .await?;
         Self::with_endpoint(dir, network, endpoint)
@@ -297,15 +300,15 @@ impl Discovery {
             .await;
     }
 
-    pub async fn exchange(&self, dir: &Path) -> Result<(), iroh_gossip::Error> {
+    pub async fn exchange(&self, dir: &Path) -> anyhow::Result<()> {
         let topic = TopicId::from_bytes(self.network.topic);
-        let bootstrap: Vec<_> = self
-            .network
-            .bootstrap
-            .iter()
-            .map(|b| b.endpoint_addr().id)
-            .collect();
         let endpoint = self.router.endpoint();
+        let mut contacts = contacts::Contacts::load(dir, &self.network, endpoint.id());
+        let routes = contacts.bootstrap(&self.network);
+        let bootstrap: Vec<_> = routes.iter().map(|addr| addr.id).collect();
+        endpoint
+            .address_lookup()?
+            .add(MemoryLookup::from_endpoint_info(routes));
         let countries = endpoint.watch_addr().stream().then(|addr| {
             let dir = dir.to_owned();
             async move {
@@ -344,8 +347,12 @@ impl Discovery {
                                 continue;
                             }
                             Event::Received(msg) => {
-                                self.neighbours().receive(msg.delivered_from, msg.scope, &msg.content, Instant::now());
+                                let id = msg.delivered_from;
+                                let first = self.neighbours().receive(id, msg.scope, &msg.content, Instant::now());
                                 self.replication.changed.notify_one();
+                                if first {
+                                    contacts.connected(dir, endpoint, id).await;
+                                }
                                 continue;
                             }
                             Event::Lagged => {
@@ -367,9 +374,6 @@ impl Discovery {
                     }
                     _ = sleep_until(refresh) => {
                         refresh = next_refresh();
-                        if !events.is_joined() && !bootstrap.is_empty() {
-                            sender.join_peers(bootstrap.clone()).await?;
-                        }
                     }
                 }
                 let mut own = self.replication.local_offer(
