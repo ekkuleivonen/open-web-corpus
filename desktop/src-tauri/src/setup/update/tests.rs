@@ -23,7 +23,7 @@ if [ "$3" = status ] && [ "$4" = --json ]; then
     peer=${NEW_PEER:-$peer}
     protocol=${NEW_PROTOCOL:-$protocol}
   fi
-  echo "{\"version\":1,\"controlProtocol\":$protocol,\"peer\":{\"networkId\":\"NETWORK\",\"peerId\":\"$peer\",\"state\":\"$state\"}}"
+  echo "{\"version\":1,\"controlProtocol\":$protocol,\"peer\":{\"networkId\":\"NETWORK\",\"fleetId\":\"FLEET\",\"peerId\":\"$peer\",\"state\":\"$state\"}}"
   exit
 fi
 echo "$version $3 $4" >> "$HOME/actions"
@@ -32,6 +32,7 @@ case "$4" in
   start) [ -z "${FAIL_START:-}" ] || exit 1; rm "$HOME/stopped"; touch "$HOME/restarted" ;;
 esac"#
         .replace("=PEER", &format!("={}", "cd".repeat(32)))
+        .replace("FLEET", &"ba".repeat(32))
         .replace("NETWORK", &"ef".repeat(32));
     linux.tool(
         ".local/bin/owc",
@@ -142,5 +143,267 @@ async fn wrong_release_cannot_stop_a_peer_even_with_a_valid_digest() {
     assert_eq!(
         inspect(linux.command(), "box").await.unwrap().installed,
         old
+    );
+}
+
+#[tokio::test]
+async fn check_identity_and_boot_before_a_single_restart_and_leave_a_stopped_peer_stopped_on_update()
+ {
+    let linux = installation();
+    let root = linux.0.path();
+    let installed = inspect(linux.command(), "helsinki")
+        .await
+        .unwrap()
+        .installed;
+    let member = Member {
+        network_id: "ef".repeat(32),
+        fleet_id: "ba".repeat(32),
+        peer_id: "cd".repeat(32),
+    };
+    target(&installed, &member).unwrap();
+    for field in ["peerId", "networkId", "fleetId"] {
+        let mut changed = serde_json::to_value(&installed).unwrap();
+        changed["peer"][field] = "ab".repeat(32).into();
+        assert!(target(&serde_json::from_value(changed).unwrap(), &member).is_err());
+    }
+    linux.tool("cat", "echo another-boot");
+    assert_eq!(
+        lifecycle(linux.command(), &installed, Action::Restart)
+            .await
+            .unwrap_err(),
+        CHANGED
+    );
+    linux.tool("cat", "echo boot");
+    assert!(!root.join("actions").exists());
+    lifecycle(linux.command(), &installed, Action::Restart)
+        .await
+        .unwrap();
+    lifecycle(linux.command(), &installed, Action::Stop)
+        .await
+        .unwrap();
+    assert!(
+        lifecycle(linux.command(), &installed, Action::Restart)
+            .await
+            .is_err()
+    );
+    let stopped = inspect(linux.command(), "helsinki")
+        .await
+        .unwrap()
+        .installed;
+    assert_eq!(stopped.peer.as_ref().unwrap().state, PeerState::Stopped);
+    apply(download(&linux), &stopped).await.unwrap();
+    assert_eq!(
+        fs::read_to_string(root.join("actions")).unwrap(),
+        "0.0.1 peer stop\n0.0.1 peer start\n0.0.1 peer stop\n"
+    );
+    let new = inspect(linux.command(), "helsinki")
+        .await
+        .unwrap()
+        .installed;
+    assert_eq!(new.peer, stopped.peer);
+    lifecycle(linux.command(), &new, Action::Start)
+        .await
+        .unwrap();
+    assert_eq!(
+        inspect(linux.command(), "helsinki")
+            .await
+            .unwrap()
+            .installed
+            .peer,
+        installed.peer
+    );
+}
+
+#[tokio::test]
+async fn cancel_or_recover_before_confirmation_and_do_not_repeat_an_interrupted_restart() {
+    let linux = installation();
+    let root = linux.0.path();
+    let installed = inspect(linux.command(), "box").await.unwrap().installed;
+    let mut failed = Command::new("sh");
+    failed.args(["-c", "exit 255"]);
+    assert!(
+        inspect(failed, "box")
+            .await
+            .unwrap_err()
+            .contains("SSH failed")
+    );
+    let recovered = lifecycle_checked(linux.command(), &installed, Action::Restart, async {
+        Err("Already reachable".into())
+    })
+    .await;
+    assert_eq!(recovered.unwrap_err(), "Already reachable");
+    assert!(!root.join("actions").exists());
+    let mut lost = linux.command();
+    lost.arg(
+        r#"owc=$HOME/.local/bin/owc
+    data=$HOME/.local/share/owc
+    printf '%s\t%s\t%s\t%s\tboot\n' "$(id -un)" "$HOME" "$("$owc" --version)" "$data"
+    "$owc" --data "$data" status --json
+    read -r step
+    "$owc" --data "$data" peer "$step"
+    exit 255"#,
+    );
+    let result = lifecycle(lost, &installed, Action::Restart).await;
+    assert!(result.unwrap_err().contains("interrupted"));
+    assert_eq!(
+        fs::read_to_string(root.join("actions")).unwrap(),
+        "0.0.1 peer stop\n"
+    );
+    assert!(root.join("stopped").exists());
+}
+
+#[tokio::test]
+async fn adding_over_ssh_keeps_the_ticket_out_of_arguments_and_starts_a_distinct_peer_in_my_fleet()
+{
+    use owc_control::{
+        Client,
+        fleet::{Icon, Limit, Operation, Profile, Reply},
+        peer_dir, remote,
+    };
+    let linux = Linux::new();
+    let root = linux.0.path();
+    let remote_data = root.join(".local/share/owc");
+    let laptop = root.join("laptop");
+    let cli = crate::bundled_owc().unwrap();
+    struct Stop(std::path::PathBuf);
+    impl Drop for Stop {
+        fn drop(&mut self) {
+            let _ = std::process::Command::new(crate::bundled_owc().unwrap())
+                .arg("--data")
+                .arg(&self.0)
+                .args(["peer", "stop"])
+                .output();
+        }
+    }
+    let _peers = [Stop(laptop.clone()), Stop(remote_data.clone())];
+    fs::create_dir_all(root.join(".local/bin")).unwrap();
+    linux.tool(
+        ".local/bin/owc",
+        r#"printf '%s\n' "$@" >> "$HOME/commands"
+exec "$RELEASE" "$@""#,
+    );
+    linux.tool(
+        "ssh",
+        r#"printf '%s\n' "$@" >> "$HOME/commands"
+while [ "$1" != -- ]; do shift; done
+[ "$2" = linux ] || exit 255
+exec sh -c "$3""#,
+    );
+    let created = Command::new(&cli)
+        .arg("--data")
+        .arg(&laptop)
+        .args(["network", "create", "--yes", "--name", "Nordic news"])
+        .output()
+        .await
+        .unwrap();
+    assert!(created.status.success(), "{created:?}");
+    let client = async || Client::connect(&peer_dir(&laptop)).await.unwrap();
+    let first = client().await.status().await.unwrap();
+    let mut check = linux.command();
+    check.env("RELEASE", &cli);
+    let mut remote = Remote::open(check, None).unwrap();
+    let mut computer = remote.check("linux".into()).await.unwrap().computer;
+    assert!(remote.peer().await.unwrap().is_none());
+    remote.finish().await.unwrap();
+    let add = async |computer: &remote::Computer| {
+        Command::new(&cli)
+            .arg("--data")
+            .arg(&laptop)
+            .args([
+                "fleet",
+                "add",
+                "linux",
+                "--expected-peer",
+                &first.peer_id,
+                "--cpu-millicores=17",
+                "--reviewed",
+            ])
+            .arg(serde_json::to_string(computer).unwrap())
+            .env("RELEASE", &cli)
+            .env("HOME", root.canonicalize().unwrap())
+            .env("PATH", format!("{}:/usr/bin:/bin", root.display()))
+            .output()
+            .await
+            .unwrap()
+    };
+    computer.boot = "changed".into();
+    assert!(!add(&computer).await.status.success());
+    assert!(!remote_data.join("peer").exists());
+    computer.boot = "boot".into();
+    let result = add(&computer).await;
+    assert!(result.status.success(), "{result:?}");
+    let id = String::from_utf8(result.stdout).unwrap().trim().to_owned();
+    let other = async || {
+        Client::connect(&peer_dir(&remote_data))
+            .await
+            .unwrap()
+            .status()
+            .await
+            .unwrap()
+    };
+    let added = other().await;
+    assert_eq!(added.peer_id, id);
+    assert_eq!(added.network_id, first.network_id);
+    assert_eq!(added.fleet_id, first.fleet_id);
+    assert_ne!(added.peer_id, first.peer_id);
+    assert_eq!(added.contribution.cpu_millicores, Some(17));
+    assert!(!add(&computer).await.status.success());
+    let commands = fs::read_to_string(root.join("commands")).unwrap();
+    assert!(!commands.contains("owc3"));
+    assert!(commands.contains("-oStrictHostKeyChecking=yes"));
+    assert!(commands.contains("\njoin\n--yes\n--stdin\n"));
+    let manage = async |op| client().await.fleet(id.clone(), op).await.unwrap();
+    let reachable = async || {
+        timeout(Duration::from_secs(20), async {
+            loop {
+                if let Reply::Details(details) = manage(Operation::Inspect).await {
+                    break details;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .unwrap()
+    };
+    assert_eq!(reachable().await.peer_id, id);
+    let profile = Profile {
+        name: "Helsinki".into(),
+        icon: Icon::CloudVm,
+    };
+    assert!(
+        matches!(manage(Operation::Rename(profile.clone())).await,Reply::Details(d) if d.profile == profile)
+    );
+    let edit = Operation::Edit {
+        cpu_millicores: Limit::Keep,
+        memory_bytes: Limit::At(0),
+        disk_bytes: Limit::Keep,
+    };
+    assert!(
+        matches!(manage(edit).await,Reply::Details(d) if d.contribution.memory_bytes == Some(0))
+    );
+    timeout(Duration::from_secs(5), async {
+        while other().await.contribution.memory_bytes != Some(0) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let command = || {
+        let mut command = linux.command();
+        command.env("RELEASE", &cli);
+        command
+    };
+    let installed = inspect(command(), "linux").await.unwrap().installed;
+    assert_eq!(installed.peer.as_ref().unwrap().peer_id, id);
+    lifecycle(command(), &installed, Action::Restart)
+        .await
+        .unwrap();
+    let reconnected = reachable().await;
+    assert_eq!(reconnected.profile, profile);
+    assert_eq!(reconnected.limits.unwrap().memory_bytes, Some(0));
+    assert_eq!(other().await.peer_id, id);
+    assert_eq!(
+        client().await.status().await.unwrap().peer_id,
+        first.peer_id
     );
 }

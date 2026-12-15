@@ -4113,6 +4113,7 @@ version = "0.1.0"
 dependencies = [
  "minicbor",
  "serde",
+ "serde_json",
  "tempfile",
  "tokio",
 ]

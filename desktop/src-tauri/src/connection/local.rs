@@ -37,26 +37,7 @@ pub struct Input {
     recovery: Option<PathBuf>,
 }
 
-#[derive(Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Limits {
-    cpu_millicores: Option<u64>,
-    memory_bytes: Option<u64>,
-    disk_bytes: Option<u64>,
-}
-
-impl Limits {
-    pub fn arguments(&self) -> Vec<String> {
-        [
-            ("--cpu-millicores", self.cpu_millicores),
-            ("--memory-bytes", self.memory_bytes),
-            ("--disk-bytes", self.disk_bytes),
-        ]
-        .into_iter()
-        .filter_map(|(flag, value)| value.map(|n| format!("{flag}={n}")))
-        .collect()
-    }
-}
+pub use owc_control::fleet::Amounts as Limits;
 
 #[derive(Deserialize)]
 pub struct Confirmation {

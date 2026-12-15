@@ -1122,9 +1122,9 @@ async fn add_my_vps_invite_alice_remove_offline_and_recover_without_either_compu
             .success()
     );
     assert_eq!(fs::read(backup).unwrap(), secret);
-    let unavailable = laptop.command(&["fleet", "add", "example.invalid"]).await;
-    assert!(!unavailable.status.success());
-    assert!(String::from_utf8_lossy(&unavailable.stderr).contains("fleet invite"));
+    let unattended = laptop.command(&["fleet", "add", "example.invalid"]).await;
+    assert!(!unattended.status.success());
+    assert!(String::from_utf8_lossy(&unattended.stderr).contains("terminal to review"));
     laptop.run(&["fleet", "invite", invitation]).await;
     for file in [backup, invitation] {
         assert_eq!(fs::metadata(file).unwrap().permissions().mode() & 0o077, 0);

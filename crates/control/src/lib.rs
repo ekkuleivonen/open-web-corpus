@@ -7,6 +7,8 @@ pub mod protocol;
 #[cfg(unix)]
 pub mod client;
 #[cfg(unix)]
+pub mod remote;
+#[cfg(unix)]
 pub mod transport;
 
 pub use data::{

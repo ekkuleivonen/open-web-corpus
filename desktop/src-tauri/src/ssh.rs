@@ -1,6 +1,6 @@
 use owc_control::{peer_dir, socket_path};
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::time::Duration;
 use tempfile::TempDir;
 use tokio::time::{sleep, timeout};
@@ -17,45 +17,8 @@ impl Drop for Tunnel {
     }
 }
 
-fn validate_alias(alias: &str) -> Result<(), String> {
-    if alias.is_empty()
-        || alias.starts_with('-')
-        || !alias
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._-@".contains(&b))
-    {
-        return Err("Use a computer name or SSH alias, optionally with user@.".into());
-    }
-    Ok(())
-}
-
-pub fn remote_command(alias: &str) -> Result<tokio::process::Command, String> {
-    validate_alias(alias)?;
-    let mut command = tokio::process::Command::from(ssh());
-    command
-        .kill_on_drop(true)
-        .args(["-oClearAllForwardings=yes", "--", alias]);
-    Ok(command)
-}
-
-fn ssh() -> Command {
-    let mut command = Command::new("ssh");
-    command
-        .args([
-            "-T",
-            "-Snone",
-            "-oControlMaster=no",
-            "-oStrictHostKeyChecking=yes",
-            "-oBatchMode=yes",
-            "-oConnectTimeout=10",
-            "-oServerAliveInterval=10",
-            "-oServerAliveCountMax=2",
-            "-oForkAfterAuthentication=no",
-            "-oForwardAgent=no",
-        ])
-        .stdin(Stdio::null());
-    command
-}
+pub use owc_control::remote::remote_command;
+use owc_control::remote::{ssh, validate_alias};
 
 const FAILED: &str = "SSH could not connect. Check the computer’s identity, your SSH agent and socket forwarding, then retry.";
 
