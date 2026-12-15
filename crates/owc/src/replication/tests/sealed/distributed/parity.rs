@@ -328,3 +328,155 @@ async fn text_stays_with_the_captures_in_either_join_order_and_summaries_match_c
     }
     Ok(())
 }
+
+fn read_as_root_or_touch_wal(path: &std::path::Path) -> Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let ctime = |m: &fs::Metadata| (m.ctime(), m.ctime_nsec());
+    let wal = path.with_extension("sqlite-wal");
+    let before = wal.metadata()?;
+    #[cfg(target_os = "linux")]
+    if std::process::Command::new("unshare")
+        .args(["-Ur", "true"])
+        .output()
+        .is_ok_and(|out| out.status.success())
+    {
+        let contents = fs::read(&wal)?;
+        let status = std::process::Command::new("unshare")
+            .args([
+                "-Ur",
+                "python3",
+                "-I",
+                "-c",
+                "import os, pathlib, sqlite3, sys
+assert os.geteuid() == 0
+uri = pathlib.Path(sys.argv[1]).as_uri() + '?mode=ro'
+with sqlite3.connect(uri, uri=True) as db:
+    assert db.execute('SELECT count(*) FROM records').fetchone() == (1,)",
+            ])
+            .arg(path)
+            .status()?;
+        assert!(status.success());
+        assert_eq!(fs::read(&wal)?, contents);
+        let after = wal.metadata()?;
+        assert_eq!(after.modified()?, before.modified()?);
+        if ctime(&after) != ctime(&before) {
+            println!("UID 0 read changed WAL metadata but not the contents");
+            return Ok(());
+        }
+    }
+    println!("Simulating a WAL metadata change without changing its permissions");
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while ctime(&wal.metadata()?) == ctime(&before) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "WAL ctime did not change"
+        );
+        fs::set_permissions(&wal, before.permissions())?;
+        std::thread::yield_now();
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_read_on_a_holder_does_not_repeat_verified_coverage() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let first = Peer::new(&net, &lookup).await;
+    let second = Peer::new(&net, &lookup).await;
+    let reader = Peer::new(&net, &lookup).await;
+    let spare = Peer::new(&net, &lookup).await;
+    let a = attach(&first)?;
+    let b = attach(&second)?;
+    settings(&reader, r#"{"roles":[]}"#)?;
+    let roots = [&first, &second].map(|p| (p.id(), p.service.endpoint.addr()));
+    for p in [&first, &second, &reader] {
+        p.service.routes(roots.clone().into())?;
+    }
+    let site = "books.test";
+    let mut writers = Vec::new();
+    for (holder, store, id) in [(&first, &a, "1p1"), (&second, &b, "2p2")] {
+        let mut db = Index::open(holder.dir.path())?;
+        db.start(
+            &crawl(id, site),
+            holder.id(),
+            holder.service.fleets.own.binding,
+        )?;
+        let capture = book(store, site, id, 1, None)?;
+        db.append(id, [Ok(capture)])?;
+        db.confirmed(id, &[capture])?;
+        db.phase(id, Phase::Finished, None, None)?;
+        writers.push(db);
+        build(holder, store, RowsPolicy::default()).await?;
+        publish(holder).await?;
+    }
+    first
+        .service
+        .maintain_records(&[spare.contribution(&[INDEX])].into(), 1, true)
+        .await?;
+    assert!(spare.service.signed_record("1p1")?.is_some());
+    reader
+        .service
+        .routes([(spare.id(), spare.service.endpoint.addr())].into())?;
+    let sql = "SELECT count(*) FROM captures WHERE site='books.test'";
+    let count = async |extra| -> Result<()> {
+        let run = start(&reader, sql).await?;
+        assert_eq!(
+            run.status,
+            QueryStatus::Shared(CaptureCoverage {
+                ready: 2,
+                archived: 2,
+                ready_outside: extra,
+                pending_outside: 0
+            })
+        );
+        assert_eq!(
+            collect(run).await?.0,
+            [vec![Value::Integer(2 + extra as i64)]]
+        );
+        Ok(())
+    };
+    count(0).await?;
+    idle(&second).await?;
+    let busy = second.service.sql.workers.try_acquire_many(2)?;
+    assert!(matches!(
+        second
+            .service
+            .record_scope(Some(site.into()), vec![], None, None)
+            .await?,
+        Reply::Busy
+    ));
+    drop(busy);
+    second.service.short_reply.store(true, Ordering::Relaxed);
+    let dir = second.dir.path();
+    assert_eq!(Index::read(dir)?.unwrap().summaries()?.len(), 1);
+    count(0).await?;
+    let path = dir.join(owc_crawl::index::DATABASE);
+    read_as_root_or_touch_wal(&path)?;
+    count(0).await?;
+    book(&b, site, "2p2", 2, None)?;
+    build(&second, &b, RowsPolicy::default()).await?;
+    publish(&second).await?;
+    fails(&reader, sql, "unknown capture coverage").await;
+    count(1).await?;
+    let db = rusqlite::Connection::open(path)?;
+    db.execute_batch(
+        "PRAGMA wal_autocheckpoint=0;
+         UPDATE records SET evidence=zeroblob(8388608);",
+    )?;
+    count(1).await?;
+    second.service.short_reply.store(true, Ordering::Relaxed);
+    fails(&reader, sql, "unknown capture coverage").await;
+    db.execute_batch("PRAGMA wal_checkpoint(PASSIVE)")?;
+    writers[1].start(
+        &crawl("3p3", "other.test"),
+        second.id(),
+        second.service.fleets.own.binding,
+    )?;
+    count(1).await?;
+    second.service.short_reply.store(true, Ordering::Relaxed);
+    count(1).await?;
+    assert!(second.service.short_reply.swap(false, Ordering::Relaxed));
+    db.execute("DELETE FROM members", [])?;
+    fails(&reader, sql, "missing crawl membership").await;
+    Ok(())
+}

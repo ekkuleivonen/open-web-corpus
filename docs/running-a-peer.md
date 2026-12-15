@@ -116,6 +116,8 @@ WHERE c.site = 'wikipedia.org' AND d.name = 'h2';
 
 Charlie checks the [published views](#find-parsed-parts-before-running-sql) for that site against the captures in the crawl records he can find. Each holder joins its captures to their headings and returns the two columns. Separate captures and repeated headings stay separate. A copy is an alternative, not another capture. Replace `c.url, d.text` with `count(*)` to send back just a count from each holder. Charlie adds them up. Neither question contacts Wikipedia, transfers a WARC or copies the parsed files.
 
+When Charlie asks again, his peer can reuse the coverage check if the crawl records and parsed versions are unchanged. If a holder’s SQLite write-ahead log changes during the check or exceeds 8 MiB, the peer checks coverage again. Once SQLite resets the log and it fits within that limit, the peer can reuse the next check. The holders still run the SQL.
+
 To find captures that mentioned a phrase and see how far each crawl got, try this on a site you collected. Replace `books.test` and the search term with your own:
 
 ```sql

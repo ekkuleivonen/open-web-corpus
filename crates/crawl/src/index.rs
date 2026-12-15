@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use crate::file::{CrawlFile, State, valid_id};
 
 pub const DATABASE: &str = "index/crawls-v1.sqlite";
+const MAX_WAL_BYTES: u64 = 8 << 20;
 pub type Id = [u8; 32];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -138,32 +139,65 @@ fn initialise(db: &Connection) -> Result<()> {
     Ok(())
 }
 
-fn stamp(hash: &mut blake3::Hasher, path: &Path) -> Result<()> {
+fn identify(hash: &mut blake3::Hasher, path: &Path) -> Result<Option<fs::Metadata>> {
     let bytes = path.as_os_str().as_encoded_bytes();
     hash.update(&bytes.len().to_le_bytes()).update(bytes);
     let metadata = match path.metadata() {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             hash.update(&[0]);
-            return Ok(());
+            return Ok(None);
         }
         other => other?,
     };
     hash.update(&[1])
         .update(&metadata.dev().to_le_bytes())
         .update(&metadata.ino().to_le_bytes())
-        .update(&metadata.len().to_le_bytes())
-        .update(&metadata.ctime().to_le_bytes())
-        .update(&metadata.ctime_nsec().to_le_bytes());
+        .update(&metadata.len().to_le_bytes());
+    Ok(Some(metadata))
+}
+
+fn stamp(hash: &mut blake3::Hasher, path: &Path) -> Result<()> {
+    if let Some(metadata) = identify(hash, path)? {
+        hash.update(&metadata.ctime().to_le_bytes())
+            .update(&metadata.ctime_nsec().to_le_bytes());
+    }
     Ok(())
 }
 
-pub fn revision(dir: &Path, databases: &[&str]) -> Result<Id> {
+fn wal_stamp(hash: &mut blake3::Hasher, path: &Path, wal: &fs::Metadata) -> Result<bool> {
+    ensure!(wal.is_file(), "invalid crawl write-ahead log");
+    if wal.len() > MAX_WAL_BYTES {
+        return Ok(false);
+    }
+    hash.update(&wal.mode().to_le_bytes())
+        .update(&wal.uid().to_le_bytes())
+        .update(&wal.gid().to_le_bytes())
+        .update(&wal.mtime().to_le_bytes())
+        .update(&wal.mtime_nsec().to_le_bytes());
+    let mut contents = blake3::Hasher::new();
+    contents.update_reader(fs::File::open(path)?.take(wal.len()))?;
+    hash.update(contents.finalize().as_bytes());
+    let after = path.metadata()?;
+    Ok(contents.count() == wal.len()
+        && after.dev() == wal.dev()
+        && after.ino() == wal.ino()
+        && after.len() == wal.len()
+        && after.ctime() == wal.ctime()
+        && after.ctime_nsec() == wal.ctime_nsec())
+}
+
+pub fn revision(dir: &Path, databases: &[&str]) -> Result<Option<Id>> {
     let mut hash = blake3::Hasher::new();
     for db in databases {
         stamp(&mut hash, &dir.join(db))?;
-        stamp(&mut hash, &dir.join(format!("{db}-wal")))?;
+        let path = dir.join(format!("{db}-wal"));
+        if let Some(wal) = identify(&mut hash, &path)?
+            && !wal_stamp(&mut hash, &path, &wal)?
+        {
+            return Ok(None);
+        }
     }
-    Ok(*hash.finalize().as_bytes())
+    Ok(Some(*hash.finalize().as_bytes()))
 }
 
 pub struct Index(Connection);
@@ -190,6 +224,11 @@ impl Index {
     pub fn configure(db: &Connection) -> Result<()> {
         db.busy_timeout(std::time::Duration::from_secs(30))?;
         db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;")?;
+        Self::limit_journal(db)
+    }
+
+    pub fn limit_journal(db: &Connection) -> Result<()> {
+        db.pragma_update(None, "journal_size_limit", MAX_WAL_BYTES)?;
         Ok(())
     }
 
@@ -262,6 +301,7 @@ impl Index {
         let db =
             Connection::open_with_flags(dir.join(DATABASE), OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         db.busy_timeout(std::time::Duration::from_secs(30))?;
+        Self::limit_journal(&db)?;
         db.execute(
             "UPDATE records SET receipts=?1, dirty=(summary!=?2 OR (signature IS NULL AND ?3))
             WHERE crawl=?4 AND (signature IS NULL OR summary=?2)",
@@ -561,8 +601,12 @@ impl Index {
         memory: usize,
         deadline: Instant,
     ) -> Result<bool> {
+        let check = || self.covers(&self.summaries()?, parts, memory, deadline);
+        let Some(key) = revision(dir, &[DATABASE])? else {
+            return check();
+        };
         let mut hash = blake3::Hasher::new();
-        hash.update(&revision(dir, &[DATABASE])?);
+        hash.update(&key);
         for part in parts {
             for of in &part.archives {
                 stamp(&mut hash, &of.archive.path)?;
@@ -573,9 +617,7 @@ impl Index {
                 }
             }
         }
-        readers.crawl_coverage(*hash.finalize().as_bytes(), || {
-            self.covers(&self.summaries()?, parts, memory, deadline)
-        })
+        readers.crawl_coverage(*hash.finalize().as_bytes(), check)
     }
 
     pub fn verify(&self, s: &Summary) -> Result<()> {
@@ -676,6 +718,52 @@ pub fn install(
 mod tests {
     use super::*;
     use owc_store::Store;
+
+    #[test]
+    fn a_wal_read_keeps_coverage_but_a_commit_in_reused_space_does_not() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join(DATABASE);
+        let wal = path.with_extension("sqlite-wal");
+        let stamp = || revision(dir.path(), &[DATABASE])?.context("missing crawl revision");
+        let writer = Index::open(dir.path())?;
+        writer.0.execute_batch(
+            "INSERT INTO members VALUES(1,0,zeroblob(32),0); PRAGMA wal_checkpoint(RESTART);",
+        )?;
+        let before = stamp()?;
+        let old = wal.metadata()?;
+        let database = path.metadata()?.modified()?;
+        assert!(Index::read(dir.path())?.is_some());
+        let ctime = |m: &fs::Metadata| (m.ctime(), m.ctime_nsec());
+        let deadline = Instant::now() + std::time::Duration::from_secs(2);
+        while ctime(&wal.metadata()?) == ctime(&old) {
+            assert!(Instant::now() < deadline, "WAL ctime did not change");
+            fs::set_permissions(&wal, old.permissions())?;
+            std::thread::yield_now();
+        }
+        assert!(!wal_stamp(&mut blake3::Hasher::new(), &wal, &old)?);
+        assert_eq!(stamp()?, before);
+        writer.0.execute("UPDATE members SET ready=1", [])?;
+        fs::File::options()
+            .write(true)
+            .open(&wal)?
+            .set_modified(old.modified()?)?;
+        assert_eq!(path.metadata()?.modified()?, database);
+        assert_eq!(wal.metadata()?.len(), old.len());
+        let changed = stamp()?;
+        assert_ne!(changed, before);
+        writer.0.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
+        assert_ne!(stamp()?, changed);
+        drop(writer);
+        let closed = stamp()?;
+        fs::copy(&path, dir.path().join("copy"))?;
+        fs::rename(dir.path().join("copy"), &path)?;
+        assert_ne!(stamp()?, closed);
+        let reopened = Index::open(dir.path())?;
+        let before = stamp()?;
+        reopened.0.execute("DELETE FROM members", [])?;
+        assert_ne!(stamp()?, before);
+        Ok(())
+    }
 
     #[test]
     fn a_retry_an_extra_outcome_and_a_restart_cannot_complete_the_wrong_captures() -> Result<()> {
