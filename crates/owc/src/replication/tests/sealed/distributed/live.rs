@@ -473,6 +473,29 @@ async fn membership_batches_share_one_check_per_pinned_writer_and_reject_duplica
         idle(peer).await?;
         assert_eq!(peer.service.sql.scans.load(Ordering::Relaxed), 1);
     }
+    let mixed = "SELECT count(*) FROM captures JOIN crawls USING(crawl) WHERE site='example.org'";
+    for archived in [257, 257, 258] {
+        if archived == 258 {
+            db.append("1p1", [Ok([55; 32])])?;
+        }
+        let run = start(&reader, mixed).await?;
+        assert_eq!(
+            run.status,
+            QueryStatus::Shared(VisitCoverage {
+                ready: 2,
+                archived,
+                ..Default::default()
+            })
+        );
+        assert_eq!(collect(run).await?.0, [vec![Value::Integer(2)]]);
+        for peer in [&first, &second] {
+            idle(peer).await?;
+            assert_eq!(
+                peer.service.sql.scans.load(Ordering::Relaxed),
+                if archived == 257 { 2 } else { 3 }
+            );
+        }
+    }
     b.with_store(|s| s.keep_rows(&part, &left))?;
     build(&second, &b, RowsPolicy::default()).await?;
     publish(&second).await?;

@@ -33,7 +33,11 @@ pub(super) enum Request {
     Index(Segment, Statements),
     AnnounceRecord(Box<super::records::Notice>),
     ListRecords(super::records::List),
-    CheckCrawls(Option<String>, Vec<super::parsed::Assignment>),
+    CheckCrawls(
+        Option<String>,
+        Vec<super::parsed::Assignment>,
+        Option<super::Hash>,
+    ),
     ReadMembers(String, super::Hash, u64, u64),
     CheckRecord(Box<super::records::Signed>),
     KeepRecord(Box<super::records::Signed>, Statements),
@@ -274,8 +278,8 @@ impl Replication {
                     }
                 }
             }
-            Request::CheckCrawls(site, work) => self
-                .record_scope(site, work, None)
+            Request::CheckCrawls(site, work, expected) => self
+                .record_scope(site, work, None, expected)
                 .await
                 .unwrap_or(Reply::Refused),
             Request::ListRecords(query) => self.serve_records(&query).unwrap_or(Reply::Refused),
