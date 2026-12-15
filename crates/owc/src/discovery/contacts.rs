@@ -9,6 +9,7 @@ use iroh::{
 use serde::{Deserialize, Serialize};
 
 use crate::network::Network;
+use crate::replication::fleet::Fleets;
 
 const FILE: &str = "iroh-contacts.json";
 const LIMIT: usize = 4;
@@ -40,7 +41,13 @@ impl Contacts {
         saved
     }
 
-    pub(super) fn seed(&self, network: &Network, lookup: &MemoryLookup, ids: &mut Vec<EndpointId>) {
+    pub(super) fn seed(
+        &self,
+        network: &Network,
+        lookup: &MemoryLookup,
+        ids: &mut Vec<EndpointId>,
+        fleets: &Fleets,
+    ) {
         for id in ids.drain(..) {
             lookup.remove_endpoint_info(id);
         }
@@ -49,6 +56,7 @@ impl Contacts {
             .iter()
             .map(|ticket| ticket.endpoint_addr())
             .chain(&self.recent)
+            .filter(|route| !fleets.removed(route.id))
         {
             ids.push(route.id);
             lookup.add_endpoint_info(route.clone());
@@ -91,6 +99,7 @@ impl Contacts {
         &mut self,
         dir: &Path,
         mut active: Vec<EndpointAddr>,
+        fleets: &Fleets,
     ) -> std::io::Result<()> {
         active.retain_mut(|addr| {
             Self::limit_paths(addr);
@@ -101,6 +110,7 @@ impl Contacts {
                 active.push(old.clone());
             }
         }
+        active.retain(|addr| !fleets.removed(addr.id));
         active.truncate(LIMIT);
         if self.recent == active {
             return Ok(());

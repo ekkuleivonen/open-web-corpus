@@ -15,8 +15,12 @@ These commands describe `main`. Use `owc --help` and `owc <command> --help` to c
 | I want to… | Command |
 |---|---|
 | Create a network and start its first peer | `owc network create` (optionally `--name "My collection"` or `--no-start`) |
-| Invite someone from a running peer | `owc network invite` |
-| Join someone else’s network and start a peer | `owc network join <ticket>` in a fresh data folder |
+| Save my fleet secret | `owc fleet backup <file>` |
+| Invite another person into the network | `owc network invite` on a running peer |
+| Join with a new fleet | `owc network join <ticket>` in a fresh data folder |
+| Add another computer to my fleet | `owc fleet invite <file>` on a running peer, then `owc fleet join <file>` on my other computer |
+| Remove a peer in my fleet | `owc fleet remove <peer-id>` on a running peer |
+| Recover my fleet | `owc network join <ticket> --fleet-secret <file>` in a fresh data folder |
 | Start a stopped peer | `owc peer start` in the background or `owc peer run` in the foreground |
 | Check on it | `owc status`, or [`owc logs`](#read-the-logs) for recent events |
 | Ask for a crawl | `owc crawl 'example.com/*' --limit 10`. Choose a starting page with `--from` or supply patterns with `--file`. |
@@ -122,6 +126,8 @@ Look below the rows, even for `count(*)`, `LIMIT 1` or no matches. For example:
 
 This counts **visits**, not headings. Zero rows means no matches among the 97, not that the other three had none. You can keep working and ask again after [indexing catches up](#fill-gaps-from-sealed-archives). Don’t repeat the crawl. The check covers the selected site or, without a site condition, potentially the whole collection. Filtering by crawl, time or heading doesn’t narrow the check.
 
+A [sealed archive check](#fill-gaps-from-sealed-archives) looks for visits that still need indexing. If Bob keeps a second copy of the archive, he can ask the same question as Charlie while that check runs. The copy doesn’t add visits to the answer. If the crawl records show saved visits but the peer can’t verify any of them in the selected views, SQL reports an error, not zero matches.
+
 The [crawl records](#check-crawl-progress) can lag behind publication. If the answer includes inputs not yet confirmed in those records, OWC shows their ready and pending counts separately. They can’t stand in for missing visits. **Published views only** means no archived visits were confirmed in the records found, not that the collection is empty.
 
 ## Read headings while a crawl runs
@@ -134,7 +140,7 @@ FROM captures c JOIN dom d USING (capture_id)
 WHERE c.site = 'example.com' AND c.crawl = '<crawl-id>' AND d.name = 'h2';
 ```
 
-Run `owc sql --file headings.sql` as often as you like. You can query ready rows before the archive seals. On a network of one, **indexing pending** means this peer has unfinished rows, a known crawl with visits missing from this snapshot or a sealed file still to check. The warning covers the whole peer, not just your query. **Local indexing status unknown** means OWC couldn’t check local progress. On a shared network, [check the coverage](#ask-from-any-peer) before interpreting the result. Unfinished local archive checks can still prevent an answer. The same heading can appear twice on a page or in separate visits. Check `documents.parse_error` if a document has no headings. If SQL reports an error, discard the answer and check the [query limits](schema.md#query-limits).
+Run `owc sql --file headings.sql` as often as you like. You can query ready rows before the archive seals. On a network of one, **indexing pending** means this peer has unfinished rows, a known crawl with visits missing from this snapshot or a sealed file still to check. The warning covers the whole peer, not just your query. **Local indexing status unknown** means OWC couldn’t check local progress. On a shared network, [check the coverage](#ask-from-any-peer) before interpreting the result. The same heading can appear twice on a page or in separate visits. Check `documents.parse_error` if a document has no headings. If SQL reports an error, discard the answer and check the [query limits](schema.md#query-limits).
 
 In builds from `main`, a visit’s parsed rows become visible together. You don’t need to wait for another page or for a file to seal. The peer writes a compressed Arrow stream for each table that has rows in that part of the index. Each stream seals independently at 32 MiB or the network’s `--max-age-seconds` (15 minutes by default), whichever comes first. The age runs from that stream’s first write, even across restarts and splits. It isn’t tied to the WARC’s clock. The peer seals idle streams too. If the clock moves back before the first write, the peer seals that stream rather than extending its lifetime.
 
@@ -164,7 +170,7 @@ A network plan for a whole site also checks the expected capture IDs against the
 - `views` separates contributions even when their addresses overlap. Each view names its source and version. Its `parts` give identities, versions, first and last keys, visit counts and compressed bytes for the five tables. These are **candidates**, not counts of matches. A part can cover other sites too. Apply the site or URL, crawl and heading conditions to the rows.
 - `committed` and `parsed` count visits across that contribution, not just the selected addresses. A difference means **pending**: new rows might belong to the selection, even on a neighbouring site.
 - `holders` lists claims about the same version. `reachable` lists those that replied, even if SQL wasn’t available. `available` lists those that checked the files for all selected parts. `partial` maps other responding holders to the selected part IDs they can answer. `sealed`, when present, describes the latest signed sealed version found, its visit count and holders claiming some or all of it. It can lag behind the writer. Don’t add its results to the writer’s. Choose one copy, not one job per holder. `stale` means the holder can no longer supply the requested version. `unchecked` means the lookup stopped before it could check that holder. Neither means the holder is offline. A plan doesn’t reserve the files for a later query.
-- Check `incomplete` before using the plan. A missing index branch (`missing_branch`), a directory that only partly answered, pending visits or a view with no confirmed holder can all leave gaps. The peer also marks the plan incomplete while any of its [sealed checks](#fill-gaps-from-sealed-archives) is outstanding, even if the file turns out to contain other sites. `limited` means only part of the answer fitted. Try a narrower range or retry after the parser, index or holder catches up. Don’t read an incomplete empty list as “nothing here”.
+- Check `incomplete` before using the plan. A missing index branch (`missing_branch`), a directory that only partly answered, pending visits or a view with no confirmed holder can all leave gaps. The peer also marks this plan incomplete while it has [sealed archive checks](#fill-gaps-from-sealed-archives) outstanding, even for other sites. Shared SQL needn’t wait for those checks. `limited` means only part of the answer fitted. Try a narrower range or retry after the parser, index or holder catches up. Don’t read an incomplete empty list as “nothing here”.
 
 A network result covers the published views found through the responding `indexes` plus the local view. Even a complete empty selection says nothing about unpublished visits, other networks or unreachable publishers the indexes don’t know about. A split replaces one view with another. The peer checks the signed version and the hashes of the branches it reads. A remote copy must match the originating peer’s signed description or a local view. A replica can renew the writer’s signed sealed description and the branches it holds after the writer goes offline. A missing branch, an unverifiable description or a part without a ready holder leaves coverage incomplete.
 
@@ -182,11 +188,21 @@ If the doctor reports no other problem and only the parsed index is damaged, sto
 
 **Check permission to share before inviting or joining.** By default, peers can fetch public pages for other members and receive a complete signed visit to index it or keep the original. They also share sealed archives and parsed parts automatically. One file can include visits to several sites, request and response headers (including cookies), URLs, bodies and failed attempts. Only join people you trust with that history. They can keep copies even after you stop sharing. A peer may also hold other members’ files on your disk.
 
-To [limit your offer](#limit-what-you-offer) before connecting, add `--no-start` to `network create` or `network join`, set `peer/offer.json`, then run `owc peer start`.
+To [limit your offer](#limit-what-you-offer) before connecting, add `--no-start` to `network create`, `network join` or `fleet join`, set `peer/offer.json`, then run `owc peer start`.
 
-Run `owc network invite` on the first computer and share the output privately with someone you trust. The ticket contains the network secret, copy and timing settings, optional name and the inviting peer’s Iroh ID and contact details, which can include IP addresses. Anyone with the ticket can join and invite others. Check who sent it. A valid signature detects damage but doesn’t tell you whom to trust. The network ID shown in status isn’t the secret.
+In builds from `main`, each peer belongs to one [fleet](glossary.md) in one network. For example, your laptop and VPS share your fleet. Alice has her own fleet in the same network. OWC checks the keys, not who owns the computers. Setting up another network on the laptop requires another data folder, peer and fleet.
 
-On the second computer, with a matching build and a fresh data folder, run `owc network join <ticket>`, substituting the invitation. In Bash, to avoid putting it in shell history, use:
+**Save your fleet secret somewhere safe.** Run `owc fleet backup my-fleet.key` and move the file to private storage away from this computer. It won’t overwrite an existing file. Anyone with the secret can act as your fleet. OWC cannot recover it for you. A fleet secret alone is neither a network invitation nor a backup of your collection. Backups and fleet invitations need local access to the peer’s files. They do not send the fleet secret through the control socket.
+
+### Add my computer
+
+On your running laptop, use `owc fleet invite my-vps.invitation`. This private file contains the network invitation **and your fleet secret**. Transfer it securely to your VPS, run `owc fleet join my-vps.invitation` there in a fresh data folder, then delete the invitation from both computers. Check `owc status`: the network and fleet IDs should match, but the peer IDs must differ. Don’t copy the laptop’s peer key. Any of your peers can invite another; the laptop has no special powers.
+
+### Invite another person
+
+Run `owc network invite` and share the output privately with Alice. This network invitation **never includes your fleet secret**. The ticket contains the network secret, copy and timing settings, optional name and the peer ID and contact details of the inviter, which can include IP addresses. Anyone with the ticket can join and invite others. Check who sent it. A valid signature detects damage but doesn’t tell you whom to trust. The network ID shown in status isn’t the secret.
+
+Ask Alice to use a matching build and a fresh data folder. She can run `owc network join <ticket>`, substituting the invitation. In Bash, to avoid putting it in shell history, use:
 
 ```sh
 read -rs ticket
@@ -194,17 +210,27 @@ owc network join "$ticket"
 unset ticket
 ```
 
-Paste the ticket at `read` and press Return. The argument may briefly be visible in process listings. A malformed ticket is rejected without initialising a peer. Joining doesn’t wait for a connection. Keep the inviter running and compare `owc status` on both computers. They should show the same network ID, distinct peer IDs and, once connected, each other’s offers. If there are no neighbours yet, check the network IDs and connectivity. Don’t repeat `join`; `owc peer start` resumes a stopped peer.
+Paste the ticket at `read` and press Return. The argument may briefly be visible in process listings. A malformed ticket is rejected without initialising a peer. Joining doesn’t wait for a connection. Keep the inviter running and compare `owc status` on both computers. They should show the same network ID, distinct fleet and peer IDs and, once connected, each other’s offers. Alice should save her new fleet secret too. If there are no neighbours yet, check the network IDs and connectivity. Don’t repeat `join`; `owc peer start` resumes a stopped peer.
 
 ### Reconnect after a restart
 
-In builds from `main`, start the peer with its usual data folder. Even the peer that created the network can reconnect without a new invitation. Check `owc status` for neighbours and fresh offers. One reachable contact is enough to get back in touch. While isolated, Iroh Gossip retries at increasing intervals, eventually about once a minute.
+In builds from `main`, start the peer with its usual data folder. If `owc peer stop` says the store is still closing, wait before restarting it. Even the peer that created the network can reconnect without a new invitation. Check `owc status` for neighbours and fresh offers. One reachable contact is enough to get back in touch. While isolated, Iroh Gossip retries at increasing intervals, eventually about once a minute.
 
-Each peer privately keeps up to four recent neighbours’ IDs and direct or relay addresses for this network in `peer/iroh-contacts.json`. It favours neighbours that are still connected and refreshes their addresses as it renews its offer. A joining peer also keeps its inviter’s contact details. These are hints about where to connect, not offers or permission to work. Addresses can go out of date.
+Each peer privately keeps up to four recent neighbours’ IDs and direct or relay addresses for this network in `peer/iroh-contacts.json`. It favours neighbours that are still connected and refreshes their addresses as it renews its offer. A joining peer also keeps its inviter’s contact details. When a peer learns of a removal, it drops that peer ID from its recent contacts and skips it even if it was the inviter. These are hints about where to connect, not offers or permission to work. Addresses can go out of date.
 
 Without internet discovery, at least one side needs a working route to the other. Each peer tries to reuse its original UDP ports. If a port is busy, it starts on an available port and logs a warning in `peer/run/peer.log`. Free the original port and restart that peer to try it again.
 
 If no known route works, bring a former neighbour back online or restore connectivity. If neither side can reach the other, you need a fresh contact. A new invitation lets a new peer join from a fresh data folder. It doesn’t update the contacts of a stopped peer. Don’t replace an existing data folder or repeat `network join` there.
+
+### Recognise, remove or recover peers
+
+`owc status` lists verified peer and fleet IDs, including known offline peers. In `owc status --json`, `peer.fleetId` identifies this peer’s fleet, `peer.fleetIds` maps known peer IDs to fleet IDs and `peer.removed` lists removed peer IDs while running. This isn’t a live count or a complete list of the network. Once a peer knows 1,024 bindings for peers that haven’t been removed, it stops adding other fleets’ bindings from neighbours alone. Direct connections, its own fleet and removals are still checked and recorded. Peers save their own fleet’s bindings and all removals immediately. Other fleets’ bindings are saved together about once a minute and on shutdown. A peer checks the fleet signature for its network and the peer ID authenticated by Iroh. Peers also sign their own fleet bindings so others can check them offline. Neither an SSH connection nor a display name proves fleet membership.
+
+If Alice helps fetch pages, the crawl remains your fleet’s. Ask `SELECT crawl, peer, fleet_id FROM crawls` for the starters, then `SELECT crawl, peer, fleet_id, count(*) FROM captures GROUP BY crawl, peer, fleet_id` for fetchers and their contributions. [SQL](schema.md) keeps that distinction even if a peer stops or is removed.
+
+To remove the VPS, find its peer ID in status and run `owc fleet remove <peer-id>` on your laptop. You can remove an offline peer but not a member of another fleet. Peers store signed removals and pass them on to neighbours, including on reconnect. Each peer rejects the removed ID once it learns of the removal, including after restarting. Removals accumulate, even if two peers remove one another. This doesn’t delete files, rewrite evidence or revoke the fleet secret. **Anyone still holding that secret can create a new peer and act as the fleet.**
+
+If both computers are unavailable, ask Alice for a fresh **network invitation**. Use `owc network join "$ticket" --fleet-secret my-fleet.key` in a fresh data folder. The saved secret must belong to that network. Check for your original fleet ID and a new peer ID. Recovery neither removes other peers nor reverses removals. It doesn’t restore lost data.
 
 ### What others learn
 
@@ -222,7 +248,7 @@ A crawl invitation names the site. A helper learns the crawl ID, pattern, assign
 
 A holder checks network membership, its `compute:sql` offer, capacity and the assigned version. It accepts limited read-only operations over those tables, not SQL text, file paths or instructions to contact a third peer. The peers use authenticated Iroh connections, not a public SQL server. Each keeps bounded totals in memory by role, operation pattern, optimiser version and outcome, including failures and limits. These count calls, workers, rows, bytes, elapsed time, peak engine reservations and spills. They don’t save questions, literals, results, plans, addresses or errors. Look under `peer.sql` in `owc status --json` on this computer. The totals go through the private control socket, never into network offers, and disappear on restart. Byte counts exclude directory lookups and transport overhead. A holder counts rows sent towards the requester; the requester counts answer rows.
 
-The neighbours in `owc status` are this peer’s direct Gossip neighbours, not everyone in the network. Peers announce their own offers only to these neighbours, on connection, when settings or country change and about once a minute (55–65 seconds). A five-role example is 100 bytes, about 6 kB per hour per neighbour in each direction before transport overhead and extra updates. Delivery is best effort. A disconnected neighbour disappears. A connected neighbour with no valid update for 180 seconds shows **no current offer** (`null` in `owc status --json`) until the next one arrives. Our own offer stays current while running. Remote offers aren’t saved to disk.
+The neighbours in `owc status` are this peer’s direct Gossip neighbours, not everyone in the network. Peers announce their own offers only to these neighbours, on connection, when settings or country change and about once a minute (55–65 seconds). Both peers check network membership and signed fleet bindings before exchanging offers or fleet updates. On connection they share their known fleet updates, then only changes. Each connection sends and receives up to 32 updates at a time, paced at four batches a second. Removals accumulate, so the disk space and traffic needed to catch up grow with the removal list. Invite only people you trust: a member can create and remove many peer IDs. Offer delivery is best effort. A disconnected neighbour disappears. A connected neighbour with no valid update for 180 seconds shows **no current offer** (`null` in `owc status --json`) until the next one arrives. Our own offer stays current while running. Remote offers aren’t saved to disk.
 
 ### Limit what you offer
 
@@ -251,7 +277,7 @@ OWC checks Iroh’s public direct addresses when they change, not the relay’s 
 
 ## Use the desktop app
 
-In v0.1.0 you can see status and query local data. Use the command line for crawls. In builds from `main`, choose **This computer** or **Remote computer via SSH**. Find the peer, check its ID and save the connection. Old saved selections aren’t imported or deleted. If your default folder contains older collections, stop those peers with their original program, back up the whole folder and move it aside before setting up a local peer. To join an existing network, use the command line before connecting; setting up a new peer creates a network of one. The **Peer** screen shows IDs and offers. You can request crawls, export results as CSV, read the **Logs** and stop or restart the selected peer. Switching, disconnecting and quitting leave the peer running. On macOS, closing the window leaves the app in the menu bar.
+In v0.1.0 you can see status and query local data. Use the command line for crawls. In builds from `main`, choose **This computer** or **Remote computer via SSH**. Find the peer, check its ID and save the connection. Old saved selections aren’t imported or deleted. If your default folder contains older collections, stop those peers with their original program, back up the whole folder and move it aside before setting up a local peer. To join an existing network, use the command line before connecting; setting up a new peer creates a network of one. The **Peer** screen shows network, fleet and peer IDs, known removals and offers. Use the command line for fleet invitations, backups, recovery and removals. Forgetting a saved connection is not a removal. You can request crawls, export results as CSV, read the **Logs** and stop or restart the selected peer. Switching, disconnecting and quitting leave the peer running. On macOS, closing the window leaves the app in the menu bar.
 
 For remote access, first connect in Terminal and verify the computer’s identity. The app needs a trusted SSH alias or `user@computer`, non-interactive login and Unix socket forwarding. It looks for `~/.local/bin/owc` on the remote computer. Install a matching build there first: the v0.1.0 download doesn’t support this protocol. Check any custom data folders before updating.
 
@@ -321,7 +347,7 @@ For a new network the defaults are equivalent to:
 owc network create --copies 2 --max-age-seconds 900 --offline-grace-seconds 86400
 ```
 
-The copy count **includes the original**. It applies separately to each WARC, sealed parsed part and crawl record. A target of 1 means no backup. It still needs a receiver if the fetching computer can’t keep the original. These settings apply to the whole network; joining peers receive them in the signed invitation. There’s no size setting.
+The copy count **includes the original**. It applies separately to each WARC, sealed parsed part and crawl record. A target of 1 means no backup. It still needs a receiver if the fetching computer can’t keep the original. These settings apply to the whole network; joining peers receive them in the signed invitation. There’s no size setting. For archive and parsed copies, OWC prefers a fleet not yet represented among otherwise comparable willing holders. Copies in one fleet still count. More fleets don’t raise the target or prove the storage is independent.
 
 On a peer with local archive space, try `owc crawl https://example.com/terms --limit 1` with a public address you may collect and share. Run `owc status`. A finished crawl isn’t a backup. In a fresh network with a target of 2, look for these changes:
 
@@ -367,7 +393,7 @@ Peers keep a small address book of index peers. Up to two willing index peers pe
 
 ## Protect the evidence
 
-Back up the data folder with the peer stopped. Losing a disk can lose your only copy. Fetching a page again observes a new moment, not the earlier one. Protect the folder: anyone who copies the private key can sign as your peer. The same Iroh key identifies the endpoint and signs captures. If `peer/peer.key` is missing, damaged or doesn’t match the saved identity, startup fails. Restore the original from backup; a new key cannot recreate it. Protect `peer/network.json` too: it contains the network secret.
+Back up the data folder with the peer stopped. Losing a disk can lose your only copy. Fetching a page again observes a new moment, not the earlier one. Protect the folder: anyone who copies the private key can sign as your peer. The same Iroh key identifies the endpoint and signs captures. If `peer/peer.key` is missing, damaged or doesn’t match the saved identity, startup fails. Restore the original from backup; a new key cannot recreate it. Protect `peer/network.json` (the network secret), `peer/fleet.key` (the fleet secret) and `peer/fleets.sqlite` (signed fleet bindings and removals) too.
 
 A signature identifies the signer. It doesn’t prove the fetch happened as recorded or that the page still says the same thing. Check [coverage, freshness and provenance](schema.md#coverage-freshness-and-provenance) before drawing conclusions.
 

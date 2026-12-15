@@ -24,7 +24,9 @@ owc --data "$owc_data" network create
 owc --data "$owc_data" status
 ```
 
-Look for two different IDs, `status running`, `neighbours 0` and an offer with five roles. No relay, country database or invitation is needed. A `null` value means unknown, not zero. The peer runs in the background after the terminal closes.
+Look for three different IDs (network, fleet and peer), `status running`, `neighbours 0` and an offer with five roles. No relay, country database or invitation is needed. A `null` value means unknown, not zero. The peer runs in the background after the terminal closes.
+
+If you plan to keep this fleet, run `owc --data "$owc_data" fleet backup my-fleet.key`. Save the file somewhere safe on a different device. Anyone with the fleet secret can act as your fleet and OWC cannot recover it for you.
 
 Every command for this temporary peer needs `--data "$owc_data"`. Otherwise OWC uses `~/.local/share/owc`. Each folder holds one peer in one network. Creating or joining again in the same folder fails. To give a new network a label, use `network create --name "My collection"` instead. A name is not an invitation.
 
@@ -72,4 +74,4 @@ Stopping keeps the key and captures. Run `owc --data "$owc_data" peer start` to 
 
 For a new collection in the default folder, run `owc network create`. If you already have a stopped peer there, use `owc peer start` instead. The desktop app can see this peer. It doesn’t copy the trial’s key or captures.
 
-To invite another computer, run `owc network invite` on the running peer. Send the ticket privately. On the second computer, run `owc network join <ticket>` in a fresh data folder, replacing `<ticket>` with the invitation. Check `owc status` on both: the network ID should match, the peer IDs should differ and each should see the other’s offer once connected. See [running a peer](running-a-peer.md#invite-another-computer) for privacy, limits and troubleshooting.
+To invite **another person**, use `owc network invite`. Send the ticket privately. They run `owc network join <ticket>` in a fresh data folder and get a separate fleet. To add **your own computer**, use `owc fleet invite my-computer.invitation`. This file contains your fleet secret. Transfer it securely, run `owc fleet join my-computer.invitation` there and delete both copies of the invitation. Check `owc status` on both: the network ID should match, the peer IDs should differ and only your own peers should share a fleet ID. See [running a peer](running-a-peer.md#invite-another-computer) for privacy, limits and troubleshooting.

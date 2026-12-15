@@ -447,6 +447,7 @@ async fn distributed_failures_discard_partial_output_and_release_snapshots() -> 
             state: owc_crawl::file::State::Running,
         },
         index.id(),
+        index.service.fleets.own.binding,
     )?;
     let part = Part::whole_site("wikipedia.org");
     for store in [&a, &b] {

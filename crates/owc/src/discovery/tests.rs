@@ -85,26 +85,41 @@ async fn a_third_endpoint_sees_the_middle_peer_but_not_the_offer_beyond_it() {
     timeout(Duration::from_secs(20), async {
         let dir = tempfile::tempdir().unwrap();
         let leaf_dir = tempfile::tempdir().unwrap();
-        let endpoint = Endpoint::bind(presets::Minimal).await.unwrap();
+        let network = Network::new(None).unwrap();
+        let topic = TopicId::from_bytes(network.topic);
+        let hub = Discovery::with_builder(dir.path(), network, Endpoint::builder(presets::Minimal))
+            .await
+            .unwrap();
+        let endpoint = hub.router.endpoint();
         let middle = endpoint.id();
         let neighbour = || {
             Endpoint::builder(presets::Minimal)
                 .address_lookup(MemoryLookup::from_endpoint_info([endpoint.addr()]))
                 .hooks(Only(middle))
-                .bind()
         };
-        let leaf = neighbour().await.unwrap();
-        let observer = neighbour().await.unwrap();
-        let observer_id = observer.id();
-        let gossip = Gossip::builder().spawn(observer.clone());
-        let _router = Router::builder(observer)
-            .accept(iroh_gossip::ALPN, gossip.clone())
-            .spawn();
-        let network = Network::new(None).unwrap();
-        let topic = TopicId::from_bytes(network.topic);
-        let hub = Discovery::with_endpoint(dir.path(), network, endpoint).unwrap();
+        let observer_dir = tempfile::tempdir().unwrap();
+        let observer = Discovery::with_builder(
+            observer_dir.path(),
+            Network::join(&hub.invite()).unwrap(),
+            neighbour(),
+        )
+        .await
+        .unwrap();
+        let observer_id = observer.router.endpoint().id();
+        let gossip = &observer.gossip;
         let invite = Network::join(&hub.invite()).unwrap();
-        let edge = Discovery::with_endpoint(leaf_dir.path(), invite, leaf).unwrap();
+        assert_eq!(
+            serde_json::to_value(&invite).unwrap(),
+            serde_json::json!({
+                "topic": hub.network.topic,
+                "protection": hub.network.protection,
+                "name": hub.network.name,
+                "bootstrap": invite.bootstrap,
+            })
+        );
+        let edge = Discovery::with_builder(leaf_dir.path(), invite, neighbour())
+            .await
+            .unwrap();
         let edge_id = edge.status(0).peer_id;
         let check = async {
             let mut seen = gossip
@@ -139,7 +154,7 @@ async fn a_third_endpoint_sees_the_middle_peer_but_not_the_offer_beyond_it() {
                     .and_then(Option::as_ref)
                     .is_some_and(|offer| offer.cpu_millicores == Some(7))
                 {
-                    assert_eq!(status.neighbours[&observer_id.to_string()], None);
+                    assert_eq!(status.neighbours.get(&observer_id.to_string()), Some(&None));
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(10)).await;
@@ -202,11 +217,7 @@ async fn a_restart_after_a_hundred_contacts_dials_only_recent_peers_and_the_invi
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path();
     let dials = Arc::default();
-    let endpoint = Endpoint::builder(presets::Minimal)
-        .hooks(Dials(Arc::clone(&dials)))
-        .bind()
-        .await
-        .unwrap();
+    let builder = Endpoint::builder(presets::Minimal).hooks(Dials(Arc::clone(&dials)));
     let mut network = Network::new(None).unwrap();
     let peers: Vec<_> = (0..100)
         .map(|_| {
@@ -215,15 +226,19 @@ async fn a_restart_after_a_hundred_contacts_dials_only_recent_peers_and_the_invi
         })
         .collect();
     network.bootstrap = Some(EndpointTicket::new(peers[0].clone()));
-    let mut contacts = Contacts::load(dir, &network, endpoint.id());
+    let key = SecretKey::generate();
+    let fleets = Fleets::fixture(dir, &network, &key);
+    let mut contacts = Contacts::load(dir, &network, key.public());
     for peer in &peers {
-        contacts.remember(dir, vec![peer.clone()]).unwrap();
+        contacts.remember(dir, vec![peer.clone()], &fleets).unwrap();
     }
     let file = dir.join("iroh-contacts.json");
     assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);
     let saved: serde_json::Value = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
     assert_eq!(saved["recent"].as_array().unwrap().len(), 4);
-    let peer = Discovery::with_endpoint(dir, network, endpoint).unwrap();
+    let peer = Discovery::with_builder(dir, network, builder)
+        .await
+        .unwrap();
     assert!(
         timeout(Duration::from_secs(130), peer.exchange(dir))
             .await
@@ -252,18 +267,11 @@ async fn a_hundred_offers_need_no_dial_for_local_or_cached_space_and_one_lookup_
 
     let dir = tempfile::tempdir().unwrap();
     let dials = Arc::default();
-    let endpoint = Endpoint::builder(presets::Minimal)
-        .hooks(Dials(Arc::clone(&dials)))
-        .bind()
-        .await
-        .unwrap();
-    fs::write(
-        dir.path().join("peer.key"),
-        endpoint.secret_key().to_bytes(),
-    )
-    .unwrap();
+    let endpoint = Endpoint::builder(presets::Minimal).hooks(Dials(Arc::clone(&dials)));
     let a = Arc::new(
-        Discovery::with_endpoint(dir.path(), Network::new(None).unwrap(), endpoint).unwrap(),
+        Discovery::with_builder(dir.path(), Network::new(None).unwrap(), endpoint)
+            .await
+            .unwrap(),
     );
     let store = attach(&a, Store::open(dir.path()).unwrap());
     let offer = |space| {
@@ -372,21 +380,19 @@ async fn a_suggested_receiver_can_confirm_a_lost_reply_after_the_fetcher_restart
     for dir in [&hub_dir, &a_dir] {
         fs::write(dir.path().join("offer.json"), r#"{"disk_bytes":0}"#)?;
     }
-    let hub = Discovery::with_endpoint(
+    let hub = Discovery::with_builder(
         hub_dir.path(),
         Network::new(None).unwrap(),
-        Endpoint::bind(presets::Minimal).await?,
+        Endpoint::builder(presets::Minimal),
     )
+    .await
     .unwrap();
     let invite = hub.invite();
     let join = || Network::join(&invite).unwrap();
     let b = Arc::new(
-        Discovery::with_endpoint(
-            b_dir.path(),
-            join(),
-            Endpoint::bind(presets::Minimal).await?,
-        )
-        .unwrap(),
+        Discovery::with_builder(b_dir.path(), join(), Endpoint::builder(presets::Minimal))
+            .await
+            .unwrap(),
     );
     let receiver = b.router.endpoint().id();
     let connection = Arc::default();
@@ -397,12 +403,12 @@ async fn a_suggested_receiver_can_confirm_a_lost_reply_after_the_fetcher_restart
             source: a_dir.path().to_owned(),
             receiver,
             connection: Arc::clone(&connection),
-        })
-        .bind()
-        .await?;
-    let key = a.secret_key().clone();
-    fs::write(a_dir.path().join("peer.key"), key.to_bytes())?;
-    let a = Arc::new(Discovery::with_endpoint(a_dir.path(), join(), a).unwrap());
+        });
+    let a = Arc::new(
+        Discovery::with_builder(a_dir.path(), join(), a)
+            .await
+            .unwrap(),
+    );
     a.own.lock().unwrap().ip_country = Some("FI".into());
     let fetcher = attach(&a, Store::open(a_dir.path())?);
     let mut store = Store::open_with(
@@ -470,11 +476,11 @@ async fn a_suggested_receiver_can_confirm_a_lost_reply_after_the_fetcher_restart
     drop(fetcher);
     a.shutdown().await;
     hub.shutdown().await;
-    let endpoint = Endpoint::builder(presets::Minimal)
-        .secret_key(key)
-        .bind()
-        .await?;
-    let restarted = Arc::new(Discovery::with_endpoint(a_dir.path(), join(), endpoint).unwrap());
+    let restarted = Arc::new(
+        Discovery::with_builder(a_dir.path(), join(), Endpoint::builder(presets::Minimal))
+            .await
+            .unwrap(),
+    );
     let fetcher = attach(&restarted, Store::open(a_dir.path())?);
     let CrawlOutcome::Finished(report) = crawl(&fetcher).await? else {
         panic!("cancelled")
@@ -491,7 +497,9 @@ fn contact_hints_are_private_to_one_network_and_do_not_keep_credentials() {
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path();
     let network = Network::new(None).unwrap();
-    let own = SecretKey::generate().public();
+    let key = SecretKey::generate();
+    let fleets = Fleets::fixture(dir, &network, &key);
+    let own = key.public();
     let old = EndpointAddr::new(SecretKey::generate().public())
         .with_ip_addr("127.0.0.1:3000".parse().unwrap());
     let current = EndpointAddr::new(old.id)
@@ -500,10 +508,10 @@ fn contact_hints_are_private_to_one_network_and_do_not_keep_credentials() {
     let mut contacts = Contacts::load(dir, &network, own);
     let lookup = MemoryLookup::new();
     let mut ids = Vec::new();
-    contacts.seed(&network, &lookup, &mut ids);
+    contacts.seed(&network, &lookup, &mut ids, &fleets);
     assert!(ids.is_empty());
-    contacts.remember(dir, vec![old]).unwrap();
-    contacts.seed(&network, &lookup, &mut ids);
+    contacts.remember(dir, vec![old], &fleets).unwrap();
+    contacts.seed(&network, &lookup, &mut ids, &fleets);
     assert_eq!(ids, [current.id]);
     contacts
         .remember(
@@ -513,6 +521,7 @@ fn contact_hints_are_private_to_one_network_and_do_not_keep_credentials() {
                     .clone()
                     .with_relay_url("https://user:secret@relay.example".parse().unwrap()),
             ],
+            &fleets,
         )
         .unwrap();
     let path = dir.join("iroh-contacts.json");
@@ -522,7 +531,7 @@ fn contact_hints_are_private_to_one_network_and_do_not_keep_credentials() {
         serde_json::json!({"network":network.id(), "recent":[current]})
     );
     let mut read = |net: &Network, peer| {
-        Contacts::load(dir, net, peer).seed(net, &lookup, &mut ids);
+        Contacts::load(dir, net, peer).seed(net, &lookup, &mut ids, &fleets);
         ids.clone()
     };
     assert_eq!(read(&network, own), [current.id]);
@@ -543,66 +552,53 @@ fn contact_hints_are_private_to_one_network_and_do_not_keep_credentials() {
 #[tokio::test]
 async fn a_cached_route_does_not_override_admission_and_an_isolated_peer_retries() {
     #[derive(Debug)]
-    struct Gate(tokio::sync::mpsc::UnboundedSender<EndpointId>, EndpointId);
+    struct Attempts(tokio::sync::mpsc::UnboundedSender<EndpointId>);
 
-    impl EndpointHooks for Gate {
-        async fn after_handshake(&self, conn: &Connection) -> AfterHandshakeOutcome {
-            let id = conn.remote_id();
-            if id == self.1 {
-                let _ = self.0.send(id);
-                return AfterHandshakeOutcome::Reject {
-                    error_code: 1u8.into(),
-                    reason: Vec::new(),
-                };
-            }
-            AfterHandshakeOutcome::Accept
+    impl EndpointHooks for Attempts {
+        async fn before_connect(&self, addr: &EndpointAddr, _: &[u8]) -> BeforeConnectOutcome {
+            let _ = self.0.send(addr.id);
+            BeforeConnectOutcome::Accept
         }
     }
 
     let dir = tempfile::tempdir().unwrap();
-    let refused = tempfile::tempdir().unwrap();
     let returning = tempfile::tempdir().unwrap();
     let unrelated = tempfile::tempdir().unwrap();
-    let other = Discovery::with_endpoint(
-        unrelated.path(),
-        Network::new(None).unwrap(),
-        Endpoint::bind(presets::Minimal).await.unwrap(),
-    )
-    .unwrap();
-    let network = Network::new(None).unwrap();
-    let blocked = Endpoint::bind(presets::Minimal).await.unwrap();
-    let allowed = Endpoint::bind(presets::Minimal).await.unwrap();
-    let id = allowed.id();
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let endpoint = Endpoint::builder(presets::Minimal)
-        .hooks(Gate(tx, blocked.id()))
-        .bind()
-        .await
-        .unwrap();
-    let mut saved = Contacts::load(dir.path(), &network, endpoint.id());
-    saved
-        .remember(
-            dir.path(),
-            vec![
-                other.router.endpoint().addr(),
-                blocked.addr(),
-                allowed.addr(),
-            ],
+    let start = async |dir: &Path| {
+        Discovery::with_builder(
+            dir,
+            Network::new(None).unwrap(),
+            Endpoint::builder(presets::Minimal),
         )
-        .unwrap();
-    let peer = Discovery::with_endpoint(dir.path(), network, endpoint).unwrap();
-    let same_network = || {
-        let mut joined = Network::join(&peer.invite()).unwrap();
-        joined.bootstrap = None;
-        joined
+        .await
+        .unwrap()
     };
-    let denied = Discovery::with_endpoint(refused.path(), same_network(), blocked).unwrap();
+    let other = start(unrelated.path()).await;
+    let back = start(returning.path()).await;
+    let id = back.router.endpoint().id();
+    let mut network = Network::join(&back.invite()).unwrap();
+    network.bootstrap = None;
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let peer = Discovery::with_builder(
+        dir.path(),
+        network,
+        Endpoint::builder(presets::Minimal).hooks(Attempts(tx)),
+    )
+    .await
+    .unwrap();
+    peer.save_contacts(
+        dir.path(),
+        vec![
+            other.router.endpoint().addr(),
+            back.router.endpoint().addr(),
+        ],
+    )
+    .await;
     let check = async {
         for _ in 0..2 {
-            assert_eq!(rx.recv().await, Some(denied.router.endpoint().id()));
+            while rx.recv().await.unwrap() != other.router.endpoint().id() {}
             assert!(peer.status(0).neighbours.is_empty());
         }
-        let back = Discovery::with_endpoint(returning.path(), same_network(), allowed).unwrap();
         tokio::select! {
             result = back.exchange(returning.path()) => panic!("returning peer exited: {result:?}"),
             _ = async {
@@ -615,8 +611,120 @@ async fn a_cached_route_does_not_override_admission_and_an_isolated_peer_retries
     };
     tokio::select! {
         result = peer.exchange(dir.path()) => panic!("peer exited: {result:?}"),
-        result = denied.exchange(refused.path()) => panic!("refused peer exited: {result:?}"),
         result = other.exchange(unrelated.path()) => panic!("other network exited: {result:?}"),
         result = timeout(Duration::from_secs(45), check) => result.unwrap()
     }
+}
+
+#[tokio::test]
+async fn removing_a_peer_closes_live_connections_and_rejects_new_ones_after_restart()
+-> anyhow::Result<()> {
+    use crate::network::Membership;
+    use iroh::endpoint::ConnectionError;
+
+    let laptop = tempfile::tempdir()?;
+    let vps = tempfile::tempdir()?;
+    Network::new(None).unwrap().initialise(laptop.path())?;
+    let start = async |dir: &Path| {
+        let (saved, key) = Membership::load(dir).unwrap();
+        Discovery::start(dir, saved.network, key).await.unwrap()
+    };
+    let first = start(laptop.path()).await;
+    Network::join(&first.invite())
+        .unwrap()
+        .initialise_fleet(vps.path(), owc_keys::FleetSecret::load(laptop.path())?)?;
+    let second = start(vps.path()).await;
+    let endpoint = second.router.endpoint();
+    let id = endpoint.id();
+    let addr = first.router.endpoint().addr();
+    let gossip = endpoint.connect(addr.clone(), GOSSIP_ALPN).await?;
+    let archive = endpoint.connect(addr, replication::ALPN).await?;
+    let rejected = async |conn: Connection| {
+        let reason = timeout(Duration::from_secs(3), conn.closed())
+            .await
+            .unwrap();
+        assert!(
+            matches!(&reason, ConnectionError::ApplicationClosed(close) if close.reason == b"removed peer ID"[..]),
+            "{reason:?}"
+        );
+    };
+    timeout(Duration::from_secs(3), async {
+        while first.replication.fleets.fleet_id(id).is_none() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await?;
+    first
+        .save_contacts(laptop.path(), vec![endpoint.addr()])
+        .await;
+    let path = laptop.path().join("iroh-contacts.json");
+    assert!(fs::read_to_string(&path)?.contains(&id.to_string()));
+    first.replication.fleets.remove(id)?;
+    let mut bootstrap = Vec::new();
+    first.contacts.lock().await.seed(
+        &Network::join(&second.invite()).unwrap(),
+        &MemoryLookup::new(),
+        &mut bootstrap,
+        &first.replication.fleets,
+    );
+    assert!(bootstrap.is_empty());
+    assert!(matches!(
+        first
+            .router
+            .endpoint()
+            .connect_with_opts(endpoint.addr(), GOSSIP_ALPN, Default::default())
+            .await,
+        Err(iroh::endpoint::ConnectWithOptsError::LocallyRejected { .. })
+    ));
+    rejected(gossip).await;
+    rejected(archive).await;
+    first.shutdown().await;
+    assert!(!fs::read_to_string(&path)?.contains(&id.to_string()));
+    second.shutdown().await;
+    let restarted = start(laptop.path()).await;
+    let removed = Endpoint::builder(presets::Minimal)
+        .secret_key(owc_keys::load(vps.path())?)
+        .bind()
+        .await?;
+    for alpn in [GOSSIP_ALPN, replication::ALPN] {
+        let conn = removed
+            .connect(restarted.router.endpoint().addr(), alpn)
+            .await?;
+        rejected(conn).await;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_network_secret_alone_does_not_admit_a_gossip_connection() -> anyhow::Result<()> {
+    use iroh::endpoint::ConnectionError;
+
+    let dir = tempfile::tempdir()?;
+    let saved = Network::new(None).unwrap().initialise(dir.path())?;
+    let key = saved.network.membership_key();
+    let peer = Discovery::start(dir.path(), saved.network, owc_keys::load(dir.path())?)
+        .await
+        .unwrap();
+    let unbound = Endpoint::bind(presets::Minimal).await?;
+    let conn = unbound
+        .connect(peer.router.endpoint().addr(), GOSSIP_ALPN)
+        .await?;
+    let (mut out, mut input) = conn.open_bi().await?;
+    let mut session = [0; 32];
+    conn.export_keying_material(&mut session, GOSSIP_ALPN, b"network membership")
+        .unwrap();
+    let mut mac = blake3::Hasher::new_keyed(&key);
+    out.write_all(mac.update(&session).update(&[1]).finalize().as_bytes())
+        .await?;
+    timeout(Duration::from_secs(3), input.read_exact(&mut [0; 32])).await??;
+    let stolen = serde_json::to_vec(&peer.replication.fleets.own)?;
+    out.write_all(&(stolen.len() as u16).to_be_bytes()).await?;
+    out.write_all(&stolen).await?;
+    let reason = timeout(Duration::from_secs(3), conn.closed()).await?;
+    assert!(
+        matches!(&reason, ConnectionError::ApplicationClosed(close) if close.reason == b"invalid network or fleet binding"[..]),
+        "{reason:?}"
+    );
+    assert_eq!(peer.status(0).fleet_ids.len(), 1);
+    Ok(())
 }

@@ -36,10 +36,6 @@ fn route(holder: &Peer, index: &Peer) -> Result<()> {
 }
 
 fn open(peer: &Peer) -> Result<Store> {
-    fs::write(
-        peer.dir.path().join("peer.key"),
-        peer.service.endpoint.secret_key().to_bytes(),
-    )?;
     Ok(Store::open(peer.dir.path())?)
 }
 

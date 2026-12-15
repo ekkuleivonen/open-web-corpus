@@ -43,12 +43,20 @@ Install Rust through `rustup` using `rust-toolchain.toml`, plus `cargo-nextest`,
 
 `make test`, `make slow-test` and `make desktop-lint` set `OWC_DIRECT_ONLY=1` for peer tests so they don’t contact n0’s relays and address lookup services. Set it yourself when running those tests directly with Cargo. The isolated Docker world tests the default settings.
 
+To run one crate’s tests between `make test` runs, filter the workspace with nextest. For example:
+
+```sh
+OWC_DIRECT_ONLY=1 cargo nextest run --workspace -E 'package(=owc-query)'
+```
+
+This keeps the same dependency features as `make test`. Selecting just `-p owc-query` can make Cargo build DataFusion a second time. The filter limits which tests run, but Cargo may still build other test binaries.
+
 | Change | Checks |
 |---|---|
 | Documentation | Check examples and links. No Rust build for prose alone. |
-| Rust | `make test` and `make lint`. For one crate: `cargo nextest run -p owc-CRATE`. |
+| Rust | `make test` and `make lint`. |
 | Parsing or flags | `make fingerprint-test` and the [saved responses](testdata/README.md). For intentional changes, raise the relevant version, run `make fingerprints` or `make flags` and review the differences. Every flagging rule must flag a saved response. |
-| Query columns or expected answers | For intentional changes, run `make query-answers` and review the differences. |
+| Query columns or expected answers | Check the saved answers without rewriting them: `cargo build -p owc-parse && cargo test --workspace --test answers`. Only run `make query-answers` for intentional changes, then review the differences. |
 | [Test server](testserver/README.md) | `python3 -m unittest discover -s testserver/tests -t .` before and after changes. |
 | Time, recovery or scale | Supply times and events where possible. Wait for an observable result under a deadline, not a fixed sleep. `make slow-test` for slow cases. |
 | Shipped program behind a home router | `make world-test` in the [test world](testworld/README.md). `make test` does not run Docker. |

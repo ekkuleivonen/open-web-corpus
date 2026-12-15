@@ -1,3 +1,7 @@
+#[cfg(test)]
+#[path = "../../test_peer.rs"]
+mod test_peer;
+
 pub mod archival;
 pub mod crawl;
 pub mod file;

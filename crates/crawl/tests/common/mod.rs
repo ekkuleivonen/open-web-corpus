@@ -1,5 +1,8 @@
 #![allow(dead_code)]
 
+#[path = "../../../test_peer.rs"]
+pub mod test_peer;
+
 #[path = "../../../test_server.rs"]
 mod test_server;
 
@@ -73,7 +76,7 @@ pub struct Peer {
 
 impl Peer {
     pub fn new() -> Peer {
-        let data = tempfile::tempdir().unwrap();
+        let data = test_peer::folder().unwrap();
         let store = Store::open(data.path()).unwrap();
         Peer { data, store }
     }

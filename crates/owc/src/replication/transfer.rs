@@ -158,8 +158,9 @@ impl Replication {
             .tempfile_in(dir)?;
         receive_blob(connection, segment.hash, size, &temp).await?;
         ensure!(reservation.fits_segment(&self.dir));
+        let network_id = self.fleets.own.binding.network_id;
         let staged = temp.path().to_owned();
-        tokio::task::spawn_blocking(move || segment.check(&staged)).await??;
+        tokio::task::spawn_blocking(move || segment.check(&staged, network_id)).await??;
         self.remember(segment, statements, servers)?;
         temp.persist_noclobber(&path)?;
         reservation.commit(size);

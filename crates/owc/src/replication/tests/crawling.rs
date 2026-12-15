@@ -45,15 +45,7 @@ impl Member {
         pace: Pace,
     ) -> Result<Self> {
         let dir = tempfile::tempdir()?;
-        let endpoint = Endpoint::builder(presets::Minimal)
-            .address_lookup(lookup.clone())
-            .bind()
-            .await?;
-        lookup.add_endpoint_info(endpoint.addr());
-        fs::write(
-            dir.path().join("peer.key"),
-            endpoint.secret_key().to_bytes(),
-        )?;
+        let builder = Endpoint::builder(presets::Minimal).address_lookup(lookup.clone());
         let fetcher = Arc::new(Fetcher::with(
             Branches {
                 requests: AtomicUsize::new(usize::from(!starter)),
@@ -63,12 +55,14 @@ impl Member {
             Default::default(),
             pace,
         ));
-        Self::open(network, endpoint, dir, fetcher)
+        let member = Self::open(network, builder, dir, fetcher).await?;
+        lookup.add_endpoint_info(member.service().endpoint.addr());
+        Ok(member)
     }
 
-    fn open(
+    async fn open(
         network: &Network,
-        endpoint: Endpoint,
+        builder: iroh::endpoint::Builder,
         dir: TempDir,
         fetcher: Arc<Fetcher<Branches, OnlyThis>>,
     ) -> Result<Self> {
@@ -78,7 +72,11 @@ impl Member {
             name: None,
             bootstrap: network.bootstrap.clone(),
         };
-        let discovery = Arc::new(Discovery::with_endpoint(dir.path(), network, endpoint).unwrap());
+        let discovery = Arc::new(
+            Discovery::with_builder(dir.path(), network, builder)
+                .await
+                .unwrap(),
+        );
         let store = Arc::new(
             CrawlStore::new(
                 Store::open(dir.path())?,
@@ -214,6 +212,7 @@ async fn four_fetchers_follow_the_same_feeds_without_waiting_for_sql_or_moving_o
     let index = owc_crawl::index::Index::read(first.dir.path())?.unwrap();
     let summary = index.record(&report.crawl)?.unwrap().0;
     assert_eq!(summary.phase, owc_crawl::index::Phase::Finished);
+    assert_eq!(summary.fleet, first.service().fleets.own.binding);
     assert_eq!(
         (summary.capture_limit, summary.archived, summary.indexed),
         (100, 13, 0)
@@ -234,6 +233,14 @@ async fn four_fetchers_follow_the_same_feeds_without_waiting_for_sql_or_moving_o
         for stored in originals {
             assert!(accepted.remove(&stored.capture_id));
             assert_eq!(*stored.record.peer, *m.id().as_bytes());
+            assert_eq!(
+                stored.record.fleet_binding()?,
+                m.service().fleets.own.binding
+            );
+            assert_eq!(
+                stored.record.fleet_binding()?.fleet_id == summary.fleet.fleet_id,
+                i == 0
+            );
             assert_eq!(stored.record.crawl, report.crawl);
             assert!(urls.insert(stored.record.url));
         }
@@ -438,6 +445,10 @@ async fn a_hundred_peers_discover_fetchers_beyond_the_starters_neighbours() -> R
         for stored in m.originals()? {
             if stored.record.crawl == report.crawl {
                 assert_eq!(*stored.record.peer, *m.id().as_bytes());
+                assert_eq!(
+                    stored.record.fleet_binding()?,
+                    m.service().fleets.own.binding
+                );
                 assert!(urls.insert(stored.record.url));
                 archived += stored.record.byte_length.unwrap();
                 remote += usize::from(m.id() != first.id());
@@ -655,7 +666,6 @@ async fn a_helper_reports_refusal_or_delegates_a_check_of_the_lost_receipt_only(
                 );
             }
             first.discovery.shutdown().await;
-            let key = first.service().endpoint.secret_key().clone();
             let Member {
                 dir,
                 fetcher,
@@ -664,11 +674,8 @@ async fn a_helper_reports_refusal_or_delegates_a_check_of_the_lost_receipt_only(
             } = first;
             drop(store);
             drop(discovery);
-            let endpoint = Endpoint::builder(presets::Minimal)
-                .secret_key(key)
-                .bind()
-                .await?;
-            let restarted = Member::open(&net, endpoint, dir, fetcher)?;
+            let restarted =
+                Member::open(&net, Endpoint::builder(presets::Minimal), dir, fetcher).await?;
             let report = restarted
                 .run(&request, |v| {
                     assert_ne!(v.address.as_str(), saved.record.url)

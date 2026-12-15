@@ -21,7 +21,10 @@ use tokio::time::{Instant, interval, sleep_until};
 use self::contacts::Contacts;
 use crate::network::Network;
 use crate::offer::{self, Limits};
-use crate::replication::{self, Replication};
+use crate::replication::{
+    self, Replication,
+    fleet::{Admission, Fleets, GOSSIP_ALPN},
+};
 
 pub(crate) const LIFETIME: Duration = Duration::from_secs(180);
 
@@ -196,6 +199,7 @@ async fn bind(dir: &Path, builder: impl Fn() -> Builder) -> Result<Endpoint, Str
 
 impl Discovery {
     pub async fn start(dir: &Path, network: Network, key: SecretKey) -> Result<Self, String> {
+        let fleets = Fleets::open(dir, network.network_id(), &key).map_err(|e| e.to_string())?;
         let direct_only = std::env::var("OWC_DIRECT_ONLY").as_deref() == Ok("1");
         let endpoint = bind(dir, || {
             let builder = if direct_only {
@@ -203,19 +207,44 @@ impl Discovery {
             } else {
                 Endpoint::builder(presets::N0)
             };
-            builder.secret_key(key.clone())
+            builder
+                .hooks(Admission(fleets.clone(), network.membership_key()))
+                .secret_key(key.clone())
         })
         .await?;
-        Self::with_endpoint(dir, network, endpoint)
+        Self::run(dir, network, endpoint, fleets)
     }
 
-    pub(crate) fn with_endpoint(
+    #[cfg(test)]
+    pub(crate) async fn with_builder(
+        dir: &Path,
+        network: Network,
+        builder: Builder,
+    ) -> Result<Self, String> {
+        let key = if dir.join("peer.key").exists() {
+            owc_keys::load(dir).unwrap()
+        } else {
+            owc_keys::create(dir, &owc_keys::FleetSecret::generate(network.network_id())).unwrap()
+        };
+        let fleets = Fleets::open(dir, network.network_id(), &key).unwrap();
+        let endpoint = builder
+            .secret_key(key)
+            .hooks(Admission(fleets.clone(), network.membership_key()))
+            .bind()
+            .await
+            .unwrap();
+        Self::run(dir, network, endpoint, fleets)
+    }
+
+    fn run(
         dir: &Path,
         network: Network,
         endpoint: Endpoint,
+        fleets: Arc<Fleets>,
     ) -> Result<Self, String> {
         let replication = Arc::new(
-            Replication::open(dir, &network, endpoint.clone()).map_err(|e| e.to_string())?,
+            Replication::open(dir, &network, endpoint.clone(), fleets)
+                .map_err(|e| e.to_string())?,
         );
         let limits = Limits::read(dir);
         if let Err(error) = &limits {
@@ -226,9 +255,9 @@ impl Discovery {
             None,
         );
         let contacts = Contacts::load(dir, &network, endpoint.id());
-        let gossip = Gossip::builder().spawn(endpoint.clone());
+        let gossip = Gossip::builder().alpn(GOSSIP_ALPN).spawn(endpoint.clone());
         let router = Router::builder(endpoint)
-            .accept(iroh_gossip::ALPN, gossip.clone())
+            .accept(GOSSIP_ALPN, gossip.clone())
             .accept(replication::ALPN, replication.clone())
             .spawn();
         Ok(Self {
@@ -248,8 +277,20 @@ impl Discovery {
     }
 
     pub fn status(&self, active_crawls: u32) -> StatusInfo {
+        let mut fleet_ids = BTreeMap::new();
+        let mut removed = Vec::new();
+        for (peer, fleet, is_removed) in self.replication.fleets.known_peers() {
+            let id = peer.to_string();
+            if is_removed {
+                removed.push(id.clone());
+            }
+            fleet_ids.insert(id, fleet.to_string());
+        }
         StatusInfo {
             peer_id: self.router.endpoint().id().to_string(),
+            fleet_id: self.replication.fleets.own.binding.fleet_id.to_string(),
+            fleet_ids,
+            removed,
             protocol_version: PROTOCOL_VERSION,
             active_crawls,
             pid: Some(std::process::id()),
@@ -272,7 +313,14 @@ impl Discovery {
         .await;
         jobs.shutdown().await;
         let _ = self.router.shutdown().await;
-        drop(self.contacts.lock().await);
+        self.save_contacts(self.replication.dir(), Vec::new()).await;
+        self.save_fleets();
+    }
+
+    fn save_fleets(&self) {
+        if let Err(error) = self.replication.fleets.flush() {
+            eprintln!("owc: saving known fleet bindings: {error}");
+        }
     }
 
     fn neighbours(&self) -> std::sync::MutexGuard<'_, Neighbours> {
@@ -315,32 +363,37 @@ impl Discovery {
                 .filter_map(|(&id, offer)| offer.as_ref().map(|_| id))
                 .collect()
         };
-        if ids.is_empty() {
-            return;
-        }
         let active = Contacts::active(self.router.endpoint(), ids).await;
+        self.save_contacts(dir, active).await;
+    }
+
+    async fn save_contacts(&self, dir: &Path, active: Vec<EndpointAddr>) {
+        let fleets = self.replication.fleets.clone();
         let mut contacts = self.contacts.clone().lock_owned().await;
         let dir = dir.to_owned();
-        if let Err(error) = tokio::task::spawn_blocking(move || contacts.remember(&dir, active))
-            .await
-            .map_err(std::io::Error::other)
-            .and_then(|result| result)
+        if let Err(error) =
+            tokio::task::spawn_blocking(move || contacts.remember(&dir, active, &fleets))
+                .await
+                .map_err(std::io::Error::other)
+                .and_then(|result| result)
         {
             eprintln!("owc: cannot save neighbour contacts: {error}");
         }
     }
 
     pub async fn exchange(&self, dir: &Path) -> anyhow::Result<()> {
+        let fleets = &self.replication.fleets;
         let topic = TopicId::from_bytes(self.network.topic);
         let endpoint = self.router.endpoint();
         let lookup = MemoryLookup::new();
         endpoint.address_lookup()?.add(lookup.clone());
+        self.save_contacts(dir, Vec::new()).await;
         let mut bootstrap = Vec::new();
         let mut subscribe = async || {
             self.contacts
                 .lock()
                 .await
-                .seed(&self.network, &lookup, &mut bootstrap);
+                .seed(&self.network, &lookup, &mut bootstrap, fleets);
             self.gossip.subscribe(topic, bootstrap.clone()).await
         };
         let mut events = subscribe().await?;
@@ -363,6 +416,9 @@ impl Discovery {
                     let Some(event) = event else { return Ok(()) };
                     match event? {
                         Event::NeighborUp(id) => {
+                            if fleets.removed(id) || fleets.fleet_id(id).is_none() {
+                                continue;
+                            }
                             if let Err(e) = self.replication.shared() {
                                 eprintln!("owc: recording network membership: {e}");
                             }
@@ -378,6 +434,9 @@ impl Discovery {
                         }
                         Event::Received(msg) => {
                             let id = msg.delivered_from;
+                            if fleets.removed(id) {
+                                continue;
+                            }
                             let first = self.neighbours().receive(id, msg.scope, &msg.content, Instant::now());
                             self.replication.changed.notify_one();
                             if first {
@@ -394,6 +453,16 @@ impl Discovery {
                         _ => continue,
                     }
                 }
+                _ = fleets.changed.notified() => {
+                    {
+                        let mut peers = self.neighbours();
+                        peers.direct.retain(|id, _| !fleets.removed(*id));
+                        peers.recommended.retain(|id, _| !fleets.removed(*id));
+                    }
+                    self.replication.changed.notify_one();
+                    self.refresh_contacts(dir).await;
+                    continue;
+                }
                 _ = config.tick() => {
                     let updated = Limits::read(dir);
                     if updated == limits { continue; }
@@ -405,6 +474,7 @@ impl Discovery {
                     country = updated;
                 }
                 _ = sleep_until(refresh) => {
+                    self.save_fleets();
                     refresh = next_refresh();
                     self.refresh_contacts(dir).await;
                 }

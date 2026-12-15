@@ -4,7 +4,7 @@ Use `owc sql` or the desktop app for read-only questions. In v0.1.0 these read t
 
 ## Coverage and remote work
 
-A network of one uses the local tables. In a shared network, each question about the collection covers local data and the [published views](running-a-peer.md#find-parsed-parts-before-running-sql) found through the directory. An equality on `captures.site` can narrow the lookup. Otherwise the peer may need all eight directory groups. The peer checks the IDs in the [crawl records](#crawls) it finds against the selected versions. An archived visit missing from the index cannot be replaced by another visit. Zero matches still tells you nothing about unpublished visits for which no record was found. A truncated lookup, missing or conflicting evidence, isolation from the network or a missing required holder is an error. A known indexing gap is reported alongside the verified answer.
+A network of one uses the local tables. In a shared network, each question about the collection covers local data and the [published views](running-a-peer.md#find-parsed-parts-before-running-sql) found through the directory. An equality on `captures.site` can narrow the lookup. Otherwise the peer may need all eight directory groups. The peer checks the IDs in the [crawl records](#crawls) it finds against the selected versions. An archived visit missing from the index cannot be replaced by another visit. Zero matches still tells you nothing about unpublished visits for which no record was found. A truncated lookup, missing or conflicting evidence, isolation from the network or a missing required holder is an error. SQL reports known indexing gaps alongside the answer. If the records show archived visits but none is ready in the selected views, the query fails.
 
 For example, **Coverage: 1,089 of 1,100 archived visits. 11 awaiting indexing.** means the selected snapshots contain ready rows for 1,089 distinct IDs from those records. It doesn’t count result rows. Joins, other filters, aggregation and `LIMIT` don’t change it. Zero matches don’t rule out matches in the other 11. This isn’t the `indexed` progress counter: one can advance before the other. An input outside those records is shown separately, not counted as an archived visit. If there are no confirmed visits in the records found, the answer says **Published views only**.
 
@@ -24,7 +24,7 @@ A requester makes at most 12 remote availability requests, each for up to 128 vi
 
 If a query runs out of memory, temporary space, transfer allowance or time, try a narrower question. **Discard any partial answer after an error.** For errors building or reading parsed rows, [check the saved data](running-a-peer.md#recover-a-damaged-parsed-index). Zero matches describe only the rows covered by this query.
 
-On a network of one, **indexing pending** warns of missing visits in known crawls, unfinished rows or [sealed archive checks](running-a-peer.md#fill-gaps-from-sealed-archives) on this peer. Damage to the local membership list is an error, not just a backlog.
+On a network of one, **indexing pending** warns of missing visits in known crawls, unfinished rows or [sealed archive checks](running-a-peer.md#fill-gaps-from-sealed-archives) on this peer. Damage to the local membership list is an error, not just a backlog. Shared SQL checks coverage against the crawl records without waiting for this peer to finish checking its archive copies.
 
 For Rust clients, `Client::sql` returns `QueryStatus` only after the last batch. Discard earlier batches if the call fails. `Local(Some(true))` signals the local warning, `Local(Some(false))` no known local backlog and `Local(None)` unknown status. `Shared(VisitCoverage)` gives `ready` and `archived` for the records checked, plus `ready_outside` and `pending_outside` for inputs not in those records. `Summaries` describes a query about `crawls`.
 
@@ -95,10 +95,10 @@ WHERE site = 'example.com'
 ORDER BY observed_at;
 ```
 
-Find who observed each version, including failed attempts. The peer id records who signed the observation, not independent proof that it was honest:
+Find who observed each version, including failed attempts. The peer ID records who signed the observation, not independent proof that it was honest:
 
 ```sql
-SELECT url, observed_at, peer, crawl, http_status, flags, content_sha256
+SELECT url, observed_at, fleet_id, peer, crawl, http_status, flags, content_sha256
 FROM captures
 WHERE url = 'https://example.com/'
 ORDER BY observed_at, capture_id;
@@ -127,7 +127,8 @@ If two starters claim the same crawl ID, or a newer report contradicts confirmed
 | Column | Type | Meaning |
 |---|---|---|
 | `crawl` | text | Crawl ID, as in `captures.crawl` |
-| `peer` | text | ID of the peer that started the crawl, not necessarily the fetcher |
+| `fleet_id` | text | Fleet ID of the starter, even if other fleets helped |
+| `peer` | text | Peer ID of the starter, not necessarily the fetcher |
 | `pattern` | text | The address pattern as understood by OWC |
 | `capture_limit` | integer | Maximum number of visits to keep, not a predicted total |
 | `status` | text | `crawling`, `archiving`, `indexing`, `completed`, `failed` or `cancelled` |
@@ -195,7 +196,8 @@ One row per fetch. On `main` the [WARC archive](running-a-peer.md#read-a-saved-r
 | `byte_length` | integer | Size in bytes after undoing gzip, before character decoding. For an unrecognised content coding, OWC checks the received bytes for text as they are. Includes bodies rejected as `not_text` even though `has_body` is false. Null if reading or decompressing the body failed. |
 | `content_sha256` | text | SHA-256 of the kept document bytes after decompression, before character decoding. Different gzip streams can have the same document fingerprint. |
 | `crawl` | text | The crawl the fetch was part of |
-| `peer` | text | The id of the peer that signed the capture |
+| `fleet_id` | text | Fleet ID of the fetcher, not necessarily the starter or holder |
+| `peer` | text | Peer ID of the fetcher that signed the visit |
 
 ### `documents`
 

@@ -228,9 +228,14 @@ impl Segment {
             .join(self.hash.to_hex())
     }
 
-    pub(super) fn check(&self, path: &Path) -> Result<Stamp> {
+    pub(super) fn check(&self, path: &Path, network_id: [u8; 32]) -> Result<Stamp> {
         let stamp = Stamp::read(path)?;
-        owc_store::read_warc(path, |_, _| Ok(()))?;
+        owc_store::read_warc(path, |stored, _| {
+            if *stored.record.network_id != network_id {
+                return Err(io::Error::other("visit belongs to another network"));
+            }
+            Ok(())
+        })?;
         let mut hasher = blake3::Hasher::new();
         hasher.update_reader(File::open(path)?)?;
         ensure!(

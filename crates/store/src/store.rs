@@ -206,6 +206,7 @@ struct PartState {
 pub struct Store {
     dir: PathBuf,
     key: SecretKey,
+    fleet: owc_keys::FleetBinding,
     lock: File,
     policy: ArchivePolicy,
     writer: Option<Writer>,
@@ -338,25 +339,14 @@ impl Store {
     }
 
     pub fn open_with(dir: &Path, policy: ArchivePolicy) -> io::Result<Store> {
-        make_dirs(dir)?;
-        let lock_path = dir.join("lock");
-        let key = match owc_keys::load(dir) {
-            Err(error)
-                if error.kind() == io::ErrorKind::NotFound
-                    && !lock_path.try_exists()?
-                    && !dir.join("parts").try_exists()? =>
-            {
-                owc_keys::create(dir)?
-            }
-            result => result.map_err(|error| {
-                corrupt(format!("cannot load the collection’s peer key: {error}"))
-            })?,
-        };
+        let key = owc_keys::load(dir)
+            .map_err(|error| corrupt(format!("cannot load the collection’s peer key: {error}")))?;
+        let fleet = owc_keys::FleetSecret::load(dir)?.bind(key.public());
         let lock = OpenOptions::new()
             .create(true)
             .truncate(false)
             .write(true)
-            .open(lock_path)?;
+            .open(dir.join("lock"))?;
         lock.try_lock().map_err(|_| {
             io::Error::new(
                 io::ErrorKind::WouldBlock,
@@ -366,6 +356,7 @@ impl Store {
         let parts = parts_in(&dir.join("parts"))?;
         let mut store = Store {
             dir: dir.to_owned(),
+            fleet,
             key,
             lock,
             writer: Writer::recover(dir, &policy)?,
@@ -419,6 +410,10 @@ impl Store {
 
     pub fn peer(&self) -> EndpointId {
         self.key.public()
+    }
+
+    pub fn fleet_binding(&self) -> owc_keys::FleetBinding {
+        self.fleet
     }
 
     pub fn tell_when_changed(&mut self, changed: Sender<()>) {
@@ -535,10 +530,13 @@ impl Store {
 
     pub fn prepare_bytes(
         &self,
-        record: CaptureRecord,
+        mut record: CaptureRecord,
         body: Option<Bytes>,
         document: Option<Bytes>,
     ) -> io::Result<SignedCapture> {
+        record.fleet_id = (*self.fleet.fleet_id.as_bytes()).into();
+        record.network_id = self.fleet.network_id.into();
+        record.fleet_signature = self.fleet.signature.to_bytes().into();
         SignedCapture::prepare(&self.key, record, body, document)
     }
 
@@ -1053,7 +1051,7 @@ impl PartCheck {
 #[cfg(all(test, target_os = "linux"))]
 #[test]
 fn a_full_disk_stops_recording_before_the_next_visit_is_confirmed() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_peer::folder().unwrap();
     let part = Part::whole_site("example.com");
     let mut store = Store::open(dir.path()).unwrap();
     let record = |at| {
@@ -1065,7 +1063,7 @@ fn a_full_disk_stops_recording_before_the_next_visit_is_confirmed() {
         .record_response(&part, record(1), Some(b"saved"), Some(b"saved"))
         .unwrap();
     store.writer.as_mut().unwrap().file = OpenOptions::new().write(true).open("/dev/full").unwrap();
-    let sender = tempfile::tempdir().unwrap();
+    let sender = crate::test_peer::folder().unwrap();
     let fetcher = Store::open(sender.path()).unwrap();
     let lost = fetcher
         .prepare(record(2), Some(b"lost"), Some(b"lost"))
@@ -1098,7 +1096,7 @@ fn a_full_disk_stops_recording_before_the_next_visit_is_confirmed() {
 #[cfg(test)]
 #[test]
 fn older_rows_share_one_replay_scan_but_a_racing_or_repeated_visit_still_checks_the_id() {
-    let folder = tempfile::tempdir().unwrap();
+    let folder = crate::test_peer::folder().unwrap();
     let mut store = Store::open(folder.path()).unwrap();
     let part = Part::whole_site("example.com");
     let visits = (0..128)

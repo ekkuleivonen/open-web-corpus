@@ -83,7 +83,8 @@ impl Replication {
     }
 
     fn verify_notice(&self, n: &Notice) -> Result<()> {
-        n.signed.verify(self.secret)?;
+        n.signed
+            .verify(self.secret, self.fleets.own.binding.network_id)?;
         ensure!(n.holder.stored && self.valid(&n.signed, n.holder.addr.id, &n.holder));
         Ok(())
     }
@@ -398,6 +399,7 @@ impl Replication {
         let parts = self.open_assigned(work, local, &guard, deadline).await?;
         let own = self.endpoint.id();
         let secret = self.secret;
+        let network_id = self.fleets.own.binding.network_id;
         let checked = tokio::task::spawn_blocking(move || -> Result<Option<u64>> {
             let _guard = guard;
             let mut summaries = Vec::new();
@@ -416,7 +418,7 @@ impl Replication {
                             summary: s,
                             signature,
                         };
-                        signed.verify(secret)?;
+                        signed.verify(secret, network_id)?;
                         signed.summary
                     } else {
                         ensure!(s.peer == own, "not the crawl starter");
@@ -441,7 +443,7 @@ impl Replication {
                         "crawl coverage time limit exceeded"
                     );
                     let n: Notice = serde_json::from_slice(row.get_ref(0)?.as_blob()?)?;
-                    n.signed.verify(secret)?;
+                    n.signed.verify(secret, network_id)?;
                     let advertised = n.signed.summary;
                     let Some((here, _)) = db.record(&advertised.crawl)? else {
                         return Ok(None);

@@ -2,6 +2,7 @@ mod capture;
 mod catchup;
 mod crawl;
 mod disk;
+pub(crate) mod fleet;
 pub(crate) mod health;
 mod index;
 mod live;
@@ -83,6 +84,7 @@ struct History {
 pub(crate) struct Replication {
     dir: PathBuf,
     endpoint: Endpoint,
+    pub fleets: Arc<fleet::Fleets>,
     policy: Protection,
     secret: [u8; 32],
     cache: OnceCell<FsStore>,
@@ -152,14 +154,19 @@ impl fmt::Debug for Replication {
 }
 
 impl Replication {
-    pub fn open(dir: &Path, network: &Network, endpoint: Endpoint) -> Result<Self> {
+    pub fn open(
+        dir: &Path,
+        network: &Network,
+        endpoint: Endpoint,
+        fleets: Arc<fleet::Fleets>,
+    ) -> Result<Self> {
         let book = Self::load_roots(dir, endpoint.id())?;
         Ok(Self {
             dir: dir.to_owned(),
             endpoint,
+            fleets,
             policy: network.protection,
-            secret: *blake3::keyed_hash(&network.topic, &serde_json::to_vec(&network.protection)?)
-                .as_bytes(),
+            secret: network.membership_key(),
             cache: OnceCell::new(),
             helper: OnceLock::new(),
             #[cfg(test)]
@@ -282,8 +289,10 @@ impl Replication {
         if self.checked.lock().unwrap().get(&segment) == Some(&stamp) {
             return Ok((path, stamp.size()));
         }
+        let network_id = self.fleets.own.binding.network_id;
         let file = path.clone();
-        let checked = tokio::task::spawn_blocking(move || segment.check(&file)).await??;
+        let checked =
+            tokio::task::spawn_blocking(move || segment.check(&file, network_id)).await??;
         ensure!(stamp == checked);
         std::fs::File::open(path.parent().unwrap())?.sync_all()?;
         self.checked.lock().unwrap().insert(segment, checked);

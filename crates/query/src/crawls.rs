@@ -10,6 +10,7 @@ use crate::{column::Column, schema_of};
 
 pub(super) const CRAWLS: &[Column<Summary>] = &[
     Column::Text("crawl", |s| Some(s.crawl.clone())),
+    Column::Text("fleet_id", |s| Some(s.fleet.fleet_id.to_string())),
     Column::Text("peer", |s| Some(s.peer.to_string())),
     Column::Text("pattern", |s| Some(s.pattern.clone())),
     Column::Integer("capture_limit", |s| Some(s.capture_limit as i64)),

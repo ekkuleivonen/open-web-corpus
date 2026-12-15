@@ -1,3 +1,4 @@
+mod fixture;
 #[path = "../../parse_program.rs"]
 mod parse_program;
 
@@ -411,7 +412,7 @@ fn record(store: &mut Store, fetch: &Fetch) -> Part {
 }
 
 fn store_with_one_open_capture(dir: &Path) {
-    fs::write(dir.join("peer.key"), [7u8; 32]).unwrap();
+    fixture::keys(dir);
     let mut store = Store::open(dir).unwrap();
     let mut parts = Vec::new();
     for fetch in FETCHES {
@@ -650,7 +651,7 @@ fn separate_files(dir: &Path, table: RowsTable) -> Vec<RowsFile> {
 #[tokio::test]
 async fn rows_tables_stream_across_many_segments_and_honor_limit() {
     let dir = tempfile::tempdir().unwrap();
-    fs::write(dir.path().join("peer.key"), [7u8; 32]).unwrap();
+    fixture::keys(dir.path());
     let mut store = Store::open(dir.path()).unwrap();
     let part = Part::whole_site("example.com");
     for n in 0..6 {
@@ -685,7 +686,7 @@ async fn rows_tables_stream_across_many_segments_and_honor_limit() {
 #[tokio::test]
 async fn documents_decodes_charset_and_skips_segment_when_text_is_not_selected() {
     let dir = tempfile::tempdir().unwrap();
-    fs::write(dir.path().join("peer.key"), [7u8; 32]).unwrap();
+    fixture::keys(dir.path());
     let mut store = Store::open(dir.path()).unwrap();
     let part = Part::whole_site("example.com");
     let mut plain = CaptureRecord::new(
@@ -769,7 +770,7 @@ fn page_address(number: usize) -> String {
 }
 
 fn store_with_pages(dir: &Path, pages: &[String]) {
-    fs::write(dir.join("peer.key"), [7u8; 32]).unwrap();
+    fixture::keys(dir);
     let mut store = Store::open(dir).unwrap();
     let part = Part::whole_site("example.com");
     for (number, page) in pages.iter().enumerate() {
@@ -847,7 +848,7 @@ async fn every_node_has_the_text_the_parser_gave_it() {
 #[tokio::test]
 async fn documents_refuses_a_rows_folder_that_does_not_match_its_segment() {
     let dir = tempfile::tempdir().unwrap();
-    fs::write(dir.path().join("peer.key"), [7u8; 32]).unwrap();
+    fixture::keys(dir.path());
     let mut store = Store::open(dir.path()).unwrap();
     let part = Part::whole_site("example.com");
     for (n, body) in [(1, b"first".as_slice()), (2, b"second".as_slice())] {
@@ -876,7 +877,7 @@ async fn documents_refuses_a_rows_folder_that_does_not_match_its_segment() {
 #[tokio::test]
 async fn documents_stops_before_reading_later_segments_under_limit() {
     let dir = tempfile::tempdir().unwrap();
-    fs::write(dir.path().join("peer.key"), [7u8; 32]).unwrap();
+    fixture::keys(dir.path());
     let mut store = Store::open(dir.path()).unwrap();
     let part = Part::whole_site("example.com");
     let mut segments = Vec::new();

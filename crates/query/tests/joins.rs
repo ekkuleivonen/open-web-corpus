@@ -1,3 +1,6 @@
+#[path = "../../test_peer.rs"]
+mod test_peer;
+
 #[path = "../../parse_program.rs"]
 mod parse_program;
 #[allow(dead_code)]
@@ -50,7 +53,7 @@ async fn answer(dir: &Path, sql: &str, limits: QueryLimits) -> Vec<Vec<Value>> {
 #[tokio::test]
 #[ignore]
 async fn comparing_visits_and_counting_tag_sequences_give_the_same_answers_after_spilling() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = test_peer::folder().unwrap();
     let mut store = Store::open(dir.path()).unwrap();
     let part = Part::whole_site("wikipedia.org");
     let pages: Vec<_> = saved_responses::saved_responses()
