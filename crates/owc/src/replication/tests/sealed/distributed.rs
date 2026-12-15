@@ -288,6 +288,7 @@ async fn idle(p: &Peer) -> Result<()> {
     timeout(Duration::from_secs(10), async {
         while p.service.sql.free() != 2
             || p.service.pins.available_permits() != routes::CONTACTS
+            || p.service.sql.inputs.available_permits() != sql::COVERAGE_BYTES
             || !readers.clear_of(readers.last_entered())
         {
             tokio::task::yield_now().await;
@@ -692,9 +693,10 @@ async fn a_pinned_assignment_survives_publication_and_retirement_until_the_reade
         publish(&writer).await?;
     }
     let guard = store.readers().enter();
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
     let files = writer
         .service
-        .open_assigned(work.clone(), None, &guard)
+        .open_assigned(work.clone(), None, &guard, deadline)
         .await?;
     drop(plan);
     let limits = QueryLimits::of_this_machine().unwrap();
@@ -712,7 +714,7 @@ async fn a_pinned_assignment_survives_publication_and_retirement_until_the_reade
     assert!(
         writer
             .service
-            .open_assigned(work, None, &store.readers().enter())
+            .open_assigned(work, None, &store.readers().enter(), deadline)
             .await
             .is_err()
     );
@@ -820,5 +822,134 @@ async fn only_the_ready_prefix_counts_even_when_progress_lags_and_the_query_matc
     fails(&reader, headings, "damaged crawl membership").await;
     raw.execute("DELETE FROM members WHERE ordinal=99", [])?;
     fails(&reader, headings, "missing crawl membership").await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn cancelling_plans_releases_the_holders_limited_reservations() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let writer = Peer::new(&net, &lookup).await;
+    let reader = Peer::new(&net, &lookup).await;
+    let store = attach(&writer)?;
+    settings(&reader, r#"{"offered_roles":[]}"#)?;
+    reader
+        .service
+        .routes([(writer.id(), writer.service.endpoint.addr())].into())?;
+    visit(&store, 1)?;
+    build(&writer, &store, RowsPolicy::default()).await?;
+    publish(&writer).await?;
+    let mut plans = Vec::new();
+    for _ in 0..routes::CONTACTS {
+        let plan = reader
+            .service
+            .coverage(
+                owc_control::parsed::Selection::All,
+                reader.service.roots(),
+                false,
+                true,
+            )
+            .await?;
+        plan.assign(reader.id())?;
+        plans.push(plan);
+    }
+    assert_eq!(writer.service.pins.available_permits(), 0);
+    fails(&reader, SQL, "capacity").await;
+    drop(plans);
+    idle(&writer).await?;
+    assert_eq!(collect(start(&reader, SQL).await?).await?.0.len(), 1);
+    idle(&writer).await
+}
+
+#[tokio::test]
+async fn membership_batches_share_one_check_per_pinned_writer_and_reject_duplicates() -> Result<()>
+{
+    use owc_control::{QueryStatus, VisitCoverage, parsed::Selection};
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let first = Peer::new(&net, &lookup).await;
+    let second = Peer::new(&net, &lookup).await;
+    let reader = Peer::new(&net, &lookup).await;
+    let a = attach(&first)?;
+    let b = attach(&second)?;
+    settings(&reader, r#"{"offered_roles":[]}"#)?;
+    settings(&second, r#"{"offered_roles":["compute:sql"]}"#)?;
+    for peer in [&reader, &second] {
+        peer.service
+            .routes([(first.id(), first.service.endpoint.addr())].into())?;
+    }
+    let mut db = super::super::permanent::start(&first)?;
+    let part = Part::whole_site("example.org");
+    let capture = |n| {
+        a.with_store(|s| {
+            s.prepare(
+                CaptureRecord::new("https://example.org/", n, "1p1"),
+                None,
+                None,
+            )
+        })
+    };
+    let left = capture(1)?;
+    let right = capture(2)?;
+    a.with_store(|s| s.keep_rows(&part, &left))?;
+    b.with_store(|s| s.keep_rows(&part, &right))?;
+    for (peer, store) in [(&first, &a), (&second, &b)] {
+        build(peer, store, RowsPolicy::default()).await?;
+        publish(peer).await?;
+    }
+    let roots = reader.service.roots();
+    let site = "example.org";
+    let plan = reader
+        .service
+        .coverage(Selection::Site(site.into()), roots.clone(), false, true)
+        .await?;
+    assert_eq!(plan.plan.views.len(), 2);
+    let missing = (0..255u32).map(|n| Ok(*blake3::hash(&n.to_le_bytes()).as_bytes()));
+    db.append(
+        "1p1",
+        [Ok(left.id())]
+            .into_iter()
+            .chain(missing)
+            .chain([Ok(right.id())]),
+    )?;
+    let busy = second.service.sql.workers.try_acquire_many(2)?;
+    let err = reader
+        .service
+        .cover_records(
+            Some(site),
+            &plan,
+            &roots,
+            &mut Default::default(),
+            &mut (1 << 20),
+        )
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("capacity"), "{err}");
+    drop(busy);
+    drop(plan);
+    idle(&first).await?;
+    idle(&second).await?;
+    for peer in [&first, &second] {
+        peer.service.sql.scans.store(0, Ordering::Relaxed);
+    }
+    let sql = "SELECT count(*) FROM captures WHERE site='example.org'";
+    let run = timeout(Duration::from_secs(10), start(&reader, sql)).await??;
+    assert_eq!(
+        run.status,
+        QueryStatus::Shared(VisitCoverage {
+            ready: 2,
+            archived: 257,
+            ..Default::default()
+        })
+    );
+    assert_eq!(collect(run).await?.0, [vec![Value::Integer(2)]]);
+    for peer in [&first, &second] {
+        idle(peer).await?;
+        assert_eq!(peer.service.sql.scans.load(Ordering::Relaxed), 1);
+    }
+    b.with_store(|s| s.keep_rows(&part, &left))?;
+    build(&second, &b, RowsPolicy::default()).await?;
+    publish(&second).await?;
+    fails(&reader, sql, "duplicate SQL input").await;
     Ok(())
 }

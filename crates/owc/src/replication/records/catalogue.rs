@@ -395,7 +395,7 @@ impl Replication {
         };
         let guard = self.readers().context("missing SQL reader")?.enter();
         let deadline = std::time::Instant::now() + limits.time;
-        let parts = self.open_assigned(work, local, &guard).await?;
+        let parts = self.open_assigned(work, local, &guard, deadline).await?;
         let own = self.endpoint.id();
         let secret = self.secret;
         let checked = tokio::task::spawn_blocking(move || -> Result<Option<u64>> {
@@ -513,10 +513,14 @@ impl Replication {
         let mut complete = inputs == ready && coverage.sites.values().all(|views| views.len() == 1);
         let mut archived = 0;
         for addr in peers.values() {
-            let work = coverage
-                .assign(addr.id)?
-                .remove(&addr.id)
-                .unwrap_or_default();
+            let work = if complete {
+                coverage
+                    .assign(addr.id)?
+                    .remove(&addr.id)
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
             let site = site.map(str::to_owned);
             let scope = if addr.id == self.endpoint.id() {
                 self.record_scope(site, work, Some(coverage)).await
@@ -632,7 +636,6 @@ impl Replication {
         &self,
         coverage: &parsed::Coverage,
         index: usize,
-        site: &str,
         ids: &[[u8; 32]],
         budget: &mut usize,
     ) -> Result<Vec<Outcome>> {
@@ -640,6 +643,8 @@ impl Replication {
         let source = view.source.parse()?;
         let version = view.version.parse()?;
         let mut outcomes = vec![Outcome::Unknown; ids.len()];
+        let mut busy = false;
+        let mut refused = false;
         for holder in view
             .available
             .iter()
@@ -648,20 +653,20 @@ impl Replication {
         {
             let id: EndpointId = holder.parse()?;
             let reply = if id == self.endpoint.id() {
-                self.view_outcomes(
-                    id,
-                    site.to_owned(),
-                    Some((source, version)),
-                    ids.to_vec(),
-                    coverage.local.get(&source),
-                )
-                .await
+                let snapshot = coverage
+                    .local
+                    .get(&source)
+                    .context("missing local SQL view")?;
+                let limits =
+                    owc_query::QueryLimits::of_this_machine().map_err(anyhow::Error::msg)?;
+                snapshot.outcomes(self, ids, limits).await
             } else {
                 let addr = coverage.servers[&id].clone();
-                let op =
-                    Operation::SnapshotOutcomes(site.to_owned(), source, version, ids.to_vec());
+                let op = Operation::SnapshotOutcomes(source, version, ids.to_vec());
                 self.exchange_parsed(addr, op, budget).await
             };
+            busy |= matches!(reply, Ok(Reply::Busy));
+            refused |= matches!(reply, Ok(Reply::Refused));
             if let Ok(Reply::Outcomes(answer)) = reply
                 && answer.len() == ids.len()
             {
@@ -675,15 +680,13 @@ impl Replication {
                     }
                 }
                 if !outcomes.contains(&Outcome::Unknown) {
-                    break;
+                    return Ok(outcomes);
                 }
             }
         }
-        ensure!(
-            !outcomes.contains(&Outcome::Unknown),
-            "unknown visit coverage"
-        );
-        Ok(outcomes)
+        ensure!(!busy, "SQL holder at capacity");
+        ensure!(!refused, "SQL holder refused the coverage check");
+        anyhow::bail!("unknown visit coverage")
     }
 
     async fn check_coverage(
@@ -721,9 +724,7 @@ impl Replication {
                 }
                 let mut states = vec![Outcome::Absent; ids.len()];
                 for &i in coverage.sites.get(&site).into_iter().flatten() {
-                    let outcomes = self
-                        .snapshot_outcomes(coverage, i, &site, &ids, budget)
-                        .await?;
+                    let outcomes = self.snapshot_outcomes(coverage, i, &ids, budget).await?;
                     for (state, found) in states.iter_mut().zip(outcomes) {
                         if found != Outcome::Absent {
                             ensure!(*state == Outcome::Absent, "duplicate SQL input");

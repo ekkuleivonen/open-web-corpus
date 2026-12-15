@@ -114,7 +114,7 @@ Charlie checks the [published views](#find-parsed-parts-before-running-sql) for 
 
 The peer you ask coordinates the query. On your own it reads local tables. In a shared network it can still do all the work locally if it confirms that it has the whole selected view. Otherwise it asks just the holders it needs. A disconnected member can’t assume its copy is complete, even after a restart. If a required holder is unavailable, a worker stops or the peer can’t check the evidence, the query fails. **Discard all rows after an error**, even if they look complete. See [supported queries and limits](schema.md#query-limits).
 
-**Ready doesn’t mean sealed.** As soon as a holder publishes rows, you can ask about them while the next pages arrive. Each holder keeps the selected version available for the query. A new publication or a file sealing doesn’t add pages halfway through an answer.
+**Ready doesn’t mean sealed.** As soon as a holder publishes rows, you can ask about them while the next pages arrive. Each holder keeps the selected version available for the query. A new publication or a file sealing doesn’t add pages halfway through an answer. If a holder reports that it’s at capacity, wait for another query to finish or try a narrower question. That error tells you nothing about how many pages are indexed.
 
 Look below the rows, even for `count(*)`, `LIMIT 1` or no matches. For example:
 

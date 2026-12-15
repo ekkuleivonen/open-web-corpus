@@ -1,4 +1,10 @@
-use std::collections::{BTreeMap, HashSet};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    io,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Instant,
+};
 
 use anyhow::{Context, Result, ensure};
 use iroh::{EndpointAddr, EndpointId};
@@ -7,8 +13,12 @@ use owc_control::parsed::Selection;
 use owc_parse::PARSER_VERSION;
 use owc_store::{Bodies, ParsedKey, Part, Records, sealed};
 use serde::{Deserialize, Serialize};
+use tokio::sync::{OnceCell, OwnedSemaphorePermit};
 
-use super::{CONTACTS, Operation, Replication, Reply, WriterHeads};
+use super::{
+    super::sql::COVERAGE_BYTES, CONTACTS, LocalSource, Operation, Replication, Reply, Tree,
+    WriterHeads,
+};
 
 pub(in crate::replication) const BATCH: usize = 128;
 
@@ -73,49 +83,143 @@ pub(in crate::replication) struct Coverage {
     pub writers: Vec<(String, EndpointAddr)>,
 }
 
-impl Replication {
-    async fn replica_outcomes(
+type Visits = HashMap<[u8; 32], bool>;
+
+pub(in crate::replication) struct Snapshot {
+    pub(super) tree: LocalSource,
+    inputs: OnceCell<(Visits, OwnedSemaphorePermit)>,
+}
+
+fn reply(ids: &[[u8; 32]], found: &Visits, complete: bool) -> Reply {
+    Reply::Outcomes(
+        ids.iter()
+            .map(|id| match found.get(id) {
+                Some(true) => Outcome::Ready,
+                Some(false) => Outcome::Pending,
+                None if complete => Outcome::Absent,
+                None => Outcome::Unknown,
+            })
+            .collect(),
+    )
+}
+
+impl Snapshot {
+    pub(super) fn new(tree: LocalSource) -> Arc<Self> {
+        Arc::new(Self {
+            tree,
+            inputs: OnceCell::new(),
+        })
+    }
+
+    pub(in crate::replication) async fn outcomes(
         &self,
-        tree: super::LocalSource,
-        ids: Vec<[u8; 32]>,
+        peer: &Replication,
+        ids: &[[u8; 32]],
+        limits: owc_query::QueryLimits,
     ) -> Result<Reply> {
-        ensure!(!tree.held.is_empty());
-        let revision = tree.root.revision;
-        let complete =
-            tree.held.len() as u64 == revision.parts && revision.ready == revision.committed;
+        let (found, _) = self
+            .inputs
+            .get_or_try_init(|| self.scan(peer, limits))
+            .await?;
+        Ok(reply(ids, found, self.tree.complete()))
+    }
+
+    async fn scan(
+        &self,
+        peer: &Replication,
+        limits: owc_query::QueryLimits,
+    ) -> Result<(Visits, OwnedSemaphorePermit)> {
+        let tree = self.tree.clone();
+        let count = if tree.seal.is_some() {
+            tree.held
+                .values()
+                .map(|e| e.view.range.visits)
+                .try_fold(0u64, u64::checked_add)
+                .context("too many replica inputs")?
+        } else {
+            tree.root.revision.committed
+        };
+        let bytes = count.checked_mul(96).context("too many SQL inputs")?;
+        let permit = peer
+            .sql
+            .inputs
+            .clone()
+            .try_acquire_many_owned(bytes.try_into()?)?;
+        ensure!(
+            COVERAGE_BYTES - peer.sql.inputs.available_permits() <= limits.memory / 8,
+            "SQL coverage memory limit exceeded"
+        );
+        let deadline = Instant::now() + limits.time;
+        let folder = peer.check_inputs(&tree).await?;
+        #[cfg(test)]
+        peer.sql
+            .scans
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        tokio::task::spawn_blocking(move || -> Result<_> {
+            let mut found = Visits::with_capacity(count as usize);
+            tree.each_input(&folder, Some(deadline), |id, ready| {
+                if Instant::now() >= deadline {
+                    return Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "SQL coverage time limit exceeded",
+                    ));
+                }
+                if found.len() as u64 >= count || found.insert(id, ready).is_some() {
+                    return Err(io::Error::other("conflicting SQL inputs"));
+                }
+                Ok(())
+            })?;
+            ensure!(found.len() as u64 == count, "missing SQL inputs");
+            Ok((found, permit))
+        })
+        .await?
+    }
+}
+
+impl Tree {
+    fn complete(&self) -> bool {
+        let revision = self.root.revision;
+        self.seal.is_none()
+            || (self.held.len() as u64 == revision.parts && revision.ready == revision.committed)
+    }
+
+    fn each_input(
+        &self,
+        folder: &Path,
+        deadline: Option<Instant>,
+        mut take: impl FnMut([u8; 32], bool) -> io::Result<()>,
+    ) -> Result<()> {
+        if self.seal.is_none() {
+            self.read
+                .as_ref()
+                .context("missing published files")?
+                .each_input(deadline, take)?;
+        } else {
+            for entry in self.held.values() {
+                let files = entry.view.files(folder)?;
+                for of in files.archives {
+                    let mut input = Records::open(&files.part, &of.archive, Bodies::None)?;
+                    while let Some(row) = input.read()? {
+                        take(row.capture_id, true)?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Replication {
+    async fn check_inputs(&self, tree: &Tree) -> Result<PathBuf> {
         let folder = sealed::folder(&self.dir, false, tree.root.source.as_bytes());
+        ensure!(tree.seal.is_none() || !tree.held.is_empty());
         for entry in tree.held.values() {
             ensure!(
                 self.matching_files(&folder, entry).await?.is_empty(),
                 "damaged parsed copy"
             );
         }
-        tokio::task::spawn_blocking(move || {
-            let mut missing: HashSet<_> = ids.iter().copied().collect();
-            for entry in tree.held.values() {
-                let files = entry.view.files(&folder)?;
-                for of in files.archives {
-                    let mut input = Records::open(&files.part, &of.archive, Bodies::None)?;
-                    while let Some(row) = input.read()? {
-                        missing.remove(&row.capture_id);
-                    }
-                }
-            }
-            Ok(Reply::Outcomes(
-                ids.iter()
-                    .map(|id| {
-                        if !missing.contains(id) {
-                            Outcome::Ready
-                        } else if complete {
-                            Outcome::Absent
-                        } else {
-                            Outcome::Unknown
-                        }
-                    })
-                    .collect(),
-            ))
-        })
-        .await?
+        Ok(folder)
     }
 
     pub(super) async fn outcomes(
@@ -125,62 +229,40 @@ impl Replication {
         view: Option<(Hash, Hash)>,
         ids: Vec<[u8; 32]>,
     ) -> Result<Reply> {
-        let local = if let Some((source, version)) = view {
-            match self.published(source, version) {
-                Some(tree) if tree.seal.is_none() => self.tree(tree.part.clone(), None).await?,
-                None if caller != self.endpoint.id() => return Ok(Reply::Stale),
-                _ => Some(std::sync::Arc::new(self.replica_tree(source).await?)),
-            }
-        } else {
-            None
-        };
-        self.view_outcomes(caller, site, view, ids, local.as_ref())
-            .await
-    }
-
-    pub(in crate::replication) async fn view_outcomes(
-        &self,
-        caller: EndpointId,
-        site: String,
-        view: Option<(Hash, Hash)>,
-        ids: Vec<[u8; 32]>,
-        local: Option<&super::LocalSource>,
-    ) -> Result<Reply> {
-        let snapshot = if let Some((source, version)) = view {
-            let Some(local) = local else {
-                return Ok(Reply::Stale);
-            };
-            ensure!(local.root.source == source && local.root.version() == version);
-            if local.seal.is_some() {
-                ensure!(caller == self.endpoint.id() || self.shares_parts());
-                return self.replica_outcomes(local.clone(), ids).await;
-            }
-            Some(local.clone())
-        } else {
+        let Some((source, version)) = view else {
             super::Filter::new(&Selection::Site(site.clone()))?;
-            None
+            let guard = self.readers().map(|r| r.enter());
+            let dir = self.dir.clone();
+            return tokio::task::spawn_blocking(move || {
+                let _guard = guard;
+                let found = owc_store::parsed_outcomes(&dir, Part::whole_site(&site), &ids)?;
+                Ok(reply(&ids, &found, true))
+            })
+            .await?;
         };
-        let guard = self.readers().map(|r| r.enter());
-        let dir = self.dir.clone();
+        let tree = match self.published(source, version) {
+            Some(pin) if pin.tree.seal.is_none() => self
+                .tree(pin.tree.part.clone(), None)
+                .await?
+                .context("missing parsed source")?,
+            None if caller != self.endpoint.id() => return Ok(Reply::Stale),
+            _ => {
+                ensure!(caller == self.endpoint.id() || self.shares_parts());
+                Arc::new(self.replica_tree(source).await?)
+            }
+        };
+        ensure!(tree.root.source == source && tree.root.version() == version);
+        let folder = self.check_inputs(&tree).await?;
         tokio::task::spawn_blocking(move || {
-            let _guard = guard;
-            let found = match snapshot {
-                Some(tree) => tree
-                    .read
-                    .as_ref()
-                    .context("missing published files")?
-                    .outcomes(&ids)?,
-                None => owc_store::parsed_outcomes(&dir, Part::whole_site(&site), &ids)?,
-            };
-            Ok(Reply::Outcomes(
-                ids.iter()
-                    .map(|id| match found.get(id) {
-                        Some(true) => Outcome::Ready,
-                        Some(false) => Outcome::Pending,
-                        None => Outcome::Absent,
-                    })
-                    .collect(),
-            ))
+            let mut found = Visits::new();
+            let wanted = ids.iter().copied().collect::<HashSet<_>>();
+            tree.each_input(&folder, None, |id, ready| {
+                if wanted.contains(&id) {
+                    found.insert(id, ready);
+                }
+                Ok(())
+            })?;
+            Ok(reply(&ids, &found, tree.complete()))
         })
         .await?
     }

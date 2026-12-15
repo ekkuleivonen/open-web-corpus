@@ -11,7 +11,7 @@ use tokio::time::{Instant, MissedTickBehavior, interval};
 use super::super::protocol::{HANDSHAKE, MAX_METADATA};
 use super::{
     Directory, INDEX_COPIES, Limits, LocalSource, Operation, Replication, Reply, SQL, Servers,
-    Tree, Update, heads,
+    Update, coverage::Snapshot, heads,
 };
 
 const REFRESH: Duration = Duration::from_secs(1200);
@@ -21,26 +21,25 @@ const DISCOVERY: Duration = HANDSHAKE.saturating_mul(2);
 #[derive(Default)]
 pub(in crate::replication) struct Versions {
     current: Option<(Hash, LocalSource, Instant)>,
-    previous: VecDeque<(LocalSource, Instant)>,
-    pinned: Vec<(Hash, Weak<Tree>)>,
+    previous: VecDeque<(Hash, LocalSource, Instant)>,
+    pinned: BTreeMap<Hash, Weak<Snapshot>>,
 }
 
 impl Versions {
     fn publish(&mut self, version: Hash, tree: LocalSource) {
         self.expire();
-        self.pinned.push((version, Arc::downgrade(&tree)));
         let now = Instant::now();
         if let Some((prior, old, _)) = self.current.replace((version, tree, now))
             && prior != version
             && old.seal.is_none()
         {
-            self.previous.push_front((old, now));
+            self.previous.push_front((prior, old, now));
             self.previous.truncate(DISCOVERY.as_secs() as usize);
         }
     }
 
     fn expire(&mut self) -> bool {
-        self.previous.retain(|(_, at)| at.elapsed() < DISCOVERY);
+        self.previous.retain(|(_, _, at)| at.elapsed() < DISCOVERY);
         if self
             .current
             .as_ref()
@@ -48,17 +47,23 @@ impl Versions {
         {
             self.current = None;
         }
-        self.pinned.retain(|(_, w)| w.strong_count() > 0);
-        !self.pinned.is_empty()
+        self.pinned.retain(|_, w| w.strong_count() > 0);
+        self.current.is_some() || !self.previous.is_empty() || !self.pinned.is_empty()
     }
 
-    pub(super) fn get(&mut self, version: Hash) -> Option<LocalSource> {
+    pub(super) fn get(&mut self, version: Hash) -> Option<Arc<Snapshot>> {
         self.expire();
-        self.pinned
+        if let Some(pin) = self.pinned.get(&version).and_then(Weak::upgrade) {
+            return Some(pin);
+        }
+        let (_, tree, _) = self
+            .current
             .iter()
-            .rev()
-            .filter(|(v, _)| *v == version)
-            .find_map(|(_, w)| w.upgrade())
+            .chain(&self.previous)
+            .find(|(v, _, _)| *v == version)?;
+        let pin = Snapshot::new(tree.clone());
+        self.pinned.insert(version, Arc::downgrade(&pin));
+        Some(pin)
     }
 }
 

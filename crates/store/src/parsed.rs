@@ -357,20 +357,16 @@ impl Index {
         Ok(self.next != 0)
     }
 
-    pub(crate) fn outcomes(
+    pub(crate) fn each_id(
         &self,
-        wanted: &HashSet<[u8; 32]>,
-        found: &mut HashMap<[u8; 32], bool>,
+        mut take: impl FnMut([u8; 32]) -> io::Result<()>,
     ) -> io::Result<()> {
         let mut record = |visit: Visit| {
             let (_, id) = visit
                 .key
                 .visit
                 .ok_or_else(|| corrupt("missing capture id".into()))?;
-            if wanted.contains(&*id) {
-                found.insert(*id, true);
-            }
-            Ok(())
+            take(*id)
         };
         for range in &self.ranges {
             range.check_files(&self.root)?;

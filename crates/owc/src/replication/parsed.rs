@@ -86,7 +86,7 @@ pub(super) enum Operation {
     Read(EndpointId, Slot),
     ReadPublished(Hash, Slot),
     Outcomes(u32, String, Option<(Hash, Hash)>, Vec<[u8; 32]>),
-    SnapshotOutcomes(String, Hash, Hash, Vec<[u8; 32]>),
+    SnapshotOutcomes(Hash, Hash, Vec<[u8; 32]>),
     Assign(u32, Hash),
     Writers(u32, Vec<Hash>),
     Build(u32, Hash),
@@ -217,7 +217,7 @@ impl Replication {
         .await?
     }
 
-    fn published(&self, source: Hash, version: Hash) -> Option<LocalSource> {
+    fn published(&self, source: Hash, version: Hash) -> Option<Arc<coverage::Snapshot>> {
         self.sources.lock().unwrap().get_mut(&source)?.get(version)
     }
 
@@ -244,6 +244,7 @@ pub(super) enum Availability {
     Ready,
     Parts(Vec<String>),
     Stale,
+    Busy,
     Refused,
 }
 
@@ -507,6 +508,7 @@ impl Lookup<'_> {
                     pins.0.push(conn);
                     checks.into_iter()
                 }
+                Ok((Reply::Busy, _)) => vec![Availability::Busy; batch.len()].into_iter(),
                 Ok((Reply::Refused, _)) => vec![Availability::Refused; batch.len()].into_iter(),
                 _ if self.budget == 0 => break,
                 _ => Vec::new().into_iter(),
@@ -945,10 +947,18 @@ impl Replication {
                     .push(plan.views.len());
                 coverage.servers.extend(contribution.holders.clone());
                 if let Some(tree) = tree {
-                    coverage.local.insert(source, tree.clone());
+                    coverage
+                        .local
+                        .insert(source, coverage::Snapshot::new(tree.clone()));
                 }
             }
             let origin = contribution.root.origin.to_string();
+            let busy = contribution.holders.keys().any(|id| {
+                matches!(
+                    lookup.checks.get(&(source, *id)),
+                    Some(Some(Availability::Busy))
+                )
+            });
             let view = lookup.view(contribution, tree).await;
             plan.incomplete |= sql && view.stale.contains(&origin);
             let covered = !view.available.is_empty()
@@ -958,6 +968,10 @@ impl Replication {
                             .iter()
                             .all(|part| p.values().any(|ids| ids.contains(&part.id)))
                     }));
+            ensure!(
+                !sql || covered || !busy,
+                "incomplete SQL coverage: holder at capacity"
+            );
             plan.limited |= sql && !covered && !view.unchecked.is_empty();
             plan.incomplete |=
                 view.missing_branch || !covered || (!sql && view.parsed < view.committed);

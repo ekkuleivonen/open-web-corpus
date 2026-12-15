@@ -38,6 +38,9 @@ impl super::Replication {
 pub(in crate::replication) struct Service {
     statistics: Statistics,
     pub(in crate::replication) workers: Semaphore,
+    pub(in crate::replication) inputs: Arc<Semaphore>,
+    #[cfg(test)]
+    pub scans: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
     pub limit: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
@@ -53,6 +56,9 @@ impl Default for Service {
         Self {
             statistics: Default::default(),
             workers: Semaphore::new(CAPACITY),
+            inputs: Arc::new(Semaphore::new(super::COVERAGE_BYTES)),
+            #[cfg(test)]
+            scans: Default::default(),
             #[cfg(test)]
             limit: std::sync::atomic::AtomicUsize::new(usize::MAX),
             #[cfg(test)]

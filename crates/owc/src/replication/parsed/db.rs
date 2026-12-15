@@ -259,12 +259,18 @@ impl Replication {
         views: Vec<(Hash, Hash)>,
         size: usize,
     ) -> Result<()> {
+        let limits = self.worker_limits();
         let (Ok(_permit), Ok(worker), Ok(limits)) = (
             self.pins.try_acquire(),
             self.sql.workers.try_acquire(),
-            self.worker_limits(),
+            &limits,
         ) else {
-            send(&mut tx, &Reply::Refused).await?;
+            let reply = if limits.is_ok() {
+                Reply::Busy
+            } else {
+                Reply::Refused
+            };
+            send(&mut tx, &reply).await?;
             timeout(HANDSHAKE, tx.stopped()).await??;
             return Ok(());
         };
@@ -273,12 +279,12 @@ impl Replication {
         let mut checks = Vec::new();
         let mut left = MAX_METADATA.min(limits.memory);
         for (source, version) in views {
-            let check = if let Some(tree) = self.published(source, version) {
+            let check = if let Some(pin) = self.published(source, version) {
                 let check = self
-                    .availability(tree.clone())
+                    .availability(pin.tree.clone())
                     .await
                     .unwrap_or(Availability::Refused);
-                pins.push(tree);
+                pins.push(pin);
                 check
             } else {
                 Availability::Stale
@@ -306,20 +312,24 @@ impl Replication {
             ensure!(parser == owc_parse::PARSER_VERSION && (1..=super::BATCH).contains(&ids.len()));
             return self.outcomes(peer, site, view, ids).await;
         }
-        if let Operation::SnapshotOutcomes(site, source, version, ids) = op {
+        if let Operation::SnapshotOutcomes(source, version, ids) = op {
             ensure!(limits.allows(super::SQL) && (1..=super::BATCH).contains(&ids.len()));
-            let _worker = self.sql.workers.try_acquire()?;
-            self.worker_limits()?;
-            let local = self.published(source, version);
-            return self
-                .view_outcomes(peer, site, Some((source, version)), ids, local.as_ref())
-                .await;
+            let limits = self.worker_limits()?;
+            let Ok(_worker) = self.sql.workers.try_acquire() else {
+                return Ok(Reply::Busy);
+            };
+            let Some(snapshot) = self.published(source, version) else {
+                return Ok(Reply::Stale);
+            };
+            ensure!(snapshot.tree.seal.is_none() || self.shares_parts());
+            return snapshot.outcomes(self, &ids, limits).await;
         }
         if let Operation::ReadPublished(version, slot) = op {
             ensure!(limits.allows(super::SQL));
-            let tree = self
+            let snapshot = self
                 .published(slot.source, version)
                 .context("missing published view")?;
+            let tree = &snapshot.tree;
             ensure!(tree.seal.is_none() || self.shares_parts());
             let (_, page) = tree
                 .pages

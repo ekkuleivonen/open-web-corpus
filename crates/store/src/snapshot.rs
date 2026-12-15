@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Instant;
 
 use crate::parsed::{Index, ParsedRange, Published};
 use crate::part::Part;
@@ -113,7 +114,7 @@ impl ReadView {
         Ok(())
     }
 
-    pub fn ready_files(&self, guard: &ReaderGuard) -> io::Result<PartFiles> {
+    pub fn ready_files(&self, guard: &ReaderGuard, deadline: Instant) -> io::Result<PartFiles> {
         if let Some(pin) = &self.pin {
             guard.retain(pin.clone());
         }
@@ -123,24 +124,26 @@ impl ReadView {
         let mut archives = self.archives.clone();
         archives.retain(|a| a.count() != 0);
         for of in archives.iter_mut().filter(|a| !a.ready()) {
-            of.archive = of.archive.prefix(&self.part, of.through)?;
+            of.archive = of.archive.prefix(&self.part, of.through, deadline)?;
         }
         files(self.part.clone(), &self.index, archives)
     }
 
-    pub fn outcomes(&self, ids: &[[u8; 32]]) -> io::Result<HashMap<[u8; 32], bool>> {
-        let mut found = HashMap::new();
-        let wanted = ids.iter().copied().collect::<HashSet<_>>();
-        self.index.outcomes(&wanted, &mut found)?;
+    pub fn each_input(
+        &self,
+        deadline: Option<Instant>,
+        mut take: impl FnMut([u8; 32], bool) -> io::Result<()>,
+    ) -> io::Result<()> {
+        self.index.each_id(|id| take(id, true))?;
         for of in self.archives.iter().filter(|a| !a.ready()) {
             let mut records = crate::Records::open(&self.part, &of.archive, crate::Bodies::None)?;
-            while let Some(record) = records.read()? {
-                if record.sequence > of.through && wanted.contains(&record.capture_id) {
-                    found.insert(record.capture_id, false);
+            while let Some(record) = records.read_before(deadline)? {
+                if record.sequence > of.through {
+                    take(record.capture_id, false)?;
                 }
             }
         }
-        Ok(found)
+        Ok(())
     }
 }
 
@@ -154,7 +157,17 @@ pub fn parsed_outcomes(
     {
         return Ok(HashMap::new());
     }
-    ReadView::open(dir, part, None)?.1.outcomes(ids)
+    let mut found = HashMap::new();
+    let wanted = ids.iter().copied().collect::<HashSet<_>>();
+    ReadView::open(dir, part, None)?
+        .1
+        .each_input(None, |id, ready| {
+            if wanted.contains(&id) {
+                found.insert(id, ready);
+            }
+            Ok(())
+        })?;
+    Ok(found)
 }
 
 pub fn published_part(

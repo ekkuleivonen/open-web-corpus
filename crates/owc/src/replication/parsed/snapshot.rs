@@ -8,7 +8,7 @@ use owc_control::parsed::Plan;
 use owc_store::{PartFiles, ReaderGuard, sealed};
 use serde::{Deserialize, Serialize};
 
-use super::{LocalSource, Page, Replication, Servers};
+use super::{Page, Replication, Servers, coverage::Snapshot};
 
 #[derive(Default)]
 pub(super) struct Pins(pub Vec<Connection>);
@@ -28,7 +28,7 @@ pub(in crate::replication) struct Coverage {
     pub visits: Option<owc_control::VisitCoverage>,
     pub sites: BTreeMap<String, Vec<usize>>,
     pub servers: Servers,
-    pub local: BTreeMap<Hash, LocalSource>,
+    pub local: BTreeMap<Hash, Arc<Snapshot>>,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -106,6 +106,7 @@ impl Replication {
         work: Vec<Assignment>,
         local: Option<&Coverage>,
         guard: &Arc<ReaderGuard>,
+        deadline: std::time::Instant,
     ) -> Result<Vec<PartFiles>> {
         ensure!(!work.is_empty(), "empty SQL assignment");
         let mut parts = Vec::new();
@@ -120,6 +121,7 @@ impl Replication {
                 None => self.published(pin.source, pin.version),
             }
             .context("unknown SQL snapshot")?;
+            let source = source.tree.clone();
             ensure!(
                 source.root.source == pin.source && source.root.version() == pin.version,
                 "stale SQL assignment"
@@ -165,7 +167,7 @@ impl Replication {
                             .read
                             .as_ref()
                             .context("missing published files")?
-                            .ready_files(&guard)
+                            .ready_files(&guard, deadline)
                             .map_err(anyhow::Error::from)
                     })
                     .await??,

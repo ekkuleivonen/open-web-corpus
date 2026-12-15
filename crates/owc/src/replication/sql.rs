@@ -29,6 +29,7 @@ use stats::Report;
 pub(super) use stats::Service;
 use wire::{Budget, Wire};
 
+pub(super) const COVERAGE_BYTES: usize = 64 << 20;
 pub(super) const MIN_MEMORY: u64 = 32 << 20;
 const MAX_TASKS: usize = CONTACTS + 1;
 const SHARED: &str = "network-shared";
@@ -271,7 +272,8 @@ impl Replication {
             return Ok((answer, vec![], status));
         }
         let parts = if let Some(local) = work.remove(&own) {
-            self.open_assigned(local, Some(&coverage), &guard).await?
+            self.open_assigned(local, Some(&coverage), &guard, deadline.into_std())
+                .await?
         } else {
             vec![]
         };
@@ -400,7 +402,9 @@ impl Replication {
         let run = async {
             let guard = readers.enter();
             report.budget.charge(size, false)?;
-            let parts = self.open_assigned(job.work, None, &guard).await;
+            let parts = self
+                .open_assigned(job.work, None, &guard, deadline.into_std())
+                .await;
             let holder = match parts {
                 Err(_) => Err(Reply::Stale),
                 Ok(parts) => distributed::holder(&job.fragment, parts, limits, &guard)
