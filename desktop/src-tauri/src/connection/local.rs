@@ -4,7 +4,7 @@ use std::{
     time::Duration,
 };
 
-use owc_control::Client;
+use owc_control::{Client, MAX_INVITATION, check_network_name};
 use serde::Deserialize;
 use tauri::{AppHandle, State};
 use tauri_plugin_dialog::DialogExt;
@@ -87,14 +87,14 @@ pub async fn choose_setup_file(app: AppHandle, recovery: bool) -> Result<Option<
 async fn invitation(path: &Path) -> Result<Vec<u8>, String> {
     let invalid = "Choose a regular file containing one invitation.";
     let meta = tokio::fs::metadata(path).await.map_err(|_| invalid)?;
-    if !meta.is_file() || meta.len() > 8194 {
+    if !meta.is_file() || meta.len() > MAX_INVITATION as u64 + 2 {
         return Err(invalid.into());
     }
     let mut bytes = Vec::new();
     tokio::fs::File::open(path)
         .await
         .map_err(|_| invalid)?
-        .take(8195)
+        .take(MAX_INVITATION as u64 + 3)
         .read_to_end(&mut bytes)
         .await
         .map_err(|_| invalid)?;
@@ -124,12 +124,14 @@ impl Connections {
         command.arg("--data").arg(&self.local_data);
         let bytes = match input.source {
             Source::Create(name) => {
+                check_network_name(&name)?;
                 command
                     .args(["network", "create"])
                     .arg(format!("--name={name}"));
                 None
             }
-            Source::Paste(text) => Some(text.into_bytes()),
+            Source::Paste(text) if text.len() <= MAX_INVITATION + 2 => Some(text.into_bytes()),
+            Source::Paste(_) => return Err("The invitation is too long.".into()),
             Source::File(path) => Some(invitation(&path).await?),
         };
         if bytes.is_some() {
@@ -234,10 +236,12 @@ pub async fn network_invitation(
     state: State<'_, Connections>,
     generation: u64,
 ) -> Result<String, String> {
-    state
-        .session(generation)?
-        .call(false, None, Client::invite)
-        .await
+    timeout(
+        Duration::from_secs(30),
+        state.session(generation)?.call(false, None, Client::invite),
+    )
+    .await
+    .map_err(|_| "The peer did not answer. Check the connection and retry.")?
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -429,17 +433,42 @@ mod tests {
                 .await
                 .is_err()
         );
-        let check = desktop.review(file(), None, "network").await;
+        desktop.review(file(), None, "network").await;
         std::fs::write(&path, &private).unwrap();
         let check_private = desktop.review(file(), None, "fleet").await;
         let second = desktop.finish(file(), None, check_private).await;
         assert_eq!(first.fleet_id, second.fleet_id);
         assert_ne!(first.peer_id, second.peer_id);
         let alice = Computer::new();
-        let join = || Source::Paste(ticket.clone());
-        let third = alice.finish(join(), None, check).await;
+        let cli = || {
+            let mut command = Command::new(bundled_owc().unwrap());
+            command.arg("--data").arg(alice.0.path());
+            command
+        };
+        let mut join = cli()
+            .args(["join", "--stdin", "--yes"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        join.stdin
+            .take()
+            .unwrap()
+            .write_all(ticket.as_bytes())
+            .await
+            .unwrap();
+        assert!(join.wait().await.unwrap().success());
+        let third = Client::connect(&owc_control::peer_dir(alice.0.path()))
+            .await
+            .unwrap()
+            .status()
+            .await
+            .unwrap();
         assert_eq!(first.network_id, third.network_id);
         assert_ne!(first.fleet_id, third.fleet_id);
+        let fresh = cli().args(["network", "invite"]).output().await.unwrap();
+        let join = || Source::Paste(String::from_utf8(fresh.stdout.clone()).unwrap());
         let recovered = Computer::new();
         let reviewed = recovered
             .review(join(), Some(backup.clone()), "recover")

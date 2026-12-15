@@ -5,12 +5,12 @@ use std::path::Path;
 
 use iroh::{Endpoint, EndpointId, SecretKey, Signature};
 use iroh_tickets::{ParseError, Ticket, endpoint::EndpointTicket};
+use owc_control::{MAX_INVITATION, check_network_name};
 use owc_keys::{FleetSecret, save_private};
 use owc_store::{ArchivePolicy, Store};
 use serde::{Deserialize, Serialize};
 
 const FILE: &str = "network.json";
-pub const MAX_INVITATION: usize = 8192;
 const INVALID: &str = "invalid invitation; check the complete invitation or ask for a new one";
 const LABEL: &[u8] = b"owc:invitation:v3:";
 
@@ -115,10 +115,8 @@ impl Network {
     }
 
     pub fn create(name: Option<String>, protection: Protection) -> Result<Self, String> {
-        if !valid_name(name.as_deref()) {
-            return Err(
-                "use a non-blank name of at most 128 bytes without control characters".into(),
-            );
+        if let Some(label) = &name {
+            check_network_name(label)?;
         }
         Ok(Self {
             protection,
@@ -129,6 +127,9 @@ impl Network {
     }
 
     pub fn join(ticket: &str) -> Result<Joined, String> {
+        if ticket.len() == 64 && ticket.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err("a network ID is not an invitation; ask a member for an invitation".into());
+        }
         if ticket.len() > MAX_INVITATION {
             return Err(INVALID.into());
         }
@@ -211,12 +212,6 @@ impl Network {
     }
 }
 
-fn valid_name(name: Option<&str>) -> bool {
-    name.is_none_or(|name| {
-        !name.trim().is_empty() && name.len() <= 128 && !name.chars().any(char::is_control)
-    })
-}
-
 pub struct Joined {
     pub network: Network,
     pub fleet: Option<FleetSecret>,
@@ -275,7 +270,10 @@ impl Ticket for Invitation {
             .as_ref()
             .ok_or_else(invalid)?
             .endpoint_addr();
-        if !valid_name(network.name.as_deref()) || inviter.id.verify(message, &signature).is_err() {
+        if let Some(name) = &network.name {
+            check_network_name(name).map_err(|_| invalid())?;
+        }
+        if inviter.id.verify(message, &signature).is_err() {
             return Err(invalid());
         }
         Ok(Self {

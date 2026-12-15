@@ -4,8 +4,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use owc::Limits;
-use owc::network::{Joined, MAX_INVITATION, Network, Protection};
-use owc_control::{Contribution, peer_dir};
+use owc::network::{Joined, Network, Protection};
+use owc_control::{Contribution, MAX_INVITATION, peer_dir};
 use owc_keys::FleetSecret;
 use rustix::fs::{CWD, RenameFlags, renameat_with};
 use serde_json::json;
@@ -39,7 +39,8 @@ fn prompt(message: &str) -> Result<String, String> {
     Ok(line.trim().to_owned())
 }
 
-fn amount(value: Option<u64>, unit: &str) -> String {
+fn amount(recommended: Option<u64>, limit: Option<u64>, unit: &str) -> String {
+    let value = recommended.map(|n| n.min(limit.unwrap_or(u64::MAX)));
     value.map_or_else(
         || "unknown".into(),
         |n| format!("{} {unit}", if unit == "MiB" { n >> 20 } else { n }),
@@ -59,11 +60,12 @@ fn confirm(name: &str, recommended: &Contribution, limits: &mut Limits) -> Resul
         eprintln!(
             "Your {label} to {name} (based on this computer’s hardware):\nCPU {} · Memory {} · Storage {}",
             amount(
-                limits.cpu_millicores.or(recommended.cpu_millicores),
+                recommended.cpu_millicores,
+                limits.cpu_millicores,
                 "millicores"
             ),
-            amount(limits.memory_bytes.or(recommended.memory_bytes), "MiB"),
-            amount(limits.disk_bytes.or(recommended.disk_bytes), "MiB")
+            amount(recommended.memory_bytes, limits.memory_bytes, "MiB"),
+            amount(recommended.disk_bytes, limits.disk_bytes, "MiB")
         );
         match prompt("Continue? [y]es / [e]dit contribution / [r]estore recommendations / [N]o:")?
             .to_lowercase()
@@ -85,6 +87,10 @@ fn confirm(name: &str, recommended: &Contribution, limits: &mut Limits) -> Resul
                     let answer = prompt(label)?;
                     if answer.is_empty() {
                         continue;
+                    }
+                    if answer.eq_ignore_ascii_case("c") {
+                        cancelled = true;
+                        break;
                     }
                     let Some(n) = answer.parse::<u64>().ok().and_then(|n| n.checked_mul(unit))
                     else {

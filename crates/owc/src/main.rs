@@ -524,9 +524,7 @@ fn main() -> ExitCode {
 #[tokio::main]
 async fn run() -> ExitCode {
     let cli = Owc::try_parse().unwrap_or_else(|error| {
-        if error.use_stderr()
-            && std::env::args_os().any(|a| a.as_encoded_bytes().starts_with(b"owc3"))
-        {
+        if error.use_stderr() && error.to_string().contains("owc3") {
             eprintln!("owc: do not put invitations on the command line. Use `owc join`.");
             std::process::exit(2);
         }

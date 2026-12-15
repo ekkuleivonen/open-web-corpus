@@ -1,6 +1,21 @@
 use std::path::{Path, PathBuf};
 
 pub const OLDER_LAYOUT_EXIT: u8 = 3;
+pub const MAX_INVITATION: usize = 8192;
+
+pub fn check_network_name(name: &str) -> Result<(), &'static str> {
+    if name.trim().is_empty()
+        || name.len() > 128
+        || name.chars().any(|ch| {
+            ch.is_control() || matches!(ch, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
+    {
+        return Err(
+            "Use a non-blank network name of at most 128 bytes without control characters.",
+        );
+    }
+    Ok(())
+}
 
 pub fn data_dir(given: Option<PathBuf>, home: Option<String>) -> Result<PathBuf, String> {
     given

@@ -627,6 +627,14 @@ async fn a_created_network_runs_under_the_peer_key_it_printed_and_is_made_only_o
     let dir = short_dir();
     let data_arg = dir.path().to_str().unwrap();
 
+    for name in [" ", "Misleading\u{202e} text", "\nnew line"] {
+        let invalid = run_cli(&[
+            "--data", data_arg, "network", "create", "--yes", "--name", name,
+        ])
+        .await;
+        assert!(!invalid.status.success());
+        assert!(!peer_dir(dir.path()).exists());
+    }
     let created = run_cli(&[
         "--data",
         data_arg,
@@ -932,6 +940,10 @@ async fn invitation_links_distinct_identities_and_exchanges_only_current_contrib
         assert!(b.status().await.is_null());
     }
     assert!(!b.join(ticket, &[]).await.status.success());
+    assert!(!b.command(&["join", "--yes"]).await.status.success());
+    let misplaced = b.command(&["join", "--invitation=owc3notasecret"]).await;
+    assert!(!misplaced.status.success());
+    assert!(!String::from_utf8_lossy(&misplaced.stderr).contains("owc3notasecret"));
     assert!(!peer_dir(b.0.path()).exists());
     assert!(
         b.join(
@@ -1107,6 +1119,9 @@ async fn add_my_vps_invite_alice_remove_offline_and_recover_without_either_compu
             .success()
     );
     assert_eq!(fs::read(backup).unwrap(), secret);
+    let unavailable = laptop.command(&["fleet", "add", "example.invalid"]).await;
+    assert!(!unavailable.status.success());
+    assert!(String::from_utf8_lossy(&unavailable.stderr).contains("fleet invite"));
     laptop.run(&["fleet", "invite", invitation]).await;
     for file in [backup, invitation] {
         assert_eq!(fs::metadata(file).unwrap().permissions().mode() & 0o077, 0);
