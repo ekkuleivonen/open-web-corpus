@@ -169,18 +169,20 @@ impl Replication {
     }
 
     pub(super) fn preferred(&self, exclude: EndpointId, bytes: u64) -> Option<EndpointId> {
-        let offers = self.neighbours.lock().unwrap().offers();
+        let contributions = self.neighbours.lock().unwrap().contributions();
         let reliable = self.reliable.lock().unwrap();
         let unreachable = self.unreachable.lock().unwrap();
-        offers
+        contributions
             .into_iter()
-            .filter(|(id, offer)| {
+            .filter(|(id, contribution)| {
                 *id != exclude
                     && !unreachable.contains(id)
-                    && willing(offer, ARCHIVE, bytes)
-                    && offer.memory_bytes.is_none_or(|n| n >= bytes)
+                    && willing(contribution, ARCHIVE, bytes)
+                    && contribution.memory_bytes.is_none_or(|n| n >= bytes)
             })
-            .min_by_key(|(id, offer)| (!reliable.contains(id), Reverse(offer.disk_bytes)))
+            .min_by_key(|(id, contribution)| {
+                (!reliable.contains(id), Reverse(contribution.disk_bytes))
+            })
             .map(|(id, _)| id)
     }
 

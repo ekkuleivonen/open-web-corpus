@@ -130,7 +130,7 @@ impl Replication {
             if source.seal.is_some() {
                 ensure!(
                     local.is_some() || self.shares_parts(),
-                    "SQL replica not offered"
+                    "SQL replica unavailable"
                 );
                 let folder = sealed::folder(&self.dir, false, pin.source.as_bytes());
                 let revision = source.root.revision;

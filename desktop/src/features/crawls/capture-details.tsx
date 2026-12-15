@@ -23,7 +23,7 @@ export function CaptureDetails({ scope, crawl, fleet }: { scope: Scope; crawl: C
   function edit() {
     if (queryRun.get().status !== "running") clearQuery();
     openQuery(capturesSql(crawl.id, filters));
-    void navigate({ to: "/" });
+    void navigate({ to: "/query" });
   }
   return (
     <>

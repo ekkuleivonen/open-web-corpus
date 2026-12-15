@@ -27,11 +27,11 @@ fn calls(peer: &Peer) -> u64 {
 }
 
 fn route(holder: &Peer, index: &Peer) -> Result<()> {
-    settings(&holder.service, r#"{"offered_roles":["storage:archive"]}"#);
+    settings(&holder.service, r#"{"roles":["storage:archive"]}"#);
     holder
         .service
         .routes([(index.id(), index.service.endpoint.addr())].into())?;
-    offer(&holder.service, index.id(), INDEX, 1 << 30);
+    set_contribution(&holder.service, index.id(), INDEX, 1 << 30);
     Ok(())
 }
 
@@ -207,7 +207,7 @@ async fn a_lost_receipt_an_expired_claim_and_a_late_fetcher_cannot_publish_twice
     for peer in [&a, &archive, &replica] {
         route(peer, &index)?;
     }
-    offer(&a.service, other.id(), INDEX, 2 << 30);
+    set_contribution(&a.service, other.id(), INDEX, 2 << 30);
     let rows = index.attach()?;
     let spare = other.attach()?;
     let held = index.service.reply_gate.lock().await;
@@ -544,7 +544,7 @@ async fn background_checks_start_without_a_notification_and_reject_changed_evide
     assert!(attempts(&peer).is_empty());
     fs::write(&path, original)?;
     for restricted in [
-        r#"{"offered_roles":["storage:index"]}"#,
+        r#"{"roles":["storage:index"]}"#,
         r#"{"cpu_millicores":0}"#,
         r#"{"memory_bytes":1}"#,
         r#"{"disk_bytes":0}"#,
@@ -578,7 +578,7 @@ async fn background_checks_start_without_a_notification_and_reject_changed_evide
 }
 
 #[tokio::test]
-async fn one_capture_over_the_memory_offer_does_not_hold_up_a_smaller_gap() -> Result<()> {
+async fn one_capture_over_the_memory_limit_does_not_hold_up_a_smaller_gap() -> Result<()> {
     let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
     let peer = Peer::new(&net, &lookup).await;

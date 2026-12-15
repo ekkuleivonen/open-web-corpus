@@ -2,13 +2,17 @@
 
 **Peer** — One running copy of Open Web Corpus.
 
+**Contribution** — The work a peer is willing to do for its network and the resources it makes available for that work. OWC recommends a contribution based on the computer’s hardware. The amounts are estimates, not reservations.
+
 **Fleet** — One or more peers you manage within a single network. You have a separate fleet in each network. Every peer belongs to one fleet and shares its fleet secret.
 
 **Fleet secret** — The private key shared by your fleet. Keep a copy somewhere safe so you can recover the same fleet. Its public key is the **fleet ID**.
 
-**Network invitation** — An invitation to join a network with your own fleet.
+**Invitation** — A signed message that lets a new peer join a network. It includes the network settings and one inviting peer’s contact details. It can be checked offline. Signing doesn’t hide its contents.
 
-**Fleet invitation** — An invitation to add another peer to your existing fleet and network. It contains the fleet secret.
+**Network invitation** — A reusable invitation to join a network with your own fleet. It doesn’t contain the sender’s fleet secret. Anyone with a copy can join and invite others.
+
+**Fleet invitation** — A private invitation to add another peer to your existing fleet and network. It contains the fleet secret. Never publish it.
 
 **Network** — One or more peers that can work together. Sharing a network doesn’t give you control over other members’ peers.
 
@@ -20,7 +24,7 @@
 
 **Known peer** — A peer whose signed fleet binding has been checked, not necessarily a current neighbour.
 
-**Removal** — A signed decision by a fleet to stop accepting one of its peer IDs in the network. It doesn’t remove past contributions or invalidate the fleet secret.
+**Removal** — A signed decision by a fleet to stop accepting one of its peer IDs in the network. It doesn’t change which fleet made past captures or invalidate the fleet secret.
 
 **Fleet update** — A signed fleet binding, together with the removal if the fleet has removed that peer ID.
 
@@ -28,6 +32,8 @@
 
 **Capture** — The record of one attempt to fetch a URL, including a redirect, a failure or an attempt with no response. Copies share the same **capture ID**. Fetching the same URL again creates a new capture. The `captures` table contains indexed captures.
 
-**Fetcher** — The peer that made the capture. The capture is a contribution by its fleet, even if another peer started the crawl or holds the saved page.
+**Fetcher** — The peer that made the capture. The capture is attributed to its fleet, even if another peer started the crawl or holds the saved page.
+
+**Parsed source** — The part of the parsed index published by one peer for a site and prefix. A query selects one version of each source, even if several peers hold copies.
 
 For example, you manage the peers on your laptop and home server. Alice manages the peer on her desktop. If all three peers join the same network, your fleet still consists of just the two you manage.

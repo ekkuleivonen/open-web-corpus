@@ -12,8 +12,8 @@ use super::{
     routes::MAX_ADDRESS,
 };
 use crate::{
+    contribution,
     discovery::{Candidate, LIFETIME, Neighbours},
-    offer,
 };
 
 const SHORTLIST: usize = 8;
@@ -24,7 +24,7 @@ const CACHE_BUDGET: usize = MAX_METADATA / MAX_ADDRESS;
 #[derive(Serialize, Deserialize)]
 pub(super) struct Suggestion {
     addr: EndpointAddr,
-    offer: Vec<u8>,
+    contribution: Vec<u8>,
     remaining_ms: u32,
 }
 
@@ -34,7 +34,7 @@ impl Suggestion {
         (remaining_ms > 0 && serde_json::to_vec(&candidate.addr).ok()?.len() <= MAX_ADDRESS).then(
             || Self {
                 addr: candidate.addr,
-                offer: offer::encode(&candidate.offer),
+                contribution: contribution::encode(&candidate.contribution),
                 remaining_ms,
             },
         )
@@ -51,10 +51,10 @@ impl Suggestion {
         {
             return;
         }
-        let Some(offer) = offer::decode(&self.offer) else {
+        let Some(contribution) = contribution::decode(&self.contribution) else {
             return;
         };
-        if !offer.offered_roles.iter().any(|s| s == role) {
+        if !contribution.roles.iter().any(|s| s == role) {
             return;
         }
         let expires = sent + ttl;
@@ -66,7 +66,7 @@ impl Suggestion {
             id,
             Candidate {
                 addr: self.addr,
-                offer,
+                contribution,
                 expires,
             },
         );
@@ -85,7 +85,7 @@ impl Replication {
             .unwrap()
             .candidates(role)
             .filter(|c| c.addr.id != requester && c.addr.id != self.endpoint.id())
-            .filter(|c| role != crawl::ROLE || crawl::willing(&c.offer))
+            .filter(|c| role != crawl::ROLE || crawl::willing(&c.contribution))
             .sample(&mut rand::rng(), SHORTLIST);
         for candidate in &mut selected {
             if candidate.addr.addrs.is_empty() {
@@ -182,23 +182,23 @@ impl Search {
 mod tests {
     use super::*;
     use iroh::SecretKey;
-    use owc_control::Offer;
+    use owc_control::Contribution;
     use tokio::time::advance;
 
     #[tokio::test(start_paused = true)]
-    async fn forwarding_an_offer_charges_transit_time_and_never_renews_it() {
+    async fn forwarding_a_contribution_charges_transit_time_and_never_renews_it() {
         let own = SecretKey::generate().public();
         let id = SecretKey::generate().public();
         let mut source = Neighbours::default();
         let mut next = Neighbours::default();
         let mut last = Neighbours::default();
         let role = "compute:sql";
-        let offer = Offer {
-            offered_roles: vec![role.into()],
+        let contribution = Contribution {
+            roles: vec![role.into()],
             ..Default::default()
         };
         let start = Instant::now();
-        source.offer(id, offer.clone());
+        source.set_contribution(id, contribution.clone());
         let hint = |peers: &mut Neighbours| {
             Suggestion::from(peers.candidates(role).next().unwrap(), Instant::now()).unwrap()
         };
@@ -214,15 +214,18 @@ mod tests {
             advance(Duration::from_millis(200)).await;
             hint(&mut next).remember(&mut last, own, role, Instant::now());
             assert_eq!(last.recommended[&id].expires, next.recommended[&id].expires);
-            assert!(last.offers().is_empty());
+            assert!(last.contributions().is_empty());
             assert!(last.candidates("compute:crawl").next().is_none());
         }
-        last.offer(id, Offer::default());
+        last.set_contribution(id, Contribution::default());
         hint(&mut next).remember(&mut last, own, role, Instant::now());
         assert!(last.candidates(role).next().is_none());
         advance(Duration::from_millis(200)).await;
         assert!(next.candidates(role).next().is_none());
-        assert_eq!(source.candidates(role).next().unwrap().offer, offer);
+        assert_eq!(
+            source.candidates(role).next().unwrap().contribution,
+            contribution
+        );
         advance(Duration::from_millis(100)).await;
         assert!(source.candidates(role).next().is_none());
     }

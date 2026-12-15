@@ -33,11 +33,15 @@ else
   command -v sha256sum >/dev/null || command -v shasum >/dev/null || exit 21
   for tool in tar gzip mktemp ln; do command -v "$tool" >/dev/null || exit 21; done
 fi
-printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(id -un)" "$HOME" "$(uname -m)" "$(nproc)" "$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)" "$free" "$installed"
+boot=$(cat /proc/sys/kernel/random/boot_id) || exit 21
+printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(id -un)" "$HOME" "$(uname -m)" "$(nproc)" "$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)" "$free" "$installed" "$boot"
 status() { "$1" --data "$2" status --json </dev/null || exit 23; }
 proceed() { read -r answer && [ "$answer" = yes ] || exit 24; }
 if [ "$1" = check ]; then
-  if [ "$installed" = 1 ]; then status "$owc" "$data"; fi
+  if [ "$installed" = 1 ]; then
+    status "$owc" "$data"
+    "$owc" --data "$data" network create --review </dev/null || exit 23
+  fi
   exit 0
 fi
 dest=$data/peer
@@ -50,6 +54,8 @@ if [ "$installed" = 0 ]; then
   status "$tmpbin/owc" "$data"
   proceed
   ln -T "$tmpbin/owc" "$owc" || exit 26
+  status "$owc" "$data"
+  exit 0
 fi
 if [ ! -d "$data" ]; then mkdir -p "$data"; fi
 exec 9<"$data"
@@ -58,8 +64,10 @@ status "$owc" "$data"
 proceed
 [ ! -e "$dest" ] && [ ! -L "$dest" ] || exit 26
 stage=$(mktemp -d "$data/.first-peer.XXXXXXXX")
-trap 'rm -rf "$stage"; if [ -n "${tmpbin:-}" ]; then rm -rf "$tmpbin"; fi' EXIT
-"$owc" --data "$stage" network create --no-start </dev/null >/dev/null || exit 27
+trap 'rm -rf "$stage"' EXIT
+[ "$1" = create ] || exit 24
+shift
+"$owc" --data "$stage" network create --yes --no-start "$@" </dev/null >/dev/null || exit 27
 status "$owc" "$stage"
 proceed
 mv -Tn "$stage/peer" "$dest"

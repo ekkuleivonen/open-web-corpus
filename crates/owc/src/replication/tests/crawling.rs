@@ -110,11 +110,11 @@ impl Member {
         self.service().endpoint.id()
     }
 
-    fn offer(&self, other: &Self, roles: &[&str]) {
-        self.service().neighbours.lock().unwrap().offer(
+    fn set_contribution(&self, other: &Self, roles: &[&str]) {
+        self.service().neighbours.lock().unwrap().set_contribution(
             other.id(),
-            Offer {
-                offered_roles: roles.iter().map(|r| r.to_string()).collect(),
+            Contribution {
+                roles: roles.iter().map(|r| r.to_string()).collect(),
                 memory_bytes: Some(2 << 30),
                 cpu_millicores: Some(1000),
                 disk_bytes: Some(1 << 30),
@@ -191,11 +191,11 @@ async fn four_fetchers_follow_the_same_feeds_without_waiting_for_sql_or_moving_o
     }
     let first = &members[0];
     for helper in &members[1..] {
-        first.offer(helper, &["compute:crawl"]);
+        first.set_contribution(helper, &["compute:crawl"]);
     }
     fs::write(
-        members[4].dir.path().join("offer.json"),
-        r#"{"offered_roles":["storage:archive"]}"#,
+        members[4].dir.path().join("contribution.json"),
+        r#"{"roles":["storage:archive"]}"#,
     )?;
     let mut held = Vec::new();
     for m in &members {
@@ -343,7 +343,7 @@ async fn a_hundred_peers_discover_fetchers_beyond_the_starters_neighbours() -> R
     let deadline = tokio::time::Instant::now() + Duration::from_secs(45);
     for i in 0..100 {
         let parent = if i < 4 { &first } else { &helpers[i / 4 - 1] };
-        let joined = Network::join(&parent.discovery.invite()).unwrap();
+        let joined = Network::join(&parent.discovery.invite()).unwrap().network;
         let lookup = MemoryLookup::from_endpoint_info([parent.service().endpoint.addr()]);
         let member = Member::new(&joined, &lookup, &server, false, None, Pace::default()).await?;
         exchange(&member);
@@ -353,7 +353,7 @@ async fn a_hundred_peers_discover_fetchers_beyond_the_starters_neighbours() -> R
                 .neighbours
                 .lock()
                 .unwrap()
-                .offers()
+                .contributions()
                 .is_empty()
             {
                 tokio::task::yield_now().await;
@@ -364,11 +364,17 @@ async fn a_hundred_peers_discover_fetchers_beyond_the_starters_neighbours() -> R
         helpers.push(member);
     }
     println!(
-        "100 joined; {} direct, {} offers across others",
-        first.service().neighbours.lock().unwrap().offers().len(),
+        "100 joined; {} direct, {} contributions across others",
+        first
+            .service()
+            .neighbours
+            .lock()
+            .unwrap()
+            .contributions()
+            .len(),
         helpers
             .iter()
-            .map(|m| m.service().neighbours.lock().unwrap().offers().len())
+            .map(|m| m.service().neighbours.lock().unwrap().contributions().len())
             .sum::<usize>()
     );
     let seed = first.run(&request(&server, "big.test", 1), |_| {}).await?;
@@ -411,7 +417,7 @@ async fn a_hundred_peers_discover_fetchers_beyond_the_starters_neighbours() -> R
         })
         .await?;
     assert_eq!(report.captured, 100);
-    let neighbours = service.neighbours.lock().unwrap().offers();
+    let neighbours = service.neighbours.lock().unwrap().contributions();
     assert!(neighbours.len() <= 5);
     let contacted = service.lookups.lock().unwrap().clone();
     let contacts = contacted.len();
@@ -495,7 +501,7 @@ async fn pair(
     };
     let first = member(true).await?;
     let helper = member(false).await?;
-    first.offer(&helper, &["compute:crawl"]);
+    first.set_contribution(&helper, &["compute:crawl"]);
     Ok((first, helper))
 }
 
@@ -576,14 +582,14 @@ async fn a_helper_reports_refusal_or_delegates_a_check_of_the_lost_receipt_only(
         let (first, helper) = pair(&server, &net, &lookup).await?;
         let archive = Member::new(&net, &lookup, &server, false, None, Pace::default()).await?;
         fs::write(
-            helper.dir.path().join("offer.json"),
-            r#"{"offered_roles":["compute:crawl"]}"#,
+            helper.dir.path().join("contribution.json"),
+            r#"{"roles":["compute:crawl"]}"#,
         )?;
         helper
             .service()
             .ask(archive.id().into(), Request::Routes)
             .await?;
-        helper.offer(&archive, &[ARCHIVE]);
+        helper.set_contribution(&archive, &[ARCHIVE]);
         if lose {
             archive
                 .service()
@@ -591,8 +597,8 @@ async fn a_helper_reports_refusal_or_delegates_a_check_of_the_lost_receipt_only(
                 .store(true, Ordering::Relaxed);
         } else {
             fs::write(
-                archive.dir.path().join("offer.json"),
-                r#"{"offered_roles":[]}"#,
+                archive.dir.path().join("contribution.json"),
+                r#"{"roles":[]}"#,
             )?;
         }
         let request = request(&server, "feeds.test", 3);
@@ -763,7 +769,7 @@ async fn a_later_crawl_can_take_a_spare_session_after_its_current_report() -> Re
     let lookup = MemoryLookup::new();
     let (first, _helper) = pair(&server, &net, &lookup).await?;
     let other = Member::new(&net, &lookup, &server, false, None, Pace::default()).await?;
-    first.offer(&other, &["compute:crawl"]);
+    first.set_contribution(&other, &["compute:crawl"]);
     let team = |site| {
         first
             .discovery
@@ -796,14 +802,14 @@ async fn two_crawls_share_one_budget_drain_reports_and_resume() -> Result<()> {
     let mut helpers = Vec::new();
     for _ in 0..4 {
         let helper = Member::new(&net, &lookup, &server, false, None, Pace::default()).await?;
-        first.offer(&helper, &["compute:crawl"]);
+        first.set_contribution(&helper, &["compute:crawl"]);
         helpers.push(helper);
     }
     let mut held = Vec::new();
     for h in &helpers {
         held.push(h.service().reply_gate.lock().await);
     }
-    let limits = first.dir.path().join("offer.json");
+    let limits = first.dir.path().join("contribution.json");
     fs::write(&limits, r#"{"memory_bytes":23068672,"cpu_millicores":200}"#)?;
     let service = first.service();
     let pressure = async {
@@ -875,8 +881,8 @@ async fn a_recommendation_supplies_the_address_survives_a_second_crawl_and_is_no
         Pace::default(),
     )
     .await?;
-    first.offer(&hub, &[]);
-    hub.offer(&bob, &["compute:crawl"]);
+    first.set_contribution(&hub, &[]);
+    hub.set_contribution(&bob, &["compute:crawl"]);
     let _contact = hub
         .service()
         .endpoint
@@ -884,7 +890,7 @@ async fn a_recommendation_supplies_the_address_survives_a_second_crawl_and_is_no
         .await?;
     let service = first.service();
     fs::write(
-        first.dir.path().join("offer.json"),
+        first.dir.path().join("contribution.json"),
         r#"{"memory_bytes":11534336}"#,
     )?;
     for (host, limit) in [("feeds.test", 3), ("big.test", 7)] {
@@ -927,7 +933,7 @@ async fn a_recommendation_supplies_the_address_survives_a_second_crawl_and_is_no
 }
 
 #[tokio::test]
-async fn a_direct_offer_avoids_search_until_refusal_and_a_vanished_alternative_does_not_stop_local_work()
+async fn a_direct_contribution_avoids_search_until_refusal_and_a_vanished_alternative_does_not_stop_local_work()
 -> Result<()> {
     let server = TestServer::start().await;
     let net = Network::new(None).unwrap();
@@ -942,15 +948,15 @@ async fn a_direct_offer_avoids_search_until_refusal_and_a_vanished_alternative_d
         assert_eq!(report.captured, 3);
         Ok::<_, anyhow::Error>(())
     };
-    first.offer(&direct, &["compute:crawl"]);
-    first.offer(&hub, &[]);
-    hub.offer(&other, &["compute:crawl"]);
+    first.set_contribution(&direct, &["compute:crawl"]);
+    first.set_contribution(&hub, &[]);
+    hub.set_contribution(&other, &["compute:crawl"]);
     run("feeds.test").await?;
     assert_eq!(direct.originals()?.len(), 1);
     assert!(service.lookups.lock().unwrap().is_empty());
     fs::write(
-        direct.dir.path().join("offer.json"),
-        r#"{"offered_roles":[]}"#,
+        direct.dir.path().join("contribution.json"),
+        r#"{"roles":[]}"#,
     )?;
     run("big.test").await?;
     assert_eq!(other.originals()?.len(), 1);
@@ -959,7 +965,7 @@ async fn a_direct_offer_avoids_search_until_refusal_and_a_vanished_alternative_d
         [direct.id(), direct.id(), other.id()]
     );
     other.discovery.shutdown().await;
-    first.offer(&direct, &[]);
+    first.set_contribution(&direct, &[]);
     run("feeds.test").await?;
     assert_eq!(first.originals()?.len(), 7);
     assert_eq!(server.log().await.len(), 9);
@@ -975,8 +981,8 @@ async fn busy_dials_and_a_lull_do_not_use_up_the_only_route_to_a_helper() -> Res
     let first = Member::new(&net, &lookup, &server, true, None, Pace::default()).await?;
     let hub = Member::new(&net, &lookup, &server, false, None, Pace::default()).await?;
     let bob = Member::new(&net, &lookup, &server, false, None, Pace::default()).await?;
-    first.offer(&hub, &[]);
-    hub.offer(&bob, &["compute:crawl"]);
+    first.set_contribution(&hub, &[]);
+    hub.set_contribution(&bob, &["compute:crawl"]);
     let service = &first.discovery.replication;
     let busy = service
         .dials
@@ -1018,7 +1024,7 @@ async fn an_unusable_shortlist_cannot_hide_a_candidate_or_grant_it_membership() 
     let lookup = MemoryLookup::new();
     let first = Member::new(&net, &lookup, &server, true, None, Pace::default()).await?;
     let hub = Member::new(&net, &lookup, &server, false, None, Pace::default()).await?;
-    first.offer(&hub, &[]);
+    first.set_contribution(&hub, &[]);
     let mut keys: Vec<_> = (0..9).map(|_| SecretKey::generate()).collect();
     keys.sort_by_key(SecretKey::public);
     let outsider = Peer::open(
@@ -1028,15 +1034,15 @@ async fn an_unusable_shortlist_cannot_hide_a_candidate_or_grant_it_membership() 
         keys.pop().unwrap(),
     )
     .await;
-    let (_, mut offer) = outsider.offer(&["compute:crawl"]);
-    offer.cpu_millicores = Some(1000);
+    let (_, mut contribution) = outsider.contribution(&["compute:crawl"]);
+    contribution.cpu_millicores = Some(1000);
     {
         let mut peers = hub.service().neighbours.lock().unwrap();
         for key in keys {
-            peers.offer(key.public(), offer.clone());
+            peers.set_contribution(key.public(), contribution.clone());
         }
-        offer.memory_bytes = Some(2 << 30);
-        peers.offer(outsider.id(), offer);
+        contribution.memory_bytes = Some(2 << 30);
+        peers.set_contribution(outsider.id(), contribution);
     }
     let (tx, mut rx) = tokio::sync::mpsc::channel(1);
     let mut team = first.discovery.replication.fetchers("feeds.test", tx);
@@ -1068,8 +1074,12 @@ async fn overlapping_cycles_stop_and_only_the_requester_makes_invitations() -> R
         (&c, &a),
         (&c, &first),
     ] {
-        let (id, offer) = peer.offer(&[role]);
-        host.service.neighbours.lock().unwrap().offer(id, offer);
+        let (id, contribution) = peer.contribution(&[role]);
+        host.service
+            .neighbours
+            .lock()
+            .unwrap()
+            .set_contribution(id, contribution);
     }
     assert!(
         outsider
@@ -1127,18 +1137,18 @@ async fn an_invitation_needs_membership_and_spare_resources_on_both_sides() -> R
         }
     };
     for settings in [
-        r#"{"offered_roles":["compute:crawl"]}"#,
+        r#"{"roles":["compute:crawl"]}"#,
         r#"{"disk_bytes":0}"#,
         r#"{"cpu_millicores":0}"#,
         r#"{"memory_bytes":1024}"#,
-        r#"{"offered_roles":[]}"#,
+        r#"{"roles":[]}"#,
     ] {
-        fs::write(helper.dir.path().join("offer.json"), settings)?;
+        fs::write(helper.dir.path().join("contribution.json"), settings)?;
         declined().await;
     }
-    fs::remove_file(helper.dir.path().join("offer.json"))?;
+    fs::remove_file(helper.dir.path().join("contribution.json"))?;
     fs::write(
-        first.dir.path().join("offer.json"),
+        first.dir.path().join("contribution.json"),
         r#"{"memory_bytes":1024}"#,
     )?;
     tokio::time::pause();
@@ -1323,7 +1333,7 @@ async fn three_missed_live_deliveries_finish_from_the_archive_without_the_site()
     let mut request = request(&server, "size.test", 1000);
     request.pattern = Pattern::parse(&format!("http://size.test:{}/progress/*", server.main))?;
     let a = first.service();
-    let offers = [other.offer(&[INDEX])].into();
+    let contributions = [other.contribution(&[INDEX])].into();
     let mut withheld = Some(
         a.live_bytes
             .try_acquire_many(a.live_bytes.available_permits() as u32)?,
@@ -1376,13 +1386,13 @@ async fn three_missed_live_deliveries_finish_from_the_archive_without_the_site()
     let build =
         || owc_store::build_missing_rows(first.dir.path(), &program, &AtomicBool::new(false));
     build()?;
-    a.maintain_records(&offers, 0, true).await?;
+    a.maintain_records(&contributions, 0, true).await?;
     let (pending, rows) = sql(other.dir.path(), PROGRESS).await?;
     assert!(!pending);
     let reader = Peer::new(&net, &lookup).await;
     fs::write(
-        reader.dir.path().join("offer.json"),
-        r#"{"offered_roles":[]}"#,
+        reader.dir.path().join("contribution.json"),
+        r#"{"roles":[]}"#,
     )?;
     reader
         .service
@@ -1451,10 +1461,10 @@ async fn three_missed_live_deliveries_finish_from_the_archive_without_the_site()
         delivered += a.check_segment(segment, &Logs::default()).await?.accepted;
     }
     assert_eq!(delivered, 3);
-    a.maintain_records(&offers, 1, true).await?;
+    a.maintain_records(&contributions, 1, true).await?;
     assert_eq!(sql(other.dir.path(), PROGRESS).await?.1, rows);
     build()?;
-    a.maintain_records(&offers, 2, true).await?;
+    a.maintain_records(&contributions, 2, true).await?;
     a.publish_parsed(&mut parsed::Publications::default())
         .await?;
     planning::traffic(&reader);
@@ -1589,7 +1599,7 @@ async fn running_cancelled_and_failed_crawls_do_not_need_a_page_index() -> Resul
         [Text("cancelled".into()), Integer(1), Integer(0)]
     );
     assert_ne!(cancelled[9], Null);
-    fs::write(dir.join("offer.json"), r#"{"offered_roles":[]}"#)?;
+    fs::write(dir.join("contribution.json"), r#"{"roles":[]}"#)?;
     assert!(first.run(&request, |_| {}).await.is_err());
     let rows = sql(dir, PROGRESS).await?.1;
     assert_eq!(

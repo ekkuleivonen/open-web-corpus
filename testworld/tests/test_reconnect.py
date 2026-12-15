@@ -10,17 +10,17 @@ class Reconnect(WorldTest):
     def status(self, peer):
         return json.loads(self.world.owc(peer, "status", "--json"))["peer"]
 
-    def offer(self, peer, roles, **limits):
-        run("docker", "exec", "-i", self.world.container(peer), "tee", "/root/.local/share/owc/peer/offer.json",
-            input=json.dumps({"offered_roles": roles, **limits}))
+    def contribution(self, peer, roles, **limits):
+        run("docker", "exec", "-i", self.world.container(peer), "tee", "/root/.local/share/owc/peer/contribution.json",
+            input=json.dumps({"roles": roles, **limits}))
 
-    def wait_for_offer(self, peer, neighbour, role):
+    def wait_for_contribution(self, peer, neighbour, role):
         deadline = time.monotonic() + 40
         while True:
             neighbours = self.status(peer)["neighbours"]
-            offer = neighbours.get(neighbour)
-            if offer and role in offer["offered_roles"]:
-                return offer
+            contribution = neighbours.get(neighbour)
+            if contribution and role in contribution["roles"]:
+                return contribution
             self.assertLess(time.monotonic(), deadline, neighbours)
             time.sleep(0.5)
 
@@ -35,18 +35,18 @@ class Reconnect(WorldTest):
         alice, bob, dave = world.peers
         for peer, inviter in [(creator, None), (joiner, creator), (dave, bob)]:
             if inviter is None:
-                world.owc(peer, "network", "create", "--no-start", "--max-age-seconds", "6")
+                world.owc(peer, "network", "create", "--yes", "--no-start", "--max-age-seconds", "6")
             else:
                 ticket = world.owc(inviter, "network", "invite").strip()
-                world.owc(peer, "network", "join", ticket, "--no-start")
+                world.join(peer, ticket, "--no-start")
             if peer == bob:
-                self.offer(bob, ["storage:index"], cpu_millicores=0)
+                self.contribution(bob, ["storage:index"], cpu_millicores=0)
             else:
-                self.offer(peer, ["storage:archive"] if peer == alice else [])
+                self.contribution(peer, ["storage:archive"] if peer == alice else [])
             world.owc(peer, "peer", "start")
         writer = self.status(bob)["peerId"]
-        self.wait_for_offer(dave, writer, "storage:index")
-        self.assertEqual(self.wait_for_offer(alice, writer, "storage:index")["cpu_millicores"], 0)
+        self.wait_for_contribution(dave, writer, "storage:index")
+        self.assertEqual(self.wait_for_contribution(alice, writer, "storage:index")["cpu_millicores"], 0)
         world.owc(alice, "crawl", "http://big.test/*", "--limit", "5")
         requests = world.requests()
         self.assertEqual(len(requests), 5)
@@ -64,10 +64,10 @@ class Reconnect(WorldTest):
         self.assertEqual(len(ids), 5)
         self.assertEqual(len(set(ids)), 5)
         self.assertFalse(any(e["what"] == "index" and e["outcome"] == "accepted" for e in events))
-        self.offer(bob, ["storage:index", "compute:parse", "compute:sql"])
+        self.contribution(bob, ["storage:index", "compute:parse", "compute:sql"])
         world.owc(alice, "peer", "stop")
         world.owc(alice, "peer", "start")
-        self.wait_for_offer(alice, writer, "compute:parse")
+        self.wait_for_contribution(alice, writer, "compute:parse")
         deadline = time.monotonic() + 90
         while True:
             code, output = world.run_owc(dave, ["sql", "SELECT capture_id FROM captures"])

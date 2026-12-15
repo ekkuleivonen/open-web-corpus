@@ -1,77 +1,136 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
-import { control, type Connection, type FirstPeer } from "@/lib/control";
+import { Input } from "@/components/ui/input";
+import { ContributionReview } from "@/features/network/contribution";
+import { control, type Connection, type Limits } from "@/lib/control";
 
 type Props = {
-  ssh: string;
-  back: () => void;
   setPreparing: (busy: boolean) => void;
   ready: (connection: Connection) => void;
 };
 
-export function FirstRemotePeer({ ssh, back, ready, setPreparing }: Props) {
+export function FirstRemotePeer({ ready, setPreparing }: Props) {
+  const [destination, setDestination] = useState("");
+  const [name, setName] = useState("");
+  const [ssh, setSsh] = useState("");
+  const [limits, save] = useState<Limits>({});
   const check = useQuery({
     queryKey: ["check-remote", ssh],
     queryFn: () => control.checkRemote(ssh),
+    enabled: !!ssh,
+    networkMode: "always",
     retry: false,
     staleTime: "static",
     gcTime: 0,
   });
-  const [request, review] = useState<FirstPeer | null>(null);
   const setup = useMutation({
     mutationFn: control.prepareRemote,
+    networkMode: "always",
     retry: false,
     onMutate: () => setPreparing(true),
     onSettled: () => setPreparing(false),
-    onSuccess: ready,
+    onSuccess: async (connection) => {
+      if (!connection) await check.refetch();
+    },
   });
   const error = check.error ?? setup.error;
   const info = check.data;
   const computer = info?.computer;
+  if (setup.data)
+    return (
+      <>
+        <h1 className="text-xl font-semibold">Confirm the new peer on {ssh}</h1>
+        <p>{name} is set up. Check the peer ID, save this connection and choose Start peer.</p>
+        <p className="font-mono text-xs break-all select-text">{setup.data.peerId}</p>
+        <p>
+          Save your fleet secret away from this computer with <code>owc fleet backup my-fleet.key</code> on {ssh}.
+          OWC cannot recover it for you.
+        </p>
+        <Button onClick={() => ready(setup.data!)}>Save and connect</Button>
+      </>
+    );
   return (
     <>
-      <h1 className="text-2xl font-semibold tracking-tight">New peer on {ssh}</h1>
-      {check.isPending && <p>Checking Linux, permissions and available resources…</p>}
-      {info && computer && (
-        <>
+      <h1 className="text-xl font-semibold">Start a new network over SSH</h1>
+      {!ssh ? (
+        <form
+          className="space-y-3"
+          onSubmit={(event) => {
+            event.preventDefault();
+            setSsh(destination.trim());
+          }}
+        >
           <p>
-            {computer.user} · Linux {computer.arch} · {info.cores} cores · {info.memoryMb.toLocaleString()} MB
-            available memory · {info.storageMb.toLocaleString()} MB free storage
+            This creates a separate network and fleet. To add a computer to your fleet instead, use a private
+            invitation.
           </p>
-          <p>
-            {computer.installed
-              ? "Reuse owc"
-              : `Install owc v${info.version} after verifying its SHA-256 checksum`}{" "}
-            at <code>{computer.home}/.local/bin/owc</code>. The peer key stays on {ssh}. Setup leaves the peer stopped.
-          </p>
-          {!request && <Button onClick={() => review({ computer })}>Review setup</Button>}
-          {request && (
-            <>
-              <p className="select-text">Create a network of one in <code>{computer.home}/.local/share/owc/peer</code>.</p>
-              <p>This starts a separate fleet. To add this computer to your fleet instead, use <code>owc fleet join</code> on it.</p>
-              <p>Save your fleet secret somewhere safe with <code>owc fleet backup &lt;file&gt;</code> on {ssh}. Anyone with it can act as your fleet. OWC cannot recover it for you.</p>
-              <p>Sites will see this computer’s IP address when it fetches pages. Traffic may cost money.</p>
-              <p>After setup, check the peer ID, save the connection and choose Start peer.</p>
-              <Button disabled={setup.isPending || setup.isError} onClick={() => setup.mutate(request)}>
-                {setup.isPending ? "Preparing peer…" : "Create peer"}
-              </Button>
-            </>
-          )}
-        </>
+          <label className="block space-y-1">
+            Network name
+            <Input required value={name} onChange={(e) => setName(e.target.value)} />
+          </label>
+          <label className="block space-y-1">
+            SSH alias or user@computer
+            <Input required value={destination} onChange={(e) => setDestination(e.target.value)} />
+          </label>
+          <p>Use a computer whose identity you’ve already checked in Terminal.</p>
+          <Button disabled={!name.trim() || !destination.trim()}>Check computer</Button>
+        </form>
+      ) : check.isFetching ? (
+        <p>Checking Linux, permissions and available resources…</p>
+      ) : (
+        info &&
+        computer &&
+        !error && (
+          <fieldset disabled={setup.isPending} className="min-w-0 space-y-4">
+            <p>
+              {ssh} · {computer.user} · Linux {computer.arch} · {info.cores} cores ·{" "}
+              {info.memoryMb.toLocaleString()} MB available memory · {info.storageMb.toLocaleString()} MB free
+              storage
+            </p>
+            {info.recommended ? (
+              <>
+                <p className="select-text">
+                  Create a stopped peer in <code>{computer.home}/.local/share/owc/peer</code>. Its peer key stays
+                  on {ssh}. Traffic may cost money.
+                </p>
+                <ContributionReview
+                  name={name.trim()}
+                  recommended={info.recommended}
+                  limits={limits}
+                  save={save}
+                />
+              </>
+            ) : (
+              <p>
+                Install owc v{info.version} at <code>{computer.home}/.local/bin/owc</code> after verifying its
+                SHA-256 checksum. Review the contribution before creating a peer.
+              </p>
+            )}
+            <Button onClick={() => setup.mutate({ computer, limits, name: name.trim() })}>
+              {setup.isPending ? "Preparing…" : info.recommended ? "Create peer" : "Install and review"}
+            </Button>
+          </fieldset>
+        )
       )}
       {error && (
         <p role="alert" className="select-text">
           {String(error)}
         </p>
       )}
-      <Button
-        variant="ghost"
-        disabled={setup.isPending}
-        onClick={() => (request && !setup.isError ? review(null) : back())}
-      >
-        Back
-      </Button>
+      {ssh && (
+        <Button
+          variant="ghost"
+          disabled={setup.isPending}
+          onClick={() => {
+            setup.reset();
+            setSsh("");
+            save({});
+          }}
+        >
+          Back
+        </Button>
+      )}
     </>
   );
 }

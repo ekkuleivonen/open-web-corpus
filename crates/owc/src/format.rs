@@ -229,7 +229,7 @@ pub fn doctor_report(report: &DoctorReport) -> String {
     }
     if short > 0 {
         lines.push(format!(
-            "shortfall: {} below the copy target; this is not damage, and peers offering storage fill it",
+            "shortfall: {} below the copy target; this is not damage, and peers contributing storage fill it",
             counted(short, "sealed file is", "sealed files are")
         ));
     }

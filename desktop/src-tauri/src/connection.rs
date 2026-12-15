@@ -1,3 +1,5 @@
+pub mod local;
+
 use crate::ssh::Tunnel;
 use owc_control::{Client, ClientError, StatusInfo, peer_dir};
 use serde::{Deserialize, Serialize};
@@ -21,7 +23,6 @@ pub struct Target {
     pub data: Option<String>,
 }
 
-#[cfg(test)]
 impl Target {
     pub fn local() -> Self {
         Self {
@@ -85,15 +86,6 @@ impl Session {
                     Err("The peer is not confirmed stopped. Check its state again.".into())
                 }
             }
-            (None, None)
-                if target.ssh.is_none()
-                    && !self
-                        .local_folder()?
-                        .try_exists()
-                        .map_err(|e| e.to_string())? =>
-            {
-                Ok(())
-            }
             _ => Err(MISMATCH.into()),
         }
     }
@@ -120,14 +112,9 @@ impl Session {
                 }
             }
         } else {
-            crate::start_peer(
-                &crate::bundled_owc()?,
-                &self.0.local_data,
-                self.0.saved.is_none(),
-            )
-            .await?;
+            crate::start_peer(&crate::bundled_owc()?, &self.0.local_data).await?;
         }
-        self.inspect(self.0.saved.is_some())
+        self.inspect(true)
             .await?
             .ok_or("The peer did not answer after start.")?;
         Ok(())

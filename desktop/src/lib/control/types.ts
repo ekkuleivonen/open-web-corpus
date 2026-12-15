@@ -1,5 +1,5 @@
-export type Offer = {
-  offered_roles: string[];
+export type Contribution = {
+  roles: string[];
   cpu_millicores: number | null;
   memory_bytes: number | null;
   disk_bytes: number | null;
@@ -13,8 +13,8 @@ export type PeerStatus = {
   fleetId: string;
   fleetIds: Record<string, string>;
   removed: string[];
-  offer: Offer;
-  neighbours: Record<string, Offer | null>;
+  contribution: Contribution;
+  neighbours: Record<string, Contribution | null>;
   peerId: string;
   activeCrawls: number;
 };
@@ -73,15 +73,18 @@ export type LogEntry = {
 };
 
 export type RemoteCheck = {
-  computer: { ssh: string; user: string; home: string; arch: string; installed: boolean };
+  computer: { ssh: string; user: string; home: string; arch: string; boot: string; installed: boolean };
   cores: number;
   memoryMb: number;
   storageMb: number;
   version: string;
+  recommended: Contribution | null;
 };
 
 export type FirstPeer = {
   computer: RemoteCheck["computer"];
+  name: string;
+  limits: Limits;
 };
 
 export type UpdateReview = {
@@ -89,4 +92,16 @@ export type UpdateReview = {
   proposed: string;
   protocol: number;
   blocked: string | null;
+};
+
+export type Limits = Partial<Pick<Contribution, "cpu_millicores" | "memory_bytes" | "disk_bytes">>;
+export type SetupInput = {
+  source: { create: string } | { paste: string } | { file: string };
+  recovery?: string;
+};
+export type SetupReview = {
+  action: "create" | "network" | "fleet" | "recover";
+  name: string;
+  fingerprint: string;
+  recommended: Contribution;
 };

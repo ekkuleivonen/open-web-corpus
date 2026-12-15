@@ -4,7 +4,7 @@ use minicbor::data::Type;
 use minicbor::encode::Write;
 use minicbor::{Decode, Decoder, Encode, Encoder, decode, encode};
 
-pub const PROTOCOL_VERSION: u32 = 13;
+pub const PROTOCOL_VERSION: u32 = 14;
 
 pub const COMMAND_STATUS: u32 = 1;
 pub const COMMAND_CRAWL: u32 = 2;
@@ -116,9 +116,9 @@ pub struct StatusInfo {
     #[n(5)]
     pub name: Option<String>,
     #[n(6)]
-    pub offer: Offer,
+    pub contribution: Contribution,
     #[n(7)]
-    pub neighbours: std::collections::BTreeMap<String, Option<Offer>>,
+    pub neighbours: std::collections::BTreeMap<String, Option<Contribution>>,
     #[n(8)]
     pub archives: Option<ArchiveStatus>,
     #[n(9)]
@@ -262,10 +262,12 @@ pub struct Problem {
     pub next: String,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Encode, Decode, serde::Serialize)]
-pub struct Offer {
+#[derive(
+    Clone, Debug, Default, PartialEq, Eq, Encode, Decode, serde::Serialize, serde::Deserialize,
+)]
+pub struct Contribution {
     #[n(0)]
-    pub offered_roles: Vec<String>,
+    pub roles: Vec<String>,
     #[n(1)]
     pub cpu_millicores: Option<u64>,
     #[n(2)]

@@ -5,6 +5,7 @@ import { Outlet } from "@tanstack/react-router";
 import { CrawlView } from "@/features/crawls/crawls-screen";
 import { NewCrawlDialog } from "@/features/crawls/new-crawl-dialog";
 import { useStatus } from "@/features/peer/queries";
+import { Finish, type Completion } from "@/features/network/setup";
 import { StartPage } from "@/features/network/start-page";
 import { connectionState } from "@/features/network/connection-state";
 import { useChoices, useChangeConnection } from "@/features/network/queries";
@@ -21,6 +22,7 @@ export function Shell() {
   const change = useChangeConnection();
   const [action, setAction] = useState<PeerAction | null>(null);
   const current = choices.data;
+  const [completion, finish] = useState<Completion | null>(null);
   function run(next: PeerAction) {
     if (!current?.selected || change.isPending) return;
     setAction(next);
@@ -37,20 +39,34 @@ export function Shell() {
             <p>{current.selected.ssh ?? "This computer"}</p>
             {change.error ? (
               <>
-                <p role="alert" className="select-text">{String(change.error)}</p>
-                <Button onClick={() => change.mutate(() => control.selectConnection(current.selected), { onSuccess: () => setAction(null) })}>
+                <p role="alert" className="select-text">
+                  {String(change.error)}
+                </p>
+                <Button
+                  onClick={() =>
+                    change.mutate(() => control.selectConnection(current.selected), {
+                      onSuccess: () => setAction(null),
+                    })
+                  }
+                >
                   Check peer state
                 </Button>
               </>
             ) : (
-              <h1 className="text-2xl font-semibold">{{ start: "Starting", stop: "Stopping", restart: "Restarting" }[action]} peer…</h1>
+              <h1 className="text-2xl font-semibold">
+                {{ start: "Starting", stop: "Stopping", restart: "Restarting" }[action]} peer…
+              </h1>
             )}
           </div>
         </main>
       ) : state === "workspace" && status.data?.peer ? (
-        <Workspace key={`${status.data.generation}/${status.data.peer.networkId}`} />
+        completion?.generation === status.data.generation ? (
+          <Finish status={status.data} action={completion.action} done={() => finish(null)} />
+        ) : (
+          <Workspace key={`${status.data.generation}/${status.data.peer.networkId}`} />
+        )
       ) : (
-        <StartPage choices={choices} status={status} state={state} />
+        <StartPage finish={finish} choices={choices} status={status} state={state} />
       )}
     </RunPeerAction.Provider>
   );
@@ -61,7 +77,9 @@ function Workspace() {
     <div className="flex h-screen overflow-hidden text-foreground">
       <Sidebar />
       <main className="flex min-w-0 flex-1 flex-col bg-background">
-        <CrawlView><Outlet /></CrawlView>
+        <CrawlView>
+          <Outlet />
+        </CrawlView>
         <StatusBar />
       </main>
       <MenuCommands />

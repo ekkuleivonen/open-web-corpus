@@ -11,11 +11,11 @@ fn address(peer: &Peer) -> (EndpointId, EndpointAddr) {
 }
 
 fn limits(peer: &Peer, json: &str) {
-    fs::write(peer.dir.path().join("offer.json"), json).unwrap();
+    fs::write(peer.dir.path().join("contribution.json"), json).unwrap();
 }
 
 fn holder(peer: &Peer, indexes: &Servers) -> Result<Store> {
-    limits(peer, r#"{"offered_roles":["compute:sql"]}"#);
+    limits(peer, r#"{"roles":["compute:sql"]}"#);
     peer.service.routes(indexes.clone())?;
     Ok(Store::open(peer.dir.path())?)
 }
@@ -63,7 +63,7 @@ pub(super) fn traffic(peer: &Peer) -> (BTreeSet<EndpointId>, usize) {
 }
 
 #[tokio::test]
-async fn parsed_replicas_offer_choices_but_overlapping_captures_are_distinct_work() -> Result<()> {
+async fn parsed_replicas_give_choices_but_overlapping_captures_are_distinct_work() -> Result<()> {
     let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
     let a = Peer::new(&net, &lookup).await;
@@ -74,11 +74,11 @@ async fn parsed_replicas_offer_choices_but_overlapping_captures_are_distinct_wor
     let reader = Peer::new(&net, &lookup).await;
     limits(
         &reader,
-        r#"{"offered_roles":[],"disk_bytes":0,"memory_bytes":65536}"#,
+        r#"{"roles":[],"disk_bytes":0,"memory_bytes":65536}"#,
     );
     let roots = Servers::from([address(&index), address(&backup)]);
     for peer in [&index, &backup] {
-        limits(peer, r#"{"offered_roles":["storage:index"]}"#);
+        limits(peer, r#"{"roles":["storage:index"]}"#);
         peer.service.routes(roots.clone())?;
     }
     reader.service.routes([address(&index)].into())?;
@@ -96,7 +96,7 @@ async fn parsed_replicas_offer_choices_but_overlapping_captures_are_distinct_wor
     }
     drop(holder(&b, &roots)?);
     let copy = b.attach()?;
-    limits(&b, r#"{"offered_roles":["compute:sql","storage:index"]}"#);
+    limits(&b, r#"{"roles":["compute:sql","storage:index"]}"#);
     let fresh = first.prepare(CaptureRecord::new(TERMS, 8, "crawl-2"), None, None)?;
     let job = capture::Live::new(&fresh);
     assert!(matches!(
@@ -113,7 +113,7 @@ async fn parsed_replicas_offer_choices_but_overlapping_captures_are_distinct_wor
         owc_crawl::archival::WriteResult::Failed(_)
     ));
     assert!(!copy.is_broken());
-    limits(&b, r#"{"offered_roles":["compute:sql"]}"#);
+    limits(&b, r#"{"roles":["compute:sql"]}"#);
     let mut second = holder(&other, &roots)?;
     let another = keep(&mut second, TERMS, 2)?;
     assert_ne!(id, another);
@@ -170,11 +170,11 @@ async fn parsed_replicas_offer_choices_but_overlapping_captures_are_distinct_wor
             .collect::<BTreeSet<_>>(),
         [a.id(), other.id()].into()
     );
-    limits(&reader, r#"{"offered_roles":[],"memory_bytes":1024}"#);
+    limits(&reader, r#"{"roles":[],"memory_bytes":1024}"#);
     let capped = reader.service.parsed(url.clone(), false).await?;
     assert!(capped.incomplete && capped.limited && capped.views.is_empty());
-    limits(&reader, r#"{"offered_roles":[]}"#);
-    limits(&a, r#"{"offered_roles":[]}"#);
+    limits(&reader, r#"{"roles":[]}"#);
+    limits(&a, r#"{"roles":[]}"#);
     let surviving = reader.service.parsed(url.clone(), false).await?;
     assert!(!surviving.incomplete);
     let shared = surviving
@@ -265,7 +265,7 @@ async fn parsed_heads_bind_live_pages_across_a_split_retry_and_index_restart() -
     let writer = Peer::new(&net, &lookup).await;
     let index = Peer::new(&net, &lookup).await;
     let small = Peer::new(&net, &lookup).await;
-    limits(&small, r#"{"offered_roles":[]}"#);
+    limits(&small, r#"{"roles":[]}"#);
     let roots = Servers::from([address(&index)]);
     small.service.routes(roots.clone())?;
     let mut store = holder(&writer, &roots)?;
@@ -283,7 +283,7 @@ async fn parsed_heads_bind_live_pages_across_a_split_retry_and_index_restart() -
     assert!(small.service.parsed(query.clone(), false).await?.incomplete);
     limits(&index, r#"{"memory_bytes":1}"#);
     assert!(writer.service.publish_parsed(&mut known).await.is_err());
-    limits(&index, r#"{"offered_roles":["storage:index"]}"#);
+    limits(&index, r#"{"roles":["storage:index"]}"#);
     writer.service.publish_parsed(&mut known).await?;
     let lag = small.service.parsed(query.clone(), false).await?;
     assert!(lag.incomplete);
@@ -441,7 +441,7 @@ async fn parsed_heads_bind_live_pages_across_a_split_retry_and_index_restart() -
     })?;
     limits(
         &small,
-        &format!(r#"{{"offered_roles":[],"memory_bytes":{}}}"#, size + 768),
+        &format!(r#"{{"roles":[],"memory_bytes":{}}}"#, size + 768),
     );
     let limited = small.service.parsed(query.clone(), false).await?;
     assert!(limited.limited && limited.incomplete && limited.views[0].limited);
@@ -454,14 +454,14 @@ async fn parsed_heads_bind_live_pages_across_a_split_retry_and_index_restart() -
     limits(
         &small,
         &format!(
-            r#"{{"offered_roles":[],"memory_bytes":{}}}"#,
+            r#"{{"roles":[],"memory_bytes":{}}}"#,
             first_leaf_budget + 768
         ),
     );
     let partial = small.service.parsed(query.clone(), false).await?;
     assert!(partial.incomplete && partial.limited && !partial.views[0].missing_branch);
     assert_eq!(partial.views[0].parts, history.views[0].parts[..16]);
-    limits(&small, r#"{"offered_roles":[]}"#);
+    limits(&small, r#"{"roles":[]}"#);
     db.execute("UPDATE entries SET data = (SELECT data FROM entries WHERE level = 0 AND position = 0) WHERE level = 0 AND position = 1", [])?;
     let wrong = small
         .service
@@ -565,7 +565,7 @@ async fn a_parsed_lookup_starts_at_one_contact_and_does_not_poll_a_hundred_index
     let lookup = MemoryLookup::new();
     let writer = Peer::new(&net, &lookup).await;
     let small = Peer::new(&net, &lookup).await;
-    limits(&small, r#"{"offered_roles":[]}"#);
+    limits(&small, r#"{"roles":[]}"#);
     let mut indexes = Vec::new();
     for _ in 0..100 {
         indexes.push(Peer::new(&net, &lookup).await);
@@ -623,7 +623,7 @@ async fn a_parsed_lookup_starts_at_one_contact_and_does_not_poll_a_hundred_index
             .iter()
             .all(|p| p.service.sql.plans.lock().unwrap().is_empty())
     );
-    limits(&small, r#"{"offered_roles":[],"memory_bytes":1024}"#);
+    limits(&small, r#"{"roles":[],"memory_bytes":1024}"#);
     let limited = small
         .service
         .parsed(Selection::Url(TERMS.into()), false)
@@ -643,10 +643,13 @@ async fn a_parsed_lookup_starts_at_one_contact_and_does_not_poll_a_hundred_index
     assert_eq!(small.service.book.lock().unwrap().len(), 1);
     assert!(indexes.iter().filter(|p| p.service.used() > 0).count() <= 2 * INDEX_COPIES);
     permanent::start(&indexes[0])?;
-    let offers = indexes[1..].iter().map(|p| p.offer(&[INDEX])).collect();
+    let contributions = indexes[1..]
+        .iter()
+        .map(|p| p.contribution(&[INDEX]))
+        .collect();
     indexes[0]
         .service
-        .maintain_records(&offers, 0, true)
+        .maintain_records(&contributions, 0, true)
         .await?;
     assert_eq!(
         indexes
@@ -666,7 +669,7 @@ async fn a_parsed_lookup_starts_at_one_contact_and_does_not_poll_a_hundred_index
             .contains("limit")
     );
     assert!(traffic(&small).1 <= 1024);
-    limits(&small, r#"{"offered_roles":[]}"#);
+    limits(&small, r#"{"roles":[]}"#);
     let mut run = small
         .service
         .sql(recent, &readers, caps)

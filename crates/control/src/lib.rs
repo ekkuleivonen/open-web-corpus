@@ -8,18 +8,20 @@ pub mod client;
 #[cfg(unix)]
 pub mod transport;
 
-pub use data::{OLDER_LAYOUT_EXIT, data_dir, peer_dir, resolve_data_dir};
+pub use data::{
+    MAX_INVITATION, OLDER_LAYOUT_EXIT, check_network_name, data_dir, peer_dir, resolve_data_dir,
+};
 pub use frame::{
     FrameError, MAX_FRAME_BYTES, MAX_REQUEST_FRAME_BYTES, read_frame, read_frame_with_limit,
     write_frame,
 };
 pub use protocol::{
     ArchiveStatus, COMMAND_CRAWL, COMMAND_DOCTOR, COMMAND_INVITE, COMMAND_LOGS, COMMAND_SQL,
-    COMMAND_STATUS, COMMAND_STOP, CaptureCoverage, CaptureEvent, ControlError, Copies, CrawlArgs,
-    CrawlReport, DoctorReport, ErrorCode, LogEntry, MAX_LOG_ENTRIES, Offer, PROTOCOL_VERSION,
-    Problem, QueryAnswer, QueryStatus, RESPONSE_ANSWER, RESPONSE_ANSWER_DONE, RESPONSE_CAPTURE,
-    RESPONSE_CRAWL_DONE, RESPONSE_ERROR, RESPONSE_STATUS, RESPONSE_STOPPED, RecentLogs, Request,
-    Response, SealedFile, StatusInfo, Value,
+    COMMAND_STATUS, COMMAND_STOP, CaptureCoverage, CaptureEvent, Contribution, ControlError,
+    Copies, CrawlArgs, CrawlReport, DoctorReport, ErrorCode, LogEntry, MAX_LOG_ENTRIES,
+    PROTOCOL_VERSION, Problem, QueryAnswer, QueryStatus, RESPONSE_ANSWER, RESPONSE_ANSWER_DONE,
+    RESPONSE_CAPTURE, RESPONSE_CRAWL_DONE, RESPONSE_ERROR, RESPONSE_STATUS, RESPONSE_STOPPED,
+    RecentLogs, Request, Response, SealedFile, StatusInfo, Value,
 };
 
 #[cfg(unix)]

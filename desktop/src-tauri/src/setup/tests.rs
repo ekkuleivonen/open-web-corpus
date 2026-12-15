@@ -15,6 +15,7 @@ impl Linux {
         );
         linux.tool("getconf", "exit 0");
         linux.tool("nproc", "echo 2");
+        linux.tool("cat", "echo boot");
         linux.tool(
             "awk",
             r#"if [ "$2" = /proc/meminfo ]; then echo 900000; else exec /usr/bin/awk "$@"; fi"#,
@@ -53,9 +54,21 @@ impl Linux {
         let computer = remote.check("linux".into()).await.unwrap().computer;
         if computer.installed {
             remote.peer().await.unwrap();
+            assert!(
+                remote
+                    .recommendation()
+                    .await
+                    .unwrap()
+                    .cpu_millicores
+                    .is_some()
+            );
         }
         remote.finish().await.unwrap();
-        Request { computer }
+        Request {
+            computer,
+            name: "News: Alice’s 'reviews' $(false)".into(),
+            limits: serde_json::from_str(r#"{"cpu_millicores":13}"#).unwrap(),
+        }
     }
 }
 
@@ -112,7 +125,10 @@ async fn interrupted_setup_does_not_publish_or_replace_a_peer() {
     assert!(remote.finish().await.is_err());
     let data = root.join(".local/share/owc");
     assert!(!data.join("peer").exists());
-    let saved = prepare(linux.command(), &r).await.unwrap();
+    let saved = prepare(linux.command(), &r).await.unwrap().unwrap();
+    let limits: serde_json::Value =
+        serde_json::from_slice(&fs::read(data.join("peer/contribution.json")).unwrap()).unwrap();
+    assert_eq!(limits["cpu_millicores"], 13);
     assert_ne!(peer, saved.peer_id);
     let key = data.join("peer/peer.key");
     let original = fs::read(&key).unwrap();
@@ -123,4 +139,26 @@ async fn interrupted_setup_does_not_publish_or_replace_a_peer() {
             .contains("already exists")
     );
     assert_eq!(fs::read(key).unwrap(), original);
+}
+
+#[tokio::test]
+async fn a_changed_destination_cannot_install_and_installing_alone_never_creates_a_peer() {
+    let linux = Linux::new();
+    let r = linux.request().await;
+    linux.tool("cat", "echo changed");
+    assert!(
+        prepare(linux.command(), &r)
+            .await
+            .unwrap_err()
+            .contains("changed")
+    );
+    assert!(!linux.0.path().join(".local").exists());
+    linux.tool("cat", "echo boot");
+    linux.tool("ln", r#"shift; exec /bin/ln "$@""#);
+    linux.tool("tar", r#"cp "$RELEASE" "$4/owc""#);
+    let mut cmd = linux.command();
+    cmd.env("RELEASE", crate::bundled_owc().unwrap()).env("SUMS", "e80b71cd14d3cbd65f4173abcbfcf01a545dbca32a72d575108b553a648cc96f  owc-aarch64-unknown-linux-gnu.tar.gz");
+    assert!(prepare(cmd, &r).await.unwrap().is_none());
+    assert!(linux.request().await.computer.installed);
+    assert!(!linux.0.path().join(".local/share/owc/peer").exists());
 }

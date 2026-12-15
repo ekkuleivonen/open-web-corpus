@@ -12,7 +12,7 @@ Install the command on macOS or Linux into `~/.local/bin`:
 curl -fsSL https://openwebcorpus.org/install.sh | sh
 ```
 
-Or download the [desktop app](https://github.com/ekkuleivonen/open-web-corpus/releases/latest). In v0.1.0 the app can query local data and show peer status. Use the command line to crawl pages. [Builds from `main`](docs/running-a-peer.md#use-the-desktop-app) can also request crawls, show the logs and control a peer locally or over SSH.
+Or download the [desktop app](https://github.com/ekkuleivonen/open-web-corpus/releases/latest). In v0.1.0 the app can query local data and show peer status. Use the command line to crawl pages. [Builds from `main`](docs/running-a-peer.md#use-the-desktop-app) can also start or join a network, request crawls, show the logs and control a peer locally or over SSH.
 
 Follow [Getting started](docs/getting-started.md) to build `main`, create a peer and crawl a few pages. This query shows which hosts you’ve collected data from and when you last saw them:
 
@@ -37,7 +37,7 @@ However many peers help, you need to know which companies they couldn’t check.
 ## Find your way around
 
 - [Getting started](docs/getting-started.md): install OWC, collect a few pages and ask a question.
-- [Glossary](docs/glossary.md): what we mean by peer, fleet and network.
+- [Glossary](docs/glossary.md): what we mean by peer, contribution, fleet and network.
 - [Running a peer](docs/running-a-peer.md): use the command line or desktop app, understand what sites see and protect your collection.
 - [SQL reference](docs/schema.md): find a table, compare versions and check what’s missing.
 - [Contributing](CONTRIBUTING.md): how we choose one thing to build, decide what to reuse and check the result.

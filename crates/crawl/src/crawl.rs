@@ -479,7 +479,7 @@ impl<L: Lookup, C: AddressCheck, S: StoreLock> Worker<'_, L, C, S> {
                 let bytes = SignedCapture::space_for(signed.encoded().len(), signed.body().len())?;
                 let Some(destination) = network.destination(bytes).await else {
                     return Ok(Archive::Failed(
-                        "no peer offers enough archive space".into(),
+                        "no peer contributes enough archive space".into(),
                     ));
                 };
                 if let Some(queue) = self.queue {

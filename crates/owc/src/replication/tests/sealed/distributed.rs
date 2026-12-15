@@ -109,7 +109,7 @@ async fn distributed_wikipedia() -> Result<()> {
     let other = attach(&unrelated)?;
     let root = Servers::from([(index.id(), index.service.endpoint.addr())]);
     for p in [&alice, &bob, &charlie, &unrelated, &replica] {
-        settings(p, r#"{"offered_roles":["compute:sql"]}"#)?;
+        settings(p, r#"{"roles":["compute:sql"]}"#)?;
         p.service.routes(root.clone())?;
     }
     add_capture(&other, 0)?;
@@ -145,18 +145,12 @@ async fn distributed_wikipedia() -> Result<()> {
     seal(&alice, &a, 1, u64::MAX).await?;
     drop(pause);
     assert_eq!(sorted(collect(old).await?.0), sorted(expected));
-    settings(
-        &alice,
-        r#"{"offered_roles":["compute:sql","storage:index"]}"#,
-    )?;
-    settings(
-        &replica,
-        r#"{"offered_roles":["compute:sql","storage:index"]}"#,
-    )?;
+    settings(&alice, r#"{"roles":["compute:sql","storage:index"]}"#)?;
+    settings(&replica, r#"{"roles":["compute:sql","storage:index"]}"#)?;
     assert_eq!(
         alice
             .service
-            .maintain_parts(&[replica.offer(ROLES)].into(), 0)
+            .maintain_parts(&[replica.contribution(ROLES)].into(), 0)
             .await?
             .protected,
         1
@@ -257,10 +251,7 @@ async fn distributed_wikipedia() -> Result<()> {
     let from_copy = start(&charlie, &count).await?;
     assert!(from_copy.workers().contains(&replica.id()));
     assert_eq!(collect(from_copy).await?.0, [vec![Value::Integer(2292)]]);
-    settings(
-        &alice,
-        r#"{"offered_roles":["compute:sql","storage:index"]}"#,
-    )?;
+    settings(&alice, r#"{"roles":["compute:sql","storage:index"]}"#)?;
     wikipedia(&a, 4, 1)?;
     assert_eq!(
         collect(start(&charlie, &count).await?).await?.0,
@@ -281,7 +272,7 @@ async fn distributed_wikipedia() -> Result<()> {
     );
     fails(&charlie, &count, "incomplete").await;
     publish(&alice).await?;
-    settings(&bob, r#"{"offered_roles":[]}"#)?;
+    settings(&bob, r#"{"roles":[]}"#)?;
     assert!(
         start(&charlie, &count)
             .await
@@ -365,7 +356,7 @@ async fn distributed_failures_discard_partial_output_and_release_snapshots() -> 
     let a = attach(&alice)?;
     let b = attach(&bob)?;
     for p in [&alice, &bob, &charlie] {
-        settings(p, r#"{"offered_roles":["compute:sql"]}"#)?;
+        settings(p, r#"{"roles":["compute:sql"]}"#)?;
         p.service
             .routes([(index.id(), index.service.endpoint.addr())].into())?;
     }
@@ -396,7 +387,7 @@ async fn distributed_failures_discard_partial_output_and_release_snapshots() -> 
         check_crawls: false,
         message_bytes: owc_query::distributed::MAX_MESSAGE,
     };
-    settings(&alice, r#"{"offered_roles":[]}"#)?;
+    settings(&alice, r#"{"roles":[]}"#)?;
     assert!(matches!(
         charlie
             .service
@@ -404,7 +395,7 @@ async fn distributed_failures_discard_partial_output_and_release_snapshots() -> 
             .await?,
         Reply::Refused
     ));
-    settings(&alice, r#"{"offered_roles":["compute:sql"]}"#)?;
+    settings(&alice, r#"{"roles":["compute:sql"]}"#)?;
     let mut empty = job.clone();
     empty.fragments.clear();
     assert!(matches!(
@@ -448,7 +439,7 @@ async fn distributed_failures_discard_partial_output_and_release_snapshots() -> 
     fails(&charlie, HEADINGS, "incomplete").await;
     settings(&alice, r#"{"memory_bytes":16777216}"#)?;
     fails(&charlie, HEADINGS, "incomplete").await;
-    settings(&alice, r#"{"offered_roles":["compute:sql"]}"#)?;
+    settings(&alice, r#"{"roles":["compute:sql"]}"#)?;
     let local = start(&alice, HEADINGS).await?;
     assert!(local.workers().is_empty());
     assert_eq!(collect(local).await?.0.len(), 912);
@@ -568,7 +559,7 @@ async fn overlapping_partial_replicas_cover_each_split_child_once() -> Result<()
     let store = attach(&writer)?;
     let _left = attach(&left)?;
     let _right = attach(&right)?;
-    settings(&charlie, r#"{"offered_roles":[]}"#)?;
+    settings(&charlie, r#"{"roles":[]}"#)?;
     for peer in [&left, &right, &charlie] {
         peer.service.routes(
             [&left, &right]
@@ -612,7 +603,7 @@ async fn overlapping_partial_replicas_cover_each_split_child_once() -> Result<()
 }
 
 #[tokio::test]
-async fn a_cached_non_index_offer_does_not_prove_another_peer_is_online() -> Result<()> {
+async fn a_cached_non_index_contribution_does_not_prove_another_peer_is_online() -> Result<()> {
     let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
     let writer = Peer::new(&net, &lookup).await;
@@ -621,9 +612,14 @@ async fn a_cached_non_index_offer_does_not_prove_another_peer_is_online() -> Res
     add_capture(&store, 1)?;
     build(&writer, &store, RowsPolicy::default()).await?;
     publish(&writer).await?;
-    settings(&neighbour, r#"{"offered_roles":[]}"#)?;
-    let (id, offer) = neighbour.offer(&[]);
-    writer.service.neighbours.lock().unwrap().offer(id, offer);
+    settings(&neighbour, r#"{"roles":[]}"#)?;
+    let (id, contribution) = neighbour.contribution(&[]);
+    writer
+        .service
+        .neighbours
+        .lock()
+        .unwrap()
+        .set_contribution(id, contribution);
     assert_eq!(collect(start(&writer, SQL).await?).await?.0.len(), 1);
     neighbour.router.shutdown().await?;
     fails(&writer, SQL, "incomplete").await;
@@ -639,7 +635,7 @@ async fn thirteen_sites_on_one_holder_need_one_availability_request() -> Result<
     let charlie = Peer::new(&net, &lookup).await;
     let store = attach(&writer)?;
     for peer in [&writer, &charlie] {
-        settings(peer, r#"{"offered_roles":["compute:sql"]}"#)?;
+        settings(peer, r#"{"roles":["compute:sql"]}"#)?;
         peer.service
             .routes([(index.id(), index.service.endpoint.addr())].into())?;
     }
@@ -687,7 +683,7 @@ async fn a_wide_top_k_result_can_span_many_flight_messages() -> Result<()> {
     let writer = Peer::new(&net, &lookup).await;
     let charlie = Peer::new(&net, &lookup).await;
     let store = attach(&writer)?;
-    settings(&charlie, r#"{"offered_roles":[]}"#)?;
+    settings(&charlie, r#"{"roles":[]}"#)?;
     charlie
         .service
         .routes([(writer.id(), writer.service.endpoint.addr())].into())?;

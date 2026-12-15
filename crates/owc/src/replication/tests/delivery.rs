@@ -13,14 +13,14 @@ use owc_store::{CaptureRecord, Part, Readers, RowsBuilder, SignedCapture, Store,
 use test_server::TestServer;
 
 fn settings(peer: &Replication, limits: &str) {
-    fs::write(peer.dir.join("offer.json"), limits).unwrap();
+    fs::write(peer.dir.join("contribution.json"), limits).unwrap();
 }
 
-fn offer(peer: &Replication, id: EndpointId, role: &str, bytes: u64) {
-    peer.neighbours.lock().unwrap().offer(
+fn set_contribution(peer: &Replication, id: EndpointId, role: &str, bytes: u64) {
+    peer.neighbours.lock().unwrap().set_contribution(
         id,
-        Offer {
-            offered_roles: vec![role.into()],
+        Contribution {
+            roles: vec![role.into()],
             disk_bytes: Some(bytes),
             ..Default::default()
         },
@@ -135,10 +135,10 @@ async fn terms(remote: bool, stall: Stall) -> Result<()> {
     let archive = c.attach()?;
     let part = Part::whole_site("size.test");
     let (index, rows, originals) = if remote {
-        settings(a, r#"{"offered_roles":["storage:index"]}"#);
-        settings(&c.service, r#"{"offered_roles":["storage:archive"]}"#);
-        offer(a, b.id(), INDEX, 1 << 30);
-        offer(a, c.id(), ARCHIVE, 1 << 30);
+        settings(a, r#"{"roles":["storage:index"]}"#);
+        settings(&c.service, r#"{"roles":["storage:archive"]}"#);
+        set_contribution(a, b.id(), INDEX, 1 << 30);
+        set_contribution(a, c.id(), ARCHIVE, 1 << 30);
         let prior = prepare_capture(&history, &url, 1);
         history.with_store(|s| s.keep_rows(&part, &prior))?;
         ready(&b.service, 1).await?;
@@ -333,11 +333,11 @@ async fn at_most_three_writers_and_no_fallback_on_an_uncertain_reply() -> Result
     let _b = b.attach()?;
     let (rows, _c) = writer(&c.service, None)?;
     let spare = d.attach()?;
-    settings(&a.service, r#"{"offered_roles":["storage:archive"]}"#);
+    settings(&a.service, r#"{"roles":["storage:archive"]}"#);
     a.service
         .routes([(index.id(), index.service.endpoint.addr())].into())?;
     for (i, id) in [offline, b.id(), c.id(), d.id()].into_iter().enumerate() {
-        offer(&a.service, id, INDEX, (4 - i as u64) << 20);
+        set_contribution(&a.service, id, INDEX, (4 - i as u64) << 20);
     }
     settings(&b.service, r#"{"disk_bytes":0}"#);
     let first = prepare_capture(&fetcher, TERMS, 1);
@@ -375,10 +375,10 @@ async fn at_most_three_writers_and_no_fallback_on_an_uncertain_reply() -> Result
     assert_eq!(answer[2][0], Value::Text(hex(&third.id())));
     let full = Peer::new(&network, &lookup).await;
     let _full = full.attach()?;
-    offer(&a.service, offline, INDEX, 0);
-    offer(&a.service, full.id(), INDEX, 4 << 20);
+    set_contribution(&a.service, offline, INDEX, 0);
+    set_contribution(&a.service, full.id(), INDEX, 4 << 20);
     settings(&full.service, r#"{"memory_bytes":0}"#);
-    settings(&c.service, r#"{"offered_roles":[]}"#);
+    settings(&c.service, r#"{"roles":[]}"#);
     let result = submit(&a, &choices, &prepare_capture(&fetcher, TERMS, 4)).await;
     assert!(matches!(result.1, WriteResult::Failed(_)));
     assert_eq!(attempts(&a), [c.id(), full.id(), b.id()]);
@@ -401,7 +401,7 @@ async fn live_input_needs_membership_verified_bytes_the_right_version_and_curren
     let job = Live::new(&capture).with_indexes(&[b.service.endpoint.addr()]);
     let space = job.space(capture.encoded().len(), capture.body().len())?;
     let (_permit, local, reservation) = a.service.admit(INDEX, space).await.unwrap();
-    settings(&a.service, r#"{"offered_roles":[]}"#);
+    settings(&a.service, r#"{"roles":[]}"#);
     assert!(matches!(
         live::accept(
             &a.service.dir,
@@ -539,11 +539,11 @@ async fn twenty_first_arrivals_share_a_writer_but_independent_histories_survive_
             .routes([(index.id(), index.service.endpoint.addr())].into())?;
     }
     for peer in [&a, &other] {
-        settings(&peer.service, r#"{"offered_roles":[]}"#);
+        settings(&peer.service, r#"{"roles":[]}"#);
     }
-    offer(&a.service, b.id(), INDEX, 2 << 20);
-    offer(&a.service, c.id(), INDEX, 1 << 20);
-    offer(&other.service, c.id(), INDEX, 1 << 20);
+    set_contribution(&a.service, b.id(), INDEX, 2 << 20);
+    set_contribution(&a.service, c.id(), INDEX, 1 << 20);
+    set_contribution(&other.service, c.id(), INDEX, 1 << 20);
     let choices = Choices::default();
     let arrivals = (1..=20)
         .map(|i| prepare_capture(&fetcher, &format!("{TERMS}/{i:02}"), i))
@@ -559,7 +559,7 @@ async fn twenty_first_arrivals_share_a_writer_but_independent_histories_survive_
     );
     assert_eq!(a.service.traffic.lock().unwrap().len(), 2);
     assert_eq!(b.service.traffic.lock().unwrap().len(), arrivals.len());
-    offer(&a.service, c.id(), INDEX, 10 << 20);
+    set_contribution(&a.service, c.id(), INDEX, 10 << 20);
     let overlap = format!("{TERMS}/01");
     assert_eq!(
         submit(&a, &choices, &prepare_capture(&fetcher, &overlap, 21)).await,
@@ -690,7 +690,7 @@ async fn no_writer_a_full_queue_and_a_failed_lookup_leave_an_archived_capture_pe
         }
         Ok::<_, anyhow::Error>(report.crawl)
     };
-    settings(a, r#"{"offered_roles":["storage:archive"]}"#);
+    settings(a, r#"{"roles":["storage:archive"]}"#);
     let no_writer = crawl().await?;
     settings(a, "{}");
     let space = a
@@ -742,7 +742,7 @@ async fn one_refusal_does_not_displace_the_history_writer_for_the_rest_of_the_cr
     b.service
         .publish_parsed(&mut parsed::Publications::default())
         .await?;
-    offer(&a.service, b.id(), INDEX, 1 << 30);
+    set_contribution(&a.service, b.id(), INDEX, 1 << 30);
     let choices = Choices::default();
     settings(&b.service, r#"{"disk_bytes":0}"#);
     assert_eq!(
@@ -760,12 +760,14 @@ async fn one_refusal_does_not_displace_the_history_writer_for_the_rest_of_the_cr
 }
 
 #[tokio::test]
-async fn a_new_member_waiting_for_offers_does_not_assume_a_missing_inviter_has_no_history()
+async fn a_new_member_waiting_for_contributions_does_not_assume_a_missing_inviter_has_no_history()
 -> Result<()> {
     let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
     let b = Peer::new(&net, &lookup).await;
-    let joining = Network::join(&net.invite(&b.service.endpoint)).unwrap();
+    let joining = Network::join(&net.invite(&b.service.endpoint))
+        .unwrap()
+        .network;
     let a = Peer::new(&joining, &lookup).await;
     let (fetcher, _a) = writer(&a.service, None)?;
     a.service.unreachable.lock().unwrap().insert(b.id());
@@ -799,8 +801,8 @@ async fn stopping_after_the_writer_commits_reports_an_uncertain_receipt() -> Res
     );
     let a = &peer.replication;
     let (fetcher, _a) = writer(a, Some(peer.clone()))?;
-    settings(a, r#"{"offered_roles":[]}"#);
-    offer(a, b.id(), INDEX, 1 << 30);
+    settings(a, r#"{"roles":[]}"#);
+    set_contribution(a, b.id(), INDEX, 1 << 30);
     let capture = prepare_capture(&fetcher, TERMS, 1);
     let id = hex(&capture.id());
     let logs = Logs::open(dir.path());
@@ -838,8 +840,8 @@ async fn overlapping_publications_during_discovery_still_lead_to_one_verified_de
         peer.service
             .routes([(directory.id(), directory.service.endpoint.addr())].into())?;
     }
-    settings(&fetch.service, r#"{"offered_roles":[]}"#);
-    offer(&fetch.service, holder.id(), INDEX, 1 << 30);
+    settings(&fetch.service, r#"{"roles":[]}"#);
+    set_contribution(&fetch.service, holder.id(), INDEX, 1 << 30);
     let part = Part::whole_site("example.com");
     let publish = async |n| {
         let capture = prepare_capture(&fetcher, TERMS, n);

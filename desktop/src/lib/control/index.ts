@@ -1,6 +1,9 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
   FirstPeer,
+  SetupInput,
+  SetupReview,
+  Limits,
   UpdateReview,
   RemoteCheck,
   Scope,
@@ -95,6 +98,12 @@ async function tables(): Promise<TableInfo[]> {
 export const control = {
   logs: (generation: number) => invoke<LogEntry[]>("logs", { generation }),
   status,
+  chooseSetupFile: (recovery: boolean) => invoke<string | null>("choose_setup_file", { recovery }),
+  reviewSetup: (input: SetupInput) => workspace<SetupReview>("review_setup", { input }),
+  finishSetup: (input: SetupInput, fingerprint: string, limits: Limits, generation: number) =>
+    choices("finish_setup", { generation, input, confirmation: { fingerprint, limits } }),
+  networkInvitation: () => workspace<string>("network_invitation"),
+  savePrivateFile: (kind: "invite" | "backup") => workspace<boolean>("save_private_file", { kind }),
   savedConnections: () => choices("saved_connections"),
   selectConnection: (target: Target | null) => choices("select_connection", { target, generation }),
   confirmConnection: (connection: Connection) => choices("confirm_connection", { generation, connection }),
@@ -102,7 +111,7 @@ export const control = {
   inspectUpdate: (ssh: string) => invoke<UpdateReview>("inspect_update", { ssh }),
   updateRemote: (installed: UpdateReview["installed"]) => workspace<void>("update_remote", { installed }),
   checkRemote: (ssh: string) => invoke<RemoteCheck>("check_remote", { ssh }),
-  prepareRemote: (request: FirstPeer) => workspace<Connection>("prepare_remote", { request }),
+  prepareRemote: (request: FirstPeer) => workspace<Connection | null>("prepare_remote", { request }),
   discover: (ssh: string | null, data: string | null = null) => invoke<PeerEntry | null>("discover", { ssh, data }),
   forgetConnection: (connection: Connection) => choices("forget_connection", { generation, connection }),
   saveConnection: (connection: Connection, previous: Connection | null) => choices("save_connection", { generation, connection, previous }),

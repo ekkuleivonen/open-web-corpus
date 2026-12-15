@@ -44,7 +44,7 @@ LIMIT ${maxGroups + 1}`;
 }
 
 export type Fetcher = { peer: string; fleet: string; captures: number };
-function contributions() {
+function participation() {
   return { captures: 0, peers: new Map<string, Fetcher>() };
 }
 
@@ -53,8 +53,8 @@ export function activity(rows: Value[][]) {
   const first = Number(rows[0]?.[0]);
   const last = Number(rows[0]?.[1]);
   const width = Math.floor((last - first) / intervals) + 1;
-  const buckets = Array.from({ length: rows.length ? Math.floor((last - first) / width) + 1 : 0 }, contributions);
-  const total = contributions();
+  const buckets = Array.from({ length: rows.length ? Math.floor((last - first) / width) + 1 : 0 }, participation);
+  const total = participation();
   const counts = outcomes.map(() => 0);
   let flagged = 0;
   for (const [, , bucket, id, fleet, n, flags, ...http] of rows) {

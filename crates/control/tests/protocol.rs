@@ -22,7 +22,7 @@ fn short_dir() -> tempfile::TempDir {
 
 #[tokio::test]
 async fn wire_fixtures_decode_as_specified() {
-    let status_request_cbor: &[u8] = &[0xa2, 0x00, 0x0d, 0x01, 0x01];
+    let status_request_cbor: &[u8] = &[0xa2, 0x00, 0x0e, 0x01, 0x01];
     let mut framed = (status_request_cbor.len() as u32).to_be_bytes().to_vec();
     framed.extend_from_slice(status_request_cbor);
     let mut reader = Cursor::new(framed);
@@ -105,7 +105,7 @@ async fn unknown_additive_fields_and_error_codes_are_tolerated() {
     encoder
         .u32(6)
         .unwrap()
-        .encode(owc_control::Offer::default())
+        .encode(owc_control::Contribution::default())
         .unwrap();
     encoder.u32(7).unwrap().map(0).unwrap();
     encoder.u32(11).unwrap().str("fleet").unwrap();
@@ -129,7 +129,7 @@ async fn unknown_additive_fields_and_error_codes_are_tolerated() {
             fleet_ids: Default::default(),
             removed: Vec::new(),
             name: None,
-            offer: Default::default(),
+            contribution: Default::default(),
             archives: None,
             parsed: None,
             sql: None,

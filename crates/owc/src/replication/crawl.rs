@@ -9,7 +9,7 @@ use iroh::{
     EndpointAddr, EndpointId, Signature,
     endpoint::{Connection, SendStream},
 };
-use owc_control::Offer;
+use owc_control::Contribution;
 use owc_crawl::{
     CrawlStore,
     archival::{Fetchers, Indexing, Invitation, Pending},
@@ -61,10 +61,10 @@ impl<L: Lookup, C: AddressCheck> Helper for Local<L, C> {
     }
 }
 
-pub(super) fn willing(offer: &Offer) -> bool {
-    offer.offered_roles.iter().any(|s| s == ROLE)
-        && offer.cpu_millicores.is_some_and(|n| n > 0)
-        && offer.memory_bytes.is_some_and(|n| n >= FETCH_MEMORY)
+pub(super) fn willing(contribution: &Contribution) -> bool {
+    contribution.roles.iter().any(|s| s == ROLE)
+        && contribution.cpu_millicores.is_some_and(|n| n > 0)
+        && contribution.memory_bytes.is_some_and(|n| n >= FETCH_MEMORY)
 }
 
 fn receipt(starter: EndpointId, receiver: EndpointId, id: [u8; 32]) -> Vec<u8> {
@@ -79,7 +79,7 @@ pub(super) struct Load {
     next_team: u64,
     waiting: BTreeSet<u64>,
     pub(super) processing: Option<Duration>,
-    sample: Option<(Instant, Offer)>,
+    sample: Option<(Instant, Contribution)>,
     #[cfg(test)]
     pub(super) invitations: Vec<EndpointId>,
     #[cfg(test)]
@@ -103,13 +103,14 @@ impl Load {
             .lock()
             .unwrap()
             .candidates(ROLE)
-            .filter(|c| willing(&c.offer) && !self.active.contains_key(&c.addr.id))
+            .filter(|c| willing(&c.contribution) && !self.active.contains_key(&c.addr.id))
             .count();
         capacity.min(self.active.len() + free)
     }
 
-    fn capacity(&self, offered: &Offer) -> usize {
-        let (Some(cpu), Some(memory)) = (offered.cpu_millicores, offered.memory_bytes) else {
+    fn capacity(&self, contribution: &Contribution) -> usize {
+        let (Some(cpu), Some(memory)) = (contribution.cpu_millicores, contribution.memory_bytes)
+        else {
             return 0;
         };
         let cost = self.processing.unwrap_or(Duration::from_millis(50));
@@ -197,7 +198,7 @@ impl Fetchers for Team {
                     .lock()
                     .unwrap()
                     .candidates(ROLE)
-                    .any(|c| willing(&c.offer) && eligible(&c.addr.id))
+                    .any(|c| willing(&c.contribution) && eligible(&c.addr.id))
             {
                 load.waiting.insert(self.id);
             }
@@ -212,7 +213,9 @@ impl Fetchers for Team {
             .unwrap()
             .candidates(ROLE)
             .filter(|c| {
-                c.addr.id != service.endpoint.id() && willing(&c.offer) && eligible(&c.addr.id)
+                c.addr.id != service.endpoint.id()
+                    && willing(&c.contribution)
+                    && eligible(&c.addr.id)
             })
             .filter(|c| {
                 let occupied = load.active.contains_key(&c.addr.id);
@@ -315,8 +318,8 @@ impl Replication {
         })
     }
 
-    fn capacity(&self) -> Offer {
-        self.local_offer(&Limits::read(&self.dir), None)
+    fn capacity(&self) -> Contribution {
+        self.local_contribution(&Limits::read(&self.dir), None)
     }
 
     fn can_help(&self) -> bool {
@@ -484,7 +487,7 @@ mod tests {
     #[test]
     fn slow_processing_reduces_admission_even_with_spare_memory() {
         let mut load = Load::default();
-        let mut resources = Offer::default();
+        let mut resources = Contribution::default();
         assert_eq!(load.capacity(&resources), 0);
         resources.memory_bytes = Some(30 * REPORT_MEMORY);
         assert_eq!(load.capacity(&resources), 0);

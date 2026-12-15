@@ -210,8 +210,8 @@ where
             _ = &mut catch_up => unreachable!(),
             result = &mut exchange => {
                 fatal_error = Some(match result {
-                    Err(error) => format!("offer exchange stopped: {error}"),
-                    Ok(()) => "offer exchange stopped".into(),
+                    Err(error) => format!("contribution exchange stopped: {error}"),
+                    Ok(()) => "contribution exchange stopped".into(),
                 });
                 break;
             }

@@ -229,10 +229,10 @@ impl Replication {
         report: &mut Report,
     ) -> Result<(Answer, Vec<Remote>, QueryStatus)> {
         let own = self.endpoint.id();
-        let offers = self.neighbours.lock().unwrap().offers();
-        let mut roots = self.offered_roots(&offers);
+        let contributions = self.neighbours.lock().unwrap().contributions();
+        let mut roots = self.index_roots(&contributions);
         if roots.keys().all(|id| *id == own)
-            && let Some(&contact) = offers.keys().find(|id| **id != own)
+            && let Some(&contact) = contributions.keys().find(|id| **id != own)
         {
             roots.insert(contact, contact.into());
         }
@@ -433,14 +433,17 @@ impl Replication {
     }
 
     pub(super) fn worker_limits(&self) -> Result<QueryLimits> {
-        let offer = Limits::read(&self.dir)
+        let contribution = Limits::read(&self.dir)
             .map_err(anyhow::Error::msg)?
             .after_storing(self.used());
-        ensure!(offer.allows_capture(SQL, MIN_MEMORY));
+        ensure!(contribution.allows_capture(SQL, MIN_MEMORY));
         let mut limits = QueryLimits::of_this_machine().map_err(anyhow::Error::msg)?;
-        limits.memory = limits.memory.min(offer.memory_allowance() as usize) / stats::CAPACITY;
-        limits.scratch =
-            limits.scratch.min(offer.space(&self.dir).unwrap_or(0)) / stats::CAPACITY as u64;
+        limits.memory =
+            limits.memory.min(contribution.memory_allowance() as usize) / stats::CAPACITY;
+        limits.scratch = limits
+            .scratch
+            .min(contribution.space(&self.dir).unwrap_or(0))
+            / stats::CAPACITY as u64;
         #[cfg(test)]
         {
             limits.time = limits.time.min(std::time::Duration::from_millis(

@@ -11,12 +11,12 @@ const SQL: &str = "SELECT c.capture_id,c.url,c.observed_at,c.http_status,c.peer,
 const ROLES: &[&str] = &[INDEX, parsed::SQL];
 
 fn settings(peer: &Peer, json: &str) -> Result<()> {
-    fs::write(peer.dir.path().join("offer.json"), json)?;
+    fs::write(peer.dir.path().join("contribution.json"), json)?;
     Ok(())
 }
 
 fn attach(peer: &Peer) -> Result<Arc<CrawlStore>> {
-    settings(peer, r#"{"offered_roles":["storage:index","compute:sql"]}"#)?;
+    settings(peer, r#"{"roles":["storage:index","compute:sql"]}"#)?;
     peer.attach()
 }
 
@@ -105,15 +105,15 @@ async fn a_sealed_update_only_sends_missing_blobs_and_survives_an_offline_restar
     seal(&a, &writer, u64::MAX, u64::MAX).await?;
     let alone = a.service.maintain_parts(&BTreeMap::new(), 0).await?;
     assert_eq!((alone.local_captures, alone.under_replicated), (2, 1));
-    let offers = [b.offer(ROLES)].into();
-    let initial = a.service.maintain_parts(&offers, 1).await?;
+    let contributions = [b.contribution(ROLES)].into();
+    let initial = a.service.maintain_parts(&contributions, 1).await?;
     assert_eq!(
         (initial.protected, initial.ready_copies),
         (1, 2),
         "{initial:?}"
     );
-    settings(&b, r#"{"offered_roles":["storage:index"]}"#)?;
-    let withdrawn = a.service.maintain_parts(&offers, 1).await?;
+    settings(&b, r#"{"roles":["storage:index"]}"#)?;
+    let withdrawn = a.service.maintain_parts(&contributions, 1).await?;
     assert_eq!(
         (
             withdrawn.confirmed_copies,
@@ -123,7 +123,7 @@ async fn a_sealed_update_only_sends_missing_blobs_and_survives_an_offline_restar
         ),
         (2, 2, 1, 1)
     );
-    settings(&b, r#"{"offered_roles":["storage:index","compute:sql"]}"#)?;
+    settings(&b, r#"{"roles":["storage:index","compute:sql"]}"#)?;
     let before = rows(query(&a, &writer, SQL).await).await;
     assert_eq!(before.len(), 2);
     assert_eq!(rows(query(&b, &reader, SQL).await).await, before);
@@ -152,26 +152,26 @@ async fn a_sealed_update_only_sends_missing_blobs_and_survives_an_offline_restar
     add_capture(&writer, 3)?;
     seal(&a, &writer, u64::MAX, u64::MAX).await?;
     for limits in [
-        r#"{"offered_roles":["storage:index"]}"#,
-        r#"{"offered_roles":["compute:sql"]}"#,
+        r#"{"roles":["storage:index"]}"#,
+        r#"{"roles":["compute:sql"]}"#,
         r#"{"cpu_millicores":0}"#,
         r#"{"memory_bytes":1}"#,
         r#"{"disk_bytes":1}"#,
     ] {
         settings(&b, limits)?;
-        let failed = a.service.maintain_parts(&offers, 2).await?;
+        let failed = a.service.maintain_parts(&contributions, 2).await?;
         assert_eq!((failed.protected, failed.under_replicated), (0, 1));
         assert_eq!(rows(query(&b, &reader, SQL).await).await, before);
         assert_eq!(b.service.used(), used);
     }
-    settings(&b, r#"{"offered_roles":["storage:index","compute:sql"]}"#)?;
+    settings(&b, r#"{"roles":["storage:index","compute:sql"]}"#)?;
     b.service.unreachable.lock().unwrap().insert(a.id());
     let retired = b.service.maintain_parts(&BTreeMap::new(), 2).await?;
     b.service.unreachable.lock().unwrap().clear();
     assert_eq!((retired.unknown, retired.ready_copies), (1, 0));
     b.service.copies.manifests.store(0, Ordering::Relaxed);
     b.service.lose_acceptance.store(true, Ordering::Relaxed);
-    let confirmed = a.service.maintain_parts(&offers, 3).await?;
+    let confirmed = a.service.maintain_parts(&contributions, 3).await?;
     assert_eq!(confirmed.protected, 1, "{confirmed:?}");
     let update = b.service.copies.payload.swap(0, Ordering::Relaxed);
     let current = Catalog::read(&folder)?;
@@ -224,14 +224,17 @@ async fn a_query_keeps_its_old_files_through_interruption_compaction_and_a_split
     let b = Peer::new(&net, &lookup).await;
     let writer = attach(&a)?;
     let reader = attach(&b)?;
-    let offers = [b.offer(ROLES)].into();
+    let contributions = [b.contribution(ROLES)].into();
     a.service
         .routes([(b.id(), b.service.endpoint.addr())].into())?;
     b.service
         .routes([(a.id(), a.service.endpoint.addr())].into())?;
     add_capture(&writer, 1)?;
     seal(&a, &writer, u64::MAX, u64::MAX).await?;
-    assert_eq!(a.service.maintain_parts(&offers, 0).await?.protected, 1);
+    assert_eq!(
+        a.service.maintain_parts(&contributions, 0).await?.protected,
+        1
+    );
     let selection = Selection::Site(SITE.into());
     for peer in [&a, &b] {
         peer.service
@@ -248,14 +251,14 @@ async fn a_query_keeps_its_old_files_through_interruption_compaction_and_a_split
     let dir = folder(&b)?;
     let old = Catalog::read(&dir)?.blobs().next().unwrap().path(&dir);
     add_capture(&writer, 2)?;
-    let pending = a.service.maintain_parts(&offers, 1).await?;
+    let pending = a.service.maintain_parts(&contributions, 1).await?;
     assert_eq!(pending.open_captures, 1);
     let live = a.service.parsed(selection.clone(), true).await?;
     assert_eq!(live.views[0].committed, 2);
     assert_eq!(live.views[0].sealed.as_ref().unwrap().captures, 1);
     seal(&a, &writer, 1, u64::MAX).await?;
     b.service.copies.interrupt.store(true, Ordering::Relaxed);
-    let interrupted = a.service.maintain_parts(&offers, 2).await?;
+    let interrupted = a.service.maintain_parts(&contributions, 2).await?;
     assert_eq!(interrupted.under_replicated, 1);
     b.service.unreachable.lock().unwrap().insert(a.id());
     assert_eq!(
@@ -272,7 +275,10 @@ async fn a_query_keeps_its_old_files_through_interruption_compaction_and_a_split
     b.service.unreachable.lock().unwrap().clear();
     let pause = reader.readers().pause();
     let running = query(&b, &reader, SQL).await;
-    assert_eq!(a.service.maintain_parts(&offers, 3).await?.protected, 1);
+    assert_eq!(
+        a.service.maintain_parts(&contributions, 3).await?.protected,
+        1
+    );
     assert!(
         owc_store::snapshot(&b.service.dir)?[0].ranges[0]
             .iter()
@@ -319,9 +325,12 @@ async fn a_query_keeps_its_old_files_through_interruption_compaction_and_a_split
         partial.views[0].partial.as_ref().unwrap()[&c.id().to_string()].len(),
         1
     );
-    let split = a.service.maintain_parts(&offers, 4).await?;
+    let split = a.service.maintain_parts(&contributions, 4).await?;
     assert_eq!(split.under_replicated, 2, "{split:?}");
-    assert_eq!(a.service.maintain_parts(&offers, 5).await?.protected, 3);
+    assert_eq!(
+        a.service.maintain_parts(&contributions, 5).await?.protected,
+        3
+    );
     assert!(old.exists());
     drop(pause);
     assert_eq!(rows(running).await, saved);
@@ -360,7 +369,10 @@ async fn a_query_keeps_its_old_files_through_interruption_compaction_and_a_split
     let plan = b.service.parsed(selection, true).await?;
     assert!(plan.incomplete && plan.views.is_empty());
     b.service.copies.payload.store(0, Ordering::Relaxed);
-    assert_eq!(a.service.maintain_parts(&offers, 6).await?.protected, 3);
+    assert_eq!(
+        a.service.maintain_parts(&contributions, 6).await?.protected,
+        3
+    );
     assert_eq!(problems()?, []);
     assert_eq!(
         b.service.copies.payload.load(Ordering::Relaxed),
@@ -386,13 +398,21 @@ async fn the_surviving_sql_holder_waits_through_grace_and_repairs_without_the_wr
     add_capture(&writer, 1)?;
     seal(&a, &writer, u64::MAX, u64::MAX).await?;
     let expected = rows(query(&a, &writer, SQL).await).await;
-    let offers = [b.offer(ROLES), c.offer(ROLES), d.offer(&[INDEX, ARCHIVE])].into();
+    let contributions = [
+        b.contribution(ROLES),
+        c.contribution(ROLES),
+        d.contribution(&[INDEX, ARCHIVE]),
+    ]
+    .into();
     a.service.reliable.lock().unwrap().insert(b.id());
-    assert_eq!(a.service.maintain_parts(&offers, 0).await?.protected, 1);
+    assert_eq!(
+        a.service.maintain_parts(&contributions, 0).await?.protected,
+        1
+    );
     assert!(sealed::folders(c.dir.path(), false)?.is_empty());
     assert!(sealed::folders(d.dir.path(), false)?.is_empty());
     b.service.unreachable.lock().unwrap().insert(a.id());
-    let absent = b.service.maintain_parts(&offers, 1).await?;
+    let absent = b.service.maintain_parts(&contributions, 1).await?;
     assert_eq!(
         (
             absent.confirmed_copies,
@@ -402,12 +422,18 @@ async fn the_surviving_sql_holder_waits_through_grace_and_repairs_without_the_wr
         (2, 1, 1)
     );
     b.service.unreachable.lock().unwrap().clear();
-    assert_eq!(b.service.maintain_parts(&offers, 86400).await?.protected, 1);
+    assert_eq!(
+        b.service
+            .maintain_parts(&contributions, 86400)
+            .await?
+            .protected,
+        1
+    );
     a.router.shutdown().await?;
     b.service.unreachable.lock().unwrap().insert(a.id());
     assert_eq!(
         b.service
-            .maintain_parts(&offers, 86401)
+            .maintain_parts(&contributions, 86401)
             .await?
             .offline_copies,
         1
@@ -418,18 +444,24 @@ async fn the_surviving_sql_holder_waits_through_grace_and_repairs_without_the_wr
     b.service.unreachable.lock().unwrap().insert(a.id());
     assert_eq!(
         b.service
-            .maintain_parts(&offers, 172800)
+            .maintain_parts(&contributions, 172800)
             .await?
             .under_replicated,
         1
     );
     assert!(sealed::folders(c.dir.path(), false)?.is_empty());
     assert_eq!(
-        b.service.maintain_parts(&offers, 172801).await?.protected,
+        b.service
+            .maintain_parts(&contributions, 172801)
+            .await?
+            .protected,
         1
     );
     assert_eq!(rows(query(&c, &spare, SQL).await).await, expected);
-    assert_eq!(c.service.maintain(&offers, 172802).await?.protected, 0);
+    assert_eq!(
+        c.service.maintain(&contributions, 172802).await?.protected,
+        0
+    );
     assert!(disk::inventory(&c.service.dir)?.is_empty());
     Ok(())
 }
@@ -445,7 +477,7 @@ async fn a_late_limit_change_prevents_confirmation_and_retired_copies_stay_retir
     let reader = attach(&b)?;
     add_capture(&writer, 1)?;
     seal(&a, &writer, u64::MAX, u64::MAX).await?;
-    let offers = [b.offer(ROLES)].into();
+    let contributions = [b.contribution(ROLES)].into();
     let gate = b.service.reply_gate.lock().await;
     let revoke = async {
         timeout(Duration::from_secs(10), b.service.reached_gate.notified()).await?;
@@ -453,12 +485,15 @@ async fn a_late_limit_change_prevents_confirmation_and_retired_copies_stay_retir
         drop(gate);
         Ok::<_, anyhow::Error>(())
     };
-    let (status, ()) = tokio::try_join!(a.service.maintain_parts(&offers, 0), revoke)?;
+    let (status, ()) = tokio::try_join!(a.service.maintain_parts(&contributions, 0), revoke)?;
     assert_eq!(status.under_replicated, 1);
     assert_eq!(b.service.used(), 0);
     assert!(owc_store::snapshot(b.dir.path())?.is_empty());
     settings(&b, "{}")?;
-    assert_eq!(a.service.maintain_parts(&offers, 1).await?.protected, 1);
+    assert_eq!(
+        a.service.maintain_parts(&contributions, 1).await?.protected,
+        1
+    );
     add_capture(&writer, 2)?;
     seal(&a, &writer, u64::MAX, u64::MAX).await?;
     assert_eq!(
@@ -468,7 +503,7 @@ async fn a_late_limit_change_prevents_confirmation_and_retired_copies_stay_retir
             .under_replicated,
         1
     );
-    let spare = [c.offer(ROLES)].into();
+    let spare = [c.contribution(ROLES)].into();
     assert_eq!(b.service.maintain_parts(&spare, 3).await?.unknown, 1);
     drop(reader);
     a.router.shutdown().await?;
@@ -496,7 +531,7 @@ async fn a_sealed_heading_waits_for_the_same_captures_links_before_becoming_visi
     let b = Peer::new(&net, &lookup).await;
     let writer = attach(&a)?;
     let reader = attach(&b)?;
-    let offers = [b.offer(ROLES)].into();
+    let contributions = [b.contribution(ROLES)].into();
     let at = |minute| {
         build(
             &a,
@@ -517,7 +552,7 @@ async fn a_sealed_heading_waits_for_the_same_captures_links_before_becoming_visi
         s.record_response(&Part::whole_site(SITE), record, Some(page), Some(page))
     })?;
     at(14).await?;
-    let open = a.service.maintain_parts(&offers, 14).await?;
+    let open = a.service.maintain_parts(&contributions, 14).await?;
     assert_eq!((open.open_captures, open.local_captures), (2, 0));
     assert!(sealed::folders(b.dir.path(), false)?.is_empty());
     let full = rows(query(&a, &writer, SQL).await).await;
@@ -529,7 +564,7 @@ async fn a_sealed_heading_waits_for_the_same_captures_links_before_becoming_visi
         1
     );
     at(15).await?;
-    let mixed = a.service.maintain_parts(&offers, 15).await?;
+    let mixed = a.service.maintain_parts(&contributions, 15).await?;
     assert_eq!((mixed.protected, mixed.open_captures), (1, 1));
     assert_eq!(rows(query(&b, &reader, SQL).await).await, full[..1]);
     assert_eq!(
@@ -545,7 +580,7 @@ async fn a_sealed_heading_waits_for_the_same_captures_links_before_becoming_visi
     assert!(plan.incomplete);
     assert_eq!((plan.views[0].parsed, plan.views[0].committed), (1, 2));
     at(29).await?;
-    let done = a.service.maintain_parts(&offers, 29).await?;
+    let done = a.service.maintain_parts(&contributions, 29).await?;
     assert_eq!((done.protected, done.open_captures), (1, 0));
     assert_eq!(rows(query(&b, &reader, SQL).await).await, full);
     assert_eq!(
@@ -569,8 +604,11 @@ async fn a_staged_child_does_not_block_repair_when_its_sibling_will_not_fit() ->
     let spare = attach(&c)?;
     add_capture(&writer, 1)?;
     seal(&a, &writer, u64::MAX, u64::MAX).await?;
-    let offers = [b.offer(ROLES)].into();
-    assert_eq!(a.service.maintain_parts(&offers, 0).await?.protected, 1);
+    let contributions = [b.contribution(ROLES)].into();
+    assert_eq!(
+        a.service.maintain_parts(&contributions, 0).await?.protected,
+        1
+    );
     add_capture(&writer, 2)?;
     seal(&a, &writer, 1, 1).await?;
     assert_eq!(
@@ -593,8 +631,8 @@ async fn a_staged_child_does_not_block_repair_when_its_sibling_will_not_fit() ->
     assert!(matches!(reply, Reply::Staged { fresh: true }));
     let cap = b.service.used() + folder.join("current").metadata()?.len();
     settings(&b, &format!(r#"{{"disk_bytes":{cap}}}"#))?;
-    let offers = [b.offer(ROLES), c.offer(ROLES)].into();
-    let status = a.service.maintain_parts(&offers, 2).await?;
+    let contributions = [b.contribution(ROLES), c.contribution(ROLES)].into();
+    let status = a.service.maintain_parts(&contributions, 2).await?;
     assert_eq!(status.protected, 2, "{status:?}");
     assert_eq!(rows(query(&b, &reader, SQL).await).await.len(), 1);
     assert_eq!(
@@ -618,14 +656,23 @@ async fn a_returning_holder_reports_the_gap_then_catches_up_from_the_new_holder(
     let _spare = attach(&c)?;
     add_capture(&writer, 1)?;
     seal(&a, &writer, u64::MAX, u64::MAX).await?;
-    let offers = [b.offer(ROLES)].into();
-    assert_eq!(a.service.maintain_parts(&offers, 0).await?.protected, 1);
+    let contributions = [b.contribution(ROLES)].into();
+    assert_eq!(
+        a.service.maintain_parts(&contributions, 0).await?.protected,
+        1
+    );
     add_capture(&writer, 2)?;
     seal(&a, &writer, u64::MAX, u64::MAX).await?;
     let expected = rows(query(&a, &writer, SQL).await).await;
-    let offers = [c.offer(ROLES)].into();
-    assert_eq!(a.service.maintain_parts(&offers, 1).await?.protected, 1);
-    assert_eq!(b.service.maintain_parts(&offers, 2).await?.unknown, 1);
+    let contributions = [c.contribution(ROLES)].into();
+    assert_eq!(
+        a.service.maintain_parts(&contributions, 1).await?.protected,
+        1
+    );
+    assert_eq!(
+        b.service.maintain_parts(&contributions, 2).await?.unknown,
+        1
+    );
     a.router.shutdown().await?;
     drop(reader);
     let b = b.restart(&net, &lookup).await;
@@ -669,9 +716,9 @@ async fn a_returning_holder_reports_the_gap_then_catches_up_from_the_new_holder(
         .await?;
     assert!(matches!(reply, Reply::State(s) if !s.stored));
     fs::rename(missing, file)?;
-    b.service.maintain_parts(&offers, 3).await?;
+    b.service.maintain_parts(&contributions, 3).await?;
     assert_eq!(rows(query(&b, &reader, SQL).await).await, expected);
-    let status = b.service.maintain_parts(&offers, 4).await?;
+    let status = b.service.maintain_parts(&contributions, 4).await?;
     assert_eq!((status.unknown, status.protected), (0, 1));
     b.service
         .publish_parsed(&mut parsed::Publications::default())
@@ -696,8 +743,11 @@ async fn a_false_supersession_cannot_stop_a_healthy_holder_repairing_a_shortfall
     let spare = attach(&c)?;
     add_capture(&writer, 1)?;
     seal(&a, &writer, u64::MAX, u64::MAX).await?;
-    let offers = [b.offer(ROLES)].into();
-    assert_eq!(a.service.maintain_parts(&offers, 0).await?.protected, 1);
+    let contributions = [b.contribution(ROLES)].into();
+    assert_eq!(
+        a.service.maintain_parts(&contributions, 0).await?.protected,
+        1
+    );
     let folder = folder(&b)?;
     let mut catalog = Catalog::read(&folder)?;
     let entry = &mut catalog.active[0];
@@ -706,8 +756,8 @@ async fn a_false_supersession_cannot_stop_a_healthy_holder_repairing_a_shortfall
     proof["seal"]["generation"] = entry.generation.into();
     entry.proof = serde_json::to_vec(&proof)?.into();
     catalog.publish(&folder)?;
-    let offers = [b.offer(ROLES), c.offer(ROLES)].into();
-    let status = a.service.maintain_parts(&offers, 1).await?;
+    let contributions = [b.contribution(ROLES), c.contribution(ROLES)].into();
+    let status = a.service.maintain_parts(&contributions, 1).await?;
     assert_eq!((status.unknown, status.protected), (0, 1));
     assert_eq!(rows(query(&c, &spare, SQL).await).await.len(), 1);
     Ok(())
@@ -721,10 +771,13 @@ async fn an_open_only_split_child_does_not_hold_a_sealed_sibling_hostage() -> Re
     let b = Peer::new(&net, &lookup).await;
     let writer = attach(&a)?;
     let reader = attach(&b)?;
-    let offers = [b.offer(ROLES)].into();
+    let contributions = [b.contribution(ROLES)].into();
     add_capture(&writer, 1)?;
     seal(&a, &writer, u64::MAX, u64::MAX).await?;
-    assert_eq!(a.service.maintain_parts(&offers, 0).await?.protected, 1);
+    assert_eq!(
+        a.service.maintain_parts(&contributions, 0).await?.protected,
+        1
+    );
     let folder = folder(&b)?;
     let parent = Catalog::read(&folder)?.active[0].view.range.id;
     add_capture(&writer, 2)?;
@@ -738,7 +791,7 @@ async fn an_open_only_split_child_does_not_hold_a_sealed_sibling_hostage() -> Re
     )
     .await?;
     assert_eq!(owc_store::snapshot(&a.service.dir)?[0].ranges.len(), 2);
-    let status = a.service.maintain_parts(&offers, 1).await?;
+    let status = a.service.maintain_parts(&contributions, 1).await?;
     assert_eq!(
         (status.open_captures, status.protected),
         (1, 1),
@@ -749,8 +802,11 @@ async fn an_open_only_split_child_does_not_hold_a_sealed_sibling_hostage() -> Re
     assert_ne!(split.active[0].view.range.id, parent);
     assert_eq!(rows(query(&b, &reader, SQL).await).await.len(), 1);
     seal(&a, &writer, u64::MAX, u64::MAX).await?;
-    a.service.maintain_parts(&offers, 2).await?;
-    assert_eq!(a.service.maintain_parts(&offers, 3).await?.protected, 2);
+    a.service.maintain_parts(&contributions, 2).await?;
+    assert_eq!(
+        a.service.maintain_parts(&contributions, 3).await?.protected,
+        2
+    );
     assert_eq!(
         rows(query(&b, &reader, SQL).await).await,
         rows(query(&a, &writer, SQL).await).await
@@ -767,11 +823,14 @@ async fn a_capped_export_keeps_protecting_the_last_seal_and_reuses_unchanged_ran
     let b = Peer::new(&net, &lookup).await;
     let writer = attach(&a)?;
     let reader = attach(&b)?;
-    let offers = [b.offer(ROLES)].into();
+    let contributions = [b.contribution(ROLES)].into();
     add_capture(&writer, 1)?;
     add_capture(&writer, 2)?;
     seal(&a, &writer, 1, 1).await?;
-    assert_eq!(a.service.maintain_parts(&offers, 0).await?.protected, 2);
+    assert_eq!(
+        a.service.maintain_parts(&contributions, 0).await?.protected,
+        2
+    );
     let outgoing = sealed::folders(a.dir.path(), true)?.remove(0);
     let old = Catalog::read(&outgoing)?;
     let untouched = old.active[0].view.blobs[0].path(&outgoing);
@@ -781,7 +840,7 @@ async fn a_capped_export_keeps_protecting_the_last_seal_and_reuses_unchanged_ran
     seal(&a, &writer, u64::MAX, u64::MAX).await?;
     for limits in [r#"{"disk_bytes":1}"#, r#"{"memory_bytes":16}"#] {
         settings(&a, limits)?;
-        let status = a.service.maintain_parts(&offers, 1).await?;
+        let status = a.service.maintain_parts(&contributions, 1).await?;
         assert_eq!(
             (status.protected, status.unknown, status.open_captures),
             (2, 1, 1),
@@ -793,8 +852,11 @@ async fn a_capped_export_keeps_protecting_the_last_seal_and_reuses_unchanged_ran
     }
     assert_eq!(b.service.copies.verifications.swap(0, Ordering::Relaxed), 2);
     settings(&a, "{}")?;
-    a.service.maintain_parts(&offers, 2).await?;
-    assert_eq!(a.service.maintain_parts(&offers, 3).await?.protected, 2);
+    a.service.maintain_parts(&contributions, 2).await?;
+    assert_eq!(
+        a.service.maintain_parts(&contributions, 3).await?.protected,
+        2
+    );
     assert_eq!(b.service.copies.verifications.load(Ordering::Relaxed), 1);
     assert_eq!(disk::Stamp::read(&untouched)?, stamp);
     assert_eq!(
@@ -817,7 +879,7 @@ async fn an_upgrade_accounts_for_old_copies_but_only_reclaims_replaced_writer_fi
     seal(&a, &writer, u64::MAX, u64::MAX).await?;
     assert_eq!(
         a.service
-            .maintain_parts(&[b.offer(ROLES)].into(), 0)
+            .maintain_parts(&[b.contribution(ROLES)].into(), 0)
             .await?
             .protected,
         1
@@ -903,10 +965,15 @@ async fn sealed_warc_checks_confirm_only_the_ids_in_each_surviving_parsed_copy()
         routes.insert(holder.id(), holder.service.endpoint.addr());
     }
     origin.router.shutdown().await?;
-    settings(&archive, r#"{"offered_roles":["storage:archive"]}"#)?;
+    settings(&archive, r#"{"roles":["storage:archive"]}"#)?;
     archive.service.routes(routes)?;
-    let (id, offer) = first.offer(ROLES);
-    archive.service.neighbours.lock().unwrap().offer(id, offer);
+    let (id, contribution) = first.contribution(ROLES);
+    archive
+        .service
+        .neighbours
+        .lock()
+        .unwrap()
+        .set_contribution(id, contribution);
     let logs = owc_logs::Logs::default();
     settings(&first, "{}")?;
     let local = first.service.check_segment(segment, &logs).await?;
@@ -948,9 +1015,9 @@ async fn archive_and_parsed_copies_prefer_another_fleet_but_do_not_require_it() 
         let _same = attach(&same)?;
         let _other = attach(&other)?;
         let roles = &[INDEX, parsed::SQL, ARCHIVE];
-        let mut offers = BTreeMap::from([a.offer(roles), same.offer(roles)]);
+        let mut contributions = BTreeMap::from([a.contribution(roles), same.contribution(roles)]);
         if diverse {
-            offers.extend([other.offer(roles)]);
+            contributions.extend([other.contribution(roles)]);
         }
         for peer in [&a, &same, &other] {
             settings(peer, "{}")?;
@@ -961,9 +1028,12 @@ async fn archive_and_parsed_copies_prefer_another_fleet_but_do_not_require_it() 
         add_capture(&writer, 1)?;
         writer.with_store(|s| s.seal())?;
         seal(&a, &writer, u64::MAX, u64::MAX).await?;
-        assert_eq!(a.service.maintain(&offers, 0).await?.protected, 1);
+        assert_eq!(a.service.maintain(&contributions, 0).await?.protected, 1);
         a.service.reliable.lock().unwrap().clear();
-        assert_eq!(a.service.maintain_parts(&offers, 0).await?.protected, 1);
+        assert_eq!(
+            a.service.maintain_parts(&contributions, 0).await?.protected,
+            1
+        );
         for (peer, copies) in [
             (&same, usize::from(!diverse)),
             (&other, usize::from(diverse)),

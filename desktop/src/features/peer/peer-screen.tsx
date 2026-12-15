@@ -1,6 +1,7 @@
+import { Invitations } from "@/features/network/invitations";
 import { EmptyState, PropertyList, Screen } from "@/components/layout/screen";
 import { Button } from "@/components/ui/button";
-import type { Offer } from "@/lib/control";
+import type { Contribution } from "@/lib/control";
 import { copyText } from "@/lib/native";
 import { useContext, useState } from "react";
 import { RunPeerAction } from "./peer-action";
@@ -41,6 +42,7 @@ export function PeerScreen() {
               <Button variant="outline" onClick={() => select("stop")}>Stop peer</Button>
             </>}
           </div>
+          <Invitations ssh={status.data?.ssh ?? null} />
           <h2 className="font-medium">Known peers</h2>
           {Object.entries(peer.fleetIds).map(([id, fleet]) => (
             <div key={id} className="break-all select-text">
@@ -48,13 +50,13 @@ export function PeerScreen() {
               <p>Fleet <span className="font-mono">{fleet}</span>{fleet === peer.fleetId && " (this peer’s fleet)"}</p>
             </div>
           ))}
-          <h2 className="font-medium">This peer offers</h2>
-          <Resources offer={peer.offer} />
+          <h2 className="font-medium">This peer’s contribution</h2>
+          <Resources contribution={peer.contribution} />
           <h2 className="font-medium">Direct neighbours ({Object.keys(peer.neighbours).length})</h2>
-          {Object.entries(peer.neighbours).map(([id, offer]) => (
+          {Object.entries(peer.neighbours).map(([id, contribution]) => (
             <div className="space-y-2" key={id}>
               <p className="font-mono break-all select-text">{id}</p>
-              {offer ? <Resources offer={offer} /> : <p>No current offer</p>}
+              {contribution ? <Resources contribution={contribution} /> : <p>No current contribution</p>}
             </div>
           ))}
         </div>
@@ -63,18 +65,18 @@ export function PeerScreen() {
   );
 }
 
-function Resources({ offer }: { offer: Offer }) {
+function Resources({ contribution }: { contribution: Contribution }) {
   const amount = (n: number | null, unit: string) => n === null ? "Unknown" : `${n.toLocaleString()} ${unit}`;
   return (
     <PropertyList
       rows={[
-        ["Roles", offer.offered_roles.join(", ") || "None"],
-        ["CPU", amount(offer.cpu_millicores, "millicores")],
-        ["Memory", amount(offer.memory_bytes, "bytes")],
-        ["Disk", amount(offer.disk_bytes, "bytes")],
-        ["Inbound", amount(offer.inbound_bytes_per_second, "bytes/s")],
-        ["Outbound", amount(offer.outbound_bytes_per_second, "bytes/s")],
-        ["IP country (hint)", offer.ip_country ?? "Unknown"],
+        ["Roles", contribution.roles.join(", ") || "None"],
+        ["CPU", amount(contribution.cpu_millicores, "millicores")],
+        ["Memory", amount(contribution.memory_bytes, "bytes")],
+        ["Disk", amount(contribution.disk_bytes, "bytes")],
+        ["Inbound", amount(contribution.inbound_bytes_per_second, "bytes/s")],
+        ["Outbound", amount(contribution.outbound_bytes_per_second, "bytes/s")],
+        ["IP country (hint)", contribution.ip_country ?? "Unknown"],
       ]}
     />
   );

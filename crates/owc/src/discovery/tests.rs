@@ -7,16 +7,16 @@ use tokio::time::timeout;
 use super::*;
 
 #[test]
-fn only_valid_neighbour_sends_renew_a_single_offer_for_180_seconds() {
+fn only_valid_neighbour_sends_renew_a_single_contribution_for_180_seconds() {
     let now = Instant::now();
     let at = |secs| now + Duration::from_secs(secs);
     let peer = SecretKey::generate().public();
     let id = peer.to_string();
-    let offer = Offer {
+    let contribution = Contribution {
         cpu_millicores: Some(1000),
         ..Default::default()
     };
-    let bytes = offer::encode(&offer);
+    let bytes = contribution::encode(&contribution);
     let mut peers = Neighbours::default();
     peers.receive(peer, DeliveryScope::Neighbors, &bytes, now);
     assert!(peers.current(now).is_empty());
@@ -27,7 +27,7 @@ fn only_valid_neighbour_sends_renew_a_single_offer_for_180_seconds() {
         }
         peers.receive(peer, DeliveryScope::Neighbors, &bytes, at(t));
         assert_eq!(peers.current(at(t)).len(), 1);
-        assert_eq!(peers.current(at(t))[&id], Some(offer.clone()));
+        assert_eq!(peers.current(at(t))[&id], Some(contribution.clone()));
     }
     peers.receive(peer, DeliveryScope::Swarm(1), &bytes, at(230));
     peers.receive(peer, DeliveryScope::Swarm(0), &bytes, at(250));
@@ -35,7 +35,7 @@ fn only_valid_neighbour_sends_renew_a_single_offer_for_180_seconds() {
     assert!(peers.current(at(359))[&id].is_some());
     assert!(peers.current(at(360))[&id].is_none());
     peers.receive(peer, DeliveryScope::Neighbors, &bytes, at(361));
-    assert_eq!(peers.current(at(361))[&id], Some(offer));
+    assert_eq!(peers.current(at(361))[&id], Some(contribution));
 }
 
 #[tokio::test]
@@ -81,7 +81,7 @@ impl EndpointHooks for Only {
 }
 
 #[tokio::test]
-async fn a_third_endpoint_sees_the_middle_peer_but_not_the_offer_beyond_it() {
+async fn a_third_endpoint_sees_the_middle_peer_but_not_the_contribution_beyond_it() {
     timeout(Duration::from_secs(20), async {
         let dir = tempfile::tempdir().unwrap();
         let leaf_dir = tempfile::tempdir().unwrap();
@@ -100,14 +100,14 @@ async fn a_third_endpoint_sees_the_middle_peer_but_not_the_offer_beyond_it() {
         let observer_dir = tempfile::tempdir().unwrap();
         let observer = Discovery::with_builder(
             observer_dir.path(),
-            Network::join(&hub.invite()).unwrap(),
+            Network::join(&hub.invite()).unwrap().network,
             neighbour(),
         )
         .await
         .unwrap();
         let observer_id = observer.router.endpoint().id();
         let gossip = &observer.gossip;
-        let invite = Network::join(&hub.invite()).unwrap();
+        let invite = Network::join(&hub.invite()).unwrap().network;
         assert_eq!(
             serde_json::to_value(&invite).unwrap(),
             serde_json::json!({
@@ -132,17 +132,17 @@ async fn a_third_endpoint_sees_the_middle_peer_but_not_the_offer_beyond_it() {
                 .subscribe_and_join(unrelated, vec![middle])
                 .await
                 .unwrap();
-            let fake = Offer {
+            let fake = Contribution {
                 cpu_millicores: Some(13),
                 ..Default::default()
             };
             outside
-                .broadcast_neighbors(offer::encode(&fake).into())
+                .broadcast_neighbors(contribution::encode(&fake).into())
                 .await
                 .unwrap();
             while !matches!(other.next().await.unwrap().unwrap(), Event::Received(_)) {}
             std::fs::write(
-                leaf_dir.path().join("offer.json"),
+                leaf_dir.path().join("contribution.json"),
                 r#"{"cpu_millicores":7}"#,
             )
             .unwrap();
@@ -152,23 +152,27 @@ async fn a_third_endpoint_sees_the_middle_peer_but_not_the_offer_beyond_it() {
                     .neighbours
                     .get(&edge_id)
                     .and_then(Option::as_ref)
-                    .is_some_and(|offer| offer.cpu_millicores == Some(7))
+                    .is_some_and(|contribution| contribution.cpu_millicores == Some(7))
                 {
                     assert_eq!(status.neighbours.get(&observer_id.to_string()), Some(&None));
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
-            std::fs::write(dir.path().join("offer.json"), r#"{"cpu_millicores":11}"#).unwrap();
+            std::fs::write(
+                dir.path().join("contribution.json"),
+                r#"{"cpu_millicores":11}"#,
+            )
+            .unwrap();
             loop {
                 match seen.next().await.unwrap().unwrap() {
                     Event::NeighborUp(id) => assert_eq!(id, middle),
                     Event::Received(message) => {
                         assert_eq!(message.scope, DeliveryScope::Neighbors);
                         assert_eq!(message.delivered_from, middle);
-                        let offer = offer::decode(&message.content).unwrap();
-                        assert!(!matches!(offer.cpu_millicores, Some(7 | 13)));
-                        if offer.cpu_millicores == Some(11) {
+                        let contribution = contribution::decode(&message.content).unwrap();
+                        assert!(!matches!(contribution.cpu_millicores, Some(7 | 13)));
+                        if contribution.cpu_millicores == Some(11) {
                             break;
                         }
                     }
@@ -262,7 +266,7 @@ async fn a_restart_after_a_hundred_contacts_dials_only_recent_peers_and_the_invi
 }
 
 #[tokio::test]
-async fn a_hundred_offers_need_no_dial_for_local_or_cached_space_and_one_lookup_otherwise() {
+async fn a_hundred_contributions_need_no_dial_for_local_or_cached_space_and_one_lookup_otherwise() {
     use owc_crawl::archival::Archival;
 
     let dir = tempfile::tempdir().unwrap();
@@ -274,11 +278,11 @@ async fn a_hundred_offers_need_no_dial_for_local_or_cached_space_and_one_lookup_
             .unwrap(),
     );
     let store = attach(&a, Store::open(dir.path()).unwrap());
-    let offer = |space| {
+    let contribution = |space| {
         Some((
             Instant::now(),
-            Offer {
-                offered_roles: vec!["storage:archive".into()],
+            Contribution {
+                roles: vec!["storage:archive".into()],
                 disk_bytes: Some(space),
                 ..Default::default()
             },
@@ -286,7 +290,7 @@ async fn a_hundred_offers_need_no_dial_for_local_or_cached_space_and_one_lookup_
     };
     let ids: Vec<_> = (0..100).map(|_| SecretKey::generate().public()).collect();
     for &id in &ids {
-        a.neighbours().direct.insert(id, offer(1));
+        a.neighbours().direct.insert(id, contribution(1));
     }
     let (_cancel, active) = tokio::sync::watch::channel(owc_crawl::Signal::Running);
     let crawl = async || {
@@ -318,17 +322,17 @@ async fn a_hundred_offers_need_no_dial_for_local_or_cached_space_and_one_lookup_
     local.await.unwrap();
     assert_eq!(store.with_store(|s| s.verify()).unwrap(), 1);
     assert!(dials.lock().unwrap().is_empty());
-    fs::write(dir.path().join("offer.json"), r#"{"disk_bytes":0}"#).unwrap();
-    a.neighbours().direct.insert(ids[75], offer(1 << 20));
+    fs::write(dir.path().join("contribution.json"), r#"{"disk_bytes":0}"#).unwrap();
+    a.neighbours().direct.insert(ids[75], contribution(1 << 20));
     assert_eq!(a.destination(8192).await, Some(ids[75].into()));
     assert!(dials.lock().unwrap().is_empty());
-    a.neighbours().direct.insert(ids[75], offer(1));
+    a.neighbours().direct.insert(ids[75], contribution(1));
     assert!(
         crawl()
             .await
             .unwrap_err()
             .to_string()
-            .contains("no peer offers")
+            .contains("no peer contributes")
     );
     assert_eq!(dials.lock().unwrap().len(), 1);
     assert_eq!(store.with_store(|s| s.verify()).unwrap(), 1);
@@ -378,7 +382,7 @@ async fn a_suggested_receiver_can_confirm_a_lost_reply_after_the_fetcher_restart
     let a_dir = tempfile::tempdir()?;
     let b_dir = tempfile::tempdir()?;
     for dir in [&hub_dir, &a_dir] {
-        fs::write(dir.path().join("offer.json"), r#"{"disk_bytes":0}"#)?;
+        fs::write(dir.path().join("contribution.json"), r#"{"disk_bytes":0}"#)?;
     }
     let hub = Discovery::with_builder(
         hub_dir.path(),
@@ -388,7 +392,7 @@ async fn a_suggested_receiver_can_confirm_a_lost_reply_after_the_fetcher_restart
     .await
     .unwrap();
     let invite = hub.invite();
-    let join = || Network::join(&invite).unwrap();
+    let join = || Network::join(&invite).unwrap().network;
     let b = Arc::new(
         Discovery::with_builder(b_dir.path(), join(), Endpoint::builder(presets::Minimal))
             .await
@@ -436,7 +440,7 @@ async fn a_suggested_receiver_can_confirm_a_lost_reply_after_the_fetcher_restart
         .insert(hub.router.endpoint().id(), None);
     hub.neighbours()
         .direct
-        .insert(receiver, Some((Instant::now(), b.status(0).offer)));
+        .insert(receiver, Some((Instant::now(), b.status(0).contribution)));
     let (_cancel, active) = tokio::sync::watch::channel(owc_crawl::Signal::Running);
     let server = test_server::TestServer::start().await;
     let request = CrawlRequest {
@@ -576,7 +580,7 @@ async fn a_cached_route_does_not_override_admission_and_an_isolated_peer_retries
     let other = start(unrelated.path()).await;
     let back = start(returning.path()).await;
     let id = back.router.endpoint().id();
-    let mut network = Network::join(&back.invite()).unwrap();
+    let mut network = Network::join(&back.invite()).unwrap().network;
     network.bootstrap = None;
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let peer = Discovery::with_builder(
@@ -602,10 +606,10 @@ async fn a_cached_route_does_not_override_admission_and_an_isolated_peer_retries
         tokio::select! {
             result = back.exchange(returning.path()) => panic!("returning peer exited: {result:?}"),
             _ = async {
-                while peer.neighbours().offers().is_empty() {
+                while peer.neighbours().contributions().is_empty() {
                     tokio::time::sleep(Duration::from_millis(10)).await;
                 }
-                assert_eq!(peer.neighbours().offers().keys().copied().collect::<Vec<_>>(), [id]);
+                assert_eq!(peer.neighbours().contributions().keys().copied().collect::<Vec<_>>(), [id]);
             } => {}
         }
     };
@@ -632,6 +636,7 @@ async fn removing_a_peer_closes_live_connections_and_rejects_new_ones_after_rest
     let first = start(laptop.path()).await;
     Network::join(&first.invite())
         .unwrap()
+        .network
         .initialise_fleet(vps.path(), owc_keys::FleetSecret::load(laptop.path())?)?;
     let second = start(vps.path()).await;
     let endpoint = second.router.endpoint();
@@ -662,7 +667,7 @@ async fn removing_a_peer_closes_live_connections_and_rejects_new_ones_after_rest
     first.replication.fleets.remove(id)?;
     let mut bootstrap = Vec::new();
     first.contacts.lock().await.seed(
-        &Network::join(&second.invite()).unwrap(),
+        &Network::join(&second.invite()).unwrap().network,
         &MemoryLookup::new(),
         &mut bootstrap,
         &first.replication.fleets,

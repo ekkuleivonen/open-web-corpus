@@ -50,8 +50,8 @@ class CommandFailed(Exception):
 
 
 def shown_arguments(arguments):
-    if "network" in arguments and "join" in arguments:
-        return ["network", "join", "<ticket>"]
+    if any(word.startswith("owc3") for word in arguments):
+        raise Missing("Use the join helper to send an invitation over standard input.")
     return arguments
 
 
@@ -379,7 +379,7 @@ class World:
         if not self.wait_until_owc_is_gone(peer):
             raise Missing(f"owc is still running on {peer}. Stop it or kill it first.")
         if not (self.folder / f"{peer}.start.json").exists():
-            run("docker", "exec", container, "owc", "network", "create", "--no-start")
+            run("docker", "exec", container, "owc", "network", "create", "--yes", "--no-start")
         cmd = shlex.join(["owc", "peer", "run", *extra_args])
         run("docker", "exec", "--detach", container, "sh", "-c", f"{cmd} >> {PEER_LOG} 2>&1")
         deadline = time.monotonic() + PEER_READY_SECONDS
@@ -494,15 +494,27 @@ class World:
     def expected(self, pattern):
         return set(json.loads(self.control("/expected?pattern=" + quote(pattern, safe="")))["addresses"])
 
-    def run_owc(self, peer, arguments, show_invitation=False):
+    def join(self, peer, ticket, *arguments):
+        args = ["join", "--stdin", "--yes", *arguments]
+        code, printed = self.run_owc(peer, args, ticket=ticket)
+        if code != 0:
+            raise CommandFailed(["owc", *args], printed)
+
+    def run_owc(self, peer, arguments, show_invitation=False, ticket=None):
         self.known(peer)
         prefix = ["docker", "exec", self.container(peer), "owc"]
+        if ticket is not None:
+            prefix.insert(2, "-i")
         command = [*prefix, *arguments]
         shown = shown_arguments(arguments)
         invitation = "network" in arguments and "invite" in arguments
         say("$ " + shlex.join([*prefix, *shown]))
         printed = ""
-        with subprocess.Popen(command, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as process:
+        with subprocess.Popen(command, text=True, stdin=subprocess.PIPE if ticket is not None else None,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as process:
+            if ticket is not None:
+                process.stdin.write(ticket)
+                process.stdin.close()
             for line in process.stdout:
                 if not invitation or show_invitation:
                     sys.stdout.write(line)
