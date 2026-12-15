@@ -6,7 +6,10 @@ use std::thread::available_parallelism;
 use iroh::EndpointAddr;
 use isocountry::CountryCode;
 use maxminddb::{Reader, geoip2};
-use owc_control::Contribution;
+use owc_control::{
+    Contribution,
+    fleet::{Amounts, Limit},
+};
 use owc_fetcher::address::is_public;
 pub(crate) use owc_query::resources::disk;
 use owc_query::resources::memory;
@@ -58,6 +61,38 @@ impl Limits {
     pub fn save(&self, dir: &Path) -> std::io::Result<()> {
         if *self != Self::default() {
             owc_keys::save_private(&dir.join("contribution.json"), &serde_json::to_vec(self)?)?;
+        }
+        Ok(())
+    }
+
+    pub fn amounts(&self) -> Amounts {
+        Amounts {
+            cpu_millicores: self.cpu_millicores,
+            memory_bytes: self.memory_bytes,
+            disk_bytes: self.disk_bytes,
+        }
+    }
+
+    pub(crate) fn edit(
+        &mut self,
+        recommended: &Contribution,
+        cpu: Limit,
+        memory: Limit,
+        storage: Limit,
+    ) -> Result<(), String> {
+        for (field, limit, max) in [
+            (&mut self.cpu_millicores, cpu, recommended.cpu_millicores),
+            (&mut self.memory_bytes, memory, recommended.memory_bytes),
+            (&mut self.disk_bytes, storage, recommended.disk_bytes),
+        ] {
+            *field = match limit {
+                Limit::Keep => continue,
+                Limit::Recommended => None,
+                Limit::At(value) if max.is_some_and(|max| value <= max) => Some(value),
+                Limit::At(_) => {
+                    return Err("Choose a limit within the peer’s current recommendation.".into());
+                }
+            };
         }
         Ok(())
     }
@@ -145,6 +180,25 @@ impl Capacity {
             memory: memory(),
             disk: disk(dir),
         }
+    }
+
+    pub(crate) fn readings(&self, dir: &Path) -> (Amounts, Amounts) {
+        let (cpu_millicores, idle, memory_bytes) = owc_query::resources::host();
+        let disk_bytes = rustix::fs::statvfs(dir)
+            .ok()
+            .and_then(|v| v.f_blocks.checked_mul(v.f_frsize));
+        (
+            Amounts {
+                cpu_millicores,
+                memory_bytes,
+                disk_bytes,
+            },
+            Amounts {
+                cpu_millicores: idle.zip(self.cpu).map(|(idle, allowed)| idle.min(allowed)),
+                memory_bytes: self.memory,
+                disk_bytes: self.disk,
+            },
+        )
     }
 
     pub fn contribution(&self, limits: &Limits, ip_country: Option<String>) -> Contribution {

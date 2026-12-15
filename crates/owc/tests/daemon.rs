@@ -538,6 +538,7 @@ async fn protocol_errors_fail_cleanly_without_stopping_daemon() {
             parsed: None,
             logs: None,
             peer_id: None,
+            fleet: None,
         },
     )
     .await
@@ -559,6 +560,7 @@ async fn protocol_errors_fail_cleanly_without_stopping_daemon() {
             parsed: None,
             logs: None,
             peer_id: None,
+            fleet: None,
         },
     )
     .await

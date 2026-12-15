@@ -1,0 +1,107 @@
+use minicbor::{Decode, Encode};
+use serde::{Deserialize, Serialize};
+
+use crate::Contribution;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Encode, Decode, Serialize, Deserialize)]
+pub enum Icon {
+    #[n(0)]
+    Laptop,
+    #[n(1)]
+    Desktop,
+    #[n(2)]
+    Server,
+    #[n(3)]
+    #[serde(rename = "Cloud VM")]
+    CloudVm,
+    #[default]
+    #[n(4)]
+    Other,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Encode, Decode, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Profile {
+    #[n(0)]
+    pub name: String,
+    #[n(1)]
+    pub icon: Icon,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Encode, Decode, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Amounts {
+    #[n(0)]
+    pub cpu_millicores: Option<u64>,
+    #[n(1)]
+    pub memory_bytes: Option<u64>,
+    #[n(2)]
+    pub disk_bytes: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode, Serialize, Deserialize)]
+pub enum Limit {
+    #[n(0)]
+    Keep,
+    #[n(1)]
+    Recommended,
+    #[n(2)]
+    At(#[n(0)] u64),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub enum Operation {
+    #[n(0)]
+    Inspect,
+    #[n(1)]
+    Rename(#[n(0)] Profile),
+    #[n(2)]
+    Edit {
+        #[n(0)]
+        cpu_millicores: Limit,
+        #[n(1)]
+        memory_bytes: Limit,
+        #[n(2)]
+        disk_bytes: Limit,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Details {
+    #[n(0)]
+    pub peer_id: String,
+    #[n(1)]
+    pub version: String,
+    #[n(2)]
+    pub profile: Profile,
+    #[n(3)]
+    pub capacity: Amounts,
+    #[n(4)]
+    pub available: Amounts,
+    #[n(5)]
+    pub limits: Option<Amounts>,
+    #[n(6)]
+    pub recommended: Contribution,
+    #[n(7)]
+    pub contribution: Contribution,
+    #[n(8)]
+    pub active_crawls: u32,
+    #[n(9)]
+    pub patterns: Vec<String>,
+    #[n(10)]
+    pub logs: Option<Vec<String>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, Serialize, Deserialize)]
+pub enum Reply {
+    #[n(0)]
+    Details(#[n(0)] Box<Details>),
+    #[n(1)]
+    Unreachable,
+    #[n(2)]
+    Rejected,
+    #[n(3)]
+    Failed(#[n(0)] String),
+}

@@ -1,0 +1,155 @@
+use super::*;
+use iroh::endpoint::{Connection, RecvStream, SendStream};
+use owc_control::fleet::{Details, Icon, Limit, Operation, Profile, Reply};
+
+async fn open(from: &Peer, to: &Peer) -> Result<(Connection, SendStream, RecvStream)> {
+    let client = &from.service;
+    let conn = client.endpoint.connect(to.id(), management::ALPN).await?;
+    let (mut tx, mut rx) = conn.open_bi().await?;
+    client
+        .fleets
+        .authenticate(&conn, &mut tx, &mut rx, &client.secret)
+        .await?;
+    Ok((conn, tx, rx))
+}
+
+async fn unchecked(from: &Peer, to: &Peer, operation: &Operation) -> Result<Vec<u8>> {
+    let (_conn, mut tx, mut rx) = open(from, to).await?;
+    protocol::send(&mut tx, operation).await?;
+    Ok(rx.read_to_end(protocol::MAX_METADATA).await?)
+}
+
+fn edit(memory_bytes: Limit) -> Operation {
+    Operation::Edit {
+        cpu_millicores: Limit::Keep,
+        memory_bytes,
+        disk_bytes: Limit::Keep,
+    }
+}
+
+async fn details(from: &Peer, to: &Peer, op: Operation) -> Box<Details> {
+    match from.service.manage(to.id(), op).await {
+        Reply::Details(details) => details,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn non_neighbours_read_and_edit_the_selected_peer_only() -> Result<()> {
+    let net = Network::new(Some("Nordic news".into())).unwrap();
+    let lookup = MemoryLookup::new();
+    let laptop = Peer::new(&net, &lookup).await;
+    let server = laptop.in_fleet(&net, &lookup).await?;
+    let desktop = laptop.in_fleet(&net, &lookup).await?;
+    for client in [&laptop, &desktop] {
+        client
+            .service
+            .fleets
+            .admit(server.id(), server.service.fleets.own)?;
+    }
+    let folder = server.dir.path();
+    let settings = folder.join("contribution.json");
+    fs::write(
+        &settings,
+        r#"{"roles":["compute:sql"],"cpu_millicores":1,"disk_bytes":17}"#,
+    )?;
+    fs::write(
+        folder.join("logs.jsonl"),
+        "{\"time\":\"now\",\"what\":\"private\"}\n".repeat(25),
+    )?;
+    server
+        .service
+        .active_crawls
+        .lock()
+        .unwrap()
+        .push("https://example.org/*".into());
+    let info = details(&laptop, &server, Operation::Inspect).await;
+    assert_eq!(info.logs.unwrap().len(), 20);
+    assert_eq!(info.patterns, ["https://example.org/*"]);
+    assert_eq!(info.active_crawls, 1);
+    assert!(info.capacity.disk_bytes >= info.available.disk_bytes);
+    assert!(
+        !laptop
+            .service
+            .neighbours
+            .lock()
+            .unwrap()
+            .direct(&server.id())
+    );
+    let profile = Profile {
+        name: "Helsinki".into(),
+        icon: Icon::CloudVm,
+    };
+    assert_eq!(
+        details(&laptop, &server, Operation::Rename(profile.clone()))
+            .await
+            .profile,
+        profile
+    );
+    let info = details(&laptop, &server, edit(Limit::At(0))).await;
+    assert_eq!(info.contribution.roles, ["compute:sql"]);
+    assert_eq!(info.contribution.memory_bytes, Some(0));
+    assert_eq!(info.limits.unwrap().disk_bytes, Some(17));
+    let before = fs::read(&settings)?;
+    assert!(matches!(
+        desktop
+            .service
+            .manage(server.id(), edit(Limit::At(u64::MAX)))
+            .await,
+        Reply::Failed(_)
+    ));
+    assert_eq!(fs::read(settings)?, before);
+    let server = server.restart(&net, &lookup).await;
+    let info = details(&desktop, &server, Operation::Inspect).await;
+    assert_eq!(info.profile, profile);
+    assert_eq!(info.limits.unwrap().memory_bytes, Some(0));
+    let info = details(&desktop, &server, edit(Limit::Recommended)).await;
+    assert_eq!(info.limits.unwrap().memory_bytes, None);
+    assert_eq!(info.limits.unwrap().cpu_millicores, Some(1));
+    assert_eq!(info.contribution.roles, ["compute:sql"]);
+    assert_eq!(
+        details(&laptop, &laptop, Operation::Inspect).await.profile,
+        Profile::default()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn network_membership_never_grants_private_reads_or_writes_and_removal_closes_an_open_request()
+-> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let laptop = Peer::new(&net, &lookup).await;
+    let server = laptop.in_fleet(&net, &lookup).await?;
+    let alice = Peer::new(&net, &lookup).await;
+    let stranger = Peer::new(&Network::new(None).unwrap(), &lookup).await;
+    let change = edit(Limit::At(0));
+    for other in [&alice, &stranger] {
+        for op in [&Operation::Inspect, &change] {
+            assert!(unchecked(other, &server, op).await.is_err());
+            assert_eq!(
+                server.service.manage(other.id(), op.clone()).await,
+                Reply::Rejected
+            );
+        }
+    }
+    assert!(!server.dir.path().join("contribution.json").exists());
+    let (conn, mut tx, mut rx) = open(&laptop, &server).await?;
+    rx.read_exact(&mut [0]).await?;
+    server.service.fleets.remove(laptop.id())?;
+    timeout(Duration::from_secs(2), conn.closed()).await?;
+    assert!(protocol::send(&mut tx, &change).await.is_err());
+    assert!(rx.read_to_end(protocol::MAX_METADATA).await.is_err());
+    assert_eq!(
+        laptop.service.manage(server.id(), Operation::Inspect).await,
+        Reply::Rejected
+    );
+    let server = server.restart(&net, &lookup).await;
+    assert!(unchecked(&laptop, &server, &change).await.is_err());
+    assert_eq!(
+        server.service.manage(laptop.id(), Operation::Inspect).await,
+        Reply::Rejected
+    );
+    assert!(!server.dir.path().join("contribution.json").exists());
+    Ok(())
+}

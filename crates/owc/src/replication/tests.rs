@@ -1,5 +1,6 @@
 mod crawling;
 mod delivery;
+mod fleet_management;
 mod permanent;
 mod planning;
 mod sealed;
@@ -52,6 +53,7 @@ impl Peer {
             Arc::new(Replication::open(dir.path(), network, endpoint.clone(), fleets).unwrap());
         let router = Router::builder(endpoint)
             .accept(ALPN, service.clone())
+            .accept(management::ALPN, management::Management(service.clone()))
             .spawn();
         Self {
             service,
