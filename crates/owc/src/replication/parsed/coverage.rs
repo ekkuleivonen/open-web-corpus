@@ -84,7 +84,7 @@ pub(in crate::replication) struct Coverage {
     pub writers: Vec<(String, EndpointAddr)>,
 }
 
-type Scoped = HashMap<[u8; 32], (Hash, Outcome)>;
+type Scoped = Vec<([u8; 32], Hash, Outcome)>;
 type Captures = HashMap<[u8; 32], bool>;
 
 pub(in crate::replication) struct Snapshot {
@@ -151,13 +151,13 @@ impl Snapshot {
             .await?;
         let mut statuses = Vec::with_capacity(ids.len());
         for id in ids {
-            statuses.push(match found.get(id) {
-                Some((actual, status)) => {
-                    ensure!(*actual == scope, "wrong crawl for SQL input");
-                    *status
+            statuses.push(match found.binary_search_by_key(id, |row| row.0) {
+                Ok(i) => {
+                    ensure!(found[i].1 == scope, "wrong crawl for SQL input");
+                    found[i].2
                 }
-                None if self.tree.complete() => Outcome::Absent,
-                None => Outcome::Unknown,
+                Err(_) if self.tree.complete() => Outcome::Absent,
+                Err(_) => Outcome::Unknown,
             });
         }
         Ok(Reply::Outcomes(statuses))
@@ -178,7 +178,7 @@ impl Snapshot {
         } else {
             tree.root.revision.committed
         };
-        let bytes = count.checked_mul(160).context("too many SQL inputs")?;
+        let bytes = count.checked_mul(96).context("too many SQL inputs")?;
         let permit = peer
             .sql
             .inputs
@@ -209,35 +209,20 @@ impl Snapshot {
                 } else {
                     Outcome::Unknown
                 };
-                if Instant::now() >= deadline
-                    || found.len() as u64 >= count
-                    || found
-                        .insert(row.capture_id, (Hash::from_bytes(scope), state))
-                        .is_some()
-                {
-                    return Err(io::Error::other("conflicting or unavailable SQL inputs"));
+                if Instant::now() >= deadline {
+                    return Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "SQL coverage time limit exceeded",
+                    ));
                 }
+                if found.len() as u64 >= count {
+                    return Err(io::Error::other("conflicting SQL inputs"));
+                }
+                found.push((row.capture_id, Hash::from_bytes(scope), state));
                 Ok(())
             };
             if let Some(read) = &tree.read {
                 read.each_record(deadline, &mut add)?;
-                read.ready_ids(|id| {
-                    if Instant::now() >= deadline {
-                        return Err(io::Error::new(
-                            io::ErrorKind::TimedOut,
-                            "SQL coverage time limit exceeded",
-                        ));
-                    }
-                    let Some((_, status @ Outcome::Unknown)) = found.get_mut(&id) else {
-                        return Err(io::Error::other("conflicting SQL inputs"));
-                    };
-                    *status = Outcome::Ready;
-                    Ok(())
-                })?;
-                ensure!(
-                    found.values().all(|(_, s)| *s != Outcome::Unknown),
-                    "missing SQL inputs"
-                );
             } else {
                 for entry in tree.held.values() {
                     let files = entry.view.files(&folder)?;
@@ -250,6 +235,37 @@ impl Snapshot {
                 }
             }
             ensure!(found.len() as u64 == count, "missing SQL inputs");
+            found.sort_unstable_by_key(|row| row.0);
+            ensure!(
+                !found.windows(2).any(|rows| rows[0].0 == rows[1].0),
+                "conflicting SQL inputs"
+            );
+            ensure!(
+                Instant::now() < deadline,
+                "SQL coverage time limit exceeded"
+            );
+            if let Some(read) = &tree.read {
+                read.ready_ids(|id| {
+                    if Instant::now() >= deadline {
+                        return Err(io::Error::new(
+                            io::ErrorKind::TimedOut,
+                            "SQL coverage time limit exceeded",
+                        ));
+                    }
+                    let Ok(i) = found.binary_search_by_key(&id, |row| row.0) else {
+                        return Err(io::Error::other("conflicting SQL inputs"));
+                    };
+                    if found[i].2 != Outcome::Unknown {
+                        return Err(io::Error::other("conflicting SQL inputs"));
+                    }
+                    found[i].2 = Outcome::Ready;
+                    Ok(())
+                })?;
+                ensure!(
+                    found.iter().all(|(_, _, s)| *s != Outcome::Unknown),
+                    "missing SQL inputs"
+                );
+            }
             Ok((found, permit))
         })
         .await?

@@ -572,6 +572,11 @@ impl Replication {
     #[cfg(test)]
     async fn before_reply(&self, conn: &Connection, reply: Reply, head: bool) -> Reply {
         let reply = match reply {
+            Reply::Sketch(_, ready)
+                if self.oversized_sketch.swap(false, super::Ordering::Relaxed) =>
+            {
+                Reply::Sketch("A".repeat(8193), ready)
+            }
             Reply::Sketch(mut bytes, ready)
                 if self.short_reply.swap(false, super::Ordering::Relaxed) =>
             {
