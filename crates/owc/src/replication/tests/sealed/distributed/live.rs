@@ -1,6 +1,7 @@
 use super::super::super::permanent;
 use super::*;
 use owc_control::parsed::Selection;
+use owc_parse::PARSER_VERSION;
 
 #[tokio::test]
 async fn a_pinned_assignment_survives_publication_and_retirement_until_the_reader_finishes()
@@ -113,22 +114,55 @@ async fn an_announced_head_remains_readable_after_the_directory_loses_its_acknow
     Ok(())
 }
 
+async fn readers(writer: &Peer, net: &Network, lookup: &MemoryLookup) -> Result<(Peer, Peer)> {
+    let reader = Peer::new(net, lookup).await;
+    let replica = Peer::new(net, lookup).await;
+    settings(writer, "{}")?;
+    settings(&reader, r#"{"offered_roles":[]}"#)?;
+    settings(&replica, r#"{"offered_roles":["storage:archive"]}"#)?;
+    for peer in [&reader, &replica] {
+        peer.service
+            .routes([(writer.id(), writer.service.endpoint.addr())].into())?;
+    }
+    Ok((reader, replica))
+}
+
+async fn replicate(writer: &Peer, replica: &Peer, count: usize) -> Result<()> {
+    let offers = [writer.offer(&[INDEX]), replica.offer(&[ARCHIVE])].into();
+    assert_eq!(
+        writer.service.maintain(&offers, 0).await?.protected,
+        count as u64
+    );
+    assert_eq!(replica.replicas()?, count);
+    Ok(())
+}
+
+async fn blocked(replica: &Peer, segment: Segment) -> Result<()> {
+    let error = replica
+        .service
+        .check_segment(segment, &owc_logs::Logs::default())
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("another builder"), "{error:#}");
+    assert!(catchup::pending(replica.dir.path())?);
+    Ok(())
+}
+
+fn damage_checkpoint(peer: &Peer, segment: Segment) -> Result<PathBuf> {
+    let path = segment.checkpoint(peer.dir.path(), PARSER_VERSION);
+    disk::save(&path, &"broken")?;
+    assert!(catchup::pending(peer.dir.path()).is_err());
+    Ok(path)
+}
+
 #[tokio::test]
 async fn a_pending_replica_check_does_not_change_verified_sql_for_this_or_another_site()
 -> Result<()> {
     let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
     let writer = Peer::new(&net, &lookup).await;
-    let replica = Peer::new(&net, &lookup).await;
-    let reader = Peer::new(&net, &lookup).await;
     let store = attach(&writer)?;
-    settings(&writer, "{}")?;
-    settings(&replica, r#"{"offered_roles":["storage:archive"]}"#)?;
-    settings(&reader, r#"{"offered_roles":[]}"#)?;
-    for peer in [&replica, &reader] {
-        peer.service
-            .routes([(writer.id(), writer.service.endpoint.addr())].into())?;
-    }
+    let (reader, replica) = readers(&writer, &net, &lookup).await?;
     let part = Part::whole_site("example.org");
     let record = CaptureRecord::new("https://example.org/", 1, "1p1");
     let saved = store.with_store(|s| s.record_response(&part, record, None, None))?;
@@ -140,9 +174,7 @@ async fn a_pending_replica_check_does_not_change_verified_sql_for_this_or_anothe
         archived: 1,
         ..Default::default()
     });
-    let offers = [writer.offer(&[INDEX]), replica.offer(&[ARCHIVE])].into();
     let logs = owc_logs::Logs::default();
-    let check = |segment| replica.service.check_segment(segment, &logs);
     for n in 1..=2 {
         if n == 2 {
             visit(&store, n)?;
@@ -154,20 +186,14 @@ async fn a_pending_replica_check_does_not_change_verified_sql_for_this_or_anothe
                 start(&writer, sql).await?.status,
                 QueryStatus::Local(Some(true))
             );
+            let file = damage_checkpoint(&writer, segment)?;
+            assert_eq!(start(&writer, sql).await?.status, QueryStatus::Local(None));
+            fs::remove_file(file)?;
         }
         publish(&writer).await?;
-        assert_eq!(
-            writer.service.maintain(&offers, 0).await?.protected,
-            n as u64
-        );
-        assert_eq!(replica.replicas()?, n);
+        replicate(&writer, &replica, n).await?;
         assert!(writer.service.check_segment(segment, &logs).await?.complete);
-        let blocked = check(segment).await.unwrap_err();
-        assert!(
-            blocked.to_string().contains("another builder"),
-            "{blocked:#}"
-        );
-        assert!(catchup::pending(replica.dir.path())?);
+        blocked(&replica, segment).await?;
         let site = || Selection::Site("example.org".into());
         assert!(replica.service.parsed(site(), false).await?.incomplete);
         for peer in [&reader, &replica] {
@@ -177,10 +203,17 @@ async fn a_pending_replica_check_does_not_change_verified_sql_for_this_or_anothe
         }
         assert!(catchup::pending(replica.dir.path())?);
         writer.service.builds.lock().unwrap().clear();
-        let checked = check(segment).await?;
+        let checked = replica.service.check_segment(segment, &logs).await?;
         assert!(checked.complete && checked.confirmed == 1 && checked.accepted == 0);
         assert!(!catchup::pending(replica.dir.path())?);
         assert!(!replica.service.parsed(site(), false).await?.incomplete);
+        if n == 2 {
+            damage_checkpoint(&replica, segment)?;
+            assert!(replica.service.parsed(site(), false).await?.incomplete);
+            let run = start(&replica, sql).await?;
+            assert_eq!(run.status, status);
+            assert_eq!(collect(run).await?.0, expected);
+        }
     }
     Ok(())
 }
@@ -191,12 +224,8 @@ async fn only_the_ready_prefix_counts_even_when_progress_lags_and_the_query_matc
     let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
     let writer = Peer::new(&net, &lookup).await;
-    let reader = Peer::new(&net, &lookup).await;
     let store = attach(&writer)?;
-    settings(&reader, r#"{"offered_roles":[]}"#)?;
-    reader
-        .service
-        .routes([(writer.id(), writer.service.endpoint.addr())].into())?;
+    let (reader, replica) = readers(&writer, &net, &lookup).await?;
     let mut db = permanent::start(&writer)?;
     let part = Part::whole_site("example.org");
     let mut visits = Vec::new();
@@ -205,11 +234,12 @@ async fn only_the_ready_prefix_counts_even_when_progress_lags_and_the_query_matc
         record.format = Some("html".into());
         record.http_status = Some(200);
         let body = format!("<h1>Heading {n}</h1>");
-        visits.push(
-            store
-                .with_store(|s| s.prepare(record, Some(body.as_bytes()), Some(body.as_bytes())))?,
-        );
+        let visit = store
+            .with_store(|s| s.prepare(record, Some(body.as_bytes()), Some(body.as_bytes())))?;
+        store.with_store(|s| s.receive("example.org", &visit))?;
+        visits.push(visit);
     }
+    let segment = Segment::parse(&store.with_store(|s| s.seal())?.unwrap()).unwrap();
     db.append("1p1", visits.iter().map(|v| Ok(v.id())))?;
     for visit in &visits[..97] {
         store.with_store(|s| s.keep_rows(&part, visit))?;
@@ -239,6 +269,11 @@ async fn only_the_ready_prefix_counts_even_when_progress_lags_and_the_query_matc
         archived: 100,
         ..Default::default()
     });
+    replicate(&writer, &replica, 1).await?;
+    writer
+        .service
+        .claim_build(writer.id(), PARSER_VERSION, segment.hash)?;
+    blocked(&replica, segment).await?;
     let held = writer
         .service
         .sql
@@ -258,10 +293,13 @@ async fn only_the_ready_prefix_counts_even_when_progress_lags_and_the_query_matc
         ),
         (headings.into(), expected),
     ] {
-        let run = timeout(Duration::from_secs(10), start(&reader, &sql)).await??;
-        assert_eq!(run.status, status);
-        assert_eq!(collect(run).await?.0, rows);
+        for peer in [&reader, &replica] {
+            let run = timeout(Duration::from_secs(10), start(peer, &sql)).await??;
+            assert_eq!(run.status, status);
+            assert_eq!(collect(run).await?.0, rows);
+        }
     }
+    assert!(catchup::pending(replica.dir.path())?);
     let builder = RowsBuilder::start(
         writer.dir.path().into(),
         owc_parse::ParseProgram::new(writer.dir.path().join("missing-parser"), Default::default()),
@@ -384,10 +422,16 @@ async fn membership_batches_share_one_check_per_pinned_writer_and_reject_duplica
         .await?;
     assert_eq!(plan.plan.views.len(), 2);
     let sql = "SELECT count(*) FROM captures WHERE site='example.org'";
-    let missing = (0..255u32).map(|n| Ok(*blake3::hash(&n.to_le_bytes()).as_bytes()));
-    db.append("1p1", missing)?;
+    db.append("1p1", [Ok([42; 32])])?;
     fails(&reader, sql, "no verified SQL snapshot").await;
-    db.append("1p1", [Ok(left.id()), Ok(right.id())])?;
+    let missing = (0..254u32).map(|n| Ok(*blake3::hash(&n.to_le_bytes()).as_bytes()));
+    db.append(
+        "1p1",
+        [Ok(left.id())]
+            .into_iter()
+            .chain(missing)
+            .chain([Ok(right.id())]),
+    )?;
     let busy = second.service.sql.workers.try_acquire_many(2)?;
     let err = reader
         .service
