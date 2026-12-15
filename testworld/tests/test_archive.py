@@ -57,6 +57,15 @@ class OriginalResponse(WorldTest):
         self.wait_for_count("open-1", query, 2)
         self.assertEqual(self.wait_for("open")["protected"], 0)
         self.assertEqual(self.wait_for("under_replicated")["open"], 0)
+        progress = ("SELECT count(*) FROM crawls WHERE status='completed' AND archived=1 "
+                    "AND indexed=1 AND capture_limit=1 AND finished_at IS NOT NULL")
+        self.wait_for_count("open-1", progress, 2)
+        visits = ("SELECT c.capture_id, c.url, c.crawl, r.status FROM crawls r JOIN captures c USING (crawl) "
+                  "JOIN documents d USING (capture_id) WHERE c.site='size.test' AND d.text LIKE '%Cancellation%' "
+                  "ORDER BY c.capture_id")
+        expected = self.world.owc("open-1", "sql", visits).splitlines()[1:-1]
+        self.assertEqual(len(expected), 2)
+        self.assertTrue(all("completed" in row for row in expected))
         requests = self.world.requests()
         original = self.digest("open-1", "archive")
         ticket = self.world.owc("open-1", "network", "invite").strip()
@@ -67,9 +76,9 @@ class OriginalResponse(WorldTest):
         self.assertEqual(self.wait_for("protected")["under_replicated"], 0)
         self.index_check(peer, "complete")
         self.assertEqual(self.published(peer, query)[0].strip(), "2")
-        progress = ("SELECT count(*) FROM crawls WHERE status='completed' AND archived=1 "
-                    "AND indexed=1 AND capture_limit=1 AND finished_at IS NOT NULL")
         self.wait_for_count(peer, progress, 2)
+        self.assertEqual(self.published(peer, visits), expected)
+        self.assertEqual(self.published(peer, visits.replace("Cancellation", "Nonexistent")), [])
         self.world.owc("open-1", "peer", "stop")
         self.world.owc(peer, "peer", "stop")
         self.world.owc(peer, "peer", "start")
