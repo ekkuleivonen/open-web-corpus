@@ -321,11 +321,11 @@ export function Finish({
           className="mt-3 w-full"
           size="lg"
           onClick={() => {
-            void navigate({ to: "/crawls" });
+            void navigate({ to: "/network" });
             done();
           }}
         >
-          Open Crawls
+          Open Network
           <ArrowRight />
         </Button>
         <p className="text-center text-xs text-muted-foreground">

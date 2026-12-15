@@ -8,6 +8,25 @@ export type Contribution = {
   ip_country: string | null;
 };
 
+export type ContributionReport = {
+  peer_id: string;
+  fleet_id: string;
+  published: number;
+  contribution: Contribution;
+  usage: {
+    cpu: { elapsed_ms: number; cpu_ms: number; contributed_millicore_ms: number } | null;
+    memory: { elapsed_ms: number; resident_bytes: number; contributed_bytes: number } | null;
+    stored_bytes: number;
+  };
+};
+
+export type NetworkView = {
+  connected_peer: string;
+  neighbours: boolean;
+  catching_up: boolean;
+  reports: ContributionReport[];
+};
+
 export type PeerStatus = {
   networkId: string;
   fleetId: string;

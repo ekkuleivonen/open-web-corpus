@@ -12,7 +12,8 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Editor, changes } from "@/features/network/contribution";
-import type { Amounts, Operation, PeerDetails, PeerIcon, Profile } from "@/lib/control";
+import { amount } from "@/lib/text";
+import type { Operation, PeerDetails, PeerIcon, Profile } from "@/lib/control";
 
 const icons = { Laptop, Desktop: Monitor, Server, "Cloud VM": Cloud, Other: Computer };
 
@@ -93,13 +94,6 @@ export function Rename({ profile, save }: { profile: Profile; save?: Save }) {
       </DialogContent>
     </Dialog>
   );
-}
-
-function amount(field: keyof Amounts, n: number | null) {
-  if (n == null) return "Unknown";
-  if (field === "cpu_millicores") return `${(n / 1000).toLocaleString()} cores`;
-  const scale = Math.min(4, Math.max(0, Math.floor(Math.log2(n || 1) / 10)));
-  return `${(n / 1024 ** scale).toLocaleString(undefined, { maximumFractionDigits: 1 })} ${["B", "KiB", "MiB", "GiB", "TiB"][scale]}`;
 }
 
 const resources = [

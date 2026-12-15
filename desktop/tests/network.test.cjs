@@ -1,0 +1,157 @@
+const assert = require("node:assert/strict");
+const { test } = require("node:test");
+const { JSDOM } = require("jsdom");
+const { act, createElement } = require("react");
+const loader = require("./loader.cjs");
+
+const world = require("../src/features/network/world.json");
+const results = loader({ "./world.json": world })("@/features/network/reports");
+const GiB = 2 ** 30;
+
+function report(id, fleet, country, cores, cpuUsed, roles = []) {
+  return {
+    peer_id: id, fleet_id: fleet, published: 100_000,
+    contribution: { roles, ip_country: country, cpu_millicores: cores * 1000, memory_bytes: 2 * GiB, disk_bytes: null },
+    usage: {
+      cpu: { elapsed_ms: 60_000, cpu_ms: 60_000 * cpuUsed, contributed_millicore_ms: 60_000 * cores * 1000 },
+      memory: null, stored_bytes: GiB,
+    },
+  };
+}
+
+const reports = [
+  report("a", "one", "FI", 1, 1, ["compute:crawl", "compute:sql"]),
+  report("b", "one", "FI", 3, 1, ["compute:parse"]),
+  report("c", "two", "DE", 12, 2),
+  report("d", "three", null, 0, 0),
+];
+
+test("usage is matched by elapsed core-time, including explicit zeroes but not missing measurements", () => {
+  const data = structuredClone(reports);
+  data[0].usage.cpu = { elapsed_ms: 120_000, cpu_ms: 120_000, contributed_millicore_ms: 120_000_000 };
+  data[0].usage.memory = { elapsed_ms: 30_000, resident_bytes: 1024, contributed_bytes: 0 };
+  data[1].usage.cpu = null;
+  data[2].contribution.memory_bytes = null;
+  data[3].contribution.memory_bytes = 0;
+  const { cpu, memory, stored } = results.usage(data);
+  assert.equal(cpu.fraction, 4 / 14);
+  assert.equal(cpu.contributed, 13000);
+  assert.equal(cpu.used, 3000);
+  assert.deepEqual(cpu.durations, [120_000, 60_000, 60_000]);
+  assert.deepEqual(memory, { durations: [30_000], used: 1024, contributed: 0 });
+  assert.equal(stored, 4 * GiB);
+  assert.equal(results.usage([data[3]]).cpu.fraction, null);
+  assert.equal(results.readings(data, "disk_bytes").total, null);
+  const { values } = results.readings(data, "memory_bytes");
+  assert.deepEqual(values, [2 * GiB, 2 * GiB, 0]);
+  assert.equal(results.median(values), 2 * GiB);
+  assert.equal(results.median([]), null);
+  assert.equal(results.distribution(data, "memory_bytes", "c").rows.some((r) => r.connected), false);
+});
+
+test("Network opens and refreshes locally; native keyboard choices filter one network without any peer or SQL lookups", async (t) => {
+  const { window } = new JSDOM("<main></main>");
+  global.window = window;
+  global.document = window.document;
+  global.IS_REACT_ACT_ENVIRONMENT = true;
+  const { createRoot } = require("react-dom/client");
+  const { notifyManager, QueryClient, QueryClientProvider } = require("@tanstack/react-query");
+  notifyManager.setScheduler(queueMicrotask);
+  const client = new QueryClient();
+  const root = createRoot(document.querySelector("main"));
+  t.after(async () => {
+    await act(async () => root.unmount());
+    client.clear();
+    window.close();
+    delete global.window;
+    delete global.document;
+    delete global.IS_REACT_ACT_ENVIRONMENT;
+  });
+  const calls = [];
+  let removed = [];
+  let scope = { generation: 1, networkId: "first" };
+  let answer = { connected_peer: "a", reports, neighbours: true, catching_up: true };
+  const control = { reports: async (input) => { calls.push(input); return answer; } };
+  const { NetworkScreen } = loader({
+    "./reports": results,
+    "@/lib/control": { control },
+    "@/features/peer/queries": { useStatus: () => ({ isSuccess: true, data: { ...scope, network: scope.networkId, peer: { ...scope, removed } } }) },
+    "@/components/layout/screen": { Screen: ({ actions, children }) => createElement("section", {}, actions, children), EmptyState: ({ children }) => children },
+  })("@/features/network/network-screen");
+  const render = () => act(async () => root.render(createElement(QueryClientProvider, { client }, createElement(NetworkScreen))));
+  const text = () => document.body.textContent;
+  const details = () => document.querySelector("section[aria-live]").textContent;
+  const click = (label) => act(async () => [...document.querySelectorAll("button")].find((b) => b.textContent === label).click());
+  const select = async (index, value) => act(async () => {
+    const box = document.querySelectorAll("select")[index];
+    box.focus();
+    assert.equal(document.activeElement, box);
+    box.value = value;
+    assert.equal(box.value, value);
+    box.dispatchEvent(new window.Event("change", { bubbles: true }));
+  });
+  await render();
+  assert.match(text(), /4 peers from 3 fleets reported in the last 6 hours.*Catching up.*Known IP countries2.*3 of 4 peers reported an IP country/);
+  assert.match(details(), /CPU16 cores2 cores4 of 4/);
+  assert.match(details(), /4 cores used on average · 16 cores contributed · 25%/);
+  assert.match(details(), /It takes 1 peer.*75%/);
+  assert.match(details(), /1 to <2Connected peer/);
+  assert.equal(document.querySelectorAll("svg[role=img] path").length > 200, true);
+  assert.equal(document.querySelectorAll("img, iframe, [href^='http']").length, 0);
+  await click("Fetching enabled");
+  assert.match(text(), /Finland · 1/);
+  await select(1, "FI");
+  assert.match(details(), /Finland.*2 peers from 1 fleet · 1 with fetching enabled.*CPU4 cores2 cores/);
+  await select(2, "disk_bytes");
+  assert.match(details(), /No share to compare: no readings.*0 of 2 peers reported/);
+  await select(0, "continent");
+  await select(1, "Europe");
+  assert.match(details(), /Europe.*3 peers from 2 fleets/);
+  await select(1, "Unknown");
+  assert.match(details(), /Unknown.*1 peer from 1 fleet.*CPU0 cores0 cores/);
+  assert.doesNotMatch(details(), /Connected peer/);
+  await click("Whole network");
+  assert.match(details(), /4 peers from 3 fleets.*CPU16 cores2 cores/);
+  removed = ["c"];
+  await render();
+  assert.match(details(), /3 peers from 2 fleets.*CPU4 cores/);
+  assert.deepEqual(calls, [scope]);
+  answer = { connected_peer: "p0", neighbours: true, reports: Array.from({ length: 101 }, (_, i) =>
+    report(`p${i}`, `f${i % 29}`, i < 80 ? "FI" : null, 1, 0)) };
+  await click("Refresh");
+  assert.match(text(), /101 peers from 29 fleets reported.*80 of 101 peers reported an IP country/);
+  await select(1, "Europe");
+  assert.match(details(), /80 peers from 29 fleets/);
+  assert.deepEqual(calls, [scope, scope]);
+  let release;
+  answer = new Promise((resolve) => { release = resolve; });
+  await click("Refresh");
+  scope = { generation: 2, networkId: "other" };
+  answer = { connected_peer: "d", neighbours: false, reports: [{ ...reports[3], usage: { cpu: null, memory: null, stored_bytes: 0 } }] };
+  await render();
+  await act(async () => release({ connected_peer: "a", reports }));
+  assert.match(text(), /1 peer from 1 fleet reported.*Disconnected from other peers.*No known IP countries.*Utilisation unknown.*Not measured yet/);
+  assert.doesNotMatch(text(), /Finland · 1|16 cores|4 peers from 3 fleets/);
+  assert.deepEqual(calls.at(-1), scope);
+  assert.equal(calls.length, 4);
+});
+
+test("only the default route redirects to Network; explicit destinations keep their shortcuts", () => {
+  const routes = loader({
+    "@tanstack/react-router": {
+      createRootRoute: () => ({ addChildren: (routes) => routes }), createRoute: (route) => route,
+      createRouter: ({ routeTree }) => routeTree, createHashHistory: () => null, redirect: ({ to }) => new Error(to),
+    },
+    "@/features/network/network-screen": {}, "@/features/crawls/crawls-screen": {}, "@/features/logs/logs-screen": {},
+    "@/features/peer/peer-screen": {}, "@/features/query/query-screen": {}, "./shell": {},
+  })("@/app/router").router;
+  assert.throws(routes.find((r) => r.path === "/").beforeLoad, /\/network/);
+  const { destinationFor } = loader({})("@/app/navigation");
+  for (const [index, name] of ["query", "crawls", "peer", "logs", "explore", "network"].entries()) {
+    const destination = destinationFor(`go-${name}`);
+    assert.equal(destination.key, String(index + 1));
+    const route = routes.find((r) => r.path === destination.to);
+    assert.equal(route.path, `/${name}`);
+    assert.equal(route.beforeLoad, undefined);
+  }
+});
