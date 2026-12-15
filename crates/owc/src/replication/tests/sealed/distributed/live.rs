@@ -299,6 +299,11 @@ async fn only_the_ready_prefix_counts_even_when_progress_lags_and_the_query_matc
         .try_acquire_many(sql::COVERAGE_BYTES as u32)?;
     fails(&reader, headings, "refused the coverage check").await;
     drop(held);
+    writer
+        .service
+        .oversized_sketch
+        .store(true, Ordering::Relaxed);
+    fails(&reader, headings, "oversized difference sketch").await;
     writer.service.short_reply.store(true, Ordering::Relaxed);
     fails(&reader, headings, "unknown capture coverage").await;
     for (sql, rows) in [
@@ -455,6 +460,13 @@ async fn membership_batches_share_one_check_per_pinned_writer_and_reject_duplica
             .chain(missing)
             .chain([Ok(right.id())]),
     )?;
+    let held = second
+        .service
+        .sql
+        .inputs
+        .try_acquire_many(sql::COVERAGE_BYTES as u32)?;
+    fails(&reader, sql, "refused the coverage check").await;
+    drop(held);
     let busy = second.service.sql.workers.try_acquire_many(2)?;
     let err = reader
         .service

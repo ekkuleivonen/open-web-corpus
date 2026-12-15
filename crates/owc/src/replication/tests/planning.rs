@@ -516,6 +516,15 @@ async fn rebuilding_pieces_with_the_same_counts_can_replace_a_published_view() -
     assert!(!before.incomplete);
     let dir = writer.dir.path();
     let version = owc_parse::PARSER_VERSION;
+    let inputs = || -> Result<_> {
+        Ok(
+            owc_store::published_part(dir, &Part::whole_site("example.com"), |_| true)?
+                .unwrap()
+                .inputs
+                .unwrap(),
+        )
+    };
+    let original = inputs()?;
     fs::remove_file(dir.join(format!("parts/-example.com/-/parsed-v{version}")))?;
     fs::remove_dir_all(dir.join(format!("index/parsed/-example.com/-/v{version}")))?;
     build(&writer, u64::MAX).await?;
@@ -526,6 +535,7 @@ async fn rebuilding_pieces_with_the_same_counts_can_replace_a_published_view() -
     let view = &after.views[0];
     assert_eq!(view.source, before.views[0].source);
     assert_ne!(view.version, before.views[0].version);
+    assert_eq!(inputs()?, original);
     assert_eq!(view.parts.len(), 1);
     assert_eq!(view.parts[0].captures, 2);
     let backup = tempfile::tempdir()?;

@@ -95,7 +95,8 @@ pub(super) enum Operation {
     Read(EndpointId, Slot),
     ReadPublished(Hash, Slot),
     Outcomes(u32, String, Option<(Hash, Hash)>, Vec<[u8; 32]>),
-    SnapshotOutcomes(Hash, Hash, Vec<[u8; 32]>),
+    SnapshotOutcomes(Hash, Hash, Hash, Vec<[u8; 32]>),
+    SnapshotSketch(Hash, Hash, usize),
     Assign(u32, Hash),
     Writers(u32, Vec<Hash>),
     Build(u32, Hash),
@@ -162,6 +163,16 @@ impl Replication {
         let revision = root.revision;
         root.source.as_bytes()
             == &owc_store::parsed_source(root.origin.as_bytes(), root.scope.as_bytes())
+            && root.fingerprints.is_none_or(|(all, ready)| {
+                let valid = |value: Hash, count| {
+                    owc_store::fingerprint::Fingerprint::default()
+                        .combine(*value.as_bytes(), count)
+                        .is_ok()
+                };
+                valid(all, revision.committed)
+                    && valid(ready, revision.ready)
+                    && (revision.committed != revision.ready || all == ready)
+            })
             && (!claim.missing || (claim.seal.is_some() && claim.addr.id != root.origin))
             && claim.seal.as_ref().is_none_or(|head| {
                 head.root.source == root.source
@@ -974,6 +985,11 @@ impl Replication {
                     .or_default()
                     .push(plan.views.len());
                 coverage.servers.extend(source.holders.clone());
+                if let Some((all, ready)) = source.root.fingerprints {
+                    coverage
+                        .fingerprints
+                        .insert(source_id, (source.root.version(), all, ready));
+                }
                 if let Some(tree) = tree {
                     coverage
                         .local
@@ -988,6 +1004,9 @@ impl Replication {
                 )
             });
             let view = lookup.view(source, tree).await;
+            if view.available.is_empty() {
+                coverage.fingerprints.remove(&source_id);
+            }
             plan.incomplete |= sql && view.stale.contains(&origin);
             let covered = !view.available.is_empty()
                 || (!view.parts.is_empty()

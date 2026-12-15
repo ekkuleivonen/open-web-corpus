@@ -255,6 +255,33 @@ fn write_old_tables(dir: &Path, segment: &Path, old: &Path) {
 }
 
 #[test]
+fn committed_streams_cannot_advance_coverage_until_the_parsed_head_is_published() {
+    let dir = test_peer::folder().unwrap();
+    let dir = dir.path();
+    let mut store = Store::open(dir).unwrap();
+    let head = part_dir(dir).join(format!("parsed-v{PARSER_VERSION}"));
+    let inputs = || {
+        owc_store::published_part(dir, &part(), |_| true)
+            .unwrap()
+            .unwrap()
+            .inputs
+            .unwrap()
+    };
+    keep(&mut store, "/a", "html", Some("<h1>One</h1>"));
+    assert_eq!(build(dir, &program()).unwrap(), 1);
+    let previous = fs::read(&head).unwrap();
+    let first = inputs().1;
+    keep(&mut store, "/b", "html", Some("<h1>Two</h1>"));
+    assert_eq!(build(dir, &program()).unwrap(), 1);
+    let both = inputs().1;
+    assert_eq!(both.count, 2);
+    fs::write(&head, previous).unwrap();
+    assert_eq!(inputs(), (both.clone(), first));
+    assert_eq!(build(dir, &program()).unwrap(), 1);
+    assert_eq!(inputs(), (both.clone(), both));
+}
+
+#[test]
 fn existing_parquet_pieces_and_new_streams_share_one_part_without_a_reparse() {
     use owc_store::record::sha256;
     let dir = test_peer::folder().unwrap();

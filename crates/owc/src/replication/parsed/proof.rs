@@ -131,6 +131,18 @@ impl Replication {
         })
     }
 
+    #[cfg(test)]
+    pub(in crate::replication) fn sign_wrong_inputs(&self, entry: &Entry) -> Result<Entry> {
+        let mut tree = self.branch(entry)?;
+        let mut other = owc_store::fingerprint::Fingerprint::default();
+        for n in 0..tree.root.revision.ready {
+            other.insert([0; 32], *Hash::new(n.to_le_bytes()).as_bytes());
+        }
+        let value = Hash::from_bytes(other.value());
+        tree.root.fingerprints = Some((value, value));
+        self.sign_part(&tree, entry.generation, 0, entry.view.clone())
+    }
+
     pub(super) fn branch(&self, entry: &Entry) -> Result<Tree> {
         let Proof {
             root,
@@ -176,6 +188,7 @@ impl Replication {
         ensure!(root.top == child);
         Ok(Tree {
             read: None,
+            inputs: None,
             part: entry.view.part.clone(),
             root,
             pages,

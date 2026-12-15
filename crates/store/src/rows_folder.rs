@@ -555,7 +555,7 @@ impl Builder {
             self.retire(index.recover()?);
             self.collect(report);
         }
-        if index.describe(&self.dir)? {
+        if index.describe(&self.dir, part, stop)? {
             self.readers.changed(part);
         }
         self.maintain(part, &mut index, stop)?;
@@ -648,7 +648,7 @@ impl Builder {
                 }
                 rows.push(row);
             }
-            index.import(first, &rows, folder, stop)?;
+            index.import(part, first, &rows, folder, stop)?;
             self.built += 1;
         } else {
             let started = Instant::now();
@@ -659,7 +659,7 @@ impl Builder {
                 let row = records.read()?.ok_or_else(|| {
                     damage(format!("missing capture in {}", archive.path.display()))
                 })?;
-                index.append(first, row, &self.program, &self.policy, stop)?;
+                index.append(part, first, row, &self.program, &self.policy, stop)?;
                 self.built += 1;
                 if records.cursor.next > archive.name.last
                     || started.elapsed() >= Duration::from_millis(100)
