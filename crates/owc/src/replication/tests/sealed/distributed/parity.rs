@@ -440,6 +440,15 @@ async fn a_read_on_a_holder_does_not_repeat_verified_coverage() -> Result<()> {
     fails(&reader, sql, "unknown capture coverage").await;
     count(1).await?;
     let db = rusqlite::Connection::open(path)?;
+    db.execute_batch(
+        "PRAGMA wal_autocheckpoint=0;
+         UPDATE records SET evidence=zeroblob(8388608);",
+    )?;
+    count(1).await?;
+    second.service.short_reply.store(true, Ordering::Relaxed);
+    fails(&reader, sql, "unknown capture coverage").await;
+    db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
+    count(1).await?;
     db.execute("DELETE FROM members", [])?;
     fails(&reader, sql, "missing crawl membership").await;
     Ok(())

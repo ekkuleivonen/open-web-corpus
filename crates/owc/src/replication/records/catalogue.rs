@@ -369,8 +369,9 @@ impl Replication {
         ensure!(local.is_some() || self.can_serve_records());
         let dir = self.dir.clone();
         let revision = move || {
-            owc_crawl::index::revision(&dir, &[owc_crawl::index::DATABASE, DIRECTORY])
+            owc_crawl::index::revision(&dir, &[owc_crawl::index::DATABASE, DIRECTORY])?
                 .map(Hash::from_bytes)
+                .context("no stable crawl revision")
         };
         let stamp = tokio::task::spawn_blocking(revision.clone()).await??;
         let key = Hash::new(serde_json::to_vec(&(

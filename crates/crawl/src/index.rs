@@ -155,56 +155,49 @@ fn identify(hash: &mut blake3::Hasher, path: &Path) -> Result<Option<fs::Metadat
     Ok(Some(metadata))
 }
 
-fn change_time(hash: &mut blake3::Hasher, metadata: &fs::Metadata) {
-    hash.update(&metadata.ctime().to_le_bytes())
-        .update(&metadata.ctime_nsec().to_le_bytes());
-}
-
 fn stamp(hash: &mut blake3::Hasher, path: &Path) -> Result<()> {
     if let Some(metadata) = identify(hash, path)? {
-        change_time(hash, &metadata);
+        hash.update(&metadata.ctime().to_le_bytes())
+            .update(&metadata.ctime_nsec().to_le_bytes());
     }
     Ok(())
 }
 
-fn wal_stamp(hash: &mut blake3::Hasher, path: &Path) -> Result<()> {
+fn wal_stamp(hash: &mut blake3::Hasher, path: &Path) -> Result<bool> {
     const MAX_WAL_BYTES: u64 = 8 << 20;
     let Some(wal) = identify(hash, path)? else {
-        return Ok(());
+        return Ok(true);
     };
     ensure!(wal.is_file(), "invalid crawl write-ahead log");
+    if wal.len() > MAX_WAL_BYTES {
+        return Ok(false);
+    }
     hash.update(&wal.mode().to_le_bytes())
         .update(&wal.uid().to_le_bytes())
         .update(&wal.gid().to_le_bytes())
         .update(&wal.mtime().to_le_bytes())
         .update(&wal.mtime_nsec().to_le_bytes());
-    if wal.len() > MAX_WAL_BYTES {
-        change_time(hash, &wal);
-        return Ok(());
-    }
     let mut contents = blake3::Hasher::new();
     contents.update_reader(fs::File::open(path)?.take(wal.len()))?;
-    let after = path.metadata()?;
-    ensure!(
-        contents.count() == wal.len()
-            && after.dev() == wal.dev()
-            && after.ino() == wal.ino()
-            && after.len() == wal.len()
-            && after.ctime() == wal.ctime()
-            && after.ctime_nsec() == wal.ctime_nsec(),
-        "crawl write-ahead log changed"
-    );
     hash.update(contents.finalize().as_bytes());
-    Ok(())
+    let after = path.metadata()?;
+    Ok(contents.count() == wal.len()
+        && after.dev() == wal.dev()
+        && after.ino() == wal.ino()
+        && after.len() == wal.len()
+        && after.ctime() == wal.ctime()
+        && after.ctime_nsec() == wal.ctime_nsec())
 }
 
-pub fn revision(dir: &Path, databases: &[&str]) -> Result<Id> {
+pub fn revision(dir: &Path, databases: &[&str]) -> Result<Option<Id>> {
     let mut hash = blake3::Hasher::new();
     for db in databases {
         stamp(&mut hash, &dir.join(db))?;
-        wal_stamp(&mut hash, &dir.join(format!("{db}-wal")))?;
+        if !wal_stamp(&mut hash, &dir.join(format!("{db}-wal")))? {
+            return Ok(None);
+        }
     }
-    Ok(*hash.finalize().as_bytes())
+    Ok(Some(*hash.finalize().as_bytes()))
 }
 
 pub struct Index(Connection);
@@ -602,8 +595,12 @@ impl Index {
         memory: usize,
         deadline: Instant,
     ) -> Result<bool> {
+        let check = || self.covers(&self.summaries()?, parts, memory, deadline);
+        let Some(key) = revision(dir, &[DATABASE])? else {
+            return check();
+        };
         let mut hash = blake3::Hasher::new();
-        hash.update(&revision(dir, &[DATABASE])?);
+        hash.update(&key);
         for part in parts {
             for of in &part.archives {
                 stamp(&mut hash, &of.archive.path)?;
@@ -614,9 +611,7 @@ impl Index {
                 }
             }
         }
-        readers.crawl_coverage(*hash.finalize().as_bytes(), || {
-            self.covers(&self.summaries()?, parts, memory, deadline)
-        })
+        readers.crawl_coverage(*hash.finalize().as_bytes(), check)
     }
 
     pub fn verify(&self, s: &Summary) -> Result<()> {
@@ -723,7 +718,7 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join(DATABASE);
         let wal = path.with_extension("sqlite-wal");
-        let stamp = || revision(dir.path(), &[DATABASE]);
+        let stamp = || revision(dir.path(), &[DATABASE])?.context("missing crawl revision");
         let writer = Index::open(dir.path())?;
         writer.0.execute_batch(
             "INSERT INTO members VALUES(1,0,zeroblob(32),0); PRAGMA wal_checkpoint(RESTART);",
