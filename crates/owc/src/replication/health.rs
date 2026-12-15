@@ -63,7 +63,7 @@ impl Replication {
             } else {
                 ("replica", replica)
             };
-            let intact = match segment.check(&path) {
+            let intact = match segment.check(&path, self.fleets.own.binding.network_id) {
                 Ok(_) => true,
                 Err(_) if !disk::inventory(&self.dir)?.contains_key(&segment) => continue,
                 Err(error) => {

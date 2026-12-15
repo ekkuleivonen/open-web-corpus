@@ -348,6 +348,9 @@ impl Replication {
                         statements.remove(&id);
                     }
                 }
+                _ if self.fleets.removed(id) => {
+                    history.offline.remove(&id);
+                }
                 _ => {
                     let since = *history.offline.entry(id).or_insert(now);
                     if now.saturating_sub(since) < grace {
@@ -392,6 +395,7 @@ impl Replication {
                 .iter()
                 .filter(|(id, offer)| {
                     !live.contains(*id)
+                        && !self.fleets.removed(**id)
                         && !history.offline.contains_key(*id)
                         && !refused.contains(*id)
                         && match work {
@@ -421,29 +425,54 @@ impl Replication {
                         }
                 })
                 .collect();
-            {
-                let reliable = self.reliable.lock().unwrap();
-                available.sort_by_key(|(id, offer)| {
-                    (
-                        !matches!(work, Work::Archive(_)) && !history.previous.contains(*id),
-                        match work {
-                            Work::Crawl(s) => {
-                                routes::prefix(blake3::hash(s.summary.crawl.as_bytes()).as_bytes())
-                                    ^ routes::prefix(id.as_bytes())
-                            }
-                            _ => 0,
-                        },
-                        !reliable.contains(*id),
-                        statements.contains_key(*id),
-                        Reverse(offer.disk_bytes),
-                        **id,
-                    )
-                });
-            }
-            if !matches!(work, Work::Archive(_)) {
-                available.truncate(routes::FANOUT.max(goal));
-            }
-            for (&id, _) in available {
+            let mut represented: BTreeSet<_> = live
+                .iter()
+                .chain(
+                    history
+                        .offline
+                        .keys()
+                        .filter(|id| now.saturating_sub(history.offline[*id]) < grace),
+                )
+                .filter_map(|id| self.fleets.fleet_id(*id))
+                .collect();
+            let attempts = if matches!(work, Work::Archive(_)) {
+                available.len()
+            } else {
+                routes::FANOUT.max(goal).min(available.len())
+            };
+            for _ in 0..attempts {
+                let index = {
+                    let reliable = self.reliable.lock().unwrap();
+                    available
+                        .iter()
+                        .enumerate()
+                        .min_by_key(|(_, (id, offer))| {
+                            (
+                                !matches!(work, Work::Archive(_))
+                                    && !history.previous.contains(*id),
+                                match work {
+                                    Work::Crawl(s) => {
+                                        routes::prefix(
+                                            blake3::hash(s.summary.crawl.as_bytes()).as_bytes(),
+                                        ) ^ routes::prefix(id.as_bytes())
+                                    }
+                                    _ => 0,
+                                },
+                                !reliable.contains(*id),
+                                statements.contains_key(*id),
+                                !crawl
+                                    && self
+                                        .fleets
+                                        .fleet_id(**id)
+                                        .is_none_or(|f| represented.contains(&f)),
+                                Reverse(offer.disk_bytes),
+                                **id,
+                            )
+                        })
+                        .unwrap()
+                        .0
+                };
+                let (&id, _) = available.swap_remove(index);
                 self.reliable.lock().unwrap().remove(&id);
                 let result = self
                     .ask(id.into(), work.keep(size, statements.clone(), servers))
@@ -471,6 +500,7 @@ impl Replication {
                     && self.valid(work, id, &receipt)
                 {
                     live.insert(id);
+                    represented.extend(self.fleets.fleet_id(id));
                     self.reliable.lock().unwrap().insert(id);
                     statements.insert(id, receipt);
                     refresh = true;

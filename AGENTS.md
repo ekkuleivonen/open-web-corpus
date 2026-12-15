@@ -2,6 +2,8 @@
 
 Read [Contributing](CONTRIBUTING.md) and the [list of things people want to do](docs/overview.md). Work on one user outcome at a time. The same process applies to working features and new ones, on one computer or many.
 
+Always use the terms and meanings in the [glossary](docs/glossary.md) everywhere, including code identifiers, tests, SQL, user interfaces, documentation, issues and discussions. If you need to decide what to call a concept, add the term and its definition to the glossary before using it anywhere else.
+
 ## Before there is an issue
 
 Start with one real example, not the repository layout. Answer these questions with the maintainer in the current conversation:

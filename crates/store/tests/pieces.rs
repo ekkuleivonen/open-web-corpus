@@ -1,3 +1,6 @@
+#[path = "../../test_peer.rs"]
+mod test_peer;
+
 #[path = "../../parse_program.rs"]
 mod parse_program;
 
@@ -81,7 +84,7 @@ fn files(dir: &Path) -> Vec<RowsFile> {
 
 #[test]
 fn a_published_piece_cannot_silently_disappear_at_restart() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = test_peer::folder().unwrap();
     let mut store = Store::open(dir.path()).unwrap();
     keep(&mut store, "/a", Some(&page("/a")));
     build_missing_rows(dir.path(), &program(), &AtomicBool::new(false)).unwrap();
@@ -119,7 +122,7 @@ fn a_published_piece_cannot_silently_disappear_at_restart() {
 
 #[test]
 fn a_damaged_segment_does_not_hold_up_a_healthy_one_when_nothing_new_arrives() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = test_peer::folder().unwrap();
     let reports = Arc::new(AtomicUsize::new(0));
     let mut store = Store::open(dir.path()).unwrap();
     keep(&mut store, "/damaged", Some(&page("/damaged")));
@@ -152,7 +155,7 @@ fn a_damaged_segment_does_not_hold_up_a_healthy_one_when_nothing_new_arrives() {
 
 #[test]
 fn a_growing_open_file_with_a_documentless_tail_leaves_the_builder_waiting() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = test_peer::folder().unwrap();
     let reports = Arc::new(AtomicUsize::new(0));
     let mut store = Store::open(dir.path()).unwrap();
     let builder = start(dir.path(), &reports);
@@ -172,7 +175,7 @@ fn a_growing_open_file_with_a_documentless_tail_leaves_the_builder_waiting() {
 
 #[test]
 fn a_parse_failure_keeps_completed_visits_and_retries_only_the_missing_one() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = test_peer::folder().unwrap();
     let reports = Arc::new(AtomicUsize::new(0));
     let mut store = Store::open(dir.path()).unwrap();
     for path in ["/one", "/two"] {
@@ -221,7 +224,7 @@ fn a_parse_failure_keeps_completed_visits_and_retries_only_the_missing_one() {
 
 #[test]
 fn restarting_only_the_builder_does_not_duplicate_an_open_visits_rows() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = test_peer::folder().unwrap();
     let reports = Arc::new(AtomicUsize::new(0));
     let mut store = Store::open(dir.path()).unwrap();
     keep(&mut store, "/a", Some(&page("/a")));
@@ -241,7 +244,7 @@ fn restarting_only_the_builder_does_not_duplicate_an_open_visits_rows() {
 fn the_first_write_sets_each_deadline_even_across_restart_and_split() {
     use owc_store::{RowsFormat, RowsPolicy};
     use std::time::UNIX_EPOCH;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = test_peer::folder().unwrap();
     let dir = dir.path();
     let mut store = Store::open(dir).unwrap();
     let minute = Arc::new(AtomicUsize::new(0));
@@ -323,7 +326,7 @@ fn the_first_write_sets_each_deadline_even_across_restart_and_split() {
 
 #[test]
 fn catching_up_one_sealed_archive_preserves_idle_parts_and_groups_small_reads() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = test_peer::folder().unwrap();
     let dir = dir.path();
     let mut store = Store::open(dir).unwrap();
     let stop = AtomicBool::new(false);
@@ -364,7 +367,7 @@ fn catching_up_one_sealed_archive_preserves_idle_parts_and_groups_small_reads() 
 fn hourly_visits_do_not_leave_a_file_per_table_per_hour() {
     use owc_store::{RowsFormat, RowsPolicy};
     use std::time::UNIX_EPOCH;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = test_peer::folder().unwrap();
     let dir = dir.path();
     let mut store = Store::open(dir).unwrap();
     let readers = Readers::new();

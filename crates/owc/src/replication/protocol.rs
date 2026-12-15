@@ -11,7 +11,7 @@ use tokio::time::timeout;
 
 use super::{Replication, Segment, Servers, Statement, Statements};
 
-pub(crate) const ALPN: &[u8] = b"owc/archive/1";
+pub(crate) const ALPN: &[u8] = b"owc/archive/2";
 pub(super) const MAX_METADATA: usize = 512 << 10;
 pub(super) const HANDSHAKE: Duration = Duration::from_secs(5);
 pub(super) const TRANSFER: Duration = Duration::from_secs(3600);
@@ -95,22 +95,10 @@ impl Replication {
         conn: &Connection,
         out: &mut SendStream,
         input: &mut RecvStream,
-        dialling: bool,
     ) -> Result<()> {
-        let mut binding = [0; 32];
-        conn.export_keying_material(&mut binding, ALPN, b"network membership")
-            .map_err(|_| anyhow::anyhow!("missing session binding"))?;
-        let proof = |client: bool| {
-            let mut mac = blake3::Hasher::new_keyed(&self.secret);
-            mac.update(&binding).update(&[u8::from(client)]).finalize()
-        };
-        out.write_all(proof(dialling).as_bytes()).await?;
-        let mut bytes = [0; 32];
-        input.read_exact(&mut bytes).await?;
-        ensure!(
-            proof(!dialling) == blake3::Hash::from(bytes),
-            "not a member of this network"
-        );
+        self.fleets
+            .authenticate(conn, out, input, &self.secret)
+            .await?;
         if conn.remote_id() != self.endpoint.id() {
             self.shared()?;
         }
@@ -123,9 +111,10 @@ impl Replication {
         request: &Request,
     ) -> Result<(Connection, RecvStream)> {
         timeout(HANDSHAKE, async {
+            ensure!(!self.fleets.removed(peer.id), "removed peer ID");
             let conn = self.endpoint.connect(peer, ALPN).await?;
             let (mut tx, mut rx) = conn.open_bi().await?;
-            self.authenticate(&conn, &mut tx, &mut rx, true).await?;
+            self.authenticate(&conn, &mut tx, &mut rx).await?;
             send(&mut tx, request).await?;
             Ok((conn, rx))
         })
@@ -214,7 +203,7 @@ impl Replication {
     async fn respond(&self, conn: Connection) -> Result<()> {
         let (mut tx, request, size) = timeout(HANDSHAKE, async {
             let (mut tx, mut rx) = conn.accept_bi().await?;
-            self.authenticate(&conn, &mut tx, &mut rx, false).await?;
+            self.authenticate(&conn, &mut tx, &mut rx).await?;
             let bytes = rx.read_to_end(MAX_METADATA).await?;
             let request = serde_json::from_slice(&bytes)?;
             Ok::<_, anyhow::Error>((tx, request, bytes.len()))

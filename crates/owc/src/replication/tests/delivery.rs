@@ -31,10 +31,6 @@ fn writer(
     peer: &Replication,
     network: Option<Arc<Discovery>>,
 ) -> Result<(Arc<CrawlStore>, RowsBuilder)> {
-    fs::write(
-        peer.dir.join("peer.key"),
-        peer.endpoint.secret_key().to_bytes(),
-    )?;
     let mut store = Store::open(&peer.dir)?;
     let program = parse_program::parse_program(Default::default());
     let readers = Readers::new();
@@ -125,13 +121,14 @@ async fn terms(remote: bool, stall: Stall) -> Result<()> {
     let network = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
     let dir = tempfile::tempdir()?;
-    let endpoint = Endpoint::builder(presets::Minimal)
-        .address_lookup(lookup.clone())
-        .bind()
-        .await?;
+    let endpoint = Endpoint::builder(presets::Minimal).address_lookup(lookup.clone());
     let b = Peer::new(&network, &lookup).await;
     let c = Peer::new(&network, &lookup).await;
-    let discovery = Arc::new(Discovery::with_endpoint(dir.path(), network, endpoint).unwrap());
+    let discovery = Arc::new(
+        Discovery::with_builder(dir.path(), network, endpoint)
+            .await
+            .unwrap(),
+    );
     let a = &discovery.replication;
     let (fetcher, _a) = writer(a, Some(discovery.clone()))?;
     let (history, _b) = writer(&b.service, None)?;
@@ -652,8 +649,12 @@ async fn no_writer_a_full_queue_and_a_failed_lookup_leave_an_archived_visit_pend
     let server = TestServer::start().await;
     let network = Network::new(None).unwrap();
     let dir = tempfile::tempdir()?;
-    let endpoint = Endpoint::bind(presets::Minimal).await?;
-    let discovery = Arc::new(Discovery::with_endpoint(dir.path(), network, endpoint).unwrap());
+    let endpoint = Endpoint::builder(presets::Minimal);
+    let discovery = Arc::new(
+        Discovery::with_builder(dir.path(), network, endpoint)
+            .await
+            .unwrap(),
+    );
     let a = &discovery.replication;
     let (fetcher, _builder) = writer(a, Some(discovery.clone()))?;
     let logs = Logs::open(dir.path());
@@ -779,12 +780,13 @@ async fn stopping_after_the_writer_commits_reports_an_uncertain_receipt() -> Res
     let lookup = MemoryLookup::new();
     let b = Peer::new(&net, &lookup).await;
     let rows = b.attach()?;
-    let endpoint = Endpoint::builder(presets::Minimal)
-        .address_lookup(lookup)
-        .bind()
-        .await?;
+    let endpoint = Endpoint::builder(presets::Minimal).address_lookup(lookup);
     let dir = tempfile::tempdir()?;
-    let peer = Arc::new(Discovery::with_endpoint(dir.path(), net, endpoint).unwrap());
+    let peer = Arc::new(
+        Discovery::with_builder(dir.path(), net, endpoint)
+            .await
+            .unwrap(),
+    );
     let a = &peer.replication;
     let (fetcher, _a) = writer(a, Some(peer.clone()))?;
     settings(a, r#"{"offered_roles":[]}"#);

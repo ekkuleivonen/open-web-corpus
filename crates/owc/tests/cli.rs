@@ -886,3 +886,151 @@ async fn a_network_without_protection_settings_needs_a_separate_collection() {
     assert!(String::from_utf8_lossy(&result.stderr).contains("start a separate collection"));
     assert_eq!(fs::read(path).unwrap(), bytes);
 }
+
+#[tokio::test]
+async fn add_my_vps_invite_alice_remove_offline_and_recover_without_either_computer() {
+    let laptop = Computer(short_dir());
+    let vps = Computer(short_dir());
+    let alice = Computer(short_dir());
+    let recovered = Computer(short_dir());
+    let files = short_dir();
+    let backup = files.path().join("backup");
+    let backup = backup.to_str().unwrap();
+    let invitation = files.path().join("invitation");
+    let invitation = invitation.to_str().unwrap();
+    let created = laptop.command(&["network", "create"]).await;
+    assert!(created.status.success());
+    assert!(String::from_utf8_lossy(&created.stderr).contains("cannot recover"));
+    let first = laptop.status().await;
+    let mine = first["fleetId"].as_str().unwrap();
+    let starter = first["peerId"].as_str().unwrap();
+    assert_ne!(mine, starter);
+    laptop.run(&["fleet", "backup", backup]).await;
+    let secret = fs::read(backup).unwrap();
+    let key = owc_keys::FleetSecret::decode(&secret).unwrap().key;
+    assert_eq!(mine, key.public().to_string());
+    let ticket = laptop.run(&["network", "invite"]).await;
+    let joined = alice.command(&["network", "join", ticket.trim()]).await;
+    assert!(joined.status.success());
+    assert!(String::from_utf8_lossy(&joined.stderr).contains("cannot recover"));
+    let hers = alice.status().await;
+    assert_ne!(hers["fleetId"], mine);
+    assert_eq!(hers["networkId"], first["networkId"]);
+    assert!(
+        !alice
+            .command(&["fleet", "backup", backup])
+            .await
+            .status
+            .success()
+    );
+    assert_eq!(fs::read(backup).unwrap(), secret);
+    laptop.run(&["fleet", "invite", invitation]).await;
+    for file in [backup, invitation] {
+        assert_eq!(fs::metadata(file).unwrap().permissions().mode() & 0o077, 0);
+    }
+    let mut altered = fs::read(invitation).unwrap();
+    altered[35] ^= 1;
+    let damaged = files.path().join("damaged");
+    fs::write(&damaged, altered).unwrap();
+    assert!(
+        !vps.command(&["fleet", "join", damaged.to_str().unwrap()])
+            .await
+            .status
+            .success()
+    );
+    assert!(vps.status().await.is_null());
+    vps.run(&["fleet", "join", invitation]).await;
+    let second = vps.status().await;
+    let target = second["peerId"].as_str().unwrap();
+    assert_ne!(target, starter);
+    assert_eq!(second["fleetId"], mine);
+    tokio::time::timeout(
+        Duration::from_secs(25),
+        wait::until("verified fleets", || async {
+            let status = alice.status().await;
+            (status["fleetIds"][starter] == mine
+                && status["fleetIds"][target] == mine
+                && laptop.status().await["fleetIds"][target] == mine)
+                .then_some(())
+        }),
+    )
+    .await
+    .unwrap();
+    assert!(
+        !alice
+            .command(&["fleet", "remove", target])
+            .await
+            .status
+            .success()
+    );
+    for computer in [&laptop, &vps, &alice] {
+        let data = peer_dir(computer.0.path());
+        let text = [
+            computer.run(&["status", "--json"]).await,
+            computer.run(&["status"]).await,
+            computer.run(&["logs", "--json"]).await,
+            fs::read_to_string(data.join("run/peer.log")).unwrap(),
+        ]
+        .join("\n");
+        let saved: serde_json::Value =
+            serde_json::from_slice(&fs::read(data.join("network.json")).unwrap()).unwrap();
+        for private in [
+            key.to_bytes(),
+            owc_keys::FleetSecret::load(&data).unwrap().key.to_bytes(),
+            owc_keys::load(&data).unwrap().to_bytes(),
+            serde_json::from_value(saved["network"]["topic"].clone()).unwrap(),
+        ] {
+            assert!(!text.contains(&owc_store::hex(&private)));
+            assert!(!text.contains(&serde_json::to_string(&private).unwrap()));
+        }
+        assert!(!text.contains(ticket.trim()));
+    }
+    vps.run(&["peer", "stop"]).await;
+    alice.run(&["peer", "stop"]).await;
+    laptop.run(&["fleet", "remove", target]).await;
+    alice.run(&["peer", "start"]).await;
+    tokio::time::timeout(
+        Duration::from_secs(25),
+        wait::until("offline removal", || async {
+            (alice.status().await["removed"] == serde_json::json!([target])).then_some(())
+        }),
+    )
+    .await
+    .unwrap();
+    alice.run(&["peer", "stop"]).await;
+    laptop.run(&["peer", "stop"]).await;
+    alice.run(&["peer", "start"]).await;
+    assert_eq!(alice.status().await["removed"], serde_json::json!([target]));
+    let wrong = Computer(short_dir());
+    wrong.run(&["network", "create"]).await;
+    let different = wrong.run(&["network", "invite"]).await;
+    let refused = recovered
+        .command(&[
+            "network",
+            "join",
+            different.trim(),
+            "--fleet-secret",
+            backup,
+        ])
+        .await;
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("different network"));
+    assert!(recovered.status().await.is_null());
+    let fresh = alice.run(&["network", "invite"]).await;
+    recovered
+        .run(&["network", "join", fresh.trim(), "--fleet-secret", backup])
+        .await;
+    let new = recovered.status().await;
+    assert_eq!(new["fleetId"], mine);
+    assert_ne!(new["peerId"], target);
+    assert_ne!(new["peerId"], starter);
+    recovered.sees(hers["peerId"].as_str().unwrap(), 5).await;
+    tokio::time::timeout(
+        Duration::from_secs(25),
+        wait::until("removal after recovery", || async {
+            (recovered.status().await["removed"] == serde_json::json!([target])).then_some(())
+        }),
+    )
+    .await
+    .unwrap();
+}

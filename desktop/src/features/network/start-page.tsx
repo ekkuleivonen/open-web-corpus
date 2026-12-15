@@ -367,9 +367,13 @@ function Discover({
           <>
             <p>No peer found on {ssh ?? "this computer"}.</p>
             {!remote && !previous && (
-              <Button onClick={() => connect({ ssh: null, data: null })}>
-                Set up local peer
-              </Button>
+              <>
+                <p>This creates a new network and fleet. To add this computer to your fleet instead, use <code>owc fleet join</code>.</p>
+                <p>Save your fleet secret somewhere safe with <code>owc fleet backup &lt;file&gt;</code>. Anyone with it can act as your fleet. OWC cannot recover it for you.</p>
+                <Button onClick={() => connect({ ssh: null, data: null })}>
+                  Set up local peer
+                </Button>
+              </>
             )}
           </>
         ) : (

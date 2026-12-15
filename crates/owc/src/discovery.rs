@@ -18,7 +18,10 @@ use tokio::time::{Instant, interval, sleep_until};
 
 use crate::network::Network;
 use crate::offer::{self, Limits};
-use crate::replication::{self, Replication};
+use crate::replication::{
+    self, Replication,
+    fleet::{Admission, Fleets, GOSSIP_ALPN},
+};
 
 pub(crate) const LIFETIME: Duration = Duration::from_secs(180);
 
@@ -185,6 +188,7 @@ async fn bind(dir: &Path, builder: impl Fn() -> Builder) -> Result<Endpoint, Str
 
 impl Discovery {
     pub async fn start(dir: &Path, network: Network, key: SecretKey) -> Result<Self, String> {
+        let fleets = Fleets::open(dir, network.network_id(), &key).map_err(|e| e.to_string())?;
         let lookup = MemoryLookup::new();
         if let Some(inviter) = &network.bootstrap {
             lookup.add_endpoint_info(inviter.endpoint_addr().clone());
@@ -197,20 +201,44 @@ impl Discovery {
                 Endpoint::builder(presets::N0)
             };
             builder
+                .hooks(Admission(fleets.clone(), network.membership_key()))
                 .secret_key(key.clone())
                 .address_lookup(lookup.clone())
         })
         .await?;
-        Self::with_endpoint(dir, network, endpoint)
+        Self::run(dir, network, endpoint, fleets)
     }
 
-    pub(crate) fn with_endpoint(
+    #[cfg(test)]
+    pub(crate) async fn with_builder(
+        dir: &Path,
+        network: Network,
+        builder: Builder,
+    ) -> Result<Self, String> {
+        let key = if dir.join("peer.key").exists() {
+            owc_keys::load(dir).unwrap()
+        } else {
+            owc_keys::create(dir, &owc_keys::FleetSecret::generate(network.network_id())).unwrap()
+        };
+        let fleets = Fleets::open(dir, network.network_id(), &key).unwrap();
+        let endpoint = builder
+            .secret_key(key)
+            .hooks(Admission(fleets.clone(), network.membership_key()))
+            .bind()
+            .await
+            .unwrap();
+        Self::run(dir, network, endpoint, fleets)
+    }
+
+    fn run(
         dir: &Path,
         network: Network,
         endpoint: Endpoint,
+        fleets: Arc<Fleets>,
     ) -> Result<Self, String> {
         let replication = Arc::new(
-            Replication::open(dir, &network, endpoint.clone()).map_err(|e| e.to_string())?,
+            Replication::open(dir, &network, endpoint.clone(), fleets)
+                .map_err(|e| e.to_string())?,
         );
         let limits = Limits::read(dir);
         if let Err(error) = &limits {
@@ -220,9 +248,9 @@ impl Discovery {
             &limits.clone().map(|l| l.after_storing(replication.used())),
             None,
         );
-        let gossip = Gossip::builder().spawn(endpoint.clone());
+        let gossip = Gossip::builder().alpn(GOSSIP_ALPN).spawn(endpoint.clone());
         let router = Router::builder(endpoint)
-            .accept(iroh_gossip::ALPN, gossip.clone())
+            .accept(GOSSIP_ALPN, gossip.clone())
             .accept(replication::ALPN, replication.clone())
             .spawn();
         Ok(Self {
@@ -241,8 +269,20 @@ impl Discovery {
     }
 
     pub fn status(&self, active_crawls: u32) -> StatusInfo {
+        let mut fleet_ids = BTreeMap::new();
+        let mut removed = Vec::new();
+        for (peer, fleet, is_removed) in self.replication.fleets.known_peers() {
+            let id = peer.to_string();
+            if is_removed {
+                removed.push(id.clone());
+            }
+            fleet_ids.insert(id, fleet.to_string());
+        }
         StatusInfo {
             peer_id: self.router.endpoint().id().to_string(),
+            fleet_id: self.replication.fleets.own.binding.fleet_id.to_string(),
+            fleet_ids,
+            removed,
             protocol_version: PROTOCOL_VERSION,
             active_crawls,
             pid: Some(std::process::id()),
@@ -265,6 +305,13 @@ impl Discovery {
         .await;
         jobs.shutdown().await;
         let _ = self.router.shutdown().await;
+        self.save_fleets();
+    }
+
+    fn save_fleets(&self) {
+        if let Err(error) = self.replication.fleets.flush() {
+            eprintln!("owc: saving known fleet bindings: {error}");
+        }
     }
 
     fn neighbours(&self) -> std::sync::MutexGuard<'_, Neighbours> {
@@ -298,6 +345,7 @@ impl Discovery {
     }
 
     pub async fn exchange(&self, dir: &Path) -> Result<(), iroh_gossip::Error> {
+        let fleets = &self.replication.fleets;
         let topic = TopicId::from_bytes(self.network.topic);
         let bootstrap: Vec<_> = self
             .network
@@ -331,6 +379,9 @@ impl Discovery {
                         let Some(event) = event else { return Ok(()) };
                         match event? {
                             Event::NeighborUp(id) => {
+                                if fleets.removed(id) || fleets.fleet_id(id).is_none() {
+                                    continue;
+                                }
                                 if let Err(e) = self.replication.shared() {
                                     eprintln!("owc: recording network membership: {e}");
                                 }
@@ -344,8 +395,10 @@ impl Discovery {
                                 continue;
                             }
                             Event::Received(msg) => {
-                                self.neighbours().receive(msg.delivered_from, msg.scope, &msg.content, Instant::now());
-                                self.replication.changed.notify_one();
+                                if !fleets.removed(msg.delivered_from) {
+                                    self.neighbours().receive(msg.delivered_from, msg.scope, &msg.content, Instant::now());
+                                    self.replication.changed.notify_one();
+                                }
                                 continue;
                             }
                             Event::Lagged => {
@@ -354,6 +407,15 @@ impl Discovery {
                             }
                             _ => continue,
                         }
+                    }
+                    _ = fleets.changed.notified() => {
+                        {
+                            let mut peers = self.neighbours();
+                            peers.direct.retain(|id, _| !fleets.removed(*id));
+                            peers.recommended.retain(|id, _| !fleets.removed(*id));
+                        }
+                        self.replication.changed.notify_one();
+                        continue;
                     }
                     _ = config.tick() => {
                         let updated = Limits::read(dir);
@@ -366,6 +428,7 @@ impl Discovery {
                         country = updated;
                     }
                     _ = sleep_until(refresh) => {
+                        self.save_fleets();
                         refresh = next_refresh();
                         if !events.is_joined() && !bootstrap.is_empty() {
                             sender.join_peers(bootstrap.clone()).await?;

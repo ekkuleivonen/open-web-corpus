@@ -49,6 +49,8 @@ export function FirstRemotePeer({ ssh, back, ready, setPreparing }: Props) {
           {request && (
             <>
               <p className="select-text">Create a network of one in <code>{computer.home}/.local/share/owc/peer</code>.</p>
+              <p>This starts a separate fleet. To add this computer to your fleet instead, use <code>owc fleet join</code> on it.</p>
+              <p>Save your fleet secret somewhere safe with <code>owc fleet backup &lt;file&gt;</code> on {ssh}. Anyone with it can act as your fleet. OWC cannot recover it for you.</p>
               <p>Sites will see this computer’s IP address when it fetches pages. Traffic may cost money.</p>
               <p>After setup, check the peer ID, save the connection and choose Start peer.</p>
               <Button disabled={setup.isPending || setup.isError} onClick={() => setup.mutate(request)}>

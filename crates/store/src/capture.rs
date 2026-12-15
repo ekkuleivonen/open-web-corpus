@@ -44,7 +44,7 @@ impl SignedCapture {
             }
             record.byte_length = Some(document.len() as u64);
         }
-        record.version = 1;
+        record.version = 2;
         record.peer = (*key.public().as_bytes()).into();
         record.body_sha256 = body.as_deref().map(|bytes| sha256(bytes).into());
         record.fingerprint = document.as_deref().map(|bytes| sha256(bytes).into());

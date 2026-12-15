@@ -10,6 +10,9 @@ export type Offer = {
 
 export type PeerStatus = {
   networkId: string;
+  fleetId: string;
+  fleetIds: Record<string, string>;
+  removed: string[];
   offer: Offer;
   neighbours: Record<string, Offer | null>;
   peerId: string;

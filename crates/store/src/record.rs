@@ -2,7 +2,7 @@ use minicbor::bytes::{ByteArray, ByteVec};
 use minicbor::{Decode, Encode};
 use sha2::{Digest, Sha256};
 
-pub const SIGNING_LABEL: &[u8] = b"owc:capture:v1";
+pub const SIGNING_LABEL: &[u8] = b"owc:capture:v2";
 
 pub type Header = (ByteVec, ByteVec);
 
@@ -49,12 +49,18 @@ pub struct CaptureRecord {
     pub body_sha256: Option<ByteArray<32>>,
     #[n(19)]
     pub fetch_country: Option<(String, String)>,
+    #[n(20)]
+    pub fleet_id: ByteArray<32>,
+    #[n(21)]
+    pub network_id: ByteArray<32>,
+    #[n(22)]
+    pub fleet_signature: ByteArray<64>,
 }
 
 impl CaptureRecord {
     pub fn new(url: &str, observed_at: i64, crawl: &str) -> CaptureRecord {
         CaptureRecord {
-            version: 1,
+            version: 2,
             url: url.to_owned(),
             requested_url: url.to_owned(),
             observed_at,
@@ -74,7 +80,19 @@ impl CaptureRecord {
             response_time: None,
             body_sha256: None,
             fetch_country: None,
+            fleet_id: [0; 32].into(),
+            network_id: [0; 32].into(),
+            fleet_signature: [0; 64].into(),
         }
+    }
+
+    pub fn fleet_binding(&self) -> std::io::Result<owc_keys::FleetBinding> {
+        Ok(owc_keys::FleetBinding {
+            network_id: *self.network_id,
+            fleet_id: iroh_base::EndpointId::from_bytes(&self.fleet_id)
+                .map_err(std::io::Error::other)?,
+            signature: iroh_base::Signature::from_bytes(&self.fleet_signature),
+        })
     }
 
     pub fn encode(&self) -> Vec<u8> {
@@ -135,15 +153,15 @@ mod tests {
     }
 
     #[test]
-    fn the_encoding_of_version_1_never_changes() {
-        assert_eq!(hex(&sample()), include_str!("record_v1.hex").trim());
+    fn the_encoding_of_version_2_never_changes() {
+        assert_eq!(hex(&sample()), include_str!("record_v2.hex").trim());
     }
 
     #[test]
     fn the_encoding_of_a_response_time_never_changes() {
         assert_eq!(
             hex(&timed_sample()),
-            include_str!("record_v1_response_time.hex").trim()
+            include_str!("record_v2_response_time.hex").trim()
         );
     }
 

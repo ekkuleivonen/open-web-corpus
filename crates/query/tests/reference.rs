@@ -1,9 +1,9 @@
+mod fixture;
 #[path = "../../parse_program.rs"]
 mod parse_program;
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap};
-use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -539,7 +539,7 @@ const SEALED_BATCH_TWO: &[Fetch] = &[
     },
     Fetch {
         second: 32,
-        nanos: 500_000_001,
+        nanos: 500_000_003,
         crawl: "crawl-2",
         url: "https://example.com/subsecond",
         requested: None,
@@ -553,7 +553,7 @@ const SEALED_BATCH_TWO: &[Fetch] = &[
     },
     Fetch {
         second: 32,
-        nanos: 500_000_009,
+        nanos: 500_000_011,
         crawl: "crawl-2",
         url: "https://example.com/subsecond",
         requested: None,
@@ -973,7 +973,7 @@ async fn wait_for_open_pieces(dir: &Path, expected: &HashMap<Part, u64>) {
 }
 
 async fn build_corpus(dir: &Path, readers: &Arc<Readers>) -> (Vec<StoredCapture>, String) {
-    fs::write(dir.join("peer.key"), [7u8; 32]).unwrap();
+    fixture::keys(dir);
     let mut store = Store::open(dir).unwrap();
     let mut captures = Vec::new();
     let mut batch_one_parts = Vec::new();
@@ -1080,6 +1080,7 @@ fn create_reference_schema(conn: &Connection) {
             byte_length INTEGER,
             content_sha256 TEXT,
             crawl TEXT,
+            fleet_id TEXT,
             peer TEXT
         );
 
@@ -1216,7 +1217,7 @@ fn populate_reference_db(captures: &[StoredCapture], peer: &str) -> Connection {
         };
 
         conn.execute(
-            "INSERT INTO captures VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20)",
+            "INSERT INTO captures VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21)",
             params![
                 rc.capture_id,
                 rc.url,
@@ -1237,6 +1238,7 @@ fn populate_reference_db(captures: &[StoredCapture], peer: &str) -> Connection {
                 rc.byte_length,
                 rc.content_sha256,
                 rc.crawl,
+                fixture::fleet().key.public().to_string(),
                 rc.peer,
             ],
         )

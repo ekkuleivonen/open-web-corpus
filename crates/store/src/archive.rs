@@ -135,9 +135,11 @@ impl Metadata {
         let at = format!("{} capture {}", self.part, self.sequence);
         let record = CaptureRecord::decode(&self.record)
             .ok_or_else(|| corrupt(format!("{at} cannot be read")))?;
-        if record.version != 1 || record.encode() != self.record {
+        if record.version != 2 || record.encode() != self.record {
             return Err(corrupt(format!("{at} has an unsupported encoding")));
         }
+        let peer = EndpointId::from_bytes(&record.peer).map_err(io::Error::other)?;
+        record.fleet_binding()?.verify(peer)?;
         if record.fingerprint.is_some() && record.body_sha256.is_none() {
             return Err(corrupt(format!(
                 "{at} has a document without a response body"
@@ -730,6 +732,9 @@ mod tests {
         let part = Part::whole_site("example.com");
         let mut record = CaptureRecord::new("https://example.com/", 1, "r1");
         record.peer = (*key.public().as_bytes()).into();
+        let fleet = owc_keys::FleetSecret::generate([0; 32]).bind(key.public());
+        record.fleet_id = (*fleet.fleet_id.as_bytes()).into();
+        record.fleet_signature = fleet.signature.to_bytes().into();
         let sign = |record: Vec<u8>| Metadata {
             part: part.to_string(),
             sequence: 1,
@@ -774,7 +779,7 @@ mod tests {
 
     #[test]
     fn valid_gzip_is_not_enough_to_replace_the_http_headers_or_the_original_binary_body() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_peer::folder().unwrap();
         let mut store = Store::open(dir.path()).unwrap();
         let part = Part::whole_site("example.com");
         let mut record = CaptureRecord::new("https://example.com/", 1, "r1");

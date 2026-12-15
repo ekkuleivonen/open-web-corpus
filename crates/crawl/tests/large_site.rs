@@ -14,7 +14,7 @@ use owc_store::{Part, Store};
 #[ignore]
 async fn a_crawl_of_the_hundred_thousand_page_host_captures_every_page_once() {
     let server = TestServer::start().await;
-    let data = tempfile::tempdir().unwrap();
+    let data = common::test_peer::folder().unwrap();
     let fetcher = Fetcher::with(
         TestLookup::new(),
         OnlyThis(SocketAddr::new(

@@ -142,7 +142,7 @@ fn main() {
     let test = Trial::test("kill_at_random_moments", || {
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let server = runtime.block_on(TestServer::start());
-        let data = tempfile::tempdir().unwrap();
+        let data = common::test_peer::folder().unwrap();
         kill_at_random_moments(data.path(), &server, &runtime);
         Ok(())
     });

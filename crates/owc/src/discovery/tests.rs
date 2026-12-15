@@ -85,26 +85,41 @@ async fn a_third_endpoint_sees_the_middle_peer_but_not_the_offer_beyond_it() {
     timeout(Duration::from_secs(20), async {
         let dir = tempfile::tempdir().unwrap();
         let leaf_dir = tempfile::tempdir().unwrap();
-        let endpoint = Endpoint::bind(presets::Minimal).await.unwrap();
+        let network = Network::new(None).unwrap();
+        let topic = TopicId::from_bytes(network.topic);
+        let hub = Discovery::with_builder(dir.path(), network, Endpoint::builder(presets::Minimal))
+            .await
+            .unwrap();
+        let endpoint = hub.router.endpoint();
         let middle = endpoint.id();
         let neighbour = || {
             Endpoint::builder(presets::Minimal)
                 .address_lookup(MemoryLookup::from_endpoint_info([endpoint.addr()]))
                 .hooks(Only(middle))
-                .bind()
         };
-        let leaf = neighbour().await.unwrap();
-        let observer = neighbour().await.unwrap();
-        let observer_id = observer.id();
-        let gossip = Gossip::builder().spawn(observer.clone());
-        let _router = Router::builder(observer)
-            .accept(iroh_gossip::ALPN, gossip.clone())
-            .spawn();
-        let network = Network::new(None).unwrap();
-        let topic = TopicId::from_bytes(network.topic);
-        let hub = Discovery::with_endpoint(dir.path(), network, endpoint).unwrap();
+        let observer_dir = tempfile::tempdir().unwrap();
+        let observer = Discovery::with_builder(
+            observer_dir.path(),
+            Network::join(&hub.invite()).unwrap(),
+            neighbour(),
+        )
+        .await
+        .unwrap();
+        let observer_id = observer.router.endpoint().id();
+        let gossip = &observer.gossip;
         let invite = Network::join(&hub.invite()).unwrap();
-        let edge = Discovery::with_endpoint(leaf_dir.path(), invite, leaf).unwrap();
+        assert_eq!(
+            serde_json::to_value(&invite).unwrap(),
+            serde_json::json!({
+                "topic": hub.network.topic,
+                "protection": hub.network.protection,
+                "name": hub.network.name,
+                "bootstrap": invite.bootstrap,
+            })
+        );
+        let edge = Discovery::with_builder(leaf_dir.path(), invite, neighbour())
+            .await
+            .unwrap();
         let edge_id = edge.status(0).peer_id;
         let check = async {
             let mut seen = gossip
@@ -139,7 +154,7 @@ async fn a_third_endpoint_sees_the_middle_peer_but_not_the_offer_beyond_it() {
                     .and_then(Option::as_ref)
                     .is_some_and(|offer| offer.cpu_millicores == Some(7))
                 {
-                    assert_eq!(status.neighbours[&observer_id.to_string()], None);
+                    assert_eq!(status.neighbours.get(&observer_id.to_string()), Some(&None));
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(10)).await;
@@ -201,18 +216,11 @@ async fn a_hundred_offers_need_no_dial_for_local_or_cached_space_and_one_lookup_
 
     let dir = tempfile::tempdir().unwrap();
     let dials = Arc::default();
-    let endpoint = Endpoint::builder(presets::Minimal)
-        .hooks(Dials(Arc::clone(&dials)))
-        .bind()
-        .await
-        .unwrap();
-    fs::write(
-        dir.path().join("peer.key"),
-        endpoint.secret_key().to_bytes(),
-    )
-    .unwrap();
+    let endpoint = Endpoint::builder(presets::Minimal).hooks(Dials(Arc::clone(&dials)));
     let a = Arc::new(
-        Discovery::with_endpoint(dir.path(), Network::new(None).unwrap(), endpoint).unwrap(),
+        Discovery::with_builder(dir.path(), Network::new(None).unwrap(), endpoint)
+            .await
+            .unwrap(),
     );
     let store = attach(&a, Store::open(dir.path()).unwrap());
     let offer = |space| {
@@ -321,21 +329,19 @@ async fn a_suggested_receiver_can_confirm_a_lost_reply_after_the_fetcher_restart
     for dir in [&hub_dir, &a_dir] {
         fs::write(dir.path().join("offer.json"), r#"{"disk_bytes":0}"#)?;
     }
-    let hub = Discovery::with_endpoint(
+    let hub = Discovery::with_builder(
         hub_dir.path(),
         Network::new(None).unwrap(),
-        Endpoint::bind(presets::Minimal).await?,
+        Endpoint::builder(presets::Minimal),
     )
+    .await
     .unwrap();
     let invite = hub.invite();
     let join = || Network::join(&invite).unwrap();
     let b = Arc::new(
-        Discovery::with_endpoint(
-            b_dir.path(),
-            join(),
-            Endpoint::bind(presets::Minimal).await?,
-        )
-        .unwrap(),
+        Discovery::with_builder(b_dir.path(), join(), Endpoint::builder(presets::Minimal))
+            .await
+            .unwrap(),
     );
     let receiver = b.router.endpoint().id();
     let connection = Arc::default();
@@ -346,12 +352,12 @@ async fn a_suggested_receiver_can_confirm_a_lost_reply_after_the_fetcher_restart
             source: a_dir.path().to_owned(),
             receiver,
             connection: Arc::clone(&connection),
-        })
-        .bind()
-        .await?;
-    let key = a.secret_key().clone();
-    fs::write(a_dir.path().join("peer.key"), key.to_bytes())?;
-    let a = Arc::new(Discovery::with_endpoint(a_dir.path(), join(), a).unwrap());
+        });
+    let a = Arc::new(
+        Discovery::with_builder(a_dir.path(), join(), a)
+            .await
+            .unwrap(),
+    );
     a.own.lock().unwrap().ip_country = Some("FI".into());
     let fetcher = attach(&a, Store::open(a_dir.path())?);
     let mut store = Store::open_with(
@@ -419,11 +425,11 @@ async fn a_suggested_receiver_can_confirm_a_lost_reply_after_the_fetcher_restart
     drop(fetcher);
     a.shutdown().await;
     hub.shutdown().await;
-    let endpoint = Endpoint::builder(presets::Minimal)
-        .secret_key(key)
-        .bind()
-        .await?;
-    let restarted = Arc::new(Discovery::with_endpoint(a_dir.path(), join(), endpoint).unwrap());
+    let restarted = Arc::new(
+        Discovery::with_builder(a_dir.path(), join(), Endpoint::builder(presets::Minimal))
+            .await
+            .unwrap(),
+    );
     let fetcher = attach(&restarted, Store::open(a_dir.path())?);
     let CrawlOutcome::Finished(report) = crawl(&fetcher).await? else {
         panic!("cancelled")
@@ -432,5 +438,96 @@ async fn a_suggested_receiver_can_confirm_a_lost_reply_after_the_fetcher_restart
     assert_eq!(report.captured, 1);
     assert_eq!(server.log().await.len(), 1);
     assert_eq!(archive.with_store(|s| s.verify())?, 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn removing_a_peer_closes_live_connections_and_rejects_new_ones_after_restart()
+-> anyhow::Result<()> {
+    use crate::network::Membership;
+    use iroh::endpoint::ConnectionError;
+
+    let laptop = tempfile::tempdir()?;
+    let vps = tempfile::tempdir()?;
+    Network::new(None).unwrap().initialise(laptop.path())?;
+    let start = async |dir: &Path| {
+        let (saved, key) = Membership::load(dir).unwrap();
+        Discovery::start(dir, saved.network, key).await.unwrap()
+    };
+    let first = start(laptop.path()).await;
+    Network::join(&first.invite())
+        .unwrap()
+        .initialise_fleet(vps.path(), owc_keys::FleetSecret::load(laptop.path())?)?;
+    let second = start(vps.path()).await;
+    let endpoint = second.router.endpoint();
+    let id = endpoint.id();
+    let addr = first.router.endpoint().addr();
+    let gossip = endpoint.connect(addr.clone(), GOSSIP_ALPN).await?;
+    let archive = endpoint.connect(addr, replication::ALPN).await?;
+    let rejected = async |conn: Connection| {
+        let reason = timeout(Duration::from_secs(3), conn.closed())
+            .await
+            .unwrap();
+        assert!(
+            matches!(&reason, ConnectionError::ApplicationClosed(close) if close.reason == b"removed peer ID"[..]),
+            "{reason:?}"
+        );
+    };
+    timeout(Duration::from_secs(3), async {
+        while first.replication.fleets.fleet_id(id).is_none() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await?;
+    first.replication.fleets.remove(id)?;
+    rejected(gossip).await;
+    rejected(archive).await;
+    first.shutdown().await;
+    second.shutdown().await;
+    let restarted = start(laptop.path()).await;
+    let removed = Endpoint::builder(presets::Minimal)
+        .secret_key(owc_keys::load(vps.path())?)
+        .bind()
+        .await?;
+    for alpn in [GOSSIP_ALPN, replication::ALPN] {
+        let conn = removed
+            .connect(restarted.router.endpoint().addr(), alpn)
+            .await?;
+        rejected(conn).await;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_network_secret_alone_does_not_admit_a_gossip_connection() -> anyhow::Result<()> {
+    use iroh::endpoint::ConnectionError;
+
+    let dir = tempfile::tempdir()?;
+    let saved = Network::new(None).unwrap().initialise(dir.path())?;
+    let key = saved.network.membership_key();
+    let peer = Discovery::start(dir.path(), saved.network, owc_keys::load(dir.path())?)
+        .await
+        .unwrap();
+    let unbound = Endpoint::bind(presets::Minimal).await?;
+    let conn = unbound
+        .connect(peer.router.endpoint().addr(), GOSSIP_ALPN)
+        .await?;
+    let (mut out, mut input) = conn.open_bi().await?;
+    let mut session = [0; 32];
+    conn.export_keying_material(&mut session, GOSSIP_ALPN, b"network membership")
+        .unwrap();
+    let mut mac = blake3::Hasher::new_keyed(&key);
+    out.write_all(mac.update(&session).update(&[1]).finalize().as_bytes())
+        .await?;
+    timeout(Duration::from_secs(3), input.read_exact(&mut [0; 32])).await??;
+    let stolen = serde_json::to_vec(&peer.replication.fleets.own)?;
+    out.write_all(&(stolen.len() as u16).to_be_bytes()).await?;
+    out.write_all(&stolen).await?;
+    let reason = timeout(Duration::from_secs(3), conn.closed()).await?;
+    assert!(
+        matches!(&reason, ConnectionError::ApplicationClosed(close) if close.reason == b"invalid network or fleet binding"[..]),
+        "{reason:?}"
+    );
+    assert_eq!(peer.status(0).fleet_ids.len(), 1);
     Ok(())
 }

@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::io;
 use std::path::Path;
 
@@ -14,6 +15,7 @@ fn describe(info: &StatusInfo, copies: u8) -> String {
         lines.push(format!("name {name}"));
     }
     lines.extend([
+        format!("fleet {}", info.fleet_id),
         format!("peer {}", info.peer_id),
         "status running".to_owned(),
         format!("active crawls {}", info.active_crawls),
@@ -39,6 +41,11 @@ fn describe(info: &StatusInfo, copies: u8) -> String {
         )),
         None => lines.push("parsed parts: protection unknown".into()),
     }
+    let removed: HashSet<_> = info.removed.iter().collect();
+    for (id, fleet) in &info.fleet_ids {
+        let state = if removed.contains(id) { " removed" } else { "" };
+        lines.push(format!("known peer {id}  fleet {fleet}{state}"));
+    }
     for (id, offer) in &info.neighbours {
         let current = offer
             .as_ref()
@@ -58,7 +65,13 @@ pub async fn status(folder: &Path, data: Option<&Path>, json: bool) -> Result<St
     let peer = saved.peer.to_string();
     let network = saved.network.id();
     let (state, status) = match probe_status(folder, PROBE_TIMEOUT).await {
-        Ok(info) if info.peer_id == peer && info.network_id == network => ("running", Some(info)),
+        Ok(info)
+            if info.peer_id == peer
+                && info.network_id == network
+                && info.fleet_id == saved.fleet_id.to_string() =>
+        {
+            ("running", Some(info))
+        }
         Err(ProbeError::NotRunning) => ("stopped", None),
         Err(ProbeError::Failed(owc_control::ClientError::Io(e)))
             if e.kind() == io::ErrorKind::PermissionDenied =>
@@ -83,11 +96,15 @@ pub async fn status(folder: &Path, data: Option<&Path>, json: bool) -> Result<St
             .map(|name| format!("name {name}\n"))
             .unwrap_or_default();
         return Err(format!(
-            "network {network}\n{label}peer {peer}\nstatus {state}{hint}"
+            "network {network}\n{label}fleet {}\npeer {peer}\nstatus {state}{hint}",
+            saved.fleet_id
         ));
     }
     result["peer"] = json!({
         "networkId": network, "name": saved.network.name, "peerId": peer, "state": state,
+        "fleetId": saved.fleet_id.to_string(),
+        "fleetIds": status.as_ref().map(|s| &s.fleet_ids),
+        "removed": status.as_ref().map(|s| &s.removed),
         "activeCrawls": status.as_ref().map(|s| s.active_crawls),
         "protection": saved.network.protection,
         "archives": status.as_ref().and_then(|s| s.archives.as_ref()),

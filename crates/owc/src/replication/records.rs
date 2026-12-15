@@ -87,8 +87,12 @@ impl Signed {
         ))?)
     }
 
-    fn verify(&self, secret: [u8; 32]) -> Result<()> {
+    fn verify(&self, secret: [u8; 32], network_id: [u8; 32]) -> Result<()> {
         let s = &self.summary;
+        ensure!(
+            s.fleet.network_id == network_id,
+            "wrong network for crawl starter"
+        );
         s.validate()?;
         s.peer.verify(&Self::message(secret, s)?, &self.signature)?;
         Ok(())
@@ -109,7 +113,9 @@ impl Replication {
     fn sign_record(&self, summary: Summary, signature: Option<Signature>) -> Result<Signed> {
         let signature = match signature {
             None => {
-                ensure!(summary.peer == self.endpoint.id());
+                ensure!(
+                    summary.peer == self.endpoint.id() && summary.fleet == self.fleets.own.binding
+                );
                 self.endpoint
                     .secret_key()
                     .sign(&Signed::message(self.secret, &summary)?)
@@ -117,7 +123,7 @@ impl Replication {
             Some(signature) => signature,
         };
         let signed = Signed { summary, signature };
-        signed.verify(self.secret)?;
+        signed.verify(self.secret, self.fleets.own.binding.network_id)?;
         Ok(signed)
     }
 
@@ -135,7 +141,7 @@ impl Replication {
 
     pub(super) async fn check_record(&self, signed: &Signed) -> Result<Reply> {
         ensure!(self.can_send_record(signed));
-        signed.verify(self.secret)?;
+        signed.verify(self.secret, self.fleets.own.binding.network_id)?;
         let summary = &signed.summary;
         let mut stored = false;
         if let Some(local) = self.signed_record(&summary.crawl)? {
@@ -195,7 +201,7 @@ impl Replication {
         }
         let _permit = self.record_write.lock().await;
         ensure!(self.offers_records());
-        signed.verify(self.secret)?;
+        signed.verify(self.secret, self.fleets.own.binding.network_id)?;
         self.verify(&signed, &statements)?;
         ensure!(statements.get(&conn.remote_id()).is_some_and(|s| s.stored));
         let s = &signed.summary;
@@ -284,7 +290,7 @@ impl Replication {
     }
 
     pub(super) fn retire_record(&self, old: &Signed, new: &Signed) -> Result<()> {
-        new.verify(self.secret)?;
+        new.verify(self.secret, self.fleets.own.binding.network_id)?;
         ensure!(old.summary.peer != self.endpoint.id() && new.summary.succeeds(&old.summary));
         let receipts = Receipts {
             version: Some(old.version()),

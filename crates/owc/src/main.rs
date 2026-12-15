@@ -20,6 +20,7 @@ use owc_control::{
     resolve_data_dir,
 };
 use owc_fetcher::Fetcher;
+use owc_keys::FleetSecret;
 use owc_parse::process::{Memory, PARSE_ARGUMENT, memory, parse_document};
 use owc_parse::{ParseLimits, ParseProgram};
 use tokio::time::{Instant, sleep, timeout};
@@ -101,7 +102,12 @@ enum Command {
         #[command(subcommand)]
         command: PeerCommand,
     },
-    /// Create a network, join one or invite another computer.
+    #[command(about = "Back up your fleet secret, add your own computer or remove a peer ID")]
+    Fleet {
+        #[command(subcommand)]
+        command: FleetCommand,
+    },
+    /// Create a network, join one or invite another person.
     Network {
         #[command(subcommand)]
         command: NetworkCommand,
@@ -131,14 +137,41 @@ enum NetworkCommand {
         #[arg(long)]
         no_start: bool,
     },
-    /// Print a private invitation for another computer. Share it only with trusted people.
+    #[command(
+        about = "Print a network invitation for someone else's fleet. Never includes your fleet secret"
+    )]
     Invite,
-    /// Join the invited network and start a new peer, without waiting for neighbours.
+    #[command(about = "Use a network invitation to start a fresh fleet or recover yours")]
     Join {
         ticket: String,
+        #[arg(
+            long,
+            help = "Recover your fleet using its saved fleet secret for this network"
+        )]
+        fleet_secret: Option<PathBuf>,
         #[arg(long, help = "Leave the peer stopped to set limits before connecting")]
         no_start: bool,
     },
+}
+
+#[derive(Subcommand)]
+enum FleetCommand {
+    #[command(
+        about = "Save your fleet secret to a new private file. Anyone with it can act as your fleet"
+    )]
+    Backup { file: PathBuf },
+    #[command(about = "Write a fleet invitation for your own computer. Contains your fleet secret")]
+    Invite { file: PathBuf },
+    #[command(about = "Add this computer to your fleet using a private fleet invitation")]
+    Join {
+        file: PathBuf,
+        #[arg(long, help = "Leave the peer stopped to set limits before connecting")]
+        no_start: bool,
+    },
+    #[command(
+        about = "Remove one peer ID in your fleet. Anyone with the fleet secret can still create a new peer"
+    )]
+    Remove { peer_id: String },
 }
 
 enum ProbeError {
@@ -198,6 +231,7 @@ fn ignore_hangup() {
 async fn initialise(
     data: &Path,
     network: Network,
+    fleet: Option<FleetSecret>,
     no_start: bool,
 ) -> Result<Option<String>, String> {
     let folder = peer_dir(data);
@@ -215,9 +249,11 @@ async fn initialise(
         .permissions(fs::Permissions::from_mode(0o700))
         .tempdir_in(data)
         .map_err(|e| e.to_string())?;
-    let saved = network
-        .initialise(stage.path())
-        .map_err(|e| e.to_string())?;
+    let saved = match fleet {
+        Some(fleet) => network.initialise_fleet(stage.path(), fleet),
+        None => network.initialise(stage.path()),
+    }
+    .map_err(|e| e.to_string())?;
     fs::rename(stage.path(), &folder).map_err(|e| {
         if folder.exists() {
             duplicate()
@@ -228,10 +264,14 @@ async fn initialise(
     fs::File::open(data)
         .and_then(|dir| dir.sync_all())
         .map_err(|e| e.to_string())?;
+    eprintln!(
+        "Save your fleet secret somewhere safe with `owc fleet backup <file>` using this data folder. Anyone with it can act as your fleet. OWC cannot recover it for you."
+    );
     if no_start {
         Ok(Some(format!(
-            "network {}\npeer {}\nstatus stopped",
+            "network {}\nfleet {}\npeer {}\nstatus stopped",
             saved.network.id(),
+            saved.fleet_id,
             saved.peer
         )))
     } else {
@@ -337,6 +377,14 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
     }
     let peer_dir = peer_dir(&data);
     let client_error = |error| format_client_error(error, data_flag.as_deref());
+    let invite = async || {
+        timeout(PROBE_TIMEOUT, async {
+            Client::connect(&peer_dir).await?.invite().await
+        })
+        .await
+        .map_err(|_| "peer control socket is unresponsive")?
+        .map_err(client_error)
+    };
     let output = match cli.command {
         Command::Status { json } => reads::status(&peer_dir, data_flag.as_deref(), json)
             .await
@@ -453,22 +501,52 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
                 Ok(Some("peer stopped".to_owned()))
             }
         },
+        Command::Fleet { command } => {
+            match command {
+                FleetCommand::Backup { file } => {
+                    Membership::load(&peer_dir)?;
+                    FleetSecret::load(&peer_dir)
+                        .and_then(|fleet| fleet.save(&file))
+                        .map_err(|e| e.to_string())?;
+                    Ok(Some("Fleet secret saved. Keep it private and safe.".into()))
+                }
+                FleetCommand::Invite { file } => {
+                    Network::invite_fleet(&peer_dir, &invite().await?, &file)?;
+                    Ok(Some("Fleet invitation saved. It contains your fleet secret. Only transfer it to your own computer.".into()))
+                }
+                FleetCommand::Join { file, no_start } => {
+                    let (network, fleet) = Network::join_fleet(&file)?;
+                    initialise(&data, network, Some(fleet), no_start).await
+                }
+                FleetCommand::Remove { peer_id } => {
+                    Client::connect(&peer_dir)
+                        .await
+                        .map_err(client_error)?
+                        .remove(peer_id)
+                        .await
+                        .map_err(client_error)?;
+                    Ok(Some("Peer ID removed. Anyone with the fleet secret can still create a new peer.".into()))
+                }
+            }
+        }
         Command::Network { command } => match command {
             NetworkCommand::Create {
                 name,
                 no_start,
                 protection,
-            } => initialise(&data, Network::create(name, protection)?, no_start).await,
-            NetworkCommand::Join { ticket, no_start } => {
-                initialise(&data, Network::join(&ticket)?, no_start).await
+            } => initialise(&data, Network::create(name, protection)?, None, no_start).await,
+            NetworkCommand::Join {
+                ticket,
+                fleet_secret,
+                no_start,
+            } => {
+                let fleet = fleet_secret
+                    .map(|file| FleetSecret::decode(&fs::read(file)?))
+                    .transpose()
+                    .map_err(|e| e.to_string())?;
+                initialise(&data, Network::join(&ticket)?, fleet, no_start).await
             }
-            NetworkCommand::Invite => timeout(PROBE_TIMEOUT, async {
-                Client::connect(&peer_dir).await?.invite().await
-            })
-            .await
-            .map_err(|_| "peer control socket is unresponsive")?
-            .map(Some)
-            .map_err(client_error),
+            NetworkCommand::Invite => invite().await.map(Some),
         },
     }?;
     if let Some(output) = output {

@@ -1,3 +1,4 @@
+mod fixture;
 #[path = "../../parse_program.rs"]
 mod parse_program;
 #[allow(dead_code)]
@@ -52,7 +53,7 @@ fn part() -> Part {
 }
 
 fn open_store(dir: &Path) -> Store {
-    fs::write(dir.join("peer.key"), [7u8; 32]).unwrap();
+    fixture::keys(dir);
     Store::open(dir).unwrap()
 }
 

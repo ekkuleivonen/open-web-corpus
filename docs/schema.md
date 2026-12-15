@@ -95,10 +95,10 @@ WHERE site = 'example.com'
 ORDER BY observed_at;
 ```
 
-Find who observed each version, including failed attempts. The peer id records who signed the observation, not independent proof that it was honest:
+Find who observed each version, including failed attempts. The peer ID records who signed the observation, not independent proof that it was honest:
 
 ```sql
-SELECT url, observed_at, peer, crawl, http_status, flags, content_sha256
+SELECT url, observed_at, fleet_id, peer, crawl, http_status, flags, content_sha256
 FROM captures
 WHERE url = 'https://example.com/'
 ORDER BY observed_at, capture_id;
@@ -127,7 +127,8 @@ If two starters claim the same crawl ID, or a newer report contradicts confirmed
 | Column | Type | Meaning |
 |---|---|---|
 | `crawl` | text | Crawl ID, as in `captures.crawl` |
-| `peer` | text | ID of the peer that started the crawl, not necessarily the fetcher |
+| `fleet_id` | text | Fleet ID of the starter, even if other fleets helped |
+| `peer` | text | Peer ID of the starter, not necessarily the fetcher |
 | `pattern` | text | The address pattern as understood by OWC |
 | `capture_limit` | integer | Maximum number of visits to keep, not a predicted total |
 | `status` | text | `crawling`, `archiving`, `indexing`, `completed`, `failed` or `cancelled` |
@@ -195,7 +196,8 @@ One row per fetch. On `main` the [WARC archive](running-a-peer.md#read-a-saved-r
 | `byte_length` | integer | Size in bytes after undoing gzip, before character decoding. For an unrecognised content coding, OWC checks the received bytes for text as they are. Includes bodies rejected as `not_text` even though `has_body` is false. Null if reading or decompressing the body failed. |
 | `content_sha256` | text | SHA-256 of the kept document bytes after decompression, before character decoding. Different gzip streams can have the same document fingerprint. |
 | `crawl` | text | The crawl the fetch was part of |
-| `peer` | text | The id of the peer that signed the capture |
+| `fleet_id` | text | Fleet ID of the fetcher, not necessarily the starter or holder |
+| `peer` | text | Peer ID of the fetcher that signed the visit |
 
 ### `documents`
 

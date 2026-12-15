@@ -17,10 +17,6 @@ fn limits(peer: &Peer, json: &str) {
 fn holder(peer: &Peer, indexes: &Servers) -> Result<Store> {
     limits(peer, r#"{"offered_roles":["compute:sql"]}"#);
     peer.service.routes(indexes.clone())?;
-    fs::write(
-        peer.dir.path().join("peer.key"),
-        peer.service.endpoint.secret_key().to_bytes(),
-    )?;
     Ok(Store::open(peer.dir.path())?)
 }
 

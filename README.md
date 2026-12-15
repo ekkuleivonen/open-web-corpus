@@ -2,7 +2,7 @@
 
 Open Web Corpus is open-source software for collecting public web pages, keeping their history and asking questions with SQL.
 
-**You can crawl and query on one computer.** In builds from `main`, you can also [invite another computer](docs/running-a-peer.md#invite-another-computer) to [keep originals when you don’t have room](docs/running-a-peer.md#where-the-first-copy-goes), [index new visits](docs/running-a-peer.md#where-to-query-a-visit) or keep a second copy automatically. You can [ask from any peer](docs/running-a-peer.md#ask-from-any-peer) without downloading the collection. Copies don’t add visits to SQL. Only join people you trust with complete responses, including headers, and with the conditions they run for your queries.
+**You can crawl and query on one computer.** In builds from `main`, you can also [add your own computer to your fleet](docs/running-a-peer.md#add-my-computer) or [invite another person](docs/running-a-peer.md#invite-another-person) to [keep originals when you don’t have room](docs/running-a-peer.md#where-the-first-copy-goes), [index new visits](docs/running-a-peer.md#where-to-query-a-visit) or keep a second copy automatically. You can [ask from any peer](docs/running-a-peer.md#ask-from-any-peer) without downloading the collection. Copies don’t add visits to SQL. Only join people you trust with complete responses, including headers, and with the conditions they run for your queries.
 
 ## Try it
 
@@ -37,6 +37,7 @@ However many peers help, you need to know which companies they couldn’t check.
 ## Find your way around
 
 - [Getting started](docs/getting-started.md): install OWC, collect a few pages and ask a question.
+- [Glossary](docs/glossary.md): what we mean by peer, fleet and network.
 - [Running a peer](docs/running-a-peer.md): use the command line or desktop app, understand what sites see and protect your collection.
 - [SQL reference](docs/schema.md): find a table, compare versions and check what’s missing.
 - [Contributing](CONTRIBUTING.md): how we choose one thing to build, decide what to reuse and check the result.

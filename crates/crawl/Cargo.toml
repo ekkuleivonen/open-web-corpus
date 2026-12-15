@@ -11,6 +11,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+owc-keys = { path = "../keys" }
 blake3 = "1"
 tempfile = "3.27.0"
 anyhow = "1"
