@@ -367,11 +367,12 @@ impl Replication {
         expected: Option<Hash>,
     ) -> Result<Reply> {
         ensure!(local.is_some() || self.can_serve_records());
-        let revision = || {
-            owc_crawl::index::revision(&self.dir, &[owc_crawl::index::DATABASE, DIRECTORY])
+        let dir = self.dir.clone();
+        let revision = move || {
+            owc_crawl::index::revision(&dir, &[owc_crawl::index::DATABASE, DIRECTORY])
                 .map(Hash::from_bytes)
         };
-        let stamp = revision()?;
+        let stamp = tokio::task::spawn_blocking(revision.clone()).await??;
         let key = Hash::new(serde_json::to_vec(&(
             "local", stamp, &site, &work, expected,
         ))?);
@@ -475,12 +476,11 @@ impl Replication {
                 .map(|s| s.archived)
                 .try_fold(0u64, u64::checked_add)
                 .context("too many archived captures")?;
-            Ok(db
-                .covers(&summaries, &parts, left, deadline)?
-                .then_some(total))
+            let covered = db.covers(&summaries, &parts, left, deadline)?
+                && revision().is_ok_and(|now| now == stamp);
+            Ok(covered.then_some(total))
         })
         .await??;
-        let checked = checked.filter(|_| revision().is_ok_and(|now| now == stamp));
         if let Some(archived) = checked {
             self.remember_coverage(
                 key,

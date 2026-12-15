@@ -138,22 +138,63 @@ fn initialise(db: &Connection) -> Result<()> {
     Ok(())
 }
 
-fn stamp(hash: &mut blake3::Hasher, path: &Path) -> Result<()> {
+fn identify(hash: &mut blake3::Hasher, path: &Path) -> Result<Option<fs::Metadata>> {
     let bytes = path.as_os_str().as_encoded_bytes();
     hash.update(&bytes.len().to_le_bytes()).update(bytes);
     let metadata = match path.metadata() {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             hash.update(&[0]);
-            return Ok(());
+            return Ok(None);
         }
         other => other?,
     };
     hash.update(&[1])
         .update(&metadata.dev().to_le_bytes())
         .update(&metadata.ino().to_le_bytes())
-        .update(&metadata.len().to_le_bytes())
-        .update(&metadata.ctime().to_le_bytes())
+        .update(&metadata.len().to_le_bytes());
+    Ok(Some(metadata))
+}
+
+fn change_time(hash: &mut blake3::Hasher, metadata: &fs::Metadata) {
+    hash.update(&metadata.ctime().to_le_bytes())
         .update(&metadata.ctime_nsec().to_le_bytes());
+}
+
+fn stamp(hash: &mut blake3::Hasher, path: &Path) -> Result<()> {
+    if let Some(metadata) = identify(hash, path)? {
+        change_time(hash, &metadata);
+    }
+    Ok(())
+}
+
+fn wal_stamp(hash: &mut blake3::Hasher, path: &Path) -> Result<()> {
+    const MAX_WAL_BYTES: u64 = 8 << 20;
+    let Some(wal) = identify(hash, path)? else {
+        return Ok(());
+    };
+    ensure!(wal.is_file(), "invalid crawl write-ahead log");
+    hash.update(&wal.mode().to_le_bytes())
+        .update(&wal.uid().to_le_bytes())
+        .update(&wal.gid().to_le_bytes())
+        .update(&wal.mtime().to_le_bytes())
+        .update(&wal.mtime_nsec().to_le_bytes());
+    if wal.len() > MAX_WAL_BYTES {
+        change_time(hash, &wal);
+        return Ok(());
+    }
+    let mut contents = blake3::Hasher::new();
+    contents.update_reader(fs::File::open(path)?.take(wal.len()))?;
+    let after = path.metadata()?;
+    ensure!(
+        contents.count() == wal.len()
+            && after.dev() == wal.dev()
+            && after.ino() == wal.ino()
+            && after.len() == wal.len()
+            && after.ctime() == wal.ctime()
+            && after.ctime_nsec() == wal.ctime_nsec(),
+        "crawl write-ahead log changed"
+    );
+    hash.update(contents.finalize().as_bytes());
     Ok(())
 }
 
@@ -161,7 +202,7 @@ pub fn revision(dir: &Path, databases: &[&str]) -> Result<Id> {
     let mut hash = blake3::Hasher::new();
     for db in databases {
         stamp(&mut hash, &dir.join(db))?;
-        stamp(&mut hash, &dir.join(format!("{db}-wal")))?;
+        wal_stamp(&mut hash, &dir.join(format!("{db}-wal")))?;
     }
     Ok(*hash.finalize().as_bytes())
 }
@@ -676,6 +717,45 @@ pub fn install(
 mod tests {
     use super::*;
     use owc_store::Store;
+
+    #[test]
+    fn a_wal_read_keeps_coverage_but_a_commit_in_reused_space_does_not() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join(DATABASE);
+        let wal = path.with_extension("sqlite-wal");
+        let stamp = || revision(dir.path(), &[DATABASE]);
+        let writer = Index::open(dir.path())?;
+        writer.0.execute_batch(
+            "INSERT INTO members VALUES(1,0,zeroblob(32),0); PRAGMA wal_checkpoint(RESTART);",
+        )?;
+        let before = stamp()?;
+        let old = wal.metadata()?;
+        let database = path.metadata()?.modified()?;
+        assert!(Index::read(dir.path())?.is_some());
+        fs::set_permissions(&wal, old.permissions())?;
+        assert_eq!(stamp()?, before);
+        writer.0.execute("UPDATE members SET ready=1", [])?;
+        fs::File::options()
+            .write(true)
+            .open(&wal)?
+            .set_modified(old.modified()?)?;
+        assert_eq!(path.metadata()?.modified()?, database);
+        assert_eq!(wal.metadata()?.len(), old.len());
+        let changed = stamp()?;
+        assert_ne!(changed, before);
+        writer.0.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
+        assert_ne!(stamp()?, changed);
+        drop(writer);
+        let closed = stamp()?;
+        fs::copy(&path, dir.path().join("copy"))?;
+        fs::rename(dir.path().join("copy"), &path)?;
+        assert_ne!(stamp()?, closed);
+        let reopened = Index::open(dir.path())?;
+        let before = stamp()?;
+        reopened.0.execute("DELETE FROM members", [])?;
+        assert_ne!(stamp()?, before);
+        Ok(())
+    }
 
     #[test]
     fn a_retry_an_extra_outcome_and_a_restart_cannot_complete_the_wrong_captures() -> Result<()> {
