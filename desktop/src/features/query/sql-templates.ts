@@ -5,7 +5,7 @@ export function previewQuery(table: string) {
 export const starterQueries = [
   {
     title: "Hosts by page count",
-    detail: "What this peer holds, and how fresh it is",
+    detail: "Which hosts have indexed pages, and how fresh they are",
     sql: "SELECT site, host, pages, captures, last_observed_at\nFROM hosts\nORDER BY pages DESC\nLIMIT 20",
   },
   {

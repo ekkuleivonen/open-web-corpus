@@ -124,6 +124,43 @@ async fn protocol_mismatch_says_which_side_to_update_before_sending_sql() {
 }
 
 #[tokio::test]
+async fn an_empty_answer_does_not_hide_unindexed_captures() {
+    use owc_control::{CaptureCoverage, QueryStatus};
+    let fixture = Fixture::confirmed().await;
+    let session = fixture.state.active().unwrap();
+    for (coverage, uncertain) in [
+        (QueryStatus::Local(Some(false)), false),
+        (QueryStatus::Local(Some(true)), true),
+        (QueryStatus::Local(None), true),
+        (
+            QueryStatus::Shared(CaptureCoverage {
+                ready: 97,
+                archived: 100,
+                ..Default::default()
+            }),
+            true,
+        ),
+    ] {
+        let (result, ()) = tokio::join!(
+            crate::answer(session.clone(), "select 1 limit 0".into(), None),
+            async {
+                let mut stream = fixture.reply(status("peer")).await;
+                read_frame::<_, Request>(&mut stream)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                write_frame(&mut stream, &Response::answer_done(coverage))
+                    .await
+                    .unwrap();
+            }
+        );
+        let answer = result.unwrap();
+        assert_eq!(answer.indexing_uncertain, uncertain);
+        assert_eq!(answer.coverage, coverage.to_string());
+    }
+}
+
+#[tokio::test]
 async fn switching_closes_the_query_and_rejects_late_answers_and_errors() {
     let fixture = Fixture::confirmed().await;
     let session = fixture.state.active().unwrap();

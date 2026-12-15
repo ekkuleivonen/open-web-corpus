@@ -94,6 +94,7 @@ impl From<Value> for Cell {
 #[serde(rename_all = "camelCase")]
 struct Answer {
     incomplete_summaries: bool,
+    indexing_uncertain: bool,
     coverage: String,
     columns: Vec<String>,
     rows: Vec<Vec<Cell>>,
@@ -131,6 +132,11 @@ async fn collect(client: Client, sql: String) -> Result<Answer, ClientError> {
         })
         .await?;
     answer.incomplete_summaries = matches!(status, owc_control::QueryStatus::Summaries(true));
+    answer.indexing_uncertain = match status {
+        owc_control::QueryStatus::Local(pending) => pending != Some(false),
+        owc_control::QueryStatus::Shared(c) => c.ready < c.archived || c.pending_outside > 0,
+        owc_control::QueryStatus::Summaries(_) => false,
+    };
     answer.coverage = status.to_string();
     Ok(answer)
 }

@@ -1,26 +1,15 @@
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
 const { DatabaseSync } = require("node:sqlite");
 const { test } = require("node:test");
-const ts = require("typescript");
 const { createElement } = require("react");
 const { renderToStaticMarkup } = require("react-dom/server");
 
-function load(name, imports = {}) {
-  const file = path.join(__dirname, `../src/features/crawls/${name}.ts`);
-  const source = fs.readFileSync(fs.existsSync(file) ? file : `${file}x`, "utf8");
-  const { outputText } = ts.transpileModule(source, {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
-  });
-  const exports = {};
-  new Function("exports", "require", outputText)(exports, (id) => imports[id] ?? require(id));
-  return exports;
-}
+const loader = require("./loader.cjs");
+const load = (name, imports = {}) => loader(imports)(`@/features/crawls/${name}`);
 
 const history = load("history");
 const { initialHistory, historySql, changeHistory, summaries, pageSize } = history;
-const { activity, activitySql, outcomes, capturesSql } = load("captures", { "./history": history });
+const { activity, activitySql, outcomes, capturesSql } = load("captures");
 
 function rows(db, sql) {
   const statement = db.prepare(sql);
@@ -123,7 +112,7 @@ test("summary refreshes reuse historical activity and switching crawl or network
     "@/lib/control": { control },
     "@/features/peer/queries": {},
     "./history": history,
-    "./captures": load("captures", { "./history": history }),
+    "./captures": load("captures"),
   });
   const client = new QueryClient();
   const scope = { generation: 1, networkId: "first" };
@@ -235,16 +224,7 @@ test("Crawls starts with All crawls and never reports an incomplete lookup as no
 });
 
 test("the desktop peer runs the list, activity, preview and editor SQL for a refused capture", { skip: !process.env.OWC_TEST_PEER }, (t) => {
-  const { execFileSync } = require("node:child_process");
-  const folder = fs.mkdtempSync("/tmp/owc-");
-  const owc = (...args) => execFileSync(process.env.OWC_TEST_PEER, ["--data", folder, ...args], {
-    encoding: "utf8", timeout: 30000, env: { ...process.env, OWC_DIRECT_ONLY: "1" }, stdio: "pipe",
-  });
-  owc("network", "create", "--yes");
-  t.after(() => {
-    owc("peer", "stop");
-    fs.rmSync(folder, { recursive: true });
-  });
+  const owc = require("./peer.cjs")(t);
   owc("crawl", "https://127.0.0.1/*", "--limit", "1");
   const { fleetId, peerId } = JSON.parse(owc("status", "--json")).peer;
   const list = historySql({ ...initialHistory, mine: true, pattern: "127.0", status: "completed", sort: { key: "duration", descending: true } }, fleetId);
