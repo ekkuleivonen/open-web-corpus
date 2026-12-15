@@ -356,11 +356,11 @@ const NEW_CRAWL: &str = "new-crawl";
 const REFRESH: &str = "refresh";
 
 const GO_ITEMS: [(&str, &str, &str); 5] = [
-    ("go-explore", "Explore", "CmdOrCtrl+5"),
     ("go-query", "Query", "CmdOrCtrl+1"),
     ("go-crawls", "Crawls", "CmdOrCtrl+2"),
     ("go-peer", "My fleet", "CmdOrCtrl+3"),
     ("go-logs", "Logs", "CmdOrCtrl+4"),
+    ("go-explore", "Explore", "CmdOrCtrl+5"),
 ];
 
 fn is_app_command(id: &str) -> bool {

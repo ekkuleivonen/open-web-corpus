@@ -16,8 +16,8 @@ function pages(condition: string) {
 WHERE newest = 1 AND redirect_url IS NULL`;
 }
 
-export function siteSql(site: string) {
-  return `SELECT site ${pages(`site = ${quote(site)}`)} LIMIT 1`;
+export function siteSql(term: string) {
+  return `SELECT site ${pages(`site = site_of(${quote(term)})`)} LIMIT 1`;
 }
 
 function like(text: string, anywhere = false) {
@@ -29,7 +29,7 @@ export function suggestionsSql(text: string) {
   return `SELECT DISTINCT site ${pages(`site ${like(text, true)}`)} ORDER BY site LIMIT 10`;
 }
 
-export function neighboursSql(site: string) {
+export function linkedSitesSql(site: string) {
   return `SELECT destination, sources FROM (
   SELECT site_of(l.target_host) AS destination, count(DISTINCT c.url) AS sources
   FROM captures c JOIN links l USING (capture_id)
@@ -60,11 +60,19 @@ FROM captures WHERE site = ${quote(site)} AND url = ${quote(url)}
 ORDER BY observed_at DESC, capture_id ${limit(offset)}`;
 }
 
+function flagNames(text: string): string {
+  try {
+    return JSON.parse(text).join(", ");
+  } catch {
+    return text;
+  }
+}
+
 export function capture(row: Value[]) {
   const [id, time, status, flags, redirect, media, format, crawl, peer, body, hash, previous] = row;
   return {
     id: String(id), time: String(time), outcome: status === null ? "No response" : `HTTP ${status}`,
-    flags: flags === "[]" ? "" : String(flags), redirect, media, format, crawl, peer, body,
+    flags: flagNames(String(flags)), redirect, media, format, crawl, peer, body,
     change: hash && previous ? hash === previous ? "Unchanged" : "Changed" : null,
   };
 }

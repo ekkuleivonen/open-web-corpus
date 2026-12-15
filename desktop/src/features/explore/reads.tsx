@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { control, type Scope, type Value } from "@/lib/control";
 import { portion } from "./sql";
 
-export const Lookup = createContext<{ scope: Scope; search: number } | null>(null);
+export const Lookup = createContext<{ scope: Scope; search: number; visible: boolean } | null>(null);
 
 export function read(scope: Scope, search: number, sql: string) {
   return queryOptions({
@@ -18,8 +18,12 @@ export function read(scope: Scope, search: number, sql: string) {
 }
 
 export function useRead(sql: string) {
-  const { scope, search } = useContext(Lookup)!;
-  return useQuery(read(scope, search, sql));
+  const { scope, search, visible } = useContext(Lookup)!;
+  return useQuery({ ...read(scope, search, sql), meta: { skipRefresh: !visible } });
+}
+
+function inSentence(label: string) {
+  return label.replace(/^[A-Z][a-z]/, (start) => start.toLowerCase());
 }
 
 export function Status({ query, label }: { query: ReturnType<typeof useRead>; label: string }) {
@@ -31,7 +35,7 @@ export function Status({ query, label }: { query: ReturnType<typeof useRead>; la
   );
   const colour = query.data?.indexingUncertain ? "text-warning-foreground" : "text-muted-foreground";
   return <p role="status" className={`py-1 text-[11px] wrap-anywhere ${colour}`}>
-    {query.isPending ? `Reading ${label.toLowerCase()}…` : `${label} · ${query.data.coverage}`}
+    {query.isPending ? `Reading ${inSentence(label)}…` : `${label} · ${query.data.coverage}`}
   </p>;
 }
 
@@ -58,7 +62,7 @@ export function Portion({ label, sql, onMove, children }: PortionProps) {
     <>
       <Status query={query} label={label} />
       {query.isSuccess && (rows.length ? children(rows.slice(0, portion))
-        : <p className="py-2 text-xs">{emptyResult(query.data.indexingUncertain, label.toLowerCase())}</p>)}
+        : <p className="py-2 text-xs">{emptyResult(query.data.indexingUncertain, inSentence(label))}</p>)}
       {(offset > 0 || rows.length > portion) && <div className="flex items-center gap-2 py-2 text-xs">
         <Button size="xs" variant="outline" disabled={!offset} onClick={() => move(offset - portion)}>Previous</Button>
         {rows.length > 0 && <span>{offset + 1}–{offset + Math.min(rows.length, portion)}</span>}

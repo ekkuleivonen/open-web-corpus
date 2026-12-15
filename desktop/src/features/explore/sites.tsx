@@ -3,7 +3,7 @@ import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { emptyResult, Status, useRead } from "./reads";
-import { neighboursSql, siteSql, suggestionsSql } from "./sql";
+import { linkedSitesSql, siteSql, suggestionsSql } from "./sql";
 
 type SitesProps = {
   term: string;
@@ -34,11 +34,12 @@ export function Sites(props: SitesProps) {
 
 function Result({ term, search, selected, open }: SitesProps) {
   const site = useRead(siteSql(term));
+  const centre = String(site.data?.rows[0]?.[0] ?? "");
   return (
     <>
       <Status query={site} label="Site" />
-      {site.isSuccess && (site.data.rows.length
-        ? <Graph key={term} centre={term} selected={selected} open={open} />
+      {site.isSuccess && (centre
+        ? <Graph key={centre} centre={centre} selected={selected} open={open} />
         : <Suggestions term={term} search={search} />)}
     </>
   );
@@ -55,7 +56,7 @@ function Suggestions({ term, search }: Pick<SitesProps, "term" | "search">) {
           className="flex w-full items-center gap-2 rounded-md px-3 py-2 text-left wrap-anywhere hover:bg-accent">
           <Globe className="size-4 shrink-0" />{name}
         </button>)}
-      </> : <p>{emptyResult(query.data.indexingUncertain, "matching sites")}</p>)}
+      </> : <p>{emptyResult(query.data.indexingUncertain, "matching sites with indexed pages")}</p>)}
     </div>
   );
 }
@@ -70,7 +71,7 @@ function positions(count: number) {
 }
 
 function Graph({ centre, selected, open }: Pick<SitesProps, "selected" | "open"> & { centre: string }) {
-  const query = useRead(neighboursSql(centre));
+  const query = useRead(linkedSitesSql(centre));
   const rows = query.isSuccess ? query.data.rows : [];
   const points = positions(rows.length);
   const [highlight, setHighlight] = useState<string | null>(null);

@@ -1,8 +1,25 @@
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
+const fs = require("node:fs");
+const path = require("node:path");
 const load = require("./loader.cjs")({});
 const sql = load("@/features/explore/sql");
 const { quote } = load("@/lib/sql");
+
+test("the split-holder checks use the desktop’s exact Explore reads and drafts", () => {
+  const site = "example.com";
+  const statements = [
+    sql.siteSql("www.example.com"), sql.suggestionsSql("exam"), sql.linkedSitesSql(site),
+    sql.hostsSql(site, 0), sql.branchSql(site, site, "/", 0), sql.historySql(site, "https://example.com/product", 0),
+    sql.documentSql(site, "product"), sql.nodesSql(site, "product", "dom", 2, 0),
+    sql.nodesSql(site, "product", "json", 0, 0), sql.cellsSql(site, "table.csv", 1, 0),
+    sql.matchingSql(site, { tag: "a" }), sql.matchingSql(site, { path: '["price"]' }), sql.matchingSql(site, { column: 2 }),
+  ];
+  const file = path.join(__dirname, "../../crates/owc/src/replication/tests/sealed/distributed/explore.sql");
+  const queries = statements.join(";\n\n") + ";\n";
+  if (process.env.OWC_WRITE_ANSWERS) fs.writeFileSync(file, queries);
+  assert.equal(fs.readFileSync(file, "utf8"), queries);
+});
 
 function peer(t) {
   const owc = require("./peer.cjs")(t);
@@ -26,7 +43,7 @@ test("only destinations with pages compete for 15 places, once per normalised so
     ${indexed.map((site, i) => `,(${10 + i},${quote(site)},'u${i}',false,NULL)`).join("")})
     AS v(capture_id, site, url, flagged, redirect_url)),
     links(capture_id, target_host) AS (VALUES ${links.join(",")})
-    ${sql.neighboursSql("north.test")}`;
+    ${sql.linkedSitesSql("north.test")}`;
   assert.deepEqual(ask(query([])), []);
   assert.deepEqual(ask(query([sites[18]])), [[sites[18], "1"]]);
   assert.deepEqual(ask(query([...sites, sites[0]])), [[sites[17], "2"], ...sites.slice(0, 14).map((site) => [site, "1"])]);
@@ -42,6 +59,7 @@ test("each branch selects only immediate children and keeps overlapping URLs, wi
   assert.deepEqual(ask(source + sql.branchSql("shop.test", "shop.test", "/a_b%/", 0)), [
     ["item/", "NULL"], ["NULL", paths[0]], ["NULL", paths[1]],
   ]);
+  assert.deepEqual(ask(source + sql.siteSql("www.shop.test")), [["shop.test"]]);
   assert.deepEqual(ask(source + sql.siteSql("shop.test' OR true --")), []);
   for (const query of [sql.siteSql("shop.test"), sql.suggestionsSql("shop"), sql.hostsSql("shop.test", 0),
     sql.historySql("shop.test", "https://shop.test/", 0), sql.documentSql("shop.test", "id"),
@@ -62,7 +80,8 @@ test("history keeps failed attempts, breaks time ties and compares adjacent hash
   assert.equal(first.length, 51);
   assert.deepEqual(first.slice(0, 3).map(({ id, change }) => [id, change]), [["1", null], ["2", null], ["3", "Unchanged"]]);
   assert.equal(first[1].outcome, "No response");
-  assert.equal(first[1].flags, '["refused"]');
+  assert.equal(first[1].flags, "refused");
+  assert.equal(first[0].flags, "");
   assert.equal(first[49].change, "Changed");
   assert.deepEqual(history(50).map(({ id, change }) => [id, change]), [["51", "Unchanged"], ["52", "Unchanged"], ["53", null]]);
 });

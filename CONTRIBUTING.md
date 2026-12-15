@@ -60,7 +60,7 @@ This keeps the same dependency features as `make test`. Selecting just `-p owc-q
 | [Test server](testserver/README.md) | `python3 -m unittest discover -s testserver/tests -t .` before and after changes. |
 | Time, recovery or scale | Supply times and events where possible. Wait for an observable result under a deadline, not a fixed sleep. `make slow-test` for slow cases. |
 | Shipped program behind a home router | `make world-test` in the [test world](testworld/README.md). `make test` does not run Docker. |
-| Desktop | `make desktop-dev` to run, `make desktop-lint` to check, `make desktop-build` for an installer. |
+| Desktop | `make desktop-dev` to run, `make desktop-lint` to check, `make desktop-build` for an installer. For intentional Explore SQL changes, run `OWC_WRITE_ANSWERS=1 node --test desktop/tests/explore-sql.test.cjs`, review the [split-holder queries](crates/owc/src/replication/tests/sealed/distributed/explore.sql) and run `make test`. |
 | Website or installer | `python3 -m unittest scripts.tests.test_install` |
 
 The [desktop logo](desktop/app-icon.svg) uses the letters OWC from Inter ExtraBold (SIL Open Font License).

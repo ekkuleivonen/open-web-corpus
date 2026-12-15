@@ -14,7 +14,7 @@ test("the centre remains a button during discovery and on failure, and a full gr
     const useRead = (query) => query.includes("destination") ? result
       : { isSuccess: true, data: { rows: [["north.test"]], coverage: "indexing pending" } };
     const { Sites } = load("features/explore/sites", { ...ui, "./reads": { Status, emptyResult, useRead } });
-    return renderToStaticMarkup(createElement(Sites, { term: "north.test", selected: "site7.test" }));
+    return renderToStaticMarkup(createElement(Sites, { term: "www.north.test", selected: "site7.test" }));
   }
   for (const state of [{ isPending: true }, { isError: true, error: "missing holder" }]) {
     const html = show(state);

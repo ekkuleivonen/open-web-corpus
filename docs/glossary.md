@@ -40,7 +40,9 @@
 
 **Page** — A normalised URL with an unflagged capture, unless its latest unflagged capture redirects. The `pages` table points to the selected capture. The history of the URL includes other attempts too.
 
-**Explore** — The desktop view for following one site, page and capture down to its elements. A linked site is a site with indexed pages that the centre site links to. Sites in this graph are not peers.
+**Explore** — The desktop view for following one site, page and capture down to its elements. Its four **layers** are Sites, Pages, Captures and Elements. A **branch** groups pages under a host or a shared URL path, or elements under a parent. A **portion** is the group of rows shown at one time in a long list or branch.
+
+**Linked site** — A site with indexed pages that the centre site links to. The **centre site** is the result of the site search. Sites in this graph are not peers.
 
 **Element** — In Explore, a DOM node, a JSON value or a cell in a CSV or TSV row, as indexed for one capture.
 

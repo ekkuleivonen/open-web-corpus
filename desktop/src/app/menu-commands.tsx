@@ -10,7 +10,7 @@ export function MenuCommands() {
 
   useMenuEvents((id) => {
     if (id === "refresh") {
-      void queryClient.invalidateQueries();
+      void queryClient.invalidateQueries({ predicate: (query) => !query.meta?.skipRefresh });
       return;
     }
     if (id === "new-crawl") {

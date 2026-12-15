@@ -1,5 +1,5 @@
 import { ChevronRight, SquareTerminal } from "lucide-react";
-import { useContext, useState } from "react";
+import { useContext, useLayoutEffect, useRef, useState } from "react";
 import { useOpenQuery } from "@/app/session";
 import { PropertyList } from "@/components/layout/screen";
 import { Button } from "@/components/ui/button";
@@ -7,7 +7,7 @@ import type { Value } from "@/lib/control";
 import { Lookup, Portion, Status, useRead } from "./reads";
 import { type Capture, cellsSql, columns, documentSql, matchingSql, nodesSql, type Structure, type Tree } from "./sql";
 
-type Selection = { key: string; structure: Structure };
+type Selection = { key: string; structure: Structure; keyboard: boolean };
 type DocumentProps = { site: string; id: string };
 type Selectable = DocumentProps & { selected?: string; select: (value?: Selection) => void };
 
@@ -48,13 +48,18 @@ function Document({ site, id, format }: DocumentProps & { format: string }) {
             ))}
           </div>}
           {format === "csv" || format === "tsv" ? <Cells {...props} /> : <Nodes key={tree} {...props} tree={tree} parent={null} />}
-          {selection && <Find site={site} structure={selection.structure} />}
+          {selection && <Find site={site} selection={selection} />}
         </>)}
     </>
   );
 }
 
-function Find({ site, structure }: { site: string; structure: Structure }) {
+function Find({ site, selection }: { site: string; selection: Selection }) {
+  const { structure } = selection;
+  const button = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    if (selection.keyboard) button.current?.focus({ preventScroll: true });
+  }, [selection]);
   const { scope } = useContext(Lookup)!;
   const openQuery = useOpenQuery("/explore", scope);
   const [what, label] = "tag" in structure ? ["elements", `<${structure.tag}>`]
@@ -62,7 +67,7 @@ function Find({ site, structure }: { site: string; structure: Structure }) {
   return (
     <div className="sticky -bottom-4 mt-4 flex flex-wrap items-center justify-between gap-2 border-t bg-panel py-3">
       <span className="min-w-0 flex-1 truncate text-xs" title={label}><code>{label}</code> · Across {site}</span>
-      <Button size="sm" onClick={() => openQuery(matchingSql(site, structure))}><SquareTerminal />Find matching {what} in SQL</Button>
+      <Button ref={button} size="sm" onClick={() => openQuery(matchingSql(site, structure))}><SquareTerminal />Find matching {what} in SQL</Button>
     </div>
   );
 }
@@ -110,7 +115,7 @@ export function Node({ row, ...props }: NodesProps & { row: Value[] }) {
         </button> : <span className="w-6 shrink-0" />}
         {dom && kind !== "element" ? <span className="px-1.5 py-1 wrap-anywhere whitespace-pre-wrap select-text">{content}</span>
           : <button className={choice} aria-pressed={props.selected === key}
-            onClick={() => props.select({ key, structure: dom ? { tag: String(name) } : { path: String(name) } })}>{content}</button>}
+            onClick={(event) => props.select({ key, keyboard: event.detail === 0, structure: dom ? { tag: String(name) } : { path: String(name) } })}>{content}</button>}
       </div>
       {open && <div className="ml-3 border-l pl-2"><Nodes {...props} parent={Number(index)} /></div>}
     </div>
@@ -124,7 +129,7 @@ function Cells({ site, id, selected, select }: Selectable) {
     setFirst(column);
   }
   return (
-    <Portion label="Rows" onMove={() => showColumns(1)} sql={(offset) => cellsSql(site, id, first, offset)}>
+    <Portion label="Rows" onMove={() => select()} sql={(offset) => cellsSql(site, id, first, offset)}>
       {(rows) => {
         const width = Math.max(...rows.map((row) => Number(row[1])));
         return <>
@@ -132,7 +137,7 @@ function Cells({ site, id, selected, select }: Selectable) {
             <Button size="xs" variant="outline" disabled={first === 1} onClick={() => showColumns(first - columns)}>Previous columns</Button>
             <Button size="xs" variant="outline" disabled={first + columns > width} onClick={() => showColumns(first + columns)}>Next columns</Button>
           </div>
-          <div className="overflow-auto">
+          {first > 1 && first > width ? <p>These rows are shorter. Choose Previous columns to see their cells.</p> : <div className="overflow-auto">
             <table className="w-full text-left font-mono text-xs">
               <thead><tr><th>Row</th>{Array.from({ length: Math.min(columns, width - first + 1) }, (_, i) => <th key={i}>{first + i}</th>)}</tr></thead>
               <tbody>{rows.map(([index, length, ...cells]) => (
@@ -141,7 +146,7 @@ function Cells({ site, id, selected, select }: Selectable) {
                   {cells.slice(0, Math.max(0, Number(length) - first + 1)).map((value, i) => {
                     const key = `${index}:${first + i}`;
                     return <td key={key} className="min-w-20">
-                      <button className={`${choice} w-full`} aria-pressed={selected === key} onClick={() => select({ key, structure: { column: first + i } })}>
+                      <button className={`${choice} w-full`} aria-pressed={selected === key} onClick={(event) => select({ key, keyboard: event.detail === 0, structure: { column: first + i } })}>
                         {preview(value) || <span className="text-muted-foreground">Empty</span>}
                       </button>
                     </td>;
@@ -149,7 +154,7 @@ function Cells({ site, id, selected, select }: Selectable) {
                 </tr>
               ))}</tbody>
             </table>
-          </div>
+          </div>}
         </>;
       }}
     </Portion>

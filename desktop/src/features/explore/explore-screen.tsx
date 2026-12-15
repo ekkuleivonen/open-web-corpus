@@ -63,7 +63,9 @@ export function ExploreScreen({ scope }: { scope: Scope }) {
         className={`absolute inset-y-0 right-0 overflow-auto bg-background p-4 outline-none motion-safe:transition-transform motion-safe:duration-300 ${enter} ${shift}`}>
         <div className="flex min-h-full flex-col">
           <h2 className="mb-3 text-base font-semibold wrap-anywhere select-text">{title}</h2>
-          {children}
+          <Lookup.Provider value={{ scope, search: search.id, visible: active && visible }}>
+            {children}
+          </Lookup.Provider>
         </div>
       </section>
     );
@@ -72,28 +74,26 @@ export function ExploreScreen({ scope }: { scope: Scope }) {
   return (
     <div hidden={!visible} className="flex min-h-0 flex-1 flex-col">
       <Screen title="Explore" subtitle={layers[layer]}>
-        <Lookup.Provider value={{ scope, search: search.id }}>
-          <div className="relative flex-1 overflow-clip" onKeyDown={(event) => {
-            if (event.key === "Escape" && layer > 0) move(layer - 1);
-          }}>
-            {pane(0, "Sites", <Sites term={search.term} search={find} selected={site} open={pages} />)}
-            {site && pane(1, site, <Pages site={site} selected={url} open={history} />)}
-            {site && url && pane(2, url, <History site={site} url={url} selected={item} open={(capture) => { setItem(capture); move(3); }} />)}
-            {site && url && item && pane(3, "Elements", <Elements site={site} url={url} item={item} />)}
-            {[site, url, item?.time].slice(0, layer).map((label, i) => {
-              const Icon = icons[i];
-              const back = `Back to ${layers[i]} · ${label}`;
-              return (
-                <button key={i} style={{ left: `${i * 2.25}rem` }} title={back} aria-label={back} onClick={() => move(i)}
-                  className="absolute inset-y-0 flex w-9 flex-col items-center gap-3 border-r bg-panel py-4 text-xs hover:bg-accent focus-visible:-outline-offset-2">
-                  <Icon className="size-4 shrink-0" />
-                  <span className="min-h-0 truncate [writing-mode:vertical-rl]">{label}</span>
-                  <ChevronLeft className="mt-auto size-4 shrink-0" />
-                </button>
-              );
-            })}
-          </div>
-        </Lookup.Provider>
+        <div className="relative flex-1 overflow-clip" onKeyDown={(event) => {
+          if (event.key === "Escape" && layer > 0) move(layer - 1);
+        }}>
+          {[site, url, item?.time].slice(0, layer).map((label, i) => {
+            const Icon = icons[i];
+            const back = `Back to ${layers[i]} · ${label}`;
+            return (
+              <button key={i} style={{ left: `${i * 2.25}rem` }} title={back} aria-label={back} onClick={() => move(i)}
+                className="absolute inset-y-0 z-10 flex w-9 flex-col items-center gap-3 border-r bg-panel py-4 text-xs hover:bg-accent focus-visible:-outline-offset-2">
+                <Icon className="size-4 shrink-0" />
+                <span className="min-h-0 truncate [writing-mode:vertical-rl]">{label}</span>
+                <ChevronLeft className="mt-auto size-4 shrink-0" />
+              </button>
+            );
+          })}
+          {pane(0, "Sites", <Sites term={search.term} search={find} selected={site} open={pages} />)}
+          {site && pane(1, site, <Pages site={site} selected={url} open={history} />)}
+          {site && url && pane(2, url, <History site={site} url={url} selected={item} open={(capture) => { setItem(capture); move(3); }} />)}
+          {site && url && item && pane(3, "Elements", <Elements site={site} url={url} item={item} />)}
+        </div>
       </Screen>
     </div>
   );
