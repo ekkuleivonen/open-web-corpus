@@ -1,4 +1,5 @@
 mod live;
+mod parity;
 
 use super::super::super::sql::Running;
 use super::*;
@@ -357,19 +358,19 @@ async fn distributed_failures_discard_partial_output_and_release_snapshots() -> 
         )
         .await?;
     let work = coverage.assign(charlie.id())?.remove(&alice.id()).unwrap();
-    let fragment =
+    let fragments =
         owc_query::distributed::question(HEADINGS, QueryLimits::of_this_machine().unwrap())
             .await
             .unwrap()
             .distribute()
             .unwrap()
-            .fragment;
-    let job = super::super::super::sql::Job { work, fragment };
+            .fragments;
+    let job = super::super::super::sql::Job { work, fragments };
     settings(&alice, r#"{"offered_roles":[]}"#)?;
     assert!(matches!(
         charlie
             .service
-            .ask(alice.id().into(), Request::SqlV1(job.clone()))
+            .ask(alice.id().into(), Request::SqlV2(job.clone()))
             .await?,
         Reply::Refused
     ));
@@ -378,7 +379,7 @@ async fn distributed_failures_discard_partial_output_and_release_snapshots() -> 
     assert!(matches!(
         charlie
             .service
-            .ask(alice.id().into(), Request::SqlV1(job))
+            .ask(alice.id().into(), Request::SqlV2(job))
             .await?,
         Reply::Ready
     ));
@@ -398,12 +399,6 @@ async fn distributed_failures_discard_partial_output_and_release_snapshots() -> 
     let local = start(&alice, HEADINGS).await?;
     assert!(local.workers().is_empty());
     assert_eq!(collect(local).await?.0.len(), 912);
-    fails(
-        &charlie,
-        "SELECT a.url FROM captures a JOIN captures b ON a.url=b.url",
-        "unsupported remote",
-    )
-    .await;
     wikipedia(&b, 3, 456)?;
     build(&bob, &b, RowsPolicy::default()).await?;
     publish(&bob).await?;

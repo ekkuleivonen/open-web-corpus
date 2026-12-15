@@ -21,7 +21,7 @@ pub(super) enum Request {
     Routes,
     ParsedV1(Box<super::parsed::Operation>),
     PinViews(Vec<(super::Hash, super::Hash)>),
-    SqlV1(super::sql::Job),
+    SqlV2(super::sql::Job),
     FindArchive(u64),
     Capture(usize, usize),
     LiveV2(usize, usize, super::capture::Live),
@@ -213,7 +213,7 @@ impl Replication {
         let head = matches!(&request, Request::ParsedV1(op) if matches!(**op, super::parsed::Operation::Put(super::parsed::Update::Head(_))));
         let reply = match request {
             Request::PinViews(views) => return self.hold_views(conn, tx, views, size).await,
-            Request::SqlV1(job) => return self.serve_sql(conn, tx, job, size).await,
+            Request::SqlV2(job) => return self.serve_sql(conn, tx, job, size).await,
             Request::FindArchive(bytes) => {
                 if self.admits(super::ARCHIVE, bytes) {
                     Reply::Candidate(self.endpoint.addr())

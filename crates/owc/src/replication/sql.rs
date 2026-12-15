@@ -37,7 +37,14 @@ const SHARED: &str = "network-shared";
 #[derive(Serialize, Deserialize, Clone)]
 pub(super) struct Job {
     pub work: Vec<Assignment>,
-    pub fragment: Fragment,
+    pub fragments: Vec<Fragment>,
+}
+
+fn pattern(fragments: &[Fragment]) -> &'static str {
+    match fragments {
+        [one] => one.pattern(),
+        _ => "multiple",
+    }
 }
 
 struct Remote {
@@ -285,7 +292,7 @@ impl Replication {
         }
         ensure!(work.len() <= CONTACTS, "SQL worker limit exceeded");
         let plan = question.distribute().map_err(anyhow::Error::msg)?;
-        report.pattern = plan.fragment.pattern();
+        report.pattern = pattern(&plan.fragments);
         report.workers = work.len();
         let local = if parts.is_empty() {
             None
@@ -294,22 +301,27 @@ impl Replication {
                 .local(parts, limits, &guard)
                 .await
                 .map_err(anyhow::Error::msg)?;
-            report.costs.push(holder.cost);
+            report.costs.extend(holder.costs);
             Some((target(own), holder.worker))
         };
-        let buffer = limits.memory / 4 / work.len();
-        let remotes = try_join_all(work.into_iter().map(|(id, work)| {
-            self.connect_sql(
+        let buffer = limits.memory / 4 / work.len() / plan.fragments.len();
+        let mut jobs = Vec::new();
+        for (id, work) in work {
+            let request = Request::SqlV2(Job {
+                work,
+                fragments: plan.fragments.clone(),
+            });
+            let bytes = serde_json::to_vec(&request)?.len();
+            ensure!(bytes <= MAX_METADATA, "SQL request limit exceeded");
+            report.budget.charge(bytes, true)?;
+            jobs.push(self.connect_sql(
                 coverage.servers[&id].clone(),
-                Job {
-                    work,
-                    fragment: plan.fragment.clone(),
-                },
+                request,
                 report.budget.clone(),
                 buffer,
-            )
-        }))
-        .await?;
+            ));
+        }
+        let remotes = try_join_all(jobs).await?;
         let (sessions, channels) = remotes.into_iter().unzip();
         let answer = plan
             .execute(channels, local, limits, deadline, guard)
@@ -323,15 +335,11 @@ impl Replication {
     async fn connect_sql(
         &self,
         addr: EndpointAddr,
-        job: Job,
+        request: Request,
         budget: Arc<Budget>,
         buffer: usize,
     ) -> Result<(Remote, (Url, BoxCloneSyncChannel))> {
         let url = target(addr.id);
-        let request = Request::SqlV1(job);
-        let bytes = serde_json::to_vec(&request)?.len();
-        ensure!(bytes <= MAX_METADATA, "SQL request limit exceeded");
-        budget.charge(bytes, true)?;
         let (conn, mut reply) = self
             .begin(addr, &request)
             .await
@@ -384,19 +392,23 @@ impl Replication {
         job: Job,
         size: usize,
     ) -> Result<()> {
+        ensure!(
+            (1..=distributed::MAX_INPUTS).contains(&job.fragments.len()),
+            "SQL input stream limit exceeded"
+        );
         let (Ok(_permit), Ok(limits), Some(readers)) = (
             self.sql.workers.try_acquire(),
             self.worker_limits(),
             self.readers(),
         ) else {
-            self.sql.refused(job.fragment.pattern());
+            self.sql.refused(pattern(&job.fragments));
             send(&mut tx, &Reply::Refused).await?;
             timeout(HANDSHAKE, tx.stopped()).await??;
             return Ok(());
         };
         let mut report = self.sql.report("holder", limits);
         report.workers = 1;
-        report.pattern = job.fragment.pattern();
+        report.pattern = pattern(&job.fragments);
         let deadline = report.started + limits.time;
         let budget = report.budget.clone();
         let run = async {
@@ -407,7 +419,7 @@ impl Replication {
                 .await;
             let holder = match parts {
                 Err(_) => Err(Reply::Stale),
-                Ok(parts) => distributed::holder(&job.fragment, parts, limits, &guard)
+                Ok(parts) => distributed::holder(&job.fragments, parts, limits, &guard)
                     .await
                     .map_err(|_| Reply::Refused),
             };
@@ -423,8 +435,12 @@ impl Replication {
                 }
             };
             #[cfg(test)]
-            self.sql.plans.lock().unwrap().push(holder.cost.display());
-            report.costs.push(holder.cost);
+            self.sql
+                .plans
+                .lock()
+                .unwrap()
+                .extend(holder.costs.iter().map(distributed::Cost::display));
+            report.costs.extend(holder.costs);
             report
                 .budget
                 .charge(serde_json::to_vec(&Reply::Ready)?.len(), true)?;
@@ -434,7 +450,13 @@ impl Replication {
                 report.budget.clone(),
                 conn.clone(),
             );
-            grpc::serve(wire, holder.worker, target(self.endpoint.id()).to_string()).await?;
+            grpc::serve(
+                wire,
+                holder.worker,
+                target(self.endpoint.id()).to_string(),
+                job.fragments.len(),
+            )
+            .await?;
             std::future::pending::<Result<()>>().await
         };
         tokio::pin!(run);

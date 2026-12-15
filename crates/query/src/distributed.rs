@@ -3,19 +3,15 @@ mod task;
 
 use std::sync::Arc;
 
-use datafusion::common::tree_node::{Transformed, TreeNode};
+use datafusion::common::tree_node::{Transformed, TreeNode, TreeNodeRecursion};
 use datafusion::common::{Result, ScalarValue, plan_err};
 use datafusion::datasource::provider_as_source;
 use datafusion::functions_aggregate::expr_fn::sum;
 use datafusion::logical_expr::{Expr, LogicalPlan, Operator, TableScan};
-use datafusion::physical_plan::coalesce_partitions::CoalescePartitionsExec;
-use datafusion::physical_plan::{ExecutionPlan, ExecutionPlanProperties};
+use datafusion::physical_plan::{ExecutionPlan, execute_stream};
 use datafusion::physical_planner::{DefaultPhysicalPlanner, PhysicalPlanner};
 use datafusion::prelude::SessionContext;
-use datafusion_distributed::{
-    DistributedConfig, DistributedExec, DistributedExt, NetworkBoundary, NetworkCoalesceExec,
-    Stage, create_distributed_plan,
-};
+use datafusion_distributed::{DistributedConfig, DistributedExt};
 use owc_store::{PartFiles, ReaderGuard};
 use tokio::time::Instant;
 use url::Url;
@@ -26,6 +22,8 @@ pub use fragment::Fragment;
 use fragment::{aligned, can_ship};
 use task::{Bound, Channels, Codec, Holders, SnapshotExec};
 pub use task::{Cost, MAX_MESSAGE, task_bytes};
+
+pub const MAX_INPUTS: usize = 32;
 
 pub struct Question {
     pub reads_collection: bool,
@@ -157,38 +155,6 @@ impl Question {
     }
 
     pub fn distribute(self) -> Result<Distributed, String> {
-        if self.has_subquery() {
-            return Err("unsupported remote SQL subquery".into());
-        }
-        let mut source = &self.plan;
-        let (fragment, count) = loop {
-            let count = counts_rows(source) && aligned(source.inputs()[0]);
-            if count || can_ship(source) {
-                let input = if count { source.inputs()[0] } else { source };
-                match Fragment::new(input, count) {
-                    Ok(fragment) => break (fragment, count),
-                    Err(e) if source.inputs().len() != 1 => return Err(e.to_string()),
-                    Err(_) => (),
-                }
-            }
-            if !matches!(
-                source,
-                LogicalPlan::Projection(_)
-                    | LogicalPlan::SubqueryAlias(_)
-                    | LogicalPlan::Filter(_)
-                    | LogicalPlan::Limit(_)
-                    | LogicalPlan::Aggregate(_)
-                    | LogicalPlan::Window(_)
-                    | LogicalPlan::Sort(_)
-                    | LogicalPlan::Distinct(_)
-            ) {
-                return Err(match source {
-                    LogicalPlan::Explain(_) | LogicalPlan::Analyze(_) => "unsupported remote SQL plan: EXPLAIN requires local coverage",
-                    _ => "unsupported remote SQL plan: expected one scan or an aligned capture_id join",
-                }.into());
-            }
-            source = source.inputs()[0];
-        };
         let columns = self
             .plan
             .schema()
@@ -196,12 +162,24 @@ impl Question {
             .iter()
             .map(|f| f.name().clone())
             .collect();
+        let mut fragments = Vec::new();
         let replace = |node: LogicalPlan| -> Result<Transformed<LogicalPlan>> {
-            if &node != source {
+            let count = counts_rows(&node) && aligned(node.inputs()[0]);
+            let input = if count { node.inputs()[0] } else { &node };
+            if !can_ship(input) {
                 return Ok(Transformed::no(node));
             }
+            let fragment = match Fragment::new(input, count) {
+                Ok(fragment) => fragment,
+                Err(error) if matches!(node, LogicalPlan::TableScan(_)) => return Err(error),
+                Err(_) => return Ok(Transformed::no(node)),
+            };
+            if fragments.len() >= MAX_INPUTS {
+                return plan_err!("SQL input stream limit exceeded");
+            }
             let schema = node.schema().clone();
-            let input = SnapshotExec::new(Arc::new(schema.as_arrow().clone()));
+            let input = SnapshotExec::new(Arc::new(schema.as_arrow().clone()), fragments.len());
+            fragments.push(fragment);
             let scan = LogicalPlan::TableScan(TableScan {
                 table_name: "assigned".into(),
                 source: provider_as_source(Arc::new(input)),
@@ -223,17 +201,19 @@ impl Question {
             } else {
                 scan
             };
-            Ok(Transformed::yes(result))
+            Ok(Transformed::new(result, true, TreeNodeRecursion::Jump))
         };
         let upper = self
             .plan
-            .clone()
-            .transform_down(replace)
+            .transform_down_with_subqueries(replace)
             .map_err(|e| e.to_string())?
             .data;
+        if fragments.is_empty() || scans_collection(&upper) {
+            return Err("missing SQL input assignment".into());
+        }
         Ok(Distributed {
             upper,
-            fragment,
+            fragments,
             columns,
             context: self.context,
         })
@@ -241,7 +221,7 @@ impl Question {
 }
 
 pub struct Distributed {
-    pub fragment: Fragment,
+    pub fragments: Vec<Fragment>,
     upper: LogicalPlan,
     columns: Vec<String>,
     context: SessionContext,
@@ -249,21 +229,21 @@ pub struct Distributed {
 
 pub struct Holder {
     pub worker: Worker,
-    pub cost: Cost,
+    pub costs: Vec<Cost>,
 }
 
 pub async fn holder(
-    fragment: &Fragment,
+    fragments: &[Fragment],
     parts: Vec<PartFiles>,
     limits: QueryLimits,
     guard: &Arc<ReaderGuard>,
 ) -> Result<Holder, String> {
     let (context, pending) = over_parts(parts, limits, guard, None).await?;
-    make_holder(fragment, context, pending, limits, true).await
+    make_holder(fragments, context, pending, limits, true).await
 }
 
 async fn make_holder(
-    fragment: &Fragment,
+    fragments: &[Fragment],
     context: SessionContext,
     pending: bool,
     limits: QueryLimits,
@@ -272,17 +252,22 @@ async fn make_holder(
     if pending {
         return Err("SQL snapshot contains unfinished rows".into());
     }
-    let plan = fragment.bind(&context).await.map_err(|e| e.to_string())?;
-    let physical = context
-        .state()
-        .create_physical_plan(&plan)
-        .await
-        .map_err(|e| limits.said(&e))?;
-    let cost = Cost::new(physical.clone(), &context);
+    let mut costs = Vec::new();
+    let mut plans = Vec::new();
+    for fragment in fragments {
+        let plan = fragment.bind(&context).await.map_err(|e| e.to_string())?;
+        let physical = context
+            .state()
+            .create_physical_plan(&plan)
+            .await
+            .map_err(|e| limits.said(&e))?;
+        let cost = Cost::new(physical.clone(), &context);
+        plans.push((physical, remote.then(|| cost.failure.clone())));
+        costs.push(cost);
+    }
     let bound = Arc::new(Bound {
-        plan: physical,
+        plans,
         context: context.task_ctx(),
-        remote: remote.then(|| cost.failure.clone()),
     });
     let worker =
         Worker::from_session_builder(move |ctx: datafusion_distributed::WorkerQueryContext| {
@@ -294,7 +279,7 @@ async fn make_holder(
             }
         })
         .with_runtime_env(context.runtime_env());
-    Ok(Holder { worker, cost })
+    Ok(Holder { worker, costs })
 }
 
 impl Distributed {
@@ -305,7 +290,7 @@ impl Distributed {
         guard: &Arc<ReaderGuard>,
     ) -> Result<Holder, String> {
         let (context, pending) = over_parts(parts, limits, guard, Some(&self.context)).await?;
-        make_holder(&self.fragment, context, pending, limits, false).await
+        make_holder(&self.fragments, context, pending, limits, false).await
     }
 
     pub async fn execute(
@@ -320,9 +305,7 @@ impl Distributed {
             .physical(remotes, local, limits)
             .await
             .map_err(|e| limits.said(&e))?;
-        let batches = plan
-            .execute(0, ctx.task_ctx())
-            .map_err(|e| limits.said(&e))?;
+        let batches = execute_stream(plan.clone(), ctx.task_ctx()).map_err(|e| limits.said(&e))?;
         Ok(Answer {
             rows_pending: false,
             columns: self.columns,
@@ -364,7 +347,7 @@ impl Distributed {
             .with_distributed_dynamic_filter_collection(false)?
             .with_distributed_remote_dynamic_filters(false)?
             .with_distributed_worker_connection_buffer_budget_bytes(
-                (limits.memory / 8 / tasks).clamp(1, 4 << 20),
+                (limits.memory / 8 / tasks / self.fragments.len()).clamp(1, 4 << 20),
             )?;
         DistributedConfig::from_config_options_mut(config.options_mut())?
             .max_coordinator_channel_retries = 0;
@@ -372,37 +355,6 @@ impl Distributed {
         let upper = DefaultPhysicalPlanner::default()
             .create_physical_plan(&self.upper, &ctx.state())
             .await?;
-        let mut scans = 0;
-        let plan = upper
-            .transform_up(|input| {
-                if !input.is::<SnapshotExec>() {
-                    return Ok(Transformed::no(input));
-                }
-                scans += 1;
-                let boundary = NetworkCoalesceExec::try_new(input, tasks, 1)?;
-                let mut stage = boundary.input_stage().clone();
-                let Stage::Local(s) = &mut stage else {
-                    return plan_err!("unexpected remote SQL stage");
-                };
-                s.query_id = uuid::Uuid::new_v4();
-                s.num = 1;
-                let network = boundary.with_input_stage(stage)?;
-                Ok(Transformed::yes(Arc::new(CoalescePartitionsExec::new(
-                    network,
-                ))))
-            })?
-            .data;
-        if scans != 1 || plan.output_partitioning().partition_count() != 1 {
-            return plan_err!("unsupported remote SQL plan");
-        }
-        let plan: Arc<dyn ExecutionPlan> = if tasks == 1 {
-            Arc::new(DistributedExec::new(plan).with_metrics_collection(true))
-        } else {
-            create_distributed_plan(plan, &ctx.state()).await?
-        };
-        if !plan.is::<DistributedExec>() {
-            return plan_err!("SQL plan could not be distributed");
-        }
-        Ok((plan, ctx))
+        Ok((upper, ctx))
     }
 }

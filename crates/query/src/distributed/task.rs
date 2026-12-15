@@ -10,6 +10,7 @@ use datafusion::execution::{
 };
 use datafusion::logical_expr::{Expr, TableType};
 use datafusion::physical_expr::{EquivalenceProperties, PhysicalExpr};
+use datafusion::physical_plan::coalesce_partitions::CoalescePartitionsExec;
 use datafusion::physical_plan::execution_plan::{Boundedness, EmissionType};
 use datafusion::physical_plan::stream::RecordBatchStreamAdapter;
 use datafusion::physical_plan::{
@@ -17,8 +18,9 @@ use datafusion::physical_plan::{
     execute_stream,
 };
 use datafusion_distributed::{
-    ChannelResolver, RouteTaskEvent, RouteTaskEventResponse, RouteTaskHandler, WorkerChannel,
-    WorkerResolver,
+    ChannelResolver, DistributedExec, DistributedExt, DistributedGetterExt, NetworkBoundary,
+    NetworkCoalesceExec, RouteTaskEvent, RouteTaskEventResponse, RouteTaskHandler, Stage,
+    WorkerChannel, WorkerResolver,
     grpc::{BoxCloneSyncChannel, create_worker_client},
 };
 use datafusion_proto::physical_plan::{PhysicalExtensionCodec, PhysicalProtoConverterExtension};
@@ -64,10 +66,11 @@ impl ChannelResolver for Channels {
     }
 }
 
+type Failure = Arc<OnceLock<&'static str>>;
+
 pub(super) struct Bound {
-    pub plan: Arc<dyn ExecutionPlan>,
+    pub plans: Vec<(Arc<dyn ExecutionPlan>, Option<Failure>)>,
     pub context: Arc<TaskContext>,
-    pub remote: Option<Arc<OnceLock<&'static str>>>,
 }
 
 pub const MAX_MESSAGE: usize = 16 << 20;
@@ -113,15 +116,38 @@ fn worker_error(error: DataFusionError, failure: &OnceLock<&'static str>) -> Dat
 }
 
 #[derive(Debug, Clone)]
-pub(super) struct SnapshotExec(Arc<PlanProperties>);
+pub(super) struct SnapshotExec {
+    properties: Arc<PlanProperties>,
+    slot: usize,
+}
 impl SnapshotExec {
-    pub fn new(schema: SchemaRef) -> Self {
-        Self(Arc::new(PlanProperties::new(
-            EquivalenceProperties::new(schema),
-            Partitioning::UnknownPartitioning(1),
-            EmissionType::Incremental,
-            Boundedness::Bounded,
-        )))
+    pub fn new(schema: SchemaRef, slot: usize) -> Self {
+        Self {
+            slot,
+            properties: Arc::new(PlanProperties::new(
+                EquivalenceProperties::new(schema),
+                Partitioning::UnknownPartitioning(1),
+                EmissionType::Incremental,
+                Boundedness::Bounded,
+            )),
+        }
+    }
+
+    fn receive(&self, ctx: Arc<TaskContext>) -> Result<SendableRecordBatchStream> {
+        let tasks = ctx
+            .session_config()
+            .get_distributed_worker_resolver()?
+            .get_urls()?
+            .len();
+        let boundary = NetworkCoalesceExec::try_new(Arc::new(self.clone()), tasks, 1)?;
+        let mut stage = boundary.input_stage().clone();
+        let Stage::Local(s) = &mut stage else {
+            return plan_err!("unexpected SQL stage");
+        };
+        s.query_id = uuid::Uuid::new_v4();
+        s.num = self.slot + 1;
+        let network = boundary.with_input_stage(stage)?;
+        DistributedExec::new(Arc::new(CoalescePartitionsExec::new(network))).execute(0, ctx)
     }
 }
 
@@ -148,7 +174,7 @@ impl TableProvider for SnapshotExec {
 }
 impl DisplayAs for SnapshotExec {
     fn fmt_as(&self, _: DisplayFormatType, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "AssignedSnapshotExec")
+        write!(f, "AssignedSnapshotExec: input={}", self.slot)
     }
 }
 impl ExecutionPlan for SnapshotExec {
@@ -156,7 +182,7 @@ impl ExecutionPlan for SnapshotExec {
         "AssignedSnapshotExec"
     }
     fn properties(&self) -> &Arc<PlanProperties> {
-        &self.0
+        &self.properties
     }
     fn children(&self) -> Vec<&Arc<dyn ExecutionPlan>> {
         vec![]
@@ -181,14 +207,17 @@ impl ExecutionPlan for SnapshotExec {
         partition: usize,
         ctx: Arc<TaskContext>,
     ) -> Result<SendableRecordBatchStream> {
-        let Some(bound) = ctx.session_config().get_extension::<Bound>() else {
-            return exec_err!("no SQL snapshot assigned");
-        };
         if partition != 0 {
             return exec_err!("invalid SQL partition");
         }
-        let input = execute_stream(bound.plan.clone(), bound.context.clone());
-        let Some(failure) = bound.remote.clone() else {
+        let Some(bound) = ctx.session_config().get_extension::<Bound>() else {
+            return self.receive(ctx);
+        };
+        let Some((plan, failure)) = bound.plans.get(self.slot) else {
+            return exec_err!("unassigned SQL input");
+        };
+        let input = execute_stream(plan.clone(), bound.context.clone());
+        let Some(failure) = failure.clone() else {
             return input;
         };
         let batches = input
@@ -208,7 +237,7 @@ impl ExecutionPlan for SnapshotExec {
     }
 }
 
-const ASSIGNED: &[u8] = b"\x00owc:assigned:1";
+const ASSIGNED: &[u8] = b"\x00owc:assigned:2";
 #[derive(Debug)]
 pub(super) struct Codec;
 impl PhysicalExtensionCodec for Codec {
@@ -218,10 +247,11 @@ impl PhysicalExtensionCodec for Codec {
         buf: &mut Vec<u8>,
         _: &dyn PhysicalProtoConverterExtension,
     ) -> Result<()> {
-        if !node.is::<SnapshotExec>() {
+        let Some(input) = node.downcast_ref::<SnapshotExec>() else {
             return plan_err!("unassigned SQL operation");
-        }
+        };
         buf.extend_from_slice(ASSIGNED);
+        buf.push(input.slot as u8);
         Ok(())
     }
     fn try_decode(
@@ -231,19 +261,28 @@ impl PhysicalExtensionCodec for Codec {
         ctx: &TaskContext,
         _: &dyn PhysicalProtoConverterExtension,
     ) -> Result<Arc<dyn ExecutionPlan>> {
-        if buf != ASSIGNED || !inputs.is_empty() {
+        let Some((&slot, prefix)) = buf.split_last() else {
+            return plan_err!("missing SQL input");
+        };
+        if prefix != ASSIGNED || !inputs.is_empty() {
             return plan_err!("unexpected SQL operation");
         }
         let Some(bound) = ctx.session_config().get_extension::<Bound>() else {
             return plan_err!("missing SQL snapshot");
         };
-        Ok(Arc::new(SnapshotExec::new(bound.plan.schema())))
+        let Some((plan, _)) = bound.plans.get(slot as usize) else {
+            return plan_err!("unassigned SQL input");
+        };
+        Ok(Arc::new(SnapshotExec::new(plan.schema(), slot as usize)))
     }
 }
 
-pub fn task_bytes() -> Result<Vec<u8>> {
-    let plan = SnapshotExec::new(Arc::new(datafusion::arrow::datatypes::Schema::empty()));
-    use datafusion_distributed::{DistributedExt, MaybeEncoded};
+pub fn task_bytes(slot: usize) -> Result<Vec<u8>> {
+    let plan = SnapshotExec::new(
+        Arc::new(datafusion::arrow::datatypes::Schema::empty()),
+        slot,
+    );
+    use datafusion_distributed::MaybeEncoded;
     let config = datafusion::prelude::SessionConfig::new().with_distributed_user_codec(Codec);
     let ctx = Arc::new(TaskContext::default().with_session_config(config));
     MaybeEncoded::<Arc<dyn ExecutionPlan>>::Decoded(Arc::new(plan)).encode(&ctx)
