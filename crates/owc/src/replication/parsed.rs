@@ -355,7 +355,7 @@ fn charge(remaining: &mut usize, value: &impl Serialize) -> Result<()> {
 }
 
 #[derive(Debug)]
-pub(super) struct BranchChanged {
+struct BranchChanged {
     remaining: usize,
     source: Hash,
 }
@@ -707,30 +707,53 @@ pub(super) struct WriterHeads {
 }
 
 impl WriterHeads {
-    pub(super) async fn refresh(
+    pub(super) async fn discover(
         &self,
         peer: &Replication,
         site: &str,
-        changed: &BranchChanged,
-    ) -> Result<Self> {
-        let mut remaining = changed.remaining;
-        let mut delays = [50, 100, 200, 400, 800].into_iter();
+        url: &str,
+    ) -> Result<(Vec<(String, EndpointAddr)>, Vec<EndpointAddr>), &'static str> {
+        let mut heads = self;
+        let mut refreshed;
+        let mut delays = [0, 50, 100, 200, 400, 800].into_iter();
         loop {
+            let changed = match heads.writers(peer, url).await {
+                Ok(writers) => return Ok((writers, heads.indexes.clone())),
+                Err(error) => error
+                    .downcast::<BranchChanged>()
+                    .map_err(|_| "parsed branch lookup unavailable")?,
+            };
+            refreshed = heads.refresh(peer, site, changed, &mut delays).await?;
+            heads = &refreshed;
+        }
+    }
+
+    async fn refresh(
+        &self,
+        peer: &Replication,
+        site: &str,
+        changed: BranchChanged,
+        delays: &mut impl ExactSizeIterator<Item = u64>,
+    ) -> Result<Self, &'static str> {
+        let mut remaining = changed.remaining;
+        while let Some(ms) = delays.next() {
+            if ms != 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+            }
             let fresh = peer
                 .read_heads(site, self.roots.clone(), false, remaining)
-                .await?;
-            let Some(head) = fresh.all.get(&changed.source) else {
-                anyhow::bail!("missing parsed source after refresh");
-            };
-            if head.root != self.all[&changed.source].root {
+                .await
+                .map_err(|_| "fresh parsed head unavailable")?;
+            let head = fresh
+                .all
+                .get(&changed.source)
+                .ok_or("missing parsed source after refresh")?;
+            if head.root != self.all[&changed.source].root || delays.len() == 0 {
                 return Ok(fresh);
             }
-            let Some(ms) = delays.next() else {
-                return Ok(fresh);
-            };
             remaining = fresh.budget;
-            tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
         }
+        Err("parsed branch digest mismatch after fresh lookup")
     }
 
     pub(super) async fn writers(

@@ -813,8 +813,8 @@ async fn stopping_after_the_writer_commits_reports_an_uncertain_receipt() -> Res
 }
 
 #[tokio::test]
-async fn a_publication_during_discovery_refreshes_the_head_before_the_only_delivery() -> Result<()>
-{
+async fn overlapping_publications_during_discovery_still_lead_to_one_verified_delivery()
+-> Result<()> {
     let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
     let fetch = Peer::new(&net, &lookup).await;
@@ -849,7 +849,7 @@ async fn a_publication_during_discovery_refreshes_the_head_before_the_only_deliv
     let previous = head()?;
     let gate = directory.service.reply_gate.lock().await;
     let choices = Choices::default();
-    let capture = visit(&fetcher, TERMS, 3);
+    let capture = visit(&fetcher, TERMS, 4);
     let delivery = submit(&fetch, &choices, &capture);
     tokio::pin!(delivery);
     tokio::select! {
@@ -872,19 +872,25 @@ async fn a_publication_during_discovery_refreshes_the_head_before_the_only_deliv
         db.execute("UPDATE entries SET data=? WHERE level=-1", [current])?,
         1
     );
+    tokio::select! {
+        reached = timeout(Duration::from_secs(3), directory.service.reached_gate.notified()) => reached?,
+        result = &mut delivery => panic!("did not wait for the new head: {result:?}"),
+    }
+    publish(3).await?;
+    assert!(attempts(&fetch).is_empty());
     assert_eq!(
         timeout(Duration::from_secs(5), delivery).await?,
         (Some(holder.id()), WriteResult::Confirmed)
     );
     assert_eq!(attempts(&fetch), [holder.id()]);
     let stored = rows.with_store(|s| s.records(&part))?;
-    assert_eq!(stored.len(), 3);
-    assert_eq!(stored[2].capture_id, capture.id());
+    assert_eq!(stored.len(), 4);
+    assert_eq!(stored[3].capture_id, capture.id());
     assert_eq!(
         db.execute("UPDATE entries SET data=? WHERE level=0", [old])?,
         1
     );
-    let failed = visit(&fetcher, TERMS, 4);
+    let failed = visit(&fetcher, TERMS, 5);
     assert_eq!(
         timeout(Duration::from_secs(5), submit(&fetch, &choices, &failed)).await?,
         (
@@ -893,6 +899,6 @@ async fn a_publication_during_discovery_refreshes_the_head_before_the_only_deliv
         )
     );
     assert!(attempts(&fetch).is_empty());
-    assert_eq!(rows.with_store(|s| s.records(&part))?.len(), 3);
+    assert_eq!(rows.with_store(|s| s.records(&part))?.len(), 4);
     Ok(())
 }
