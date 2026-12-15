@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use super::super::{
     INDEX_COPIES, Request, Servers, Statement,
+    protocol::{SQL_WORKER, blocking},
     routes::{CONTACTS, Directory},
 };
 use super::{INDEX, Limits, Operation, Outcome, Replication, Reply, Signed, index, parsed};
@@ -104,7 +105,7 @@ impl Replication {
     ) -> Result<Reply> {
         ensure!(self.can_serve_records() && n.holder.addr.id == from);
         self.verify_notice(&n)?;
-        let _permit = self.database.lock().await;
+        let permit = self.database.clone().lock_owned().await;
         let dir = self.dir.clone();
         let used = self.used.clone();
         let limits = Limits::read(&dir).map_err(anyhow::Error::msg)?;
@@ -113,7 +114,8 @@ impl Replication {
             .after_storing(self.used())
             .space(&dir)
             .context("cannot check space")?;
-        tokio::task::spawn_blocking(move || {
+        blocking(move || {
+            let _permit = permit;
             index::transaction(&dir, &used, DIRECTORY, space, |tx| {
                 tx.execute_batch(
                     "CREATE TABLE IF NOT EXISTS notices(
@@ -366,22 +368,31 @@ impl Replication {
         local: Option<&parsed::Coverage>,
         expected: Option<Hash>,
     ) -> Result<Reply> {
-        let _permit = if local.is_some() {
-            None
-        } else {
-            ensure!(self.can_serve_records());
-            let Ok(permit) = self.sql.workers.try_acquire() else {
-                return Ok(Reply::Busy);
-            };
-            Some(permit)
+        let check = self.check_crawls(site, work, local, expected);
+        if local.is_some() {
+            return check.await;
+        }
+        ensure!(self.can_serve_records());
+        let Ok(worker) = self.sql.workers.clone().try_acquire_owned() else {
+            return Ok(Reply::Busy);
         };
+        SQL_WORKER.scope(std::sync::Arc::new(worker), check).await
+    }
+
+    async fn check_crawls(
+        &self,
+        site: Option<String>,
+        work: Vec<parsed::Assignment>,
+        local: Option<&parsed::Coverage>,
+        expected: Option<Hash>,
+    ) -> Result<Reply> {
         let dir = self.dir.clone();
         let revision = move || {
             owc_crawl::index::revision(&dir, &[owc_crawl::index::DATABASE, DIRECTORY])?
                 .map(Hash::from_bytes)
                 .context("no stable crawl revision")
         };
-        let stamp = tokio::task::spawn_blocking(revision.clone()).await??;
+        let stamp = blocking(revision.clone()).await??;
         let key = Hash::new(serde_json::to_vec(&(
             "local", stamp, &site, &work, expected,
         ))?);
@@ -418,7 +429,7 @@ impl Replication {
         let own = self.endpoint.id();
         let secret = self.secret;
         let network_id = self.fleets.own.binding.network_id;
-        let checked = tokio::task::spawn_blocking(move || -> Result<Option<u64>> {
+        let checked = blocking(move || -> Result<Option<u64>> {
             let _guard = guard;
             let mut summaries = Vec::new();
             let mut left = limits.memory / 8;

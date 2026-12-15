@@ -21,7 +21,7 @@ use super::{
     History, INDEX, Limits, Replication, Reply, Statements, index,
     maintain::{Contributions, Work},
     parsed::{self, Operation, Outcome},
-    protocol::MAX_METADATA,
+    protocol::{MAX_METADATA, blocking},
 };
 
 const BLOCK: usize = 1024;
@@ -147,7 +147,7 @@ impl Replication {
         if let Some(local) = self.signed_record(&summary.crawl)? {
             if local.summary == *summary {
                 let dir = self.dir.clone();
-                tokio::task::spawn_blocking(move || {
+                blocking(move || {
                     Index::read(&dir)?
                         .context("missing crawl index")?
                         .verify(&local.summary)

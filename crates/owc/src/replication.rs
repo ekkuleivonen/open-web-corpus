@@ -38,7 +38,7 @@ use crate::{
 };
 use disk::Reservation;
 pub(crate) use protocol::ALPN;
-use protocol::{Reply, Request};
+use protocol::{Reply, Request, Session};
 
 pub(crate) const ARCHIVE: &str = "storage:archive";
 const INDEX: &str = "storage:index";
@@ -85,6 +85,7 @@ struct History {
 pub(crate) struct Replication {
     dir: PathBuf,
     endpoint: Endpoint,
+    requests: protocol::Requests,
     pub active_crawls: management::ActiveCrawls,
     pub limits_changed: Notify,
     inspections: Arc<Semaphore>,
@@ -111,7 +112,7 @@ pub(crate) struct Replication {
     reliable: Mutex<BTreeSet<EndpointId>>,
     unreachable: Mutex<BTreeSet<EndpointId>>,
     checked: Mutex<BTreeMap<Segment, disk::Stamp>>,
-    write: tokio::sync::Mutex<()>,
+    write: Arc<tokio::sync::Mutex<()>>,
     live_write: Arc<tokio::sync::Mutex<()>>,
     repair_write: tokio::sync::Mutex<()>,
     pub(crate) live_bytes: Arc<Semaphore>,
@@ -167,6 +168,12 @@ impl Replication {
         let book = Self::load_roots(dir, endpoint.id())?;
         Ok(Self {
             dir: dir.to_owned(),
+            requests: protocol::Requests::new(
+                &endpoint,
+                fleets.clone(),
+                network.membership_key(),
+                dir,
+            )?,
             endpoint,
             fleets,
             active_crawls: Default::default(),
@@ -197,7 +204,7 @@ impl Replication {
             reliable: Mutex::default(),
             unreachable: Mutex::default(),
             checked: Mutex::default(),
-            write: tokio::sync::Mutex::new(()),
+            write: Arc::default(),
             live_write: Arc::default(),
             repair_write: tokio::sync::Mutex::new(()),
             live_bytes: Arc::new(Semaphore::new(128 << 20)),
@@ -301,8 +308,7 @@ impl Replication {
         }
         let network_id = self.fleets.own.binding.network_id;
         let file = path.clone();
-        let checked =
-            tokio::task::spawn_blocking(move || segment.check(&file, network_id)).await??;
+        let checked = protocol::blocking(move || segment.check(&file, network_id)).await??;
         ensure!(stamp == checked);
         std::fs::File::open(path.parent().unwrap())?.sync_all()?;
         self.checked.lock().unwrap().insert(segment, checked);

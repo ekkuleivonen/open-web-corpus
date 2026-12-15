@@ -4066,6 +4066,7 @@ dependencies = [
  "iroh-blobs",
  "iroh-gossip",
  "iroh-tickets",
+ "iroh-util",
  "isocountry",
  "libtest-mimic",
  "maxminddb",

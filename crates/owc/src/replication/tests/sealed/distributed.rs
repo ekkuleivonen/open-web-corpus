@@ -41,7 +41,7 @@ async fn publish(peer: &Peer) -> Result<()> {
         .await
 }
 
-async fn start(peer: &Peer, sql: &str) -> Result<Running> {
+pub async fn start(peer: &Peer, sql: &str) -> Result<Running> {
     peer.service
         .sql(
             sql,
@@ -52,7 +52,7 @@ async fn start(peer: &Peer, sql: &str) -> Result<Running> {
         .map_err(anyhow::Error::msg)
 }
 
-async fn collect(mut run: Running) -> Result<(Vec<Vec<Value>>, usize)> {
+pub async fn collect(mut run: Running) -> Result<(Vec<Vec<Value>>, usize)> {
     let mut rows = Vec::new();
     while let Some(batch) = run.next_rows().await.map_err(anyhow::Error::msg)? {
         rows.extend(batch);
@@ -292,11 +292,15 @@ async fn distributed_wikipedia() -> Result<()> {
 }
 
 async fn idle(p: &Peer) -> Result<()> {
-    let readers = p.service.readers().unwrap();
+    wait_for_sql(&p.service).await
+}
+
+pub async fn wait_for_sql(service: &Replication) -> Result<()> {
+    let readers = service.readers().unwrap();
     timeout(Duration::from_secs(10), async {
-        while p.service.sql.free() != 2
-            || p.service.pins.available_permits() != routes::CONTACTS
-            || p.service.sql.inputs.available_permits() != sql::COVERAGE_BYTES
+        while service.sql.free() != 2
+            || service.pins.available_permits() != routes::CONTACTS
+            || service.sql.inputs.available_permits() != sql::COVERAGE_BYTES
             || !readers.clear_of(readers.last_entered())
         {
             tokio::task::yield_now().await;
@@ -333,7 +337,7 @@ async fn distributed_failures_discard_partial_output_and_release_snapshots() -> 
     let bob = Peer::new(&net, &lookup).await;
     let charlie = Peer::new(&net, &lookup).await;
     let index = Peer::new(&net, &lookup).await;
-    charlie.service.shared()?;
+    Replication::mark_shared(charlie.dir.path())?;
     for sql in ["SHOW TABLES", "DESCRIBE captures", "DESCRIBE pages"] {
         let schema = start(&charlie, sql).await?;
         assert!(schema.workers().is_empty());
@@ -391,7 +395,7 @@ async fn distributed_failures_discard_partial_output_and_release_snapshots() -> 
     assert!(matches!(
         charlie
             .service
-            .ask(alice.id().into(), Request::SqlV2(job.clone()))
+            .exchange(alice.id().into(), Session::SqlV2(job.clone()))
             .await?,
         Reply::Refused
     ));
@@ -401,7 +405,7 @@ async fn distributed_failures_discard_partial_output_and_release_snapshots() -> 
     assert!(matches!(
         charlie
             .service
-            .ask(alice.id().into(), Request::SqlV2(empty))
+            .exchange(alice.id().into(), Session::SqlV2(empty))
             .await?,
         Reply::Refused
     ));
@@ -415,7 +419,7 @@ async fn distributed_failures_discard_partial_output_and_release_snapshots() -> 
     assert!(matches!(
         charlie
             .service
-            .ask(alice.id().into(), Request::SqlV2(forbidden))
+            .exchange(alice.id().into(), Session::SqlV2(forbidden))
             .await?,
         Reply::Refused
     ));
@@ -423,7 +427,7 @@ async fn distributed_failures_discard_partial_output_and_release_snapshots() -> 
     assert!(matches!(
         charlie
             .service
-            .ask(alice.id().into(), Request::SqlV2(job))
+            .exchange(alice.id().into(), Session::SqlV2(job))
             .await?,
         Reply::Ready
     ));
@@ -584,7 +588,7 @@ async fn overlapping_partial_replicas_cover_each_split_child_once() -> Result<()
             let receipts = [(writer.id(), writer.service.statement(key, true))].into();
             let reply = writer
                 .service
-                .ask(peer.id().into(), Request::KeepPart(key, receipts))
+                .exchange(peer.id().into(), Session::KeepPart(key, receipts))
                 .await?;
             assert!(matches!(reply, Reply::State(s) if s.stored));
         }

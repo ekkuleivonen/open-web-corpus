@@ -8,7 +8,7 @@ use owc_control::parsed::Plan;
 use owc_store::{PartFiles, ReaderGuard, sealed};
 use serde::{Deserialize, Serialize};
 
-use super::{Page, Replication, Servers, coverage::Snapshot};
+use super::{Page, Replication, Servers, blocking, coverage::Snapshot};
 
 #[derive(Default)]
 pub(super) struct Pins(pub Vec<Connection>);
@@ -163,7 +163,7 @@ impl Replication {
                 ensure!(expected == pin.parts, "incomplete SQL assignment");
                 let guard = guard.clone();
                 parts.push(
-                    tokio::task::spawn_blocking(move || {
+                    blocking(move || {
                         source
                             .read
                             .as_ref()

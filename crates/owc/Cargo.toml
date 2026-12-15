@@ -30,6 +30,7 @@ iroh-blobs = { version = "0.105.0", default-features = false, features = ["fs-st
 bao-tree = { version = "0.17", default-features = false }
 chrono = { version = "0.4", default-features = false, features = ["serde", "std"] }
 iroh-gossip = { version = "0.103.0", default-features = false, features = ["net"] }
+iroh-util = "0.7.0"
 iroh-tickets = "1.0.0"
 isocountry = "0.3.2"
 maxminddb = "0.33.0"

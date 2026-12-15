@@ -12,7 +12,7 @@ use tokio::time::timeout;
 
 use super::super::{
     INDEX, Limits, Replication, Reply, index,
-    protocol::{HANDSHAKE, MAX_METADATA, send},
+    protocol::{HANDSHAKE, MAX_METADATA, SQL_WORKER, blocking, send},
 };
 use super::{Availability, Filter, LEASE, Operation, Update, now, tree::span};
 
@@ -315,14 +315,16 @@ impl Replication {
         if let Operation::SnapshotOutcomes(source, version, ids) = op {
             ensure!(limits.allows(super::SQL) && (1..=super::BATCH).contains(&ids.len()));
             let limits = self.worker_limits()?;
-            let Ok(_worker) = self.sql.workers.try_acquire() else {
+            let Ok(worker) = self.sql.workers.clone().try_acquire_owned() else {
                 return Ok(Reply::Busy);
             };
             let Some(snapshot) = self.published(source, version) else {
                 return Ok(Reply::Stale);
             };
             ensure!(snapshot.tree.seal.is_none() || self.shares_parts());
-            return snapshot.outcomes(self, &ids, limits).await;
+            return SQL_WORKER
+                .scope(Arc::new(worker), snapshot.outcomes(self, &ids, limits))
+                .await;
         }
         if let Operation::ReadPublished(version, slot) = op {
             ensure!(limits.allows(super::SQL));
@@ -353,16 +355,20 @@ impl Replication {
                 if let Operation::Writers(_, slots) = &op {
                     ensure!((1..=super::BATCH).contains(&slots.len()));
                 }
-                let _opening = if dir
+                let opening = if dir
                     .join(DATABASE)
                     .metadata()
                     .is_ok_and(|file| file.len() > 0)
                 {
                     None
                 } else {
-                    Some(timeout(HANDSHAKE, self.database.lock()).await?)
+                    Some(timeout(HANDSHAKE, self.database.clone().lock_owned()).await?)
                 };
-                return tokio::task::spawn_blocking(move || get(&dir, op, &limits)).await?;
+                return blocking(move || {
+                    let _opening = opening;
+                    get(&dir, op, &limits)
+                })
+                .await?;
             }
         }
         let permit = timeout(HANDSHAKE, Arc::clone(&self.database).lock_owned()).await?;
@@ -374,7 +380,7 @@ impl Replication {
             .space(&dir)
             .context("cannot check index space")?;
         let used = Arc::clone(&self.used);
-        tokio::task::spawn_blocking(move || {
+        blocking(move || {
             let _permit = permit;
             if space == 0
                 && let Operation::Assign(parser, slot) = op

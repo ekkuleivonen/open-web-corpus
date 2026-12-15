@@ -295,7 +295,7 @@ async fn a_query_keeps_its_old_files_through_interruption_compaction_and_a_split
         let key = parsed::PartKey::new(source, &children.active[i]).unwrap();
         let receipts = [(a.id(), a.service.statement(key, true))].into();
         a.service
-            .ask(peer.id().into(), Request::KeepPart(key, receipts))
+            .exchange(peer.id().into(), Session::KeepPart(key, receipts))
     };
     assert!(matches!(send(&b, 0).await?, Reply::Staged { fresh: true }));
     assert!(matches!(send(&b, 1).await?, Reply::Staged { fresh: true }));
@@ -626,7 +626,7 @@ async fn a_staged_child_does_not_block_repair_when_its_sibling_will_not_fit() ->
     let receipts = [(a.id(), a.service.statement(first, true))].into();
     let reply = a
         .service
-        .ask(b.id().into(), Request::KeepPart(first, receipts))
+        .exchange(b.id().into(), Session::KeepPart(first, receipts))
         .await?;
     assert!(matches!(reply, Reply::Staged { fresh: true }));
     let cap = b.service.used() + folder.join("current").metadata()?.len();
@@ -709,9 +709,9 @@ async fn a_returning_holder_reports_the_gap_then_catches_up_from_the_new_holder(
     fs::rename(&file, &missing)?;
     let reply = b
         .service
-        .ask(
+        .exchange(
             c.id().into(),
-            Request::RefreshPart(source, entry.generation, lower),
+            Session::RefreshPart(source, entry.generation, lower),
         )
         .await?;
     assert!(matches!(reply, Reply::State(s) if !s.stored));
@@ -959,7 +959,7 @@ async fn sealed_warc_checks_confirm_only_the_ids_in_each_surviving_parsed_copy()
         let receipts = [(origin.id(), origin.service.statement(key, true))].into();
         let reply = origin
             .service
-            .ask(holder.id().into(), Request::KeepPart(key, receipts))
+            .exchange(holder.id().into(), Session::KeepPart(key, receipts))
             .await?;
         assert!(matches!(reply, Reply::State(s) if s.stored));
         routes.insert(holder.id(), holder.service.endpoint.addr());
@@ -1000,7 +1000,7 @@ async fn sealed_warc_checks_confirm_only_the_ids_in_each_surviving_parsed_copy()
     Ok(())
 }
 
-mod distributed;
+pub(super) mod distributed;
 
 #[tokio::test]
 async fn archive_and_parsed_copies_prefer_another_fleet_but_do_not_require_it() -> Result<()> {

@@ -13,10 +13,10 @@ use tokio::sync::Notify;
 use tokio::time::{Instant, timeout};
 
 use super::super::{
-    History, INDEX, Limits, Replication, Reply, Request, Servers, Statements, disk,
+    History, INDEX, Limits, Replication, Reply, Servers, Session, Statements, disk,
     maintain::{Contributions, Work},
     merge,
-    protocol::{HANDSHAKE, MAX_METADATA},
+    protocol::{HANDSHAKE, MAX_METADATA, blocking},
     routes, transfer,
 };
 use super::{
@@ -240,7 +240,7 @@ impl Replication {
             }
         }
         targets.remove(&self.endpoint.id());
-        let request = Request::RefreshPart(source, need, lower);
+        let request = Session::RefreshPart(source, need, lower);
         for (id, addr) in targets.into_iter().take(routes::CONTACTS) {
             if self.unreachable.lock().unwrap().contains(&id) {
                 continue;
@@ -356,7 +356,7 @@ impl Replication {
         let folder = folder.to_owned();
         let checked = self.copies.checked.clone();
         let files = entry.view.blobs.clone();
-        tokio::task::spawn_blocking(move || {
+        blocking(move || {
             let mut missing = BTreeMap::new();
             for file in files {
                 if !matching(&file, &folder, &checked)? {

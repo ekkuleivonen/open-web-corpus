@@ -188,7 +188,7 @@ impl Replication {
                 .chain(book.keys())
                 .any(|id| *id != self.endpoint.id())
             {
-                self.shared()?;
+                Self::mark_shared(&self.dir)?;
             }
             disk::save(&self.dir.join(ROOTS), &next)?;
             *book = next;

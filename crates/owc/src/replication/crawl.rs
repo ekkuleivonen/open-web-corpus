@@ -24,7 +24,7 @@ use tokio::{
 };
 
 use super::{
-    ARCHIVE, Limits, Replication, Reply, Request,
+    ARCHIVE, Limits, Replication, Reply, Session,
     protocol::{HANDSHAKE, MAX_METADATA, send},
     recommend::Search,
 };
@@ -337,7 +337,7 @@ impl Replication {
         dial: OwnedSemaphorePermit,
     ) -> Result<()> {
         let peer = addr.id;
-        let (conn, mut rx) = self.begin(addr, &Request::CrawlV1(site)).await?;
+        let (conn, mut rx) = self.begin(addr, &Session::CrawlV1(site)).await?;
         ensure!(matches!(
             serde_json::from_slice(&timeout(HANDSHAKE, rx.read_to_end(256)).await??)?,
             Reply::Ready
