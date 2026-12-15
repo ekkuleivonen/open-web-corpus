@@ -4,11 +4,14 @@ const path = require("node:path");
 const { DatabaseSync } = require("node:sqlite");
 const { test } = require("node:test");
 const ts = require("typescript");
+const { createElement } = require("react");
+const { renderToStaticMarkup } = require("react-dom/server");
 
 function load(name, imports = {}) {
-  const source = fs.readFileSync(path.join(__dirname, `../src/features/crawls/${name}.ts`), "utf8");
+  const file = path.join(__dirname, `../src/features/crawls/${name}.ts`);
+  const source = fs.readFileSync(fs.existsSync(file) ? file : `${file}x`, "utf8");
   const { outputText } = ts.transpileModule(source, {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
   });
   const exports = {};
   new Function("exports", "require", outputText)(exports, (id) => imports[id] ?? require(id));
@@ -164,4 +167,18 @@ test("summary refreshes reuse historical activity and switching crawl or network
     stop();
     client.clear();
   }
+});
+
+const display = load("display", { "@/lib/native": {} });
+
+test("local crawl times keep exact capture precision and distinguish intervals across midnight", () => {
+  const at = new Date(2026, 11, 15, 14, 34, 12, 123);
+  const value = at.toISOString().replace(".123Z", ".123456789Z");
+  const time = (props) => renderToStaticMarkup(createElement(display.Timestamp, { value, ...props }));
+  assert.match(time(), />15 Dec 2026, 14:34:12 [^<]+<\/time>/);
+  assert.match(time({ short: true }), /title="15 Dec 2026, 14:34:12.123456789 /);
+  assert.match(time({ now: at.getTime() + 1000 }), />just now</);
+  assert.match(display.intervalLabel(at.getTime(), 1), /14:34:12\.123.*14:34:12\.124/);
+  const midnight = new Date(2026, 11, 16).getTime();
+  assert.match(display.intervalLabel(midnight - 1000, 2000), /15 Dec 2026.*23:59:59.*16 Dec 2026.*00:00:01/);
 });

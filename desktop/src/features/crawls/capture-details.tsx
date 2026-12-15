@@ -8,6 +8,7 @@ import { InspectorSection } from "@/components/layout/screen";
 import { Button } from "@/components/ui/button";
 import type { Scope } from "@/lib/control";
 import { count, formatNumber } from "@/lib/text";
+import { intervalLabel, PeerId, Timestamp } from "./display";
 import type { Crawl } from "./history";
 import { activityQuery, previewQuery } from "./queries";
 import { type activity, outcomes, previewSize, type CaptureFilters, capturesSql } from "./captures";
@@ -51,7 +52,7 @@ function ActivityCharts({ data, fleet }: { data: Activity; fleet: string }) {
       <Chart label="Captures" values={buckets.map((b) => b.captures)} selected={selected} select={setIntervalIndex} />
       <Chart label="Fetching peers" values={buckets.map((b) => b.peers.size)} selected={selected} select={setIntervalIndex} />
       <div className="text-[11px] tabular-nums">
-        <div>{new Date(start).toISOString()} · {width >= 1000 ? `${formatNumber(width / 1000)} s` : `${width} ms`}</div>
+        <div>{intervalLabel(start, width)}</div>
         <div>{count(bucket.captures, "capture")} · {count(bucket.peers.size, "fetching peer")} in this interval</div>
       </div>
       <h4 className="pt-1 text-xs font-medium">Participation · {count(peers.length, "fetching peer")}</h4>
@@ -60,10 +61,7 @@ function ActivityCharts({ data, fleet }: { data: Activity; fleet: string }) {
         <tbody>
           {peers.slice(offset, offset + 8).map((row) => (
             <tr key={row.peer} className="border-t">
-              <td className="py-1 text-left" title={`${row.peer} · ${row.fleet}`}>
-                <span className="font-mono select-text">{row.peer.slice(0, 10)}…</span>
-                <div className="text-muted-foreground">{row.fleet === fleet ? "My fleet" : "Other fleet"}</div>
-              </td>
+              <td className="py-1 text-left"><PeerId peer={row.peer} yours={row.fleet === fleet} /></td>
               <td>{formatNumber(bucket.peers.get(row.peer)?.captures ?? 0)}</td>
               <td>{formatNumber(row.captures)}</td>
             </tr>
@@ -134,7 +132,7 @@ export function CaptureDetails({ scope, crawl, fleet }: { scope: Scope; crawl: C
           <div key={i} className="space-y-1 border-t pt-2 text-xs select-text">
             <div className="flex flex-wrap items-baseline justify-between gap-1">
               <span className="font-mono font-medium">{status ?? "No response"}</span>
-              <span className="text-[10px] text-muted-foreground">{time}</span>
+              <span className="text-[11px] text-muted-foreground"><Timestamp value={String(time)} /></span>
             </div>
             <p className="font-mono wrap-anywhere">{url}</p>
             {flags !== "[]" && <p className="text-warning-foreground">{String(flags)}</p>}

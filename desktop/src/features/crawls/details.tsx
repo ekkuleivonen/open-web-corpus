@@ -9,12 +9,13 @@ import { copyText } from "@/lib/native";
 import { formatNumber } from "@/lib/text";
 import type { Crawl, Status } from "./history";
 import { CaptureDetails } from "./capture-details";
+import { PeerId, Timestamp } from "./display";
 
 const phases: Record<Status, [Tone, string]> = {
-  crawling: ["info", "Following matching links. The capture limit is a ceiling, not a target."],
+  crawling: ["info", "Following matching links. The crawl may finish below its limit."],
   archiving: ["info", "Waiting for confirmation that captures were saved."],
   indexing: ["info", "Waiting for indexing outcomes, including any recorded parse errors."],
-  completed: ["success", "All saved captures have indexing outcomes. This does not guarantee successful responses, access or backups."],
+  completed: ["success", "All saved captures have indexing outcomes. This doesn’t guarantee successful responses, access or backups."],
   failed: ["error", "The crawl failed. The counts show the progress confirmed before it stopped."],
   cancelled: ["idle", "The crawl was cancelled. Confirmed captures are not discarded."],
 };
@@ -30,16 +31,6 @@ export function duration(crawl: Crawl, now: number) {
   return `${Math.floor(seconds / 3600)}h ${Math.floor(seconds / 60) % 60}m`;
 }
 
-const relative = new Intl.RelativeTimeFormat("en-GB", { style: "short" });
-export function relativeTime(time: string, now: number) {
-  const seconds = (Date.parse(time) - now) / 1000;
-  if (Math.abs(seconds) < 5) return "just now";
-  if (Math.abs(seconds) < 60) return relative.format(Math.trunc(seconds), "second");
-  if (Math.abs(seconds) < 3600) return relative.format(Math.trunc(seconds / 60), "minute");
-  if (Math.abs(seconds) < 86400) return relative.format(Math.trunc(seconds / 3600), "hour");
-  return relative.format(Math.trunc(seconds / 86400), "day");
-}
-
 type Props = { crawl: Crawl; scope: Scope; peer: PeerStatus; now: number; stale: boolean };
 
 export function CrawlDetails({ crawl, scope, peer, now, stale }: Props) {
@@ -49,7 +40,7 @@ export function CrawlDetails({ crawl, scope, peer, now, stale }: Props) {
         <p className="font-mono text-xs font-medium wrap-anywhere select-text">{crawl.pattern}</p>
         <div className="flex items-center justify-between gap-2 text-xs">
           <CrawlStatus status={crawl.status} />
-          <span className="text-muted-foreground" title={crawl.updated}>{relativeTime(crawl.updated, now)}</span>
+          <span className="text-muted-foreground"><Timestamp value={crawl.updated} now={now} /></span>
         </div>
         {stale && <p className="text-xs text-warning-foreground">Showing an earlier summary for this selection.</p>}
         <p className="text-xs text-muted-foreground">{phases[crawl.status][1]}</p>
@@ -68,16 +59,14 @@ export function CrawlDetails({ crawl, scope, peer, now, stale }: Props) {
       </InspectorSection>
       <InspectorSection title="Progress">
         <PropertyList rows={[
-          ["Last update", crawl.updated],
-          ["Started", crawl.started],
-          ["Finished", crawl.finished ?? "Not confirmed"],
+          ["Last update", <Timestamp value={crawl.updated} />],
+          ["Started", <Timestamp value={crawl.started} />],
+          ["Finished", crawl.finished ? <Timestamp value={crawl.finished} /> : "Not confirmed"],
           ["Duration", duration(crawl, now)],
-          ["Starter", <button className="text-left hover:underline" title={`Copy peer ID: ${crawl.peer}`} onClick={() => copyText(crawl.peer)}>
-            {crawl.peer === peer.peerId ? "This peer" : `${crawl.peer.slice(0, 12)}…`} · {crawl.fleet === peer.fleetId ? "My fleet" : "Other fleet"}
-          </button>],
+          ["Starter", <PeerId peer={crawl.peer} yours={crawl.fleet === peer.fleetId} />],
           ["Crawl ID", <button className="text-left break-all hover:underline" title="Copy crawl ID" onClick={() => copyText(crawl.id)}>{crawl.id} <Copy className="inline size-3" /></button>],
         ]} />
-        {!crawl.finished && <p className="text-[11px] text-muted-foreground">Last update is confirmed progress, not a heartbeat. Duration is time since the start.</p>}
+        {!crawl.finished && <p className="text-[11px] text-muted-foreground">Last update shows confirmed progress, not a heartbeat.</p>}
       </InspectorSection>
       {crawl.saved === 0 && !crawl.finished ? (
         <InspectorSection title="Captures">No saved captures confirmed yet.</InspectorSection>

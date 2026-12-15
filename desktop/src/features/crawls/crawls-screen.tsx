@@ -11,11 +11,10 @@ import { useStatus } from "@/features/peer/queries";
 import { control, type PeerStatus, type Scope } from "@/lib/control";
 import { copyText, shortcut, showContextMenu } from "@/lib/native";
 import { formatNumber } from "@/lib/text";
-import { CrawlDetails, CrawlStatus, duration, relativeTime } from "./details";
+import { CrawlDetails, CrawlStatus, duration } from "./details";
+import { Timestamp } from "./display";
 import { changeHistory, type Crawl, type History, initialHistory, type SortKey, statuses } from "./history";
 import { historyQuery, useRequests } from "./queries";
-
-const started = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 
 export function CrawlsScreen() {
   const status = useStatus();
@@ -65,8 +64,8 @@ function Crawls({ peer, scope }: { peer: PeerStatus; scope: Scope }) {
     column("status", "Status", (row) => <CrawlStatus status={row.status} />),
     column("saved", "Saved", (row) => formatNumber(row.saved), "right"),
     column("indexed", "Indexed", (row) => formatNumber(row.indexed), "right"),
-    column("started", "Started", (row) => <time dateTime={row.started} title={row.started}>{started.format(Date.parse(row.started))}</time>),
-    column("updated", "Last update", (row) => <time dateTime={row.updated} title={row.updated}>{relativeTime(row.updated, now)}</time>),
+    column("started", "Started", (row) => <Timestamp value={row.started} short />),
+    column("updated", "Last update", (row) => <Timestamp value={row.updated} now={now} />),
     column("duration", "Duration", (row) => duration(row, now), "right"),
   ];
   return (
