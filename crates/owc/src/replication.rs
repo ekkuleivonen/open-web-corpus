@@ -166,8 +166,7 @@ impl Replication {
             endpoint,
             fleets,
             policy: network.protection,
-            secret: *blake3::keyed_hash(&network.topic, &serde_json::to_vec(&network.protection)?)
-                .as_bytes(),
+            secret: network.membership_key(),
             cache: OnceCell::new(),
             helper: OnceLock::new(),
             #[cfg(test)]

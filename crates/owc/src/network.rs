@@ -139,6 +139,10 @@ impl Network {
         *blake3::hash(&self.topic).as_bytes()
     }
 
+    pub(crate) fn membership_key(&self) -> [u8; 32] {
+        *blake3::keyed_hash(&self.topic, &serde_json::to_vec(&self.protection).unwrap()).as_bytes()
+    }
+
     pub fn initialise(self, dir: &Path) -> io::Result<Membership> {
         let fleet = FleetSecret::generate(self.network_id());
         self.initialise_fleet(dir, fleet)

@@ -12,7 +12,7 @@ use iroh::{
     endpoint::{BindError, Builder, presets},
     protocol::Router,
 };
-use iroh_gossip::{DeliveryScope, Event, Gossip, GossipSender, Message, TopicId};
+use iroh_gossip::{DeliveryScope, Event, Gossip, TopicId};
 use owc_control::{Offer, PROTOCOL_VERSION, StatusInfo};
 use tokio::time::{Instant, interval, sleep_until};
 
@@ -20,29 +20,8 @@ use crate::network::Network;
 use crate::offer::{self, Limits};
 use crate::replication::{
     self, Replication,
-    fleet::{Admission, Entry, Fleets, Proof},
+    fleet::{Admission, Fleets, GOSSIP_ALPN},
 };
-
-#[derive(serde::Serialize, serde::Deserialize)]
-enum Announcement {
-    Offer(Box<Proof>, Vec<u8>),
-    Fleet(Vec<Entry>),
-}
-
-impl Announcement {
-    fn encode(&self) -> bytes::Bytes {
-        serde_json::to_vec(self).unwrap().into()
-    }
-
-    async fn share(sender: &GossipSender, entries: &[Entry]) -> Result<(), iroh_gossip::Error> {
-        for batch in entries.chunks(3) {
-            sender
-                .broadcast_neighbors(Self::Fleet(batch.to_vec()).encode())
-                .await?;
-        }
-        Ok(())
-    }
-}
 
 pub(crate) const LIFETIME: Duration = Duration::from_secs(180);
 
@@ -222,7 +201,7 @@ impl Discovery {
                 Endpoint::builder(presets::N0)
             };
             builder
-                .hooks(Admission(fleets.clone()))
+                .hooks(Admission(fleets.clone(), network.membership_key()))
                 .secret_key(key.clone())
                 .address_lookup(lookup.clone())
         })
@@ -231,12 +210,23 @@ impl Discovery {
     }
 
     #[cfg(test)]
-    pub(crate) fn with_endpoint(
+    pub(crate) async fn with_builder(
         dir: &Path,
         network: Network,
-        endpoint: Endpoint,
+        builder: Builder,
     ) -> Result<Self, String> {
-        let fleets = Fleets::fixture(dir, &network, endpoint.secret_key());
+        let key = if dir.join("peer.key").exists() {
+            owc_keys::load(dir).unwrap()
+        } else {
+            owc_keys::create(dir, &owc_keys::FleetSecret::generate(network.network_id())).unwrap()
+        };
+        let fleets = Fleets::open(dir, network.network_id(), &key).unwrap();
+        let endpoint = builder
+            .secret_key(key)
+            .hooks(Admission(fleets.clone(), network.membership_key()))
+            .bind()
+            .await
+            .unwrap();
         Self::run(dir, network, endpoint, fleets)
     }
 
@@ -258,9 +248,9 @@ impl Discovery {
             &limits.clone().map(|l| l.after_storing(replication.used())),
             None,
         );
-        let gossip = Gossip::builder().spawn(endpoint.clone());
+        let gossip = Gossip::builder().alpn(GOSSIP_ALPN).spawn(endpoint.clone());
         let router = Router::builder(endpoint)
-            .accept(iroh_gossip::ALPN, gossip.clone())
+            .accept(GOSSIP_ALPN, gossip.clone())
             .accept(replication::ALPN, replication.clone())
             .spawn();
         Ok(Self {
@@ -294,7 +284,7 @@ impl Discovery {
                 .fleets
                 .removals()
                 .into_iter()
-                .map(|e| e.proof.peer.to_string())
+                .map(|e| e.signed.peer.to_string())
                 .collect(),
             protocol_version: PROTOCOL_VERSION,
             active_crawls,
@@ -357,37 +347,6 @@ impl Discovery {
             .await;
     }
 
-    fn receive(&self, msg: Message) {
-        let id = msg.delivered_from;
-        let fleets = &self.replication.fleets;
-        if msg.scope != DeliveryScope::Neighbors || fleets.removed(id) {
-            return;
-        }
-        match serde_json::from_slice(&msg.content) {
-            Ok(Announcement::Offer(proof, bytes)) => {
-                if fleets.admit(id, *proof).is_err() {
-                    return;
-                }
-                if let Err(e) = self.replication.shared() {
-                    eprintln!("owc: recording network membership: {e}");
-                }
-                let mut peers = self.neighbours();
-                peers.recommended.remove(&id);
-                peers.direct.entry(id).or_default();
-                peers.receive(id, msg.scope, &bytes, Instant::now());
-                self.replication.changed.notify_one();
-            }
-            Ok(Announcement::Fleet(entries)) if self.neighbours().direct(&id) => {
-                for entry in entries {
-                    if let Err(error) = fleets.learn(entry) {
-                        eprintln!("owc: refusing fleet update: {error}");
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-
     pub async fn exchange(&self, dir: &Path) -> Result<(), iroh_gossip::Error> {
         let fleets = &self.replication.fleets;
         let topic = TopicId::from_bytes(self.network.topic);
@@ -417,26 +376,31 @@ impl Discovery {
                 .subscribe(topic, bootstrap.clone())
                 .await?
                 .split();
-            let mut connected = BTreeSet::new();
             loop {
-                let mut updates = Vec::new();
                 tokio::select! {
                     event = events.next() => {
                         let Some(event) = event else { return Ok(()) };
                         match event? {
                             Event::NeighborUp(id) => {
-                                connected.insert(id);
-                                updates = fleets.updates(true);
+                                if fleets.removed(id) || fleets.fleet_id(id).is_none() {
+                                    continue;
+                                }
+                                if let Err(e) = self.replication.shared() {
+                                    eprintln!("owc: recording network membership: {e}");
+                                }
+                                let mut peers = self.neighbours();
+                                peers.recommended.remove(&id);
+                                peers.direct.entry(id).or_default();
                             }
                             Event::NeighborDown(id) => {
-                                connected.remove(&id);
                                 self.neighbours().direct.remove(&id);
                                 self.replication.changed.notify_one();
                                 continue;
                             }
                             Event::Received(msg) => {
-                                if connected.contains(&msg.delivered_from) {
-                                    self.receive(msg);
+                                if !fleets.removed(msg.delivered_from) {
+                                    self.neighbours().receive(msg.delivered_from, msg.scope, &msg.content, Instant::now());
+                                    self.replication.changed.notify_one();
                                 }
                                 continue;
                             }
@@ -454,7 +418,6 @@ impl Discovery {
                             peers.recommended.retain(|id, _| !fleets.removed(*id));
                         }
                         self.replication.changed.notify_one();
-                        Announcement::share(&sender, &fleets.updates(false)).await?;
                         continue;
                     }
                     _ = config.tick() => {
@@ -469,7 +432,6 @@ impl Discovery {
                     }
                     _ = sleep_until(refresh) => {
                         self.save_fleets();
-                        updates = fleets.removals();
                         refresh = next_refresh();
                         if !events.is_joined() && !bootstrap.is_empty() {
                             sender.join_peers(bootstrap.clone()).await?;
@@ -488,9 +450,9 @@ impl Discovery {
                 self.replication.changed.notify_one();
                 *self.own.lock().unwrap() = own.clone();
                 if events.is_joined() {
-                    let offer = Announcement::Offer(Box::new(fleets.own), offer::encode(&own));
-                    sender.broadcast_neighbors(offer.encode()).await?;
-                    Announcement::share(&sender, &updates).await?;
+                    sender
+                        .broadcast_neighbors(offer::encode(&own).into())
+                        .await?;
                 }
             }
         }

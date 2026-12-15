@@ -36,7 +36,9 @@ impl Peer {
     }
 
     async fn open(network: &Network, lookup: &MemoryLookup, dir: TempDir, key: SecretKey) -> Self {
+        let fleets = fleet::Fleets::fixture(dir.path(), network, &key);
         let endpoint = Endpoint::builder(presets::Minimal)
+            .hooks(fleet::Admission(fleets.clone(), network.membership_key()))
             .clear_ip_transports()
             .bind_addr("127.0.0.1:0")
             .unwrap()
@@ -46,7 +48,6 @@ impl Peer {
             .await
             .unwrap();
         lookup.add_endpoint_info(endpoint.addr());
-        let fleets = fleet::Fleets::fixture(dir.path(), network, endpoint.secret_key());
         let service =
             Arc::new(Replication::open(dir.path(), network, endpoint.clone(), fleets).unwrap());
         let router = Router::builder(endpoint)
@@ -752,7 +753,7 @@ async fn mutual_removals_survive_replay_and_restart_and_block_both_directions() 
         observer
             .service
             .fleets
-            .learn(peer.service.fleets.removals()[0])?;
+            .learn(&peer.service.fleets.removals(), false)?;
     }
     let observer = observer.restart(&net, &lookup).await;
     assert_eq!(observer.service.fleets.removals().len(), 2);

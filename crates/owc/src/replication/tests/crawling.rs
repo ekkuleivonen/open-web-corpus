@@ -45,11 +45,7 @@ impl Member {
         pace: Pace,
     ) -> Result<Self> {
         let dir = tempfile::tempdir()?;
-        let endpoint = Endpoint::builder(presets::Minimal)
-            .address_lookup(lookup.clone())
-            .bind()
-            .await?;
-        lookup.add_endpoint_info(endpoint.addr());
+        let builder = Endpoint::builder(presets::Minimal).address_lookup(lookup.clone());
         let fetcher = Arc::new(Fetcher::with(
             Branches {
                 requests: AtomicUsize::new(usize::from(!starter)),
@@ -59,12 +55,14 @@ impl Member {
             Default::default(),
             pace,
         ));
-        Self::open(network, endpoint, dir, fetcher)
+        let member = Self::open(network, builder, dir, fetcher).await?;
+        lookup.add_endpoint_info(member.service().endpoint.addr());
+        Ok(member)
     }
 
-    fn open(
+    async fn open(
         network: &Network,
-        endpoint: Endpoint,
+        builder: iroh::endpoint::Builder,
         dir: TempDir,
         fetcher: Arc<Fetcher<Branches, OnlyThis>>,
     ) -> Result<Self> {
@@ -74,7 +72,11 @@ impl Member {
             name: None,
             bootstrap: network.bootstrap.clone(),
         };
-        let discovery = Arc::new(Discovery::with_endpoint(dir.path(), network, endpoint).unwrap());
+        let discovery = Arc::new(
+            Discovery::with_builder(dir.path(), network, builder)
+                .await
+                .unwrap(),
+        );
         let store = Arc::new(
             CrawlStore::new(
                 Store::open(dir.path())?,
@@ -664,7 +666,6 @@ async fn a_helper_reports_refusal_or_delegates_a_check_of_the_lost_receipt_only(
                 );
             }
             first.discovery.shutdown().await;
-            let key = first.service().endpoint.secret_key().clone();
             let Member {
                 dir,
                 fetcher,
@@ -673,11 +674,8 @@ async fn a_helper_reports_refusal_or_delegates_a_check_of_the_lost_receipt_only(
             } = first;
             drop(store);
             drop(discovery);
-            let endpoint = Endpoint::builder(presets::Minimal)
-                .secret_key(key)
-                .bind()
-                .await?;
-            let restarted = Member::open(&net, endpoint, dir, fetcher)?;
+            let restarted =
+                Member::open(&net, Endpoint::builder(presets::Minimal), dir, fetcher).await?;
             let report = restarted
                 .run(&request, |v| {
                     assert_ne!(v.address.as_str(), saved.record.url)

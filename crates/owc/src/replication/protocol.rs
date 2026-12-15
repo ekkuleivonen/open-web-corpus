@@ -95,34 +95,10 @@ impl Replication {
         conn: &Connection,
         out: &mut SendStream,
         input: &mut RecvStream,
-        dialling: bool,
     ) -> Result<()> {
-        ensure!(!self.fleets.removed(conn.remote_id()), "removed peer ID");
-        let mut binding = [0; 32];
-        conn.export_keying_material(&mut binding, ALPN, b"network membership")
-            .map_err(|_| anyhow::anyhow!("missing session binding"))?;
-        let proof = |client: bool| {
-            let mut mac = blake3::Hasher::new_keyed(&self.secret);
-            mac.update(&binding).update(&[u8::from(client)]).finalize()
-        };
-        out.write_all(proof(dialling).as_bytes()).await?;
-        let mut bytes = [0; 32];
-        input.read_exact(&mut bytes).await?;
-        ensure!(
-            proof(!dialling) == blake3::Hash::from(bytes),
-            "not a member of this network"
-        );
-        let own = serde_json::to_vec(&self.fleets.own)?;
-        out.write_all(&(own.len() as u16).to_be_bytes()).await?;
-        out.write_all(&own).await?;
-        let mut len = [0; 2];
-        input.read_exact(&mut len).await?;
-        let len = usize::from(u16::from_be_bytes(len));
-        ensure!(len <= 1024, "oversized fleet binding");
-        let mut bytes = vec![0; len];
-        input.read_exact(&mut bytes).await?;
         self.fleets
-            .admit(conn.remote_id(), serde_json::from_slice(&bytes)?)?;
+            .authenticate(conn, out, input, &self.secret)
+            .await?;
         if conn.remote_id() != self.endpoint.id() {
             self.shared()?;
         }
@@ -138,7 +114,7 @@ impl Replication {
             ensure!(!self.fleets.removed(peer.id), "removed peer ID");
             let conn = self.endpoint.connect(peer, ALPN).await?;
             let (mut tx, mut rx) = conn.open_bi().await?;
-            self.authenticate(&conn, &mut tx, &mut rx, true).await?;
+            self.authenticate(&conn, &mut tx, &mut rx).await?;
             send(&mut tx, request).await?;
             Ok((conn, rx))
         })
@@ -227,7 +203,7 @@ impl Replication {
     async fn respond(&self, conn: Connection) -> Result<()> {
         let (mut tx, request, size) = timeout(HANDSHAKE, async {
             let (mut tx, mut rx) = conn.accept_bi().await?;
-            self.authenticate(&conn, &mut tx, &mut rx, false).await?;
+            self.authenticate(&conn, &mut tx, &mut rx).await?;
             let bytes = rx.read_to_end(MAX_METADATA).await?;
             let request = serde_json::from_slice(&bytes)?;
             Ok::<_, anyhow::Error>((tx, request, bytes.len()))
