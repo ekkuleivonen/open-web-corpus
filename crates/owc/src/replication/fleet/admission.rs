@@ -14,7 +14,10 @@ use tokio::{
 };
 
 use super::{Fleets, GOSSIP_ALPN};
-use crate::replication::{Replication, Reply, Request, protocol::HANDSHAKE, routes};
+use crate::replication::{Replication, Reply, Request, protocol::HANDSHAKE};
+
+const PENDING_PER_DIRECTION: usize = 128;
+const HANDSHAKES_PER_APPROVAL: usize = 4;
 
 #[derive(Clone, Default, Debug)]
 pub(crate) struct Admission(Arc<OnceLock<Weak<Replication>>>);
@@ -70,7 +73,10 @@ impl Fleets {
 
     pub(in crate::replication) fn approve(&self, peer: EndpointId) -> Result<Reply> {
         self.approvals(peer, |pending| {
-            ensure!(pending.incoming.len() < routes::MAX_ROOTS);
+            ensure!(
+                pending.incoming.len() < PENDING_PER_DIRECTION
+                    || pending.incoming.contains_key(&peer)
+            );
             let code = rand::random();
             pending.incoming.insert(
                 peer,
@@ -111,7 +117,7 @@ impl Fleets {
     async fn accept_gossip(&self, peer: EndpointId, binding: [u8; 32]) -> Result<()> {
         let (approval, mut expected) = self.approvals(peer, |pending| {
             let entry = pending.incoming.get(&peer).context("missing approval")?;
-            ensure!(entry.binding.receiver_count() < routes::FANOUT);
+            ensure!(entry.binding.receiver_count() < HANDSHAKES_PER_APPROVAL);
             Ok((entry.approval, entry.binding.subscribe()))
         })?;
         let expected = *timeout_at(approval.expires, expected.wait_for(Option::is_some)).await??;
@@ -155,7 +161,10 @@ impl Admission {
             anyhow::bail!("admission refused");
         };
         replication.fleets.approvals(addr.id, |pending| {
-            ensure!(pending.outgoing.len() < routes::MAX_ROOTS);
+            ensure!(
+                pending.outgoing.len() < PENDING_PER_DIRECTION
+                    || pending.outgoing.contains_key(&addr.id)
+            );
             pending.outgoing.insert(
                 addr.id,
                 Approval {
@@ -227,9 +236,97 @@ impl EndpointHooks for Admission {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::replication::fleet::SignedFleetBinding;
+    use crate::{discovery::Discovery, network::Network, replication::fleet::SignedFleetBinding};
     use iroh::SecretKey;
     use owc_keys::FleetSecret;
+
+    #[tokio::test]
+    async fn removal_on_either_side_stops_a_gossip_handshake_awaiting_confirmation() -> Result<()> {
+        use iroh::{Endpoint, endpoint::presets};
+        use tokio::sync::Notify;
+
+        #[derive(Debug)]
+        struct Pause(Arc<Notify>);
+        impl EndpointHooks for Pause {
+            async fn after_handshake(&self, conn: &Connection) -> AfterHandshakeOutcome {
+                if conn.alpn() == GOSSIP_ALPN {
+                    self.0.notified().await;
+                }
+                AfterHandshakeOutcome::Accept
+            }
+        }
+
+        for local in [true, false] {
+            let a = tempfile::tempdir()?;
+            let b = tempfile::tempdir()?;
+            let saved = Network::new(None).unwrap().initialise(a.path())?;
+            let server = Discovery::with_builder(
+                a.path(),
+                saved.network,
+                Endpoint::builder(presets::Minimal),
+            )
+            .await
+            .unwrap();
+            let joined = Network::join(&server.invite())
+                .unwrap()
+                .network
+                .initialise_fleet(b.path(), FleetSecret::load(a.path())?)?;
+            let resume = Arc::new(Notify::new());
+            let client = Discovery::with_builder(
+                b.path(),
+                joined.network,
+                Endpoint::builder(presets::Minimal).hooks(Pause(resume.clone())),
+            )
+            .await
+            .unwrap();
+            let incoming = &server.replication.fleets;
+            let outgoing = &client.replication.fleets;
+            let from = outgoing.own.peer;
+            let to = incoming.own.peer;
+            let remove = async {
+                while !incoming
+                    .state
+                    .lock()
+                    .unwrap()
+                    .approvals
+                    .incoming
+                    .get(&from)
+                    .is_some_and(|e| e.binding.receiver_count() != 0)
+                {
+                    tokio::task::yield_now().await;
+                }
+                assert!(
+                    outgoing
+                        .state
+                        .lock()
+                        .unwrap()
+                        .approvals
+                        .outgoing
+                        .contains_key(&to)
+                );
+                if local {
+                    outgoing.remove(to)?;
+                    assert!(outgoing.state.lock().unwrap().approvals.outgoing.is_empty());
+                } else {
+                    incoming.remove(from)?;
+                    assert!(incoming.state.lock().unwrap().approvals.incoming.is_empty());
+                }
+                resume.notify_one();
+                Ok::<_, anyhow::Error>(())
+            };
+            let dial = client
+                .replication
+                .endpoint
+                .connect(server.replication.endpoint.addr(), GOSSIP_ALPN);
+            let (result, removed) =
+                tokio::time::timeout(HANDSHAKE, async { tokio::join!(dial, remove) }).await?;
+            removed?;
+            assert!(result.is_err());
+            assert!(server.status(0).neighbours.is_empty());
+            assert!(client.status(0).neighbours.is_empty());
+        }
+        Ok(())
+    }
 
     #[tokio::test(start_paused = true)]
     async fn pending_approvals_are_bounded_and_do_not_survive_restart_or_removal() -> Result<()> {
@@ -239,7 +336,7 @@ mod tests {
         let open = || Fleets::open(dir.path(), secret.network_id, &key);
         let fleets = open()?;
         let mut ids = Vec::new();
-        for _ in 0..=routes::MAX_ROOTS {
+        for _ in 0..=PENDING_PER_DIRECTION {
             let signed = SignedFleetBinding::new(&SecretKey::generate(), &secret);
             fleets.admit(signed.peer, signed)?;
             ids.push(signed.peer);
@@ -248,6 +345,7 @@ mod tests {
             fleets.approve(id)?;
         }
         let peer = ids[0];
+        fleets.approve(ids[1])?;
         assert!(fleets.approve(peer).is_err());
         tokio::time::advance(HANDSHAKE).await;
         fleets.approve(peer)?;

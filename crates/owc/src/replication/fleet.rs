@@ -18,7 +18,7 @@ use owc_keys::{FleetBinding, FleetSecret};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, watch};
 
-pub(crate) const GOSSIP_ALPN: &[u8] = b"owc/discovery/1";
+pub(crate) const GOSSIP_ALPN: &[u8] = b"owc/discovery/2";
 const BATCH: usize = 32;
 const RELAYED_BINDINGS: usize = 1024;
 
