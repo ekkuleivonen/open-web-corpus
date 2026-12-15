@@ -1,4 +1,5 @@
 mod live;
+mod parity;
 
 use super::super::super::sql::Running;
 use super::*;
@@ -67,12 +68,16 @@ async fn collect(mut run: Running) -> Result<(Vec<Vec<Value>>, usize)> {
 }
 
 async fn reference(peers: &[&Peer], sql: &str) -> Result<Vec<Vec<Value>>> {
+    Ok(rows(local_answer(peers, sql).await?).await)
+}
+
+async fn local_answer(peers: &[&Peer], sql: &str) -> Result<Answer> {
     let mut files = vec![];
     for p in peers {
         files.extend(owc_store::snapshot(p.dir.path())?);
     }
     let limits = QueryLimits::of_this_machine().unwrap();
-    let answer = owc_query::ask_snapshot(
+    owc_query::ask_snapshot(
         files,
         sql,
         limits,
@@ -80,8 +85,7 @@ async fn reference(peers: &[&Peer], sql: &str) -> Result<Vec<Vec<Value>>> {
         Readers::new().enter(),
     )
     .await
-    .map_err(anyhow::Error::msg)?;
-    Ok(rows(answer).await)
+    .map_err(anyhow::Error::msg)
 }
 
 fn sorted(mut rows: Vec<Vec<Value>>) -> Vec<Vec<Value>> {
@@ -213,6 +217,16 @@ async fn distributed_wikipedia() -> Result<()> {
             && !plans[0].contains("Network")
     );
     assert!(plans[1].contains("AggregateExec"));
+    let explain = start(&charlie, &format!("EXPLAIN {HEADINGS}")).await?;
+    assert_eq!(explain.workers().len(), 2);
+    assert!(!explain.workers().contains(&unrelated.id()));
+    assert!(
+        collect(explain)
+            .await?
+            .0
+            .iter()
+            .any(|r| matches!(&r[1], Value::Text(plan) if plan.contains("AssignedSnapshotExec")))
+    );
     let mixed = start(&bob, &count).await?;
     assert_eq!(mixed.workers().len(), 1);
     assert_eq!(collect(mixed).await?.0, [vec![Value::Integer(2292)]]);
@@ -334,6 +348,19 @@ async fn distributed_failures_discard_partial_output_and_release_snapshots() -> 
         assert!(schema.workers().is_empty());
         assert!(!collect(schema).await?.0.is_empty());
     }
+    fails(
+        &charlie,
+        r#"SELECT "transfer limit" FROM captures"#,
+        "transfer limit",
+    )
+    .await;
+    assert!(
+        charlie
+            .service
+            .sql_status()
+            .iter()
+            .all(|entry| entry.limiting_resource.is_none())
+    );
     fails(&charlie, HEADINGS, "incomplete").await;
     let a = attach(&alice)?;
     let b = attach(&bob)?;
@@ -352,33 +379,60 @@ async fn distributed_failures_discard_partial_output_and_release_snapshots() -> 
         .coverage(
             owc_control::parsed::Selection::All,
             charlie.service.roots(),
-            false,
-            true,
+            parsed::Scope::Sql,
         )
         .await?;
     let work = coverage.assign(charlie.id())?.remove(&alice.id()).unwrap();
-    let fragment =
+    let fragments =
         owc_query::distributed::question(HEADINGS, QueryLimits::of_this_machine().unwrap())
             .await
             .unwrap()
-            .distribute()
+            .distribute(&[])
             .unwrap()
-            .fragment;
-    let job = super::super::super::sql::Job { work, fragment };
+            .fragments;
+    let job = super::super::super::sql::Job {
+        work,
+        fragments,
+        check_crawls: false,
+        message_bytes: owc_query::distributed::MAX_MESSAGE,
+    };
     settings(&alice, r#"{"offered_roles":[]}"#)?;
     assert!(matches!(
         charlie
             .service
-            .ask(alice.id().into(), Request::SqlV1(job.clone()))
+            .ask(alice.id().into(), Request::SqlV2(job.clone()))
             .await?,
         Reply::Refused
     ));
     settings(&alice, r#"{"offered_roles":["compute:sql"]}"#)?;
+    let mut empty = job.clone();
+    empty.fragments.clear();
+    assert!(matches!(
+        charlie
+            .service
+            .ask(alice.id().into(), Request::SqlV2(empty))
+            .await?,
+        Reply::Refused
+    ));
+    let mut forbidden = job.clone();
+    let mut encoded = serde_json::to_value(&job.fragments[0])?;
+    let mut plan: Vec<u8> = serde_json::from_value(encoded["plan"].take())?;
+    let at = plan.windows(8).position(|s| s == b"captures").unwrap();
+    plan[at..at + 8].copy_from_slice(b"private_");
+    encoded["plan"] = serde_json::to_value(plan)?;
+    forbidden.fragments.push(serde_json::from_value(encoded)?);
+    assert!(matches!(
+        charlie
+            .service
+            .ask(alice.id().into(), Request::SqlV2(forbidden))
+            .await?,
+        Reply::Refused
+    ));
     wikipedia(&a, 2, 456)?;
     assert!(matches!(
         charlie
             .service
-            .ask(alice.id().into(), Request::SqlV1(job))
+            .ask(alice.id().into(), Request::SqlV2(job))
             .await?,
         Reply::Ready
     ));
@@ -398,12 +452,6 @@ async fn distributed_failures_discard_partial_output_and_release_snapshots() -> 
     let local = start(&alice, HEADINGS).await?;
     assert!(local.workers().is_empty());
     assert_eq!(collect(local).await?.0.len(), 912);
-    fails(
-        &charlie,
-        "SELECT a.url FROM captures a JOIN captures b ON a.url=b.url",
-        "unsupported remote",
-    )
-    .await;
     wikipedia(&b, 3, 456)?;
     build(&bob, &b, RowsPolicy::default()).await?;
     publish(&bob).await?;
@@ -416,7 +464,7 @@ async fn distributed_failures_discard_partial_output_and_release_snapshots() -> 
             .service
             .sql_status()
             .iter()
-            .any(|s| s.outcome == "limit")
+            .any(|s| s.limiting_resource.as_deref() == Some("transfer"))
     );
     alice.service.sql.limit.store(usize::MAX, Relaxed);
     charlie.service.sql.limit.store(16000, Relaxed);
@@ -479,12 +527,31 @@ async fn distributed_failures_discard_partial_output_and_release_snapshots() -> 
             Err(e) => break e,
         }
     };
-    assert!(error.contains("discard partial"), "{error}");
+    assert!(
+        error.contains("required SQL worker disconnected") && error.contains("discard partial"),
+        "{error}"
+    );
     run.finish(&Err(Some(error)));
     drop(run);
     idle(&alice).await?;
     idle(&bob).await?;
-    let stats = serde_json::to_string(&charlie.service.sql_status())?;
+    let entries = charlie.service.sql_status();
+    assert!(entries.iter().any(|s| {
+        s.outcome == "cancelled"
+            && s.operations
+                .as_ref()
+                .is_some_and(|ops| ops.contains_key("holder_capture_join"))
+    }));
+    let stats = serde_json::to_string(&entries)?;
+    for private in [
+        "SELECT",
+        "wikipedia",
+        "h2",
+        &alice.id().to_string(),
+        &bob.id().to_string(),
+    ] {
+        assert!(!stats.contains(private));
+    }
     assert!(stats.contains("cancelled") && stats.contains("failed") && stats.contains("limit"));
     fails(&charlie, HEADINGS, "incomplete").await;
     Ok(())
@@ -604,6 +671,12 @@ async fn thirteen_sites_on_one_holder_need_one_availability_request() -> Result<
             .count(),
         1
     );
+    fails(
+        &charlie,
+        "SELECT count(*) FROM captures JOIN crawls USING(crawl)",
+        "invalid crawl ID",
+    )
+    .await;
     Ok(())
 }
 
@@ -646,6 +719,29 @@ async fn a_wide_top_k_result_can_span_many_flight_messages() -> Result<()> {
         assert!(matches!(&row[1], Value::Text(text) if text==&body));
     }
     idle(&writer).await?;
+    let pair = "(SELECT text FROM documents ORDER BY capture_id LIMIT 6) UNION ALL (SELECT text FROM documents ORDER BY capture_id LIMIT 5)";
+    let run = charlie
+        .service
+        .sql(
+            pair,
+            &Readers::new(),
+            QueryLimits {
+                memory: 16 << 20,
+                ..QueryLimits::of_this_machine().unwrap()
+            },
+        )
+        .await
+        .map_err(anyhow::Error::msg)?;
+    let (rows, bytes) = collect(run).await?;
+    assert_eq!(rows.len(), 11);
+    assert!(
+        rows.iter()
+            .all(|r| matches!(&r[0], Value::Text(t) if t == &body))
+    );
+    assert!(bytes > 4 << 20);
+    idle(&writer).await?;
+    repeated_scans_share_one_limit(&charlie, &writer).await?;
+    cancelling_a_spilled_sort(&charlie, &writer).await?;
     settings(&writer, r#"{"memory_bytes":33554432,"disk_bytes":0}"#)?;
     fails(&charlie, sql, "worker SQL memory limit").await;
     idle(&writer).await?;
@@ -654,7 +750,7 @@ async fn a_wide_top_k_result_can_span_many_flight_messages() -> Result<()> {
             .service
             .sql_status()
             .iter()
-            .any(|e| e.outcome == "limit")
+            .any(|e| e.limiting_resource.as_deref() == Some("memory"))
     );
     let limits = QueryLimits {
         memory: 4 << 20,
@@ -675,5 +771,89 @@ async fn a_wide_top_k_result_can_span_many_flight_messages() -> Result<()> {
     run.finish(&Err(Some(error)));
     drop(run);
     idle(&writer).await?;
+    Ok(())
+}
+
+async fn repeated_scans_share_one_limit(charlie: &Peer, writer: &Peer) -> Result<()> {
+    let both = "SELECT text FROM documents UNION ALL SELECT text FROM documents";
+    for (peer, role) in [(charlie, "coordinator"), (writer, "worker")] {
+        let limit = 28 << 20;
+        peer.service.sql.limit.store(limit, Ordering::Relaxed);
+        let mut run = start(charlie, both).await?;
+        let mut partial = 0;
+        let error = loop {
+            match run.next_rows().await {
+                Ok(Some(batch)) => partial += batch.len(),
+                Ok(None) => panic!("two scans evaded the shared transfer budget"),
+                Err(e) => break e,
+            }
+        };
+        println!(
+            "{role} stopped after {partial} rows, {:?} bytes: {error}",
+            run.bytes()
+        );
+        assert!((1..80).contains(&partial));
+        assert!(
+            error.contains(&format!("{role} SQL transfer limit"))
+                && error.contains("discard partial")
+        );
+        run.finish(&Err(Some(error)));
+        drop(run);
+        idle(writer).await?;
+        peer.service.sql.limit.store(usize::MAX, Ordering::Relaxed);
+        let stats = peer.service.sql_status();
+        assert!(
+            stats
+                .iter()
+                .any(|s| s.limiting_resource.as_deref() == Some("transfer")
+                    && s.sent_bytes + s.received_bytes == limit as u64
+                    && s.operations.as_ref().unwrap()["holder_scan"] == 2),
+            "{stats:?}"
+        );
+    }
+    Ok(())
+}
+
+async fn cancelling_a_spilled_sort(charlie: &Peer, writer: &Peer) -> Result<()> {
+    let sorted = "SELECT repeat(a.url, 10) AS wide FROM captures a CROSS JOIN captures b CROSS JOIN captures c ORDER BY wide";
+    for scratch in [1, 64 << 20] {
+        let limits = QueryLimits {
+            memory: 8 << 20,
+            scratch,
+            ..QueryLimits::of_this_machine().unwrap()
+        };
+        let mut run = charlie
+            .service
+            .sql(sorted, &Readers::new(), limits)
+            .await
+            .map_err(anyhow::Error::msg)?;
+        if scratch == 1 {
+            let error = run.next_rows().await.unwrap_err();
+            println!("{error}");
+            assert!(error.contains("temporary disk space"), "{error}");
+            run.finish(&Err(Some(error)));
+        } else {
+            let rows = run.next_rows().await.map_err(anyhow::Error::msg)?.unwrap();
+            assert!(!rows.is_empty());
+            let (_, peak, spills) = run.answer.cost.measurements();
+            println!("cancel after sort: peak {peak}, spilled {spills}");
+            assert!(spills > 0);
+        }
+        drop(run);
+        idle(writer).await?;
+    }
+    assert!(
+        charlie
+            .service
+            .sql_status()
+            .iter()
+            .any(|s| s.outcome == "cancelled" && s.spilled_bytes > 0)
+    );
+    let recovery = "SELECT count(*) FROM documents UNION ALL SELECT count(*) FROM documents";
+    assert_eq!(
+        collect(start(charlie, recovery).await?).await?.0,
+        [vec![Value::Integer(40)], vec![Value::Integer(40)]]
+    );
+    idle(writer).await?;
     Ok(())
 }

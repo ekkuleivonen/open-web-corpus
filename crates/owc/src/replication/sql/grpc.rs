@@ -62,33 +62,51 @@ struct Execute {
     head: (),
 }
 
-enum Gate {
-    New(String),
+#[derive(Clone)]
+enum Slot {
+    New,
     Assigned(Key),
     Running,
 }
 
+struct Gate {
+    target: String,
+    inputs: Vec<Slot>,
+}
+
 impl Gate {
+    fn new(target: String, inputs: usize) -> Self {
+        Self {
+            target,
+            inputs: vec![Slot::New; inputs],
+        }
+    }
+
     fn check(&mut self, path: &str, bytes: &[u8]) -> Result<()> {
-        match (&*self, path) {
-            (Self::New(target), SET) => {
+        match path {
+            SET => {
                 let msg = Coordinator::decode(bytes)?;
                 ensure!(msg.encode_to_vec() == bytes);
                 let set = msg.set;
+                ensure!((1..=self.inputs.len() as u64).contains(&set.key.stage));
+                let slot = set.key.stage as usize - 1;
                 ensure!(
-                    set.plan == task_bytes()?
-                        && set.target == *target
+                    matches!(self.inputs[slot], Slot::New)
+                        && set.plan == task_bytes(slot)?
+                        && set.target == self.target
                         && set.key.query.len() == 16
-                        && set.key.stage == 1
                         && set.key.task < set.tasks
                         && set.tasks <= super::MAX_TASKS as u64
                 );
-                *self = Self::Assigned(set.key);
+                self.inputs[slot] = Slot::Assigned(set.key);
             }
-            (Self::Assigned(key), RUN) => {
+            RUN => {
                 let run = Execute::decode(bytes)?;
-                ensure!(run.encode_to_vec() == bytes && run.key == *key && run.end == 1);
-                *self = Self::Running;
+                ensure!(run.encode_to_vec() == bytes && run.end == 1);
+                ensure!((1..=self.inputs.len() as u64).contains(&run.key.stage));
+                let slot = run.key.stage as usize - 1;
+                ensure!(matches!(&self.inputs[slot], Slot::Assigned(key) if key == &run.key));
+                self.inputs[slot] = Slot::Running;
             }
             _ => anyhow::bail!("unassigned SQL operation"),
         }
@@ -143,8 +161,8 @@ async fn authorised(request: Request<Incoming>, gate: Arc<Mutex<Gate>>) -> Resul
     ))
 }
 
-pub(super) async fn serve(wire: Wire, worker: Worker, target: String) -> Result<()> {
-    let gate = Arc::new(Mutex::new(Gate::New(target)));
+pub(super) async fn serve(wire: Wire, worker: Worker, target: String, inputs: usize) -> Result<()> {
+    let gate = Arc::new(Mutex::new(Gate::new(target, inputs)));
     let service = worker
         .into_worker_server()
         .max_decoding_message_size(4096)
@@ -160,7 +178,7 @@ pub(super) async fn serve(wire: Wire, worker: Worker, target: String) -> Result<
         }
     });
     http2::Builder::new(TokioExecutor::new())
-        .max_concurrent_streams(2)
+        .max_concurrent_streams(2 * inputs as u32)
         .max_header_list_size(16 << 10)
         .serve_connection(TokioIo::new(wire), service)
         .await?;
@@ -245,7 +263,7 @@ mod tests {
     #[test]
     fn an_authenticated_caller_cannot_supply_a_plan_exchange_or_second_execution() -> Result<()> {
         let target = "http://assigned.invalid/";
-        let mut gate = Gate::New(target.into());
+        let mut gate = Gate::new(target.into(), 2);
         let key = Key {
             query: vec![1; 16],
             stage: 1,
@@ -261,7 +279,9 @@ mod tests {
             },
         };
         assert!(gate.check(SET, &msg.encode_to_vec()).is_err());
-        msg.set.plan = task_bytes()?;
+        msg.set.plan = task_bytes(1)?;
+        assert!(gate.check(SET, &msg.encode_to_vec()).is_err());
+        msg.set.plan = task_bytes(0)?;
         msg.set.target = "http://other.invalid/".into();
         assert!(gate.check(SET, &msg.encode_to_vec()).is_err());
         msg.set.target = target.into();

@@ -67,7 +67,7 @@ fn crawls_dir(data: &Path) -> PathBuf {
     data.join("crawls")
 }
 
-pub(crate) fn valid_id(name: &str) -> bool {
+pub fn valid_id(name: &str) -> bool {
     name.split_once('p').is_some_and(|(time, process)| {
         !time.is_empty()
             && time.bytes().all(|byte| byte.is_ascii_hexdigit())

@@ -160,6 +160,10 @@ pub struct SqlStats {
     pub peak_memory_bytes: u64,
     #[n(11)]
     pub spilled_bytes: u64,
+    #[n(12)]
+    pub operations: Option<std::collections::BTreeMap<String, u64>>,
+    #[n(13)]
+    pub limiting_resource: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Encode, Decode, serde::Serialize)]

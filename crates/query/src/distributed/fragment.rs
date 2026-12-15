@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use datafusion::common::tree_node::{Transformed, TreeNode};
-use datafusion::common::{Result, plan_err};
+use datafusion::common::{Result, TableReference, plan_err};
 use datafusion::datasource::provider_as_source;
 use datafusion::functions_aggregate::expr_fn::count;
 use datafusion::logical_expr::{Expr, JoinType, LogicalPlan, LogicalPlanBuilder};
@@ -9,7 +9,7 @@ use datafusion::prelude::{SessionContext, lit};
 use datafusion_proto::logical_plan::{AsLogicalPlan, DefaultLogicalExtensionCodec};
 use datafusion_proto::protobuf::{
     LogicalExprNode, LogicalPlanNode, logical_expr_node::ExprType,
-    logical_plan_node::LogicalPlanType, table_reference::TableReferenceEnum,
+    logical_plan_node::LogicalPlanType,
 };
 use datafusion_proto_common::protobuf_common::scalar_value::Value;
 use prost::Message;
@@ -21,6 +21,18 @@ use crate::empty_tables;
 pub struct Fragment {
     plan: Vec<u8>,
     count: bool,
+}
+
+fn like(value: Option<&LogicalExprNode>, pattern: Option<&LogicalExprNode>, escape: &str) -> bool {
+    let Some(ExprType::Column(_)) = value.and_then(|v| v.expr_type.as_ref()) else {
+        return false;
+    };
+    let Some(ExprType::Literal(literal)) = pattern.and_then(|p| p.expr_type.as_ref()) else {
+        return false;
+    };
+    matches!(&literal.value,
+        Some(Value::Utf8Value(s) | Value::Utf8ViewValue(s) | Value::LargeUtf8Value(s)) if s.len() <= 4096)
+        && escape.chars().count() <= 1
 }
 
 fn expression(node: &LogicalExprNode, depth: usize) -> bool {
@@ -49,6 +61,8 @@ fn expression(node: &LogicalExprNode, depth: usize) -> bool {
                 )
                 && b.operands.iter().all(child)
         }
+        Some(ExprType::Like(e)) => like(e.expr.as_deref(), e.pattern.as_deref(), &e.escape_char),
+        Some(ExprType::Ilike(e)) => like(e.expr.as_deref(), e.pattern.as_deref(), &e.escape_char),
         Some(ExprType::IsNullExpr(e)) => e.expr.as_deref().is_some_and(child),
         Some(ExprType::IsNotNullExpr(e)) => e.expr.as_deref().is_some_and(child),
         Some(ExprType::NotExpr(e)) => e.expr.as_deref().is_some_and(child),
@@ -67,16 +81,17 @@ fn check(node: &LogicalPlanNode, depth: usize, tables: &mut BTreeSet<String>) ->
     }
     let input = match &node.logical_plan_type {
         Some(EmptyTableScan(s)) if s.filters.is_empty() => {
-            if let Some(TableReferenceEnum::Bare(name)) = s
-                .table_name
-                .as_ref()
-                .and_then(|t| t.table_reference_enum.as_ref())
-                && let Some((_, table)) = empty_tables().into_iter().find(|(n, _)| *n == name.table)
+            if let Some(name) = &s.table_name
+                && let Ok(name) = TableReference::try_from(name.clone())
+                && name.catalog().is_none_or(|c| c == "datafusion")
+                && name.schema().is_none_or(|s| s == "public")
+                && let Some((_, table)) =
+                    empty_tables().into_iter().find(|(n, _)| *n == name.table())
                 && s.schema == Some(table.schema().as_ref().try_into()?)
                 && s.projection
                     .as_ref()
                     .is_none_or(|p| p.columns.len() <= table.schema().fields().len())
-                && tables.insert(name.table.clone())
+                && tables.insert(name.table().to_owned())
             {
                 return Ok(());
             }
@@ -91,11 +106,6 @@ fn check(node: &LogicalPlanNode, depth: usize, tables: &mut BTreeSet<String>) ->
             &p.input
         }
         Some(Selection(s)) if s.expr.as_deref().is_some_and(|e| expression(e, 0)) => &s.input,
-        Some(Selection(_)) => {
-            return plan_err!(
-                "unsupported remote SQL filter inside a join; use simple comparisons on the joined inputs"
-            );
-        }
         Some(SubqueryAlias(a)) => &a.input,
         Some(Sort(s))
             if depth == 0
@@ -127,9 +137,7 @@ fn check(node: &LogicalPlanNode, depth: usize, tables: &mut BTreeSet<String>) ->
             &j.right
         }
         _ => {
-            return plan_err!(
-                "unsupported remote SQL operation; use a table scan or an inner join on capture_id with simple comparisons"
-            );
+            return plan_err!("unsupported remote SQL operation");
         }
     };
     let Some(child) = input else {
@@ -192,22 +200,62 @@ impl Fragment {
     }
 }
 
-pub(super) fn aligned(plan: &LogicalPlan) -> bool {
-    (match plan {
-        LogicalPlan::TableScan(scan) => {
-            scan.skip.unwrap_or_default() == 0 && scan.filters.is_empty()
+#[derive(PartialEq)]
+enum Key {
+    Capture,
+    Crawl,
+    Site,
+}
+
+fn locality(plan: &LogicalPlan) -> Option<Key> {
+    match plan {
+        LogicalPlan::TableScan(s) if s.skip.unwrap_or_default() == 0 && s.filters.is_empty() => {
+            let name = s.table_name.table();
+            if name == "crawls" {
+                Some(Key::Crawl)
+            } else {
+                empty_tables()
+                    .iter()
+                    .any(|(n, _)| *n == name)
+                    .then_some(Key::Capture)
+            }
         }
-        LogicalPlan::Join(j) => {
-            matches!(
+        LogicalPlan::Join(j)
+            if matches!(
                 j.join_type,
                 JoinType::Inner | JoinType::LeftSemi | JoinType::RightSemi
-            ) && j.filter.is_none()
-                && matches!(j.on.as_slice(), [(Expr::Column(a),Expr::Column(b))] if a.name=="capture_id" && b.name=="capture_id")
+            ) && j.filter.is_none() =>
+        {
+            let [(Expr::Column(a), Expr::Column(b))] = j.on.as_slice() else {
+                return None;
+            };
+            if a.name != b.name {
+                return None;
+            }
+            let left = locality(&j.left)?;
+            let right = locality(&j.right)?;
+            match a.name.as_str() {
+                "capture_id" if left == Key::Capture && right == Key::Capture => Some(Key::Capture),
+                "capture_id" if left != Key::Crawl && right != Key::Crawl => Some(Key::Site),
+                "crawl" if left == Key::Crawl || right == Key::Crawl => Some(Key::Site),
+                _ => None,
+            }
         }
-        LogicalPlan::Filter(_) | LogicalPlan::SubqueryAlias(_) => true,
-        LogicalPlan::Projection(p) => p.expr.iter().all(|e| matches!(e, Expr::Column(_))),
-        _ => false,
-    }) && plan.inputs().iter().all(|p| aligned(p))
+        LogicalPlan::Filter(f) => locality(&f.input),
+        LogicalPlan::SubqueryAlias(a) => locality(&a.input),
+        LogicalPlan::Projection(p) if p.expr.iter().all(|e| matches!(e, Expr::Column(_))) => {
+            locality(&p.input)
+        }
+        _ => None,
+    }
+}
+
+pub(super) fn aligned(plan: &LogicalPlan) -> bool {
+    locality(plan) == Some(Key::Capture)
+}
+
+pub(super) fn same_site(plan: &LogicalPlan) -> bool {
+    locality(plan).is_some()
 }
 
 pub(super) fn can_ship(plan: &LogicalPlan) -> bool {

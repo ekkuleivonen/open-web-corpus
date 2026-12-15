@@ -10,6 +10,9 @@ mod replication;
 #[path = "../../parse_program.rs"]
 mod parse_program;
 #[cfg(test)]
+#[path = "../../query_cases.rs"]
+mod query_cases;
+#[cfg(test)]
 #[allow(dead_code)]
 #[path = "../../saved_responses.rs"]
 mod saved_responses;

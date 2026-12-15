@@ -21,7 +21,7 @@ pub(super) enum Request {
     Routes,
     ParsedV1(Box<super::parsed::Operation>),
     PinViews(Vec<(super::Hash, super::Hash)>),
-    SqlV1(super::sql::Job),
+    SqlV2(super::sql::Job),
     FindArchive(u64),
     Capture(usize, usize),
     LiveV2(usize, usize, super::capture::Live),
@@ -33,7 +33,11 @@ pub(super) enum Request {
     Index(Segment, Statements),
     AnnounceRecord(Box<super::records::Notice>),
     ListRecords(super::records::List),
-    CheckCrawls(Option<String>, Vec<super::parsed::Assignment>),
+    CheckCrawls(
+        Option<String>,
+        Vec<super::parsed::Assignment>,
+        Option<super::Hash>,
+    ),
     ReadMembers(String, super::Hash, u64, u64),
     CheckRecord(Box<super::records::Signed>),
     KeepRecord(Box<super::records::Signed>, Statements),
@@ -56,6 +60,8 @@ pub(super) enum Reply {
     },
     Records(Vec<super::records::Notice>, bool),
     CrawlCoverage(super::Hash, Option<u64>),
+    SqlCrawls(Vec<String>),
+    SqlError(super::sql::Failure),
     Members(Vec<super::Hash>),
     NewerRecord(Box<super::records::Signed>),
     Stale,
@@ -213,7 +219,7 @@ impl Replication {
         let head = matches!(&request, Request::ParsedV1(op) if matches!(**op, super::parsed::Operation::Put(super::parsed::Update::Head(_))));
         let reply = match request {
             Request::PinViews(views) => return self.hold_views(conn, tx, views, size).await,
-            Request::SqlV1(job) => return self.serve_sql(conn, tx, job, size).await,
+            Request::SqlV2(job) => return self.serve_sql(conn, tx, job, size).await,
             Request::FindArchive(bytes) => {
                 if self.admits(super::ARCHIVE, bytes) {
                     Reply::Candidate(self.endpoint.addr())
@@ -272,8 +278,8 @@ impl Replication {
                     }
                 }
             }
-            Request::CheckCrawls(site, work) => self
-                .record_scope(site, work, None)
+            Request::CheckCrawls(site, work, expected) => self
+                .record_scope(site, work, None, expected)
                 .await
                 .unwrap_or(Reply::Refused),
             Request::ListRecords(query) => self.serve_records(&query).unwrap_or(Reply::Refused),

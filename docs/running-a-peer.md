@@ -96,7 +96,7 @@ You can see a crawl before any page is ready for SQL. `peer` here is the starter
 
 Fetching, archiving and indexing overlap. You might not see every status. `finished_at` stays empty until one of the last three. For example, **`indexing`, 1000 archived, 997 indexed** means that three confirmations are missing. Leave the starter and the [peers checking sealed originals](#fill-gaps-from-sealed-archives) running. Once the three results are ready, look for **`completed`, 1000, 1000**. Don’t start another crawl. A recorded parse error and a page with no headings both count. A different visit to the same address can’t fill a gap. If you upgrade the parser while a crawl is unfinished, the starter checks those visits against the new parser. `indexed` can drop while it catches up. A completed crawl keeps its historical result.
 
-**Completion is not a backup or a promise that you can query those pages here.** A query just about `crawls` reads local summaries or asks for signed summaries over the network. It doesn’t need page rows or lists of visits. It combines copies of the same crawl and uses the latest confirmed progress it finds. If the starter stops, another holder can show the last known result and time. Nobody takes over the crawl. An incomplete lookup is a warning or an error, not proof that there were no crawls. On a shared network ask about `crawls` separately, then use the crawl ID in your page query.
+**Completion is not a backup or a promise that you can query those pages here.** A query just about `crawls` reads local summaries or asks for signed summaries over the network. It doesn’t need page rows or lists of visits. It combines copies of the same crawl and uses the latest confirmed progress it finds. If the starter stops, another holder can show the last known result and time. Nobody takes over the crawl. An incomplete lookup is a warning or an error, not proof that there were no crawls. To see the status alongside matching visits, [join the tables](#ask-from-any-peer).
 
 Alone, you can finish with one record. With the default [copy target](#check-for-another-copy), one other willing `storage:index` peer keeps the summary and the exact list of confirmed capture IDs. With more peers, different crawls can go to different holders. The first missing copy doesn’t wait. If a confirmed holder stops answering, the others allow it 24 hours by default to return before replacing it. The starter checks for progress and refreshes copies in small batches. A copy of a running crawl can lag behind. The directory can also hold a signed summary without the list. Keep the starter’s queue private: it’s needed only for unfinished work and is removed when collection ends.
 
@@ -116,7 +116,34 @@ WHERE c.site = 'wikipedia.org' AND d.name = 'h2';
 
 Charlie checks the [published views](#find-parsed-parts-before-running-sql) for that site against the visits in the crawl records he can find. Each holder joins its visits to their headings and returns the two columns. Separate visits and repeated headings stay separate. A copy is an alternative, not another visit. Replace `c.url, d.text` with `count(*)` to send back just a count from each holder. Charlie adds them up. Neither question visits Wikipedia, transfers a WARC or copies the parsed files.
 
-The peer you ask coordinates the query. On your own it reads local tables. In a shared network it can still do all the work locally if it confirms that it has the whole selected view. Otherwise it asks just the holders it needs. A disconnected member can’t assume its copy is complete, even after a restart. If a required holder is unavailable, a worker stops or the peer can’t check the evidence, the query fails. **Discard all rows after an error**, even if they look complete. See [supported queries and limits](schema.md#query-limits).
+To find visits that mentioned a phrase and see how far each crawl got, try this on a site you collected. Replace `books.test` and the search term with your own:
+
+```sql
+SELECT c.capture_id, c.url, c.crawl, r.status
+FROM captures c
+JOIN documents d USING (capture_id)
+JOIN crawls r USING (crawl)
+WHERE c.site = 'books.test'
+  AND d.text LIKE '%silver lighthouse%';
+```
+
+Two visits to the same URL have different IDs. To count matching **visits**, not crawls, by status:
+
+```sql
+SELECT r.status, count(*)
+FROM captures c
+JOIN documents d USING (capture_id)
+JOIN crawls r USING (crawl)
+WHERE c.site = 'books.test'
+  AND d.text LIKE '%silver lighthouse%'
+GROUP BY r.status;
+```
+
+The holders can test this phrase without sending the document text. The requesting peer joins the matches to the same signed summaries it used to check coverage. A missing required summary is an error, not a missing result row. Holders may need to read the metadata for every assigned visit to check which crawl IDs are required. They can [reuse those IDs in memory](schema.md#query-limits) while the assignment stays the same.
+
+You can also ask about different visits to the same URL, use subqueries or read `pages` and `hosts`. [Some questions transfer more data](schema.md#coverage-and-remote-work) even if they return fewer rows.
+
+The peer you ask coordinates the query. On your own it reads local tables. In a shared network it can still do all the work locally if it confirms that it has the whole selected view. Otherwise it asks just the holders it needs. A disconnected member can’t assume its copy is complete, even after a restart. If a required holder is unavailable, a worker stops or the peer can’t check the evidence, the query fails. **Discard all rows after an error**, even if they look complete. See [query limits](schema.md#query-limits).
 
 **Ready doesn’t mean sealed.** As soon as a holder publishes rows, you can ask about them while the next pages arrive. Each holder keeps the selected version available for the query. A new publication or a file sealing doesn’t add pages halfway through an answer. If a holder reports that it’s at capacity, wait for another query to finish or try a narrower question. That error tells you nothing about how many pages are indexed.
 
@@ -236,9 +263,13 @@ Other members can see crawl patterns, limits, times, progress and the starter’
 
 A crawl invitation names the site. A helper learns the crawl ID, pattern, assigned address, requested spelling and any preceding redirect or refresh ID. It doesn’t receive the queue. The starter learns the helper’s results, including matching links and the archive peer. For a lost archive receipt, the helper can also share the receiver’s contact details and authorise the starter to check just that visit.
 
-**Questions can reveal what you’re investigating.** The peer you ask sees the full SQL and answer. A holder doing work sees the assigned parts, columns, aliases, operations and conditions it executes, including literal URLs, crawl IDs or search terms. It can infer the question and see matching rows. A member can request rows from the parsed views you offer. Only share with people you trust with the data and to return correct results. Signed descriptions don’t prove that someone ran a calculation honestly.
+**Questions can reveal what you’re investigating.** The peer you ask sees the full SQL and answer. A holder doing work sees the assigned parts, columns, aliases, operations and conditions it executes, including literal URLs, crawl IDs or search terms. It can infer the question and see matching rows. When you combine `crawls` with pages, the requester also receives the distinct crawl IDs in the assigned inputs, even for visits your conditions exclude. A member can request rows from the parsed views you offer. Only share with people you trust with the data and to return correct results. Signed descriptions don’t prove that someone ran a calculation honestly.
 
-A holder checks network membership, its `compute:sql` offer, capacity and the assigned version. It accepts limited read-only operations over those tables, not SQL text, file paths or instructions to contact a third peer. The peers use authenticated Iroh connections, not a public SQL server. Each keeps bounded totals in memory by role, operation pattern, optimiser version and outcome, including failures and limits. These count calls, workers, rows, bytes, elapsed time, peak engine reservations and spills. They don’t save questions, literals, results, plans, addresses or errors. Look under `peer.sql` in `owc status --json` on this computer. The totals go through the private control socket, never into network offers, and disappear on restart. Byte counts exclude directory lookups and transport overhead. A holder counts rows sent towards the requester; the requester counts answer rows.
+A holder checks network membership, its `compute:sql` offer, capacity and the assigned version. It accepts limited read-only operations over those tables, not SQL text, file paths or instructions to contact a third peer. The peers use authenticated Iroh connections, not a public SQL server.
+
+To investigate an expensive query, look under `peer.sql` in `owc status --json` on this computer. Compare the totals before and after asking. They group calls by role, pattern, optimiser version, outcome and `limiting_resource`, such as `transfer` or `memory`. In version 2, `operations` counts the work assigned, including for cancelled queries. For example, `holder_like` means a holder was asked to test a pattern. `coordinator_join` means the requesting peer had a join to finish. A cancelled operation may not have produced any rows.
+
+The totals include jobs, elapsed time, peak engine memory reservations, bytes spilled to temporary storage and SQL bytes sent and received, excluding directory lookups and transport overhead. A holder counts rows towards the requester; the requester counts answer rows. These bounded totals stay in memory until restart. They don’t include SQL, literals, plans, results, error messages or peer identities. They’re available through the private control socket, not shared automatically. If reporting a problem, share just the relevant totals, not the whole status report.
 
 The neighbours in `owc status` are this peer’s direct Gossip neighbours, not everyone in the network. Peers announce their own offers only to these neighbours, on connection, when settings or country change and about once a minute (55–65 seconds). Both peers check network membership and signed fleet bindings before exchanging offers or fleet updates. On connection they share their known fleet updates, then only changes. Each connection sends and receives up to 32 updates at a time, paced at four batches a second. Removals accumulate, so the disk space and traffic needed to catch up grow with the removal list. Invite only people you trust: a member can create and remove many peer IDs. Offer delivery is best effort. A disconnected neighbour disappears. A connected neighbour with no valid update for 180 seconds shows **no current offer** (`null` in `owc status --json`) until the next one arrives. Our own offer stays current while running. Remote offers aren’t saved to disk.
 
