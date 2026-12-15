@@ -1,6 +1,6 @@
 # Your first query
 
-This guide uses a build of `main` on Linux or macOS. You can create a network of one, collect a few pages and query them without another peer. If you invite someone or join a network, the default settings **share sealed archives automatically**. A peer can also [keep the first copy of a capture](running-a-peer.md#where-the-first-copy-goes) for you. Another peer can [index new captures](running-a-peer.md#where-to-query-a-capture). Ask from either peer. The selected peer coordinates the [network query](running-a-peer.md#ask-from-any-peer); there’s no need to copy the collection. [Check what you’ll share](running-a-peer.md#invite-another-computer) first.
+This guide uses a build of `main` on Linux or macOS. Start a network, collect a few pages and query them. If someone has already invited you, see [how to join](running-a-peer.md#invite-another-person) instead. If you invite someone or join a network, the default settings **share sealed archives automatically**. A peer can also [keep the first copy of a capture](running-a-peer.md#where-the-first-copy-goes) for you. Another peer can [index new captures](running-a-peer.md#where-to-query-a-capture). Ask from either peer. The selected peer coordinates the [network query](running-a-peer.md#ask-from-any-peer); there’s no need to copy the collection. [Check what you’ll share](running-a-peer.md#invite-another-computer) first.
 
 ## Build owc
 
@@ -9,10 +9,10 @@ From the repository root with [Rust installed](../CONTRIBUTING.md#choose-checks)
 ```sh
 cargo build -p owc
 export PATH="$PWD/target/debug:$PATH"
-owc network --help
+owc --help
 ```
 
-Check that the help lists `create`, `invite` and `join`. The [v0.1.0 release](https://github.com/ekkuleivonen/open-web-corpus/releases/tag/v0.1.0) has different commands and a different data layout. It cannot join this network. Keep older data with the version that wrote it. This build won’t convert it or choose one of your old collections for you.
+Check that the help lists `network`, `fleet` and `join`. The [v0.1.0 release](https://github.com/ekkuleivonen/open-web-corpus/releases/tag/v0.1.0) has different commands and a different data layout. It cannot join this network. Keep older data with the version that wrote it. This build won’t convert it or choose one of your old collections for you.
 
 ## Create a network and start its peer
 
@@ -20,15 +20,17 @@ Use a separate temporary data folder for this first run. Keep the same terminal 
 
 ```sh
 owc_data=$(mktemp -d /tmp/owc-first-XXXXXX)
-owc --data "$owc_data" network create
+owc --data "$owc_data" network create --name 'Nordic news'
 owc --data "$owc_data" status
 ```
 
-Look for three different IDs (network, fleet and peer), `status running`, `neighbours 0` and a [contribution](glossary.md) with five roles. No relay, country database or invitation is needed. A `null` value means unknown, not zero. The peer runs in the background after the terminal closes.
+Review the recommended [contribution](glossary.md) to Nordic news. Press `e` to edit the limits, `c` at an amount to cancel an edit or `r` at the review to restore the recommendations. Confirm with `y` to start. Until then, you can cancel without creating a peer.
+
+In `status`, look for three different IDs (network, fleet and peer), `status running`, `neighbours 0` and a contribution with five roles. **Looking for other peers** means the peer is running but has no neighbours yet. No relay, country database or invitation is needed. A `null` value means unknown, not zero. The peer runs in the background after the terminal closes.
 
 If you plan to keep this fleet, run `owc --data "$owc_data" fleet backup my-fleet.key`. Save the file somewhere safe on a different device. Anyone with the fleet secret can act as your fleet and OWC cannot recover it for you.
 
-Every command for this temporary peer needs `--data "$owc_data"`. Otherwise OWC uses `~/.local/share/owc`. Each folder holds one peer in one network. Creating or joining again in the same folder fails. To give a new network a label, use `network create --name "My collection"` instead. A name is not an invitation.
+Every command for this temporary peer needs `--data "$owc_data"`. Otherwise OWC uses `~/.local/share/owc`. Each folder holds one peer in one network. Creating or joining again in the same folder fails. The network name is a label, not an invitation.
 
 ## Capture a few pages
 
@@ -72,6 +74,9 @@ Stopping keeps the key and captures. Run `owc --data "$owc_data" peer start` to 
 
 ## Keep using OWC
 
-For a new collection in the default folder, run `owc network create`. If you already have a stopped peer there, use `owc peer start` instead. The desktop app can see this peer. It doesn’t copy the trial’s key or captures.
+In the desktop app, choose **Start a new network** for a new collection in the default folder, or **Connect to an existing peer** if you already have one there. The command-line equivalents for starting a new network and resuming a stopped peer are `owc network create` and `owc peer start`. Neither copies the trial’s key or captures.
 
-To invite **another person**, use `owc network invite`. Send the ticket privately. They run `owc network join <ticket>` in a fresh data folder and get a separate fleet. To add **your own computer**, use `owc fleet invite my-computer.invitation`. This file contains your fleet secret. Transfer it securely, run `owc fleet join my-computer.invitation` there and delete both copies of the invitation. Check `owc status` on both: the network ID should match, the peer IDs should differ and only your own peers should share a fleet ID. See [running a peer](running-a-peer.md#invite-another-computer) for privacy, limits and troubleshooting.
+- To invite **another person**, choose **Invite someone → Copy invitation**, or use `owc network invite`. Send the invitation to someone you trust. They’ll get their own fleet.
+- To add **your own computer**, choose **Add another computer → Save private invitation…**, or use `owc fleet invite desktop.invitation`. This contains your fleet secret. Transfer it privately. Never publish it. Delete both copies after joining.
+
+On the other computer, choose **Join a network** and paste, drop or open the invitation. Or run `owc join` and paste at the hidden prompt, or `owc join --stdin < desktop.invitation` for a file. Check the network, fleet and contribution before confirming. Don’t put the invitation on a command line. Check `owc status` on both computers: the network ID should match, the peer IDs should differ and only your own peers should share a fleet ID. See [running a peer](running-a-peer.md#invite-another-computer) for privacy, limits and troubleshooting.

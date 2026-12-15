@@ -12,7 +12,7 @@ Install the command on macOS or Linux into `~/.local/bin`:
 curl -fsSL https://openwebcorpus.org/install.sh | sh
 ```
 
-Or download the [desktop app](https://github.com/ekkuleivonen/open-web-corpus/releases/latest). In v0.1.0 the app can query local data and show peer status. Use the command line to crawl pages. [Builds from `main`](docs/running-a-peer.md#use-the-desktop-app) can also request crawls, show the logs and control a peer locally or over SSH.
+Or download the [desktop app](https://github.com/ekkuleivonen/open-web-corpus/releases/latest). In v0.1.0 the app can query local data and show peer status. Use the command line to crawl pages. [Builds from `main`](docs/running-a-peer.md#use-the-desktop-app) can also start or join a network, request crawls, show the logs and control a peer locally or over SSH.
 
 Follow [Getting started](docs/getting-started.md) to build `main`, create a peer and crawl a few pages. This query shows which hosts you’ve collected data from and when you last saw them:
 

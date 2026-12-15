@@ -14,13 +14,13 @@ These commands describe `main`. Use `owc --help` and `owc <command> --help` to c
 
 | I want to… | Command |
 |---|---|
-| Create a network and start its first peer | `owc network create` (optionally `--name "My collection"` or `--no-start`) |
+| Create a network and start its first peer | `owc network create --name 'Nordic news'` |
 | Save my fleet secret | `owc fleet backup <file>` |
 | Invite another person into the network | `owc network invite` on a running peer |
-| Join with a new fleet | `owc network join <ticket>` in a fresh data folder |
-| Add another computer to my fleet | `owc fleet invite <file>` on a running peer, then `owc fleet join <file>` on my other computer |
+| Accept either invitation | `owc join` (hidden paste) or `owc join --stdin < desktop.invitation` in a fresh data folder |
+| Add another computer to my fleet | `owc fleet invite desktop.invitation` on a running peer, then transfer the file privately and join on my other computer |
 | Remove a peer in my fleet | `owc fleet remove <peer-id>` on a running peer |
-| Recover my fleet | `owc network join <ticket> --fleet-secret <file>` in a fresh data folder |
+| Recover my fleet | `owc join --fleet-secret my-fleet.key` with a network invitation in a fresh data folder |
 | Start a stopped peer | `owc peer start` in the background or `owc peer run` in the foreground |
 | Check on it | `owc status`, or [`owc logs`](#read-the-logs) for recent events |
 | Ask for a crawl | `owc crawl 'example.com/*' --limit 10`. Choose a starting page with `--from` or supply patterns with `--file`. |
@@ -215,7 +215,9 @@ If the doctor reports no other problem and only the parsed index is damaged, sto
 
 **Check permission to share before inviting or joining.** By default, peers can fetch public pages for other members and receive a complete signed capture to index it or keep the original. They also share sealed archives and parsed parts automatically. One file can include captures from several sites, request and response headers (including cookies), URLs, bodies and failed attempts. Only join people you trust with that history. They can keep copies even after you stop sharing. A peer may also hold other members’ files on your disk.
 
-To [limit your contribution](#limit-your-contribution) before connecting, add `--no-start` to `network create`, `network join` or `fleet join`, set `peer/contribution.json`, then run `owc peer start`.
+Both `owc network create` and `owc join` show the network, what will happen to your fleet and this computer’s recommended [contribution](glossary.md) before you confirm. Press `e` to edit CPU in millicores and memory and storage in MiB. Press Return to keep an amount or `c` to cancel the edit. Save changes to return to the review. Press `r` there to restore the recommendations, `y` to confirm or `n` to cancel setup. The limits apply from the first announcement. To [change roles](#limit-your-contribution) too, add `--no-start`, edit `peer/contribution.json` and then run `owc peer start`.
+
+For unattended use, explicitly confirm with `--yes`. For example, `owc network create --name 'Nordic news' --yes --cpu-millicores 500` or `owc join --stdin --yes --memory-bytes 2147483648 --disk-bytes 10737418240 < desktop.invitation`. These skip review. Use only invitations you’ve checked. Don’t put invitation text or keys in commands, logs or shell history.
 
 In builds from `main`, each peer belongs to one [fleet](glossary.md) in one network. For example, your laptop and VPS share your fleet. Alice has her own fleet in the same network. OWC checks the keys, not who owns the computers. Setting up another network on the laptop requires another data folder, peer and fleet.
 
@@ -223,21 +225,19 @@ In builds from `main`, each peer belongs to one [fleet](glossary.md) in one netw
 
 ### Add my computer
 
-On your running laptop, use `owc fleet invite my-vps.invitation`. This private file contains the network invitation **and your fleet secret**. Transfer it securely to your VPS, run `owc fleet join my-vps.invitation` there in a fresh data folder, then delete the invitation from both computers. Check `owc status`: the network and fleet IDs should match, but the peer IDs must differ. Don’t copy the laptop’s peer key. Any of your peers can invite another; the laptop has no special powers.
+On your running laptop, use `owc fleet invite my-vps.invitation`. This private invitation contains **your fleet secret**. Never publish it. Transfer it privately to your VPS and run `owc join --stdin < my-vps.invitation` there in a fresh data folder. Check that the review says you’ll join the sender’s fleet. Confirm, then delete the invitation from both computers. Direct addition over SSH (`owc fleet add`) isn’t available yet. Connecting to a peer over SSH doesn’t add it to your fleet.
+
+Check `owc status`: the network and fleet IDs should match, but the peer IDs must differ. Don’t copy the laptop’s peer key. Any of your peers can invite another; the laptop has no special powers.
 
 ### Invite another person
 
-Run `owc network invite` and share the output privately with Alice. This network invitation **never includes your fleet secret**. The ticket contains the network secret, copy and timing settings, optional name and the peer ID and contact details of the inviter, which can include IP addresses. Anyone with the ticket can join and invite others. Check who sent it. A valid signature detects damage but doesn’t tell you whom to trust. The network ID shown in status isn’t the secret.
+Run `owc network invite` and send the output to Alice. This reusable network invitation **never includes your fleet secret**. It contains the network secret, copy and timing settings, name if set, and the inviting peer’s ID and contact details, which can include IP addresses. Check who sent it. A signature detects damage but doesn’t make the invitation private or tell you whom to trust.
 
-Ask Alice to use a matching build and a fresh data folder. She can run `owc network join <ticket>`, substituting the invitation. In Bash, to avoid putting it in shell history, use:
+You can share a network invitation privately or publish it as-is on a static website. Anyone with a copy can join and invite others. Taking it down doesn’t revoke copies. Publishing it doesn’t make untrusted participation safe. **Never publish a fleet invitation or backup.**
 
-```sh
-read -rs ticket
-owc network join "$ticket"
-unset ticket
-```
+With a matching build and a fresh data folder, Alice runs `owc join`, pastes the complete invitation at the hidden prompt and presses Return. For a file she can use `owc join --stdin < news.invitation` and still review in the terminal. Either way, she should see **Nordic news** and a new fleet before she confirms. She should save her own fleet secret. A network ID or a damaged invitation is rejected before a peer is created. Ask for another invitation and try again.
 
-Paste the ticket at `read` and press Return. The argument may briefly be visible in process listings. A malformed ticket is rejected without initialising a peer. Joining doesn’t wait for a connection. Keep the inviter running and compare `owc status` on both computers. They should show the same network ID, distinct fleet and peer IDs and, once connected, each other’s contributions. Alice should save her new fleet secret too. If there are no neighbours yet, check the network IDs and connectivity. Don’t repeat `join`; `owc peer start` resumes a stopped peer.
+Verification and setup don’t need a connection to the inviter. **Looking for other peers** means setup succeeded but there’s no neighbour yet. Don’t join again. Bring the inviter online and check `owc status` on both computers. They should show the same network ID, distinct fleet and peer IDs and, once connected, each other’s contributions. Each new peer starts with one contact and uses normal discovery. If many people join at once that contact can get busy. Another member can send an invitation from their own peer.
 
 ### Reconnect after a restart
 
@@ -247,7 +247,7 @@ Each peer privately keeps up to four recent neighbours’ IDs and direct or rela
 
 Without internet discovery, at least one side needs a working route to the other. Each peer tries to reuse its original UDP ports. If a port is busy, it starts on an available port and logs a warning in `peer/run/peer.log`. Free the original port and restart that peer to try it again.
 
-If no known route works, bring a former neighbour back online or restore connectivity. If neither side can reach the other, you need a fresh contact. A new invitation lets a new peer join from a fresh data folder. It doesn’t update the contacts of a stopped peer. Don’t replace an existing data folder or repeat `network join` there.
+If no known route works, bring a former neighbour back online or restore connectivity. If neither side can reach the other, you need a fresh contact. A new invitation lets a new peer join from a fresh data folder. It doesn’t update the contacts of a stopped peer. Don’t replace an existing data folder or repeat `owc join` there.
 
 ### Recognise, remove or recover peers
 
@@ -257,7 +257,7 @@ If Alice helps fetch pages, the crawl remains your fleet’s. Ask `SELECT crawl,
 
 To remove the VPS, find its peer ID in status and run `owc fleet remove <peer-id>` on your laptop. You can remove an offline peer but not a member of another fleet. Peers store signed removals and pass them on to neighbours, including on reconnect. Each peer rejects the removed ID once it learns of the removal, including after restarting. Removals accumulate, even if two peers remove one another. This doesn’t delete files, rewrite evidence or revoke the fleet secret. **Anyone still holding that secret can create a new peer and act as the fleet.**
 
-If both computers are unavailable, ask Alice for a fresh **network invitation**. Use `owc network join "$ticket" --fleet-secret my-fleet.key` in a fresh data folder. The saved secret must belong to that network. Check for your original fleet ID and a new peer ID. Recovery neither removes other peers nor reverses removals. It doesn’t restore lost data.
+If both computers are unavailable, ask Alice for a fresh **network invitation**. Use `owc join --fleet-secret my-fleet.key` in a fresh data folder and paste the invitation at the hidden prompt. Or choose **Recover your fleet…** in the desktop join review and open the backup. The saved secret must belong to that network. Check for your original fleet ID and a new peer ID. Recovery neither removes other peers nor reverses removals. It doesn’t restore lost data.
 
 ### What others learn
 
@@ -308,9 +308,19 @@ OWC checks Iroh’s public direct addresses when they change, not the relay’s 
 
 ## Use the desktop app
 
-In v0.1.0 you can see status and query local data. Use the command line for crawls. In builds from `main`, choose **This computer** or **Remote computer via SSH**. Find the peer, check its ID and save the connection. Old saved selections aren’t imported or deleted. If your default folder contains older collections, stop those peers with their original program, back up the whole folder and move it aside before setting up a local peer. To join an existing network, use the command line before connecting; setting up a new peer creates a network of one. The **Peer** screen shows network, fleet and peer IDs, known removals and contributions. Use the command line for fleet invitations, backups, recovery and removals. Forgetting a saved connection is not a removal. You can request crawls, export results as CSV, read the **Logs** and stop or restart the selected peer. Switching, disconnecting and quitting leave the peer running. On macOS, closing the window leaves the app in the menu bar.
+In v0.1.0 you can see status and query local data. Use the command line for crawls. These instructions are for builds of `main`. If the default folder contains older collections, stop those peers with their original program, back up the whole folder and move it aside before setup.
 
-For remote access, first connect in Terminal and verify the computer’s identity. The app needs a trusted SSH alias or `user@computer`, non-interactive login and Unix socket forwarding. It looks for `~/.local/bin/owc` on the remote computer. Install a matching build there first: the v0.1.0 download doesn’t support this protocol. Check any custom data folders before updating.
+1. At **Welcome**, choose **Join a network** and paste, drop or open an invitation. Or choose **Start a new network**, give it a name such as **Nordic news** and choose **Review network**.
+2. Check the network name and whether you’ll have your own fleet or join the sender’s. Choose **Edit contribution** to change limits. **Restore recommendations** resets the draft; **Cancel** leaves the review unchanged. Choose **Save changes**, then **Join network** or **Start network**. This starts the peer in the background.
+3. At **Finish**, choose **Save fleet secret…** for a new fleet. Keep the backup safe away from this computer. You can also do this later from **Peer**. **Invite someone** copies a network invitation after you choose **Copy invitation**. **Add another computer** lets you save a private fleet invitation. Both are optional. Choose **Open Crawls**. Reopening the app checks the saved peer; you don’t need to set it up again.
+
+**Connect to an existing peer** is separate. Choose a saved connection or find the peer on **This computer** or **Remote computer via SSH**. Check its ID and save the connection. This doesn’t create a peer or change its network or fleet. If setup was interrupted, check here first. Start a stopped peer rather than joining again. Forgetting a connection doesn’t remove the peer. Switching, disconnecting and quitting leave the peer running. On macOS, closing the window leaves the app in the menu bar.
+
+**Peer** shows network, fleet and peer IDs, known removals and contributions. You can invite later, stop or restart the selected peer, request crawls, export results as CSV and read **Logs**. Use the command line for removals. For a remote peer, make backups and private invitations on that computer, not through remote control.
+
+For remote access, first connect in Terminal and verify the computer’s identity. The app needs a trusted SSH alias or `user@computer`, non-interactive login and Unix socket forwarding. It looks for `~/.local/bin/owc` there. Install a matching build first: the v0.1.0 download doesn’t support this protocol. Check any custom data folders before updating.
+
+**Start a new network on a remote computer** is for a separate new network on Linux, **not** for adding a computer to your fleet. After checking the installation, the app shows the recommendation measured on that computer. Review the limits before creating a stopped peer. Check its ID, save the connection and choose **Start peer**. If the destination changes or SSH fails, check it in Terminal and use **Find peer** before retrying.
 
 Remote control doesn’t copy pages home. The selected computer coordinates queries. A remote computer receives the questions you send it. If it stops answering, check what happened before repeating a command.
 
@@ -322,7 +332,7 @@ In builds from `main`, open **Crawls → New crawl**. Enter `example.org/*`, set
 
 Select a row to see its starter and copy its crawl ID. **Yours** marks peers in your fleet. Click a peer ID to copy it. Crawl times in the app are local. Point at a time for the precise timestamp. **Saved** counts confirmed archive writes; **Indexed** includes recorded parse errors. **Last update** is the last change of state or confirmed progress, not a heartbeat. A stopped starter can leave an active record. Check the time and any incomplete lookup warning. **Crawl again** fills in the recorded pattern and limit for review. A separate starting address and failure reason are not in shared summaries. **Starter logs** opens recent logs when connected to that starter.
 
-**Activity** groups indexed captures and distinct fetching peers by recorded fetch time, not who was online. With more than one interval, both lines share a scale. Click either label to hide or show that line. Point at an interval or use the arrow keys to compare its contributions with whole-crawl totals under **Participation**. A fetcher counts once across intervals. The starter need not have fetched anything. Check [coverage](schema.md#coverage-and-remote-work): a completed crawl does not promise successful responses, accessible pages or backups.
+**Activity** groups indexed captures and distinct fetching peers by recorded fetch time, not who was online. With more than one interval, both lines share a scale. Click either label to hide or show that line. Point at an interval or use the arrow keys to compare its counts with whole-crawl totals under **Participation**. A fetcher counts once across intervals. The starter need not have fetched anything. Check [coverage](schema.md#coverage-and-remote-work): a completed crawl does not promise successful responses, accessible pages or backups.
 
 **Captures** previews the latest 15 matches. Filter by HTTP outcome, including **No response**, and combine it with **Flagged only** to find, for example, a flagged `200`. **Open in SQL** prepares an editable query for that crawl and those filters, limited to 1,000 rows. Review it and choose **Run**. Return to **Crawls** on the same connection and network to keep your list filters, order, page and selection.
 
@@ -389,7 +399,7 @@ Progress under `peer/index/checks/parsed-v<version>/` survives restarts. **Compl
 For a new network the defaults are equivalent to:
 
 ```sh
-owc network create --copies 2 --max-age-seconds 900 --offline-grace-seconds 86400
+owc network create --name 'Nordic news' --copies 2 --max-age-seconds 900 --offline-grace-seconds 86400
 ```
 
 The copy count **includes the original**. It applies separately to each WARC, sealed parsed part and crawl record. A target of 1 means no backup. It still needs a receiver if the fetching computer can’t keep the original. These settings apply to the whole network; joining peers receive them in the signed invitation. There’s no size setting. For archive and parsed copies, OWC prefers a fleet not yet represented among otherwise comparable willing holders. Copies in one fleet still count. More fleets don’t raise the target or prove the storage is independent.
