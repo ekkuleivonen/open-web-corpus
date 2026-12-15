@@ -6,11 +6,12 @@ use std::sync::Arc;
 use datafusion::common::tree_node::{Transformed, TreeNode, TreeNodeRecursion};
 use datafusion::common::{Result, ScalarValue, plan_err};
 use datafusion::datasource::provider_as_source;
+use datafusion::functions::core::expr_fn::coalesce;
 use datafusion::functions_aggregate::expr_fn::sum;
-use datafusion::logical_expr::{Expr, LogicalPlan, Operator, TableScan};
+use datafusion::logical_expr::{Expr, LogicalPlan, LogicalPlanBuilder, Operator, TableScan};
 use datafusion::physical_plan::{ExecutionPlan, execute_stream};
 use datafusion::physical_planner::{DefaultPhysicalPlanner, PhysicalPlanner};
-use datafusion::prelude::SessionContext;
+use datafusion::prelude::{SessionContext, col, lit};
 use datafusion_distributed::{DistributedConfig, DistributedExt};
 use owc_store::{PartFiles, ReaderGuard};
 use tokio::time::Instant;
@@ -179,10 +180,11 @@ fn assign(
     }
     observe(&node, true, operations)?;
     let schema = node.schema().clone();
-    let input = SnapshotExec::new(Arc::new(schema.as_arrow().clone()), fragments.len());
+    let slot = fragments.len();
+    let input = SnapshotExec::new(Arc::new(schema.as_arrow().clone()), slot);
     fragments.push(fragment);
     let scan = LogicalPlan::TableScan(TableScan {
-        table_name: "assigned".into(),
+        table_name: format!("assigned_{slot}").into(),
         source: provider_as_source(Arc::new(input)),
         projection: None,
         projected_schema: schema.clone(),
@@ -191,11 +193,14 @@ fn assign(
         skip: None,
         statistics_requests: Default::default(),
     });
-    let result = if count && let LogicalPlan::Aggregate(mut a) = node {
-        let name = schema.field(0).name();
-        a.input = Arc::new(scan);
-        a.aggr_expr = vec![sum(Expr::Column(schema.qualified_field(0).into())).alias(name)];
-        LogicalPlan::Aggregate(a)
+    let result = if count {
+        let (qualifier, field) = schema.qualified_field(0);
+        let partial = Expr::Column((qualifier, field).into());
+        LogicalPlanBuilder::from(scan)
+            .aggregate(Vec::<Expr>::new(), [sum(partial).alias("total")])?
+            .project([coalesce(vec![col("total"), lit(0i64)])
+                .alias_qualified(qualifier.cloned(), field.name())])?
+            .build()?
     } else if let LogicalPlan::Sort(mut s) = node {
         s.input = Arc::new(scan);
         LogicalPlan::Sort(s)

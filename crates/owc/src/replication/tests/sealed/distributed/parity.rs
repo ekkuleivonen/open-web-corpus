@@ -32,6 +32,8 @@ async fn saved_questions_match_local_answers_with_split_url_histories() -> Resul
         "SELECT url FROM captures UNION ALL SELECT url FROM captures",
         "SELECT a.url, b.url FROM captures a JOIN captures b ON a.crawl=b.crawl WHERE a.site='example.com' AND b.site='example.org'",
         "SELECT count(*) FROM datafusion.public.captures",
+        "SELECT (SELECT count(*) FROM captures) AS visits, (SELECT count(*) FROM documents) AS documents",
+        "SELECT sum(n) FROM (SELECT count(*) AS n FROM captures) counts",
         "WITH history AS (SELECT url AS capture_id, observed_at FROM captures) SELECT a.observed_at, b.observed_at FROM history a JOIN history b USING (capture_id)",
         "SELECT count(*) FROM captures WHERE byte_length > (SELECT avg(byte_length) FROM captures)",
     ];
