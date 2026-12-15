@@ -27,6 +27,12 @@ async fn saved_questions_match_local_answers_with_split_url_histories() -> Resul
         publish(peer).await?;
     }
     let extra = [
+        "SELECT destination, sources FROM (
+            SELECT site_of(l.target_host) AS destination, count(DISTINCT c.url) AS sources
+            FROM captures c JOIN links l USING (capture_id)
+            WHERE c.site = 'example.com' GROUP BY site_of(l.target_host)
+        ) WHERE destination IN (SELECT site FROM pages WHERE site <> 'example.com')
+        ORDER BY sources DESC, destination LIMIT 15",
         "SELECT a.url FROM captures a JOIN captures b ON a.url=b.url ORDER BY a.url",
         "SELECT url FROM captures WHERE observed_at = (SELECT max(observed_at) FROM captures)",
         "SELECT url FROM captures UNION ALL SELECT url FROM captures",

@@ -256,6 +256,8 @@ One row per link that a crawl could follow: one that points to an `http` or `htt
 | `target_host` | text | That address's host name |
 | `fragment` | text | The part after `#`. Empty when the link has no `#`. |
 
+In builds from `main`, use `site_of(target_host)` to group destinations by [site](glossary.md), even when the exact host has never been fetched. It takes a host name, not a URL. A link alone doesn’t mean OWC has indexed pages on that site.
+
 ### `dom`
 
 One row per node of an HTML or XML page, as the parser built its tree. HTML is parsed with the scripting flag on; JavaScript is not executed. The tree is built as a browser with that flag builds it, so the tree has the `<html>`, `<head>` and `<body>` a page left out.
