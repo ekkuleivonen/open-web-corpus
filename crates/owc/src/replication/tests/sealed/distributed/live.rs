@@ -114,6 +114,78 @@ async fn an_announced_head_remains_readable_after_the_directory_loses_its_acknow
 }
 
 #[tokio::test]
+async fn a_pending_replica_check_does_not_change_verified_sql_for_this_or_another_site()
+-> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let writer = Peer::new(&net, &lookup).await;
+    let replica = Peer::new(&net, &lookup).await;
+    let reader = Peer::new(&net, &lookup).await;
+    let store = attach(&writer)?;
+    settings(&writer, "{}")?;
+    settings(&replica, r#"{"offered_roles":["storage:archive"]}"#)?;
+    settings(&reader, r#"{"offered_roles":[]}"#)?;
+    for peer in [&replica, &reader] {
+        peer.service
+            .routes([(writer.id(), writer.service.endpoint.addr())].into())?;
+    }
+    let part = Part::whole_site("example.org");
+    let record = CaptureRecord::new("https://example.org/", 1, "1p1");
+    let saved = store.with_store(|s| s.record_response(&part, record, None, None))?;
+    permanent::start(&writer)?.append("1p1", [Ok(saved.capture_id)])?;
+    let sql = "SELECT capture_id FROM captures WHERE site='example.org'";
+    let expected = [vec![Value::Text(owc_store::hex(&saved.capture_id))]];
+    let status = QueryStatus::Shared(VisitCoverage {
+        ready: 1,
+        archived: 1,
+        ..Default::default()
+    });
+    let offers = [writer.offer(&[INDEX]), replica.offer(&[ARCHIVE])].into();
+    let logs = owc_logs::Logs::default();
+    let check = |segment| replica.service.check_segment(segment, &logs);
+    for n in 1..=2 {
+        if n == 2 {
+            visit(&store, n)?;
+        }
+        let segment = Segment::parse(&store.with_store(|s| s.seal())?.unwrap()).unwrap();
+        build(&writer, &store, RowsPolicy::default()).await?;
+        if n == 1 {
+            assert_eq!(
+                start(&writer, sql).await?.status,
+                QueryStatus::Local(Some(true))
+            );
+        }
+        publish(&writer).await?;
+        assert_eq!(
+            writer.service.maintain(&offers, 0).await?.protected,
+            n as u64
+        );
+        assert_eq!(replica.replicas()?, n);
+        assert!(writer.service.check_segment(segment, &logs).await?.complete);
+        let blocked = check(segment).await.unwrap_err();
+        assert!(
+            blocked.to_string().contains("another builder"),
+            "{blocked:#}"
+        );
+        assert!(catchup::pending(replica.dir.path())?);
+        let site = || Selection::Site("example.org".into());
+        assert!(replica.service.parsed(site(), false).await?.incomplete);
+        for peer in [&reader, &replica] {
+            let run = start(peer, sql).await?;
+            assert_eq!(run.status, status);
+            assert_eq!(collect(run).await?.0, expected);
+        }
+        assert!(catchup::pending(replica.dir.path())?);
+        writer.service.builds.lock().unwrap().clear();
+        let checked = check(segment).await?;
+        assert!(checked.complete && checked.confirmed == 1 && checked.accepted == 0);
+        assert!(!catchup::pending(replica.dir.path())?);
+        assert!(!replica.service.parsed(site(), false).await?.incomplete);
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn only_the_ready_prefix_counts_even_when_progress_lags_and_the_query_matches_nothing()
 -> Result<()> {
     let net = Network::new(None).unwrap();
@@ -311,14 +383,11 @@ async fn membership_batches_share_one_check_per_pinned_writer_and_reject_duplica
         .coverage(Selection::Site(site.into()), roots.clone(), false, true)
         .await?;
     assert_eq!(plan.plan.views.len(), 2);
+    let sql = "SELECT count(*) FROM captures WHERE site='example.org'";
     let missing = (0..255u32).map(|n| Ok(*blake3::hash(&n.to_le_bytes()).as_bytes()));
-    db.append(
-        "1p1",
-        [Ok(left.id())]
-            .into_iter()
-            .chain(missing)
-            .chain([Ok(right.id())]),
-    )?;
+    db.append("1p1", missing)?;
+    fails(&reader, sql, "no verified SQL snapshot").await;
+    db.append("1p1", [Ok(left.id()), Ok(right.id())])?;
     let busy = second.service.sql.workers.try_acquire_many(2)?;
     let err = reader
         .service
@@ -339,7 +408,6 @@ async fn membership_batches_share_one_check_per_pinned_writer_and_reject_duplica
     for peer in [&first, &second] {
         peer.service.sql.scans.store(0, Ordering::Relaxed);
     }
-    let sql = "SELECT count(*) FROM captures WHERE site='example.org'";
     let run = timeout(Duration::from_secs(10), start(&reader, sql)).await??;
     assert_eq!(
         run.status,
