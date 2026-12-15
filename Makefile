@@ -40,7 +40,7 @@ flags:
 
 query-answers:
 	cargo build -p owc-parse
-	OWC_WRITE_ANSWERS=1 cargo test -p owc-query --test answers
+	OWC_WRITE_ANSWERS=1 cargo test --workspace --test answers
 
 $(WORLD_COMMANDS):
 	$(PYTHON) -m testworld $(@:world-%=%)
