@@ -1,6 +1,6 @@
 use crate::{
     Connection,
-    connection::Target,
+    connection::{Connections, Target, local::Limits},
     reads::{self, Peer, PeerState},
     ssh::remote_command,
 };
@@ -24,6 +24,7 @@ pub struct Computer {
     user: String,
     home: String,
     arch: String,
+    boot: String,
     installed: bool,
 }
 
@@ -35,12 +36,15 @@ pub struct Check {
     memory_mb: u64,
     storage_mb: u64,
     version: &'static str,
+    recommended: Option<owc_control::Contribution>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Request {
     computer: Computer,
+    name: String,
+    limits: Limits,
 }
 
 impl Request {
@@ -84,7 +88,15 @@ fn with_installer(script: &str) -> String {
 
 fn script(request: Option<&Request>) -> String {
     let body = with_installer(include_str!("setup.sh"));
-    let action = if request.is_some() { "create" } else { "check" };
+    let action = match request {
+        None => "check".to_string(),
+        Some(r) if !r.computer.installed => "install".into(),
+        Some(r) => format!(
+            "create --name={} {}",
+            quote(&r.name),
+            r.limits.arguments().join(" ")
+        ),
+    };
     format!("exec sh -c {} setup {action}", quote(&body))
 }
 
@@ -170,10 +182,11 @@ impl Remote {
     async fn check(&mut self, ssh: String) -> Result<Check, String> {
         let line = self.line().await?;
         let fields: Vec<_> = line.split('\t').collect();
-        let [user, home, arch, cores, memory, storage, installed] = fields.as_slice() else {
+        let [user, home, arch, cores, memory, storage, installed, boot] = fields.as_slice() else {
             return Err(INVALID.into());
         };
-        if !home.starts_with('/')
+        if boot.is_empty()
+            || !home.starts_with('/')
             || home.contains([':', '\\', '[', ']', '%'])
             || home.chars().any(char::is_control)
         {
@@ -192,6 +205,7 @@ impl Remote {
                 user: user.to_string(),
                 home: home.to_string(),
                 arch: arch.to_string(),
+                boot: boot.to_string(),
                 installed: match *installed {
                     "0" => false,
                     "1" => true,
@@ -202,7 +216,18 @@ impl Remote {
             memory_mb: mb(memory)?,
             storage_mb: mb(storage)?,
             version: env!("CARGO_PKG_VERSION"),
+            recommended: None,
         })
+    }
+
+    async fn recommendation(&mut self) -> Result<owc_control::Contribution, String> {
+        #[derive(Deserialize)]
+        struct Review {
+            recommended: owc_control::Contribution,
+        }
+        serde_json::from_str::<Review>(&self.line().await?)
+            .map(|review| review.recommended)
+            .map_err(|_| INVALID.into())
     }
 
     async fn peer(&mut self) -> Result<Option<Peer>, String> {
@@ -214,9 +239,10 @@ impl Remote {
 pub async fn check_remote(ssh: String) -> Result<Check, String> {
     timeout(Duration::from_secs(40), async {
         let mut remote = Remote::open(remote_command(&ssh)?, None)?;
-        let check = remote.check(ssh).await?;
+        let mut check = remote.check(ssh).await?;
         if check.computer.installed {
-            remote.peer().await?;
+            available(remote.peer().await?)?;
+            check.recommended = Some(remote.recommendation().await?);
         }
         remote.finish().await?;
         Ok(check)
@@ -225,7 +251,8 @@ pub async fn check_remote(ssh: String) -> Result<Check, String> {
     .map_err(|_| "SSH check timed out.")?
 }
 
-async fn prepare(command: Command, r: &Request) -> Result<Connection, String> {
+async fn prepare(command: Command, r: &Request) -> Result<Option<Connection>, String> {
+    owc_control::check_network_name(&r.name)?;
     let mut remote = Remote::open(command, Some(r))?;
     let ssh = r.computer.ssh.clone();
     let check = remote.check(ssh.clone()).await?;
@@ -234,11 +261,14 @@ async fn prepare(command: Command, r: &Request) -> Result<Connection, String> {
     if !check.computer.installed {
         available(remote.peer().await?)?;
         remote.proceed().await?;
+        available(remote.peer().await?)?;
+        remote.finish().await?;
+        return Ok(None);
     }
     available(remote.peer().await?)?;
     remote.proceed().await?;
     let entry = remote.peer().await?.ok_or(INVALID)?;
-    if !matches!(entry.state, PeerState::Stopped) {
+    if !matches!(entry.state, PeerState::Stopped) || entry.name.as_ref() != Some(&r.name) {
         return Err("Could not verify the new stopped peer.".into());
     }
     remote.proceed().await?;
@@ -246,17 +276,32 @@ async fn prepare(command: Command, r: &Request) -> Result<Connection, String> {
         return Err("The peer ID changed during setup.".into());
     }
     remote.finish().await?;
-    Ok(Connection {
+    Ok(Some(Connection {
         target: Target {
             ssh: Some(ssh),
             data: None,
         },
         peer_id: entry.peer_id,
-    })
+    }))
 }
 
 #[tauri::command]
-pub async fn prepare_remote(request: Request) -> Result<Connection, String> {
+pub async fn prepare_remote(
+    state: tauri::State<'_, Connections>,
+    generation: u64,
+    request: Request,
+) -> Result<Option<Connection>, String> {
+    let choices = state.snapshot();
+    if choices.generation != generation || choices.selected.is_some() {
+        return Err("The connection changed.".into());
+    }
+    if choices
+        .saved
+        .iter()
+        .any(|c| c.target.ssh.as_ref() == Some(&request.computer.ssh) && c.target.data.is_none())
+    {
+        return Err("Check the saved connection first. Setup cannot replace it.".into());
+    }
     timeout(
         Duration::from_secs(300),
         prepare(remote_command(&request.computer.ssh)?, &request),

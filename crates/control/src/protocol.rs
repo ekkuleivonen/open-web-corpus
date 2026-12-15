@@ -262,7 +262,9 @@ pub struct Problem {
     pub next: String,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Encode, Decode, serde::Serialize)]
+#[derive(
+    Clone, Debug, Default, PartialEq, Eq, Encode, Decode, serde::Serialize, serde::Deserialize,
+)]
 pub struct Contribution {
     #[n(0)]
     pub roles: Vec<String>,
