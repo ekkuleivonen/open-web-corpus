@@ -187,22 +187,28 @@ class OriginalResponse(WorldTest):
             self.assertLess(time.monotonic(), deadline, "No archive contribution")
             time.sleep(0.5)
         self.world.owc(fetcher, "crawl", "http://size.test/terms", "--limit", "1")
+        archived = [e["capture_id"] for e in self.world.events_on(fetcher)
+                    if e["what"] == "archive" and e["outcome"] == "confirmed"]
+        self.assertEqual(len(archived), 1)
         self.world.owc(fetcher, "peer", "stop")
         self.world.cut([archive], without_server=[archive])
         requests = self.world.requests()
         self.assertEqual(len(requests), 1)
-        query = "SELECT c.peer, d.text FROM captures c JOIN dom d USING (capture_id) WHERE d.name = 'h2'"
+        query = "SELECT c.capture_id, c.peer, d.text FROM captures c JOIN dom d USING (capture_id) WHERE d.name = 'h2'"
         self.index_check(archive, "pending")
         self.isolated(archive, query)
         self.world.owc(archive, "peer", "stop")
         run("docker", "exec", self.world.container(archive), "rm", f"{root}/contribution.json")
         self.world.owc(archive, "peer", "start")
         self.index_check(archive, "complete")
+        repaired = [e["capture_id"] for e in self.world.events_on(archive)
+                    if e["what"] == "index_repair" and e["outcome"] == "accepted"]
+        self.assertEqual(repaired, archived)
         self.isolated(archive, query)
         self.world.mend()
         self.world.owc(fetcher, "peer", "start")
         rows = self.published(archive, query)
-        self.assertEqual([r.split() for r in rows], [[peer["peerId"], "Cancellation"]])
+        self.assertEqual([r.split() for r in rows], [[archived[0], peer["peerId"], "Cancellation"]])
         self.assertEqual(self.world.requests(), requests)
 
     def check_response(self, url, metadata, request, response):

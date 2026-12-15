@@ -416,6 +416,7 @@ fn check_archive(
 
 fn write_outcome(peer: EndpointAddr, result: WriteResult) -> Archive {
     match result {
+        WriteResult::Busy => Archive::Failed("archive peer busy".into()),
         WriteResult::Confirmed => Archive::Confirmed(peer.id),
         WriteResult::Failed(reason) => Archive::Failed(reason.into()),
         WriteResult::Unconfirmed => Archive::Unconfirmed(peer),

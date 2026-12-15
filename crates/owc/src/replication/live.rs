@@ -102,6 +102,9 @@ fn report(
         line = line.text("peer", peer);
     }
     logs.write(match outcome {
+        WriteResult::Busy => line
+            .text("outcome", "pending")
+            .text("problem", "index writer busy"),
         WriteResult::Confirmed => line.text("outcome", "accepted"),
         WriteResult::Unconfirmed => line.text("outcome", "unconfirmed"),
         WriteResult::Failed(problem) => line.text("outcome", "pending").text("problem", problem),
@@ -200,7 +203,9 @@ pub(super) fn accept(
     let Ok(rows) = plan.prepare() else {
         return Ok(Reply::Refused);
     };
-    let _commit = yield_to.map(|live| live.try_lock()).transpose()?;
+    let Ok(_commit) = yield_to.map(|live| live.try_lock()).transpose() else {
+        return Ok(Reply::Busy);
+    };
     writer.with_store(|store| {
         if !space.fits_capture(dir, INDEX) {
             return Ok(Reply::Refused);
@@ -430,6 +435,7 @@ impl Replication {
                         });
                         match awaiting_receipt(placement.source.logs(), capture, id, saving).await {
                             Ok(Ok(Reply::Accepted(_))) => WriteResult::Confirmed,
+                            Ok(Ok(Reply::Busy)) => WriteResult::Busy,
                             Err(_) | Ok(Err(_)) => WriteResult::Unconfirmed,
                             _ => WriteResult::Failed("local writer refused the capture"),
                         }

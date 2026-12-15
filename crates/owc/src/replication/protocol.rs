@@ -107,6 +107,7 @@ pub(super) enum Reply {
     Accepted([u8; 32]),
     Missing,
     Busy,
+    Claimed(u64),
     Refused,
 }
 

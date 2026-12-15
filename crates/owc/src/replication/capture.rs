@@ -298,6 +298,13 @@ impl Replication {
                 self.reliable.lock().unwrap().insert(id);
                 WriteResult::Confirmed
             }
+            (
+                Some(Delivery {
+                    source: Source::Sealed,
+                    ..
+                }),
+                Ok(Ok(Reply::Busy)),
+            ) => WriteResult::Busy,
             (_, Ok(Ok(Reply::Refused))) => WriteResult::Failed("receiver rejected the capture"),
             _ => WriteResult::Unconfirmed,
         }

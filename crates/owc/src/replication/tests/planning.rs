@@ -198,7 +198,7 @@ async fn parsed_replicas_give_choices_but_overlapping_captures_are_distinct_work
         )
         .await?;
     assert!(answers[0].ready && answers[1].ready);
-    assert!(!answers[2].ready && !answers[2].unresolved);
+    assert!(!answers[2].ready && answers[2].unresolved.is_none());
     assert_eq!(answers[2].writers.len(), 2);
     reader
         .service

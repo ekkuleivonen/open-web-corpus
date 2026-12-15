@@ -759,11 +759,13 @@ pub(super) struct WriterHeads {
     roots: Servers,
     all: BTreeMap<Hash, ParsedSource>,
     local: BTreeMap<Hash, LocalSource>,
-    expired: BTreeMap<Hash, Root>,
+    expired: Option<BTreeMap<Hash, Root>>,
     budget: usize,
 }
 
 impl WriterHeads {
+    const REFRESH_MS: [u64; 6] = [0, 50, 100, 200, 400, 800];
+
     pub(super) async fn discover(
         &self,
         peer: &Replication,
@@ -772,7 +774,7 @@ impl WriterHeads {
     ) -> Result<(Vec<(String, EndpointAddr)>, Vec<EndpointAddr>), &'static str> {
         let mut heads = self;
         let mut refreshed;
-        let mut delays = [0, 50, 100, 200, 400, 800].into_iter();
+        let mut delays = Self::REFRESH_MS.into_iter();
         loop {
             let changed = match heads.writers(peer, url).await {
                 Ok(writers) => return Ok((writers, heads.indexes.clone())),
@@ -798,14 +800,18 @@ impl WriterHeads {
                 tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
             }
             let fresh = peer
-                .read_heads(site, self.roots.clone(), false, remaining)
+                .read_heads(site, self.roots.clone(), self.expired.is_some(), remaining)
                 .await
                 .map_err(|_| "fresh parsed head unavailable")?;
             let head = fresh
                 .all
                 .get(&changed.source)
                 .ok_or("missing parsed source after refresh")?;
-            if head.root != self.all[&changed.source].root || delays.len() == 0 {
+            let prior = &self.all[&changed.source].root;
+            if head.root.site != prior.site || !head.root.revision.covers(prior.revision) {
+                return Err("inconsistent parsed source after refresh");
+            }
+            if head.root != *prior || delays.len() == 0 {
                 return Ok(fresh);
             }
             remaining = fresh.budget;
@@ -927,7 +933,7 @@ impl Replication {
         Ok(WriterHeads {
             indexes,
             roots: lookup.roots,
-            expired: lookup.expired.unwrap_or_default(),
+            expired: lookup.expired,
             local,
             all,
             budget: lookup.budget,

@@ -10,6 +10,7 @@ pub type Pending<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WriteResult {
+    Busy,
     Confirmed,
     Failed(&'static str),
     Unconfirmed,
