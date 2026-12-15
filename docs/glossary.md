@@ -28,6 +28,8 @@
 
 **Fleet binding** — A fleet signature linking a network ID and peer ID to the fleet ID. The peer also signs this binding. Other peers can check the **signed fleet binding** even when the peer is offline.
 
+**Admission** — Both peers checking network membership and signed fleet bindings before allowing a new Iroh Gossip connection. An **approval** is short-lived permission for one such connection to or from one peer ID in this network.
+
 **Known peer** — A peer whose signed fleet binding has been checked, not necessarily a current neighbour.
 
 **Removal** — A signed decision by a fleet to stop accepting one of its peer IDs in the network. It doesn’t change which fleet made past captures or invalidate the fleet secret.

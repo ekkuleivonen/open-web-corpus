@@ -559,8 +559,10 @@ async fn a_cached_route_does_not_override_admission_and_an_isolated_peer_retries
     struct Attempts(tokio::sync::mpsc::UnboundedSender<EndpointId>);
 
     impl EndpointHooks for Attempts {
-        async fn before_connect(&self, addr: &EndpointAddr, _: &[u8]) -> BeforeConnectOutcome {
-            let _ = self.0.send(addr.id);
+        async fn before_connect(&self, addr: &EndpointAddr, alpn: &[u8]) -> BeforeConnectOutcome {
+            if alpn == GOSSIP_ALPN {
+                let _ = self.0.send(addr.id);
+            }
             BeforeConnectOutcome::Accept
         }
     }
@@ -643,6 +645,8 @@ async fn removing_a_peer_closes_live_connections_and_rejects_new_ones_after_rest
     let id = endpoint.id();
     let addr = first.router.endpoint().addr();
     let gossip = endpoint.connect(addr.clone(), GOSSIP_ALPN).await?;
+    assert_eq!(gossip.stats().frame_tx.stream, 0);
+    assert_eq!(gossip.stats().frame_rx.stream, 0);
     let archive = endpoint.connect(addr, replication::ALPN).await?;
     let rejected = async |conn: Connection| {
         let reason = timeout(Duration::from_secs(3), conn.closed())
@@ -712,11 +716,11 @@ async fn the_network_secret_alone_does_not_admit_a_gossip_connection() -> anyhow
         .unwrap();
     let unbound = Endpoint::bind(presets::Minimal).await?;
     let conn = unbound
-        .connect(peer.router.endpoint().addr(), GOSSIP_ALPN)
+        .connect(peer.router.endpoint().addr(), replication::ALPN)
         .await?;
     let (mut out, mut input) = conn.open_bi().await?;
     let mut session = [0; 32];
-    conn.export_keying_material(&mut session, GOSSIP_ALPN, b"network membership")
+    conn.export_keying_material(&mut session, replication::ALPN, b"network membership")
         .unwrap();
     let mut mac = blake3::Hasher::new_keyed(&key);
     out.write_all(mac.update(&session).update(&[1]).finalize().as_bytes())
@@ -725,11 +729,17 @@ async fn the_network_secret_alone_does_not_admit_a_gossip_connection() -> anyhow
     let stolen = serde_json::to_vec(&peer.replication.fleets.own)?;
     out.write_all(&(stolen.len() as u16).to_be_bytes()).await?;
     out.write_all(&stolen).await?;
+    out.finish()?;
+    timeout(Duration::from_secs(3), conn.closed()).await?;
+    let conn = unbound
+        .connect(peer.router.endpoint().addr(), GOSSIP_ALPN)
+        .await?;
     let reason = timeout(Duration::from_secs(3), conn.closed()).await?;
     assert!(
-        matches!(&reason, ConnectionError::ApplicationClosed(close) if close.reason == b"invalid network or fleet binding"[..]),
+        matches!(&reason, ConnectionError::ApplicationClosed(close) if close.reason == b"invalid gossip approval"[..]),
         "{reason:?}"
     );
     assert_eq!(peer.status(0).fleet_ids.len(), 1);
+    assert!(peer.status(0).neighbours.is_empty());
     Ok(())
 }

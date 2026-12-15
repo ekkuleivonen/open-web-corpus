@@ -202,18 +202,17 @@ impl Discovery {
     pub async fn start(dir: &Path, network: Network, key: SecretKey) -> Result<Self, String> {
         let fleets = Fleets::open(dir, network.network_id(), &key).map_err(|e| e.to_string())?;
         let direct_only = std::env::var("OWC_DIRECT_ONLY").as_deref() == Ok("1");
+        let admission = Admission::default();
         let endpoint = bind(dir, || {
             let builder = if direct_only {
                 Endpoint::builder(presets::Minimal)
             } else {
                 Endpoint::builder(presets::N0)
             };
-            builder
-                .hooks(Admission(fleets.clone(), network.membership_key()))
-                .secret_key(key.clone())
+            builder.hooks(admission.clone()).secret_key(key.clone())
         })
         .await?;
-        Self::run(dir, network, endpoint, fleets)
+        Self::run(dir, network, endpoint, fleets, admission)
     }
 
     #[cfg(test)]
@@ -228,13 +227,14 @@ impl Discovery {
             owc_keys::create(dir, &owc_keys::FleetSecret::generate(network.network_id())).unwrap()
         };
         let fleets = Fleets::open(dir, network.network_id(), &key).unwrap();
+        let admission = Admission::default();
         let endpoint = builder
             .secret_key(key)
-            .hooks(Admission(fleets.clone(), network.membership_key()))
+            .hooks(admission.clone())
             .bind()
             .await
             .unwrap();
-        Self::run(dir, network, endpoint, fleets)
+        Self::run(dir, network, endpoint, fleets, admission)
     }
 
     fn run(
@@ -242,11 +242,13 @@ impl Discovery {
         network: Network,
         endpoint: Endpoint,
         fleets: Arc<Fleets>,
+        admission: Admission,
     ) -> Result<Self, String> {
         let replication = Arc::new(
             Replication::open(dir, &network, endpoint.clone(), fleets)
                 .map_err(|e| e.to_string())?,
         );
+        admission.attach(&replication);
         let limits = Limits::read(dir);
         if let Err(error) = &limits {
             eprintln!("owc: {error}; no roles enabled");
@@ -402,6 +404,8 @@ impl Discovery {
             self.gossip.subscribe(topic, bootstrap.clone()).await
         };
         let mut events = subscribe().await?;
+        let mut deliveries = tokio::task::JoinSet::new();
+        let mut sharing = BTreeMap::<_, tokio::task::AbortHandle>::new();
         let countries = endpoint.watch_addr().stream().then(|addr| {
             let dir = dir.to_owned();
             async move {
@@ -417,6 +421,19 @@ impl Discovery {
         let mut refresh = next_refresh();
         loop {
             tokio::select! {
+                Some(result) = deliveries.join_next() => {
+                    if let Err(error) = result && error.is_panic()
+                        && let Some((&id, task)) = sharing.iter_mut().find(|(_, task)| task.id() == error.id())
+                    {
+                        eprintln!("owc: fleet updates to {id} stopped unexpectedly; retrying");
+                        let replication = self.replication.clone();
+                        *task = deliveries.spawn(async move {
+                            tokio::time::sleep(Duration::from_secs(1)).await;
+                            replication.share_fleets(id).await;
+                        });
+                    }
+                    continue;
+                }
                 event = events.next() => {
                     let Some(event) = event else { return Ok(()) };
                     match event? {
@@ -424,14 +441,17 @@ impl Discovery {
                             if fleets.removed(id) || fleets.fleet_id(id).is_none() {
                                 continue;
                             }
-                            if let Err(e) = Replication::mark_shared(dir) {
-                                eprintln!("owc: recording network membership: {e}");
-                            }
                             let mut peers = self.neighbours();
                             peers.recommended.remove(&id);
                             peers.direct.entry(id).or_default();
+                            sharing.entry(id).or_insert_with(|| {
+                                deliveries.spawn(self.replication.clone().share_fleets(id))
+                            });
                         }
                         Event::NeighborDown(id) => {
+                            if let Some(task) = sharing.remove(&id) {
+                                task.abort();
+                            }
                             self.neighbours().direct.remove(&id);
                             self.replication.changed.notify_one();
                             self.refresh_contacts(dir).await;
@@ -450,6 +470,8 @@ impl Discovery {
                             continue;
                         }
                         Event::Lagged => {
+                            deliveries.abort_all();
+                            sharing.clear();
                             self.neighbours().direct.clear();
                             self.replication.changed.notify_one();
                             events = subscribe().await?;
@@ -463,6 +485,13 @@ impl Discovery {
                         let mut peers = self.neighbours();
                         peers.direct.retain(|id, _| !fleets.removed(*id));
                         peers.recommended.retain(|id, _| !fleets.removed(*id));
+                        sharing.retain(|id, task| {
+                            if peers.direct(id) {
+                                return true;
+                            }
+                            task.abort();
+                            false
+                        });
                     }
                     self.replication.changed.notify_one();
                     self.refresh_contacts(dir).await;

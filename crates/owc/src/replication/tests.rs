@@ -39,8 +39,9 @@ impl Peer {
 
     async fn open(network: &Network, lookup: &MemoryLookup, dir: TempDir, key: SecretKey) -> Self {
         let fleets = fleet::Fleets::fixture(dir.path(), network, &key);
+        let admission = fleet::Admission::default();
         let endpoint = Endpoint::builder(presets::Minimal)
-            .hooks(fleet::Admission(fleets.clone(), network.membership_key()))
+            .hooks(admission.clone())
             .clear_ip_transports()
             .bind_addr("127.0.0.1:0")
             .unwrap()
@@ -52,6 +53,7 @@ impl Peer {
         lookup.add_endpoint_info(endpoint.addr());
         let service =
             Arc::new(Replication::open(dir.path(), network, endpoint.clone(), fleets).unwrap());
+        admission.attach(&service);
         let router = Router::builder(endpoint)
             .accept(ALPN, service.clone())
             .accept(management::ALPN, management::Management(service.clone()))
