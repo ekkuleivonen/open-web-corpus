@@ -16,9 +16,13 @@
 
 **Peer ID** — The public key of one peer. Each new peer gets a separate private key, the **peer key**.
 
-**Fleet binding** — A fleet signature linking a network ID and peer ID to the fleet ID. A peer also signs its binding so other peers can check it even when it’s offline.
+**Fleet binding** — A fleet signature linking a network ID and peer ID to the fleet ID. The peer also signs this binding. Other peers can check the **signed fleet binding** even when the peer is offline.
+
+**Known peer** — A peer whose signed fleet binding has been checked, not necessarily a current neighbour.
 
 **Removal** — A signed decision by a fleet to stop accepting one of its peer IDs in the network. It doesn’t remove past contributions or invalidate the fleet secret.
+
+**Fleet update** — A signed fleet binding, together with the removal if the fleet has removed that peer ID.
 
 **Starter** — The peer that started a crawl. The crawl belongs to its fleet.
 
