@@ -8,7 +8,7 @@
 
 **IP country** — A country estimated from the peer’s public direct IP addresses, when they agree. It need not be where a person lives or where a capture was made.
 
-**OWC usage** — CPU time and resident memory of the peer process over a measured period, and the bytes OWC has stored. **Additional storage** is how much more storage the peer contributes.
+**OWC usage** — CPU time and resident memory of the peer process over a measured period, and the bytes OWC has stored. CPU and memory exclude separate parser processes. **Additional storage** is how much more storage the peer contributes.
 
 **Fleet** — One or more peers you manage within a single network. You have a separate fleet in each network. Every peer belongs to one fleet and shares its fleet secret.
 

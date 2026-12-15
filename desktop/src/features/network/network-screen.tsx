@@ -68,9 +68,9 @@ function Overview({ view }: { view: NetworkView }) {
             {reports.length ? `${statement(reports)} reported in the last 6 hours` : "No reports from the last 6 hours yet"}
           </h2>
           <p className={note} role="status">
-            {!view.neighbours && "Disconnected from other peers. "}
+            {!view.neighbours && "Looking for other peers. "}
             {view.catching_up && "Catching up or at the report limit. "}
-            This view may be incomplete. Reporting doesn’t mean a peer is online or ready to fetch.
+            These figures are self-reported and may be incomplete. Reporting doesn’t mean a peer is online or ready to fetch.
           </p>
           <dl className="grid grid-cols-2 gap-4 @2xl:grid-cols-4">
             <div>
@@ -202,7 +202,7 @@ function Usage({ reports }: { reports: Report[] }) {
   const { cpu, memory, stored } = usage(reports);
   return <section className="space-y-2 border-b pb-4">
     <h3 className={heading}>OWC usage</h3>
-    <p className={note}>Each peer measures for about 3 hours or less. CPU and memory use only periods with matching contributions. These estimates aren’t reservations or simultaneous readings.</p>
+    <p className={note}>CPU and memory cover the peer process, not separate parser processes. Each peer reports up to about 3 hours of readings with matching contributions.</p>
     {([ ["cpu_millicores", cpu], ["memory_bytes", memory] ] as const).map(([field, values]) => (
       <div key={field} className="flex flex-wrap items-baseline justify-between gap-x-3">
         <p><strong>{names[field]}</strong> · {amount(field, values.used)} used on average · {amount(field, values.contributed)} contributed

@@ -130,7 +130,7 @@ test("Network opens and refreshes locally; native keyboard choices filter one ne
   answer = { connected_peer: "d", neighbours: false, reports: [{ ...reports[3], usage: { cpu: null, memory: null, stored_bytes: 0 } }] };
   await render();
   await act(async () => release({ connected_peer: "a", reports }));
-  assert.match(text(), /1 peer from 1 fleet reported.*Disconnected from other peers.*No known IP countries.*Utilisation unknown.*Not measured yet/);
+  assert.match(text(), /1 peer from 1 fleet reported.*Looking for other peers.*No known IP countries.*Utilisation unknown.*Not measured yet/);
   assert.doesNotMatch(text(), /Finland · 1|16 cores|4 peers from 3 fleets/);
   assert.deepEqual(calls.at(-1), scope);
   assert.equal(calls.length, 4);
