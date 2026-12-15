@@ -470,7 +470,7 @@ impl Store {
             open: None,
             newest: None,
             writable: false,
-            latest: checkpoint.and_then(|head| head.latest),
+            latest: checkpoint.as_ref().and_then(|head| head.latest),
         };
         for entry in fs::read_dir(&dir)? {
             let entry = entry?;
@@ -495,10 +495,23 @@ impl Store {
                 fs::remove_dir_all(path)?;
             }
         }
+        let mut rebuild =
+            (parsed(part) && next > 1 && state.inputs.is_none()).then(Builder::default);
+        if let Some(inputs) = &mut rebuild {
+            for archive in archives.iter().filter(|a| a.length.is_none()) {
+                let mut records = Records::open(part, archive, Bodies::None)?;
+                while let Some(row) = records.read()? {
+                    inputs.record(part, &row.record, row.capture_id);
+                }
+            }
+        }
         if let Some(archive) = open {
             let mut records = Records::open(part, archive, Bodies::All)?;
             let mut seen = HashSet::new();
             while let Some(stored) = records.read()? {
+                if let Some(inputs) = &mut rebuild {
+                    inputs.record(part, &stored.record, stored.capture_id);
+                }
                 if !seen.insert(stored.capture_id) {
                     return Err(corrupt(format!(
                         "{part} holds capture {} twice",
@@ -515,6 +528,12 @@ impl Store {
                 first: archive.name.first,
                 hash: records.cursor.hash,
             });
+        }
+        if let Some(inputs) = rebuild {
+            let mut head = checkpoint.ok_or_else(|| corrupt("missing checkpoint".into()))?;
+            state.inputs = Some(inputs.finish());
+            head.inputs.clone_from(&state.inputs);
+            head.publish(&dir)?;
         }
         Ok(state)
     }
@@ -788,19 +807,8 @@ impl Store {
         if parsed(part) {
             let mut inputs = match &state.inputs {
                 Some(previous) if previous.count == state.next - 1 => previous.resume()?,
-                Some(_) => return Err(corrupt("wrong committed capture count".into())),
-                None => {
-                    let mut builder = Builder::default();
-                    if state.next > 1 {
-                        for archive in archives_in(&dir)? {
-                            let mut records = Records::open(part, &archive, Bodies::None)?;
-                            while let Some(row) = records.read()? {
-                                builder.record(part, &row.record, row.capture_id);
-                            }
-                        }
-                    }
-                    builder
-                }
+                None if state.next == 1 => Builder::default(),
+                _ => return Err(corrupt("wrong committed capture count".into())),
             };
             inputs.record(part, &signed.record, meta.capture_id);
             state.inputs = Some(inputs.finish());
@@ -1121,6 +1129,37 @@ fn a_full_disk_stops_recording_before_the_next_capture_is_confirmed() {
             .sequence,
         2
     );
+}
+
+#[cfg(test)]
+#[test]
+fn reopening_an_old_part_rebuilds_committed_inputs_once_across_sealed_and_open_offsets()
+-> io::Result<()> {
+    let dir = crate::test_peer::folder()?;
+    let mut store = Store::open(dir.path())?;
+    let part = Part::whole_site("example.com");
+    let root = store.part_dir(&part);
+    let mut sizes = Vec::new();
+    for n in 1..=2 {
+        let capture = store.prepare(
+            CaptureRecord::new("https://example.com/", n, "1p1"),
+            None,
+            None,
+        )?;
+        sizes.push(store.keep_rows(&part, &capture)?.input_bytes);
+        if n == 1 {
+            store.finish_index(&part)?;
+        }
+    }
+    assert_eq!(sizes[0], sizes[1] + fingerprint::INPUT_BYTES);
+    drop(store);
+    let mut old = Checkpoint::read(&root)?.unwrap();
+    let expected = old.inputs.take().unwrap();
+    old.publish(&root)?;
+    let restored = Store::open(dir.path())?;
+    assert_eq!(restored.records(&part)?.len(), 2);
+    assert_eq!(Checkpoint::read(&root)?.unwrap().inputs, Some(expected));
+    Ok(())
 }
 
 #[cfg(test)]
