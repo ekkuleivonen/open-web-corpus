@@ -49,7 +49,7 @@ export type TableInfo = {
 export type Value = string | number | boolean | null;
 
 export type QueryResult = {
-  localIndexPending: boolean | null;
+  coverage: string;
   columns: string[];
   rows: Value[][];
   elapsedMs: number;

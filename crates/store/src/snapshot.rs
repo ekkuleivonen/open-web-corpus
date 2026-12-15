@@ -1,9 +1,12 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
 use std::path::Path;
+use std::sync::Arc;
+use std::time::Instant;
 
 use crate::parsed::{Index, ParsedRange, Published};
 use crate::part::Part;
+use crate::readers::{FilePin, ReaderGuard};
 use crate::rows_folder::legacy_folder;
 use crate::segment::{Archive, archives_in};
 use crate::store::{corrupt, parts_on_disk};
@@ -63,37 +66,107 @@ fn coverage(dir: &Path, part: &Part, index: &Index) -> io::Result<Vec<DocumentsO
     Ok(archives)
 }
 
-pub fn parsed_outcomes(
-    dir: &Path,
-    part: &Part,
-    ids: &[[u8; 32]],
-    expected: Option<([u8; 32], u64)>,
-) -> io::Result<HashMap<[u8; 32], bool>> {
-    let mut found = HashMap::new();
-    if expected.is_none()
-        && !dir.join("parts").join(part.dir()).try_exists()?
-        && !dir.join("index/parsed").join(part.dir()).try_exists()?
-    {
-        return Ok(found);
+pub struct ReadView {
+    index: Index,
+    part: Part,
+    archives: Vec<DocumentsOf>,
+    pin: Option<Arc<FilePin>>,
+}
+
+impl ReadView {
+    pub fn open(
+        dir: &Path,
+        part: Part,
+        guard: Option<&ReaderGuard>,
+    ) -> io::Result<(Published, Self)> {
+        let index = Index::load(dir, &part)?;
+        let archives = coverage(dir, &part, &index)?;
+        let committed = archives.last().map_or(0, |a| a.archive.name.last);
+        let ready = archives.iter().map(DocumentsOf::count).sum();
+        let view = index.published(dir, &part, committed, ready)?;
+        let pin = guard.map(|reader| {
+            let mut paths = Vec::new();
+            for range in &index.ranges {
+                paths.extend(range.pieces.iter().map(|p| p.folder(&index.root)));
+                if let Some(streams) = &range.streams {
+                    let folder = streams.folder(&index.root);
+                    paths.extend(streams.files.iter().map(|f| f.path(&folder)));
+                    paths.push(folder);
+                }
+            }
+            reader.pin(paths)
+        });
+        Ok((
+            view,
+            Self {
+                index,
+                part,
+                archives,
+                pin,
+            },
+        ))
     }
-    let index = Index::load(dir, part)?;
-    let archives = coverage(dir, part, &index)?;
-    let committed = archives.last().map_or(0, |a| a.archive.name.last);
-    let ready = archives.iter().map(DocumentsOf::count).sum();
-    let view = index.published(dir, part, committed, ready)?;
-    if expected.is_some_and(|e| e != (view.manifest, committed)) {
-        return Err(corrupt("stale parsed view".into()));
+
+    pub fn check(&self) -> io::Result<()> {
+        for range in &self.index.ranges {
+            range.check_files(&self.index.root)?;
+        }
+        Ok(())
     }
-    let wanted = ids.iter().copied().collect::<HashSet<_>>();
-    index.outcomes(&wanted, &mut found)?;
-    for of in archives.into_iter().filter(|a| !a.ready()) {
-        let mut records = crate::Records::open(part, &of.archive, crate::Bodies::None)?;
-        while let Some(record) = records.read()? {
-            if record.sequence > of.through && wanted.contains(&record.capture_id) {
-                found.insert(record.capture_id, false);
+
+    pub fn ready_files(&self, guard: &ReaderGuard, deadline: Instant) -> io::Result<PartFiles> {
+        if let Some(pin) = &self.pin {
+            guard.retain(pin.clone());
+        }
+        if self.archives.iter().any(|a| !a.ready()) {
+            guard.readers().check_rows().map_err(io::Error::other)?;
+        }
+        let mut archives = self.archives.clone();
+        archives.retain(|a| a.count() != 0);
+        for of in archives.iter_mut().filter(|a| !a.ready()) {
+            of.archive = of.archive.prefix(&self.part, of.through, deadline)?;
+        }
+        files(self.part.clone(), &self.index, archives)
+    }
+
+    pub fn each_input(
+        &self,
+        deadline: Option<Instant>,
+        mut take: impl FnMut([u8; 32], bool) -> io::Result<()>,
+    ) -> io::Result<()> {
+        self.index.each_id(|id| take(id, true))?;
+        for of in self.archives.iter().filter(|a| !a.ready()) {
+            let mut records = crate::Records::open(&self.part, &of.archive, crate::Bodies::None)?;
+            while let Some(record) = records.read_before(deadline)? {
+                if record.sequence > of.through {
+                    take(record.capture_id, false)?;
+                }
             }
         }
+        Ok(())
     }
+}
+
+pub fn parsed_outcomes(
+    dir: &Path,
+    part: Part,
+    ids: &[[u8; 32]],
+) -> io::Result<HashMap<[u8; 32], bool>> {
+    if !dir.join("parts").join(part.dir()).try_exists()?
+        && !dir.join("index/parsed").join(part.dir()).try_exists()?
+    {
+        return Ok(HashMap::new());
+    }
+    let mut found = HashMap::new();
+    let wanted = ids.iter().copied().collect::<HashSet<_>>();
+    ReadView::open(dir, part, None)?
+        .1
+        .each_input(None, |id, ready| {
+            if wanted.contains(&id) {
+                found.insert(id, ready);
+            }
+            Ok(())
+        })?;
     Ok(found)
 }
 
@@ -102,14 +175,11 @@ pub fn published_part(
     part: &Part,
     check: impl Fn(&ParsedRange) -> bool,
 ) -> io::Result<Option<Published>> {
-    let index = Index::load(dir, part)?;
-    let archives = coverage(dir, part, &index)?;
-    let committed = archives.last().map_or(0, |a| a.archive.name.last);
-    if committed == 0 {
+    let (view, read) = ReadView::open(dir, part.clone(), None)?;
+    if view.committed == 0 {
         return Ok(None);
     }
-    let ready = archives.iter().map(DocumentsOf::count).sum();
-    let view = index.published(dir, part, committed, ready)?;
+    let index = read.index;
     for (range, description) in index
         .ranges
         .iter()
@@ -124,21 +194,17 @@ pub fn published_part(
 }
 
 pub fn snapshot_part(dir: &Path, part: Part) -> io::Result<(Published, PartFiles)> {
-    let index = Index::load(dir, &part)?;
-    let archives = coverage(dir, &part, &index)?;
-    let committed = archives.last().map_or(0, |a| a.archive.name.last);
-    let ready = archives.iter().map(DocumentsOf::count).sum();
-    let view = index.published(dir, &part, committed, ready)?;
-    Ok((view, files(part, index, archives)?))
+    let (view, read) = ReadView::open(dir, part, None)?;
+    Ok((view, files(read.part, &read.index, read.archives)?))
 }
 
-fn files(part: Part, index: Index, mut archives: Vec<DocumentsOf>) -> io::Result<PartFiles> {
+fn files(part: Part, index: &Index, mut archives: Vec<DocumentsOf>) -> io::Result<PartFiles> {
     let mut by_archive = BTreeMap::<u64, Vec<RowsFile>>::new();
     let mut ranges = Vec::new();
     let mut parsed_bytes = 0;
-    for range in index.ranges {
+    for range in &index.ranges {
         let mut files = Vec::new();
-        for piece in range.pieces {
+        for piece in &range.pieces {
             let sources = piece.files(&index.root)?;
             parsed_bytes += piece.bytes;
             by_archive.entry(piece.archive).or_default().extend(
@@ -149,13 +215,13 @@ fn files(part: Part, index: Index, mut archives: Vec<DocumentsOf>) -> io::Result
             );
             files.extend(sources);
         }
-        if let Some(streams) = range.streams {
+        if let Some(streams) = &range.streams {
             let folder = streams.folder(&index.root);
-            for file in streams.files {
+            for file in &streams.files {
                 let source = file.snapshot(&folder)?;
                 parsed_bytes += source.bytes;
                 let mut offset = 0;
-                for (archive, count) in file.documents {
+                for &(archive, count) in &file.documents {
                     let mut slice = source.clone();
                     slice.slice = Some((offset, count));
                     by_archive.entry(archive).or_default().push(slice);
@@ -201,7 +267,7 @@ pub fn snapshot(dir: &Path) -> io::Result<Vec<PartFiles>> {
     for part in parts_on_disk(dir)? {
         let index = Index::load(dir, &part)?;
         let archives = coverage(dir, &part, &index)?;
-        parts.push(files(part, index, archives)?);
+        parts.push(files(part, &index, archives)?);
     }
     for folder in crate::sealed::folders(dir, false)? {
         let catalog = crate::sealed::Catalog::read(&folder)?;

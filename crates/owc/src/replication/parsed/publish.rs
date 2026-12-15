@@ -1,4 +1,5 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use anyhow::{Result, ensure};
@@ -7,33 +8,62 @@ use iroh_blobs::Hash;
 use owc_store::Part;
 use tokio::time::{Instant, MissedTickBehavior, interval};
 
-use super::super::protocol::MAX_METADATA;
+use super::super::protocol::{HANDSHAKE, MAX_METADATA};
 use super::{
-    Directory, INDEX_COPIES, Limits, Operation, Replication, Reply, SQL, Servers, Tree, Update,
-    heads,
+    Directory, INDEX_COPIES, Limits, LocalSource, Operation, Replication, Reply, SQL, Servers,
+    Update, coverage::Snapshot, heads,
 };
 
 const REFRESH: Duration = Duration::from_secs(1200);
 const BATCH: usize = 32;
+const DISCOVERY: Duration = HANDSHAKE.saturating_mul(2);
 
-#[derive(Clone)]
-pub(in crate::replication) struct LocalSource {
-    pub part: Part,
-    pub version: Hash,
-    pub manifest: [u8; 32],
-    pub committed: u64,
-    pub replica: bool,
+#[derive(Default)]
+pub(in crate::replication) struct Versions {
+    current: Option<(Hash, LocalSource, Instant)>,
+    previous: VecDeque<(Hash, LocalSource, Instant)>,
+    pinned: BTreeMap<Hash, Weak<Snapshot>>,
 }
 
-impl LocalSource {
-    pub(super) fn of(tree: &Tree) -> Self {
-        Self {
-            part: tree.part.clone(),
-            version: tree.root.version(),
-            manifest: tree.manifest,
-            committed: tree.root.revision.committed,
-            replica: tree.seal.is_some(),
+impl Versions {
+    fn publish(&mut self, version: Hash, tree: LocalSource) {
+        self.expire();
+        let now = Instant::now();
+        if let Some((prior, old, _)) = self.current.replace((version, tree, now))
+            && prior != version
+            && old.seal.is_none()
+        {
+            self.previous.push_front((prior, old, now));
+            self.previous.truncate(DISCOVERY.as_secs() as usize);
         }
+    }
+
+    fn expire(&mut self) -> bool {
+        self.previous.retain(|(_, _, at)| at.elapsed() < DISCOVERY);
+        if self
+            .current
+            .as_ref()
+            .is_some_and(|(_, _, at)| at.elapsed() >= Duration::from_nanos(super::LEASE))
+        {
+            self.current = None;
+        }
+        self.pinned.retain(|_, w| w.strong_count() > 0);
+        self.current.is_some() || !self.previous.is_empty() || !self.pinned.is_empty()
+    }
+
+    pub(super) fn get(&mut self, version: Hash) -> Option<Arc<Snapshot>> {
+        self.expire();
+        if let Some(pin) = self.pinned.get(&version).and_then(Weak::upgrade) {
+            return Some(pin);
+        }
+        let (_, tree, _) = self
+            .current
+            .iter()
+            .chain(&self.previous)
+            .find(|(v, _, _)| *v == version)?;
+        let pin = Snapshot::new(tree.clone());
+        self.pinned.insert(version, Arc::downgrade(&pin));
+        Some(pin)
     }
 }
 
@@ -128,23 +158,18 @@ impl Publisher<'_> {
         Ok(())
     }
 
-    async fn publish(&mut self, tree: Tree) -> Result<()> {
+    async fn publish(&mut self, tree: LocalSource) -> Result<()> {
         let claim = self.peer.claim(&tree);
         let root = &tree.root;
         let version = root.version();
         let source = root.source;
-        self.peer
-            .sources
-            .lock()
-            .unwrap()
-            .insert(source, LocalSource::of(&tree));
-        for (edge, page) in tree.pages.into_values() {
+        for (edge, page) in tree.pages.values() {
             let slot = edge.slot;
             self.distribute(
                 slot.key(),
                 (source, slot.level, slot.position),
                 edge.digest,
-                Update::Page(slot, claim.issued, page),
+                Update::Page(slot, claim.issued, page.clone()),
             )
             .await?;
         }
@@ -160,6 +185,13 @@ impl Publisher<'_> {
             .iter()
             .flat_map(|s| heads(s))
             .collect::<BTreeSet<_>>();
+        self.peer
+            .sources
+            .lock()
+            .unwrap()
+            .entry(source)
+            .or_default()
+            .publish(version, tree);
         for key in keys {
             self.distribute(
                 key,
@@ -242,7 +274,7 @@ impl Replication {
         if self.shares_parts() {
             for source in due {
                 let result = match self.replica_tree(source).await {
-                    Ok(tree) => publisher.publish(tree).await,
+                    Ok(tree) => publisher.publish(Arc::new(tree)).await,
                     Err(e) => Err(e),
                 };
                 complete &= result.is_ok();
@@ -291,8 +323,16 @@ impl Replication {
         periodic.set_missed_tick_behavior(MissedTickBehavior::Skip);
         let mut known = Publications::default();
         let mut cleanup = Instant::now();
+        let mut sweep = Instant::now();
         loop {
             periodic.tick().await;
+            if sweep <= Instant::now() {
+                self.sources
+                    .lock()
+                    .unwrap()
+                    .retain(|_, versions| versions.expire());
+                sweep = Instant::now() + DISCOVERY;
+            }
             if cleanup <= Instant::now() {
                 if let Err(error) = self.expire_parsed().await {
                     eprintln!("owc: parsed index cleanup: {error:#}");

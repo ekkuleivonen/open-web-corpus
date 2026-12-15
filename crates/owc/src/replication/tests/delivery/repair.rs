@@ -230,14 +230,35 @@ async fn a_lost_receipt_an_expired_claim_and_a_late_fetcher_cannot_publish_twice
     tokio::time::advance(Duration::from_secs(31)).await;
     tokio::time::resume();
     let choices = Choices::default();
-    let (resumed, _) = tokio::join!(check(&replica, segment), submit(&a, &choices, &captures[1]));
-    let resumed = resumed?;
-    assert!(!resumed.complete && resumed.confirmed == 0);
+    let held = index.service.repair_write.lock().await;
+    let resumed = check(&replica, segment);
+    tokio::pin!(resumed);
+    tokio::select! {
+        result = &mut resumed => panic!("repair never tried the unassigned visit: {result:?}"),
+        result = timeout(Duration::from_secs(5), async {
+            while replica.service.attempts.lock().unwrap().is_empty() {
+                tokio::task::yield_now().await;
+            }
+        }) => result?,
+    }
     assert_eq!(
-        replica.service.payloads.lock().unwrap().len(),
-        resumed.accepted
+        submit(&a, &choices, &captures[1]).await,
+        (Some(other.id()), WriteResult::Confirmed)
     );
-    assert!(resumed.accepted <= 2);
+    drop(held);
+    let resumed = timeout(Duration::from_secs(5), resumed).await??;
+    assert!(!resumed.complete && resumed.confirmed == 0);
+    assert_eq!(replica.service.payloads.lock().unwrap().len(), 2);
+    assert_eq!(resumed.accepted, 1);
+    let stored = |writer: &CrawlStore| -> Result<Vec<_>> {
+        Ok(writer
+            .with_store(|s| s.records(&Part::whole_site("example.com")))?
+            .into_iter()
+            .map(|row| row.capture_id)
+            .collect())
+    };
+    assert_eq!(stored(&rows)?, [captures[0].id(), captures[2].id()]);
+    assert_eq!(stored(&spare)?, [captures[1].id()]);
     assert_eq!(
         index.service.builds.lock().unwrap()[&(PARSER_VERSION, segment.hash)].0,
         replica.id()

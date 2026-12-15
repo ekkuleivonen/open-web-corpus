@@ -759,7 +759,7 @@ async fn send_answer(
     readers: &Arc<Readers>,
 ) {
     let last = match send_rows(writer, peer, sql, readers).await {
-        Ok(pending) => Response::answer_done(pending),
+        Ok(status) => Response::answer_done(status),
         Err(Some(refusal)) => Response::error(ErrorCode::InvalidRequest, refusal),
         Err(None) => return,
     };
@@ -771,7 +771,7 @@ async fn send_rows(
     peer: &crate::replication::Replication,
     sql: Option<String>,
     readers: &Arc<Readers>,
-) -> Result<Option<bool>, Option<String>> {
+) -> Result<owc_control::QueryStatus, Option<String>> {
     let sql = sql.ok_or_else(|| "missing sql".to_owned())?;
     let limits = QueryLimits::of_this_machine()?;
     let deadline = tokio::time::Instant::now() + limits.time;
@@ -793,7 +793,7 @@ async fn send_rows(
     .await
     .unwrap_or_else(|_| Err(Some(limits.time_exceeded())));
     running.finish(&result);
-    result.map(|()| running.pending)
+    result.map(|()| running.status)
 }
 
 fn answer_frame(columns: &[String], rows: Vec<Vec<Value>>) -> Response {

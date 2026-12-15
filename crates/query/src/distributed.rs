@@ -28,18 +28,24 @@ use task::{Bound, Channels, Codec, Holders, SnapshotExec};
 pub use task::{Cost, MAX_MESSAGE, task_bytes};
 
 pub struct Question {
+    pub reads_collection: bool,
     plan: LogicalPlan,
     context: SessionContext,
 }
 
 pub async fn question(sql: &str, limits: QueryLimits) -> Result<Question, String> {
     let context = context_over(session(limits, 0)?, empty_tables()).await?;
-    let plan = context
+    let frame = context
         .sql_with_options(sql, only_questions())
         .await
-        .and_then(|f| f.into_optimized_plan())
         .map_err(|e| limits.said(&e))?;
-    Ok(Question { plan, context })
+    let reads_collection = scans_collection(frame.logical_plan());
+    let plan = frame.into_optimized_plan().map_err(|e| limits.said(&e))?;
+    Ok(Question {
+        reads_collection,
+        plan,
+        context,
+    })
 }
 
 fn direct_scan(plan: &LogicalPlan) -> bool {
@@ -102,6 +108,25 @@ fn counts_rows(plan: &LogicalPlan) -> bool {
         && matches!(f.params.args.as_slice(), [Expr::Literal(v,_)] if !v.is_null())
 }
 
+fn scans_collection(plan: &LogicalPlan) -> bool {
+    use datafusion::common::tree_node::TreeNodeRecursion::*;
+    let tables = empty_tables();
+    !matches!(
+        plan.apply_with_subqueries(|n| {
+            if let LogicalPlan::TableScan(scan) = n {
+                let name = scan.table_name.table();
+                if tables.iter().any(|(n, _)| *n == name)
+                    || super::VIEWS.iter().any(|(n, _)| *n == name)
+                {
+                    return Ok(Stop);
+                }
+            }
+            Ok(Continue)
+        }),
+        Ok(Continue)
+    )
+}
+
 impl Question {
     fn has_subquery(&self) -> bool {
         self.plan
@@ -128,22 +153,7 @@ impl Question {
     }
 
     pub fn needs_rows(&self) -> bool {
-        use datafusion::common::tree_node::TreeNodeRecursion::*;
-        let tables = empty_tables();
-        !matches!(
-            self.plan.apply_with_subqueries(|n| {
-                if let LogicalPlan::TableScan(scan) = n {
-                    let name = scan.table_name.table();
-                    if tables.iter().any(|(n, _)| *n == name)
-                        || super::VIEWS.iter().any(|(n, _)| *n == name)
-                    {
-                        return Ok(Stop);
-                    }
-                }
-                Ok(Continue)
-            }),
-            Ok(Continue)
-        )
+        scans_collection(&self.plan)
     }
 
     pub fn distribute(self) -> Result<Distributed, String> {

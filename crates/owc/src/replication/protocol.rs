@@ -20,6 +20,7 @@ pub(super) const TRANSFER: Duration = Duration::from_secs(3600);
 pub(super) enum Request {
     Routes,
     ParsedV1(Box<super::parsed::Operation>),
+    PinViews(Vec<(super::Hash, super::Hash)>),
     SqlV1(super::sql::Job),
     FindArchive(u64),
     Capture(usize, usize),
@@ -33,7 +34,7 @@ pub(super) enum Request {
     AnnounceRecord(Box<super::records::Notice>),
     ListRecords(super::records::List),
     CheckCrawls(Option<String>, Vec<super::parsed::Assignment>),
-    ReadMembers(String, super::Hash, u64),
+    ReadMembers(String, super::Hash, u64, u64),
     CheckRecord(Box<super::records::Signed>),
     KeepRecord(Box<super::records::Signed>, Statements),
     Check(Segment),
@@ -54,7 +55,7 @@ pub(super) enum Reply {
         limited: bool,
     },
     Records(Vec<super::records::Notice>, bool),
-    CrawlCoverage(super::Hash, bool),
+    CrawlCoverage(super::Hash, Option<u64>),
     Members(Vec<super::Hash>),
     NewerRecord(Box<super::records::Signed>),
     Stale,
@@ -76,6 +77,7 @@ pub(super) enum Reply {
     Saved([u8; 32]),
     Accepted([u8; 32]),
     Missing,
+    Busy,
     Refused,
 }
 
@@ -141,6 +143,15 @@ impl Replication {
         request: Request,
         remaining: &mut usize,
     ) -> Result<Reply> {
+        Ok(self.ask_connected(peer, request, remaining).await?.0)
+    }
+
+    pub(super) async fn ask_connected(
+        &self,
+        peer: EndpointAddr,
+        request: Request,
+        remaining: &mut usize,
+    ) -> Result<(Reply, Connection)> {
         let id = peer.id;
         ensure!(
             matches!(request, Request::Confirm(..) | Request::ConfirmForV1(..))
@@ -197,7 +208,7 @@ impl Replication {
         .lock()
         .unwrap()
         .push((id, serde_json::to_vec(&request)?.len() + bytes.len()));
-        Ok(serde_json::from_slice(&bytes)?)
+        Ok((serde_json::from_slice(&bytes)?, conn))
     }
 
     async fn respond(&self, conn: Connection) -> Result<()> {
@@ -209,7 +220,10 @@ impl Replication {
             Ok::<_, anyhow::Error>((tx, request, bytes.len()))
         })
         .await??;
+        #[cfg(test)]
+        let head = matches!(&request, Request::ParsedV1(op) if matches!(**op, super::parsed::Operation::Put(super::parsed::Update::Head(_))));
         let reply = match request {
+            Request::PinViews(views) => return self.hold_views(conn, tx, views, size).await,
             Request::SqlV1(job) => return self.serve_sql(conn, tx, job, size).await,
             Request::FindArchive(bytes) => {
                 if self.admits(super::ARCHIVE, bytes) {
@@ -274,8 +288,8 @@ impl Replication {
                 .await
                 .unwrap_or(Reply::Refused),
             Request::ListRecords(query) => self.serve_records(&query).unwrap_or(Reply::Refused),
-            Request::ReadMembers(crawl, digest, from) => self
-                .read_members(&crawl, digest, from)
+            Request::ReadMembers(crawl, digest, through, from) => self
+                .read_members(&crawl, digest, through, from)
                 .unwrap_or(Reply::Refused),
             Request::AnnounceRecord(n) => self
                 .announce(conn.remote_id(), *n)
@@ -326,10 +340,12 @@ impl Replication {
             reply => reply,
         };
         #[cfg(test)]
-        if matches!(
-            reply,
-            Reply::Accepted(_) | Reply::State(_) | Reply::Saved(_)
-        ) && self.lose_acceptance.swap(false, super::Ordering::Relaxed)
+        if (head
+            || matches!(
+                reply,
+                Reply::Accepted(_) | Reply::State(_) | Reply::Saved(_)
+            ))
+            && self.lose_acceptance.swap(false, super::Ordering::Relaxed)
         {
             conn.close(1u8.into(), b"lost acceptance");
             return Ok(());

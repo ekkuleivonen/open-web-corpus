@@ -125,7 +125,7 @@ async fn a_surviving_record_waits_for_a_confirmed_holder_not_a_missing_first_cop
         )
         .await
         .map_err(anyhow::Error::msg)?;
-    assert_eq!(answer.pending, Some(true));
+    assert_eq!(answer.status, owc_control::QueryStatus::Summaries(true));
     use owc_query::Value::{Integer, Null, Text};
     assert_eq!(
         answer.next_rows().await.unwrap().unwrap(),
@@ -227,18 +227,26 @@ async fn an_extra_parsed_visit_does_not_cover_a_missing_one_on_another_peer() ->
         let plan = reader.service.parsed(site.clone(), false).await?;
         assert_eq!(plan.incomplete, incomplete, "{plan:?}");
         assert_eq!(plan.views[0].parsed, if incomplete { 2 } else { 3 });
-        let result = reader.service.sql(empty, &readers, limits).await;
-        if incomplete {
-            assert!(result.err().unwrap().contains("incomplete SQL coverage"));
-        } else {
-            let mut complete = result.map_err(anyhow::Error::msg)?;
-            assert_eq!(
-                complete.next_rows().await.unwrap().unwrap(),
-                [vec![owc_query::Value::Integer(0)]]
-            );
-            assert!(complete.next_rows().await.unwrap().is_none());
-            complete.finish(&Ok(()));
-        }
+        let mut result = reader
+            .service
+            .sql(empty, &readers, limits)
+            .await
+            .map_err(anyhow::Error::msg)?;
+        assert_eq!(
+            result.status,
+            owc_control::QueryStatus::Shared(owc_control::VisitCoverage {
+                ready: if incomplete { 1 } else { 2 },
+                archived: 2,
+                ready_outside: 1,
+                pending_outside: 0,
+            })
+        );
+        assert_eq!(
+            result.next_rows().await.unwrap().unwrap(),
+            [vec![owc_query::Value::Integer(0)]]
+        );
+        assert!(result.next_rows().await.unwrap().is_none());
+        result.finish(&Ok(()));
     }
     let copy = Peer::new(&net, &lookup).await;
     a.service
@@ -523,7 +531,7 @@ async fn conflicting_starters_and_forks_do_not_hide_unrelated_crawls() -> Result
             )
             .await
             .map_err(anyhow::Error::msg)?;
-        assert_eq!(answer.pending, Some(true));
+        assert_eq!(answer.status, owc_control::QueryStatus::Summaries(true));
         assert_eq!(
             answer.next_rows().await.unwrap().unwrap(),
             [vec![owc_query::Value::Text("2p1".into())]]
@@ -647,6 +655,13 @@ async fn a_reader_checks_five_hundred_crawls_at_the_pinned_holder_without_copyin
         assert!(bytes < 32000, "{bytes} bytes");
     }
     let broken = rusqlite::Connection::open(writer.dir.path().join(owc_crawl::index::DATABASE))?;
+    let (mut summary, _) = db.record("2p1")?.unwrap();
+    let original = serde_json::to_vec(&summary)?;
+    summary.indexed = summary.archived + 1;
+    let update = "UPDATE records SET summary=? WHERE crawl='2p1'";
+    broken.execute(update, [serde_json::to_vec(&summary)?])?;
+    assert!(reader.service.sql(sql, &readers, limits).await.is_err());
+    broken.execute(update, [original])?;
     broken.execute("UPDATE members SET capture=? WHERE number=1", [[8; 32]])?;
     assert!(
         reader
@@ -723,5 +738,47 @@ async fn a_long_list_of_missing_visits_yields_and_checks_its_tail_next_time() ->
             .await?;
         assert_eq!(db.record("1p1")?.unwrap().0.indexed, indexed);
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_crawl_growing_between_membership_batches_does_not_change_the_signed_prefix() -> Result<()>
+{
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let starter = Peer::new(&net, &lookup).await;
+    let reader = Peer::new(&net, &lookup).await;
+    let mut db = start(&starter)?;
+    let count = parsed::BATCH as u64 + 1;
+    db.append(
+        "1p1",
+        (0..count).map(|n| Ok(*blake3::hash(&n.to_be_bytes()).as_bytes())),
+    )?;
+    let head = starter.service.signed_record("1p1")?.unwrap().summary;
+    let read = |from| {
+        reader.service.ask(
+            starter.id().into(),
+            Request::ReadMembers(
+                head.crawl.clone(),
+                Hash::from_bytes(head.digest),
+                head.archived,
+                from,
+            ),
+        )
+    };
+    let Reply::Members(mut ids) = read(0).await? else {
+        panic!()
+    };
+    assert_eq!(ids.len(), parsed::BATCH);
+    db.append("1p1", [Ok([42; 32])])?;
+    let Reply::Members(tail) = read(ids.len() as u64).await? else {
+        panic!()
+    };
+    assert_eq!(tail.len(), 1);
+    ids.extend(tail);
+    let digest = ids.into_iter().fold([0; 32], |digest, id| {
+        owc_crawl::index::extend(digest, *id.as_bytes())
+    });
+    assert_eq!(digest, head.digest);
     Ok(())
 }

@@ -110,7 +110,7 @@ impl Catalog {
             }
             return Ok(Self::default());
         }
-        minicbor::decode(&checked(&path)?.0).map_err(|_| damaged(&path))
+        minicbor::decode(&checked(&path)?).map_err(|_| damaged(&path))
     }
 
     pub fn publish(&self, folder: &Path) -> io::Result<()> {

@@ -258,8 +258,7 @@ pub fn doctor_report(report: &DoctorReport) -> String {
 pub fn answer_table(
     answer: &QueryAnswer,
     took: Duration,
-    pending: Option<bool>,
-    summaries: bool,
+    status: owc_control::QueryStatus,
 ) -> String {
     let cell = |value: &Value| match value {
         Value::Null => "NULL".to_owned(),
@@ -308,15 +307,8 @@ pub fn answer_table(
     );
     let count = answer.rows.len();
     let noun = if count == 1 { "row" } else { "rows" };
-    let coverage = match (summaries, pending) {
-        (true, Some(false)) => "last known crawl summaries",
-        (true, _) => "crawl lookup incomplete; showing last known summaries",
-        (false, Some(true)) => "indexing pending; results may be incomplete",
-        (false, Some(false)) => "no known local indexing backlog",
-        (false, None) => "local indexing status unknown",
-    };
     lines.push(format!(
-        "({count} {noun}, {:.1} s, {coverage})",
+        "({count} {noun}, {:.1} s, {status})",
         took.as_secs_f64()
     ));
     lines.join("\n")

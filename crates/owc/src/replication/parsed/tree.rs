@@ -261,13 +261,14 @@ pub(super) fn part(range: &ParsedRange) -> (BTreeSet<String>, Candidate) {
     )
 }
 
-pub(super) struct Tree {
-    pub manifest: [u8; 32],
-    pub seal: Option<super::proof::Certificate>,
-    pub held: BTreeSet<String>,
-    pub part: owc_store::Part,
-    pub root: Root,
-    pub pages: BTreeMap<(u8, u64), (Edge, Page)>,
+pub(in crate::replication) struct Tree {
+    pub(super) read: Option<owc_store::ReadView>,
+    pub(super) seal: Option<super::proof::Certificate>,
+    pub(super) held: BTreeMap<String, owc_store::sealed::Entry>,
+    pub(super) pin: Option<std::sync::Arc<owc_store::FilePin>>,
+    pub(super) part: owc_store::Part,
+    pub(super) root: Root,
+    pub(super) pages: BTreeMap<(u8, u64), (Edge, Page)>,
 }
 
 impl Tree {
@@ -307,9 +308,10 @@ impl Tree {
             parts: view.ranges.len() as u64,
         };
         Ok(Self {
-            manifest: view.manifest,
+            read: None,
             seal: None,
-            held: BTreeSet::new(),
+            held: BTreeMap::new(),
+            pin: None,
             root: Root {
                 source,
                 origin: EndpointId::from_bytes(&view.origin)?,

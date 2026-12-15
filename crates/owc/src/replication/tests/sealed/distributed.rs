@@ -1,5 +1,8 @@
+mod live;
+
 use super::super::super::sql::Running;
 use super::*;
+use owc_control::{QueryStatus, VisitCoverage};
 use owc_store::Readers;
 
 const HEADINGS: &str = "SELECT c.url, d.text FROM captures c JOIN dom d USING (capture_id) WHERE c.site = 'wikipedia.org' AND d.name = 'h2'";
@@ -17,7 +20,7 @@ fn wikipedia(store: &CrawlStore, n: i64, count: usize) -> Result<()> {
 }
 
 fn keep(store: &CrawlStore, url: &str, n: i64, body: &[u8]) -> Result<()> {
-    let mut record = CaptureRecord::new(url, n, "private-crawl");
+    let mut record = CaptureRecord::new(url, n, "1p1");
     record.http_status = Some(200);
     record.format = Some("html".into());
     store.with_store(|s| {
@@ -245,7 +248,10 @@ async fn distributed_wikipedia() -> Result<()> {
         r#"{"offered_roles":["compute:sql","storage:index"]}"#,
     )?;
     wikipedia(&a, 4, 1)?;
-    fails(&charlie, &count, "incomplete").await;
+    assert_eq!(
+        collect(start(&charlie, &count).await?).await?.0,
+        [vec![Value::Integer(2292)]]
+    );
     build(&alice, &a, RowsPolicy::default()).await?;
     publish(&alice).await?;
     let fresh = start(&charlie, &count).await?;
@@ -283,7 +289,11 @@ async fn distributed_wikipedia() -> Result<()> {
 async fn idle(p: &Peer) -> Result<()> {
     let readers = p.service.readers().unwrap();
     timeout(Duration::from_secs(10), async {
-        while p.service.sql.free() != 2 || !readers.clear_of(readers.last_entered()) {
+        while p.service.sql.free() != 2
+            || p.service.pins.available_permits() != routes::CONTACTS
+            || p.service.sql.inputs.available_permits() != sql::COVERAGE_BYTES
+            || !readers.clear_of(readers.last_entered())
+        {
             tokio::task::yield_now().await;
         }
     })
@@ -334,7 +344,7 @@ async fn distributed_failures_discard_partial_output_and_release_snapshots() -> 
     }
     wikipedia(&a, 1, 456)?;
     publish(&alice).await?;
-    fails(&charlie, HEADINGS, "incomplete").await;
+    fails(&charlie, HEADINGS, "no queryable visits yet").await;
     build(&alice, &a, RowsPolicy::default()).await?;
     publish(&alice).await?;
     let coverage = charlie
@@ -370,9 +380,14 @@ async fn distributed_failures_discard_partial_output_and_release_snapshots() -> 
             .service
             .ask(alice.id().into(), Request::SqlV1(job))
             .await?,
-        Reply::Stale
+        Reply::Ready
     ));
-    fails(&charlie, HEADINGS, "incomplete").await;
+    drop(coverage);
+    idle(&alice).await?;
+    assert_eq!(
+        collect(start(&charlie, HEADINGS).await?).await?.0.len(),
+        456
+    );
     build(&alice, &a, RowsPolicy::default()).await?;
     publish(&alice).await?;
     settings(&alice, r#"{"cpu_millicores":0}"#)?;
@@ -422,8 +437,33 @@ async fn distributed_failures_discard_partial_output_and_release_snapshots() -> 
     drop(pause);
     idle(&alice).await?;
     idle(&bob).await?;
+    let mut db = owc_crawl::index::Index::open(index.dir.path())?;
+    db.start(
+        &owc_crawl::file::CrawlFile {
+            id: "1p1".into(),
+            pattern: "https://en.wikipedia.org/*".into(),
+            from: None,
+            limit: 4,
+            state: owc_crawl::file::State::Running,
+        },
+        index.id(),
+    )?;
+    let part = Part::whole_site("wikipedia.org");
+    for store in [&a, &b] {
+        let records = store.with_store(|s| s.records(&part))?;
+        db.append("1p1", records.iter().map(|row| Ok(row.capture_id)))?;
+    }
+    db.append("1p1", [Ok([1; 32])])?;
     let pause = b.readers().pause();
     let mut run = start(&charlie, HEADINGS).await?;
+    assert_eq!(
+        run.status,
+        QueryStatus::Shared(VisitCoverage {
+            ready: 3,
+            archived: 4,
+            ..Default::default()
+        })
+    );
     let first = timeout(Duration::from_secs(10), run.next_rows())
         .await?
         .map_err(anyhow::Error::msg)?

@@ -4,7 +4,7 @@ use minicbor::data::Type;
 use minicbor::encode::Write;
 use minicbor::{Decode, Decoder, Encode, Encoder, decode, encode};
 
-pub const PROTOCOL_VERSION: u32 = 11;
+pub const PROTOCOL_VERSION: u32 = 12;
 
 pub const COMMAND_STATUS: u32 = 1;
 pub const COMMAND_CRAWL: u32 = 2;
@@ -353,6 +353,87 @@ impl<'b, C> Decode<'b, C> for Value {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Encode, Decode)]
+#[cbor(map)]
+pub struct VisitCoverage {
+    #[n(0)]
+    pub ready: u64,
+    #[n(1)]
+    pub archived: u64,
+    #[n(2)]
+    pub ready_outside: u64,
+    #[n(3)]
+    pub pending_outside: u64,
+}
+
+impl fmt::Display for VisitCoverage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fn count(n: u64) -> String {
+            let mut text = n.to_string();
+            for i in (1..text.len()).rev().skip(2).step_by(3) {
+                text.insert(i, ',');
+            }
+            text
+        }
+        if self.archived == 0 {
+            f.write_str("Published views only. No archived visits confirmed in crawl records.")?;
+        } else {
+            let noun = if self.archived == 1 {
+                "visit"
+            } else {
+                "visits"
+            };
+            write!(
+                f,
+                "Coverage: {} of {} archived {noun}.",
+                count(self.ready),
+                count(self.archived)
+            )?;
+            if self.ready < self.archived {
+                write!(
+                    f,
+                    " {} awaiting indexing.",
+                    count(self.archived - self.ready)
+                )?;
+            }
+        }
+        if self.ready_outside > 0 || self.pending_outside > 0 {
+            write!(
+                f,
+                " Outside these records: {} ready, {} pending.",
+                count(self.ready_outside),
+                count(self.pending_outside)
+            )?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
+pub enum QueryStatus {
+    #[n(0)]
+    Local(#[n(0)] Option<bool>),
+    #[n(1)]
+    Shared(#[n(0)] VisitCoverage),
+    #[n(2)]
+    Summaries(#[n(0)] bool),
+}
+
+impl fmt::Display for QueryStatus {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Shared(visits) => visits.fmt(f),
+            Self::Summaries(false) => f.write_str("last known crawl summaries"),
+            Self::Summaries(true) => {
+                f.write_str("crawl lookup incomplete; showing last known summaries")
+            }
+            Self::Local(Some(true)) => f.write_str("indexing pending; results may be incomplete"),
+            Self::Local(Some(false)) => f.write_str("no known local indexing backlog"),
+            Self::Local(None) => f.write_str("local indexing status unknown"),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Encode, Decode)]
 #[cbor(map)]
 pub struct QueryAnswer {
@@ -480,7 +561,7 @@ pub struct Response {
     #[n(9)]
     pub parsed: Option<crate::parsed::Plan>,
     #[n(10)]
-    pub local_index_pending: Option<bool>,
+    pub query_status: Option<QueryStatus>,
     #[n(11)]
     pub doctor: Option<DoctorReport>,
     #[n(12)]
@@ -499,7 +580,7 @@ impl Response {
             answer: None,
             invitation: None,
             parsed: None,
-            local_index_pending: None,
+            query_status: None,
             doctor: None,
             logs: None,
         }
@@ -557,9 +638,9 @@ impl Response {
         resp
     }
 
-    pub fn answer_done(local_index_pending: Option<bool>) -> Response {
+    pub fn answer_done(status: QueryStatus) -> Response {
         let mut response = Response::base(RESPONSE_ANSWER_DONE);
-        response.local_index_pending = local_index_pending;
+        response.query_status = Some(status);
         response
     }
 

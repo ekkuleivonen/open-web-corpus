@@ -10,6 +10,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use owc::daemon::{DEFAULT_WRITE_TIMEOUT, DaemonOptions, serve, serve_with_options};
+use owc::network::{Network, Protection};
 use owc_control::{
     Client, ClientError, CrawlArgs, ErrorCode, PROTOCOL_VERSION, Request, Response, Value,
     prepare_run_dir, read_frame, socket_path, write_frame,
@@ -29,11 +30,15 @@ fn parse_program() -> ParseProgram {
 }
 
 fn short_dir() -> tempfile::TempDir {
+    peer_dir(Protection::default())
+}
+
+fn peer_dir(protection: Protection) -> tempfile::TempDir {
     let dir = tempfile::Builder::new()
         .prefix("owc")
         .tempdir_in("/tmp")
         .unwrap();
-    owc::network::Network::new(None)
+    Network::create(None, protection)
         .unwrap()
         .initialise(dir.path())
         .unwrap();
@@ -63,6 +68,19 @@ async fn wait_capped(data: &Path) {
         let files = CrawlFile::all(data).unwrap();
         (status.active_crawls == 0 && files.len() == 1 && files[0].state == State::Capped)
             .then_some(())
+    })
+    .await
+}
+
+async fn local_inputs(data: &Path, site: &str, count: u64) -> owc_control::parsed::Plan {
+    wait::until("the visits to reach the local index", || async {
+        let plan = Client::connect(data)
+            .await
+            .unwrap()
+            .parsed(owc_control::parsed::Selection::Site(site.into()), true)
+            .await
+            .unwrap();
+        (plan.views.iter().map(|v| v.committed).sum::<u64>() >= count).then_some(plan)
     })
     .await
 }
@@ -151,19 +169,7 @@ async fn one_request_crawls_every_pattern_at_once_and_status_stays_responsive() 
         .await
         .unwrap();
     assert_eq!(idle.active_crawls, 0);
-    let plan = wait::until("all five visits to reach the local index", || async {
-        let plan = Client::connect(dir.path())
-            .await
-            .unwrap()
-            .parsed(
-                owc_control::parsed::Selection::Site("small.co.uk".into()),
-                true,
-            )
-            .await
-            .unwrap();
-        (plan.views.iter().map(|v| v.committed).sum::<u64>() >= 5).then_some(plan)
-    })
-    .await;
+    let plan = local_inputs(dir.path(), "small.co.uk", 5).await;
     assert!(plan.indexes.is_empty());
     assert_eq!(plan.views.len(), 1);
     assert_eq!(plan.views[0].committed, 5);
@@ -379,7 +385,10 @@ async fn interrupting_the_crawl_request_retires_it_without_stopping_the_peer() {
 #[tokio::test]
 async fn stop_cancels_active_crawl_without_faking_done_and_resumes_on_restart() {
     let server = TestServer::start().await;
-    let dir = short_dir();
+    let dir = peer_dir(Protection {
+        max_age_seconds: 1.try_into().unwrap(),
+        ..Default::default()
+    });
     let (_shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
     let data = dir.path().to_path_buf();
     let fetcher = paced_fetcher(&server, Duration::from_millis(60));
@@ -476,6 +485,7 @@ async fn stop_cancels_active_crawl_without_faking_done_and_resumes_on_restart() 
     assert!(resumed.carried_on);
     assert_eq!(resumed.crawl, files[0].id);
     assert_eq!(resumed.captured, 10);
+    local_inputs(dir.path(), "big.test", 10).await;
 
     Client::connect(dir.path())
         .await
@@ -756,7 +766,7 @@ async fn a_reader_that_pauses_mid_answer_still_gets_all_of_it() {
 
 async fn links_counted(data: &Path) -> (i64, Option<bool>) {
     let mut rows = Vec::new();
-    let pending = Client::connect(data)
+    let status = Client::connect(data)
         .await
         .unwrap()
         .sql("SELECT count(*) FROM links".to_owned(), |answer| {
@@ -764,6 +774,9 @@ async fn links_counted(data: &Path) -> (i64, Option<bool>) {
         })
         .await
         .unwrap();
+    let owc_control::QueryStatus::Local(pending) = status else {
+        panic!("unexpected shared coverage")
+    };
     match rows[0][0] {
         Value::Integer(count) => (count, pending),
         ref other => panic!("{other:?}"),
@@ -1018,7 +1031,7 @@ async fn running(server: &TestServer, data: &Path) -> JoinHandle<Result<(), Stri
 
 #[tokio::test]
 async fn an_unconfirmed_crawl_checks_the_same_visit_instead_of_fetching_again() {
-    use owc::network::{Membership, Network};
+    use owc::network::Membership;
     let server = TestServer::start().await;
     let b = short_dir();
     let a = tempfile::tempdir_in("/tmp").unwrap();

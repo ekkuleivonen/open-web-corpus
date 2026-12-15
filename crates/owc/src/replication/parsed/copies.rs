@@ -312,7 +312,7 @@ impl Replication {
                     let cutoff = retired
                         .entry(path.clone())
                         .or_insert_with(|| readers.last_entered());
-                    if !readers.clear_of(*cutoff) {
+                    if !readers.unused(&path, *cutoff) {
                         continue;
                     }
                 }
@@ -352,7 +352,7 @@ impl Replication {
         result
     }
 
-    async fn matching_files(&self, folder: &Path, entry: &Entry) -> Result<Vec<Blob>> {
+    pub(super) async fn matching_files(&self, folder: &Path, entry: &Entry) -> Result<Vec<Blob>> {
         let folder = folder.to_owned();
         let checked = self.copies.checked.clone();
         let files = entry.view.blobs.clone();
@@ -991,27 +991,21 @@ impl Replication {
 
 impl Replication {
     pub(super) async fn replica_tree(&self, source: Hash) -> Result<Tree> {
-        let _guard = self.readers().map(|r| r.enter());
-        Ok(self.verified_replica(source).await?.0)
-    }
-
-    pub(super) async fn verified_replica(&self, source: Hash) -> Result<(Tree, Vec<Entry>)> {
+        let guard = self.readers().map(|r| r.enter());
         let folder = sealed::folder(&self.dir, false, source.as_bytes());
         let catalog = Catalog::read(&folder)?;
         let first = catalog.active.first().context("missing parsed copy")?;
         if first.generation < generation(&catalog) {
             let head = self.successor(&folder, PartKey::new(source, first)?)?;
-            return Ok((
-                Tree {
-                    manifest: *head.root.version().as_bytes(),
-                    part: first.view.part.clone(),
-                    root: head.root,
-                    pages: BTreeMap::new(),
-                    seal: Some(head.seal),
-                    held: BTreeSet::new(),
-                },
-                Vec::new(),
-            ));
+            return Ok(Tree {
+                read: None,
+                part: first.view.part.clone(),
+                root: head.root,
+                pages: BTreeMap::new(),
+                seal: Some(head.seal),
+                held: BTreeMap::new(),
+                pin: None,
+            });
         }
         let mut result: Option<Tree> = None;
         for entry in &catalog.active {
@@ -1030,7 +1024,18 @@ impl Replication {
                 None => result = Some(branch),
             }
         }
-        Ok((result.context("missing parsed copy")?, catalog.active))
+        let mut tree = result.context("missing parsed copy")?;
+        tree.pin = guard.map(|g| {
+            g.pin(
+                catalog
+                    .active
+                    .iter()
+                    .flat_map(|e| &e.view.blobs)
+                    .map(|b| b.path(&folder))
+                    .collect(),
+            )
+        });
+        Ok(tree)
     }
 
     pub(in crate::replication) fn copies_on_disk(&self) -> Result<Vec<Hash>> {

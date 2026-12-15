@@ -2,20 +2,33 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use anyhow::{Context, Result, ensure};
-use iroh::EndpointId;
+use iroh::{EndpointId, endpoint::Connection};
 use iroh_blobs::Hash;
 use owc_control::parsed::Plan;
 use owc_store::{PartFiles, ReaderGuard, sealed};
 use serde::{Deserialize, Serialize};
 
-use super::{LocalSource, Replication, Servers, Tree};
+use super::{Page, Replication, Servers, coverage::Snapshot};
+
+#[derive(Default)]
+pub(super) struct Pins(pub Vec<Connection>);
+
+impl Drop for Pins {
+    fn drop(&mut self) {
+        for connection in &self.0 {
+            connection.close(0u8.into(), b"SQL planning finished");
+        }
+    }
+}
 
 #[derive(Default)]
 pub(in crate::replication) struct Coverage {
+    pub(super) pins: Pins,
     pub plan: Plan,
+    pub visits: Option<owc_control::VisitCoverage>,
     pub sites: BTreeMap<String, Vec<usize>>,
     pub servers: Servers,
-    pub local: BTreeMap<Hash, LocalSource>,
+    pub local: BTreeMap<Hash, Arc<Snapshot>>,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -40,7 +53,7 @@ impl Coverage {
             ensure!(
                 !view.limited
                     && !view.missing_branch
-                    && view.committed == view.parsed
+                    && view.parsed <= view.committed
                     && view
                         .parts
                         .iter()
@@ -93,6 +106,7 @@ impl Replication {
         work: Vec<Assignment>,
         local: Option<&Coverage>,
         guard: &Arc<ReaderGuard>,
+        deadline: std::time::Instant,
     ) -> Result<Vec<PartFiles>> {
         ensure!(!work.is_empty(), "empty SQL assignment");
         let mut parts = Vec::new();
@@ -104,51 +118,57 @@ impl Replication {
             );
             let source = match local {
                 Some(c) => c.local.get(&pin.source).cloned(),
-                None => self.sources.lock().unwrap().get(&pin.source).cloned(),
+                None => self.published(pin.source, pin.version),
             }
             .context("unknown SQL snapshot")?;
-            ensure!(source.version == pin.version, "stale SQL assignment");
-            if source.replica {
+            let source = source.tree.clone();
+            ensure!(
+                source.root.source == pin.source && source.root.version() == pin.version,
+                "stale SQL assignment"
+            );
+            if source.seal.is_some() {
                 ensure!(
                     local.is_some() || self.shares_parts(),
                     "SQL replica not offered"
                 );
                 let folder = sealed::folder(&self.dir, false, pin.source.as_bytes());
-                let (tree, entries) = self.verified_replica(pin.source).await?;
-                let root = tree.root;
-                ensure!(
-                    root.version() == pin.version && root.revision.ready == root.revision.committed,
-                    "stale SQL replica"
-                );
-                let mut remaining = pin.parts;
-                for entry in entries {
-                    if remaining.remove(&owc_store::hex(&entry.view.range.id)) {
-                        parts.push(entry.view.files(&folder)?);
-                    }
+                let revision = source.root.revision;
+                ensure!(revision.ready == revision.committed, "stale SQL replica");
+                if let Some(pin) = &source.pin {
+                    guard.retain(pin.clone());
                 }
-                ensure!(remaining.is_empty(), "missing assigned SQL replica");
+                for id in pin.parts {
+                    let entry = source
+                        .held
+                        .get(&id)
+                        .context("missing assigned SQL replica")?;
+                    ensure!(
+                        self.matching_files(&folder, entry).await?.is_empty(),
+                        "damaged parsed copy"
+                    );
+                    parts.push(entry.view.files(&folder)?);
+                }
             } else {
-                let dir = self.dir.clone();
+                let expected = source
+                    .pages
+                    .values()
+                    .filter_map(|(_, page)| match page {
+                        Page::Parts(parts) => Some(parts),
+                        _ => None,
+                    })
+                    .flatten()
+                    .map(|(_, part)| part.id.clone())
+                    .collect::<BTreeSet<_>>();
+                ensure!(expected == pin.parts, "incomplete SQL assignment");
                 let guard = guard.clone();
                 parts.push(
-                    tokio::task::spawn_blocking(move || -> Result<PartFiles> {
-                        let _guard = guard;
-                        let (view, files) = owc_store::snapshot_part(&dir, source.part)?;
-                        ensure!(
-                            view.ready == view.committed
-                                && view.ranges.len() == pin.parts.len()
-                                && view
-                                    .ranges
-                                    .iter()
-                                    .all(|r| pin.parts.contains(&owc_store::hex(&r.id))),
-                            "incomplete SQL assignment"
-                        );
-                        let root = Tree::build(view)?.root;
-                        ensure!(
-                            root.source == pin.source && root.version() == pin.version,
-                            "stale SQL snapshot"
-                        );
-                        Ok(files)
+                    tokio::task::spawn_blocking(move || {
+                        source
+                            .read
+                            .as_ref()
+                            .context("missing published files")?
+                            .ready_files(&guard, deadline)
+                            .map_err(anyhow::Error::from)
                     })
                     .await??,
                 );
