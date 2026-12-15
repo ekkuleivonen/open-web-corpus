@@ -1,0 +1,113 @@
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const { DatabaseSync } = require("node:sqlite");
+const { test } = require("node:test");
+const ts = require("typescript");
+
+function load(name, imports = {}) {
+  const source = fs.readFileSync(path.join(__dirname, `../src/features/crawls/${name}.ts`), "utf8");
+  const { outputText } = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  });
+  const exports = {};
+  new Function("exports", "require", outputText)(exports, (id) => imports[id] ?? require(id));
+  return exports;
+}
+
+const history = load("history");
+const { initialHistory, historySql, changeHistory, summaries, pageSize } = history;
+const { activity, activitySql, outcomes, visitsSql } = load("visits", { "./history": history });
+
+function rows(db, sql) {
+  const statement = db.prepare(sql);
+  statement.setReturnArrays(true);
+  return statement.all();
+}
+
+test("the whole filtered history has stable pages in both directions, even with ties", () => {
+  const db = new DatabaseSync(":memory:");
+  db.function("now", () => 500);
+  db.exec("CREATE TABLE crawls(crawl, pattern, status, archived, indexed, started_at, updated_at, finished_at, capture_limit, peer, fleet_id)");
+  const records = Array.from({ length: 88 }, (_, i) => {
+    const peer = ["laptop", "vps", "alice"][i % 3];
+    const started = 100 + i % 5;
+    const finished = i % 4 ? 200 + i % 7 : null;
+    const status = finished ? "completed" : "crawling";
+    const pattern = i % 2 ? "example.org/*" : "example.org/a'b%_";
+    const saved = i % 9 + 10;
+    const indexed = finished ? saved : i % 6;
+    const updated = finished ?? started + i % 6;
+    const id = `${(500 - i).toString(16)}p1`;
+    db.prepare("INSERT INTO crawls VALUES(?,?,?,?,?,?,?,?,?,?,?)").run(id, pattern, status, saved, indexed, started, updated, finished, 1000, peer, peer === "alice" ? "other" : "my");
+    return { id, pattern, status, saved, indexed, started, updated, duration: (finished ?? 500) - started, peer };
+  });
+  function all(options) {
+    const result = [];
+    for (let page = 1; page <= 4; page++) {
+      const answer = rows(db, historySql({ ...initialHistory, ...options, page }, "my"));
+      assert.ok(answer.length <= pageSize + 1);
+      result.push(...summaries(answer).map((s) => s.id));
+      if (answer.length <= pageSize) break;
+    }
+    return result;
+  }
+  const ids = (list) => list.map((r) => r.id);
+  const compare = (a, b) => Number(a > b) - Number(a < b);
+  const activeFirst = (a, b) => compare(a.status !== "crawling", b.status !== "crawling") || b.started - a.started || compare(a.id, b.id);
+  assert.deepEqual(all({}), ids(records.toSorted(activeFirst)));
+  for (const key of ["pattern", "status", "saved", "indexed", "started", "updated", "duration"]) {
+    for (const descending of [true, false]) {
+      const sorted = records.toSorted((a, b) => (descending ? -1 : 1) * compare(a[key], b[key]) || compare(a.id, b.id));
+      const later = { ...initialHistory, page: 3 };
+      const options = changeHistory(later, { sort: { key, descending } });
+      assert.equal(options.page, 1);
+      assert.deepEqual(all(options), ids(sorted));
+    }
+  }
+  const mine = records.filter((r) => r.peer !== "alice");
+  assert.deepEqual(all({ mine: true }), ids(mine.toSorted(activeFirst)));
+  const filtered = mine.filter((r) => r.status === "completed" && r.pattern.endsWith("a'b%_"));
+  assert.deepEqual(all({ mine: true, pattern: "A'b%_", status: "completed" }), ids(filtered.toSorted(activeFirst)));
+  assert.deepEqual(all({ pattern: "' OR true --" }), []);
+  db.close();
+});
+
+test("repeated fetchers, gaps and overlapping flags agree with the bounded preview and exact crawl SQL", () => {
+  const db = new DatabaseSync(":memory:");
+  db.function("date_part", (_, time) => time);
+  db.exec("CREATE TABLE captures(crawl, capture_id, url, observed_at, http_status, flags, flagged, peer, fleet_id)");
+  const add = (id, time, status, peer, flagged = 0, crawl = "1p1") => db.prepare("INSERT INTO captures VALUES(?,?,?,?,?,?,?,?,?)")
+    .run(crawl, id, "https://example.org/", time, status, flagged ? '["blocked"]' : "[]", flagged, peer, peer === "vps" ? "my" : "other");
+  add(1, 1, 302, "alice");
+  add(2, 1, null, "vps", 1);
+  add(3, 4, 200, "vps", 1);
+  add(4, 5, 200, "alice", 1, "2p1");
+  for (let i = 0; i < 30; i++) add(10 + i, 4, 200, "alice");
+  const groups = rows(db, activitySql("1p1"));
+  const data = activity(groups);
+  assert.equal(data.total.peers.size, 2);
+  assert.deepEqual(data.total.peers.get("vps"), { peer: "vps", fleet: "my", visits: 2 });
+  assert.equal(data.total.peers.get("alice").visits, 31);
+  assert.equal(data.buckets[0].peers.size, 2);
+  assert.equal(data.buckets[1].visits, 0);
+  assert.equal(data.buckets.at(-1).peers.get("vps").visits, 1);
+  assert.equal(data.flagged, 2);
+  assert.equal(data.counts[outcomes.indexOf("No response")], 1);
+  assert.equal(data.counts[outcomes.indexOf("3xx")], 1);
+  assert.equal(data.counts[outcomes.indexOf("2xx")], 31);
+  for (const flagged of [false, true]) {
+    for (const outcome of ["", ...outcomes]) {
+      const sql = visitsSql("1p1", { outcome, flagged });
+      assert.match(sql, /ORDER BY observed_at DESC, capture_id\s+LIMIT 1000$/);
+      const selected = rows(db, sql);
+      if (flagged && outcome === "2xx") assert.deepEqual(selected.map((r) => r.at(-1)), [3]);
+      if (!flagged && !outcome) assert.equal(selected.length, 33);
+      const preview = rows(db, visitsSql("1p1", { outcome, flagged }, true));
+      assert.deepEqual(preview, selected.slice(0, 15).map((row) => row.slice(0, 4)));
+    }
+  }
+  assert.deepEqual(rows(db, visitsSql("' OR true --", { outcome: "", flagged: false })), []);
+  assert.throws(() => activity(Array(8193).fill(groups[0])), /Too many/);
+  db.close();
+});
