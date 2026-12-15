@@ -18,6 +18,8 @@ The tests of single parts, such as the fetcher and the crawl, do not use it. The
 
 The running world's networks are isolated from the real internet and your machine. Building the image and `owc` can download dependencies. One archive test queries two crawls while their shared WARC is open. It waits for idle sealing, then joins a laptop behind the router. With the original peer stopped, it restarts the laptop, verifies the replica and uses `warcio` to seek to both responses independently. The file must match byte for byte without more website requests or new SQL visits. A separate test gives the laptop only the index and SQL roles. With no WARCs it compares both visits’ headings, metadata and full document text with the first peer. After an isolated restart SQL reports incomplete coverage. Another test lets the laptop index visits but only the open peer keep originals. The laptop fetches `/terms` once. Both peers query the same heading while the open peer’s WARC is still open. After sealing, the archive peer’s original gzip body and repeated headers are checked with `warcio`. The laptop then offers space and receives a full replica. A fourth test starts with the laptop offering index storage but no CPU to write rows. It stops the laptop after the fetch, cuts the archive peer off from the site and enables indexing there. SQL must report incomplete coverage both before and after offline repair. On reconnection the heading and original fetching peer appear without another request.
 
+The restart tests leave two peers connected while the archive peer restarts. In one run it created the network; in the other it joined through the index writer. The site is unreachable after five requests. The reader must get the five original capture IDs exactly once after indexing resumes.
+
 The crawl tests run `owc crawl 'http://big.test/*' --limit 5` on the laptop alone and with an open peer. The server sees five requests in each case. With help it sees requests from both the router’s outside address and the open peer. A separate seven-peer test runs `owc crawl 'http://feeds.test/*' --limit 100` with just one willing helper, outside the starter’s neighbours. It compares the server’s requests with the starter’s archive receipts and verifies the helper’s signed visits.
 
 ## What you need
@@ -46,6 +48,7 @@ make world-mend                               # take every cut away
 make world-down
 make world-test                               # every world test, each in a world of its own
 make world-test TEST=crawl_behind_a_router KEEP=1
+make world-test TEST=test_reconnect             # restart the archive peer with the website offline
 make world-test TEST=test_archive               # recover a sealed WARC on the second computer
 make world-test TEST=joins_an_open_peer         # invitation and offers without an internet relay
 ```
