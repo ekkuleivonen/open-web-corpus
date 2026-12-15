@@ -20,7 +20,7 @@ pub use archive::{Bodies, MAX_VISIT, Records, read_warc, scan_warc, signed_visit
 pub use documents::{DocumentBatches, read_document_batches};
 pub use parsed::{Key as ParsedKey, ParsedRange, Published, parsed_source, sealed};
 pub use part::Part;
-pub use readers::{Pause, ReaderGuard, Readers};
+pub use readers::{FilePin, Pause, ReaderGuard, Readers};
 pub use record::{CaptureRecord, header};
 pub use rows_folder::{
     Readable, RowsBatches, RowsBuilder, RowsTable, build_missing_rows, documents_schema,
@@ -28,7 +28,7 @@ pub use rows_folder::{
 };
 pub use segment::{Archive, hex};
 pub use snapshot::{
-    DocumentsOf, PartFiles, parsed_outcomes, published_part, snapshot, snapshot_part,
+    DocumentsOf, PartFiles, ReadView, parsed_outcomes, published_part, snapshot, snapshot_part,
 };
 pub use store::{
     Kept, PartCheck, PartSnapshot, PreparedRows, RowPlan, Store, Stored, discovery_parts,

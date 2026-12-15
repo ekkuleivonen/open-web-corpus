@@ -1,4 +1,5 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
@@ -7,6 +8,7 @@ struct State {
     last: u64,
     changed: BTreeSet<crate::Part>,
     active: BTreeSet<u64>,
+    pinned: BTreeMap<PathBuf, usize>,
     wake: Option<Sender<()>>,
     waiting_on: Option<u64>,
     paused: bool,
@@ -30,6 +32,29 @@ pub struct Readers {
 pub struct ReaderGuard {
     readers: Arc<Readers>,
     number: u64,
+    retained: Mutex<Vec<Arc<FilePin>>>,
+}
+
+#[derive(Debug)]
+pub struct FilePin {
+    readers: Arc<Readers>,
+    paths: Vec<PathBuf>,
+}
+
+impl Drop for FilePin {
+    fn drop(&mut self) {
+        let mut state = self.readers.state();
+        for path in &self.paths {
+            let count = state.pinned.get_mut(path).unwrap();
+            *count -= 1;
+            if *count == 0 {
+                state.pinned.remove(path);
+            }
+        }
+        if let Some(wake) = &state.wake {
+            let _ = wake.send(());
+        }
+    }
 }
 
 pub struct Pause {
@@ -55,6 +80,7 @@ impl Readers {
         Arc::new(ReaderGuard {
             readers: Arc::clone(self),
             number,
+            retained: Mutex::default(),
         })
     }
 
@@ -117,8 +143,17 @@ impl Readers {
         self.state().clear_of(cutoff)
     }
 
-    pub(crate) fn wait_for(&self, cutoff: Option<u64>) -> bool {
+    pub fn unused(&self, path: &Path, cutoff: u64) -> bool {
+        let state = self.state();
+        state.clear_of(cutoff) && !state.pinned.contains_key(path)
+    }
+
+    pub(crate) fn wait_for(&self, retired: &std::collections::HashMap<PathBuf, u64>) -> bool {
         let mut state = self.state();
+        let cutoff = retired
+            .iter()
+            .filter_map(|(path, &n)| (!state.pinned.contains_key(path)).then_some(n))
+            .min();
         state.waiting_on = cutoff;
         cutoff.is_some_and(|cutoff| state.clear_of(cutoff))
     }
@@ -129,6 +164,21 @@ impl Readers {
 }
 
 impl ReaderGuard {
+    pub fn pin(&self, paths: Vec<PathBuf>) -> Arc<FilePin> {
+        let mut state = self.readers.state();
+        for path in &paths {
+            *state.pinned.entry(path.clone()).or_default() += 1;
+        }
+        Arc::new(FilePin {
+            readers: self.readers.clone(),
+            paths,
+        })
+    }
+
+    pub fn retain(&self, pin: Arc<FilePin>) {
+        self.retained.lock().unwrap().push(pin);
+    }
+
     pub fn readers(&self) -> &Arc<Readers> {
         &self.readers
     }

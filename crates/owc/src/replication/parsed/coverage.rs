@@ -76,23 +76,23 @@ pub(in crate::replication) struct Coverage {
 impl Replication {
     async fn replica_outcomes(
         &self,
-        source: Hash,
-        version: Hash,
+        tree: super::LocalSource,
         ids: Vec<[u8; 32]>,
     ) -> Result<Reply> {
-        let guard = self.readers().map(|r| r.enter());
-        let (tree, entries) = self.verified_replica(source).await?;
-        if tree.root.version() != version || entries.is_empty() {
-            return Ok(Reply::Stale);
-        }
+        ensure!(!tree.held.is_empty());
         let revision = tree.root.revision;
         let complete =
             tree.held.len() as u64 == revision.parts && revision.ready == revision.committed;
-        let folder = sealed::folder(&self.dir, false, source.as_bytes());
+        let folder = sealed::folder(&self.dir, false, tree.root.source.as_bytes());
+        for entry in tree.held.values() {
+            ensure!(
+                self.matching_files(&folder, entry).await?.is_empty(),
+                "damaged parsed copy"
+            );
+        }
         tokio::task::spawn_blocking(move || {
-            let _guard = guard;
             let mut missing: HashSet<_> = ids.iter().copied().collect();
-            for entry in entries {
+            for entry in tree.held.values() {
                 let files = entry.view.files(&folder)?;
                 for of in files.archives {
                     let mut input = Records::open(&files.part, &of.archive, Bodies::None)?;
@@ -125,7 +125,15 @@ impl Replication {
         view: Option<(Hash, Hash)>,
         ids: Vec<[u8; 32]>,
     ) -> Result<Reply> {
-        let local = view.and_then(|(source, _)| self.sources.lock().unwrap().get(&source).cloned());
+        let local = if let Some((source, version)) = view {
+            match self.published(source, version) {
+                Some(tree) if tree.seal.is_none() => self.tree(tree.part.clone(), None).await?,
+                None if caller != self.endpoint.id() => return Ok(Reply::Stale),
+                _ => Some(std::sync::Arc::new(self.replica_tree(source).await?)),
+            }
+        } else {
+            None
+        };
         self.view_outcomes(caller, site, view, ids, local.as_ref())
             .await
     }
@@ -138,24 +146,32 @@ impl Replication {
         ids: Vec<[u8; 32]>,
         local: Option<&super::LocalSource>,
     ) -> Result<Reply> {
-        let (part, expected) = if let Some((source, version)) = view {
-            let Some(local) = local.filter(|local| !local.replica) else {
-                ensure!(caller == self.endpoint.id() || (local.is_some() && self.shares_parts()));
-                return self.replica_outcomes(source, version, ids).await;
-            };
-            if local.version != version {
+        let snapshot = if let Some((source, version)) = view {
+            let Some(local) = local else {
                 return Ok(Reply::Stale);
+            };
+            ensure!(local.root.source == source && local.root.version() == version);
+            if local.seal.is_some() {
+                ensure!(caller == self.endpoint.id() || self.shares_parts());
+                return self.replica_outcomes(local.clone(), ids).await;
             }
-            (local.part.clone(), Some((local.manifest, local.committed)))
+            Some(local.clone())
         } else {
             super::Filter::new(&Selection::Site(site.clone()))?;
-            (Part::whole_site(&site), None)
+            None
         };
         let guard = self.readers().map(|r| r.enter());
         let dir = self.dir.clone();
         tokio::task::spawn_blocking(move || {
             let _guard = guard;
-            let found = owc_store::parsed_outcomes(&dir, &part, &ids, expected)?;
+            let found = match snapshot {
+                Some(tree) => tree
+                    .read
+                    .as_ref()
+                    .context("missing published files")?
+                    .outcomes(&ids)?,
+                None => owc_store::parsed_outcomes(&dir, Part::whole_site(&site), &ids)?,
+            };
             Ok(Reply::Outcomes(
                 ids.iter()
                     .map(|id| match found.get(id) {

@@ -20,6 +20,7 @@ pub(super) const TRANSFER: Duration = Duration::from_secs(3600);
 pub(super) enum Request {
     Routes,
     ParsedV1(Box<super::parsed::Operation>),
+    PinViews(Vec<(super::Hash, super::Hash)>),
     SqlV1(super::sql::Job),
     FindArchive(u64),
     Capture(usize, usize),
@@ -141,6 +142,15 @@ impl Replication {
         request: Request,
         remaining: &mut usize,
     ) -> Result<Reply> {
+        Ok(self.ask_connected(peer, request, remaining).await?.0)
+    }
+
+    pub(super) async fn ask_connected(
+        &self,
+        peer: EndpointAddr,
+        request: Request,
+        remaining: &mut usize,
+    ) -> Result<(Reply, Connection)> {
         let id = peer.id;
         ensure!(
             matches!(request, Request::Confirm(..) | Request::ConfirmForV1(..))
@@ -197,7 +207,7 @@ impl Replication {
         .lock()
         .unwrap()
         .push((id, serde_json::to_vec(&request)?.len() + bytes.len()));
-        Ok(serde_json::from_slice(&bytes)?)
+        Ok((serde_json::from_slice(&bytes)?, conn))
     }
 
     async fn respond(&self, conn: Connection) -> Result<()> {
@@ -210,6 +220,7 @@ impl Replication {
         })
         .await??;
         let reply = match request {
+            Request::PinViews(views) => return self.hold_views(conn, tx, views, size).await,
             Request::SqlV1(job) => return self.serve_sql(conn, tx, job, size).await,
             Request::FindArchive(bytes) => {
                 if self.admits(super::ARCHIVE, bytes) {

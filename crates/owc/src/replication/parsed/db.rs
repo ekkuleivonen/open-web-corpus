@@ -2,13 +2,17 @@ use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::{Context, Result, ensure};
-use iroh::EndpointId;
+use iroh::{
+    EndpointId,
+    endpoint::{Connection as PeerConnection, SendStream},
+};
+use iroh_blobs::Hash;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
 use tokio::time::timeout;
 
 use super::super::{
     INDEX, Limits, Replication, Reply, index,
-    protocol::{HANDSHAKE, MAX_METADATA},
+    protocol::{HANDSHAKE, MAX_METADATA, send},
 };
 use super::{Availability, Filter, LEASE, Operation, Update, now, tree::span};
 
@@ -188,9 +192,10 @@ fn get(dir: &Path, op: Operation, limits: &Limits) -> Result<Reply> {
                 |r| r.get(0),
             )?;
             ensure!(limits.fits_in_memory(data.len() as u64));
-            let Update::Page(_, _, page) = serde_json::from_slice(&data)? else {
+            let Update::Page(stored, _, page) = serde_json::from_slice(&data)? else {
                 anyhow::bail!("invalid parsed page")
             };
+            ensure!(stored == slot, "wrong parsed branch");
             Ok(Reply::ParsedPage(page))
         }
         _ => unreachable!(),
@@ -216,49 +221,76 @@ impl Replication {
         .await?
     }
 
-    async fn check_view(
-        &self,
-        source: iroh_blobs::Hash,
-        version: iroh_blobs::Hash,
-        filter: Filter,
-    ) -> Result<Availability> {
-        let local = self
-            .sources
-            .lock()
-            .unwrap()
-            .get(&source)
-            .cloned()
-            .context("unknown source")?;
-        if local.replica {
+    async fn availability(&self, local: super::LocalSource) -> Result<Availability> {
+        if local.seal.is_some() {
             ensure!(self.shares_parts());
-            let tree = self.replica_tree(source).await?;
-            if tree.root.version() != version || tree.held.is_empty() {
+            let tree = self.replica_tree(local.root.source).await?;
+            if tree.root != local.root
+                || tree.held.is_empty()
+                || !tree.held.keys().eq(local.held.keys())
+            {
                 return Ok(Availability::Stale);
             }
             if tree.held.len() as u64 == tree.root.revision.parts {
                 return Ok(Availability::Ready);
             }
-            let ids: Vec<_> = tree.held.into_iter().collect();
-            return Ok(Availability::Parts(ids));
+            return Ok(Availability::Parts(tree.held.into_keys().collect()));
         }
-        let guard = self.readers().map(|r| r.enter());
-        let dir = self.dir.clone();
+        if local.root.revision.ready < local.root.revision.committed
+            && let Some(readers) = self.readers()
+        {
+            readers.check_rows().map_err(anyhow::Error::msg)?;
+        }
         tokio::task::spawn_blocking(move || -> Result<Availability> {
-            let _guard = guard;
-            let view = owc_store::published_part(&dir, &local.part, |range| {
-                filter.matches(&range.sites, &range.first, &range.last)
-            })?
-            .context("missing parsed part")?;
-            ensure!(view.source == *source.as_bytes());
-            if local.version != version
-                || view.manifest != local.manifest
-                || view.committed != local.committed
-            {
-                return Ok(Availability::Stale);
-            }
+            local
+                .read
+                .as_ref()
+                .context("missing published files")?
+                .check()?;
             Ok(Availability::Ready)
         })
         .await?
+    }
+
+    pub(in crate::replication) async fn hold_views(
+        &self,
+        conn: PeerConnection,
+        mut tx: SendStream,
+        views: Vec<(Hash, Hash)>,
+        size: usize,
+    ) -> Result<()> {
+        let (Ok(_permit), Ok(worker), Ok(limits)) = (
+            self.pins.try_acquire(),
+            self.sql.workers.try_acquire(),
+            self.worker_limits(),
+        ) else {
+            send(&mut tx, &Reply::Refused).await?;
+            timeout(HANDSHAKE, tx.stopped()).await??;
+            return Ok(());
+        };
+        ensure!((1..=super::BATCH).contains(&views.len()) && size <= limits.memory);
+        let mut pins = Vec::new();
+        let mut checks = Vec::new();
+        let mut left = MAX_METADATA.min(limits.memory);
+        for (source, version) in views {
+            let check = if let Some(tree) = self.published(source, version) {
+                let check = self
+                    .availability(tree.clone())
+                    .await
+                    .unwrap_or(Availability::Refused);
+                pins.push(tree);
+                check
+            } else {
+                Availability::Stale
+            };
+            super::charge(&mut left, &check)?;
+            checks.push(check);
+        }
+        drop(worker);
+        send(&mut tx, &Reply::Checked(checks)).await?;
+        let _ = timeout(limits.time, conn.closed()).await;
+        drop(pins);
+        Ok(())
     }
 
     pub(in crate::replication) async fn parsed_request(
@@ -274,24 +306,27 @@ impl Replication {
             ensure!(parser == owc_parse::PARSER_VERSION && (1..=super::BATCH).contains(&ids.len()));
             return self.outcomes(peer, site, view, ids).await;
         }
-        if let Operation::CheckViews(views, selection) = op {
-            ensure!((1..=super::BATCH).contains(&views.len()));
-            ensure!(
-                limits.allows_capture(super::SQL, super::super::sql::MIN_MEMORY)
-                    && self.sql.workers.available_permits() > 0
-            );
-            let filter = Filter::new(&selection)?;
-            let mut checks = Vec::with_capacity(views.len());
-            let mut left = MAX_METADATA;
-            for (source, version) in views {
-                let check = self
-                    .check_view(source, version, filter.clone())
-                    .await
-                    .unwrap_or(Availability::Refused);
-                super::charge(&mut left, &check)?;
-                checks.push(check);
-            }
-            return Ok(Reply::Checked(checks));
+        if let Operation::SnapshotOutcomes(site, source, version, ids) = op {
+            ensure!(limits.allows(super::SQL) && (1..=super::BATCH).contains(&ids.len()));
+            let _worker = self.sql.workers.try_acquire()?;
+            self.worker_limits()?;
+            let local = self.published(source, version);
+            return self
+                .view_outcomes(peer, site, Some((source, version)), ids, local.as_ref())
+                .await;
+        }
+        if let Operation::ReadPublished(version, slot) = op {
+            ensure!(limits.allows(super::SQL));
+            let tree = self
+                .published(slot.source, version)
+                .context("missing published view")?;
+            ensure!(tree.seal.is_none() || self.shares_parts());
+            let (_, page) = tree
+                .pages
+                .get(&(slot.level, slot.position))
+                .context("missing published branch")?;
+            ensure!(limits.fits_in_memory(serde_json::to_vec(page)?.len() as u64));
+            return Ok(Reply::ParsedPage(page.clone()));
         }
         ensure!(limits.allows(INDEX));
         let dir = self.dir.clone();

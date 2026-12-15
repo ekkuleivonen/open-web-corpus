@@ -175,12 +175,13 @@ impl Replication {
         }
         ensure!(root.top == child);
         Ok(Tree {
-            manifest: *root.version().as_bytes(),
+            read: None,
             part: entry.view.part.clone(),
             root,
             pages,
             seal: Some(seal),
-            held: [candidate.1.id].into(),
+            held: [(candidate.1.id, entry.clone())].into(),
+            pin: None,
         })
     }
 }

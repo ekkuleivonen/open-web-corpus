@@ -5,7 +5,6 @@ use anyhow::{Context, Result, ensure};
 use iroh::{EndpointAddr, EndpointId};
 use iroh_blobs::Hash;
 use owc_crawl::index::{Index, Summary, extend};
-use owc_parse::PARSER_VERSION;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
@@ -607,10 +606,10 @@ impl Replication {
                             .await
                         } else {
                             let addr = coverage.servers[&id].clone();
-                            let op = Operation::Outcomes(
-                                PARSER_VERSION,
+                            let op = Operation::SnapshotOutcomes(
                                 site.clone(),
-                                version,
+                                source,
+                                view.version.parse()?,
                                 ids.clone(),
                             );
                             self.exchange_parsed(addr, op, budget).await

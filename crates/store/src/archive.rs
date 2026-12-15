@@ -427,6 +427,21 @@ impl Bodies {
     }
 }
 
+impl Archive {
+    pub(crate) fn prefix(&self, part: &Part, through: u64) -> io::Result<Self> {
+        let mut records = Records::open(part, self, Bodies::None)?;
+        let mut prefix = self.clone();
+        while let Some(row) = records.read()? {
+            if row.sequence == through {
+                prefix.name.last = through;
+                prefix.name.id = records.cursor.hash.clone().finalize().into();
+                prefix.length = Some(records.cursor.offset);
+            }
+        }
+        Ok(prefix)
+    }
+}
+
 pub struct Records {
     part: Part,
     archive: Archive,

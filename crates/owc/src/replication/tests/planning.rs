@@ -360,7 +360,13 @@ async fn parsed_heads_bind_live_pages_across_a_split_retry_and_index_restart() -
     build(&writer, 1).await?;
     let before = small.service.parsed(query.clone(), false).await?;
     assert!(before.incomplete && before.views[0].available.is_empty());
-    assert_eq!(before.views[0].stale, [writer.id().to_string()]);
+    assert!(
+        before.views[0]
+            .reachable
+            .as_ref()
+            .unwrap()
+            .contains(&writer.id().to_string())
+    );
     writer.service.publish_parsed(&mut known).await?;
     writer
         .service
@@ -532,9 +538,8 @@ async fn rebuilding_pieces_with_the_same_counts_can_replace_a_published_view() -
     }
     keep(&mut store, TERMS, 3)?;
     build(&writer, u64::MAX).await?;
-    let stale = index.service.parsed(query.clone(), false).await?;
-    assert!(stale.incomplete && stale.views[0].available.is_empty());
-    assert_eq!(stale.views[0].stale, [writer.id().to_string()]);
+    let pinned = index.service.parsed(query.clone(), false).await?;
+    assert_eq!(pinned, after);
     writer.service.publish_parsed(&mut known).await?;
     assert_eq!(
         index.service.parsed(query.clone(), false).await?.views[0].parsed,

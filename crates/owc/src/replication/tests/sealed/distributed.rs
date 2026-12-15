@@ -245,7 +245,10 @@ async fn distributed_wikipedia() -> Result<()> {
         r#"{"offered_roles":["compute:sql","storage:index"]}"#,
     )?;
     wikipedia(&a, 4, 1)?;
-    fails(&charlie, &count, "incomplete").await;
+    assert_eq!(
+        collect(start(&charlie, &count).await?).await?.0,
+        [vec![Value::Integer(2292)]]
+    );
     build(&alice, &a, RowsPolicy::default()).await?;
     publish(&alice).await?;
     let fresh = start(&charlie, &count).await?;
@@ -283,7 +286,10 @@ async fn distributed_wikipedia() -> Result<()> {
 async fn idle(p: &Peer) -> Result<()> {
     let readers = p.service.readers().unwrap();
     timeout(Duration::from_secs(10), async {
-        while p.service.sql.free() != 2 || !readers.clear_of(readers.last_entered()) {
+        while p.service.sql.free() != 2
+            || p.service.pins.available_permits() != routes::CONTACTS
+            || !readers.clear_of(readers.last_entered())
+        {
             tokio::task::yield_now().await;
         }
     })
@@ -370,9 +376,14 @@ async fn distributed_failures_discard_partial_output_and_release_snapshots() -> 
             .service
             .ask(alice.id().into(), Request::SqlV1(job))
             .await?,
-        Reply::Stale
+        Reply::Ready
     ));
-    fails(&charlie, HEADINGS, "incomplete").await;
+    drop(coverage);
+    idle(&alice).await?;
+    assert_eq!(
+        collect(start(&charlie, HEADINGS).await?).await?.0.len(),
+        456
+    );
     build(&alice, &a, RowsPolicy::default()).await?;
     publish(&alice).await?;
     settings(&alice, r#"{"cpu_millicores":0}"#)?;
@@ -634,5 +645,73 @@ async fn a_wide_top_k_result_can_span_many_flight_messages() -> Result<()> {
     run.finish(&Err(Some(error)));
     drop(run);
     idle(&writer).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_pinned_assignment_survives_publication_and_retirement_until_the_reader_finishes()
+-> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let writer = Peer::new(&net, &lookup).await;
+    let reader = Peer::new(&net, &lookup).await;
+    let store = attach(&writer)?;
+    settings(&reader, r#"{"offered_roles":[]}"#)?;
+    reader
+        .service
+        .routes([(writer.id(), writer.service.endpoint.addr())].into())?;
+    visit(&store, 1)?;
+    build(&writer, &store, RowsPolicy::default()).await?;
+    let expected = reference(&[&writer], SQL).await?;
+    publish(&writer).await?;
+    let gate = writer.service.reply_gate.lock().await;
+    let planning = reader.service.coverage(
+        owc_control::parsed::Selection::All,
+        reader.service.roots(),
+        false,
+        true,
+    );
+    tokio::pin!(planning);
+    tokio::select! {
+        reached = timeout(Duration::from_secs(5),writer.service.reached_gate.notified()) => reached?,
+        _ = &mut planning => panic!("skipped the published head"),
+    }
+    visit(&store, 2)?;
+    build(&writer, &store, RowsPolicy::default()).await?;
+    publish(&writer).await?;
+    drop(gate);
+    let plan = timeout(Duration::from_secs(5), planning).await??;
+    let work = plan.assign(reader.id())?.remove(&writer.id()).unwrap();
+    for n in 3..=4 {
+        visit(&store, n)?;
+        seal(&writer, &store, 1, 1).await?;
+        publish(&writer).await?;
+    }
+    let guard = store.readers().enter();
+    let files = writer
+        .service
+        .open_assigned(work.clone(), None, &guard)
+        .await?;
+    drop(plan);
+    let limits = QueryLimits::of_this_machine().unwrap();
+    let answer = owc_query::ask_snapshot(
+        files,
+        SQL,
+        limits,
+        tokio::time::Instant::now() + limits.time,
+        guard,
+    )
+    .await
+    .map_err(anyhow::Error::msg)?;
+    assert_eq!(rows(answer).await, expected);
+    idle(&writer).await?;
+    assert!(
+        writer
+            .service
+            .open_assigned(work, None, &store.readers().enter())
+            .await
+            .is_err()
+    );
+    assert_eq!(collect(start(&reader, SQL).await?).await?.0.len(), 4);
     Ok(())
 }

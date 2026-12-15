@@ -10,7 +10,7 @@ pub(super) use snapshot::{Assignment, Coverage};
 mod tree;
 
 use std::collections::BTreeMap;
-use std::sync::Weak;
+use std::sync::{Arc, Weak};
 use std::time::UNIX_EPOCH;
 
 use anyhow::{Result, ensure};
@@ -25,7 +25,8 @@ use super::{
 };
 pub(super) use coverage::{BATCH, Known, Outcome};
 pub(super) use db::DATABASE;
-pub(super) use publish::LocalSource;
+pub(super) use publish::Versions;
+type LocalSource = Arc<Tree>;
 #[cfg(test)]
 pub(super) use publish::Publications;
 pub(super) use tree::Page;
@@ -83,8 +84,9 @@ pub(super) enum Operation {
     Heads(Selection),
     History(Selection),
     Read(EndpointId, Slot),
-    CheckViews(Vec<(Hash, Hash)>, Selection),
+    ReadPublished(Hash, Slot),
     Outcomes(u32, String, Option<(Hash, Hash)>, Vec<[u8; 32]>),
+    SnapshotOutcomes(String, Hash, Hash, Vec<[u8; 32]>),
     Assign(u32, Hash),
     Writers(u32, Vec<Hash>),
     Build(u32, Hash),
@@ -188,20 +190,35 @@ impl Replication {
             .map(|s| s.readers().clone())
     }
 
-    async fn tree(&self, part: owc_store::Part, check: Option<Filter>) -> Result<Option<Tree>> {
+    async fn tree(
+        &self,
+        part: owc_store::Part,
+        check: Option<Filter>,
+    ) -> Result<Option<LocalSource>> {
         let dir = self.dir.clone();
         let guard = self.readers().map(|r| r.enter());
         tokio::task::spawn_blocking(move || {
-            let _guard = guard;
-            owc_store::published_part(&dir, &part, |range| {
-                check
-                    .as_ref()
-                    .is_some_and(|f| f.matches(&range.sites, &range.first, &range.last))
-            })?
-            .map(Tree::build)
-            .transpose()
+            let (view, read) = owc_store::ReadView::open(&dir, part, guard.as_deref())?;
+            if view.committed == 0 {
+                return Ok(None);
+            }
+            if let Some(filter) = check
+                && view
+                    .ranges
+                    .iter()
+                    .any(|range| filter.matches(&range.sites, &range.first, &range.last))
+            {
+                read.check()?;
+            }
+            let mut tree = Tree::build(view)?;
+            tree.read = Some(read);
+            Ok(Some(Arc::new(tree)))
         })
         .await?
+    }
+
+    fn published(&self, source: Hash, version: Hash) -> Option<LocalSource> {
+        self.sources.lock().unwrap().get(&source)?.get(version)
     }
 
     pub(super) async fn exchange_parsed(
@@ -247,7 +264,7 @@ fn remember(claims: &mut Claims, claim: Claim) {
 
 fn contributions(
     claims: Claims,
-    local: &BTreeMap<Hash, Tree>,
+    local: &BTreeMap<Hash, LocalSource>,
     incomplete: &mut bool,
 ) -> BTreeMap<Hash, Contribution> {
     let mut newest = BTreeMap::new();
@@ -395,7 +412,7 @@ impl Lookup<'_> {
     async fn parts(
         &mut self,
         contribution: &Contribution,
-        local: Option<&Tree>,
+        local: Option<&LocalSource>,
         parts: &mut Vec<Candidate>,
     ) -> Result<()> {
         let root = &contribution.root;
@@ -413,14 +430,42 @@ impl Lookup<'_> {
                 page.clone()
             } else {
                 ensure!(!self.roots.is_empty(), "missing local parsed branch");
-                self.page(&edge, &contribution.holders).await?
+                match self.page(&edge, &contribution.holders).await {
+                    Err(error) if error.is::<BranchChanged>() && !self.checks.is_empty() => {
+                        let mut found = None;
+                        for (id, addr) in &contribution.holders {
+                            if matches!(
+                                self.checks.get(&(root.source, *id)),
+                                Some(Some(Availability::Ready | Availability::Parts(_)))
+                            ) && let Ok(Reply::ParsedPage(page)) = self
+                                .peer
+                                .exchange_parsed(
+                                    addr.clone(),
+                                    Operation::ReadPublished(root.version(), edge.slot),
+                                    &mut self.budget,
+                                )
+                                .await
+                                && page.edge(edge.slot)? == edge
+                            {
+                                found = Some(page);
+                                break;
+                            }
+                        }
+                        found.ok_or(error)?
+                    }
+                    page => page?,
+                }
             };
             select(page, &self.filter, &mut todo, parts)?;
         }
         Ok(())
     }
 
-    async fn check_views(&mut self, current: &BTreeMap<Hash, Contribution>) {
+    async fn check_views(
+        &mut self,
+        current: &BTreeMap<Hash, Contribution>,
+        pins: &mut snapshot::Pins,
+    ) {
         let mut requests = Vec::<(&EndpointAddr, Vec<(Hash, Hash)>)>::new();
         for contribution in current.values() {
             let root = &contribution.root;
@@ -443,14 +488,20 @@ impl Lookup<'_> {
             if self.budget == 0 {
                 break;
             }
-            let check = Operation::CheckViews(batch.clone(), self.selection.clone());
             let mut replies = match self
                 .peer
-                .exchange_parsed(addr.clone(), check, &mut self.budget)
+                .ask_connected(
+                    addr.clone(),
+                    Request::PinViews(batch.clone()),
+                    &mut self.budget,
+                )
                 .await
             {
-                Ok(Reply::Checked(checks)) if checks.len() == batch.len() => checks.into_iter(),
-                Ok(Reply::Refused) => vec![Availability::Refused; batch.len()].into_iter(),
+                Ok((Reply::Checked(checks), conn)) if checks.len() == batch.len() => {
+                    pins.0.push(conn);
+                    checks.into_iter()
+                }
+                Ok((Reply::Refused, _)) => vec![Availability::Refused; batch.len()].into_iter(),
                 _ if self.budget == 0 => break,
                 _ => Vec::new().into_iter(),
             };
@@ -460,7 +511,7 @@ impl Lookup<'_> {
         }
     }
 
-    async fn view(&mut self, contribution: Contribution, local: Option<&Tree>) -> View {
+    async fn view(&mut self, contribution: Contribution, local: Option<&LocalSource>) -> View {
         let root = &contribution.root;
         let version = root.version();
         let mut parts = Vec::new();
@@ -481,7 +532,7 @@ impl Lookup<'_> {
                     Some(tree)
                         if tree.seal.is_some() && tree.held.len() as u64 != root.revision.parts =>
                     {
-                        Availability::Parts(tree.held.iter().cloned().collect())
+                        Availability::Parts(tree.held.keys().cloned().collect())
                     }
                     Some(_) => Availability::Ready,
                     None => Availability::Stale,
@@ -642,7 +693,7 @@ pub(super) struct WriterHeads {
     pub indexes: Vec<EndpointAddr>,
     roots: Servers,
     all: BTreeMap<Hash, Contribution>,
-    local: BTreeMap<Hash, Tree>,
+    local: BTreeMap<Hash, LocalSource>,
     expired: BTreeMap<Hash, Root>,
     budget: usize,
 }
@@ -706,7 +757,7 @@ impl Replication {
         &self,
         lookup: &mut Lookup<'_>,
         claims: &mut Claims,
-        trees: &mut BTreeMap<Hash, Tree>,
+        trees: &mut BTreeMap<Hash, LocalSource>,
         plan: &mut Plan,
     ) -> Result<()> {
         for source in self.copies_on_disk()? {
@@ -717,7 +768,7 @@ impl Replication {
                         plan.incomplete = true;
                         break;
                     }
-                    trees.insert(source, tree);
+                    trees.insert(source, Arc::new(tree));
                     remember(claims, claim);
                 }
                 Err(_) => plan.incomplete = true,
@@ -846,7 +897,7 @@ impl Replication {
         if sql && let Some(site) = &lookup.filter.site {
             current.retain(|_, c| &c.root.site == site);
         }
-        lookup.check_views(&current).await;
+        lookup.check_views(&current, &mut coverage.pins).await;
         for (source, contribution) in current {
             let tree = trees
                 .get(&source)
@@ -862,7 +913,7 @@ impl Replication {
                     .push(plan.views.len());
                 coverage.servers.extend(contribution.holders.clone());
                 if let Some(tree) = tree {
-                    coverage.local.insert(source, LocalSource::of(tree));
+                    coverage.local.insert(source, tree.clone());
                 }
             }
             let origin = contribution.root.origin.to_string();

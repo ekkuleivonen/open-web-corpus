@@ -178,7 +178,7 @@ pub(crate) struct Piece {
 }
 
 impl Piece {
-    fn folder(&self, root: &Path) -> PathBuf {
+    pub(crate) fn folder(&self, root: &Path) -> PathBuf {
         root.join(self.id.to_string())
     }
 
@@ -194,8 +194,7 @@ impl Piece {
     fn visits(&self, root: &Path) -> io::Result<Vec<Visit>> {
         let folder = self.folder(root);
         let path = folder.join("visits");
-        let visits: Vec<Visit> =
-            minicbor::decode(&checked(&path)?.0).map_err(|_| damaged(&path))?;
+        let visits: Vec<Visit> = minicbor::decode(&checked(&path)?).map_err(|_| damaged(&path))?;
         if visits.len() != self.count {
             return Err(corrupt(format!(
                 "wrong visit count in {}",
@@ -266,15 +265,13 @@ pub(crate) struct Index {
     pub root: PathBuf,
     #[cbor(skip)]
     head: PathBuf,
-    #[cbor(skip)]
-    digest: [u8; 32],
 }
 
 fn damaged(path: &Path) -> io::Error {
     corrupt(format!("{} is a damaged parsed index", path.display()))
 }
 
-pub(crate) fn checked(path: &Path) -> io::Result<(Vec<u8>, [u8; 32])> {
+pub(crate) fn checked(path: &Path) -> io::Result<Vec<u8>> {
     let mut data = fs::read(path).map_err(|e| corrupt(format!("{}: {e}", path.display())))?;
     let end = data.len().saturating_sub(32);
     let digest = sha256(&data[..end]);
@@ -282,7 +279,7 @@ pub(crate) fn checked(path: &Path) -> io::Result<(Vec<u8>, [u8; 32])> {
         return Err(damaged(path));
     }
     data.truncate(end);
-    Ok((data, digest))
+    Ok(data)
 }
 
 pub(crate) fn write(path: &Path, value: impl Encode<()>) -> io::Result<()> {
@@ -307,14 +304,13 @@ impl Index {
             return Ok(Self {
                 next: 0,
                 origin: None,
-                digest: [0; 32],
                 through: BTreeMap::new(),
                 ranges: vec![Range::default()],
                 root,
                 head,
             });
         }
-        let (data, digest) = checked(&head)?;
+        let data = checked(&head)?;
         let mut index = match minicbor::decode::<Self>(&data) {
             Ok(index) => index,
             Err(_) => {
@@ -331,7 +327,6 @@ impl Index {
                 return Ok(Self {
                     next,
                     origin,
-                    digest,
                     ranges,
                     through,
                     root,
@@ -339,7 +334,6 @@ impl Index {
                 });
             }
         };
-        index.digest = digest;
         index.root = root;
         index.head = head;
         Ok(index)
@@ -807,7 +801,6 @@ pub struct ParsedRange {
 pub struct Published {
     pub source: [u8; 32],
     pub origin: [u8; 32],
-    pub manifest: [u8; 32],
     pub scope: [u8; 32],
     pub pending_sites: Option<BTreeSet<String>>,
     pub part: Part,
@@ -886,7 +879,6 @@ impl Index {
         Ok(Published {
             source,
             origin,
-            manifest: self.digest,
             scope,
             pending_sites,
             part: part.clone(),

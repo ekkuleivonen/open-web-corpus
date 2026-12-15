@@ -508,15 +508,12 @@ impl Builder {
             }
         }
         self.collect(report);
-        Ok(worked
-            | self
-                .readers
-                .wait_for(self.superseded.values().min().copied()))
+        Ok(worked | self.readers.wait_for(&self.superseded))
     }
 
     fn collect(&mut self, report: &mut dyn FnMut(io::Error)) {
         self.superseded.retain(|path, cutoff| {
-            if !self.readers.clear_of(*cutoff) {
+            if !self.readers.unused(path, *cutoff) {
                 return true;
             }
             let removed = if path.is_file() {
