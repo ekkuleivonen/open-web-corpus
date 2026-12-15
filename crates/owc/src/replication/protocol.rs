@@ -477,7 +477,7 @@ impl Replication {
         Ok(match request {
             Request::CheckFleetUpdates(entries) => {
                 ensure!(self.neighbours.lock().unwrap().direct(&peer));
-                self.fleets.missing(entries)?
+                Reply::MissingFleetUpdates(self.fleets.missing(entries)?)
             }
             Request::FleetUpdates(entries) => {
                 ensure!(self.neighbours.lock().unwrap().direct(&peer));

@@ -4,7 +4,7 @@ use anyhow::{Result, ensure};
 use iroh::EndpointId;
 use tokio::time::{Instant, sleep};
 
-use super::{BATCH, FleetUpdate, Fleets, RELAYED_BINDINGS};
+use super::{BATCH, FleetUpdate, Fleets};
 use crate::replication::{Replication, Reply, Request, protocol};
 
 const PACE: Duration = Duration::from_millis(250);
@@ -47,23 +47,12 @@ impl Fleets {
     pub(in crate::replication) fn missing(
         &self,
         entries: Vec<(EndpointId, EndpointId, bool)>,
-    ) -> Result<Reply> {
+    ) -> Result<Vec<EndpointId>> {
         ensure!(entries.len() <= BATCH);
-        let state = self.state.lock().unwrap();
-        let missing = entries
-            .into_iter()
-            .filter_map(|(peer, fleet, removed)| match state.known.get(&peer) {
-                Some(known) => {
-                    (removed && known.removal.is_none() && known.signed.binding.fleet_id == fleet)
-                        .then_some(peer)
-                }
-                None => (removed
-                    || fleet == self.own.binding.fleet_id
-                    || state.known.len() - state.removals.len() < RELAYED_BINDINGS)
-                    .then_some(peer),
-            })
-            .collect();
-        Ok(Reply::MissingFleetUpdates(missing))
+        self.state
+            .lock()
+            .unwrap()
+            .missing(entries.into_iter(), self.own.binding.fleet_id, false)
     }
 
     pub(in crate::replication) async fn receive(
@@ -89,16 +78,7 @@ impl Fleets {
 
 impl Replication {
     async fn send_batch(&self, peer: EndpointId, mut batch: Vec<FleetUpdate>) -> Result<()> {
-        let entries = batch
-            .iter()
-            .map(|entry| {
-                (
-                    entry.signed.peer,
-                    entry.signed.binding.fleet_id,
-                    entry.removal.is_some(),
-                )
-            })
-            .collect();
+        let entries = batch.iter().map(FleetUpdate::summary).collect();
         let Reply::MissingFleetUpdates(missing) = self
             .ask(peer.into(), Request::CheckFleetUpdates(entries))
             .await?
