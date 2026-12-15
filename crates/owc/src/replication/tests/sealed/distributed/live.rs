@@ -96,6 +96,19 @@ async fn an_announced_head_remains_readable_after_the_directory_loses_its_acknow
         .lose_acceptance
         .store(true, Ordering::Relaxed);
     assert!(publish(&writer).await.is_err());
+    let addr = directory.id().into();
+    let (roots, suggestions) = tokio::try_join!(
+        writer.service.ask(addr, Request::Routes),
+        writer
+            .service
+            .ask(directory.id().into(), Request::RecommendV1(INDEX.into()))
+    )?;
+    assert!(matches!(roots, Reply::Routes(_)));
+    assert!(matches!(suggestions, Reply::Recommendations(_)));
+    assert_eq!(
+        directory.service.requests.sessions.available_permits(),
+        routes::MAX_ROOTS - 1
+    );
     assert_eq!(collect(start(&reader, SQL).await?).await?.0.len(), 1);
     let mut db = permanent::start(&directory)?;
     db.append("1p1", [Ok([42; 32])])?;

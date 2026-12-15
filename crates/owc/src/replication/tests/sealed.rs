@@ -1000,7 +1000,7 @@ async fn sealed_warc_checks_confirm_only_the_ids_in_each_surviving_parsed_copy()
     Ok(())
 }
 
-mod distributed;
+pub(super) mod distributed;
 
 #[tokio::test]
 async fn archive_and_parsed_copies_prefer_another_fleet_but_do_not_require_it() -> Result<()> {

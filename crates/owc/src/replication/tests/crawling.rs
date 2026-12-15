@@ -168,6 +168,96 @@ fn request(server: &TestServer, host: &str, limit: u64) -> CrawlRequest {
     }
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cancelling_one_query_spares_the_other_query_crawl_and_sealed_copy() -> Result<()> {
+    use super::sealed::distributed::{collect, start, wait_for_sql};
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let server = TestServer::start().await;
+    let holder = Member::new(
+        &net,
+        &lookup,
+        &server,
+        true,
+        None,
+        crate::test_server::fast_pace(),
+    )
+    .await?;
+    let reader = Peer::new(&net, &lookup).await;
+    fs::write(
+        reader.dir.path().join("contribution.json"),
+        r#"{"roles":["storage:archive"]}"#,
+    )?;
+    let service = holder.service();
+    reader
+        .service
+        .routes([(holder.id(), service.endpoint.addr())].into())?;
+    holder
+        .run(&request(&server, "size.test", 1), |_| {})
+        .await?;
+    let mut jobs = std::mem::take(&mut *holder.discovery.indexing.lock().unwrap());
+    while let Some(job) = jobs.join_next().await {
+        job?;
+    }
+    let path = holder.store.with_store(|s| s.seal())?.unwrap();
+    let segment = Segment::parse(&path).unwrap();
+    owc_store::build_missing_rows(
+        holder.dir.path(),
+        &parse_program::parse_program(Default::default()),
+        &AtomicBool::new(false),
+    )?;
+    service
+        .publish_parsed(&mut parsed::Publications::default())
+        .await?;
+    let count = "SELECT count(*) FROM captures WHERE site='size.test'";
+    let pause = holder.store.readers().pause();
+    let cancelled = start(&reader, count).await?;
+    let other = start(&reader, count).await?;
+    assert_eq!(service.sql.free(), 0);
+    let next = request(&server, "feeds.test", 2);
+    let captured = Notify::new();
+    let mut crawl = std::pin::pin!(holder.run(&next, |_| captured.notify_one()));
+    tokio::select! {
+        _ = captured.notified() => (),
+        result = &mut crawl => panic!("crawl did not overlap: {result:?}"),
+    }
+    let size = path.metadata()?.len();
+    let used = reader.service.used();
+    let keep = Session::Keep(
+        segment,
+        size,
+        [(holder.id(), service.statement(segment, true))].into(),
+        Servers::new(),
+    );
+    let (copy, mut receipt) = service.begin(reader.id().into(), &keep).await?;
+    timeout(Duration::from_secs(5), async {
+        while reader.service.used() != used + size {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await?;
+    drop(cancelled);
+    drop(pause);
+    let finish = async {
+        service.provide(&copy, segment).await?;
+        let reply = serde_json::from_slice(&receipt.read_to_end(protocol::MAX_METADATA).await?)?;
+        ensure!(
+            matches!(reply, Reply::State(s) if s.stored && service.valid(segment, reader.id(), &s))
+        );
+        reader.service.local(segment).await?;
+        Ok::<_, anyhow::Error>(())
+    };
+    let (report, (), (rows, _)) = timeout(Duration::from_secs(15), async {
+        tokio::try_join!(crawl, finish, collect(other))
+    })
+    .await??;
+    assert_eq!(rows, [vec![owc_query::Value::Integer(1)]]);
+    assert_eq!(report.captured, 2);
+    assert_eq!(reader.service.used(), disk::stored(reader.dir.path())?);
+    assert!(reader.service.write.try_lock().is_ok());
+    wait_for_sql(service).await
+}
+
 #[tokio::test]
 async fn four_fetchers_follow_the_same_feeds_without_waiting_for_sql_or_moving_originals()
 -> Result<()> {

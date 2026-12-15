@@ -41,7 +41,7 @@ async fn publish(peer: &Peer) -> Result<()> {
         .await
 }
 
-async fn start(peer: &Peer, sql: &str) -> Result<Running> {
+pub async fn start(peer: &Peer, sql: &str) -> Result<Running> {
     peer.service
         .sql(
             sql,
@@ -52,7 +52,7 @@ async fn start(peer: &Peer, sql: &str) -> Result<Running> {
         .map_err(anyhow::Error::msg)
 }
 
-async fn collect(mut run: Running) -> Result<(Vec<Vec<Value>>, usize)> {
+pub async fn collect(mut run: Running) -> Result<(Vec<Vec<Value>>, usize)> {
     let mut rows = Vec::new();
     while let Some(batch) = run.next_rows().await.map_err(anyhow::Error::msg)? {
         rows.extend(batch);
@@ -292,11 +292,15 @@ async fn distributed_wikipedia() -> Result<()> {
 }
 
 async fn idle(p: &Peer) -> Result<()> {
-    let readers = p.service.readers().unwrap();
+    wait_for_sql(&p.service).await
+}
+
+pub async fn wait_for_sql(service: &Replication) -> Result<()> {
+    let readers = service.readers().unwrap();
     timeout(Duration::from_secs(10), async {
-        while p.service.sql.free() != 2
-            || p.service.pins.available_permits() != routes::CONTACTS
-            || p.service.sql.inputs.available_permits() != sql::COVERAGE_BYTES
+        while service.sql.free() != 2
+            || service.pins.available_permits() != routes::CONTACTS
+            || service.sql.inputs.available_permits() != sql::COVERAGE_BYTES
             || !readers.clear_of(readers.last_entered())
         {
             tokio::task::yield_now().await;
