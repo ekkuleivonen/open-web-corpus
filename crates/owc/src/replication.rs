@@ -7,6 +7,7 @@ pub(crate) mod health;
 mod index;
 mod live;
 mod maintain;
+pub(crate) mod management;
 mod parsed;
 mod protocol;
 mod recommend;
@@ -85,6 +86,9 @@ pub(crate) struct Replication {
     dir: PathBuf,
     endpoint: Endpoint,
     requests: protocol::Requests,
+    pub active_crawls: management::ActiveCrawls,
+    pub limits_changed: Notify,
+    inspections: Arc<Semaphore>,
     pub fleets: Arc<fleet::Fleets>,
     policy: Protection,
     secret: [u8; 32],
@@ -172,6 +176,9 @@ impl Replication {
             )?,
             endpoint,
             fleets,
+            active_crawls: Default::default(),
+            limits_changed: Notify::new(),
+            inspections: Arc::new(Semaphore::new(4)),
             policy: network.protection,
             secret: network.membership_key(),
             cache: OnceCell::new(),

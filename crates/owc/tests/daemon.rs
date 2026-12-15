@@ -538,6 +538,7 @@ async fn protocol_errors_fail_cleanly_without_stopping_daemon() {
             parsed: None,
             logs: None,
             peer_id: None,
+            fleet: None,
         },
     )
     .await
@@ -559,6 +560,7 @@ async fn protocol_errors_fail_cleanly_without_stopping_daemon() {
             parsed: None,
             logs: None,
             peer_id: None,
+            fleet: None,
         },
     )
     .await
@@ -568,6 +570,26 @@ async fn protocol_errors_fail_cleanly_without_stopping_daemon() {
         response.error.unwrap().error_code(),
         ErrorCode::UnknownCommand
     );
+
+    use owc_control::fleet::{Operation, Reply};
+    let peer = Client::connect(dir.path())
+        .await
+        .unwrap()
+        .status()
+        .await
+        .unwrap()
+        .peer_id;
+    let mut missing = Request::fleet(peer, Operation::Inspect);
+    missing.fleet = None;
+    for request in [
+        Request::fleet("not-an-id".into(), Operation::Inspect),
+        missing,
+    ] {
+        let mut socket = UnixStream::connect(socket_path(dir.path())).await.unwrap();
+        write_frame(&mut socket, &request).await.unwrap();
+        let response: Response = read_frame(&mut socket).await.unwrap().unwrap();
+        assert_eq!(response, Response::fleet(Reply::Rejected));
+    }
 
     let invalid = Client::connect(dir.path())
         .await

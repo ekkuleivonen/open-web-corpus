@@ -11,7 +11,7 @@ type Destination = {
 export const destinations = [
   { command: "go-query", to: "/query", label: "Query", icon: SquareTerminal, key: "1" },
   { command: "go-crawls", to: "/crawls", label: "Crawls", icon: Workflow, key: "2" },
-  { command: "go-peer", to: "/peer", label: "Peer", icon: Server, key: "3" },
+  { command: "go-peer", to: "/peer", label: "My fleet", icon: Server, key: "3" },
   { command: "go-logs", to: "/logs", label: "Logs", icon: ScrollText, key: "4" },
 ] as const satisfies readonly Destination[];
 

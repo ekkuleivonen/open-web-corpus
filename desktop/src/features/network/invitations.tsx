@@ -2,10 +2,12 @@ import { Copy, KeyRound, Laptop, Mail } from "lucide-react";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { control } from "@/lib/control";
+import { FirstRemotePeer } from "@/features/network/first-remote-peer";
+import { control, type NetworkStatus } from "@/lib/control";
 
-export function Invitations({ ssh, newFleet = false }: { ssh: string | null; newFleet?: boolean }) {
-  const [dialog, show] = useState<"invite" | "add" | null>(null);
+export function Invitations({ status, newFleet = false }: { status: NetworkStatus; newFleet?: boolean }) {
+  const { ssh } = status;
+  const [dialog, show] = useState<"invite" | "add" | "ssh" | null>(null);
   const [busy, setBusy] = useState(false);
   const [ticket, setTicket] = useState("");
   const [message, setMessage] = useState("");
@@ -82,19 +84,17 @@ export function Invitations({ ssh, newFleet = false }: { ssh: string | null; new
           <Mail />
           Invite someone
         </Button>
-        {!ssh && (
-          <Button
-            disabled={busy}
-            variant="outline"
-            onClick={() => {
-              clear();
-              show("add");
-            }}
-          >
-            <Laptop />
-            Add another computer
-          </Button>
-        )}
+        <Button
+          disabled={busy}
+          variant="outline"
+          onClick={() => {
+            clear();
+            show("add");
+          }}
+        >
+          <Laptop />
+          Add another computer
+        </Button>
       </div>
       {!dialog && feedback}
       <Dialog
@@ -107,7 +107,7 @@ export function Invitations({ ssh, newFleet = false }: { ssh: string | null; new
           }
         }}
       >
-        <DialogContent className="text-sm" showCloseButton={!busy}>
+        <DialogContent className="max-h-[calc(100vh-4rem)] overflow-y-auto text-sm" showCloseButton={!busy}>
           <DialogHeader>
             <DialogTitle>{dialog === "invite" ? "Invite someone" : "Add another computer"}</DialogTitle>
             <DialogDescription>
@@ -131,16 +131,22 @@ export function Invitations({ ssh, newFleet = false }: { ssh: string | null; new
                 </Button>
               )}
             </>
+          ) : ssh ? (
+            <p>
+              On {ssh}, run <code>owc fleet add user@computer</code> or save a private invitation with{" "}
+              <code>owc fleet invite desktop.invitation</code>. The fleet secret must stay on the computer holding
+              it until you choose a destination.
+            </p>
+          ) : dialog === "ssh" ? (
+            <FirstRemotePeer fleet={status} setPreparing={setBusy} ready={() => show(null)} />
           ) : (
             <>
+              <Button onClick={() => show("ssh")}>SSH…</Button>
               <p>
                 This private invitation contains your fleet secret. Never publish it. Transfer it privately to your
                 other computer and delete both copies after joining.
               </p>
-              <p className="text-xs text-muted-foreground">
-                Adding a computer directly over SSH isn’t available yet.
-              </p>
-              <Button disabled={busy} onClick={() => void act("invite")}>
+              <Button variant="outline" disabled={busy} onClick={() => void act("invite")}>
                 <KeyRound />
                 Save private invitation…
               </Button>

@@ -140,6 +140,24 @@ impl Client {
         }
     }
 
+    pub async fn fleet(
+        mut self,
+        peer_id: String,
+        operation: crate::fleet::Operation,
+    ) -> Result<crate::fleet::Reply, ClientError> {
+        write_frame(&mut self.stream, &Request::fleet(peer_id, operation)).await?;
+        let response = Self::read_response(&mut self.stream).await?;
+        match response.kind {
+            crate::protocol::RESPONSE_FLEET => response
+                .fleet
+                .ok_or_else(|| ClientError::Protocol("missing fleet reply".into())),
+            RESPONSE_ERROR => Err(remote_error(response)),
+            other => Err(ClientError::Protocol(format!(
+                "unexpected response kind {other} for fleet"
+            ))),
+        }
+    }
+
     pub async fn doctor(mut self) -> Result<DoctorReport, ClientError> {
         write_frame(&mut self.stream, &Request::doctor()).await?;
         let response = Self::read_response(&mut self.stream).await?;

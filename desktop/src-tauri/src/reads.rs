@@ -1,44 +1,13 @@
-use crate::connection::{Connection, Target};
+use crate::connection::Target;
 use crate::{bundled_owc, ssh::remote_command};
 use owc_control::resolve_data_dir;
-use serde::{Deserialize, Serialize};
+
 use std::{path::Path, process::Stdio, time::Duration};
 use tokio::{io::AsyncReadExt, process::Command, time::timeout};
 
-const INVALID: &str = "Incomplete or invalid owc JSON. Check the installation.";
 const MAX_BYTES: u64 = 34 << 20;
 
-#[derive(Deserialize)]
-pub(crate) struct Status {
-    version: u32,
-    #[serde(rename = "controlProtocol")]
-    pub control_protocol: Option<u32>,
-    #[serde(deserialize_with = "Option::deserialize")]
-    pub peer: Option<Peer>,
-}
-
-#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum PeerState {
-    Running,
-    Stopped,
-    Unresponsive,
-}
-
-#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Peer {
-    pub network_id: String,
-    pub name: Option<String>,
-    pub peer_id: String,
-    pub state: PeerState,
-}
-
-impl Peer {
-    pub fn matches(&self, connection: &Connection) -> bool {
-        self.peer_id == connection.peer_id
-    }
-}
+pub use owc_control::remote::{Peer, PeerState, compatible_peer};
 
 pub async fn local_peer(data: &Path) -> Result<Option<Peer>, String> {
     let command = local_command(data, &["status", "--json"])?;
@@ -47,36 +16,6 @@ pub async fn local_peer(data: &Path) -> Result<Option<Peer>, String> {
 
 pub async fn find(target: &Target) -> Result<Option<Peer>, String> {
     discover(target.ssh.clone(), target.data.clone()).await
-}
-
-fn check_version(version: u32) -> Result<(), String> {
-    if version != 1 {
-        return Err(format!(
-            "Unsupported owc JSON format {version}. This app reads version 1."
-        ));
-    }
-    Ok(())
-}
-
-pub(crate) fn compatible_peer(bytes: &[u8]) -> Result<Option<Peer>, String> {
-    let result = status(bytes)?;
-    match result.control_protocol {
-        Some(owc_control::PROTOCOL_VERSION) => Ok(result.peer),
-        Some(n) if n > owc_control::PROTOCOL_VERSION => Err("Update this app before using the newer remote owc.".into()),
-        _ => Err("Update owc to a release compatible with this app. No existing installation was replaced.".into()),
-    }
-}
-
-pub(crate) fn status(bytes: &[u8]) -> Result<Status, String> {
-    let result: Status = serde_json::from_slice(bytes).map_err(|_| INVALID)?;
-    check_version(result.version)?;
-    let valid = |s: &str| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit());
-    if let Some(peer) = &result.peer
-        && (!valid(&peer.network_id) || !valid(&peer.peer_id))
-    {
-        return Err(INVALID.into());
-    }
-    Ok(result)
 }
 
 pub(crate) fn remote_owc(data: Option<&str>, args: &[&str]) -> Result<String, String> {
@@ -166,6 +105,7 @@ pub async fn discover(ssh: Option<String>, data: Option<String>) -> Result<Optio
 #[cfg(test)]
 mod tests {
     use super::*;
+    use owc_control::remote::status;
 
     #[tokio::test]
     async fn older_local_data_needs_a_backup_not_a_permissions_change() {

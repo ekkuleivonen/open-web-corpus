@@ -185,6 +185,16 @@ impl Network {
         ticket: &str,
         path: &Path,
     ) -> Result<(), String> {
+        let ticket = Self::fleet_invitation(dir, saved, peer, ticket)?;
+        save_private(path, ticket.as_bytes()).map_err(|e| e.to_string())
+    }
+
+    pub fn fleet_invitation(
+        dir: &Path,
+        saved: &Membership,
+        peer: &SecretKey,
+        ticket: &str,
+    ) -> Result<String, String> {
         let Joined { network, fleet } = Self::join(ticket)?;
         if fleet.is_some()
             || network.membership_key() != saved.network.membership_key()
@@ -198,7 +208,7 @@ impl Network {
         if ticket.len() > MAX_INVITATION {
             return Err("too many contact addresses for a fleet invitation".into());
         }
-        save_private(path, ticket.as_bytes()).map_err(|e| e.to_string())
+        Ok(ticket)
     }
 
     pub(crate) fn invite(&self, endpoint: &Endpoint) -> String {

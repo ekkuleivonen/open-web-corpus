@@ -3,6 +3,26 @@ use std::path::Path;
 use rustix::process::{Resource, getrlimit};
 use sysinfo::{CGroupLimits, ProcessRefreshKind, ProcessesToUpdate, System};
 
+pub fn host() -> (Option<u64>, Option<u64>, Option<u64>) {
+    let Ok(mut system) = System::new() else {
+        return (None, None, None);
+    };
+    system.refresh_cpu_usage();
+    system.refresh_memory();
+    let memory = system.total_memory();
+    let cores = system.cpus().len() as u64;
+    let cpu = (cores > 0).then_some(cores * 1000);
+    std::thread::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL);
+    system.refresh_cpu_usage();
+    let idle = 1.0 - system.global_cpu_usage() / 100.0;
+    (
+        cpu,
+        cpu.filter(|_| (0.0..=1.0).contains(&idle))
+            .map(|n| (n as f32 * idle).round() as u64),
+        (memory > 0).then_some(memory),
+    )
+}
+
 pub fn memory() -> Option<u64> {
     available(|group| group.free_memory)
 }

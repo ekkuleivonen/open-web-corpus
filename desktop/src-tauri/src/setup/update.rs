@@ -1,11 +1,12 @@
-use super::{Peer, PeerState, Remote, quote, reads, remote_command, with_installer};
+use super::{Peer, PeerState, Remote, remote_command};
+use crate::connection::{Target, fleet::Member};
 use owc_control::PROTOCOL_VERSION;
+use owc_control::remote::{MANUAL, quote, status, with_installer};
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 use tokio::{io::AsyncWriteExt, process::Command, time::timeout};
 
-pub(super) const MANUAL: &str = "Cannot safely check this installation. On the remote computer, check owc status and stop the peer before updating manually.";
 const LOST: &str =
     "Update interrupted. Check the installed version and peer states before doing anything else.";
 const CHANGED: &str =
@@ -18,6 +19,8 @@ pub struct Installation {
     ssh: String,
     user: String,
     home: String,
+    data: String,
+    boot: String,
     version: String,
     protocol: Option<u32>,
     peer: Option<Peer>,
@@ -34,6 +37,9 @@ pub struct Review {
 
 impl Installation {
     fn eligible(&self) -> Result<(), String> {
+        if self.data != format!("{}/.local/share/owc", self.home) {
+            return Err(MANUAL.into());
+        }
         let current = Version::parse(&self.version).map_err(|_| MANUAL)?;
         let proposed = Version::parse(VERSION).unwrap();
         if current > proposed || self.protocol.is_some_and(|p| p > PROTOCOL_VERSION) {
@@ -62,31 +68,50 @@ impl Installation {
     }
 }
 
-fn open(command: Command, action: &str) -> Result<Remote, String> {
+fn open(command: Command, action: &str, data: Option<&str>) -> Result<Remote, String> {
+    if data.is_some_and(|path| !path.starts_with('/') || path.chars().any(char::is_control)) {
+        return Err(
+            "Enter an absolute data folder starting with /, or leave it blank for the default."
+                .into(),
+        );
+    }
+    let data = quote(data.unwrap_or_default());
     let body = with_installer(include_str!("update.sh"));
     let mut remote = Remote::spawn(
         command,
-        format!("exec sh -c {} update {action}", quote(&body)),
+        format!("exec sh -c {} update {action} {data}", quote(&body)),
     )?;
-    remote.lost = LOST;
+    remote.lost = if action == "inspect" {
+        "SSH check interrupted. No change requested."
+    } else {
+        LOST
+    };
     Ok(remote)
 }
 
 async fn inventory(remote: &mut Remote, ssh: &str) -> Result<Installation, String> {
     let header = remote.line().await?;
     let fields: Vec<_> = header.split('\t').collect();
-    let [user, home, release] = fields.as_slice() else {
+    let [user, home, release, data, boot] = fields.as_slice() else {
         return Err(MANUAL.into());
     };
     let version = release.strip_prefix("owc ").ok_or(MANUAL)?;
-    let status = reads::status(remote.line().await?.as_bytes()).map_err(|_| MANUAL)?;
-    if !home.starts_with('/') || home.chars().any(char::is_control) || user.is_empty() {
+    let status = status(remote.line().await?.as_bytes()).map_err(|_| MANUAL)?;
+    if boot.is_empty()
+        || !data.starts_with('/')
+        || data.chars().any(char::is_control)
+        || !home.starts_with('/')
+        || home.chars().any(char::is_control)
+        || user.is_empty()
+    {
         return Err(MANUAL.into());
     }
     Ok(Installation {
         ssh: ssh.into(),
         user: user.to_string(),
         home: home.to_string(),
+        data: data.to_string(),
+        boot: boot.to_string(),
         version: version.into(),
         protocol: status.control_protocol,
         peer: status.peer,
@@ -101,7 +126,7 @@ async fn send(remote: &mut Remote, action: &str) -> Result<(), String> {
         .unwrap()
         .write_all(format!("{action}\n").as_bytes())
         .await
-        .map_err(|_| LOST.into())
+        .map_err(|_| remote.lost.into())
 }
 
 async fn verify(remote: &mut Remote, expected: &Installation) -> Result<(), String> {
@@ -112,14 +137,18 @@ async fn verify(remote: &mut Remote, expected: &Installation) -> Result<(), Stri
 }
 
 async fn inspect(command: Command, ssh: &str) -> Result<Review, String> {
-    let mut remote = open(command, "inspect")?;
+    inspect_at(command, ssh, None).await
+}
+
+async fn inspect_at(command: Command, ssh: &str, data: Option<&str>) -> Result<Review, String> {
+    let mut remote = open(command, "inspect", data)?;
     let installed = inventory(&mut remote, ssh).await?;
     remote.finish().await?;
     Ok(installed.review())
 }
 
 async fn apply(command: Command, confirmed: &Installation) -> Result<(), String> {
-    let mut remote = open(command, "apply")?;
+    let mut remote = open(command, "apply", None)?;
     verify(&mut remote, confirmed).await?;
     confirmed.eligible()?;
     send(&mut remote, "stage").await?;
@@ -194,6 +223,144 @@ pub async fn update_remote(
     )
     .await
     .map_err(|_| LOST)?
+}
+
+#[derive(Clone, Copy, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum Action {
+    Start,
+    Stop,
+    Restart,
+    Update,
+}
+
+fn target(installation: &Installation, member: &Member) -> Result<(), String> {
+    let peer = installation.peer.as_ref().ok_or(CHANGED)?;
+    if peer.network_id != member.network_id
+        || peer.fleet_id.as_ref() != Some(&member.fleet_id)
+        || peer.peer_id != member.peer_id
+    {
+        return Err("This is not the selected peer, network and fleet. Nothing changed.".into());
+    }
+    if peer.state == PeerState::Unresponsive {
+        return Err("SSH reached the computer, but OWC could not verify the running peer. Check owc status on that computer. Nothing changed.".into());
+    }
+    Ok(())
+}
+
+const INTERRUPTED: &str = "SSH interrupted. Check the peer state before making another change.";
+
+#[cfg(test)]
+async fn lifecycle(
+    command: Command,
+    installation: &Installation,
+    action: Action,
+) -> Result<(), String> {
+    lifecycle_checked(command, installation, action, async { Ok(()) }).await
+}
+
+async fn lifecycle_checked(
+    command: Command,
+    installation: &Installation,
+    action: Action,
+    before_change: impl Future<Output = Result<(), String>>,
+) -> Result<(), String> {
+    let mut expected = installation.clone();
+    let state = &expected.peer.as_ref().ok_or(CHANGED)?.state;
+    let steps: &[&str] = match (action, state) {
+        (Action::Start, PeerState::Stopped) => &["start"],
+        (Action::Stop, PeerState::Running) => &["stop"],
+        (Action::Restart, PeerState::Running) => &["stop", "start"],
+        _ => return Err(CHANGED.into()),
+    };
+    let mut remote = open(command, "manage", Some(&installation.data))?;
+    remote.lost = INTERRUPTED;
+    verify(&mut remote, installation).await?;
+    before_change.await?;
+    for step in steps {
+        send(&mut remote, step).await?;
+        if remote.line().await? != "ok" {
+            return Err(INTERRUPTED.into());
+        }
+        expected.peer.as_mut().unwrap().state = if *step == "start" {
+            PeerState::Running
+        } else {
+            PeerState::Stopped
+        };
+        verify(&mut remote, &expected).await?;
+    }
+    send(&mut remote, "done").await?;
+    remote.finish().await
+}
+
+#[tauri::command]
+pub async fn check_member(
+    state: tauri::State<'_, crate::Connections>,
+    generation: u64,
+    member: Member,
+    destination: Target,
+) -> Result<Review, String> {
+    let ssh = destination.ssh.as_deref().ok_or(CHANGED)?;
+    let session = state.session(generation)?;
+    session
+        .until_closed(
+            async {
+                session.member(&member).await?;
+                let review = timeout(
+                    Duration::from_secs(60),
+                    inspect_at(remote_command(ssh)?, ssh, destination.data.as_deref()),
+                )
+                .await
+                .map_err(|_| INTERRUPTED)??;
+                target(&review.installed, &member)?;
+                Ok(review)
+            },
+            CHANGED,
+        )
+        .await
+}
+
+#[tauri::command]
+pub async fn change_member(
+    state: tauri::State<'_, crate::Connections>,
+    generation: u64,
+    member: Member,
+    installed: Installation,
+    action: Action,
+    recovery: bool,
+) -> Result<(), String> {
+    target(&installed, &member)?;
+    let session = state.session(generation)?;
+    session
+        .until_closed(
+            async {
+                session.member(&member).await?;
+                let command = remote_command(&installed.ssh)?;
+                timeout(Duration::from_secs(300), async {
+                    if action == Action::Update {
+                        if state.snapshot().saved.iter().any(|c| {
+                            c.target.ssh.as_ref() == Some(&installed.ssh) && c.target.data.is_some()
+                        }) {
+                            return Err(MANUAL.into());
+                        }
+                        apply(command, &installed).await
+                    } else {
+                        lifecycle_checked(command, &installed, action, async {
+                            if recovery {
+                                session.check_recovery(&member).await
+                            } else {
+                                session.member(&member).await.map(|_| ())
+                            }
+                        })
+                        .await
+                    }
+                })
+                .await
+                .map_err(|_| INTERRUPTED)?
+            },
+            INTERRUPTED,
+        )
+        .await
 }
 
 #[cfg(test)]

@@ -24,6 +24,7 @@ use crate::network::Network;
 use crate::replication::{
     self, Replication,
     fleet::{Admission, Fleets, GOSSIP_ALPN},
+    management,
 };
 
 pub(crate) const LIFETIME: Duration = Duration::from_secs(180);
@@ -259,6 +260,10 @@ impl Discovery {
         let router = Router::builder(endpoint)
             .accept(GOSSIP_ALPN, gossip.clone())
             .accept(replication::ALPN, replication.clone())
+            .accept(
+                management::ALPN,
+                management::Management(replication.clone()),
+            )
             .spawn();
         Ok(Self {
             network,
@@ -462,6 +467,9 @@ impl Discovery {
                     self.replication.changed.notify_one();
                     self.refresh_contacts(dir).await;
                     continue;
+                }
+                _ = self.replication.limits_changed.notified() => {
+                    limits = Limits::read(dir);
                 }
                 _ = config.tick() => {
                     let updated = Limits::read(dir);
