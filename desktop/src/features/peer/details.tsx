@@ -30,14 +30,16 @@ export function PeerLabel({ profile, id }: { profile?: Profile; id: string }) {
 
 type Save = (operation: Operation) => void;
 
-export function Rename({ profile, save }: { profile: Profile; save: Save }) {
+export function Rename({ profile, save }: { profile: Profile; save?: Save }) {
   const [open, show] = useState(false);
   return (
     <Dialog open={open} onOpenChange={show}>
-      <Button size="xs" variant="ghost" onClick={() => show(true)}>
-        <Pencil />
-        Edit name and icon
-      </Button>
+      {save && (
+        <Button size="xs" variant="ghost" onClick={() => show(true)}>
+          <Pencil />
+          Edit name and icon
+        </Button>
+      )}
       <DialogContent>
         <DialogHeader>
           <DialogTitle>Edit name and icon</DialogTitle>
@@ -49,6 +51,7 @@ export function Rename({ profile, save }: { profile: Profile; save: Save }) {
           className="space-y-4 text-sm"
           onSubmit={(e) => {
             e.preventDefault();
+            if (!save) return;
             const data = new FormData(e.currentTarget);
             save({ Rename: { name: String(data.get("name")).trim(), icon: data.get("icon") as PeerIcon } });
             show(false);
@@ -79,11 +82,12 @@ export function Rename({ profile, save }: { profile: Profile; save: Save }) {
               ))}
             </div>
           </fieldset>
+          {!save && <p role="status">Wait for a fresh reply before saving.</p>}
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => show(false)}>
               Cancel
             </Button>
-            <Button>Save changes</Button>
+            <Button disabled={!save}>Save changes</Button>
           </DialogFooter>
         </form>
       </DialogContent>
@@ -156,17 +160,21 @@ export function Details({ info, save, network }: { info: PeerDetails; save?: Sav
         ) : (
           <p role="alert">Could not read contribution settings. Check them on this computer.</p>
         )}
-        {save && draft?.limits && (
+        {draft?.limits && (
           <Dialog open onOpenChange={() => edit(null)}>
             <Editor
               name={network}
               limits={draft.limits}
               recommended={draft.recommended}
               cancel={() => edit(null)}
-              save={(next) => {
-                save({ Edit: changes(draft.limits!, next) });
-                edit(null);
-              }}
+              save={
+                save
+                  ? (next) => {
+                      save({ Edit: changes(draft.limits!, next) });
+                      edit(null);
+                    }
+                  : undefined
+              }
             />
           </Dialog>
         )}

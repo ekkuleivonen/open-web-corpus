@@ -111,7 +111,13 @@ export function changes(saved: Limits, next: Limits): Edit {
   return edit;
 }
 
-export function Editor({ name, recommended, limits, save, cancel }: Props & { cancel: () => void }) {
+export function Editor({
+  name,
+  recommended,
+  limits,
+  save,
+  cancel,
+}: Omit<Props, "save"> & { save?: Props["save"]; cancel: () => void }) {
   const [reset, restore] = useState(0);
   return (
     <DialogContent className="max-h-[calc(100vh-5rem)] overflow-y-auto">
@@ -126,7 +132,7 @@ export function Editor({ name, recommended, limits, save, cancel }: Props & { ca
         className="space-y-4"
         onSubmit={(event) => {
           event.preventDefault();
-          save(editedLimits(new FormData(event.currentTarget), recommended, reset ? {} : limits));
+          save?.(editedLimits(new FormData(event.currentTarget), recommended, reset ? {} : limits));
         }}
       >
         {fields.map((field) => (
@@ -137,6 +143,7 @@ export function Editor({ name, recommended, limits, save, cancel }: Props & { ca
             limit={reset ? undefined : limits[field.key]}
           />
         ))}
+        {!save && <p role="status">Wait for a fresh reply before saving.</p>}
         <DialogFooter>
           <Button className="mr-auto" variant="link" type="button" onClick={() => restore(reset + 1)}>
             Restore recommendations
@@ -144,7 +151,7 @@ export function Editor({ name, recommended, limits, save, cancel }: Props & { ca
           <Button variant="outline" type="button" onClick={cancel}>
             Cancel
           </Button>
-          <Button>Save changes</Button>
+          <Button disabled={!save}>Save changes</Button>
         </DialogFooter>
       </form>
     </DialogContent>

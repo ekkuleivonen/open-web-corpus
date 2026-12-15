@@ -132,3 +132,19 @@ test("editing memory leaves a rounded storage limit and an unchanged CPU cap alo
     disk_bytes: "Recommended",
   });
 });
+
+test("a recovery action needs exhausted retries and a fresh failure after SSH, never a rejected identity", () => {
+  const { inspectionState, Unreachable } = load(() => assert.fail());
+  const seen = { isSuccess: true, dataUpdatedAt: 10, errorUpdatedAt: 0 };
+  assert.equal(inspectionState({ ...seen, failureCount: 1 }), "checking");
+  assert.equal(inspectionState({ ...seen, isFetching: true, isFetchedAfterMount: false }), "checking");
+  const failed = { ...seen, isError: true, isSuccess: false, error: new Unreachable(), errorUpdatedAt: 20 };
+  assert.equal(inspectionState(failed), "recovery");
+  const restart = { at: 30, stopped: false };
+  assert.equal(inspectionState(failed, restart), "reconnecting");
+  assert.equal(inspectionState({ ...failed, errorUpdatedAt: 40 }, restart), "recovery");
+  assert.equal(inspectionState({ ...seen, dataUpdatedAt: 41 }, restart), "running");
+  const stop = { at: 30, stopped: true };
+  assert.equal(inspectionState(failed, stop), "stopped");
+  assert.equal(inspectionState({ ...failed, error: Error("wrong ID") }, stop), "rejected");
+});

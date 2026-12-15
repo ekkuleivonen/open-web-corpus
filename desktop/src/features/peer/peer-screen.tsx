@@ -15,7 +15,7 @@ import {
 } from "@/lib/control";
 import { copyText } from "@/lib/native";
 import { Details, PeerLabel, Rename } from "./details";
-import { fleetKey, inspection, known, members, request, Unreachable } from "./fleet";
+import { type AfterSSH, fleetKey, inspection, inspectionState, known, members, request } from "./fleet";
 import { RunPeerAction } from "./peer-action";
 import { useStatus } from "./queries";
 import { RemoteControls } from "./remote";
@@ -111,7 +111,7 @@ type Props = {
 
 function Selected({ member, query, now, network, connected, local }: Props) {
   const client = useQueryClient();
-  const [afterSSH, record] = useState<{ stopped: boolean; at: number } | null>(null);
+  const [afterSSH, record] = useState<AfterSSH | null>(null);
   const mutationKey = fleetKey(member);
   const changing = useIsMutating({ mutationKey }) > 0;
   const edit = useMutation({
@@ -128,18 +128,15 @@ function Selected({ member, query, now, network, connected, local }: Props) {
   });
   const info = query.data;
   const name = info?.profile.name || `${member.peerId.slice(0, 10)}…`;
-  const waiting = afterSSH && afterSSH.at >= query.dataUpdatedAt;
-  const failed = query.error instanceof Unreachable && (!waiting || query.errorUpdatedAt > afterSSH.at);
-  const rejected = query.isError && !(query.error instanceof Unreachable);
-  const stale = query.isError || query.failureCount > 0;
-  const stopped = !!waiting && afterSSH.stopped && !rejected;
-  const ready = query.isSuccess && !stale && !waiting && !changing;
+  const state = inspectionState(query, afterSSH);
+  const ready = state === "running" && !changing;
+  const mode = state === "checking" || state === "reconnecting" || changing ? null : state;
   return (
     <aside className="min-w-0 flex-1 overflow-auto border-l bg-panel" aria-label="Selected peer">
       <InspectorSection>
         <div className="flex flex-wrap items-center justify-between gap-1">
           <PeerLabel profile={info?.profile} id={member.peerId} />
-          {ready && info && <Rename profile={info.profile} save={edit.mutate} />}
+          {info && <Rename profile={info.profile} save={ready ? edit.mutate : undefined} />}
         </div>
         <div className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
           {info && <span>OWC {info.version}</span>}
@@ -161,22 +158,19 @@ function Selected({ member, query, now, network, connected, local }: Props) {
           />
         </details>
         <div role="status" className="space-y-1 text-xs">
-          {stopped ? (
-            <p>Stopped via SSH.</p>
-          ) : failed ? (
+          {state === "stopped" && <p>Stopped via SSH.</p>}
+          {state === "recovery" && (
             <p>
-              {waiting && "SSH succeeded, but the peer hasn’t reconnected. "}Couldn’t reach {name}.
+              {afterSSH &&
+                afterSSH.at >= query.dataUpdatedAt &&
+                "SSH succeeded, but the peer hasn’t reconnected. "}
+              Couldn’t reach {name}.
             </p>
-          ) : rejected ? (
-            <p>{String(query.error)}</p>
-          ) : waiting ? (
-            <p>SSH succeeded. Reconnecting…</p>
-          ) : stale ? (
-            <p>Reconnecting…</p>
-          ) : (
-            query.isPending && <p>Connecting…</p>
           )}
-          {info && (stale || waiting) && (
+          {state === "rejected" && <p>{String(query.error)}</p>}
+          {state === "reconnecting" && <p>SSH succeeded. Reconnecting…</p>}
+          {state === "checking" && <p>{info ? "Reconnecting…" : "Connecting…"}</p>}
+          {info && state !== "running" && (
             <p>
               Last seen{" "}
               <Timestamp
@@ -197,19 +191,7 @@ function Selected({ member, query, now, network, connected, local }: Props) {
             <RemoteControls
               member={member}
               name={name}
-              mode={
-                rejected
-                  ? "rejected"
-                  : changing
-                    ? null
-                    : stopped
-                      ? "stopped"
-                      : failed
-                        ? "recovery"
-                        : ready
-                          ? "running"
-                          : null
-              }
+              mode={mode}
               finished={async (stopped) => {
                 const queryKey = fleetKey(member);
                 await client.cancelQueries({ queryKey });

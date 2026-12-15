@@ -1,4 +1,4 @@
-import type { QueryClient } from "@tanstack/react-query";
+import type { QueryClient, UseQueryResult } from "@tanstack/react-query";
 import {
   control,
   type Member,
@@ -41,6 +41,19 @@ export function inspection(member: Member) {
     gcTime: 30 * 60_000,
     networkMode: "always" as const,
   };
+}
+
+export type AfterSSH = { stopped: boolean; at: number };
+
+export function inspectionState(query: UseQueryResult<PeerDetails>, afterSSH: AfterSSH | null) {
+  if (query.isError && !(query.error instanceof Unreachable)) return "rejected";
+  if (afterSSH && afterSSH.at >= query.dataUpdatedAt) {
+    if (afterSSH.stopped) return "stopped";
+    if (query.errorUpdatedAt <= afterSSH.at) return "reconnecting";
+  }
+  if (query.error instanceof Unreachable) return "recovery";
+  if (query.failureCount || (query.isFetching && !query.isFetchedAfterMount)) return "checking";
+  return query.isSuccess ? "running" : "checking";
 }
 
 export function known(client: QueryClient, member: Member) {
