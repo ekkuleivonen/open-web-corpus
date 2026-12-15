@@ -116,8 +116,15 @@ async fn cli_peer_run_status_stop_and_lock_contention() {
     let still_up = run_cli(&["--data", data_arg, "status"]).await;
     assert!(still_up.status.success());
 
-    let stopped = run_cli(&["--data", data_arg, "peer", "stop"]).await;
-    assert!(stopped.status.success());
+    let folder = peer_dir(dir.path());
+    let lock = fs::File::open(folder.join("lock")).unwrap();
+    owc_control::Client::connect(&folder)
+        .await
+        .unwrap()
+        .stop()
+        .await
+        .unwrap();
+    lock.try_lock().unwrap();
     assert!(first.wait().await.unwrap().success());
     assert!(!sock.exists());
 

@@ -267,6 +267,7 @@ where
         }
     }
 
+    drop(conn_ctx);
     drop(sealing);
     drop(catch_up);
     crawl_req_rx.close();
@@ -291,7 +292,7 @@ where
         while conn_tasks.join_next().await.is_some() {}
     })
     .await;
-    conn_tasks.abort_all();
+    conn_tasks.shutdown().await;
 
     let _ = tokio::task::spawn_blocking(move || drop(rows_builder)).await;
     let remove_result = listener.remove();
