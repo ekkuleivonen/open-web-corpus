@@ -53,19 +53,40 @@ impl Replication {
     ) -> Result<Reply> {
         ensure!(local || self.can_serve_records());
         ensure!(crawl.len() <= 64);
-        let s = self
-            .signed_record(&crawl)?
-            .context("missing crawl")?
-            .summary;
-        if s.digest != *digest.as_bytes() || s.archived != count {
+        match &check {
+            Membership::Check => (),
+            Membership::Sketch(level) => ensure!(*level < LEVELS.len()),
+            Membership::Candidates(ids) => ensure!((1..=parsed::BATCH).contains(&ids.len())),
+        }
+        let db = Index::snapshot(&self.dir)?;
+        let (summary, signature) = db.record(&crawl)?.context("missing crawl")?;
+        let s = self.sign_record(summary, signature)?.summary;
+        if count > s.archived || s.archived - count > parsed::BATCH as u64 {
             return Ok(Reply::Stale);
         }
-        let dir = self.dir.clone();
         blocking(move || {
-            let db = Index::read(&dir)?.context("missing crawl index")?;
-            let Some(inputs) = db.evidence(&s)? else {
+            let Some(mut inputs) = db.evidence(&s)? else {
                 return Ok(Reply::Missing);
             };
+            if count < s.archived {
+                let mut prefix = inputs.resume()?;
+                let scope = s.scope()?;
+                let mut current = *digest.as_bytes();
+                let mut next = count;
+                for (ordinal, id) in db.batch(&s, count, parsed::BATCH, false)? {
+                    ensure!(ordinal == next, "missing crawl membership");
+                    current = owc_crawl::index::extend(current, id);
+                    prefix.remove(scope, id)?;
+                    next += 1;
+                }
+                ensure!(next == s.archived, "missing crawl membership");
+                if current != s.digest {
+                    return Ok(Reply::Stale);
+                }
+                inputs = prefix.finish();
+            } else if s.digest != *digest.as_bytes() {
+                return Ok(Reply::Stale);
+            }
             match check {
                 Membership::Check => Ok(Reply::Fingerprint(Hash::from_bytes(inputs.value))),
                 Membership::Sketch(level) => Ok(Reply::Sketch(
@@ -73,9 +94,8 @@ impl Replication {
                     None,
                 )),
                 Membership::Candidates(ids) => {
-                    ensure!((1..=parsed::BATCH).contains(&ids.len()));
                     let ids = ids.iter().map(|id| *id.as_bytes()).collect::<Vec<_>>();
-                    Ok(Reply::Membership(db.members(&s, &ids)?))
+                    Ok(Reply::Membership(db.members(&s.crawl, count, &ids)?))
                 }
             }
         })
@@ -108,7 +128,9 @@ impl Replication {
             };
             ensure!(*budget > 0, "crawl coverage transfer limit exceeded");
             match result {
-                Ok(Reply::Stale | Reply::Refused | Reply::Busy) | Err(_) => continue,
+                Ok(Reply::Stale | Reply::Refused | Reply::Busy | Reply::Missing) | Err(_) => {
+                    continue;
+                }
                 Ok(reply) => {
                     if addr.id == own {
                         charge(budget, &reply)?;
@@ -130,12 +152,17 @@ impl Replication {
         let view = &coverage.plan.views[i];
         let source = view.source.parse()?;
         let version = view.version.parse()?;
+        let mut failure = None;
+        let mut missing = false;
         if let Some(snapshot) = coverage.local.get(&source) {
             let limits = owc_query::QueryLimits::of_this_machine().map_err(anyhow::Error::msg)?;
-            let reply = snapshot.sketch(self, level, limits)?;
-            charge(budget, &reply)?;
-            if !matches!(reply, Reply::Missing) {
-                return Ok(reply);
+            match snapshot.sketch(self, level, limits) {
+                Ok(Reply::Missing) => missing = true,
+                Ok(reply) => {
+                    charge(budget, &reply)?;
+                    return Ok(reply);
+                }
+                Err(err) => failure = Some(err),
             }
         }
         for holder in view.available.iter().take(CONTACTS) {
@@ -148,19 +175,29 @@ impl Replication {
             charge(budget, &request)?;
             let reply = self
                 .ask_bounded(coverage.servers[&id].clone(), request, budget)
-                .await?;
+                .await;
+            ensure!(*budget > 0, "crawl coverage transfer limit exceeded");
             match reply {
-                Reply::Missing => continue,
-                Reply::Busy => anyhow::bail!("SQL holder at capacity"),
-                Reply::Refused => anyhow::bail!("SQL holder refused the coverage check"),
-                Reply::Stale => anyhow::bail!("stale SQL assignment"),
-                _ => return Ok(reply),
+                Ok(Reply::Missing) => missing = true,
+                Ok(Reply::Busy) => failure = Some(anyhow::anyhow!("SQL holder at capacity")),
+                Ok(Reply::Refused) => {
+                    failure = Some(anyhow::anyhow!("SQL holder refused the coverage check"))
+                }
+                Ok(Reply::Stale) => failure = Some(anyhow::anyhow!("stale SQL assignment")),
+                Err(err) => failure = Some(err),
+                Ok(reply) => return Ok(reply),
             }
+        }
+        if !missing
+            && view.partial.is_none()
+            && let Some(error) = failure
+        {
+            return Err(error);
         }
         Ok(Reply::Missing)
     }
 
-    pub(super) async fn compare(
+    pub(in crate::replication) async fn compare(
         &self,
         catalogue: &Catalogue,
         coverage: &parsed::Coverage,

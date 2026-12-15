@@ -104,6 +104,15 @@ impl Builder {
             .add(&encode(configuration(), [bytes.as_slice()], LIMIT));
     }
 
+    pub fn remove(&mut self, scope: Id, id: Id) -> io::Result<()> {
+        self.fingerprint.count = self.fingerprint.count.checked_sub(1).ok_or_else(invalid)?;
+        let bytes = item(scope, id);
+        self.fingerprint.point -= RistrettoPoint::hash_from_bytes::<Sha512>(&bytes);
+        self.cells
+            .subtract(&encode(configuration(), [bytes.as_slice()], LIMIT));
+        Ok(())
+    }
+
     pub(crate) fn merge(&mut self, evidence: &Evidence) -> io::Result<()> {
         let mut sketch = Sketch::default();
         sketch.extend(&evidence.cells, LIMIT)?;

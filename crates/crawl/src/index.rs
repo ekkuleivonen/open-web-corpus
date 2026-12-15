@@ -296,6 +296,12 @@ impl Index {
         Ok(db.table_exists(None, "records")?.then_some(Self(db)))
     }
 
+    pub fn snapshot(dir: &Path) -> Result<Self> {
+        let db = Self::read(dir)?.context("missing crawl index")?;
+        db.0.execute_batch("BEGIN")?;
+        Ok(db)
+    }
+
     pub fn open(dir: &Path) -> Result<Self> {
         let path = dir.join(DATABASE);
         fs::create_dir_all(path.parent().unwrap())?;
@@ -621,10 +627,10 @@ impl Index {
         evidence(&self.0, number, s)
     }
 
-    pub fn members(&self, s: &Summary, ids: &[Id]) -> Result<Vec<bool>> {
+    pub fn members(&self, crawl: &str, through: u64, ids: &[Id]) -> Result<Vec<bool>> {
         let mut stmt = self.0.prepare("SELECT 1 FROM members WHERE number=(SELECT number FROM records WHERE crawl=?) AND capture=? AND ordinal<?")?;
         ids.iter()
-            .map(|id| Ok(stmt.exists(params![s.crawl, id, s.archived])?))
+            .map(|id| Ok(stmt.exists(params![crawl, id, through])?))
             .collect()
     }
 

@@ -21,6 +21,40 @@ pub(super) fn start(peer: &Peer) -> Result<Index> {
 }
 
 #[tokio::test]
+async fn only_a_verified_tail_of_at_most_one_batch_can_answer_for_the_earlier_crawl() -> Result<()>
+{
+    use records::Membership;
+    let peer = Peer::new(&Network::new(None).unwrap(), &MemoryLookup::new()).await;
+    let mut db = start(&peer)?;
+    let id = |n: usize| Hash::new(n.to_le_bytes());
+    db.append("1p1", [Ok(*id(0).as_bytes())])?;
+    let pin = db.record("1p1")?.unwrap().0;
+    let digest = Hash::from_bytes(pin.digest);
+    let check = |digest, request| {
+        peer.service
+            .membership(pin.crawl.clone(), digest, pin.archived, request, true)
+    };
+    db.append("1p1", (1..=parsed::BATCH).map(|n| Ok(*id(n).as_bytes())))?;
+    let candidates = Membership::Candidates(vec![id(0), id(1), id(parsed::BATCH)]);
+    assert!(
+        matches!(check(digest, candidates).await?, Reply::Membership(found) if found == [true, false, false])
+    );
+    assert!(
+        matches!(check(digest, Membership::Check).await?, Reply::Fingerprint(value) if Some(*value.as_bytes()) == pin.fingerprint)
+    );
+    assert!(matches!(
+        check(id(2), Membership::Check).await?,
+        Reply::Stale
+    ));
+    db.append("1p1", [Ok(*id(parsed::BATCH + 1).as_bytes())])?;
+    assert!(matches!(
+        check(digest, Membership::Check).await?,
+        Reply::Stale
+    ));
+    Ok(())
+}
+
+#[tokio::test]
 async fn only_the_starter_upgrades_finished_membership_and_the_copy_checks_it() -> Result<()> {
     let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();

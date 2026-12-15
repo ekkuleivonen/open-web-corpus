@@ -70,7 +70,14 @@ async fn parity(reader: &Peer, writers: &[&Peer], expected: CaptureCoverage) -> 
         "{} writers, {reserved} bytes reserved for exact inputs",
         writers.len()
     );
-    assert!(bytes < full, "{bytes} vs {full}");
+    assert_eq!(
+        reserved as u64,
+        96 * plan.plan.views.iter().map(|v| v.committed).sum::<u64>()
+    );
+    assert!(
+        bytes < 48 << 10 && (expected.archived < 500 || full > bytes * 4),
+        "{bytes} vs {full}"
+    );
     for writer in writers {
         assert_eq!(writer.service.sql.scans.load(Ordering::Relaxed), 1);
     }
@@ -158,9 +165,49 @@ async fn live(n: usize) -> Result<()> {
     counts.ready += 1;
     counts.archived += 1;
     parity(&reader, writers, counts).await?;
+    for writer in writers {
+        let (view, _) = owc_store::ReadView::open(writer.dir.path(), part.clone(), None)?;
+        let (committed, ready) = view.inputs.unwrap();
+        let checkpoint = minicbor::to_vec(&committed)?.len();
+        let parsed = minicbor::to_vec(&ready)?.len();
+        println!(
+            "{} committed, {checkpoint} capture fingerprint and sketch bytes in checkpoint, {parsed} in parsed head",
+            view.committed
+        );
+        assert!((checkpoint + parsed) as u64 <= owc_store::fingerprint::INPUT_BYTES);
+    }
     let missing = [prepare(n + 1)?, prepare(n + 2)?, prepare(n + 3)?];
-    db.append("1p1", missing.iter().map(|c| Ok(c.id())))?;
-    counts.archived += 3;
+    let peer = &reader.service;
+    let pinned = peer
+        .coverage(
+            Selection::Site(SITE.into()),
+            peer.roots(),
+            parsed::Scope::Sql,
+        )
+        .await?;
+    for capture in &missing {
+        let catalogue = peer
+            .catalogue(
+                Some(SITE),
+                None,
+                &peer.roots(),
+                &mut Default::default(),
+                &mut (1 << 20),
+            )
+            .await?;
+        db.append("1p1", [Ok(capture.id())])?;
+        peer.requests.coverage_ids.store(0, Ordering::Relaxed);
+        assert_eq!(
+            peer.compare(&catalogue, &pinned, &mut (1 << 20)).await?,
+            Some(counts)
+        );
+        assert_eq!(
+            peer.requests.coverage_ids.load(Ordering::Relaxed),
+            (counts.archived - counts.ready) as usize
+        );
+        counts.archived += 1;
+    }
+    drop(pinned);
     parity(&reader, writers, counts).await?;
     let mut old = reader
         .service
