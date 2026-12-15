@@ -131,8 +131,10 @@ impl Summary {
             && self.updated_at > old.updated_at
             && self.archived >= old.archived
             && (self.parser != old.parser || self.indexed >= old.indexed)
+            && (old.fingerprint.is_none() || self.fingerprint.is_some())
             && (self.archived > old.archived
-                || (self.digest == old.digest && self.fingerprint == old.fingerprint))
+                || (self.digest == old.digest
+                    && (old.fingerprint.is_none() || self.fingerprint == old.fingerprint)))
             && (matches!(old.phase, Phase::Crawling | Phase::Archiving)
                 || (self.phase == old.phase && self.archived == old.archived))
             && old.finished_at.is_none_or(|t| self.finished_at == Some(t))
@@ -496,10 +498,17 @@ impl Index {
     }
 
     pub fn upgrade(&mut self, old: &Summary) -> Result<()> {
-        if old.parser == PARSER_VERSION || old.terminal() {
+        if (old.parser == PARSER_VERSION || old.terminal())
+            && (old.archived == 0 || old.fingerprint.is_some())
+        {
             return Ok(());
         }
         self.change(&old.crawl, |tx, number, s| {
+            if s.archived != 0 && s.fingerprint.is_none() {
+                let inputs = resume(tx, number, s)?.finish();
+                s.fingerprint = Some(inputs.value);
+                save(tx, number, s, &inputs)?;
+            }
             if !s.terminal() && s.parser != PARSER_VERSION {
                 ensure!(s.parser < PARSER_VERSION, "crawl requires a newer parser");
                 tx.execute(
@@ -789,7 +798,14 @@ pub fn install(
             old.archived == start && summary.succeeds(&old),
             "stale crawl copy"
         );
-        (number, old.digest, resume(tx, number, &old)?)
+        (
+            number,
+            old.digest,
+            summary
+                .fingerprint
+                .map(|_| resume(tx, number, &old))
+                .transpose()?,
+        )
     } else {
         ensure!(start == 0);
         tx.execute(
@@ -802,7 +818,11 @@ pub fn install(
                 summary.started_at
             ],
         )?;
-        (tx.last_insert_rowid(), [0; 32], Builder::default())
+        (
+            tx.last_insert_rowid(),
+            [0; 32],
+            summary.fingerprint.map(|_| Builder::default()),
+        )
     };
     let scope = summary.scope()?;
     let mut insert = tx.prepare("INSERT INTO members VALUES(?,?,?,1)")?;
@@ -810,14 +830,16 @@ pub fn install(
         let mut id = [0; 32];
         input.read_exact(&mut id)?;
         digest = extend(digest, id);
-        inputs.insert(scope, id);
+        if let Some(inputs) = &mut inputs {
+            inputs.insert(scope, id);
+        }
         insert.execute(params![number, ordinal, id])?;
     }
     ensure!(
         digest == summary.digest && input.read(&mut [0])? == 0,
         "invalid crawl membership"
     );
-    if summary.fingerprint.is_some() {
+    if let Some(inputs) = inputs {
         save(tx, number, summary, &inputs.finish())?;
     }
     tx.execute(

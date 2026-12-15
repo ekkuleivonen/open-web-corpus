@@ -21,6 +21,50 @@ pub(super) fn start(peer: &Peer) -> Result<Index> {
 }
 
 #[tokio::test]
+async fn only_the_starter_upgrades_finished_membership_and_the_copy_checks_it() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    let mut db = start(&a)?;
+    db.append("1p1", [Ok([1; 32])])?;
+    db.confirmed("1p1", &[[1; 32]])?;
+    db.phase("1p1", Phase::Finished, None, None)?;
+    let mut old = db.record("1p1")?.unwrap().0;
+    let expected = db.evidence(&old)?.unwrap();
+    old.fingerprint = None;
+    old.parser -= 1;
+    let raw = rusqlite::Connection::open(a.dir.path().join(owc_crawl::index::DATABASE))?;
+    raw.execute("DELETE FROM fingerprints", [])?;
+    raw.execute("UPDATE records SET summary=?", [serde_json::to_vec(&old)?])?;
+    let signed = a.service.signed_record("1p1")?.unwrap();
+    let keep = Session::KeepRecord(
+        Box::new(signed.clone()),
+        [(a.id(), a.service.statement(&signed, true))].into(),
+    );
+    assert!(matches!(
+        a.service.exchange(b.id().into(), keep).await?,
+        Reply::State(_)
+    ));
+    let copy = Index::read(b.dir.path())?.unwrap();
+    assert_eq!(copy.record("1p1")?.unwrap().0, old);
+    a.service
+        .maintain_records(&[b.contribution(&[INDEX])].into(), 1, true)
+        .await?;
+    let new = db.record("1p1")?.unwrap().0;
+    assert!(new.succeeds(&old));
+    assert_eq!(new.finished_at, old.finished_at);
+    assert_eq!(new.parser, old.parser);
+    assert_eq!(new.digest, old.digest);
+    assert_eq!(copy.record("1p1")?.unwrap().0, new);
+    assert_eq!(copy.evidence(&new)?, Some(expected));
+    let mut downgrade = old;
+    downgrade.updated_at = new.updated_at + 1;
+    assert!(!downgrade.succeeds(&new));
+    Ok(())
+}
+
+#[tokio::test]
 async fn an_interrupted_or_old_revision_cannot_replace_a_confirmed_crawl() -> Result<()> {
     let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
