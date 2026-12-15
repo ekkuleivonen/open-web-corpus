@@ -24,10 +24,10 @@ class Reconnect(WorldTest):
             self.assertLess(time.monotonic(), deadline, neighbours)
             time.sleep(0.5)
 
-    def test_creator_rejoins_the_chain_to_repair_five_visits(self):
+    def test_creator_rejoins_the_chain_to_repair_five_captures(self):
         self.repair("open-1", "open-2")
 
-    def test_joiner_rejoins_the_same_index_writer_to_repair_five_visits(self):
+    def test_joiner_rejoins_the_same_index_writer_to_repair_five_captures(self):
         self.repair("open-2", "open-1")
 
     def repair(self, creator, joiner):

@@ -166,17 +166,17 @@ fn missing_boundary(catalog: &Catalog) -> Result<Option<Hash>> {
     let current = generation(catalog);
     for old in &catalog.active {
         let mut lower = &old.view.lower;
-        let mut visits = 0;
+        let mut captures = 0;
         for next in &catalog.pending {
             if next.generation == current && &next.view.lower == lower {
                 lower = &next.view.upper;
-                visits += next.view.range.visits;
+                captures += next.view.range.captures;
                 if lower == &old.view.upper {
                     break;
                 }
             }
         }
-        if lower != &old.view.upper || visits < old.view.range.visits {
+        if lower != &old.view.upper || captures < old.view.range.captures {
             return Ok(Some(Hash::new(minicbor::to_vec(lower)?)));
         }
     }
@@ -894,9 +894,9 @@ impl Replication {
             let sealed = catalog
                 .active
                 .iter()
-                .map(|e| e.view.range.visits)
+                .map(|e| e.view.range.captures)
                 .sum::<u64>();
-            status.open_visits += committed.saturating_sub(sealed);
+            status.open_captures += committed.saturating_sub(sealed);
             let updating = catalog
                 .active
                 .first()
@@ -934,7 +934,7 @@ impl Replication {
                                 },
                             ),
                         );
-                        status.local_visits += entry.view.range.visits;
+                        status.local_captures += entry.view.range.captures;
                         status.confirmed_copies += check.stored as u64;
                         status.ready_copies += check.live as u64;
                         status.reachable_copies += check.reachable as u64;

@@ -26,6 +26,8 @@
 
 **Starter** — The peer that started a crawl. The crawl belongs to its fleet.
 
-**Fetcher** — The peer that fetched a page. The visit is a contribution by its fleet, even if another peer started the crawl or holds the saved page.
+**Capture** — The record of one attempt to fetch a URL, including a redirect, a failure or an attempt with no response. Copies share the same **capture ID**. Fetching the same URL again creates a new capture. The `captures` table contains indexed captures.
+
+**Fetcher** — The peer that made the capture. The capture is a contribution by its fleet, even if another peer started the crawl or holds the saved page.
 
 For example, you manage the peers on your laptop and home server. Alice manages the peer on her desktop. If all three peers join the same network, your fleet still consists of just the two you manage.

@@ -316,7 +316,7 @@ fn contributions(
         }
         entry.sealed = Some(Sealed {
             version: root.version().to_string(),
-            visits: root.revision.ready,
+            captures: root.revision.ready,
             holders: Vec::new(),
         });
     }
@@ -1020,10 +1020,10 @@ impl Replication {
                 )
                 .await
             {
-                Ok((visits, summaries)) => {
+                Ok((captures, summaries)) => {
                     coverage.summaries = summaries;
-                    coverage.plan.incomplete |= !sql && visits.ready < visits.archived;
-                    coverage.visits = Some(visits);
+                    coverage.plan.incomplete |= !sql && captures.ready < captures.archived;
+                    coverage.captures = Some(captures);
                 }
                 Err(error) if sql && lookup.budget > 0 => {
                     return Err(error.context("incomplete SQL coverage"));

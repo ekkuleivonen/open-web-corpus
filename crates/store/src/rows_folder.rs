@@ -323,7 +323,7 @@ fn csv_batch(capture_id: &str, csv: &[CsvRow]) -> io::Result<RecordBatch> {
     )
 }
 
-pub(crate) fn parse_visit(
+pub(crate) fn parse_capture(
     row: Stored,
     program: &ParseProgram,
     stop: &AtomicBool,
@@ -635,7 +635,7 @@ impl Builder {
             }
             if records.read()?.is_none() {
                 return Err(damage(format!(
-                    "missing visits in {}",
+                    "missing captures in {}",
                     archive.path.display()
                 )));
             }
@@ -657,7 +657,7 @@ impl Builder {
                     return Err(stopped());
                 }
                 let row = records.read()?.ok_or_else(|| {
-                    damage(format!("missing visit in {}", archive.path.display()))
+                    damage(format!("missing capture in {}", archive.path.display()))
                 })?;
                 index.append(first, row, &self.program, &self.policy, stop)?;
                 self.built += 1;

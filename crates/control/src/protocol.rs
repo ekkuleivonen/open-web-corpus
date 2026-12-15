@@ -169,7 +169,7 @@ pub struct SqlStats {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Encode, Decode, serde::Serialize)]
 pub struct ParsedStatus {
     #[n(0)]
-    pub open_visits: u64,
+    pub open_captures: u64,
     #[n(1)]
     pub protected: u64,
     #[n(2)]
@@ -183,7 +183,7 @@ pub struct ParsedStatus {
     #[n(6)]
     pub ready_copies: u64,
     #[n(7)]
-    pub local_visits: u64,
+    pub local_captures: u64,
     #[n(8)]
     pub reachable_copies: u64,
 }
@@ -209,7 +209,7 @@ pub struct DoctorReport {
     #[n(0)]
     pub peer_id: String,
     #[n(1)]
-    pub visits: u64,
+    pub captures: u64,
     #[n(2)]
     pub sql_parts: u64,
     #[n(3)]
@@ -367,7 +367,7 @@ impl<'b, C> Decode<'b, C> for Value {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Encode, Decode)]
 #[cbor(map)]
-pub struct VisitCoverage {
+pub struct CaptureCoverage {
     #[n(0)]
     pub ready: u64,
     #[n(1)]
@@ -378,7 +378,7 @@ pub struct VisitCoverage {
     pub pending_outside: u64,
 }
 
-impl fmt::Display for VisitCoverage {
+impl fmt::Display for CaptureCoverage {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fn count(n: u64) -> String {
             let mut text = n.to_string();
@@ -388,12 +388,12 @@ impl fmt::Display for VisitCoverage {
             text
         }
         if self.archived == 0 {
-            f.write_str("Published views only. No archived visits confirmed in crawl records.")?;
+            f.write_str("Published views only. No archived captures confirmed in crawl records.")?;
         } else {
             let noun = if self.archived == 1 {
-                "visit"
+                "capture"
             } else {
-                "visits"
+                "captures"
             };
             write!(
                 f,
@@ -426,7 +426,7 @@ pub enum QueryStatus {
     #[n(0)]
     Local(#[n(0)] Option<bool>),
     #[n(1)]
-    Shared(#[n(0)] VisitCoverage),
+    Shared(#[n(0)] CaptureCoverage),
     #[n(2)]
     Summaries(#[n(0)] bool),
 }
@@ -434,7 +434,7 @@ pub enum QueryStatus {
 impl fmt::Display for QueryStatus {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Shared(visits) => visits.fmt(f),
+            Self::Shared(captures) => captures.fmt(f),
             Self::Summaries(false) => f.write_str("last known crawl summaries"),
             Self::Summaries(true) => {
                 f.write_str("crawl lookup incomplete; showing last known summaries")

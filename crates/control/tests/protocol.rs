@@ -338,8 +338,8 @@ async fn stale_socket_is_replaced_when_unbound() {
 
 #[tokio::test]
 async fn an_empty_answer_only_succeeds_with_its_coverage() {
-    use owc_control::{QueryStatus, VisitCoverage};
-    let status = QueryStatus::Shared(VisitCoverage {
+    use owc_control::{CaptureCoverage, QueryStatus};
+    let status = QueryStatus::Shared(CaptureCoverage {
         ready: 1089,
         archived: 1100,
         ..Default::default()
@@ -365,7 +365,7 @@ async fn an_empty_answer_only_succeeds_with_its_coverage() {
             assert_eq!(received, status);
             assert_eq!(
                 received.to_string(),
-                "Coverage: 1,089 of 1,100 archived visits. 11 awaiting indexing."
+                "Coverage: 1,089 of 1,100 archived captures. 11 awaiting indexing."
             );
         }
     }

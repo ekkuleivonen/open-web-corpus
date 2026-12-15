@@ -52,25 +52,14 @@ export type TableInfo = {
 export type Value = string | number | boolean | null;
 
 export type QueryResult = {
+  incompleteSummaries: boolean;
   coverage: string;
   columns: string[];
   rows: Value[][];
   elapsedMs: number;
 };
 
-export type CrawlState = "crawling" | "waiting" | "paused" | "done";
-
-export type CrawlRequest = {
-  id: string;
-  pattern: string;
-  site: string;
-  limit: number | null;
-  state: CrawlState;
-  captured: number;
-  pending: number;
-  reason: string | null;
-  requestedAt: string;
-};
+export type Scope = { generation: number; networkId: string };
 
 export type NewCrawl = {
   pattern: string;

@@ -10,8 +10,8 @@ class RefusesPrivateAddresses(WorldTest):
         on_the_router = [f"http://{world.router_address}/", f"http://{ROUTER_NAME}/"]
         for address in beside_the_peer + on_the_router:
             world.fetch_without_owc("laptop-1", address)
-        reachable = world.canary_visits()
-        self.assertEqual({service: len(visits) for service, visits in reachable.items()}, {"laptop-1": 2, ROUTER: 2})
+        reachable = world.canary_requests()
+        self.assertEqual({service: len(requests) for service, requests in reachable.items()}, {"laptop-1": 2, ROUTER: 2})
 
         listed = [entry["address"] for entry in world.hosts()["private_addresses"]]
         not_refused = []
@@ -19,4 +19,4 @@ class RefusesPrivateAddresses(WorldTest):
             printed = world.owc("laptop-1", "crawl", address)
             if not any(" refused " in line for line in printed.splitlines()):
                 not_refused.append(printed)
-        self.assertEqual((not_refused, world.canary_visits()), ([], reachable))
+        self.assertEqual((not_refused, world.canary_requests()), ([], reachable))

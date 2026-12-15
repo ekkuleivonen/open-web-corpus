@@ -255,9 +255,10 @@ impl Session {
     pub async fn call<T, F: Future<Output = Result<T, ClientError>>>(
         &self,
         change: bool,
+        network: Option<&str>,
         action: impl FnOnce(Client) -> F,
     ) -> Result<T, String> {
-        let (client, _, _) = self
+        let (client, info, _) = self
             .until_closed(
                 async {
                     self.inspect(true)
@@ -267,6 +268,9 @@ impl Session {
                 CHANGED,
             )
             .await?;
+        if network.is_some_and(|id| id != info.network_id) {
+            return Err(CHANGED.into());
+        }
         self.until_closed(
             async {
                 action(client).await.map_err(|e| match e {
@@ -483,7 +487,7 @@ impl Connections {
             .map_err(|_| "A peer action is already in progress.")?;
         let change = async {
             if !matches!(action, PeerAction::Start) {
-                session.call(true, Client::stop).await?;
+                session.call(true, None, Client::stop).await?;
             }
             if matches!(action, PeerAction::Stop) {
                 self.replace(None, None, None, Some(generation), true)?;

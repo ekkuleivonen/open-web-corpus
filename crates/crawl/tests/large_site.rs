@@ -133,7 +133,7 @@ async fn a_crawl_of_the_hundred_thousand_page_host_captures_every_page_once() {
     let warm = Instant::now();
     assert_eq!(check(cold), covered);
     println!(
-        "100,000 visits: local coverage {:?} cold, {:?} unchanged",
+        "100,000 captures: local coverage {:?} cold, {:?} unchanged",
         warm - cold,
         warm.elapsed()
     );

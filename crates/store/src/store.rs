@@ -67,7 +67,7 @@ impl PartSnapshot {
         self.each_stored(Bodies::Only(id), |stored| {
             observe(&stored.capture_id);
             if received && !stored.archived {
-                return Err(corrupt("received visit has no archive".into()));
+                return Err(corrupt("received capture has no archive".into()));
             }
             if stored.capture_id == id && *stored.record.peer == *peer.as_bytes() {
                 found = Some(Kept {
@@ -97,7 +97,7 @@ impl PartSnapshot {
         mut take: impl FnMut(Stored) -> io::Result<()>,
     ) -> io::Result<u64> {
         let mut count = 0;
-        let mut visits = HashSet::new();
+        let mut captures = HashSet::new();
         for (part, archives) in &self.sources {
             let mut seen = HashSet::new();
             let mut sequence = 0;
@@ -118,7 +118,8 @@ impl PartSnapshot {
                         )));
                     }
                     if self.fetcher.is_some_and(|peer| {
-                        *stored.record.peer != *peer.as_bytes() || !visits.insert(stored.capture_id)
+                        *stored.record.peer != *peer.as_bytes()
+                            || !captures.insert(stored.capture_id)
                     }) {
                         continue;
                     }
@@ -664,7 +665,7 @@ impl Store {
         self.unconfirmed = false;
         if self.broken_rows.contains(part) {
             return Err(io::Error::other(
-                "reopen the store before indexing more visits here",
+                "reopen the store before indexing more captures here",
             ));
         }
         let kept = self.append(part, signed, text);
@@ -1050,7 +1051,7 @@ impl PartCheck {
 
 #[cfg(all(test, target_os = "linux"))]
 #[test]
-fn a_full_disk_stops_recording_before_the_next_visit_is_confirmed() {
+fn a_full_disk_stops_recording_before_the_next_capture_is_confirmed() {
     let dir = crate::test_peer::folder().unwrap();
     let part = Part::whole_site("example.com");
     let mut store = Store::open(dir.path()).unwrap();
@@ -1095,11 +1096,11 @@ fn a_full_disk_stops_recording_before_the_next_visit_is_confirmed() {
 
 #[cfg(test)]
 #[test]
-fn older_rows_share_one_replay_scan_but_a_racing_or_repeated_visit_still_checks_the_id() {
+fn older_rows_share_one_replay_scan_but_a_racing_or_repeated_capture_still_checks_the_id() {
     let folder = crate::test_peer::folder().unwrap();
     let mut store = Store::open(folder.path()).unwrap();
     let part = Part::whole_site("example.com");
-    let visits = (0..128)
+    let captures = (0..128)
         .rev()
         .map(|at| {
             store
@@ -1112,7 +1113,7 @@ fn older_rows_share_one_replay_scan_but_a_racing_or_repeated_visit_still_checks_
         })
         .collect::<Vec<_>>();
     let mut scans = 0;
-    for capture in &visits {
+    for capture in &captures {
         let prepared = store.plan_rows(&part, capture).prepare().unwrap();
         scans += usize::from(prepared.scanned.is_some());
         assert!(store.commit_rows(prepared).unwrap().input_bytes > 0);
@@ -1131,8 +1132,8 @@ fn older_rows_share_one_replay_scan_but_a_racing_or_repeated_visit_still_checks_
         store.commit_rows(stalled).unwrap_err().kind(),
         io::ErrorKind::WouldBlock
     );
-    for capture in [&visits[0], &visits[63], &late] {
+    for capture in [&captures[0], &captures[63], &late] {
         assert_eq!(store.keep_rows(&part, capture).unwrap().input_bytes, 0);
     }
-    assert_eq!(store.records(&part).unwrap().len(), visits.len() + 1);
+    assert_eq!(store.records(&part).unwrap().len(), captures.len() + 1);
 }

@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use anyhow::{Context, Result, ensure};
 use iroh::{EndpointAddr, EndpointId};
 use iroh_blobs::Hash;
-use owc_control::VisitCoverage;
+use owc_control::CaptureCoverage;
 use owc_crawl::index::{Index, Summary, extend};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -351,12 +351,12 @@ impl Replication {
         Ok(result)
     }
 
-    fn remember_coverage(&self, key: Hash, visits: VisitCoverage) {
+    fn remember_coverage(&self, key: Hash, captures: CaptureCoverage) {
         let mut known = self.verified_crawls.lock().unwrap();
         if known.len() >= 64 {
             known.clear();
         }
-        known.insert(key, visits);
+        known.insert(key, captures);
     }
 
     pub(in crate::replication) async fn record_scope(
@@ -376,8 +376,8 @@ impl Replication {
             "local", stamp, &site, &work, expected,
         ))?);
         let response = |checked| Reply::CrawlCoverage(stamp, checked);
-        if let Some(visits) = self.verified_crawls.lock().unwrap().get(&key) {
-            return Ok(response(Some(visits.archived)));
+        if let Some(captures) = self.verified_crawls.lock().unwrap().get(&key) {
+            return Ok(response(Some(captures.archived)));
         }
         let path = self.dir.join(DIRECTORY);
         let empty_directory = || -> Result<bool> {
@@ -474,7 +474,7 @@ impl Replication {
                 .iter()
                 .map(|s| s.archived)
                 .try_fold(0u64, u64::checked_add)
-                .context("too many archived visits")?;
+                .context("too many archived captures")?;
             Ok(db
                 .covers(&summaries, &parts, left, deadline)?
                 .then_some(total))
@@ -484,7 +484,7 @@ impl Replication {
         if let Some(archived) = checked {
             self.remember_coverage(
                 key,
-                VisitCoverage {
+                CaptureCoverage {
                     ready: archived,
                     archived,
                     ..Default::default()
@@ -502,7 +502,7 @@ impl Replication {
         directory: &mut Directory,
         budget: &mut usize,
         with_summaries: bool,
-    ) -> Result<(VisitCoverage, Vec<Summary>)> {
+    ) -> Result<(CaptureCoverage, Vec<Summary>)> {
         let inputs = coverage
             .plan
             .views
@@ -516,8 +516,8 @@ impl Replication {
             .iter()
             .map(|v| v.parsed)
             .try_fold(0u64, u64::checked_add)
-            .context("too many ready visits")?;
-        ensure!(inputs == 0 || ready > 0, "no queryable visits yet");
+            .context("too many ready captures")?;
+        ensure!(inputs == 0 || ready > 0, "no queryable captures yet");
         let peers = self.record_targets(site, roots, directory, budget).await;
         ensure!(
             !directory.partial && *budget > 0,
@@ -542,9 +542,9 @@ impl Replication {
                 catalogue.as_ref(),
             )
             .await?;
-        if let Some(visits) = verified {
+        if let Some(captures) = verified {
             return Ok((
-                visits,
+                captures,
                 catalogue.map(Catalogue::summaries).unwrap_or_default(),
             ));
         }
@@ -558,18 +558,18 @@ impl Replication {
         let limits = Limits::read(&self.dir).map_err(anyhow::Error::msg)?;
         let mut transfer =
             (limits.memory_allowance() as usize / 2).min(4 * owc_control::MAX_FRAME_BYTES);
-        let visits = self
+        let captures = self
             .check_coverage(&catalogue, coverage, ready, inputs - ready, &mut transfer)
             .await?;
         ensure!(
-            visits.archived == 0 || visits.ready > 0,
+            captures.archived == 0 || captures.ready > 0,
             "no verified SQL snapshot"
         );
         if let Some(key) = cache {
-            self.remember_coverage(key, visits);
+            self.remember_coverage(key, captures);
         }
         Ok((
-            visits,
+            captures,
             if with_summaries {
                 catalogue.summaries()
             } else {
@@ -586,7 +586,7 @@ impl Replication {
         budget: &mut usize,
         (inputs, ready): (u64, u64),
         catalogue: Option<&Catalogue>,
-    ) -> Result<(Option<VisitCoverage>, Option<Hash>)> {
+    ) -> Result<(Option<CaptureCoverage>, Option<Hash>)> {
         let expected = catalogue
             .map(|c| summary_version(c.records.values().map(|(s, _)| s)))
             .transpose()?;
@@ -638,13 +638,13 @@ impl Replication {
                 .values()
                 .map(|(s, _)| s.archived)
                 .try_fold(0u64, u64::checked_add)
-                .context("too many archived visits")?;
+                .context("too many archived captures")?;
             complete &= total == archived;
         }
         if complete {
             ensure!(archived <= ready, "invalid coverage total");
             return Ok((
-                Some(VisitCoverage {
+                Some(CaptureCoverage {
                     ready: archived,
                     archived,
                     ready_outside: inputs - archived,
@@ -653,8 +653,8 @@ impl Replication {
                 None,
             ));
         }
-        if stable && let Some(visits) = self.verified_crawls.lock().unwrap().get(&key) {
-            return Ok((Some(*visits), None));
+        if stable && let Some(captures) = self.verified_crawls.lock().unwrap().get(&key) {
+            return Ok((Some(*captures), None));
         }
         Ok((None, stable.then_some(key)))
     }
@@ -772,7 +772,7 @@ impl Replication {
         }
         ensure!(!busy, "SQL holder at capacity");
         ensure!(!refused, "SQL holder refused the coverage check");
-        anyhow::bail!("unknown visit coverage")
+        anyhow::bail!("unknown capture coverage")
     }
 
     async fn check_coverage(
@@ -782,10 +782,10 @@ impl Replication {
         ready: u64,
         pending: u64,
         budget: &mut usize,
-    ) -> Result<VisitCoverage> {
+    ) -> Result<CaptureCoverage> {
         ensure!(!catalogue.partial, "incomplete crawl directory");
         let mut seen = HashSet::new();
-        let mut visits = VisitCoverage {
+        let mut captures = CaptureCoverage {
             ready_outside: ready,
             pending_outside: pending,
             ..Default::default()
@@ -819,21 +819,23 @@ impl Replication {
                     }
                 }
                 for state in states {
-                    visits.archived += 1;
+                    captures.archived += 1;
                     let left = match state {
                         Outcome::Ready => {
-                            visits.ready += 1;
-                            &mut visits.ready_outside
+                            captures.ready += 1;
+                            &mut captures.ready_outside
                         }
-                        Outcome::Pending => &mut visits.pending_outside,
+                        Outcome::Pending => &mut captures.pending_outside,
                         Outcome::Absent => continue,
-                        Outcome::Unknown => anyhow::bail!("unknown visit coverage"),
+                        Outcome::Unknown => anyhow::bail!("unknown capture coverage"),
                     };
-                    *left = left.checked_sub(1).context("conflicting visit coverage")?;
+                    *left = left
+                        .checked_sub(1)
+                        .context("conflicting capture coverage")?;
                 }
             }
             ensure!(digest == s.digest, "damaged crawl membership");
         }
-        Ok(visits)
+        Ok(captures)
     }
 }

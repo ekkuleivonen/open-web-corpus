@@ -15,7 +15,7 @@ async fn a_pinned_assignment_survives_publication_and_retirement_until_the_reade
     reader
         .service
         .routes([(writer.id(), writer.service.endpoint.addr())].into())?;
-    visit(&store, 1)?;
+    add_capture(&store, 1)?;
     build(&writer, &store, RowsPolicy::default()).await?;
     let expected = reference(&[&writer], SQL).await?;
     publish(&writer).await?;
@@ -30,7 +30,7 @@ async fn a_pinned_assignment_survives_publication_and_retirement_until_the_reade
         _ = &mut planning => panic!("skipped the published head"),
     }
     for n in 2..=3 {
-        visit(&store, n)?;
+        add_capture(&store, n)?;
         build(&writer, &store, RowsPolicy::default()).await?;
         publish(&writer).await?;
     }
@@ -38,7 +38,7 @@ async fn a_pinned_assignment_survives_publication_and_retirement_until_the_reade
     let plan = timeout(Duration::from_secs(5), planning).await??;
     let work = plan.assign(reader.id())?.remove(&writer.id()).unwrap();
     for n in 4..=12 {
-        visit(&store, n)?;
+        add_capture(&store, n)?;
         if n <= 5 {
             seal(&writer, &store, 1, 1).await?;
         }
@@ -89,7 +89,7 @@ async fn an_announced_head_remains_readable_after_the_directory_loses_its_acknow
         peer.service
             .routes([(directory.id(), directory.service.endpoint.addr())].into())?;
     }
-    visit(&store, 1)?;
+    add_capture(&store, 1)?;
     build(&writer, &store, RowsPolicy::default()).await?;
     directory
         .service
@@ -170,7 +170,7 @@ async fn a_pending_replica_check_does_not_change_verified_sql_for_this_or_anothe
     permanent::start(&writer)?.append("1p1", [Ok(saved.capture_id)])?;
     let sql = "SELECT capture_id FROM captures WHERE site='example.org'";
     let expected = [vec![Value::Text(owc_store::hex(&saved.capture_id))]];
-    let status = QueryStatus::Shared(VisitCoverage {
+    let status = QueryStatus::Shared(CaptureCoverage {
         ready: 1,
         archived: 1,
         ..Default::default()
@@ -178,7 +178,7 @@ async fn a_pending_replica_check_does_not_change_verified_sql_for_this_or_anothe
     let logs = owc_logs::Logs::default();
     for n in 1..=2 {
         if n == 2 {
-            visit(&store, n)?;
+            add_capture(&store, n)?;
         }
         let segment = Segment::parse(&store.with_store(|s| s.seal())?.unwrap()).unwrap();
         build(&writer, &store, RowsPolicy::default()).await?;
@@ -229,24 +229,24 @@ async fn only_the_ready_prefix_counts_even_when_progress_lags_and_the_query_matc
     let (reader, replica) = readers(&writer, &net, &lookup).await?;
     let mut db = permanent::start(&writer)?;
     let part = Part::whole_site("example.org");
-    let mut visits = Vec::new();
+    let mut captures = Vec::new();
     for n in 1..=100 {
         let mut record = CaptureRecord::new(&format!("https://example.org/{n}"), n, "1p1");
         record.format = Some("html".into());
         record.http_status = Some(200);
         let body = format!("<h1>Heading {n}</h1>");
-        let visit = store
+        let capture = store
             .with_store(|s| s.prepare(record, Some(body.as_bytes()), Some(body.as_bytes())))?;
-        store.with_store(|s| s.receive("example.org", &visit))?;
-        visits.push(visit);
+        store.with_store(|s| s.receive("example.org", &capture))?;
+        captures.push(capture);
     }
     let segment = Segment::parse(&store.with_store(|s| s.seal())?.unwrap()).unwrap();
-    db.append("1p1", visits.iter().map(|v| Ok(v.id())))?;
-    for visit in &visits[..97] {
-        store.with_store(|s| s.keep_rows(&part, visit))?;
+    db.append("1p1", captures.iter().map(|v| Ok(v.id())))?;
+    for capture in &captures[..97] {
+        store.with_store(|s| s.keep_rows(&part, capture))?;
     }
     build(&writer, &store, RowsPolicy::default()).await?;
-    store.with_store(|s| s.keep_rows(&part, &visits[97]))?;
+    store.with_store(|s| s.keep_rows(&part, &captures[97]))?;
     publish(&writer).await?;
     assert_eq!(db.record("1p1")?.unwrap().0.indexed, 0);
     let (_, view) = owc_store::ReadView::open(writer.dir.path(), part, None)?;
@@ -255,7 +255,7 @@ async fn only_the_ready_prefix_counts_even_when_progress_lags_and_the_query_matc
         .unwrap_err();
     assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
     let headings = "SELECT c.capture_id, d.text FROM captures c JOIN dom d USING (capture_id) WHERE c.site='example.org' AND d.name='h1' ORDER BY c.observed_at";
-    let expected = visits[..97]
+    let expected = captures[..97]
         .iter()
         .enumerate()
         .map(|(i, v)| {
@@ -265,7 +265,7 @@ async fn only_the_ready_prefix_counts_even_when_progress_lags_and_the_query_matc
             ]
         })
         .collect::<Vec<_>>();
-    let status = QueryStatus::Shared(VisitCoverage {
+    let status = QueryStatus::Shared(CaptureCoverage {
         ready: 97,
         archived: 100,
         ..Default::default()
@@ -283,7 +283,7 @@ async fn only_the_ready_prefix_counts_even_when_progress_lags_and_the_query_matc
     fails(&reader, headings, "refused the coverage check").await;
     drop(held);
     writer.service.short_reply.store(true, Ordering::Relaxed);
-    fails(&reader, headings, "unknown visit coverage").await;
+    fails(&reader, headings, "unknown capture coverage").await;
     for (sql, rows) in [
         (format!("{headings} LIMIT 1"), expected[..1].to_vec()),
         (format!("{headings} LIMIT 0"), vec![]),
@@ -332,7 +332,7 @@ async fn only_the_ready_prefix_counts_even_when_progress_lags_and_the_query_matc
     fails(&reader, headings, "missing crawl membership").await;
     raw.execute(
         "INSERT INTO members SELECT number,99,?,0 FROM records WHERE crawl='1p1'",
-        [visits[99].id()],
+        [captures[99].id()],
     )?;
     db.start(
         &owc_crawl::file::CrawlFile {
@@ -345,7 +345,7 @@ async fn only_the_ready_prefix_counts_even_when_progress_lags_and_the_query_matc
         writer.id(),
         writer.service.fleets.own.binding,
     )?;
-    db.append("2p2", [Ok(visits[0].id())])?;
+    db.append("2p2", [Ok(captures[0].id())])?;
     fails(&reader, headings, "conflicting crawl membership").await;
     idle(&writer).await
 }
@@ -361,7 +361,7 @@ async fn cancelling_plans_releases_the_holders_limited_reservations() -> Result<
     reader
         .service
         .routes([(writer.id(), writer.service.endpoint.addr())].into())?;
-    visit(&store, 1)?;
+    add_capture(&store, 1)?;
     build(&writer, &store, RowsPolicy::default()).await?;
     publish(&writer).await?;
     let mut plans = Vec::new();
@@ -462,7 +462,7 @@ async fn membership_batches_share_one_check_per_pinned_writer_and_reject_duplica
     let run = timeout(Duration::from_secs(10), start(&reader, sql)).await??;
     assert_eq!(
         run.status,
-        QueryStatus::Shared(VisitCoverage {
+        QueryStatus::Shared(CaptureCoverage {
             ready: 2,
             archived: 257,
             ..Default::default()
@@ -481,7 +481,7 @@ async fn membership_batches_share_one_check_per_pinned_writer_and_reject_duplica
         let run = start(&reader, mixed).await?;
         assert_eq!(
             run.status,
-            QueryStatus::Shared(VisitCoverage {
+            QueryStatus::Shared(CaptureCoverage {
                 ready: 2,
                 archived,
                 ..Default::default()

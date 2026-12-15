@@ -6,6 +6,7 @@ import { ResizeHandle } from "./layout/resizable";
 export type Column<T> = {
   key: string;
   header: string;
+  sort?: { direction?: "ascending" | "descending"; toggle: () => void };
   cell: (row: T) => ReactNode;
   align?: "right";
   className?: string;
@@ -114,15 +115,22 @@ export function DataTable<T>({
             {columns.map((column) => (
               <th
                 key={column.key}
+                aria-sort={column.sort?.direction}
                 ref={(cell) => {
                   headers.current[column.key] = cell;
                 }}
                 className={cn(
-                  "relative h-7 truncate border-b px-3 text-left text-[11px] font-medium whitespace-nowrap text-muted-foreground",
+                  "relative h-7 truncate border-b text-left text-[11px] font-medium whitespace-nowrap text-muted-foreground",
+                  column.sort ? "px-1.5 first:pl-3" : "px-3",
                   column.align === "right" && "text-right",
                 )}
               >
-                {column.header}
+                {column.sort ? (
+                  <button type="button" className="hover:text-foreground" onClick={column.sort.toggle}>
+                    {column.header}
+                    {column.sort.direction && <span aria-hidden>{column.sort.direction === "ascending" ? " ↑" : " ↓"}</span>}
+                  </button>
+                ) : column.header}
                 <ResizeHandle
                   edge="right"
                   size={() => measured(column.key)}
@@ -163,7 +171,8 @@ export function DataTable<T>({
                   <td
                     key={column.key}
                     className={cn(
-                      "truncate border-b px-3 py-1.5 whitespace-nowrap",
+                      "truncate border-b py-1.5 whitespace-nowrap",
+                      column.sort ? "px-1.5 first:pl-3" : "px-3",
                       column.align === "right" && "text-right font-mono tabular-nums",
                       column.className,
                     )}

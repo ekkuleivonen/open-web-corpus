@@ -83,14 +83,14 @@ pub(in crate::replication) struct Coverage {
     pub writers: Vec<(String, EndpointAddr)>,
 }
 
-type Visits = HashMap<[u8; 32], bool>;
+type Captures = HashMap<[u8; 32], bool>;
 
 pub(in crate::replication) struct Snapshot {
     pub(super) tree: LocalSource,
-    inputs: OnceCell<(Visits, OwnedSemaphorePermit)>,
+    inputs: OnceCell<(Captures, OwnedSemaphorePermit)>,
 }
 
-fn reply(ids: &[[u8; 32]], found: &Visits, complete: bool) -> Reply {
+fn reply(ids: &[[u8; 32]], found: &Captures, complete: bool) -> Reply {
     Reply::Outcomes(
         ids.iter()
             .map(|id| match found.get(id) {
@@ -128,12 +128,12 @@ impl Snapshot {
         &self,
         peer: &Replication,
         limits: owc_query::QueryLimits,
-    ) -> Result<(Visits, OwnedSemaphorePermit)> {
+    ) -> Result<(Captures, OwnedSemaphorePermit)> {
         let tree = self.tree.clone();
         let count = if tree.seal.is_some() {
             tree.held
                 .values()
-                .map(|e| e.view.range.visits)
+                .map(|e| e.view.range.captures)
                 .try_fold(0u64, u64::checked_add)
                 .context("too many replica inputs")?
         } else {
@@ -156,7 +156,7 @@ impl Snapshot {
             .scans
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         tokio::task::spawn_blocking(move || -> Result<_> {
-            let mut found = Visits::with_capacity(count as usize);
+            let mut found = Captures::with_capacity(count as usize);
             tree.each_input(&folder, Some(deadline), |id, ready| {
                 if Instant::now() >= deadline {
                     return Err(io::Error::new(
@@ -254,7 +254,7 @@ impl Replication {
         ensure!(tree.root.source == source && tree.root.version() == version);
         let folder = self.check_inputs(&tree).await?;
         tokio::task::spawn_blocking(move || {
-            let mut found = Visits::new();
+            let mut found = Captures::new();
             let wanted = ids.iter().copied().collect::<HashSet<_>>();
             tree.each_input(&folder, None, |id, ready| {
                 if wanted.contains(&id) {
@@ -329,13 +329,13 @@ impl WriterHeads {
         );
         let mut lookup = peer.parsed_lookup(Selection::Site(site.into()), self.roots.clone())?;
         lookup.budget = lookup.budget.min(self.budget);
-        lookup.filter.visits = keys.to_vec();
+        lookup.filter.captures = keys.to_vec();
         for root in self.expired.values() {
             known.history(root, &possible(root, keys)?);
         }
         let mut batch = Batch {
             site,
-            ids: keys.iter().map(|k| *k.visit.unwrap().1).collect(),
+            ids: keys.iter().map(|k| *k.capture.unwrap().1).collect(),
             results: (0..keys.len())
                 .map(|i| Coverage {
                     owner: known.writers.get(&i).copied(),
@@ -384,8 +384,8 @@ impl WriterHeads {
                 .iter()
                 .map(|part| {
                     Ok((
-                        ParsedKey::new(&part.first.url, part.first.visit)?,
-                        ParsedKey::new(&part.last.url, part.last.visit)?,
+                        ParsedKey::new(&part.first.url, part.first.capture)?,
+                        ParsedKey::new(&part.last.url, part.last.capture)?,
                         &part.id,
                     ))
                 })

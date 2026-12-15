@@ -211,7 +211,7 @@ impl View {
         }
         if docs.is_some()
             || count == 0
-            || count != self.range.visits
+            || count != self.range.captures
             || parsed_bytes != self.range.bytes
         {
             return Err(damaged(folder));
@@ -249,15 +249,15 @@ impl View {
             };
             let mut input = Records::open(&self.part, &of.archive, bodies)?;
             while let Some(row) = input.read()? {
-                let visit = Visit::new(&row)?;
-                let id = visit.id()?;
+                let capture = Capture::new(&row)?;
+                let id = capture.id()?;
                 if !ids.insert(id.clone()) {
                     return Err(damaged(folder));
                 }
-                if visit.document {
+                if capture.document {
                     expected.insert(id);
                 }
-                let key = visit.key;
+                let key = capture.key;
                 let (lo, hi) = bounds.get_or_insert_with(|| (key.clone(), key.clone()));
                 if key < *lo {
                     *lo = key;
@@ -450,7 +450,7 @@ impl Range {
             let empty = streams
                 .count
                 .checked_sub(documents)
-                .ok_or_else(|| corrupt("wrong parsed visit count".into()))?;
+                .ok_or_else(|| corrupt("wrong parsed capture count".into()))?;
             hash.update(&empty.to_be_bytes());
         }
         Ok(*hash.finalize().as_bytes())
@@ -509,7 +509,7 @@ pub fn export(
                     range
                         .streams
                         .as_ref()
-                        .map_or(0, |s| s.visit_bytes.saturating_mul(2)),
+                        .map_or(0, |s| s.capture_bytes.saturating_mul(2)),
                 )
                 .saturating_add(range.bytes());
         }
@@ -550,12 +550,12 @@ pub fn export(
             }
             continue;
         }
-        let mut visits = Vec::new();
+        let mut captures = Vec::new();
         let mut files = Vec::new();
         for piece in &range.pieces {
-            visits.extend(
+            captures.extend(
                 piece
-                    .visits(&index.root)?
+                    .captures(&index.root)?
                     .into_iter()
                     .map(|v| (piece.archive, v)),
             );
@@ -563,8 +563,8 @@ pub fn export(
         }
         if let Some(streams) = &range.streams {
             let folder = streams.folder(&index.root);
-            streams.each_visit(&folder, |archive, visit| {
-                visits.push((archive, visit));
+            streams.each_capture(&folder, |archive, capture| {
+                captures.push((archive, capture));
                 Ok(())
             })?;
             for file in &streams.files {
@@ -574,10 +574,10 @@ pub fn export(
         let work = stage.join(at.to_string());
         fs::create_dir(&work)?;
         let (files, excluded) = complete_files(files, &work, &mut reserve)?;
-        visits.retain(|(_, v)| {
+        captures.retain(|(_, v)| {
             !v.document || (!files.is_empty() && v.id().is_ok_and(|id| !excluded.contains(&id)))
         });
-        if visits.is_empty() {
+        if captures.is_empty() {
             continue;
         }
         let mut inputs = Vec::new();
@@ -610,12 +610,12 @@ pub fn export(
             inputs.push(Group::New(Some(file), group));
         }
         let mut empty = false;
-        for (archive, visit) in &visits {
-            if !visit.document {
+        for (archive, capture) in &captures {
+            if !capture.document {
                 empty = true;
-                wanted.insert(visit.id()?, (views.len(), inputs.len()));
+                wanted.insert(capture.id()?, (views.len(), inputs.len()));
             }
-            if wanted.contains_key(&visit.id()?) {
+            if wanted.contains_key(&capture.id()?) {
                 needed.insert(*archive);
             }
         }
@@ -625,13 +625,13 @@ pub fn export(
                 Some(Box::new(Input::new(work.join("empty")))),
             ));
         }
-        if description.visits != visits.len() as u64 {
-            let summary = Summary::extend(None, visits.iter().map(|(_, visit)| visit))?;
+        if description.captures != captures.len() as u64 {
+            let summary = Summary::extend(None, captures.iter().map(|(_, capture)| capture))?;
             description.first = summary.first;
             description.last = summary.last;
             description.sites = summary.sites;
             description.sites.insert(part.site.clone());
-            description.visits = visits.len() as u64;
+            description.captures = captures.len() as u64;
             description.version = *summary.digest;
         }
         groups.push(Some(inputs));
@@ -711,7 +711,7 @@ pub fn export(
             }
             view.verify_update(folder, stage, previous)?;
         }
-        published.ready += view.range.visits;
+        published.ready += view.range.captures;
         published.ranges.push(view.range.clone());
     }
     if published.ready < committed {

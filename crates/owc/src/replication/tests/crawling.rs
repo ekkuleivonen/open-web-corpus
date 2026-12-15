@@ -137,7 +137,7 @@ impl Member {
     async fn run(
         &self,
         request: &CrawlRequest,
-        log: impl FnMut(&owc_crawl::work::Visit),
+        log: impl FnMut(&owc_crawl::work::CaptureReport),
     ) -> Result<owc_crawl::Report> {
         let (_tx, rx) = watch::channel(owc_crawl::Signal::Running);
         let result = timeout(
@@ -255,7 +255,7 @@ async fn four_fetchers_follow_the_same_feeds_without_waiting_for_sql_or_moving_o
 
 #[tokio::test]
 #[ignore]
-async fn a_large_list_of_links_caps_discovery_without_losing_the_visit() -> Result<()> {
+async fn a_large_list_of_links_caps_discovery_without_losing_the_capture() -> Result<()> {
     let server = TestServer::start().await;
     for kind in ["count", "bytes"] {
         for shared in [false, true] {
@@ -287,9 +287,9 @@ async fn a_large_list_of_links_caps_discovery_without_losing_the_visit() -> Resu
             });
             let mut capped = Vec::new();
             let report = first
-                .run(&request, |visit| {
-                    if visit.truncated {
-                        capped.push(visit.address.clone());
+                .run(&request, |capture| {
+                    if capture.truncated {
+                        capped.push(capture.address.clone());
                     }
                 })
                 .await?;
@@ -421,7 +421,7 @@ async fn a_hundred_peers_discover_fetchers_beyond_the_starters_neighbours() -> R
     let reserved = service.load.lock().unwrap().peak
         * (3 * owc_crawl::work::MAX_REPORT + owc_crawl::work::MAX_LINKS);
     println!(
-        "100 Gossip peers: seed alone, no lookups or invitations; 3 visits, one invitation and no lookups; 100 visits, {} direct neighbours, {contacts} recommendation contacts ({discovery} application bytes), {invitations} invitations, peak {peak} simultaneous remote assignments, peak starter report budget {reserved} bytes",
+        "100 Gossip peers: seed alone, no lookups or invitations; 3 captures, one invitation and no lookups; 100 captures, {} direct neighbours, {contacts} recommendation contacts ({discovery} application bytes), {invitations} invitations, peak {peak} simultaneous remote assignments, peak starter report budget {reserved} bytes",
         neighbours.len()
     );
     assert!(contacts > 0 && contacts < 100);
@@ -606,7 +606,7 @@ async fn a_helper_reports_refusal_or_delegates_a_check_of_the_lost_receipt_only(
             "{failure}"
         );
         if !lose {
-            assert!(failure.contains("refused this visit"), "{failure}");
+            assert!(failure.contains("refused this capture"), "{failure}");
             assert!(helper.service().payloads.lock().unwrap().is_empty());
         }
         let id = helper.id();
@@ -618,13 +618,13 @@ async fn a_helper_reports_refusal_or_delegates_a_check_of_the_lost_receipt_only(
             .find(|c| *c.record.peer == *id.as_bytes());
         assert_eq!(saved.is_some(), lose);
         if !lose {
-            let first_visit = first.originals()?.remove(0);
+            let first_capture = first.originals()?.remove(0);
             *first.service().neighbours.lock().unwrap() = Default::default();
             let resumed = first
                 .run(&request, |v| assert_ne!(v.address.path(), "/"))
                 .await?;
             assert!(resumed.carried_on);
-            assert_eq!(resumed.crawl, first_visit.record.crawl);
+            assert_eq!(resumed.crawl, first_capture.record.crawl);
             assert_eq!(resumed.captured, 3);
             assert_eq!(first.originals()?.len(), 3);
         }
@@ -649,7 +649,7 @@ async fn a_helper_reports_refusal_or_delegates_a_check_of_the_lost_receipt_only(
                 |r| r.get(0),
             )?;
             let permission = owc_crawl::work::ResultPage::decode(&bytes)?
-                .visit
+                .capture
                 .permission
                 .unwrap();
             for (receiver, starter, capture) in [
@@ -908,13 +908,13 @@ async fn a_recommendation_supplies_the_address_survives_a_second_crawl_and_is_no
         assert_eq!(service.lookups.lock().unwrap().len(), 1);
         assert_eq!(service.lookups.lock().unwrap()[0].0, hub.id());
         assert!(!service.neighbours.lock().unwrap().direct(&bob.id()));
-        let visits = bob.originals()?;
-        let visit = visits
+        let captures = bob.originals()?;
+        let capture = captures
             .iter()
             .find(|s| s.record.crawl == report.crawl)
             .unwrap();
-        assert_eq!(*visit.record.peer, *bob.id().as_bytes());
-        let url = url::Url::parse(&visit.record.url)?;
+        assert_eq!(*capture.record.peer, *bob.id().as_bytes());
+        let url = url::Url::parse(&capture.record.url)?;
         assert!(server.log().await.iter().any(|r| r["target"] == url.path()));
     }
     assert_eq!(
@@ -1172,8 +1172,8 @@ async fn a_declined_invitation_wakes_again_even_if_no_fetch_has_finished() -> Re
 }
 
 #[tokio::test]
-async fn losing_the_connection_with_one_visit_due_does_not_finish_or_stall_the_crawl() -> Result<()>
-{
+async fn losing_the_connection_with_one_capture_due_does_not_finish_or_stall_the_crawl()
+-> Result<()> {
     missing_report(None).await
 }
 
@@ -1339,8 +1339,8 @@ async fn three_missed_live_deliveries_finish_from_the_archive_without_the_site()
             &request,
             rx,
             &Logs::default(),
-            |visit| {
-                expected.push(visit.id.unwrap());
+            |capture| {
+                expected.push(capture.id.unwrap());
                 if expected.len() == 3 {
                     drop(withheld.take());
                 }
@@ -1416,7 +1416,7 @@ async fn three_missed_live_deliveries_finish_from_the_archive_without_the_site()
         .map_err(anyhow::Error::msg)?;
     assert_eq!(
         gap.status,
-        owc_control::QueryStatus::Shared(owc_control::VisitCoverage {
+        owc_control::QueryStatus::Shared(owc_control::CaptureCoverage {
             ready: 997,
             archived: 1000,
             ready_outside: 0,

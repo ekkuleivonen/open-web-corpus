@@ -104,7 +104,7 @@ impl SignedCapture {
                     .http_status
                     .is_some_and(|s| http::StatusCode::from_u16(s).is_ok()))
         {
-            return Err(corrupt("response does not match its signed visit".into()));
+            return Err(corrupt("response does not match its signed capture".into()));
         }
         let body = record.body_sha256.map(|_| bytes.clone());
         let document = if let Some(hash) = record.fingerprint {

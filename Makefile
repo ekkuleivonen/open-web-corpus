@@ -67,7 +67,7 @@ desktop-build: desktop/node_modules desktop-sidecar-release
 
 desktop-lint: desktop/node_modules version-check desktop-sidecar-dev
 	cd desktop && npm run build
-	cd desktop && npm test
+	cd desktop && OWC_TEST_PEER="../$(SIDECAR_DEST)" npm test
 	cargo fmt $(DESKTOP_CARGO) --check
 	cargo clippy $(DESKTOP_CARGO) --all-targets -- -D warnings
 	OWC_DIRECT_ONLY=1 cargo test $(DESKTOP_CARGO)

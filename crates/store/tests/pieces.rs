@@ -174,7 +174,7 @@ fn a_growing_open_file_with_a_documentless_tail_leaves_the_builder_waiting() {
 }
 
 #[test]
-fn a_parse_failure_keeps_completed_visits_and_retries_only_the_missing_one() {
+fn a_parse_failure_keeps_completed_captures_and_retries_only_the_missing_one() {
     let dir = test_peer::folder().unwrap();
     let reports = Arc::new(AtomicUsize::new(0));
     let mut store = Store::open(dir.path()).unwrap();
@@ -223,7 +223,7 @@ fn a_parse_failure_keeps_completed_visits_and_retries_only_the_missing_one() {
 }
 
 #[test]
-fn restarting_only_the_builder_does_not_duplicate_an_open_visits_rows() {
+fn restarting_only_the_builder_does_not_duplicate_an_open_captures_rows() {
     let dir = test_peer::folder().unwrap();
     let reports = Arc::new(AtomicUsize::new(0));
     let mut store = Store::open(dir.path()).unwrap();
@@ -273,7 +273,7 @@ fn the_first_write_sets_each_deadline_even_across_restart_and_split() {
     minute.store(14, Ordering::SeqCst);
     keep(&mut store, "/b", Some(&page("/b")));
     let next = start(u64::MAX);
-    wait_until("the second visit", || next.is_waiting());
+    wait_until("the second capture", || next.is_waiting());
     let after = files(dir);
     assert_eq!(after.len(), 3);
     for file in &before {
@@ -350,7 +350,7 @@ fn catching_up_one_sealed_archive_preserves_idle_parts_and_groups_small_reads() 
     store.finish_index(&part()).unwrap();
     let started = Instant::now();
     assert_eq!(build_missing_rows(dir, &program, &stop).unwrap(), 256);
-    println!("256 visits, 40 idle parts: {:?}", started.elapsed());
+    println!("256 captures, 40 idle parts: {:?}", started.elapsed());
     let parts = snapshot(dir).unwrap();
     assert_eq!(parts.len(), 41);
     assert!(parts.iter().flat_map(|p| &p.archives).all(|a| a.ready()));
@@ -364,7 +364,7 @@ fn catching_up_one_sealed_archive_preserves_idle_parts_and_groups_small_reads() 
 }
 
 #[test]
-fn hourly_visits_do_not_leave_a_file_per_table_per_hour() {
+fn hourly_captures_do_not_leave_a_file_per_table_per_hour() {
     use owc_store::{RowsFormat, RowsPolicy};
     use std::time::UNIX_EPOCH;
     let dir = test_peer::folder().unwrap();

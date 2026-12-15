@@ -6,7 +6,8 @@ pub struct Point {
     #[n(0)]
     pub url: String,
     #[n(1)]
-    pub visit: Option<(i64, [u8; 32])>,
+    #[serde(rename = "visit")]
+    pub capture: Option<(i64, [u8; 32])>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, Serialize, Deserialize)]
@@ -32,7 +33,8 @@ pub struct Candidate {
     #[n(3)]
     pub last: Point,
     #[n(4)]
-    pub visits: u64,
+    #[serde(rename = "visits")]
+    pub captures: u64,
     #[n(5)]
     pub bytes: u64,
 }
@@ -74,7 +76,7 @@ pub struct Sealed {
     #[n(0)]
     pub version: String,
     #[n(1)]
-    pub visits: u64,
+    pub captures: u64,
     #[n(2)]
     pub holders: Vec<String>,
 }

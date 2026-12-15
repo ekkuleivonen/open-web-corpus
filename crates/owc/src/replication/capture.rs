@@ -151,7 +151,7 @@ impl Archival for Discovery {
             };
             match reply {
                 Ok(Reply::Saved(saved)) if saved == id => WriteResult::Confirmed,
-                Ok(Reply::Missing) => WriteResult::Failed("the receiver did not save this visit"),
+                Ok(Reply::Missing) => WriteResult::Failed("the receiver did not save this capture"),
                 _ => WriteResult::Unconfirmed,
             }
         })
@@ -262,9 +262,9 @@ impl Replication {
         self.reliable.lock().unwrap().remove(&id);
         let Ok(Ok(conn)) = timeout(HANDSHAKE * 2, start).await else {
             return WriteResult::Failed(if live.is_some() {
-                "index peer unavailable or refused this visit"
+                "index peer unavailable or refused this capture"
             } else {
-                "archive peer unavailable or refused this visit"
+                "archive peer unavailable or refused this capture"
             });
         };
         let Ok(Ok((mut tx, mut rx))) = timeout(HANDSHAKE, conn.open_bi()).await else {
@@ -296,7 +296,7 @@ impl Replication {
                 self.reliable.lock().unwrap().insert(id);
                 WriteResult::Confirmed
             }
-            (_, Ok(Ok(Reply::Refused))) => WriteResult::Failed("receiver rejected the visit"),
+            (_, Ok(Ok(Reply::Refused))) => WriteResult::Failed("receiver rejected the capture"),
             _ => WriteResult::Unconfirmed,
         }
     }

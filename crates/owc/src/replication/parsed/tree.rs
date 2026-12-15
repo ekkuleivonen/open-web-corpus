@@ -16,12 +16,12 @@ pub(super) const WIDTH: usize = 16;
 pub(super) struct Filter {
     pub site: Option<String>,
     bounds: Option<(ParsedKey, ParsedKey)>,
-    pub visits: Vec<ParsedKey>,
+    pub captures: Vec<ParsedKey>,
     pub hosts: Option<(String, String)>,
 }
 
 pub(super) fn key(point: &Point) -> Result<ParsedKey> {
-    Ok(ParsedKey::new(&point.url, point.visit)?)
+    Ok(ParsedKey::new(&point.url, point.capture)?)
 }
 
 fn hostname(host: &str) -> String {
@@ -68,7 +68,7 @@ impl Filter {
             }
             Selection::Range(start, end) => {
                 let first = key(start)?;
-                let last = ParsedKey::new(&end.url, end.visit.or(Some((i64::MAX, [255; 32]))))?;
+                let last = ParsedKey::new(&end.url, end.capture.or(Some((i64::MAX, [255; 32]))))?;
                 ensure!(first <= last, "reversed parsed range");
                 let a = Url::parse(&start.url)?;
                 let b = Url::parse(&end.url)?;
@@ -89,16 +89,16 @@ impl Filter {
         Ok(Self {
             site,
             bounds,
-            visits: Vec::new(),
+            captures: Vec::new(),
             hosts,
         })
     }
 
     pub fn matches(&self, sites: &BTreeSet<String>, first: &ParsedKey, last: &ParsedKey) -> bool {
         self.site.as_ref().is_none_or(|s| sites.contains(s))
-            && (self.visits.is_empty()
+            && (self.captures.is_empty()
                 || self
-                    .visits
+                    .captures
                     .iter()
                     .any(|k| (first <= k && k <= last) || first.url == k.url || last.url == k.url))
             && self
@@ -243,7 +243,7 @@ impl Page {
 fn point(key: &ParsedKey) -> Point {
     Point {
         url: key.url.clone(),
-        visit: key.visit.map(|(time, id)| (time, *id)),
+        capture: key.capture.map(|(time, id)| (time, *id)),
     }
 }
 
@@ -255,7 +255,7 @@ pub(super) fn part(range: &ParsedRange) -> (BTreeSet<String>, Candidate) {
             version: owc_store::hex(&range.version),
             first: point(&range.first),
             last: point(&range.last),
-            visits: range.visits,
+            captures: range.captures,
             bytes: range.bytes,
         },
     )
@@ -344,7 +344,7 @@ pub(super) fn select(
         Page::Parts(entries) => {
             for (sites, part) in entries {
                 let (first, last) = (key(&part.first)?, key(&part.last)?);
-                ensure!(first <= last && part.visits > 0);
+                ensure!(first <= last && part.captures > 0);
                 if filter.matches(&sites, &first, &last) {
                     if let Some(prior) = parts.last() {
                         ensure!(key(&prior.last)? < first);

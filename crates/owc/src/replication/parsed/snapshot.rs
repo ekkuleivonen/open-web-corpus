@@ -25,7 +25,7 @@ impl Drop for Pins {
 pub(in crate::replication) struct Coverage {
     pub(super) pins: Pins,
     pub plan: Plan,
-    pub visits: Option<owc_control::VisitCoverage>,
+    pub captures: Option<owc_control::CaptureCoverage>,
     pub summaries: Vec<owc_crawl::index::Summary>,
     pub sites: BTreeMap<String, Vec<usize>>,
     pub servers: Servers,
@@ -58,7 +58,7 @@ impl Coverage {
                     && view
                         .parts
                         .iter()
-                        .map(|p| p.visits)
+                        .map(|p| p.captures)
                         .try_fold(0u64, u64::checked_add)
                         == Some(view.parsed),
                 "incomplete SQL snapshot"

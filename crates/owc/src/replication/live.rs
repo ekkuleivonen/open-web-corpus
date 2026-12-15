@@ -156,7 +156,7 @@ impl Indexing for Crawl {
                 logs,
                 &capture,
                 None,
-                WriteResult::Failed("visit exceeds live transfer limit"),
+                WriteResult::Failed("capture exceeds live transfer limit"),
                 started,
             );
         };
@@ -181,7 +181,7 @@ impl Indexing for Crawl {
         jobs.spawn(async move {
             let _permit = permit;
             let (peer, result) = service
-                .index_visit(&choices, &capture, live, space, &logs)
+                .index_capture(&choices, &capture, live, space, &logs)
                 .await;
             report(&logs, &capture, peer, result, started);
         });
@@ -349,7 +349,7 @@ impl Replication {
         (range, preferred, candidates)
     }
 
-    pub(super) async fn index_visit(
+    pub(super) async fn index_capture(
         &self,
         choices: &Choices,
         capture: &SignedCapture,
@@ -386,11 +386,11 @@ impl Replication {
             owner: None,
             source: Source::Fetcher(logs),
         };
-        self.place_visit(choices, capture, live, space, placement)
+        self.place_capture(choices, capture, live, space, placement)
             .await
     }
 
-    pub(super) async fn place_visit(
+    pub(super) async fn place_capture(
         &self,
         choices: &Choices,
         capture: &SignedCapture,
@@ -431,7 +431,7 @@ impl Replication {
                         match awaiting_receipt(placement.source.logs(), capture, id, saving).await {
                             Ok(Ok(Reply::Accepted(_))) => WriteResult::Confirmed,
                             Err(_) | Ok(Err(_)) => WriteResult::Unconfirmed,
-                            _ => WriteResult::Failed("local writer refused the visit"),
+                            _ => WriteResult::Failed("local writer refused the capture"),
                         }
                     }
                     None => WriteResult::Failed("local writer unavailable"),

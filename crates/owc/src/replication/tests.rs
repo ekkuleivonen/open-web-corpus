@@ -345,13 +345,13 @@ async fn disconnecting_mid_blob_leaves_no_holder_and_the_same_file_can_be_retrie
     let a = a.restart(&net, &lookup).await;
     let offers = [a.offer(&[INDEX, ARCHIVE]), b.offer(&[ARCHIVE])].into();
     assert_eq!(a.service.maintain(&offers, 1).await?.protected, 1);
-    let mut visits = Vec::new();
+    let mut captures = Vec::new();
     owc_store::read_warc(&replica, |stored, _| {
-        visits.push(stored);
+        captures.push(stored);
         Ok(())
     })?;
     assert_eq!(
-        visits,
+        captures,
         owc_store::Store::open(a.dir.path())?
             .captures(&owc_store::Part::whole_site("example.com"))?
     );
@@ -366,12 +366,12 @@ async fn only_the_shortfall_goes_to_willing_peers_even_with_three_to_choose_from
     let b = Peer::new(&net, &lookup).await;
     let c = Peer::new(&net, &lookup).await;
     let d = Peer::new(&net, &lookup).await;
-    a.original(b"first visit");
+    a.original(b"first capture");
     let mut offers = BTreeMap::from([a.offer(&[INDEX, ARCHIVE]), b.offer(&[ARCHIVE])]);
     assert_eq!(a.service.maintain(&offers, 0).await?.protected, 1);
     offers.get_mut(&b.id()).unwrap().disk_bytes = Some(1 << 20);
     offers.extend([c.offer(&[ARCHIVE]), d.offer(&[ARCHIVE])]);
-    let next = a.original(b"next visit");
+    let next = a.original(b"next capture");
     assert_eq!(a.service.maintain(&offers, 1).await?.protected, 2);
     let copy = next.path(b.dir.path(), "replicas");
     assert!(copy.exists());
@@ -416,7 +416,7 @@ async fn the_invited_target_counts_the_original_and_two_distinct_replicas() -> R
     let invited = Network::join(&net.invite(&a.service.endpoint)).unwrap();
     let b = Peer::new(&invited, &lookup).await;
     let c = Peer::new(&invited, &lookup).await;
-    let segment = a.original(b"one visit");
+    let segment = a.original(b"one capture");
     let mut offers = BTreeMap::from([a.offer(&[INDEX, ARCHIVE]), b.offer(&[INDEX, ARCHIVE])]);
     assert_eq!(a.service.maintain(&offers, 0).await?.under_replicated, 1);
     assert_eq!(b.service.maintain(&offers, 1).await?.under_replicated, 1);
@@ -510,7 +510,7 @@ async fn a_new_check_keeps_recent_results_visible_while_waiting_for_a_peer() -> 
 }
 
 #[tokio::test]
-async fn a_busy_writer_times_out_without_reporting_the_visit_missing() -> Result<()> {
+async fn a_busy_writer_times_out_without_reporting_the_capture_missing() -> Result<()> {
     let peer = Peer::new(&Network::new(None).unwrap(), &MemoryLookup::new()).await;
     let _writer = peer.attach()?;
     let service = &peer.service;
@@ -531,7 +531,7 @@ async fn a_busy_writer_times_out_without_reporting_the_visit_missing() -> Result
 }
 
 #[tokio::test]
-async fn interrupted_and_damaged_visits_do_not_commit_and_a_lost_reply_survives_restart()
+async fn interrupted_and_damaged_captures_do_not_commit_and_a_lost_reply_survives_restart()
 -> Result<()> {
     use owc_crawl::archival::WriteResult;
     use owc_store::{CaptureRecord, Store};
@@ -556,8 +556,8 @@ async fn interrupted_and_damaged_visits_do_not_commit_and_a_lost_reply_survives_
         44, 201, 204, 207, 179, 209, 7, 10, 0, 0, 38, 208, 147, 116, 21, 0, 0, 0,
     ];
     let text = b"<h2>Cancellation</h2>";
-    let visit = store.prepare(record, Some(&body), Some(text))?;
-    let request = || Request::Capture(visit.encoded().len(), body.len());
+    let capture = store.prepare(record, Some(&body), Some(text))?;
+    let request = || Request::Capture(capture.encoded().len(), body.len());
     let limits = b.dir.path().join("offer.json");
     for setting in [
         r#"{"offered_roles":[]}"#,
@@ -583,10 +583,14 @@ async fn interrupted_and_damaged_visits_do_not_commit_and_a_lost_reply_survives_
             serde_json::from_slice(&ready.read_to_end(256).await?)?,
             Reply::Ready
         ));
-        let mut check = std::pin::pin!(b.service.confirm(a.id(), "example.com".into(), visit.id()));
+        let mut check = std::pin::pin!(b.service.confirm(
+            a.id(),
+            "example.com".into(),
+            capture.id()
+        ));
         assert!(futures::poll!(&mut check).is_pending());
         let (mut tx, _rx) = conn.open_bi().await?;
-        tx.write_all(visit.signature()).await?;
+        tx.write_all(capture.signature()).await?;
         tx.reset(1u8.into())?;
         assert!(matches!(
             timeout(Duration::from_secs(5), check).await??,
@@ -602,8 +606,8 @@ async fn interrupted_and_damaged_visits_do_not_commit_and_a_lost_reply_survives_
             Reply::Ready
         ));
         let (mut tx, mut rx) = conn.open_bi().await?;
-        tx.write_all(visit.signature()).await?;
-        tx.write_all(visit.encoded()).await?;
+        tx.write_all(capture.signature()).await?;
+        tx.write_all(capture.encoded()).await?;
         tx.write_all(payload).await?;
         tx.finish()?;
         if payload != body {
@@ -624,25 +628,25 @@ async fn interrupted_and_damaged_visits_do_not_commit_and_a_lost_reply_survives_
     let b = b.restart(&net, &lookup).await;
     let writer = b.attach()?;
     assert_eq!(charged, b.service.used());
-    let check = Request::Confirm("example.com".into(), visit.id());
+    let check = Request::Confirm("example.com".into(), capture.id());
     assert!(
-        matches!(a.service.ask(b.id().into(), check).await?, Reply::Saved(id) if id == visit.id())
+        matches!(a.service.ask(b.id().into(), check).await?, Reply::Saved(id) if id == capture.id())
     );
     assert_eq!(
-        a.service.send_capture(b.id().into(), &visit).await,
+        a.service.send_capture(b.id().into(), &capture).await,
         WriteResult::Confirmed
     );
     assert_eq!(charged, b.service.used());
     let path = writer.with_store(|store| store.seal())?.unwrap();
-    let mut visits = Vec::new();
+    let mut captures = Vec::new();
     owc_store::read_warc(&path, |stored, _| {
-        visits.push(stored);
+        captures.push(stored);
         Ok(())
     })?;
-    assert_eq!(visits.len(), 1);
-    assert_eq!(visits[0].record, *visit.record());
-    assert_eq!(&visits[0].signature, visit.signature());
-    assert_eq!(visits[0].document.as_deref(), Some(text.as_slice()));
+    assert_eq!(captures.len(), 1);
+    assert_eq!(captures[0].record, *capture.record());
+    assert_eq!(&captures[0].signature, capture.signature());
+    assert_eq!(captures[0].document.as_deref(), Some(text.as_slice()));
     Ok(())
 }
 

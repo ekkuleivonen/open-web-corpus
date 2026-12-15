@@ -2,6 +2,7 @@ import { useState } from "react";
 import { RunPeerAction, type PeerAction } from "@/features/peer/peer-action";
 import { Button } from "@/components/ui/button";
 import { Outlet } from "@tanstack/react-router";
+import { CrawlView } from "@/features/crawls/crawls-screen";
 import { NewCrawlDialog } from "@/features/crawls/new-crawl-dialog";
 import { useStatus } from "@/features/peer/queries";
 import { StartPage } from "@/features/network/start-page";
@@ -47,7 +48,7 @@ export function Shell() {
           </div>
         </main>
       ) : state === "workspace" && status.data?.peer ? (
-        <Workspace key={status.data.generation} />
+        <Workspace key={`${status.data.generation}/${status.data.peer.networkId}`} />
       ) : (
         <StartPage choices={choices} status={status} state={state} />
       )}
@@ -60,7 +61,7 @@ function Workspace() {
     <div className="flex h-screen overflow-hidden text-foreground">
       <Sidebar />
       <main className="flex min-w-0 flex-1 flex-col bg-background">
-        <Outlet />
+        <CrawlView><Outlet /></CrawlView>
         <StatusBar />
       </main>
       <MenuCommands />

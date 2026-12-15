@@ -50,7 +50,7 @@ fn coverage(dir: &Path, part: &Part, index: &Index) -> io::Result<Vec<DocumentsO
         let through = ready.remove(&first).unwrap_or(first - 1);
         if through < first - 1 || through > archive.name.last {
             return Err(corrupt(format!(
-                "missing visits in {}",
+                "missing captures in {}",
                 archive.path.display()
             )));
         }

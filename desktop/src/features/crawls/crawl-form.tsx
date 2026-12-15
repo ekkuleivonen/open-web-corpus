@@ -1,22 +1,26 @@
 import { type FormEvent, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { FormError } from "@/components/ui/form-error";
+import { useNavigate } from "@tanstack/react-router";
+import type { NewCrawl, Scope } from "@/lib/control";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useRequestCrawl } from "./queries";
 
-export function CrawlForm({ onDone }: { onDone: () => void }) {
-  const [pattern, setPattern] = useState("");
-  const [from, setFrom] = useState("");
-  const [limit, setLimit] = useState("");
-  const requestCrawl = useRequestCrawl();
+export function CrawlForm({ initial, scope, onDone }: { initial: NewCrawl; scope: Scope; onDone: () => void }) {
+  const [pattern, setPattern] = useState(initial.pattern);
+  const [from, setFrom] = useState(initial.from ?? "");
+  const [limit, setLimit] = useState(initial.limit?.toString() ?? "");
+  const requestCrawl = useRequestCrawl(scope);
+  const navigate = useNavigate();
 
   function submit(event: FormEvent) {
     event.preventDefault();
-    requestCrawl.mutate(
-      { pattern: pattern.trim(), from: from.trim() || null, limit: limit ? Number(limit) : null },
-      { onSuccess: onDone },
-    );
+    requestCrawl.mutate({
+      scope, id: crypto.randomUUID(),
+      request: { pattern: pattern.trim(), from: from.trim() || null, limit: limit ? Number(limit) : null },
+    });
+    onDone();
+    void navigate({ to: "/crawls" });
   }
 
   return (
@@ -54,25 +58,24 @@ export function CrawlForm({ onDone }: { onDone: () => void }) {
         </div>
         <div className="space-y-1.5">
           <Label htmlFor="crawl-limit" className="text-xs">
-            Page limit
+            Capture limit
           </Label>
           <Input
             id="crawl-limit"
             inputMode="numeric"
             value={limit}
             onChange={(event) => setLimit(event.target.value.replace(/[^0-9]/g, ""))}
-            placeholder="none"
+            placeholder="1000000"
             className="font-mono text-xs tabular-nums"
           />
         </div>
       </div>
-      <FormError error={requestCrawl.error} />
       <div className="flex justify-end gap-2">
         <Button type="button" variant="ghost" size="sm" onClick={onDone}>
           Cancel
         </Button>
         <Button type="submit" size="sm" disabled={requestCrawl.isPending || pattern.trim() === ""}>
-          {requestCrawl.isPending ? "Crawling…" : "Request crawl"}
+          Request crawl
         </Button>
       </div>
     </form>

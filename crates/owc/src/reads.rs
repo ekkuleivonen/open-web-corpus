@@ -35,8 +35,8 @@ fn describe(info: &StatusInfo, copies: u8) -> String {
     }
     match &info.parsed {
         Some(p) => lines.push(format!(
-            "parsed parts (target {copies}): {} protected, {} under-replicated, {} unknown; {} sealed visits here, {} newer visits not sealed; {} confirmed copies, {} reachable, {} SQL-ready now, {} offline in grace",
-            p.protected, p.under_replicated, p.unknown, p.local_visits, p.open_visits,
+            "parsed parts (target {copies}): {} protected, {} under-replicated, {} unknown; {} sealed captures here, {} newer captures not sealed; {} confirmed copies, {} reachable, {} SQL-ready now, {} offline in grace",
+            p.protected, p.under_replicated, p.unknown, p.local_captures, p.open_captures,
             p.confirmed_copies, p.reachable_copies, p.ready_copies, p.offline_copies
         )),
         None => lines.push("parsed parts: protection unknown".into()),

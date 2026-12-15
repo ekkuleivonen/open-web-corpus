@@ -1,6 +1,6 @@
 # Your first query
 
-This guide uses a build of `main` on Linux or macOS. You can create a network of one, collect a few pages and query them without another peer. If you invite someone or join a network, the default settings **share sealed archives automatically**. A peer can also [keep the first copy of a visit](running-a-peer.md#where-the-first-copy-goes) for you. Another peer can [index new visits](running-a-peer.md#where-to-query-a-visit). Ask from either peer. The selected peer coordinates the [network query](running-a-peer.md#ask-from-any-peer); there’s no need to copy the collection. [Check what you’ll share](running-a-peer.md#invite-another-computer) first.
+This guide uses a build of `main` on Linux or macOS. You can create a network of one, collect a few pages and query them without another peer. If you invite someone or join a network, the default settings **share sealed archives automatically**. A peer can also [keep the first copy of a capture](running-a-peer.md#where-the-first-copy-goes) for you. Another peer can [index new captures](running-a-peer.md#where-to-query-a-capture). Ask from either peer. The selected peer coordinates the [network query](running-a-peer.md#ask-from-any-peer); there’s no need to copy the collection. [Check what you’ll share](running-a-peer.md#invite-another-computer) first.
 
 ## Build owc
 
@@ -38,7 +38,7 @@ Choose a site you have permission to crawl. The crawler does not check `robots.t
 owc --data "$owc_data" crawl 'https://example.com/*' --limit 3
 ```
 
-The command prints requests and a final summary. The summary counts confirmed visits, not backups. On your own, `owc --data "$owc_data" status` will show an open archive, then a shortfall when it seals. You can query it straight away. The limit is a ceiling, not a promise of three pages: a crawl follows matching links, so it can finish with fewer. Quote patterns so the shell does not expand `*`. To use your own site, replace the pattern with its public HTTP or HTTPS address. Localhost and private network addresses are refused.
+The command prints requests and a final summary. The summary counts confirmed captures, not backups. On your own, `owc --data "$owc_data" status` will show an open archive, then a shortfall when it seals. You can query it straight away. The limit is a ceiling, not a promise of three pages: a crawl follows matching links, so it can finish with fewer. Quote patterns so the shell does not expand `*`. To use your own site, replace the pattern with its public HTTP or HTTPS address. Localhost and private network addresses are refused.
 
 OWC lets you query text, not browser screenshots. Builds from `main` also [archive complete responses](running-a-peer.md#read-a-saved-response-offline), including binary files. OWC does not execute page JavaScript or get past bot challenges. A request can therefore succeed without producing the page you expected. Inspect captures rather than treating a small result as evidence that a site has little content.
 

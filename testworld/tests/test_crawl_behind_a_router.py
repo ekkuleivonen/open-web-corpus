@@ -35,7 +35,7 @@ class InviteBehindARouter(WorldTest):
         self.world.owc("open-1", "peer", "start")
         self.assertEqual(self.wait_for_offers(85), before)
 
-    def test_one_crawl_visits_the_site_from_both_sides_of_the_router(self):
+    def test_one_crawl_fetches_pages_from_both_sides_of_the_router(self):
         self.world.owc("open-1", "network", "create")
         ticket = self.world.owc("open-1", "network", "invite").strip()
         self.world.owc("laptop-1", "network", "join", ticket)
@@ -102,7 +102,7 @@ class RecommendedFetcher(WorldTest):
         self.assertGreater(len(remote), 1, requests)
         world.owc(alice, "peer", "stop")
         report = json.loads(world.owc(bob, "doctor", "--json"))
-        self.assertEqual((report["visits"], report["problems"]), (len(remote), []))
+        self.assertEqual((report["captures"], report["problems"]), (len(remote), []))
         world.owc(bob, "peer", "stop")
         confirmed = {line["address"] for line in world.events_on(alice) if line["what"] == "archive"
                      and line["fetcher"] == fetcher and line["outcome"] == "confirmed"}

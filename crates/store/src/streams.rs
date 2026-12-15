@@ -18,6 +18,8 @@ use crate::rows_folder::{ALL_TABLES, stopped};
 use crate::store::corrupt;
 use crate::{ArchivePolicy, RowsTable, read_rows_batches};
 
+pub(crate) const CAPTURE_FILE: &str = "visits";
+
 const SMALL_FILES: usize = 8;
 
 pub struct RowsPolicy {
@@ -151,7 +153,7 @@ pub(crate) struct Streams {
     #[n(1)]
     pub count: usize,
     #[n(2)]
-    pub visit_bytes: u64,
+    pub capture_bytes: u64,
     #[n(3)]
     pub files: Vec<TableFile>,
     #[n(4)]
@@ -194,7 +196,7 @@ impl Streams {
 
     pub fn recover(&self, root: &Path, unused: &mut Vec<PathBuf>) -> io::Result<()> {
         let folder = self.folder(root);
-        resume(&folder.join("visits"), self.visit_bytes)?;
+        resume(&folder.join(CAPTURE_FILE), self.capture_bytes)?;
         for file in &self.files {
             let source = file.snapshot(&folder)?;
             if matches!(source.format, RowsFormat::Open(_)) {

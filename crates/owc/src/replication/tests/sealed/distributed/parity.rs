@@ -32,7 +32,7 @@ async fn saved_questions_match_local_answers_with_split_url_histories() -> Resul
         "SELECT url FROM captures UNION ALL SELECT url FROM captures",
         "SELECT a.url, b.url FROM captures a JOIN captures b ON a.crawl=b.crawl WHERE a.site='example.com' AND b.site='example.org'",
         "SELECT count(*) FROM datafusion.public.captures",
-        "SELECT (SELECT count(*) FROM captures) AS visits, (SELECT count(*) FROM documents) AS documents",
+        "SELECT (SELECT count(*) FROM captures) AS captures, (SELECT count(*) FROM documents) AS documents",
         "SELECT sum(n) FROM (SELECT count(*) AS n FROM captures) counts",
         "WITH history AS (SELECT url AS capture_id, observed_at FROM captures) SELECT a.observed_at, b.observed_at FROM history a JOIN history b USING (capture_id)",
         "SELECT count(*) FROM captures WHERE byte_length > (SELECT avg(byte_length) FROM captures)",
@@ -109,8 +109,8 @@ fn book(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn text_stays_with_the_visits_in_either_join_order_and_summaries_match_coverage() -> Result<()>
-{
+async fn text_stays_with_the_captures_in_either_join_order_and_summaries_match_coverage()
+-> Result<()> {
     let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
     let first = Peer::new(&net, &lookup).await;
@@ -129,7 +129,7 @@ async fn text_stays_with_the_visits_in_either_join_order_and_summaries_match_cov
             .routes([(index.id(), index.service.endpoint.addr())].into())?;
     }
     let site = "books.test";
-    let visits = [
+    let captures = [
         book(&a, site, "1p1", 1, Some("silver lighthouse"))?,
         book(&b, site, "1p1", 2, Some("silver lighthouse"))?,
         book(&a, site, "2p2", 3, Some("silver lighthouse, rare edition"))?,
@@ -157,8 +157,8 @@ async fn text_stays_with_the_visits_in_either_join_order_and_summaries_match_cov
     let mut db = Index::open(index.dir.path())?;
     let binding = index.service.fleets.own.binding;
     db.start(&crawl("1p1", site), index.id(), binding)?;
-    db.append("1p1", visits[..2].iter().copied().map(Ok))?;
-    db.confirmed("1p1", &visits[..2])?;
+    db.append("1p1", captures[..2].iter().copied().map(Ok))?;
+    db.confirmed("1p1", &captures[..2])?;
     db.phase("1p1", Phase::Finished, None, None)?;
     let query = "SELECT c.capture_id, c.url, c.crawl, r.status FROM captures c JOIN documents d USING (capture_id) JOIN crawls r USING (crawl) WHERE c.site = 'books.test' AND d.text LIKE '%silver lighthouse%'";
     let no_rows = format!("{query} LIMIT 0");
@@ -168,17 +168,17 @@ async fn text_stays_with_the_visits_in_either_join_order_and_summaries_match_cov
     db.start(&crawl("2p2", site), index.id(), binding)?;
     db.append(
         "2p2",
-        visits[2..5].iter().copied().chain([[42; 32]]).map(Ok),
+        captures[2..5].iter().copied().chain([[42; 32]]).map(Ok),
     )?;
     db.start(&crawl("3p3", "music.test"), index.id(), binding)?;
-    db.append("3p3", [Ok(visits[5])])?;
+    db.append("3p3", [Ok(captures[5])])?;
     let summaries = db.summaries()?;
     let mut files = vec![];
     for peer in [&first, &second, &other] {
         files.extend(owc_store::snapshot(peer.dir.path())?);
     }
     let limits = QueryLimits::of_this_machine().unwrap();
-    let coverage = QueryStatus::Shared(VisitCoverage {
+    let coverage = QueryStatus::Shared(CaptureCoverage {
         ready: 5,
         archived: 6,
         ..Default::default()
@@ -250,7 +250,7 @@ async fn text_stays_with_the_visits_in_either_join_order_and_summaries_match_cov
     let nullable = "SELECT c.capture_id, r.finished_at FROM captures c LEFT JOIN documents d USING (capture_id) JOIN crawls r USING (crawl) WHERE d.capture_id IS NULL AND r.finished_at IS NULL";
     assert_eq!(
         collect(start(&reader, nullable).await?).await?.0,
-        [vec![Value::Text(owc_store::hex(&visits[4])), Value::Null]]
+        [vec![Value::Text(owc_store::hex(&captures[4])), Value::Null]]
     );
     for sql in [no_rows, format!("{query} AND FALSE")] {
         let run = start(&reader, &sql).await?;
@@ -319,7 +319,7 @@ async fn text_stays_with_the_visits_in_either_join_order_and_summaries_match_cov
             "silver",
             "SELECT",
             "1p1",
-            &owc_store::hex(&visits[0]),
+            &owc_store::hex(&captures[0]),
             &first.id().to_string(),
             &reader.id().to_string(),
         ] {

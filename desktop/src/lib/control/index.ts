@@ -1,10 +1,9 @@
 import { invoke } from "@tauri-apps/api/core";
-import { formatTime } from "@/lib/text";
 import type {
   FirstPeer,
   UpdateReview,
   RemoteCheck,
-  CrawlRequest,
+  Scope,
   Connection,
   Choices,
   Target,
@@ -19,7 +18,6 @@ import type {
 export type * from "./types";
 
 let generation = 0;
-let crawls: CrawlRequest[] = [];
 
 export function connectionGeneration() {
   return generation;
@@ -28,7 +26,6 @@ export function connectionGeneration() {
 async function choices(command: string, args = {}) {
   const result = await invoke<Choices>(command, args);
   if (result.generation < generation) throw new Error("The connection changed.");
-  if (result.generation !== generation) crawls = [];
   generation = result.generation;
   return result;
 }
@@ -48,14 +45,16 @@ async function workspace<T>(command: string, args: Record<string, unknown> = {})
 
 type Answer = Omit<QueryResult, "elapsedMs">;
 
-async function sql(query: string, signal?: AbortSignal): Promise<QueryResult> {
+async function sql(query: string, signal?: AbortSignal, scope?: Scope): Promise<QueryResult> {
+  signal?.throwIfAborted();
+  if (scope && scope.generation !== generation) throw new Error("The connection changed.");
   const [id] = crypto.getRandomValues(new Uint32Array(1));
   const startedAt = performance.now();
   const runGeneration = generation;
   const cancel = () => void invoke("cancel_sql", { id, generation: runGeneration });
   signal?.addEventListener("abort", cancel, { once: true });
   try {
-    const answer = await workspace<Answer>("sql", { id, sql: query });
+    const answer = await workspace<Answer>("sql", { id, sql: query, networkId: scope?.networkId ?? null });
     return { ...answer, elapsedMs: Math.round(performance.now() - startedAt) };
   } finally {
     signal?.removeEventListener("abort", cancel);
@@ -109,20 +108,7 @@ export const control = {
   saveConnection: (connection: Connection, previous: Connection | null) => choices("save_connection", { generation, connection, previous }),
   tables,
   sql,
-  crawls: async () => [...crawls],
-  requestCrawl: async (crawl: NewCrawl): Promise<CrawlRequest> => {
-    const requestedAt = formatTime(Date.now());
-    const [id, captured, capped] = await workspace<[string, number, boolean]>("crawl", crawl);
-    const request: CrawlRequest = {
-      id, captured, requestedAt,
-      pattern: crawl.pattern,
-      site: crawl.pattern.replace(/^\*\./, "").split("/")[0],
-      limit: crawl.limit,
-      state: "done",
-      pending: 0,
-      reason: capped ? "Page limit reached" : null,
-    };
-    crawls = [request, ...crawls.filter((old) => old.id !== id)];
-    return request;
-  },
+  requestCrawl: ({ scope, id, request }: { scope: Scope; id: string; request: NewCrawl }) =>
+    invoke<void>("crawl", { ...scope, id, request }),
+  cancelCrawl: (generation: number, id: string) => invoke<void>("cancel_crawl", { generation, id }),
 };

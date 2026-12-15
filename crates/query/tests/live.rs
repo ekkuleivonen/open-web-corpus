@@ -368,7 +368,7 @@ async fn a_cancelled_query_still_keeps_what_its_workers_have_yet_to_read() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_terms_heading_has_one_signed_visit_while_open_after_sealing_and_offline() {
+async fn the_terms_heading_has_one_signed_capture_while_open_after_sealing_and_offline() {
     terms_heading(true).await;
     terms_heading(false).await;
 }
@@ -487,7 +487,7 @@ fn dom(files: &[RowsFile]) -> &Path {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_heavy_wiki_page_sets_the_cut_and_late_visits_do_not_move_its_neighbours() {
+async fn a_heavy_wiki_page_sets_the_cut_and_late_captures_do_not_move_its_neighbours() {
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path();
     let readers = Readers::new();
@@ -541,13 +541,13 @@ async fn a_heavy_wiki_page_sets_the_cut_and_late_visits_do_not_move_its_neighbou
     for (child, folders) in children.ranges.iter().zip(&split) {
         assert_ne!(child.id, parent.ranges[0].id);
         assert_ne!(child.version, parent.ranges[0].version);
-        let visits = ids(folders);
-        assert_eq!(child.visits as usize, visits.len());
+        let captures = ids(folders);
+        assert_eq!(child.captures as usize, captures.len());
         for row in &expected {
             let [Value::Text(id), Value::Text(url), ..] = row.as_slice() else {
                 panic!()
             };
-            if visits.contains(id) {
+            if captures.contains(id) {
                 assert!(&child.first.url <= url && url <= &child.last.url);
                 covered.push(row.clone());
             }
@@ -559,7 +559,7 @@ async fn a_heavy_wiki_page_sets_the_cut_and_late_visits_do_not_move_its_neighbou
     assert_eq!(ids(&split[1]).len(), 6);
     let untouched = fs::read(dom(&split[0])).unwrap();
     keep(&mut store, 2, ("/wiki/C", "html", Some("<h2>Earlier</h2>")));
-    wait_until("the earlier visit", || pieced_through(dir) == 8).await;
+    wait_until("the earlier capture", || pieced_through(dir) == 8).await;
     let later = snapshot(dir).unwrap().remove(0).ranges;
     assert_eq!(later[0], split[0]);
     assert_eq!(fs::read(dom(&later[0])).unwrap(), untouched);
@@ -589,7 +589,7 @@ async fn a_heavy_wiki_page_sets_the_cut_and_late_visits_do_not_move_its_neighbou
 }
 
 #[tokio::test]
-async fn one_history_splits_by_time_then_id_and_never_splits_a_single_visit() {
+async fn one_history_splits_by_time_then_id_and_never_splits_a_single_capture() {
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path();
     let readers = Readers::new();
@@ -613,7 +613,7 @@ async fn one_history_splits_by_time_then_id_and_never_splits_a_single_visit() {
         },
         |error| panic!("{error}"),
     );
-    wait_until("even oversized visits are left intact", || {
+    wait_until("even oversized captures are left intact", || {
         builder.is_waiting()
     })
     .await;
@@ -627,11 +627,11 @@ async fn one_history_splits_by_time_then_id_and_never_splits_a_single_visit() {
         .zip(expected.as_chunks::<2>().0)
     {
         assert_eq!(description.first, description.last);
-        let (_, id) = description.first.visit.unwrap();
+        let (_, id) = description.first.capture.unwrap();
         assert_eq!(Value::Text(owc_store::hex(id.as_slice())), pair[0][0]);
-        let visits = ids(range);
-        assert_eq!(visits.len(), 1);
-        assert_eq!(Value::Text(visits[0].clone()), pair[0][0]);
+        let captures = ids(range);
+        assert_eq!(captures.len(), 1);
+        assert_eq!(Value::Text(captures[0].clone()), pair[0][0]);
     }
     assert_eq!(headings(dir, &readers).await, expected);
     assert_eq!(answers(dir, &readers).await, all);
@@ -700,7 +700,7 @@ async fn failed_publication_keeps_the_previous_view_and_restart_only_retries_the
 }
 
 #[tokio::test]
-async fn a_failed_split_cannot_hide_later_visits_behind_a_successful_answer() {
+async fn a_failed_split_cannot_hide_later_captures_behind_a_successful_answer() {
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path();
     let readers = Readers::new();
@@ -709,13 +709,13 @@ async fn a_failed_split_cannot_hide_later_visits_behind_a_successful_answer() {
         keep(&mut store, 1, (path, "html", Some("<h2>Same</h2>")));
     }
     build_missing_rows(dir, &program(), &AtomicBool::new(false)).unwrap();
-    let visits = snapshot(dir).unwrap()[0].ranges[0][0]
+    let captures = snapshot(dir).unwrap()[0].ranges[0][0]
         .path
         .with_file_name("visits");
-    let saved = fs::read(&visits).unwrap();
+    let saved = fs::read(&captures).unwrap();
     let mut damaged = saved.clone();
     damaged[0] ^= 1;
-    fs::write(&visits, damaged).unwrap();
+    fs::write(&captures, damaged).unwrap();
     let (errors, reported) = std::sync::mpsc::channel();
     let running = RowsBuilder::start_with(
         dir.to_owned(),
@@ -741,11 +741,11 @@ async fn a_failed_split_cannot_hide_later_visits_behind_a_successful_answer() {
     let error = ask(dir, HEADINGS, limits(), &readers)
         .await
         .err()
-        .expect("the third visit is missing");
+        .expect("the third capture is missing");
     assert!(error.contains("visits"), "{error}");
-    fs::write(visits, saved).unwrap();
+    fs::write(captures, saved).unwrap();
     running.waker().send(()).unwrap();
-    wait_until("the new visit is published", || {
+    wait_until("the new capture is published", || {
         pieced_through(dir) == 3 && running.is_waiting()
     })
     .await;
@@ -791,10 +791,10 @@ async fn routes_by_reversed_host_then_path_and_query_without_combining_distinct_
         let mut record = CaptureRecord::new(url, 1, "crawl-1");
         record.http_status = Some(200);
         record.format = Some("unparsed".into());
-        let visit = store
+        let capture = store
             .record_response(&part(), record, Some(b"x"), Some(b"x"))
             .unwrap();
-        expected.push(vec![owc_store::hex(&visit.capture_id)]);
+        expected.push(vec![owc_store::hex(&capture.capture_id)]);
     }
     let builder = RowsBuilder::start_with(
         dir.path().to_owned(),
@@ -816,7 +816,7 @@ async fn routes_by_reversed_host_then_path_and_query_without_combining_distinct_
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore]
-async fn a_hundred_live_visits_publish_every_heading_without_a_file_per_arrival() {
+async fn a_hundred_live_captures_publish_every_heading_without_a_file_per_arrival() {
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path();
     let readers = Readers::new();
@@ -829,8 +829,8 @@ async fn a_hundred_live_visits_publish_every_heading_without_a_file_per_arrival(
         .unwrap();
     let mut expected = Vec::new();
     let started = Instant::now();
-    for visit in 1..=100 {
-        let mut record = CaptureRecord::new("https://example.com/wiki", visit, "crawl-1");
+    for capture in 1..=100 {
+        let mut record = CaptureRecord::new("https://example.com/wiki", capture, "crawl-1");
         record.http_status = page.status;
         record.format = Some("html".into());
         let kept = store
@@ -848,7 +848,7 @@ async fn a_hundred_live_visits_publish_every_heading_without_a_file_per_arrival(
             expected.push((id.clone(), Value::Text(heading.into())));
         }
         let deadline = Instant::now() + Duration::from_secs(20);
-        while pieced_through(dir) != visit as u64 {
+        while pieced_through(dir) != capture as u64 {
             assert!(Instant::now() < deadline);
             tokio::time::sleep(Duration::from_millis(1)).await;
         }
@@ -859,12 +859,12 @@ async fn a_hundred_live_visits_publish_every_heading_without_a_file_per_arrival(
                 .collect::<Vec<_>>(),
             expected
         );
-        if [1, 10, 20, 50, 100].contains(&visit) {
+        if [1, 10, 20, 50, 100].contains(&capture) {
             let elapsed = started.elapsed();
             let files = snapshot(dir).unwrap().remove(0).ranges.remove(0);
             let sizes: Vec<_> = files.iter().map(|f| (f.table, f.bytes)).collect();
             println!(
-                "{visit} visits, {} headings, {elapsed:?}, stream bytes: {sizes:?}",
+                "{capture} captures, {} headings, {elapsed:?}, stream bytes: {sizes:?}",
                 expected.len()
             );
             assert_eq!(files.len(), 4);
@@ -878,10 +878,10 @@ async fn a_hundred_live_visits_publish_every_heading_without_a_file_per_arrival(
             assert_eq!(fs::read_dir(folder.parent().unwrap()).unwrap().count(), 1);
         }
     }
-    for visit in 101..=120 {
+    for capture in 101..=120 {
         keep(
             &mut store,
-            visit,
+            capture,
             (
                 "/wiki",
                 "html",
@@ -896,7 +896,7 @@ async fn a_hundred_live_visits_publish_every_heading_without_a_file_per_arrival(
     let files = snapshot(dir).unwrap().remove(0).ranges.remove(0);
     for file in &files {
         println!(
-            "120 visits: {:?} {:?} {} bytes",
+            "120 captures: {:?} {:?} {} bytes",
             file.table, file.format, file.bytes
         );
         if file.table == RowsTable::Dom {
@@ -939,7 +939,7 @@ async fn a_join_keeps_its_stream_ends_through_append_compaction_and_split() {
     let running = start(0, u64::MAX, u64::MAX, program());
     store.tell_when_changed(running.waker());
     keep(&mut store, 0, pages[0]);
-    wait_until("first visit", || pieced_through(dir) == 1).await;
+    wait_until("first capture", || pieced_through(dir) == 1).await;
     let original = snapshot(dir).unwrap().remove(0);
     let first = dom(&original.ranges[0]);
     let question = "SELECT c.capture_id, d.text, docs.text FROM captures c JOIN dom d USING (capture_id) JOIN documents docs USING (capture_id) WHERE d.name = 'h2'";
@@ -952,7 +952,7 @@ async fn a_join_keeps_its_stream_ends_through_append_compaction_and_split() {
     assert_eq!(version.ready, 1);
     store.finish_index(&part()).unwrap();
     keep(&mut store, 1, pages[1]);
-    wait_until("second visit", || pieced_through(dir) == 2).await;
+    wait_until("second capture", || pieced_through(dir) == 2).await;
     drop(running);
     let second = snapshot(dir).unwrap().remove(0);
     assert_eq!(dom(&second.ranges[0]), first);
@@ -966,7 +966,7 @@ async fn a_join_keeps_its_stream_ends_through_append_compaction_and_split() {
     );
     store.tell_when_changed(running.waker());
     keep(&mut store, 2, pages[2]);
-    wait_until("third visit", || pieced_through(dir) == 3).await;
+    wait_until("third capture", || pieced_through(dir) == 3).await;
     drop(running);
     let compact = start(120, threshold, u64::MAX, missing_program(dir));
     wait_until("two small streams combined", || compact.is_waiting()).await;

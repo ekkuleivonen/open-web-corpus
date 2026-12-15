@@ -60,10 +60,10 @@ class OriginalResponse(WorldTest):
         progress = ("SELECT count(*) FROM crawls WHERE status='completed' AND archived=1 "
                     "AND indexed=1 AND capture_limit=1 AND finished_at IS NOT NULL")
         self.wait_for_count("open-1", progress, 2)
-        visits = ("SELECT c.capture_id, c.url, c.crawl, r.status FROM crawls r JOIN captures c USING (crawl) "
-                  "JOIN documents d USING (capture_id) WHERE c.site='size.test' AND d.text LIKE '%Cancellation%' "
-                  "ORDER BY c.capture_id")
-        expected = self.world.owc("open-1", "sql", visits).splitlines()[1:-1]
+        captures = ("SELECT c.capture_id, c.url, c.crawl, r.status FROM crawls r JOIN captures c USING (crawl) "
+                    "JOIN documents d USING (capture_id) WHERE c.site='size.test' AND d.text LIKE '%Cancellation%' "
+                    "ORDER BY c.capture_id")
+        expected = self.world.owc("open-1", "sql", captures).splitlines()[1:-1]
         self.assertEqual(len(expected), 2)
         self.assertTrue(all("completed" in row for row in expected))
         requests = self.world.requests()
@@ -77,8 +77,8 @@ class OriginalResponse(WorldTest):
         self.index_check(peer, "complete")
         self.assertEqual(self.published(peer, query)[0].strip(), "2")
         self.wait_for_count(peer, progress, 2)
-        self.assertEqual(self.published(peer, visits), expected)
-        self.assertEqual(self.published(peer, visits.replace("Cancellation", "Nonexistent")), [])
+        self.assertEqual(self.published(peer, captures), expected)
+        self.assertEqual(self.published(peer, captures.replace("Cancellation", "Nonexistent")), [])
         self.world.owc("open-1", "peer", "stop")
         self.world.owc(peer, "peer", "stop")
         self.world.owc(peer, "peer", "start")
@@ -105,7 +105,7 @@ class OriginalResponse(WorldTest):
         for _ in range(2):
             self.world.owc(alice, "crawl", "http://size.test/terms", "--limit", "1")
         pending = self.wait_for("under_replicated", "parsed")
-        self.assertEqual(pending["local_visits"], 2)
+        self.assertEqual(pending["local_captures"], 2)
         query = ("SELECT c.capture_id,c.url,c.observed_at,c.peer,d.text,t.text "
                  "FROM captures c JOIN dom d USING(capture_id) JOIN documents t USING(capture_id) "
                  "WHERE c.site='size.test' AND d.name='h2' ORDER BY c.observed_at")
@@ -157,7 +157,7 @@ class OriginalResponse(WorldTest):
         self.assertEqual(len(requests), 1)
         self.world.owc(a, "peer", "stop")
         report = json.loads(self.world.owc(b, "doctor", "--json"))
-        self.assertEqual((report["visits"], report["problems"]), (1, []))
+        self.assertEqual((report["captures"], report["problems"]), (1, []))
         self.world.owc(b, "peer", "stop")
         output = run("docker", "exec", self.world.container(b), "python3", "/opt/read_warc.py", f"{root}/archive")
         self.check_response(url, *(json.loads(line) for line in output.splitlines()))
