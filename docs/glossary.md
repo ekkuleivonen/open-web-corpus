@@ -1,0 +1,27 @@
+# Glossary
+
+**Peer** — One running copy of Open Web Corpus.
+
+**Fleet** — One or more peers you manage within a single network. You have a separate fleet in each network. Every peer belongs to one fleet and shares its fleet secret.
+
+**Fleet secret** — The private key shared by your fleet. Keep a copy somewhere safe so you can recover the same fleet. Its public key is the **fleet ID**.
+
+**Network invitation** — An invitation to join a network with your own fleet.
+
+**Fleet invitation** — An invitation to add another peer to your existing fleet and network. It contains the fleet secret.
+
+**Network** — One or more peers that can work together. Sharing a network doesn’t give you control over other members’ peers.
+
+**Network ID** — The public identifier of one network. It doesn’t grant access to the network.
+
+**Peer ID** — The public key of one peer. Each new peer gets a separate private key, the **peer key**.
+
+**Fleet binding** — A fleet signature linking a network ID and peer ID to the fleet ID. A peer also signs its binding so other peers can check it even when it’s offline.
+
+**Removal** — A signed decision by a fleet to stop accepting one of its peer IDs in the network. It doesn’t remove past contributions or invalidate the fleet secret.
+
+**Starter** — The peer that started a crawl. The crawl belongs to its fleet.
+
+**Fetcher** — The peer that fetched a page. The visit is a contribution by its fleet, even if another peer started the crawl or holds the saved page.
+
+For example, you manage the peers on your laptop and home server. Alice manages the peer on her desktop. If all three peers join the same network, your fleet still consists of just the two you manage.
