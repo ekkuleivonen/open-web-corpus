@@ -160,7 +160,7 @@ async fn blocked(replica: &Peer, segment: Segment) -> Result<()> {
         .service
         .check_segment(segment, &owc_logs::Logs::default())
         .await?;
-    assert!(matches!(batch.pending, Some(catchup::Pending::Claimed(_))));
+    assert!(matches!(batch.pending, Some(catchup::Reason::Claimed(_))));
     assert!(catchup::pending(replica.dir.path())?);
     Ok(())
 }

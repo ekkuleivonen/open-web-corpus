@@ -376,7 +376,7 @@ impl Replication {
             let heads = cell
                 .get_or_try_init(|| self.writer_heads(&site, roots, false))
                 .await
-                .map_err(|_| "parsed head lookup unavailable")?;
+                .map_err(WriterHeads::problem)?;
             heads.discover(self, &site, url).await
         };
         let (writers, indexes) = match timeout(HANDSHAKE * 2, lookup).await {

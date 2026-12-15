@@ -24,7 +24,7 @@ use super::{
     protocol::blocking,
     routes::{CONTACTS, Directory, prefix},
 };
-pub(super) use coverage::{BATCH, Known, Outcome};
+pub(super) use coverage::{BATCH, Known, Outcome, Unresolved};
 pub(super) use db::DATABASE;
 pub(super) use publish::Versions;
 type LocalSource = Arc<Tree>;
@@ -262,6 +262,7 @@ pub(super) enum Availability {
 
 struct ParsedSource {
     root: Root,
+    writer: Option<EndpointAddr>,
     sealed: Option<Sealed>,
     holders: Servers,
 }
@@ -341,6 +342,7 @@ fn parsed_sources(
                 root.source,
                 ParsedSource {
                     root: root.clone(),
+                    writer: Some(claim.addr.clone()),
                     sealed: None,
                     holders: Servers::new(),
                 },
@@ -350,6 +352,7 @@ fn parsed_sources(
     for (source, (generation, root)) in newest {
         let entry = all.entry(source).or_insert_with(|| ParsedSource {
             root: root.clone(),
+            writer: None,
             sealed: None,
             holders: Servers::new(),
         });
@@ -376,6 +379,7 @@ fn parsed_sources(
     for (source, tree) in local {
         all.entry(*source).or_insert_with(|| ParsedSource {
             root: tree.root.clone(),
+            writer: None,
             sealed: None,
             holders: Servers::new(),
         });
@@ -766,6 +770,13 @@ pub(super) struct WriterHeads {
 impl WriterHeads {
     const REFRESH_MS: [u64; 6] = [0, 50, 100, 200, 400, 800];
 
+    pub(super) fn problem(error: anyhow::Error) -> &'static str {
+        error
+            .downcast_ref::<&'static str>()
+            .copied()
+            .unwrap_or("parsed head lookup unavailable")
+    }
+
     pub(super) async fn discover(
         &self,
         peer: &Replication,
@@ -802,7 +813,7 @@ impl WriterHeads {
             let fresh = peer
                 .read_heads(site, self.roots.clone(), self.expired.is_some(), remaining)
                 .await
-                .map_err(|_| "fresh parsed head unavailable")?;
+                .map_err(Self::problem)?;
             let head = fresh
                 .all
                 .get(&changed.source)
@@ -832,7 +843,7 @@ impl WriterHeads {
             if !root.matches(&lookup.filter)? {
                 continue;
             }
-            let Some(owner) = source.holders.get(&root.origin) else {
+            let Some(owner) = &source.writer else {
                 continue;
             };
             let mut parts = Vec::new();
@@ -925,11 +936,16 @@ impl Replication {
                 .await?;
         }
         let indexes = lookup.directory(&mut claims, &mut plan, true).await?;
-        let all = parsed_sources(claims, &local, &mut plan.incomplete);
         ensure!(
-            !plan.incomplete && lookup.budget > 0,
-            "parsed lookup unavailable"
+            lookup.budget > 0 && !plan.limited,
+            "parsed lookup exceeds memory budget"
         );
+        ensure!(
+            !plan.incomplete,
+            "incomplete or unverified parsed directory"
+        );
+        let all = parsed_sources(claims, &local, &mut plan.incomplete);
+        ensure!(!plan.incomplete, "inconsistent parsed versions");
         Ok(WriterHeads {
             indexes,
             roots: lookup.roots,

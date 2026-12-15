@@ -1090,17 +1090,27 @@ async fn a_newer_signed_seal_supersedes_an_open_publication_without_adding_a_hol
     let sealed = plan().await?;
     assert_ne!(sealed.views[0].version, open.views[0].version);
     assert_eq!(sealed.views[0].holders, [copy.id().to_string()]);
-    let heads = fetcher
-        .service
-        .writer_heads(SITE, roots.clone(), false)
-        .await?;
-    assert!(
-        heads
-            .writers(&fetcher.service, "https://example.com/terms")
-            .await?
-            .is_empty()
-    );
     assert!(!sealed.incomplete, "{sealed:?}");
+    let local = fetcher.attach()?;
+    settings(&fetcher, "{}")?;
+    let capture = delivery::prepare_capture(&local, "https://example.com/terms", 2);
+    assert_eq!(
+        delivery::submit(&fetcher, &live::Choices::default(), &capture).await,
+        (
+            Some(origin.id()),
+            owc_crawl::archival::WriteResult::Confirmed
+        )
+    );
+    let missed = delivery::prepare_capture(&local, "https://example.com/terms", 3);
+    local.with_store(|store| store.receive(SITE, &missed))?;
+    let segment = Segment::parse(&local.with_store(|store| store.seal())?.unwrap()).unwrap();
+    let check = async || {
+        fetcher
+            .service
+            .check_segment(segment, &owc_logs::Logs::default())
+            .await
+    };
+    fetcher.service.payloads.lock().unwrap().clear();
     let db = rusqlite::Connection::open(origin.dir.path().join(parsed::DATABASE))?;
     let original: Vec<u8> = db.query_row(
         "SELECT data FROM entries WHERE level=-1 AND holder=?",
@@ -1122,7 +1132,21 @@ async fn a_newer_signed_seal_supersedes_an_open_publication_without_adding_a_hol
             .await
             .is_err()
     );
+    let unverified = check().await?;
+    assert_eq!((unverified.confirmed, unverified.accepted), (0, 0));
+    assert!(
+        matches!(
+            unverified.pending,
+            Some(catchup::Reason::Problem(
+                "incomplete or unverified parsed directory"
+            ))
+        ),
+        "{unverified:?}"
+    );
+    assert!(fetcher.service.payloads.lock().unwrap().is_empty());
     db.execute(replace, (original, copy.id().as_bytes()))?;
+    assert_eq!(check().await?.accepted, 1);
+    assert_eq!(fetcher.service.payloads.lock().unwrap()[0].0, origin.id());
     publish(&origin).await?;
     let current = fetcher.service.writer_heads(SITE, roots, false).await?;
     assert_eq!(

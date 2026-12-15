@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{OnceCell, OwnedSemaphorePermit};
 
 use super::{
-    super::{catchup::Pending, sql::COVERAGE_BYTES},
+    super::{protocol::HANDSHAKE, sql::COVERAGE_BYTES},
     BranchChanged, CONTACTS, LocalSource, Operation, Replication, Reply, Tree, WriterHeads,
     blocking,
 };
@@ -76,10 +76,19 @@ pub(in crate::replication) enum Outcome {
     Ready,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(in crate::replication) enum Unresolved {
+    Changed(Hash),
+    Refresh(&'static str),
+    Parsing,
+    Busy,
+    Unknown,
+}
+
 #[derive(Default)]
 pub(in crate::replication) struct Coverage {
     pub ready: bool,
-    pub unresolved: Option<Pending>,
+    pub unresolved: Option<Unresolved>,
     pub owner: Option<EndpointId>,
     pub writers: Vec<(String, EndpointAddr)>,
 }
@@ -287,7 +296,7 @@ impl Batch<'_> {
         holders: impl Iterator<Item = EndpointAddr>,
     ) {
         let mut remaining = which.to_vec();
-        let mut reason = Pending::Unknown;
+        let mut reason = Unresolved::Unknown;
         for addr in holders.take(CONTACTS) {
             if remaining.is_empty() {
                 return;
@@ -301,11 +310,11 @@ impl Batch<'_> {
             {
                 Ok(Reply::Outcomes(answer)) if answer.len() == remaining.len() => answer,
                 Ok(Reply::Stale) if let Some((source, _)) = view => {
-                    reason = Pending::Changed(source);
+                    reason = Unresolved::Changed(source);
                     continue;
                 }
-                Ok(Reply::Busy) if !matches!(reason, Pending::Changed(_)) => {
-                    reason = Pending::Busy;
+                Ok(Reply::Busy) if !matches!(reason, Unresolved::Changed(_)) => {
+                    reason = Unresolved::Busy;
                     continue;
                 }
                 _ => continue,
@@ -314,9 +323,9 @@ impl Batch<'_> {
             for (i, status) in remaining.into_iter().zip(answer) {
                 match status {
                     Outcome::Ready => self.results[i].ready = true,
-                    Outcome::Pending => self.results[i].unresolved = Some(Pending::Parsing),
+                    Outcome::Pending => self.results[i].unresolved = Some(Unresolved::Parsing),
                     Outcome::Unknown => unknown.push(i),
-                    Outcome::Absent if matches!(reason, Pending::Changed(_)) => unknown.push(i),
+                    Outcome::Absent if matches!(reason, Unresolved::Changed(_)) => unknown.push(i),
                     Outcome::Absent => (),
                 }
             }
@@ -338,32 +347,54 @@ impl WriterHeads {
         known: &mut Known,
     ) -> Result<Vec<Coverage>> {
         ensure!((1..=BATCH).contains(&keys.len()) && keys.len() == slots.len());
-        let mut delays = Self::REFRESH_MS.into_iter();
-        loop {
-            ensure!(!self.indexes.is_empty());
+        let probe = async |heads: &Self, known: &mut Known| {
+            ensure!(
+                !heads.indexes.is_empty(),
+                "no directory for writer assignments"
+            );
             let mut lookup =
-                peer.parsed_lookup(Selection::Site(site.into()), self.roots.clone())?;
-            lookup.budget = lookup.budget.min(self.budget);
+                peer.parsed_lookup(Selection::Site(site.into()), heads.roots.clone())?;
+            lookup.budget = lookup.budget.min(heads.budget);
             lookup.filter.captures = keys.to_vec();
-            let results = self.probe(&mut lookup, site, keys, slots, known).await?;
-            let changed = results
-                .iter()
-                .filter(|r| !r.ready)
-                .find_map(|r| match r.unresolved {
-                    Some(Pending::Changed(source)) => Some(BranchChanged {
-                        source,
-                        remaining: lookup.budget,
-                    }),
-                    _ => None,
-                });
-            let Some(changed) = changed.filter(|_| delays.len() > 0) else {
-                return Ok(results);
-            };
-            *self = self
-                .refresh(peer, site, changed, &mut delays)
-                .await
-                .map_err(anyhow::Error::msg)?;
+            let results = heads.probe(&mut lookup, site, keys, slots, known).await?;
+            Ok::<_, anyhow::Error>((results, lookup.budget))
+        };
+        let (mut results, mut remaining) = probe(self, known).await?;
+        let refresh = async {
+            let mut delays = Self::REFRESH_MS.into_iter();
+            while delays.len() > 0 {
+                let Some(source) =
+                    results
+                        .iter()
+                        .filter(|r| !r.ready)
+                        .find_map(|r| match r.unresolved {
+                            Some(Unresolved::Changed(source)) => Some(source),
+                            _ => None,
+                        })
+                else {
+                    break;
+                };
+                let fresh = self
+                    .refresh(peer, site, BranchChanged { source, remaining }, &mut delays)
+                    .await?;
+                (results, remaining) = probe(&fresh, known)
+                    .await
+                    .map_err(|_| "fresh parsed coverage unavailable")?;
+                *self = fresh;
+            }
+            Ok::<_, &'static str>(())
+        };
+        let error = match tokio::time::timeout(HANDSHAKE * 2, refresh).await {
+            Ok(Ok(())) => return Ok(results),
+            Ok(Err(reason)) => reason,
+            Err(_) => "parsed refresh timed out",
+        };
+        for result in &mut results {
+            if !result.ready {
+                result.unresolved = Some(Unresolved::Refresh(error));
+            }
         }
+        Ok(results)
     }
 
     async fn probe(
@@ -399,7 +430,7 @@ impl WriterHeads {
                         .results
                         .get_mut(i)
                         .context("invalid saved batch")?
-                        .unresolved = Some(Pending::Unknown);
+                        .unresolved = Some(Unresolved::Unknown);
                 }
             }
         }
@@ -414,11 +445,11 @@ impl WriterHeads {
             let local = self.local.get(&root.source).filter(|t| t.root == *root);
             if let Err(error) = lookup.parts(source, local, &mut parts).await {
                 let reason = if error.is::<BranchChanged>() {
-                    Pending::Changed(root.source)
+                    Unresolved::Changed(root.source)
                 } else {
-                    Pending::Unknown
+                    Unresolved::Unknown
                 };
-                let which = if matches!(reason, Pending::Changed(_)) {
+                let which = if matches!(reason, Unresolved::Changed(_)) {
                     all.clone()
                 } else {
                     possible(root, keys)?
@@ -453,7 +484,7 @@ impl WriterHeads {
                             .and_then(|at| ranges.get(at))
                             .filter(|(_, last, _)| last.url == key.url)
                     });
-                if let Some(owner) = source.holders.get(&root.origin) {
+                if let Some(owner) = &source.writer {
                     if let Some((_, _, id)) = history {
                         batch.results[i]
                             .writers
@@ -495,7 +526,7 @@ impl WriterHeads {
                 Reply::Writers(writers) => writers,
                 Reply::Busy => {
                     for &i in &remaining {
-                        batch.results[i].unresolved = Some(Pending::Busy);
+                        batch.results[i].unresolved = Some(Unresolved::Busy);
                     }
                     return Ok(batch.results);
                 }
@@ -506,7 +537,7 @@ impl WriterHeads {
                 if let Some(writer) = writer {
                     let result = &mut batch.results[i];
                     if result.owner.is_some_and(|id| id != writer) {
-                        result.unresolved = Some(Pending::Unknown);
+                        result.unresolved = Some(Unresolved::Unknown);
                     } else {
                         result.owner = Some(writer);
                         known.assigned(i, writer);
@@ -527,7 +558,12 @@ impl WriterHeads {
             let addr = self
                 .all
                 .values()
-                .find_map(|c| c.holders.get(&owner))
+                .find_map(|c| {
+                    c.writer
+                        .as_ref()
+                        .filter(|w| w.id == owner)
+                        .or_else(|| c.holders.get(&owner))
+                })
                 .cloned()
                 .unwrap_or_else(|| owner.into());
             batch

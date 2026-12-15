@@ -67,7 +67,7 @@ async fn ready(peer: &Replication, count: u64) -> Result<()> {
     Ok(())
 }
 
-fn prepare_capture(store: &CrawlStore, url: &str, at: i64) -> SignedCapture {
+pub(super) fn prepare_capture(store: &CrawlStore, url: &str, at: i64) -> SignedCapture {
     let mut record = CaptureRecord::new(url, at, "terms");
     record.http_status = Some(200);
     record.format = Some("html".into());
@@ -275,7 +275,7 @@ async fn terms(remote: bool, stall: Stall) -> Result<()> {
 
 const TERMS: &str = "https://example.com/terms";
 
-async fn submit(
+pub(super) async fn submit(
     a: &Peer,
     choices: &Choices,
     capture: &SignedCapture,
@@ -707,7 +707,7 @@ async fn no_writer_a_full_queue_and_a_failed_lookup_leave_an_archived_capture_pe
     for (id, reason) in [
         (no_writer, "no willing index writer"),
         (full, "live queue full"),
-        (unavailable, "parsed head lookup unavailable"),
+        (unavailable, "incomplete or unverified parsed directory"),
     ] {
         assert!(
             log.lines()
@@ -779,7 +779,10 @@ async fn a_new_member_waiting_for_contributions_does_not_assume_a_missing_invite
     .await;
     assert_eq!(
         result,
-        (None, WriteResult::Failed("parsed head lookup unavailable"))
+        (
+            None,
+            WriteResult::Failed("incomplete or unverified parsed directory")
+        )
     );
     assert!(attempts(&a).is_empty());
     Ok(())
