@@ -4,6 +4,12 @@
 
 **Contribution** — The work a peer is willing to do for its network and the resources it makes available for that work. OWC recommends a contribution based on the computer’s hardware. The amounts are estimates, not reservations.
 
+**Contribution report** — A peer’s signed account of its contribution, IP country and OWC usage in one network. A report is fresh for six hours from publication. It is not a promise that the peer is ready for work.
+
+**IP country** — A country estimated from the peer’s public direct IP addresses, when they agree. It need not be where a person lives or where a capture was made.
+
+**OWC usage** — CPU time and resident memory of the peer process over a measured period, and the bytes OWC has stored. **Additional storage** is how much more storage the peer contributes.
+
 **Fleet** — One or more peers you manage within a single network. You have a separate fleet in each network. Every peer belongs to one fleet and shares its fleet secret.
 
 **Connected peer** — The peer the desktop uses for SQL and new crawls. Selecting a peer in **My fleet** does not change this connection. **This computer** means the computer running the desktop.
