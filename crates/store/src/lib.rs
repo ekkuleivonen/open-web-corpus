@@ -1,3 +1,7 @@
+#[cfg(test)]
+#[path = "../../test_peer.rs"]
+mod test_peer;
+
 mod archive;
 mod capture;
 pub use capture::SignedCapture;

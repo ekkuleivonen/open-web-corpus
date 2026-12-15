@@ -1,3 +1,6 @@
+#[path = "../../test_peer.rs"]
+mod test_peer;
+
 #[path = "../../parse_program.rs"]
 mod parse_program;
 
@@ -182,7 +185,7 @@ fn interrupt_append(dir: &Path) {
 }
 
 fn restart_between_tables() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = test_peer::folder().unwrap();
     let dir = dir.path();
     let mut store = Store::open(dir).unwrap();
     let stop = AtomicBool::new(false);
@@ -255,7 +258,7 @@ fn main() {
         Ok(())
     });
     let test = Trial::test("kill_at_random_moments", || {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = test_peer::folder().unwrap();
         kill_at_random_moments(dir.path());
         Ok(())
     });

@@ -1,3 +1,6 @@
+#[path = "../../test_peer.rs"]
+mod test_peer;
+
 #[path = "../../parse_program.rs"]
 mod parse_program;
 
@@ -98,7 +101,7 @@ fn link_count(file: &RowsFile) -> usize {
 
 #[test]
 fn each_table_keeps_the_rows_of_a_visit_in_index_order() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = test_peer::folder().unwrap();
     let mut store = Store::open(dir.path()).unwrap();
     keep(
         &mut store,
@@ -176,7 +179,7 @@ csv
 
 #[test]
 fn finishing_an_index_while_the_archive_is_open_builds_its_rows() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = test_peer::folder().unwrap();
     let mut store = Store::open(dir.path()).unwrap();
     let builder = RowsBuilder::start(dir.path().to_owned(), program(), Readers::new(), |error| {
         panic!("{error}")
@@ -217,7 +220,7 @@ fn finishing_an_index_while_the_archive_is_open_builds_its_rows() {
 
 #[test]
 fn a_parse_program_that_cannot_start_publishes_nothing_and_a_later_pass_retries() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = test_peer::folder().unwrap();
     let mut store = Store::open(dir.path()).unwrap();
     keep(&mut store, "/a", "html", Some("<a href=/b>b</a>"));
     let segment = seal(dir.path(), &mut store);
@@ -254,7 +257,7 @@ fn write_old_tables(dir: &Path, segment: &Path, old: &Path) {
 #[test]
 fn existing_parquet_pieces_and_new_streams_share_one_part_without_a_reparse() {
     use owc_store::record::sha256;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = test_peer::folder().unwrap();
     let dir = dir.path();
     let mut store = Store::open(dir).unwrap();
     keep(&mut store, "/a", "html", Some("<a href=/b>b</a>"));
@@ -313,7 +316,7 @@ fn existing_parquet_pieces_and_new_streams_share_one_part_without_a_reparse() {
 
 #[test]
 fn a_previous_versions_sealed_rows_are_moved_without_parsing_again() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = test_peer::folder().unwrap();
     let mut store = Store::open(dir.path()).unwrap();
     keep(&mut store, "/a", "html", Some("<a href=/b>b</a>"));
     let segment = seal(dir.path(), &mut store);
@@ -344,7 +347,7 @@ fn a_previous_versions_sealed_rows_are_moved_without_parsing_again() {
 
 #[test]
 fn restart_reclaims_superseded_versions_and_an_already_imported_folder_only() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = test_peer::folder().unwrap();
     let dir = dir.path();
     let mut store = Store::open(dir).unwrap();
     keep(&mut store, "/a", "html", Some("<a href=/b>b</a>"));
@@ -392,7 +395,7 @@ fn restart_reclaims_superseded_versions_and_an_already_imported_folder_only() {
 
 #[test]
 fn a_damaged_segment_does_not_keep_the_later_ones_from_their_rows() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = test_peer::folder().unwrap();
     let mut store = Store::open(dir.path()).unwrap();
     keep(&mut store, "/a", "html", Some("<a href=/b>b</a>"));
     let damaged = seal(dir.path(), &mut store);
@@ -409,7 +412,7 @@ fn a_damaged_segment_does_not_keep_the_later_ones_from_their_rows() {
 
 #[test]
 fn a_stop_is_heard_between_captures_that_need_no_parse() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = test_peer::folder().unwrap();
     let mut store = Store::open(dir.path()).unwrap();
     keep(&mut store, "/plain", "unparsed", Some("plain"));
     let segment = seal(dir.path(), &mut store);
@@ -419,7 +422,7 @@ fn a_stop_is_heard_between_captures_that_need_no_parse() {
 
 #[test]
 fn read_rows_batches_preserves_unsorted_and_repeated_projections() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = test_peer::folder().unwrap();
     let mut store = Store::open(dir.path()).unwrap();
     keep(
         &mut store,
@@ -488,7 +491,7 @@ fn check_projection(file: &RowsFile) {
 
 #[test]
 fn read_document_batches_splits_large_documents_by_byte_budget() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = test_peer::folder().unwrap();
     let mut store = Store::open(dir.path()).unwrap();
     let body = "a".repeat(2 * 1024 * 1024);
     for n in 0..3 {

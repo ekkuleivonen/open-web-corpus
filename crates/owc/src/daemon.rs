@@ -1040,6 +1040,10 @@ mod tests {
             .prefix("owc")
             .tempdir_in("/tmp")
             .unwrap();
+        crate::network::Network::new(None)
+            .unwrap()
+            .initialise(dir.path())
+            .unwrap();
         let store = owc_store::Store::open(dir.path()).unwrap();
         let program = ParseProgram::new("owc", Default::default());
         let crawl_store = Arc::new(CrawlStore::new(store, program, Readers::new()));

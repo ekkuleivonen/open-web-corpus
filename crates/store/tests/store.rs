@@ -1,3 +1,6 @@
+#[path = "../../test_peer.rs"]
+mod test_peer;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -61,7 +64,7 @@ fn urls(store: &Store) -> Vec<String> {
 fn an_unrecoverable_document_is_rejected_before_confirming_any_bytes() {
     use flate2::{Compression, write::GzEncoder};
     use std::io::Write;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = test_peer::folder().unwrap();
     let mut store = Store::open(dir.path()).unwrap();
     record_pages(&mut store, &[("/before", 1)]);
     let mut record = CaptureRecord::new("https://example.com/terms", 2, "r1");
@@ -110,7 +113,7 @@ fn an_unrecoverable_document_is_rejected_before_confirming_any_bytes() {
 #[test]
 fn unsupported_archives_are_refused_before_recovery_touches_the_part() {
     for name in ["open-1.arrows", "segment-1.parquet"] {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = test_peer::folder().unwrap();
         drop(Store::open(dir.path()).unwrap());
         let part = part_dir(dir.path());
         fs::create_dir_all(&part).unwrap();
@@ -125,28 +128,33 @@ fn unsupported_archives_are_refused_before_recovery_touches_the_part() {
 }
 
 #[test]
-fn a_failed_first_open_can_be_retried_but_a_lost_key_is_not_replaced() {
+fn opening_a_store_never_creates_or_replaces_missing_keys() {
     let dir = tempfile::tempdir().unwrap();
-    let key = dir.path().join("peer.key");
-    fs::create_dir(&key).unwrap();
     assert!(Store::open(dir.path()).is_err());
-    fs::remove_dir(&key).unwrap();
+    assert!(fs::read_dir(dir.path()).unwrap().next().is_none());
+    let fleet = owc_keys::FleetSecret::generate([1; 32]);
+    owc_keys::create(dir.path(), &fleet).unwrap();
     drop(Store::open(dir.path()).unwrap());
-    fs::remove_file(&key).unwrap();
-    assert!(Store::open(dir.path()).is_err());
-    assert!(!key.exists());
+    for name in [owc_keys::FLEET_KEY, "peer.key"] {
+        let key = dir.path().join(name);
+        let saved = fs::read(&key).unwrap();
+        fs::remove_file(&key).unwrap();
+        assert!(Store::open(dir.path()).is_err());
+        assert!(!key.exists());
+        owc_keys::save_private(&key, &saved).unwrap();
+    }
 }
 
 #[test]
 fn a_second_store_on_the_same_directory_is_refused() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = test_peer::folder().unwrap();
     let _first = Store::open(dir.path()).unwrap();
     assert!(Store::open(dir.path()).is_err());
 }
 
 #[test]
 fn a_closed_store_can_be_opened_again_while_other_programs_start() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = test_peer::folder().unwrap();
     let stop = Arc::new(AtomicBool::new(false));
     let starting = {
         let stop = stop.clone();
@@ -207,7 +215,7 @@ fn one_deadline_survives_a_second_site_finishing_its_crawl_and_a_restart() {
         .unwrap()
     };
     for (start, deadline) in [(36000, 36900), (86399, 86400)] {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = test_peer::folder().unwrap();
         now.store(start, Ordering::Relaxed);
         let mut store = open(dir.path());
         record_pages(&mut store, &[("/first", 1)]);
@@ -256,7 +264,7 @@ fn one_deadline_survives_a_second_site_finishing_its_crawl_and_a_restart() {
 
 #[test]
 fn the_compressed_target_survives_restart_and_never_splits_a_capture() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = test_peer::folder().unwrap();
     let mut store = Store::open_with(
         dir.path(),
         ArchivePolicy {
@@ -288,7 +296,7 @@ fn the_compressed_target_survives_restart_and_never_splits_a_capture() {
 
 #[test]
 fn a_lost_site_index_must_not_truncate_the_shared_archive() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = test_peer::folder().unwrap();
     let mut store = Store::open(dir.path()).unwrap();
     record_pages(&mut store, &[("/a", 1)]);
     let other = Part::whole_site("another.test");
@@ -315,7 +323,7 @@ fn a_lost_site_index_must_not_truncate_the_shared_archive() {
 
 #[test]
 fn a_capture_cut_off_at_any_byte_is_dropped_and_the_rest_kept() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = test_peer::folder().unwrap();
     let mut store = Store::open(dir.path()).unwrap();
     record_pages(&mut store, &[("/a", 5), ("/b", 5)]);
     let open = open_warc(dir.path()).unwrap();
@@ -341,7 +349,7 @@ fn a_capture_cut_off_at_any_byte_is_dropped_and_the_rest_kept() {
 #[test]
 fn sealing_renames_the_same_archive_and_does_not_change_a_snapshot() {
     use std::os::unix::fs::MetadataExt;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = test_peer::folder().unwrap();
     let mut store = Store::open(dir.path()).unwrap();
     record_pages(&mut store, &[("/a", 2), ("/b", 2)]);
     let snapshot = store.part_snapshot(&part()).unwrap().unwrap();
@@ -368,7 +376,7 @@ fn sealing_renames_the_same_archive_and_does_not_change_a_snapshot() {
 
 #[test]
 fn a_segment_whose_name_does_not_match_its_captures_is_found() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = test_peer::folder().unwrap();
     let mut store = Store::open(dir.path()).unwrap();
     record_pages(&mut store, &[("/a", 2)]);
     let name = store.finish_index(&part()).unwrap().unwrap();
@@ -383,7 +391,7 @@ fn a_segment_whose_name_does_not_match_its_captures_is_found() {
 
 #[test]
 fn damage_to_any_byte_before_the_last_capture_loses_nothing_silently() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = test_peer::folder().unwrap();
     let mut store = Store::open(dir.path()).unwrap();
     record_pages(&mut store, &[("/a", 1), ("/b", 1)]);
     let open = open_warc(dir.path()).unwrap();
@@ -419,7 +427,7 @@ fn damage_to_any_byte_before_the_last_capture_loses_nothing_silently() {
 
 #[test]
 fn metadata_skips_response_members_but_verification_checks_them() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = test_peer::folder().unwrap();
     let mut store = Store::open(dir.path()).unwrap();
     record_pages(&mut store, &[("/a", 40)]);
     let open = open_warc(dir.path()).unwrap();
@@ -444,7 +452,7 @@ fn metadata_skips_response_members_but_verification_checks_them() {
 
 #[test]
 fn verify_finds_captures_missing_from_the_end() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = test_peer::folder().unwrap();
     let mut store = Store::open(dir.path()).unwrap();
     record_pages(&mut store, &[("/a", 2)]);
     store.finish_index(&part()).unwrap();
@@ -456,7 +464,7 @@ fn verify_finds_captures_missing_from_the_end() {
 
 #[test]
 fn two_different_captures_with_one_number_stop_the_store_from_opening() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = test_peer::folder().unwrap();
     let mut store = Store::open(dir.path()).unwrap();
     record_pages(&mut store, &[("/a", 2)]);
     store.finish_index(&part()).unwrap();
@@ -479,7 +487,7 @@ fn two_different_captures_with_one_number_stop_the_store_from_opening() {
 
 #[test]
 fn a_stray_file_beside_the_parts_does_not_stop_the_store() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = test_peer::folder().unwrap();
     let mut store = Store::open(dir.path()).unwrap();
     record_pages(&mut store, &[("/a", 2)]);
     drop(store);
@@ -490,7 +498,7 @@ fn a_stray_file_beside_the_parts_does_not_stop_the_store() {
 
 #[test]
 fn truncating_a_confirmed_visit_or_corrupting_the_checkpoint_does_not_look_like_an_interruption() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = test_peer::folder().unwrap();
     let mut store = Store::open(dir.path()).unwrap();
     record_pages(&mut store, &[("/a", 2), ("/b", 2)]);
     drop(store);
@@ -509,7 +517,7 @@ fn truncating_a_confirmed_visit_or_corrupting_the_checkpoint_does_not_look_like_
 
 #[test]
 fn a_missing_segment_before_an_open_file_stops_the_store_from_opening() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = test_peer::folder().unwrap();
     let mut store = Store::open(dir.path()).unwrap();
     record_pages(&mut store, &[("/a", 2)]);
     store.finish_index(&part()).unwrap();
@@ -525,7 +533,7 @@ fn a_missing_segment_before_an_open_file_stops_the_store_from_opening() {
 #[test]
 fn after_a_failed_write_the_store_takes_nothing_more_until_reopened() {
     use std::os::unix::fs::PermissionsExt;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = test_peer::folder().unwrap();
     let mut store = Store::open(dir.path()).unwrap();
     record_pages(&mut store, &[("/a", 2)]);
     let read_only = fs::Permissions::from_mode(0o500);
@@ -543,6 +551,8 @@ fn after_a_failed_write_the_store_takes_nothing_more_until_reopened() {
 #[test]
 fn a_store_opens_at_a_bare_relative_path() {
     let name = format!("store-at-a-relative-path-{}", std::process::id());
+    fs::create_dir(&name).unwrap();
+    owc_keys::create(Path::new(&name), &owc_keys::FleetSecret::generate([1; 32])).unwrap();
     let opened = Store::open(Path::new(&name)).map(|_| ());
     fs::remove_dir_all(&name).ok();
     opened.unwrap();
@@ -550,7 +560,7 @@ fn a_store_opens_at_a_bare_relative_path() {
 
 #[test]
 fn damage_to_any_byte_of_a_segment_is_reported_not_crashed_on() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = test_peer::folder().unwrap();
     let mut store = Store::open(dir.path()).unwrap();
     record_pages(&mut store, &[("/a", 1), ("/b", 1)]);
     let segment = store.seal().unwrap().unwrap();
@@ -581,7 +591,7 @@ fn renumbered(dir: &Path, first: &str) -> PathBuf {
 
 #[test]
 fn an_open_file_whose_captures_do_not_start_where_its_name_says_is_refused() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = test_peer::folder().unwrap();
     let mut store = Store::open(dir.path()).unwrap();
     record_pages(&mut store, &[("/a", 1), ("/b", 1), ("/c", 1)]);
     drop(store);
@@ -591,7 +601,7 @@ fn an_open_file_whose_captures_do_not_start_where_its_name_says_is_refused() {
 
 #[test]
 fn an_open_file_numbered_from_zero_is_refused_not_crashed_on() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = test_peer::folder().unwrap();
     let mut store = Store::open(dir.path()).unwrap();
     record_pages(&mut store, &[("/a", 1)]);
     drop(store);
@@ -601,7 +611,7 @@ fn an_open_file_numbered_from_zero_is_refused_not_crashed_on() {
 
 #[test]
 fn a_failed_checkpoint_never_publishes_a_complete_but_unconfirmed_visit() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = test_peer::folder().unwrap();
     let mut store = Store::open(dir.path()).unwrap();
     record_pages(&mut store, &[("/a", 2)]);
     let confirmed = store.captures(&part()).unwrap();
@@ -625,8 +635,8 @@ fn a_failed_checkpoint_never_publishes_a_complete_but_unconfirmed_visit() {
 #[test]
 fn only_the_original_signed_visit_can_be_replayed_after_a_restart() {
     use owc_store::SignedCapture;
-    let a = tempfile::tempdir().unwrap();
-    let b = tempfile::tempdir().unwrap();
+    let a = test_peer::folder().unwrap();
+    let b = test_peer::folder().unwrap();
     let fetcher = Store::open(a.path()).unwrap();
     let mut receiver = Store::open(b.path()).unwrap();
     let visit = |at| {
@@ -683,8 +693,8 @@ fn only_the_original_signed_visit_can_be_replayed_after_a_restart() {
 #[cfg(target_os = "linux")]
 #[test]
 fn receiving_many_sites_does_not_keep_a_file_open_for_each_site() {
-    let a = tempfile::tempdir().unwrap();
-    let b = tempfile::tempdir().unwrap();
+    let a = test_peer::folder().unwrap();
+    let b = test_peer::folder().unwrap();
     let fetcher = Store::open(a.path()).unwrap();
     let mut receiver = Store::open(b.path()).unwrap();
     for n in 0..64 {
@@ -709,7 +719,7 @@ fn receiving_many_sites_does_not_keep_a_file_open_for_each_site() {
 
 #[test]
 fn local_sql_offsets_follow_the_signed_original_across_reordering_and_sealing() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = test_peer::folder().unwrap();
     let mut store = Store::open(dir.path()).unwrap();
     let mut visits = Vec::new();
     for n in 1..=3 {
@@ -743,7 +753,7 @@ fn local_sql_offsets_follow_the_signed_original_across_reordering_and_sealing() 
 
 #[test]
 fn a_stale_replay_check_cannot_duplicate_a_visit_or_stop_the_next_archive() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = test_peer::folder().unwrap();
     let mut store = Store::open(dir.path()).unwrap();
     let mut first = store
         .prepare(
@@ -794,8 +804,8 @@ fn a_stale_replay_check_cannot_duplicate_a_visit_or_stop_the_next_archive() {
 
 #[test]
 fn a_local_write_after_restart_cannot_hide_a_later_dated_remote_original_from_replay_checks() {
-    let dir = tempfile::tempdir().unwrap();
-    let partner = tempfile::tempdir().unwrap();
+    let dir = test_peer::folder().unwrap();
+    let partner = test_peer::folder().unwrap();
     let visit = |store: &Store, at| {
         store
             .prepare(

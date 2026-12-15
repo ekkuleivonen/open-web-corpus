@@ -779,7 +779,7 @@ mod tests {
 
     #[test]
     fn valid_gzip_is_not_enough_to_replace_the_http_headers_or_the_original_binary_body() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_peer::folder().unwrap();
         let mut store = Store::open(dir.path()).unwrap();
         let part = Part::whole_site("example.com");
         let mut record = CaptureRecord::new("https://example.com/", 1, "r1");

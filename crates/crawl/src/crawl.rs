@@ -1211,7 +1211,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_declining_peer_gets_fewer_invitations_and_a_lost_report_stops_them() -> Result<()> {
-        let data = tempfile::tempdir()?;
+        let data = crate::test_peer::folder()?;
         let peer = Store::open(data.path())?.peer();
         let mut invites = Invitations::default();
         for seconds in [1, 2, 4, 8, 16, 32, 64, 120, 120] {

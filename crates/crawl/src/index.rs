@@ -679,7 +679,7 @@ mod tests {
 
     #[test]
     fn a_retry_an_extra_outcome_and_a_restart_cannot_complete_the_wrong_visits() -> Result<()> {
-        let dir = tempfile::tempdir()?;
+        let dir = crate::test_peer::folder()?;
         let store = Store::open(dir.path())?;
         let mut index = Index::open(dir.path())?;
         let id = "1p2";

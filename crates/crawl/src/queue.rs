@@ -482,7 +482,7 @@ mod tests {
 
     #[test]
     fn restart_reconciles_an_accepted_visit_but_not_a_substituted_queue() -> Result<()> {
-        let dir = tempfile::tempdir()?;
+        let dir = crate::test_peer::folder()?;
         let mut store = Store::open(dir.path())?;
         let peer = store.peer();
         let file = CrawlFile {
@@ -519,8 +519,8 @@ mod tests {
     async fn the_last_missing_fetch_can_be_replaced_after_two_minutes_but_neither_visit_is_lost()
     -> Result<()> {
         for late_first in [true, false] {
-            let data = tempfile::tempdir()?;
-            let away = tempfile::tempdir()?;
+            let data = crate::test_peer::folder()?;
+            let away = crate::test_peer::folder()?;
             let mut here = Store::open(data.path())?;
             let mut there = Store::open(away.path())?;
             let path = data.path().join("queue");
@@ -566,7 +566,7 @@ mod tests {
 
     #[test]
     fn recovery_waits_for_the_original_deadline_but_never_expires_a_reported_write() -> Result<()> {
-        let data = tempfile::tempdir()?;
+        let data = crate::test_peer::folder()?;
         let mut store = Store::open(data.path())?;
         let peer = store.peer();
         let path = data.path().join("queue");
@@ -602,9 +602,9 @@ mod tests {
     #[test]
     fn retirement_keeps_every_unconfirmed_write_but_no_confirmed_one() -> Result<()> {
         let dirs = [
-            tempfile::tempdir()?,
-            tempfile::tempdir()?,
-            tempfile::tempdir()?,
+            crate::test_peer::folder()?,
+            crate::test_peer::folder()?,
+            crate::test_peer::folder()?,
         ];
         let [mut here, mut left, mut right] =
             dirs.each_ref().map(|d| Store::open(d.path()).unwrap());
@@ -636,9 +636,9 @@ mod tests {
     #[test]
     fn two_helpers_find_the_same_new_page_while_the_last_place_is_outstanding() -> Result<()> {
         let dirs = [
-            tempfile::tempdir()?,
-            tempfile::tempdir()?,
-            tempfile::tempdir()?,
+            crate::test_peer::folder()?,
+            crate::test_peer::folder()?,
+            crate::test_peer::folder()?,
         ];
         let [mut here, mut left, mut right] =
             dirs.each_ref().map(|d| Store::open(d.path()).unwrap());
@@ -669,7 +669,7 @@ mod tests {
 
     #[test]
     fn a_body_link_does_not_hide_a_redirect_to_the_other_scheme() -> Result<()> {
-        let data = tempfile::tempdir()?;
+        let data = crate::test_peer::folder()?;
         let mut store = Store::open(data.path())?;
         let peer = store.peer();
         let mut q = Queue::open(
@@ -698,7 +698,7 @@ mod tests {
 
     #[test]
     fn skipping_an_overlong_link_caps_even_a_crawl_below_its_limit() -> Result<()> {
-        let data = tempfile::tempdir()?;
+        let data = crate::test_peer::folder()?;
         let mut store = Store::open(data.path())?;
         let peer = store.peer();
         let mut q = Queue::open(
@@ -719,7 +719,7 @@ mod tests {
 
     #[test]
     fn only_a_complete_in_scope_report_expands_the_assigned_page() -> Result<()> {
-        let data = tempfile::tempdir()?;
+        let data = crate::test_peer::folder()?;
         let mut store = Store::open(data.path())?;
         let peer = store.peer();
         let mut q = Queue::open(

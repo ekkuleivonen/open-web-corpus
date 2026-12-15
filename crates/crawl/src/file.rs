@@ -279,7 +279,7 @@ mod tests {
     #[test]
     fn recovery_only_keeps_old_input_for_unfinished_crawls() {
         use owc_store::{CaptureRecord, Part, Store};
-        let data = tempfile::tempdir().unwrap();
+        let data = crate::test_peer::folder().unwrap();
         let mut store = Store::open(data.path()).unwrap();
         for id in ["18p1", "18p2", "18p3", "18p4"] {
             let mut file = crawl(id);
@@ -334,7 +334,7 @@ mod tests {
 
     #[test]
     fn a_lost_queue_is_not_an_invitation_to_recreate_a_crawl_from_local_pages() {
-        let data = tempfile::tempdir().unwrap();
+        let data = crate::test_peer::folder().unwrap();
         let file = crawl("18eea1p7");
         let mut index = crate::index::Index::open(data.path()).unwrap();
         let mut store = owc_store::Store::open(data.path()).unwrap();
