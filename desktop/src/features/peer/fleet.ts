@@ -1,0 +1,71 @@
+import type { QueryClient } from "@tanstack/react-query";
+import {
+  control,
+  type Member,
+  type Operation,
+  type PeerDetails,
+  type PeerStatus,
+  type Target,
+} from "@/lib/control";
+
+export function members(peer: PeerStatus) {
+  const removed = new Set(peer.removed);
+  if (removed.has(peer.peerId) || peer.fleetIds[peer.peerId] !== peer.fleetId) return [];
+  const ids = Object.keys(peer.fleetIds).filter((id) => peer.fleetIds[id] === peer.fleetId && !removed.has(id));
+  return ids.sort((a, b) => Number(b === peer.peerId) - Number(a === peer.peerId));
+}
+
+export class Unreachable extends Error {}
+
+export async function request(member: Member, operation: Operation) {
+  const reply = await control.fleetPeer(member, operation);
+  if (reply === "Rejected")
+    throw new Error("Could not verify both peers in this fleet. Check membership and OWC versions.");
+  if (reply === "Unreachable") throw new Unreachable("The peer didn’t answer.");
+  if ("Failed" in reply) throw new Error(reply.Failed);
+  if (reply.Details.peerId !== member.peerId) throw new Error("The peer ID changed.");
+  return reply.Details;
+}
+
+export function fleetKey({ generation, networkId, fleetId, peerId }: Member) {
+  return ["fleet", generation, networkId, fleetId, peerId] as const;
+}
+
+export function inspection(member: Member) {
+  return {
+    queryKey: fleetKey(member),
+    queryFn: () => request(member, "Inspect"),
+    retry: (failures: number, error: Error) => failures < 2 && error instanceof Unreachable,
+    retryDelay: 500,
+    refetchInterval: 15_000,
+    gcTime: 30 * 60_000,
+    networkMode: "always" as const,
+  };
+}
+
+export function known(client: QueryClient, member: Member) {
+  return client.getQueryState<PeerDetails>(fleetKey(member));
+}
+
+function sshKey(member: Member) {
+  return `ssh/${member.networkId}/${member.fleetId}/${member.peerId}`;
+}
+
+export function rememberSSH(member: Member, target: Target) {
+  try {
+    localStorage.setItem(sshKey(member), JSON.stringify(target));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function savedSSH(member: Member): Target | undefined {
+  try {
+    const target = JSON.parse(localStorage.getItem(sshKey(member)) ?? "null");
+    if (typeof target?.ssh === "string" && (target.data === null || typeof target.data === "string"))
+      return target;
+  } catch {
+    return undefined;
+  }
+}

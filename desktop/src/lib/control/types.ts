@@ -88,7 +88,7 @@ export type FirstPeer = {
 };
 
 export type UpdateReview = {
-  installed: { ssh: string; user: string; home: string; version: string; protocol: number | null; peer: PeerEntry | null };
+  installed: { ssh: string; data: string; boot: string; user: string; home: string; version: string; protocol: number | null; peer: PeerEntry | null };
   proposed: string;
   protocol: number;
   blocked: string | null;
@@ -105,3 +105,25 @@ export type SetupReview = {
   fingerprint: string;
   recommended: Contribution;
 };
+
+export type Member = Scope & { fleetId: string; peerId: string };
+export type PeerIcon = "Laptop" | "Desktop" | "Server" | "Cloud VM" | "Other";
+export type Profile = { name: string; icon: PeerIcon };
+export type Amounts = Required<Limits>;
+export type PeerDetails = {
+  peerId: string;
+  version: string;
+  profile: Profile;
+  capacity: Amounts;
+  available: Amounts;
+  limits: Amounts | null;
+  recommended: Contribution;
+  contribution: Contribution;
+  activeCrawls: number;
+  patterns: string[];
+  logs: string[] | null;
+};
+export type Edit = Record<keyof Limits, "Keep" | "Recommended" | { At: number }>;
+export type Operation = "Inspect" | { Rename: Profile } | { Edit: Edit };
+export type FleetReply = { Details: PeerDetails } | "Unreachable" | "Rejected" | { Failed: string };
+export type RemoteAction = "start" | "stop" | "restart" | "update";

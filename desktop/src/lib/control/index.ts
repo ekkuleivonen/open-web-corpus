@@ -1,6 +1,10 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
   FirstPeer,
+  Member,
+  Operation,
+  FleetReply,
+  RemoteAction,
   SetupInput,
   SetupReview,
   Limits,
@@ -95,7 +99,20 @@ async function tables(): Promise<TableInfo[]> {
   );
 }
 
+async function fleet<T>(command: string, member: Member, args: Record<string, unknown>): Promise<T> {
+  if (member.generation !== generation) throw new Error("The connection changed.");
+  return workspace<T>(command, { member, ...args });
+}
+
 export const control = {
+  fleetPeer: (member: Member, operation: Operation) => fleet<FleetReply>("fleet_peer", member, { operation }),
+  checkMember: (member: Member, destination: Target) => fleet<UpdateReview>("check_member", member, { destination }),
+  changeMember: (member: Member, installed: UpdateReview["installed"], action: RemoteAction, recovery: boolean) =>
+    fleet<void>("change_member", member, { installed, action, recovery }),
+  addComputer: (request: FirstPeer, expected: number) => {
+    if (generation !== expected) throw new Error("The connection changed.");
+    return workspace<string | null>("add_computer", { request });
+  },
   logs: (generation: number) => invoke<LogEntry[]>("logs", { generation }),
   status,
   chooseSetupFile: (recovery: boolean) => invoke<string | null>("choose_setup_file", { recovery }),

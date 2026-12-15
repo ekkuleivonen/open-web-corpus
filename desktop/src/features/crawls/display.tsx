@@ -1,3 +1,4 @@
+import { createContext, useContext } from "react";
 import { copyText } from "@/lib/native";
 
 const date = { day: "numeric", month: "short", year: "numeric" } as const;
@@ -40,9 +41,13 @@ export function intervalLabel(start: number, width: number) {
   return { title, text: width < 1000 ? title : local.formatRange(start, start + width) };
 }
 
+export const PeerNames = createContext<(id: string) => string | undefined>(() => undefined);
+
 export function PeerId({ peer, yours }: { peer: string; yours: boolean }) {
+  const name = useContext(PeerNames)(peer);
   return (
     <span className="inline-flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+      {yours && name && <span>{name}</span>}
       <button className="font-mono hover:underline" title={`Copy peer ID: ${peer}`} onClick={() => copyText(peer)}>
         {peer.slice(0, 8)}…
       </button>

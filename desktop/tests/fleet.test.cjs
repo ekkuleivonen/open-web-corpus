@@ -1,0 +1,134 @@
+const assert = require("node:assert/strict");
+const { test } = require("node:test");
+const { createElement, createContext } = require("react");
+const { renderToStaticMarkup } = require("react-dom/server");
+const { QueryClient, QueryObserver } = require("@tanstack/react-query");
+const loader = require("./loader.cjs");
+
+const laptop = { generation: 1, networkId: "nordic", fleetId: "mine", peerId: "laptop" };
+const helsinki = { ...laptop, peerId: "helsinki" };
+const load = (fleetPeer) => loader({ "@/lib/control": { control: { fleetPeer } } })("@/features/peer/fleet");
+
+test("opening My fleet with 100 more peers inspects just the connected peer, not Alice or removed IDs", () => {
+  const client = new QueryClient();
+  const fleetIds = Object.fromEntries(Array.from({ length: 100 }, (_, n) => [`computer-${n}`, "mine"]));
+  const peer = {
+    ...laptop,
+    fleetIds: { ...fleetIds, alice: "other", gone: "mine", laptop: "mine" },
+    removed: ["gone"],
+  };
+  const status = { peer, network: "Nordic news", generation: 1, ssh: "cloud" };
+  const queries = [];
+  const fleet = load(() => assert.fail("unexpected private request"));
+  const { PeerScreen } = loader({
+    "@tanstack/react-query": {
+      useQueryClient: () => client,
+      useQuery: (options) => {
+        if (options.queryKey[0] === "this-computer") return { data: { peerId: "computer-7" } };
+        queries.push(options.queryKey);
+        return { isPending: true };
+      },
+      useMutation: () => ({}),
+      useIsMutating: () => 0,
+    },
+    "./queries": { useStatus: () => ({ data: status, isSuccess: true }) },
+    "./fleet": fleet,
+    "./details": { PeerLabel: ({ id }) => id },
+    "./peer-action": { RunPeerAction: createContext(null) },
+    "./remote": { RemoteControls: () => null },
+    "@/lib/control": { control: {} },
+    "@/lib/native": {},
+    "@/features/network/invitations": { Invitations: () => null },
+    "@/components/layout/screen": {
+      Screen: ({ children }) => children,
+      InspectorSection: ({ children }) => children,
+      PropertyList: () => null,
+    },
+  })("@/features/peer/peer-screen");
+  const html = renderToStaticMarkup(createElement(PeerScreen));
+  assert.deepEqual(queries, [fleet.fleetKey(laptop)]);
+  assert.equal(html.match(/aria-current=/g).length, 101);
+  assert.match(html, /laptop.*Connected peer.*computer-7<span[^>]+><span[^>]+>This computer/);
+  assert.doesNotMatch(html, /alice|gone/);
+  assert.deepEqual(fleet.members({ ...peer, removed: ["laptop"] }), []);
+  client.clear();
+});
+
+test("a late Helsinki reply never becomes the selection, another fleet, network or session", async () => {
+  const pending = Promise.withResolvers();
+  const queried = [];
+  const fleet = load(({ peerId }) => {
+    queried.push(peerId);
+    return peerId === "helsinki" ? pending.promise : { Details: { peerId } };
+  });
+  const client = new QueryClient();
+  const observer = new QueryObserver(client, fleet.inspection(helsinki));
+  const stop = observer.subscribe(() => {});
+  try {
+    const first = observer.refetch();
+    observer.setOptions(fleet.inspection(laptop));
+    await observer.refetch();
+    pending.resolve({ Details: { peerId: "helsinki", profile: { name: "Helsinki" } } });
+    await first;
+    assert.deepEqual(queried, ["helsinki", "laptop"]);
+    assert.equal(observer.getCurrentResult().data.peerId, "laptop");
+    for (const scope of [{ networkId: "other" }, { fleetId: "alice" }, { generation: 2 }]) {
+      assert.equal(fleet.known(client, { ...helsinki, ...scope }), undefined);
+    }
+  } finally {
+    stop();
+    client.clear();
+  }
+});
+
+test("only a reachability failure retries, preserving the original last seen time until a fresh answer", async () => {
+  const client = new QueryClient();
+  let replies = [];
+  const fleet = load((_, operation) => {
+    assert.equal(operation, "Inspect");
+    return replies.shift();
+  });
+  const inspect = () => client.fetchQuery({ ...fleet.inspection(helsinki), retryDelay: 0 });
+  const reply = { Details: { peerId: "helsinki" } };
+  try {
+    replies = ["Unreachable", reply];
+    await inspect();
+    const seen = fleet.known(client, helsinki).dataUpdatedAt;
+    replies = ["Unreachable", "Unreachable", "Unreachable", reply];
+    await assert.rejects(inspect, fleet.Unreachable);
+    assert.equal(replies.length, 1);
+    const stale = fleet.known(client, helsinki);
+    assert.equal(stale.dataUpdatedAt, seen);
+    assert.deepEqual(stale.data, reply.Details);
+    await inspect();
+    assert.equal(fleet.known(client, helsinki).error, null);
+    for (const refused of ["Rejected", { Details: { peerId: "alice" } }, { Failed: "busy" }]) {
+      replies = [refused, reply];
+      await assert.rejects(inspect, (e) => !(e instanceof fleet.Unreachable));
+      assert.equal(replies.length, 1);
+    }
+  } finally {
+    client.clear();
+  }
+});
+
+test("editing memory leaves a rounded storage limit and an unchanged CPU cap alone", () => {
+  const { editedLimits, changes } = loader({})("@/features/network/contribution");
+  const MiB = 2 ** 20;
+  const recommended = { cpu_millicores: 375, memory_bytes: 750 * MiB + 600, disk_bytes: 4095 * MiB + 33 };
+  const saved = { cpu_millicores: 500, memory_bytes: null, disk_bytes: 4095 * MiB + 7 };
+  const draft = new FormData();
+  draft.set("cpu_millicores", "500");
+  draft.set("memory_bytes", "256");
+  draft.set("disk_bytes", "4095");
+  assert.deepEqual(changes(saved, editedLimits(draft, recommended, saved)), {
+    cpu_millicores: "Keep",
+    memory_bytes: { At: 256 * MiB },
+    disk_bytes: "Keep",
+  });
+  assert.deepEqual(changes(saved, {}), {
+    cpu_millicores: "Recommended",
+    memory_bytes: "Keep",
+    disk_bytes: "Recommended",
+  });
+});
