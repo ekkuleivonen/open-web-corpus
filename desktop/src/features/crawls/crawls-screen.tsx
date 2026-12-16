@@ -83,7 +83,7 @@ function Crawls({ peer, scope }: { peer: PeerStatus; scope: Scope }) {
     column("status", "Status", (row) => <CrawlStatus status={row.status} />),
     column("saved", "Saved", (row) => formatNumber(row.saved), "right"),
     column("indexed", "Indexed", (row) => formatNumber(row.indexed), "right"),
-    column("started", "Started", (row) => <Timestamp value={row.started} short />),
+    column("started", "Started (local)", (row) => <Timestamp value={row.started} short />),
     column("updated", "Last update", (row) => <Timestamp value={row.updated} now={now} />),
     column("duration", "Duration", (row) => duration(row, now), "right"),
   ];

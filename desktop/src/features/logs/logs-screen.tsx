@@ -16,7 +16,7 @@ function label(key: string) {
 }
 
 const columns: Column<LogEntry>[] = [
-  { key: "time", header: "Time", cell: ({ fields }) => <Timestamp value={fields.time} exact /> },
+  { key: "time", header: "Time", cell: ({ fields }) => <Timestamp value={fields.time} short exact /> },
   { key: "what", header: "What happened", cell: ({ fields }) => fields.what.replaceAll("_", " ") },
   {
     key: "took",

@@ -11,7 +11,7 @@ export function PeerId({ peer, yours }: { peer: string; yours: boolean }) {
       <button className="font-mono hover:underline" title={`Copy peer ID: ${peer}`} onClick={() => copyText(peer)}>
         {peer.slice(0, 8)}…
       </button>
-      {yours && <span className="rounded bg-info/10 px-1.5 font-sans text-[10px] font-medium text-info-foreground" title="A peer in your fleet">Yours</span>}
+      {yours && <span className="rounded bg-selected px-1.5 font-sans text-[10px] font-medium text-foreground" title="A peer in your fleet">Yours</span>}
     </span>
   );
 }

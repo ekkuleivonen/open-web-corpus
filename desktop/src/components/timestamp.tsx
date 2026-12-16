@@ -1,6 +1,7 @@
 const date = { day: "numeric", month: "short", year: "numeric" } as const;
 const clock = { hour: "2-digit", minute: "2-digit", second: "2-digit" } as const;
 const local = new Intl.DateTimeFormat("en-GB", { ...date, ...clock, timeZoneName: "short" });
+const timeOnly = new Intl.DateTimeFormat("en-GB", { ...clock, timeZoneName: "short" });
 const precise = new Intl.DateTimeFormat("en-GB", { ...date, ...clock, fractionalSecondDigits: 3, timeZoneName: "short" });
 const started = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 const hours = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit" });
@@ -24,8 +25,10 @@ export function Timestamp({ value, now, short, exact }: { value: string; now?: n
   const at = Date.parse(value);
   if (!Number.isFinite(at)) return <span>{value}</span>;
   const fraction = value.match(/\.\d+/)?.[0] ?? "";
-  const title = local.formatToParts(at).map((part) => part.type === "second" ? part.value + fraction : part.value).join("");
-  const text = exact ? title : (short ? started : local).format(at);
+  const withFraction = (format: Intl.DateTimeFormat) => format.formatToParts(at)
+    .map((part) => part.type === "second" ? part.value + fraction : part.value).join("");
+  const title = withFraction(local);
+  const text = exact ? (short ? withFraction(timeOnly) : title) : (short ? started : local).format(at);
   return (
     <time dateTime={value} title={title} className="font-sans tabular-nums break-normal">
       {now !== undefined ? relativeTime((at - now) / 1000) : keepZone(text)}
