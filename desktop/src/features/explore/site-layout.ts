@@ -16,6 +16,7 @@ function clamp(x: number, margin: number, size: number) {
 export function siteLayout(sources: number[], width: number, height: number, arrive: boolean) {
   const scale = width / layoutWidth;
   const compact = width < 540;
+  const spread = !arrive ? 1 : width < 660 ? 0.86 : 0.68;
   const peak = Math.max(1, ...sources);
   const points: SitePoint[] = [0, ...sources].map((count, i) => {
     const angle = -2.25 + 2 * Math.PI * (i - 1) / Math.max(1, sources.length);
@@ -25,7 +26,7 @@ export function siteLayout(sources: number[], width: number, height: number, arr
     const radius = i ? 6 + (compact ? 9 : 13) * Math.sqrt(count / peak) : compact ? 36 : 46;
     return {
       radius, above: dy < 0, goalX: centreX + dx, goalY: height / 2 + dy,
-      x: centreX + dx * (arrive ? 0.58 : 1), y: height / 2 + dy * (arrive ? 0.58 : 1),
+      x: centreX + dx * spread, y: height / 2 + dy * spread,
     };
   });
   const centre = points[0];
@@ -54,7 +55,7 @@ export function siteLayout(sources: number[], width: number, height: number, arr
         p.fx = p.fy = null;
       }
     }
-    if (dx || dy || index < 0) simulation.alpha(0.8);
+    if (dx || dy || index < 0) simulation.alpha(0.55);
   }
 
   function labelY(p: SitePoint) {

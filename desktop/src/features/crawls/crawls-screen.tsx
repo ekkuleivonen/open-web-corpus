@@ -79,11 +79,11 @@ function Crawls({ peer, scope }: { peer: PeerStatus; scope: Scope }) {
     };
   }
   const columns = [
-    column("pattern", "Pattern", (row) => <span className="block min-w-32 truncate font-mono" title={row.pattern}>{row.pattern}</span>),
+    column("pattern", "Pattern", (row) => <span className="block truncate font-mono" title={row.pattern}>{row.pattern}</span>),
     column("status", "Status", (row) => <CrawlStatus status={row.status} />),
     column("saved", "Saved", (row) => formatNumber(row.saved), "right"),
     column("indexed", "Indexed", (row) => formatNumber(row.indexed), "right"),
-    column("started", "Started (local)", (row) => <Timestamp value={row.started} short />),
+    column("started", "Started", (row) => <Timestamp value={row.started} short />),
     column("updated", "Last update", (row) => <Timestamp value={row.updated} now={now} />),
     column("duration", "Duration", (row) => duration(row, now), "right"),
   ];
@@ -107,10 +107,9 @@ function Crawls({ peer, scope }: { peer: PeerStatus; scope: Scope }) {
       <div className="flex flex-wrap items-center gap-2 border-b px-3 py-2 text-xs">
         <div role="group" aria-label="Crawl starters" className="flex shrink-0 rounded-md border bg-accent p-0.5">
           {[false, true].map((mine) => (
-            <button key={String(mine)} aria-pressed={history.mine === mine} onClick={() => change({ mine })}
-              className="rounded-md px-2 py-1 text-muted-foreground aria-pressed:bg-panel aria-pressed:font-medium aria-pressed:text-foreground aria-pressed:shadow-sm">
+            <Button key={String(mine)} size="xs" variant="segment" aria-pressed={history.mine === mine} onClick={() => change({ mine })}>
               {mine ? "My crawls" : "All crawls"}
-            </button>
+            </Button>
           ))}
         </div>
         <Input type="search" aria-label="Search patterns" placeholder="Search patterns" className="h-7 min-w-28 flex-1 text-xs"

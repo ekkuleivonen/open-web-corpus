@@ -87,7 +87,7 @@ function Overview({ view }: { view: NetworkView }) {
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div role="group" aria-label="Map metric" className="flex flex-wrap rounded-md border bg-accent p-0.5">
               {(["peers", "fetching", ...resources] as const).map((key) => (
-                <Button key={key} size="xs" variant="ghost" className="aria-pressed:bg-panel aria-pressed:shadow-xs" aria-pressed={key === metric} onClick={() => map(key)}>
+                <Button key={key} size="xs" variant="segment" aria-pressed={key === metric} onClick={() => map(key)}>
                   {names[key]}
                 </Button>
               ))}
@@ -193,7 +193,9 @@ function period(durations: number[]) {
   const max = Math.max(...durations);
   const duration = (ms: number) => ms < 1000 ? `${ms} ms` : ms < 60_000
     ? `${formatNumber(Math.round(ms / 100) / 10)} s` : `${formatNumber(Math.round(ms / 6000) / 10)} min`;
-  return min === max ? duration(min) : `${duration(min)} to ${duration(max)}`;
+  const from = duration(min);
+  const to = duration(max);
+  return from === to ? from : `${from} to ${to}`;
 }
 
 function Usage({ reports }: { reports: Report[] }) {

@@ -167,6 +167,7 @@ test("local crawl times keep exact capture precision and distinguish intervals a
   const time = (props) => renderToStaticMarkup(createElement(timeDisplay.Timestamp, { value, ...props }));
   assert.match(time(), />15 Dec 2026, 14:34:12\s[^<]+<\/time>/);
   assert.match(time({ short: true }), /title="15 Dec 2026, 14:34:12.123456789 /);
+  assert.match(time({ short: true }), />15 Dec, 14:34\s[^<]+<\/time>/);
   assert.match(time({ exact: true, short: true }), />14:34:12\.123456789\s[^<]+<\/time>/);
   assert.match(time({ now: at.getTime() + 1000 }), />just now</);
   assert.match(timeDisplay.intervalLabel(at.getTime(), 1).text, /14:34:12\.123.*14:34:12\.124/);
@@ -200,6 +201,26 @@ test("activity charts scale independently but share one selected interval and on
   const single = chart([[1000, 1000, 0, "vps", "mine", 1, 0]]);
   assert.doesNotMatch(single, /type="range"|polyline/);
   assert.match(single, /1 capture · 1 fetching peer/);
+});
+
+test("capture previews inherit only matching coverage and keep an indexing warning beside empty results", () => {
+  const groups = { isSuccess: true, data: { value: activity([]), coverage: "Indexed" } };
+  const { CaptureDetails } = load("capture-details", {
+    "@tanstack/react-query": { useQuery: (answer) => answer },
+    "@/app/session": { useOpenQuery: () => null },
+    "@/components/layout/screen": { InspectorSection: "section" },
+    "./activity": {},
+    "./captures": load("captures"),
+    "./queries": { activityQuery: () => groups, previewQuery: (_, crawl) => crawl.preview },
+  });
+  function show(coverage, uncertain) {
+    const preview = { isSuccess: true, data: { value: [], coverage, uncertain } };
+    return renderToStaticMarkup(createElement(CaptureDetails, { crawl: { saved: 0, preview } }));
+  }
+  assert.equal(show("Indexed").match(/Indexed/g).length, 1);
+  const pending = show("Indexing pending", true);
+  assert.match(pending, /Indexed.*Indexing pending.*Check indexing before ruling out/);
+  assert.doesNotMatch(pending, /No matching captures/);
 });
 
 test("Crawls starts with All crawls and never reports an incomplete lookup as no matches", () => {

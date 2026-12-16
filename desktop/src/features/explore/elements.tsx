@@ -41,7 +41,7 @@ function Document({ site, id, format }: DocumentProps & { format: string }) {
         : row[0] ? <p role="alert" className="text-destructive-foreground select-text">Parsing failed: {row[0]}</p> : <>
           {(format === "html" || format === "xml") && <div className="my-2 flex w-fit rounded-md border bg-accent p-0.5" role="group" aria-label="Structure">
             {(["dom", "json"] as const).map((kind) => (
-              <Button key={kind} size="xs" aria-pressed={tree === kind} variant="ghost" className="aria-pressed:bg-panel aria-pressed:shadow-xs"
+              <Button key={kind} size="xs" aria-pressed={tree === kind} variant="segment"
                 onClick={() => { if (kind !== tree) { setTree(kind); select(undefined); } }}>
                 {kind === "dom" ? "DOM" : "Embedded JSON"}
               </Button>

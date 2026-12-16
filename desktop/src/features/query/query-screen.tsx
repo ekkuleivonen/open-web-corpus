@@ -41,7 +41,7 @@ export function QueryScreen() {
       actions={
         <>
           <InspectorButton label="tables" open={open} toggle={() => show(!open)} />
-          {draft?.from && <Button variant="ghost" size="sm" asChild>
+          {draft?.from && <Button variant="outline" size="sm" asChild>
             <Link to={draft.from}><ArrowLeft />Back to {draft.from === "/explore" ? "Explore" : "Crawls"}</Link>
           </Button>}
           {run.status === "running" ? (

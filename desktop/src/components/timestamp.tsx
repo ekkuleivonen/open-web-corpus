@@ -3,7 +3,9 @@ const clock = { hour: "2-digit", minute: "2-digit", second: "2-digit" } as const
 const local = new Intl.DateTimeFormat("en-GB", { ...date, ...clock, timeZoneName: "short" });
 const timeOnly = new Intl.DateTimeFormat("en-GB", { ...clock, timeZoneName: "short" });
 const precise = new Intl.DateTimeFormat("en-GB", { ...date, ...clock, fractionalSecondDigits: 3, timeZoneName: "short" });
-const started = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+const brief = { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" } as const;
+const shortDate = new Intl.DateTimeFormat("en-GB", { ...brief, timeZoneName: "short" });
+const dayAndTime = new Intl.DateTimeFormat("en-GB", brief);
 const hours = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit" });
 const seconds = new Intl.DateTimeFormat("en-GB", clock);
 const milliseconds = new Intl.DateTimeFormat("en-GB", { ...clock, fractionalSecondDigits: 3 });
@@ -28,7 +30,7 @@ export function Timestamp({ value, now, short, exact }: { value: string; now?: n
   const withFraction = (format: Intl.DateTimeFormat) => format.formatToParts(at)
     .map((part) => part.type === "second" ? part.value + fraction : part.value).join("");
   const title = withFraction(local);
-  const text = exact ? (short ? withFraction(timeOnly) : title) : (short ? started : local).format(at);
+  const text = exact ? (short ? withFraction(timeOnly) : title) : (short ? shortDate : local).format(at);
   return (
     <time dateTime={value} title={title} className="font-sans tabular-nums break-normal">
       {now !== undefined ? relativeTime((at - now) / 1000) : keepZone(text)}
@@ -37,7 +39,7 @@ export function Timestamp({ value, now, short, exact }: { value: string; now?: n
 }
 
 export function axisTime(first: number, span: number) {
-  if (new Date(first).toDateString() !== new Date(first + span).toDateString()) return started;
+  if (new Date(first).toDateString() !== new Date(first + span).toDateString()) return dayAndTime;
   if (span < 1000) return milliseconds;
   return span < 600000 ? seconds : hours;
 }
