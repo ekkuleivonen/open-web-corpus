@@ -1,4 +1,5 @@
 .site-graph {
+    container-type: inline-size;
     --edge: color-mix(in srgb, var(--muted-foreground) 58%, var(--background));
     background: radial-gradient(circle at center, color-mix(in srgb, var(--info) 4%, transparent), transparent 65%),
         radial-gradient(color-mix(in srgb, var(--muted-foreground) 15%, transparent) 0.7px, transparent 1px) center / 19px 19px;
@@ -17,28 +18,49 @@
     font-weight: 500;
 }
 
+@container (width < 540px) {
+    .site-graph button {
+        font-size: 11px;
+    }
+}
+
 .site-graph button:not([style]) {
     opacity: 0;
+}
+
+.site-graph button svg {
+    border-radius: inherit;
+    overflow: hidden;
+    fill: none;
+    stroke: currentColor;
+    pointer-events: none;
 }
 
 .site-graph .centre {
     width: calc(2 * var(--radius));
     height: calc(2 * var(--radius));
     margin: calc(-1 * var(--radius));
-    background-color: var(--primary);
-    background-image:
-        radial-gradient(ellipse 40% 24% at 30% 12%, #ffffff30, transparent),
-        radial-gradient(ellipse 54% 34% at 60% 108%, light-dark(#556070, white), transparent),
-        radial-gradient(circle at 50% 38%, var(--primary), light-dark(#26272c, #eceef1) 49%,
-            light-dark(#060609, #adb3bd) 66%, light-dark(#484950, white) 77%);
+    overflow: hidden;
+    background: var(--primary);
     color: var(--primary-foreground);
-    align-content: center;
-    gap: 4px;
-    box-shadow: inset 0 0 0 1px #8992a455, inset 1px 1px 2px #ffffff52, 0 2px 4px #0003, 0 6px 14px #0002;
+}
+
+.site-graph .centre svg {
+    position: absolute;
+    inset: 2px;
+    width: calc(100% - 4px);
+    height: calc(100% - 4px);
+    stroke-linecap: round;
+    stroke-width: 1.3;
+    opacity: 0.76;
 }
 
 .site-graph .centre span {
     max-width: calc(2 * var(--radius) - 10px);
+    font-weight: 570;
+    letter-spacing: -0.14px;
+    line-height: 18px;
+    z-index: 1;
 }
 
 .site-graph .linked {
@@ -47,18 +69,28 @@
     margin: -22px;
 }
 
-.site-graph .linked::before {
-    content: "";
+.site-graph .linked svg {
     width: calc(2 * var(--radius));
     height: calc(2 * var(--radius));
-    border-radius: inherit;
-    background-color: var(--info);
-    background-image:
-        radial-gradient(ellipse 16% 11% at 31% 20%, white 4%, transparent),
-        radial-gradient(circle at 61% 72%, transparent 55%, #ffffff38 64%, transparent 67%),
-        radial-gradient(ellipse at 62% 105%, #b8f4ff, #45d2ff 14%, #188eff80 33%, transparent 46%),
-        radial-gradient(circle at 50% 39%, #0e439a, #165bc3 29%, #3a91e7 50%, #051958 67%, #4998fc 78%);
-    box-shadow: inset 0 0 0 1px light-dark(#06389266, #acdfff66), 0 1px 1px #04183c38, 0 3px 5px -1px #0052ae40;
+    color: light-dark(#265ba8, #86b8f0);
+    background: color-mix(in srgb, currentColor 5%, var(--background));
+    border: 1px solid currentColor;
+    stroke-width: 1.06px;
+}
+
+.site-graph text {
+    font-size: 11px;
+    font-weight: 500;
+    fill: var(--muted-foreground);
+    paint-order: stroke;
+    stroke: var(--background);
+    stroke-linejoin: round;
+    stroke-width: 6px;
+}
+
+.site-graph g[data-active="true"] text {
+    fill: var(--info-foreground);
+    font-weight: 600;
 }
 
 .site-graph .linked span {
@@ -96,7 +128,7 @@
     font-weight: 700;
 }
 
-.site-graph [data-active="true"] {
+.site-graph button[data-active="true"] {
     z-index: 1;
 }
 
@@ -104,7 +136,13 @@
     color: var(--info-foreground);
 }
 
-.site-graph .linked[data-active="true"]::before,
+.site-graph .linked[data-active="true"] svg {
+    background: var(--info-foreground);
+    border-color: var(--info-foreground);
+    color: var(--primary-foreground);
+}
+
+.site-graph .linked[data-active="true"] svg,
 .site-graph .centre[data-active="true"] {
     outline: 2px solid var(--info-foreground);
     outline-offset: 3px;

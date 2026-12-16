@@ -8,6 +8,8 @@ const layoutWidth = 560;
 const centreX = layoutWidth / 2;
 const halfTarget = 22;
 const drift = 2;
+const countWidth = 30;
+const arrowSpace = 12;
 
 function clamp(x: number, margin: number, size: number) {
   return Math.max(margin, Math.min(size - margin, x));
@@ -62,7 +64,7 @@ export function siteLayout(sources: number[], width: number, height: number, arr
     return p.y + (p.above ? -1 : 1) * (p.radius + 14);
   }
 
-  function labelWidth(p: SitePoint) {
+  function labelWidth(p: SitePoint, positions: ReturnType<typeof project>[]) {
     const y = labelY(p);
     let space = Math.min(90, p.x * scale - 6, width - p.x * scale - 6);
     for (const other of points) {
@@ -72,20 +74,37 @@ export function siteLayout(sources: number[], width: number, height: number, arr
       if (Math.abs(y - other.y) < target + 15) space = Math.min(space, gap - target - 6);
       if (other !== centre && Math.abs(y - labelY(other)) < 24) space = Math.min(space, (gap - 8) / 2);
     }
+    for (const { sources } of positions) {
+      if (sources && Math.abs(y - sources.y) < 19) {
+        space = Math.min(space, Math.abs(p.x * scale - sources.x) - countWidth / 2 - 5);
+      }
+    }
     return Math.max(32, Math.floor(space * 2));
+  }
+
+  function project(p: SitePoint, shiftX = 0, shiftY = 0) {
+    const x = p.x * scale + shiftX;
+    const y = p.y + shiftY;
+    const dx = centre.x * scale - x;
+    const dy = centre.y - y;
+    const distance = Math.hypot(dx, dy) || 1;
+    const ux = dx / distance;
+    const uy = dy / distance;
+    const gap = distance - centre.radius - p.radius - arrowSpace;
+    const offset = p.radius + arrowSpace + gap / 2;
+    const sources = gap < countWidth + 4 ? null : { x: x + ux * offset, y: y + uy * offset };
+    return { x, y, ux, uy, sources };
   }
 
   function tick(time: number, settle = false) {
     if (simulation.alpha() > 0.001) simulation.tick(settle ? 90 : 1);
     for (const p of points) move(p, p.x, p.y);
+    const positions = points.map((p) => project(p));
     return points.map((p, i) => {
-      const float = p.fx == null && i && !settle ? drift : 0;
-      const x = p.x * scale + float * Math.sin(time / 1600 + i);
-      const y = p.y + float * Math.cos(time / 1900 + i);
-      const dx = centre.x * scale - x;
-      const dy = centre.y - y;
-      const distance = Math.hypot(dx, dy) || 1;
-      return { x, y, labelWidth: i ? labelWidth(p) : 0, ux: dx / distance, uy: dy / distance };
+      const point = p.fx == null && i && !settle
+        ? project(p, drift * Math.sin(time / 1600 + i), drift * Math.cos(time / 1900 + i))
+        : positions[i];
+      return { ...point, labelWidth: i ? labelWidth(p, positions) : 0 };
     });
   }
   return { points, pin, tick, moving: () => simulation.alpha() > 0.001 };

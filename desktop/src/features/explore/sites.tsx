@@ -66,10 +66,11 @@ function Graph({ centre, selected, open }: Pick<SitesProps, "selected" | "open">
   const hint = query.isSuccess && !query.data.rows.length
     ? emptyResult(query.data.indexingUncertain, "linked sites with pages")
     : "Choose a site to open its pages. Drag to move it.";
+  const counts = query.isSuccess && query.data.rows.length ? "Arrows count distinct source URLs. " : "";
   return (
     <>
       <Status query={query} label="Linked sites" />
-      <SiteGraph centre={centre} rows={query.isSuccess ? query.data.rows : []} selected={selected} open={open} hint={hint} />
+      <SiteGraph centre={centre} rows={query.isSuccess ? query.data.rows : []} selected={selected} open={open} hint={counts + hint} />
     </>
   );
 }

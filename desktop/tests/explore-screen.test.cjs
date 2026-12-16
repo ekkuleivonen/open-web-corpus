@@ -184,19 +184,33 @@ test("dragging, focus, resizing and motion are local; only opening Pages reads a
   frame(performance.now() + 200);
   assert.equal(node.style.transform, held);
   assert.match(ui.pane().textContent, /Linked from 2 URLs/);
-  assert.equal(ui.pane().querySelector("line").getAttribute("marker-end"), "url(#active)");
+  const arrow = ui.pane().querySelector("line");
+  const sources = arrow.parentElement.querySelector("text");
+  assert.equal(arrow.getAttribute("marker-end"), "url(#active)");
+  assert.equal(sources.textContent, "2");
+  function position() {
+    const [x, y, x1, y1, x2, y2] = [sources.getAttribute("x"), sources.getAttribute("y"),
+      ...["x1", "y1", "x2", "y2"].map((attr) => arrow.getAttribute(attr))].map(Number);
+    assert.ok((x - x1) * (x - x2) < 0);
+    assert.ok(Math.abs((x - x1) * (y2 - y1) - (y - y1) * (x2 - x1)) < 0.001);
+    return x;
+  }
+  const beforeResize = position();
   motion.matches = true;
   motion.change();
   assert.equal(frame, null);
   node.parentElement.clientWidth = 550;
   resize();
   assert.notEqual(node.style.transform, held);
+  assert.notEqual(position(), beforeResize);
   node.setPointerCapture = () => {};
   const pointer = (type, x) => act(async () => node.dispatchEvent(new window.MouseEvent(type, { bubbles: true, clientX: x, detail: 1 })));
   await pointer("pointerdown", 100);
   const start = node.style.transform;
+  const beforeDrag = position();
   await pointer("pointermove", 170);
   assert.notEqual(node.style.transform, start);
+  assert.notEqual(position(), beforeDrag);
   await pointer("pointerup", 170);
   await pointer("click", 170);
   assert.deepEqual(ui.calls, [sql.siteSql("www.north.test"), sql.linkedSitesSql("north.test")]);

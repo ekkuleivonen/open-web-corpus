@@ -29,11 +29,16 @@ test("the centre remains a button during discovery and on failure, and a full gr
   assert.match(empty(false), /No linked sites/);
   assert.match(empty(true), /3 awaiting indexing.*Check indexing/);
   assert.doesNotMatch(empty(true), /No linked sites/);
-  const rows = Array.from({ length: 15 }, (_, i) => [`site${i}.test`, 1]);
+  const rows = Array.from({ length: 15 }, (_, i) => [`site${i}.test`, i ? 15 - i : 123456]);
   const full = show({ isSuccess: true, data: { rows, coverage: "published views" } });
   assert.equal(full.match(/<input /g).length, 1);
   assert.equal(full.match(/aria-label="Open pages on /g).length, 16);
-  assert.equal(full.match(/marker-end=/g).length, 15);
+  const fragment = require("jsdom").JSDOM.fragment(full);
+  assert.equal(fragment.querySelector('button[aria-label="Open pages on north.test"]').textContent, "north.test");
+  const arrows = fragment.querySelectorAll("g:has(line[marker-end])");
+  assert.deepEqual(Array.from(arrows, (arrow) => arrow.querySelector("text").textContent),
+    ["123K", ...rows.slice(1).map(([, sources]) => String(sources))]);
+  assert.match(full, /site0.test · Linked from 123,456 URLs on north.test/);
   assert.match(full, /aria-label="Open pages on site7.test" aria-pressed="true"/);
   assert.doesNotMatch(full, /Previous|Next/);
 });
@@ -107,7 +112,7 @@ test("opening a draft cancels the earlier run and never attaches its late answer
   assert.deepEqual(queryDraft.get(), { sql: draft, from: "/explore", scope });
 });
 
-test("settled site targets and long labels fit at the narrowest, launch and wide sizes", () => {
+test("settled site targets, long names and source counts fit at the narrowest, launch and wide sizes", () => {
   const { siteLayout } = load("features/explore/site-layout");
   for (const [width, height] of [[350, 502], [544, 458], [886, 488], [1226, 728]]) {
     for (const size of [0, 1, 14, 15]) {
@@ -121,11 +126,17 @@ test("settled site targets and long labels fit at the narrowest, launch and wide
         }
         boxes.push({ site, x, y, w, h });
       }
-      layout.tick(0, true).forEach(({ x, y, labelWidth }, i) => {
+      const positions = layout.tick(0, true);
+      positions.forEach(({ x, y, labelWidth }, i) => {
         const { radius, above } = layout.points[i];
         box(i, x, y, i ? 22 : radius, i ? 22 : radius);
         if (i) box(i, x, y + (above ? -1 : 1) * (radius + 14), labelWidth / 2, 9);
         if (i > 1) assert.ok(radius < layout.points[i - 1].radius);
+      });
+      assert.deepEqual(layout.tick(1800).map((p) => p.labelWidth), positions.map((p) => p.labelWidth));
+      positions.slice(1).forEach(({ sources }, i) => {
+        assert.ok(sources);
+        box(`arrow ${i}`, sources.x, sources.y, 15, 7);
       });
     }
   }
