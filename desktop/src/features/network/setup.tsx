@@ -20,9 +20,27 @@ type Props = {
   finish: (done: Completion) => void;
 };
 
+function SetupPage({ step, busy, children }: { step: number; busy?: boolean; children: React.ReactNode }) {
+  return (
+    <main className="flex h-screen flex-col bg-background text-sm text-foreground">
+      <div data-tauri-drag-region className="flex h-16 shrink-0 items-center px-5 mac:pl-23">
+        <OwcLogo className="pointer-events-none h-4 w-auto" />
+      </div>
+      <div className="mx-auto w-full max-w-lg shrink-0 px-6 pt-[clamp(1rem,25vh-8rem,8rem)] pb-6">
+        <Steps step={step} />
+      </div>
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        <fieldset disabled={busy} className="mx-auto w-full max-w-lg min-w-0 space-y-4 px-6 pt-1 pb-10 wrap-anywhere" aria-live="polite">
+          {children}
+        </fieldset>
+      </div>
+    </main>
+  );
+}
+
 function Steps({ step }: { step: number }) {
   return (
-    <ol className="mb-8 flex items-center gap-3 text-xs text-muted-foreground">
+    <ol className="flex items-center gap-3 text-xs text-muted-foreground">
       {["Welcome", "Network", "Finish"].map((label, index) => (
         <li
           key={label}
@@ -110,8 +128,7 @@ export function Setup({ generation, connect, finish, remote, saved }: Props) {
     });
   }
   return (
-    <fieldset disabled={busy} className="min-w-0 space-y-4">
-      <Steps step={page === "welcome" ? 0 : 1} />
+    <SetupPage step={page === "welcome" ? 0 : 1} busy={busy}>
       {page !== "welcome" && (
         <Button className="-ml-2" size="sm" variant="ghost" onClick={back}>
           <ArrowLeft />
@@ -138,7 +155,7 @@ export function Setup({ generation, connect, finish, remote, saved }: Props) {
               <Plus />
               Start a new network
             </Button>
-            <Button variant="ghost" onClick={connect}>
+            <Button variant="outline" className="h-12 justify-start px-4 text-sm" onClick={connect}>
               <Laptop />
               Connect to an existing peer
             </Button>
@@ -202,12 +219,13 @@ export function Setup({ generation, connect, finish, remote, saved }: Props) {
               />
             </label>
             <p className="text-xs text-muted-foreground">People you invite will see this name.</p>
+            {error && <p role="alert" className="text-destructive-foreground select-text">{error}</p>}
             <Button className="w-full" disabled={!name.trim()}>
               Review network
               <ArrowRight />
             </Button>
           </form>
-          <Button variant="ghost" className="w-full" onClick={remote}>
+          <Button variant="outline" className="w-full" onClick={remote}>
             <Server />
             Start a new network on a remote computer
           </Button>
@@ -222,7 +240,7 @@ export function Setup({ generation, connect, finish, remote, saved }: Props) {
         </>
       )}
       {checking && <p role="status">Checking setup…</p>}
-      {(error || change.error) && (
+      {((error && page !== "create") || change.error) && (
         <p role="alert" className="text-destructive-foreground select-text">
           {error || String(change.error)}
         </p>
@@ -232,7 +250,7 @@ export function Setup({ generation, connect, finish, remote, saved }: Props) {
           Check for an existing peer
         </Button>
       )}
-    </fieldset>
+    </SetupPage>
   );
 }
 
@@ -284,7 +302,7 @@ function InvitationInput({
         value=""
         onChange={() => fail("Paste the entire invitation at once or open it as a file.")}
       />
-      <Button variant="outline" onClick={() => void inspect()}>
+      <Button onClick={() => void inspect()}>
         Open invitation…
       </Button>
     </div>
@@ -303,35 +321,29 @@ export function Finish({
   const navigate = useNavigate();
   const waiting = !Object.keys(status.peer!.neighbours).length;
   return (
-    <main className="flex h-screen flex-col overflow-y-auto bg-background text-sm text-foreground">
-      <div data-tauri-drag-region className="flex h-16 shrink-0 items-center px-5 mac:pl-23">
-        <OwcLogo className="pointer-events-none h-4 w-auto" />
-      </div>
-      <section className="m-auto w-full max-w-lg space-y-4 px-6 pb-10 wrap-anywhere">
-        <Steps step={2} />
-        <Heading>{status.network}</Heading>
-        <p className="font-medium" role="status">
-          {waiting ? "Looking for other peers" : "Connected to other peers"}
-        </p>
-        <p className="text-muted-foreground">
-          This computer is set up. {waiting && "OWC will keep looking. You don’t need to join again."}
-        </p>
-        <Invitations status={status} newFleet={action === "network" || action === "create"} />
-        <Button
-          className="mt-3 w-full"
-          size="lg"
-          onClick={() => {
-            void navigate({ to: "/network" });
-            done();
-          }}
-        >
-          Open Network
-          <ArrowRight />
-        </Button>
-        <p className="text-center text-xs text-muted-foreground">
-          You can also back up and invite later from My fleet.
-        </p>
-      </section>
-    </main>
+    <SetupPage step={2}>
+      <Heading>{status.network}</Heading>
+      <p className="font-medium" role="status">
+        {waiting ? "Looking for other peers" : "Connected to other peers"}
+      </p>
+      <p className="text-muted-foreground">
+        This computer is set up. {waiting && "OWC will keep looking. You don’t need to join again."}
+      </p>
+      <Invitations status={status} newFleet={action === "network" || action === "create"} />
+      <Button
+        className="mt-3 w-full"
+        size="lg"
+        onClick={() => {
+          void navigate({ to: "/network" });
+          done();
+        }}
+      >
+        Open Network
+        <ArrowRight />
+      </Button>
+      <p className="text-center text-xs text-muted-foreground">
+        You can also back up and invite later from My fleet.
+      </p>
+    </SetupPage>
   );
 }

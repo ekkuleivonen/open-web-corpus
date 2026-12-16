@@ -49,8 +49,8 @@ export function RemoteUpdate({ ssh, back, setPreparing }: Props) {
       ) : update.isPending ? (
         <p>Verifying the release, updating owc and checking the peer…</p>
       ) : null}
-      {update.error && <p role="alert">{String(update.error)}</p>}
-      {check.error && <p role="alert">Current state unknown. {String(check.error)}</p>}
+      {update.error && <p role="alert" className="text-destructive-foreground select-text">{String(update.error)}</p>}
+      {check.error && <p role="alert" className="text-destructive-foreground select-text">Current state unknown. {String(check.error)}</p>}
       {review && installed && (
         <>
           <p className="select-text">
@@ -83,7 +83,7 @@ export function RemoteUpdate({ ssh, back, setPreparing }: Props) {
             <>
               {verified && <p>Update verified. Use Find peer to reconnect.</p>}
               {update.isSuccess && !verified && (
-                <p role="alert">The installation or peer state changed after the update.</p>
+                <p role="alert" className="text-destructive-foreground select-text">The installation or peer state changed after the update.</p>
               )}
               {!verified && before.peer && (
                 <>
@@ -121,7 +121,7 @@ export function RemoteUpdate({ ssh, back, setPreparing }: Props) {
           Check again
         </Button>
       )}
-      <Button variant="ghost" disabled={update.isPending} onClick={back}>
+      <Button variant="outline" disabled={update.isPending} onClick={back}>
         Back
       </Button>
     </>

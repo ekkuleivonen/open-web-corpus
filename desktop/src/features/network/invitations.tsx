@@ -75,7 +75,7 @@ export function Invitations({ status, newFleet = false }: { status: NetworkStatu
       )}
       <div className="flex flex-wrap gap-2">
         {!ssh && (
-          <Button disabled={busy} variant={newFleet ? "default" : "outline"} onClick={() => void act("backup")}>
+          <Button disabled={busy} variant="outline" onClick={() => void act("backup")}>
             <KeyRound />
             Save fleet secret…
           </Button>
