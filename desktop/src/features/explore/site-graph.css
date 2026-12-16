@@ -1,6 +1,5 @@
 .site-graph {
     --edge: color-mix(in srgb, var(--muted-foreground) 58%, var(--background));
-    --wash: color-mix(in srgb, var(--info) 12%, transparent);
     background: radial-gradient(circle at center, color-mix(in srgb, var(--info) 4%, transparent), transparent 65%),
         radial-gradient(color-mix(in srgb, var(--muted-foreground) 15%, transparent) 0.7px, transparent 1px) center / 19px 19px;
 }
@@ -26,11 +25,16 @@
     width: calc(2 * var(--radius));
     height: calc(2 * var(--radius));
     margin: calc(-1 * var(--radius));
-    background: var(--primary);
+    background-color: var(--primary);
+    background-image:
+        radial-gradient(ellipse 40% 24% at 30% 12%, #ffffff30, transparent),
+        radial-gradient(ellipse 54% 34% at 60% 108%, light-dark(#556070, white), transparent),
+        radial-gradient(circle at 50% 38%, var(--primary), light-dark(#26272c, #eceef1) 49%,
+            light-dark(#060609, #adb3bd) 66%, light-dark(#484950, white) 77%);
     color: var(--primary-foreground);
     align-content: center;
     gap: 4px;
-    box-shadow: 0 0 0 5px var(--background), 0 0 0 6px var(--border);
+    box-shadow: inset 0 0 0 1px #8992a455, inset 1px 1px 2px #ffffff52, 0 2px 4px #0003, 0 6px 14px #0002;
 }
 
 .site-graph .centre span {
@@ -48,9 +52,13 @@
     width: calc(2 * var(--radius));
     height: calc(2 * var(--radius));
     border-radius: inherit;
-    --tone: light-dark(#377fbe, #78b2e5);
-    background: radial-gradient(ellipse at 32% 24%, color-mix(in srgb, var(--tone) 68%, white), var(--tone) 70%, var(--info-foreground));
-    box-shadow: 0 0 0 4px var(--wash), inset 0 0 0 1px var(--tone);
+    background-color: var(--info);
+    background-image:
+        radial-gradient(ellipse 16% 11% at 31% 20%, white 4%, transparent),
+        radial-gradient(circle at 61% 72%, transparent 55%, #ffffff38 64%, transparent 67%),
+        radial-gradient(ellipse at 62% 105%, #b8f4ff, #45d2ff 14%, #188eff80 33%, transparent 46%),
+        radial-gradient(circle at 50% 39%, #0e439a, #165bc3 29%, #3a91e7 50%, #051958 67%, #4998fc 78%);
+    box-shadow: inset 0 0 0 1px light-dark(#06389266, #acdfff66), 0 1px 1px #04183c38, 0 3px 5px -1px #0052ae40;
 }
 
 .site-graph .linked span {
@@ -98,5 +106,6 @@
 
 .site-graph .linked[data-active="true"]::before,
 .site-graph .centre[data-active="true"] {
-    box-shadow: 0 0 0 3px var(--background), 0 0 0 5px var(--info-foreground), 0 0 0 10px var(--wash);
+    outline: 2px solid var(--info-foreground);
+    outline-offset: 3px;
 }
