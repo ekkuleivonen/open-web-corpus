@@ -44,6 +44,14 @@ jobs:
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - if: steps.check.outputs.should_release == 'true'
+        run: python3 scripts/refresh_country.py
+      - if: steps.check.outputs.should_release == 'true'
+        uses: actions/upload-artifact@v5
+        with:
+          name: country
+          path: crates/owc/dbip-country-lite.mmdb
+          if-no-files-found: error
 
   build:
     needs: prepare
@@ -68,6 +76,10 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v5
+        with:
+          name: country
+          path: crates/owc
       - uses: actions/setup-node@v5
         with:
           node-version: lts/*

@@ -240,6 +240,18 @@ async fn status(state: State<'_, Connections>) -> Result<NetworkStatus, String> 
     state.active()?.status().await
 }
 
+#[tauri::command]
+async fn contribution_reports(
+    state: State<'_, Connections>,
+    generation: u64,
+    network_id: String,
+) -> Result<owc_control::reports::NetworkView, String> {
+    state
+        .session(generation)?
+        .call(false, Some(&network_id), Client::reports)
+        .await
+}
+
 #[derive(Default)]
 struct RunningCrawls(Mutex<HashMap<(u64, String), oneshot::Sender<()>>>);
 
@@ -355,7 +367,8 @@ const MENU_EVENT: &str = "menu";
 const NEW_CRAWL: &str = "new-crawl";
 const REFRESH: &str = "refresh";
 
-const GO_ITEMS: [(&str, &str, &str); 5] = [
+const GO_ITEMS: [(&str, &str, &str); 6] = [
+    ("go-network", "Network", "CmdOrCtrl+6"),
     ("go-query", "Query", "CmdOrCtrl+1"),
     ("go-crawls", "Crawls", "CmdOrCtrl+2"),
     ("go-peer", "My fleet", "CmdOrCtrl+3"),
@@ -501,6 +514,7 @@ pub fn run() {
             cancel_crawl,
             logs,
             status,
+            contribution_reports,
             connection::peer_action,
             connection::local::choose_setup_file,
             connection::local::review_setup,

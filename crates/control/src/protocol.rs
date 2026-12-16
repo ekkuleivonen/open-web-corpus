@@ -4,7 +4,7 @@ use minicbor::data::Type;
 use minicbor::encode::Write;
 use minicbor::{Decode, Decoder, Encode, Encoder, decode, encode};
 
-pub const PROTOCOL_VERSION: u32 = 15;
+pub const PROTOCOL_VERSION: u32 = 16;
 
 pub const COMMAND_STATUS: u32 = 1;
 pub const COMMAND_CRAWL: u32 = 2;
@@ -18,6 +18,7 @@ pub const COMMAND_DOCTOR: u32 = 9;
 pub const COMMAND_LOGS: u32 = 10;
 pub const COMMAND_REMOVE: u32 = 11;
 pub const COMMAND_FLEET: u32 = 12;
+pub const COMMAND_REPORTS: u32 = 13;
 
 pub const RESPONSE_STATUS: u32 = 1;
 pub const RESPONSE_CAPTURE: u32 = 2;
@@ -32,6 +33,7 @@ pub const RESPONSE_DOCTOR: u32 = 11;
 pub const RESPONSE_LOGS: u32 = 12;
 pub const RESPONSE_REMOVED: u32 = 13;
 pub const RESPONSE_FLEET: u32 = 14;
+pub const RESPONSE_REPORTS: u32 = 15;
 
 pub const MAX_LOG_ENTRIES: u16 = 250;
 
@@ -506,6 +508,10 @@ impl Request {
         request
     }
 
+    pub fn reports() -> Request {
+        Request::base(COMMAND_REPORTS)
+    }
+
     pub fn doctor() -> Request {
         Request::base(COMMAND_DOCTOR)
     }
@@ -603,6 +609,8 @@ pub struct Response {
     pub logs: Option<RecentLogs>,
     #[n(13)]
     pub fleet: Option<crate::fleet::Reply>,
+    #[n(14)]
+    pub reports: Option<crate::reports::NetworkView>,
 }
 
 impl Response {
@@ -619,9 +627,16 @@ impl Response {
             parsed: None,
             query_status: None,
             doctor: None,
+            reports: None,
             fleet: None,
             logs: None,
         }
+    }
+
+    pub fn reports(view: crate::reports::NetworkView) -> Response {
+        let mut resp = Response::base(RESPONSE_REPORTS);
+        resp.reports = Some(view);
+        resp
     }
 
     pub fn doctor(report: DoctorReport) -> Response {

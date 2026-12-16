@@ -12,6 +12,7 @@ mod parsed;
 mod protocol;
 mod recommend;
 mod records;
+pub(crate) mod reports;
 mod routes;
 mod sql;
 mod transfer;
@@ -86,6 +87,8 @@ pub(crate) struct Replication {
     dir: PathBuf,
     endpoint: Endpoint,
     requests: protocol::Requests,
+    contribution_reports: Mutex<reports::Reports>,
+    pub(crate) reconnected: Notify,
     pub active_crawls: management::ActiveCrawls,
     pub limits_changed: Notify,
     inspections: Arc<Semaphore>,
@@ -170,6 +173,8 @@ impl Replication {
         let book = Self::load_roots(dir, endpoint.id())?;
         Ok(Self {
             dir: dir.to_owned(),
+            contribution_reports: Mutex::default(),
+            reconnected: Notify::new(),
             requests: protocol::Requests::new(
                 &endpoint,
                 fleets.clone(),

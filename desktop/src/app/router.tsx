@@ -1,5 +1,6 @@
 import { createHashHistory, createRootRoute, createRoute, createRouter, redirect } from "@tanstack/react-router";
 import { CrawlsScreen } from "@/features/crawls/crawls-screen";
+import { NetworkScreen } from "@/features/network/network-screen";
 import { LogsScreen } from "@/features/logs/logs-screen";
 import { PeerScreen } from "@/features/peer/peer-screen";
 import { QueryScreen } from "@/features/query/query-screen";
@@ -12,9 +13,10 @@ const routeTree = rootRoute.addChildren([
     getParentRoute: () => rootRoute,
     path: "/",
     beforeLoad: () => {
-      throw redirect({ to: "/crawls" });
+      throw redirect({ to: "/network" });
     },
   }),
+  createRoute({ getParentRoute: () => rootRoute, path: "/network", component: NetworkScreen }),
   createRoute({ getParentRoute: () => rootRoute, path: "/explore" }),
   createRoute({ getParentRoute: () => rootRoute, path: "/query", component: QueryScreen }),
   createRoute({ getParentRoute: () => rootRoute, path: "/logs", component: LogsScreen }),

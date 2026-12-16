@@ -1245,3 +1245,33 @@ fn written(folder: &Path) -> Vec<serde_json::Value> {
         .map(|entry| serde_json::from_str(&entry.line).unwrap())
         .collect()
 }
+
+#[tokio::test]
+async fn network_reads_the_connected_peer_without_a_desktop_or_neighbours() {
+    let server = TestServer::start().await;
+    let dir = short_dir();
+    let data = dir.path().to_owned();
+    let (finish, finished) = oneshot::channel();
+    let daemon = tokio::spawn(serve(
+        data,
+        paced_fetcher(&server, Duration::ZERO),
+        parse_program(),
+        async move {
+            finished.await.unwrap();
+        },
+    ));
+    wait::peer_answers(dir.path(), &daemon).await;
+    let mut client = Client::connect(dir.path()).await.unwrap();
+    let status = client.check_target().await.unwrap();
+    let view = client.reports().await.unwrap();
+    assert_eq!(view.connected_peer, status.peer_id);
+    assert!(!view.neighbours);
+    assert_eq!(view.reports.len(), 1);
+    let report = &view.reports[0];
+    assert_eq!(report.peer_id, status.peer_id);
+    assert_eq!(report.fleet_id, status.fleet_id);
+    assert_eq!(report.contribution.roles, status.contribution.roles);
+    assert_eq!(report.usage.stored_bytes, 0);
+    finish.send(()).unwrap();
+    daemon.await.unwrap().unwrap();
+}

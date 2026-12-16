@@ -46,6 +46,7 @@ pub(super) enum Session {
 pub(super) enum Request {
     AdmitGossip,
     ConfirmGossip([u8; 16], [u8; 32]),
+    ContributionReports(Vec<(EndpointId, u64)>),
     CheckFleetUpdates(Vec<(EndpointId, EndpointId, bool)>),
     FleetUpdates(Vec<super::fleet::FleetUpdate>),
     Routes,
@@ -72,6 +73,7 @@ pub(super) enum Request {
 #[derive(Serialize, Deserialize)]
 pub(super) enum Reply {
     GossipApproval([u8; 16]),
+    ContributionReports(Vec<super::reports::Signed>, bool),
     MissingFleetUpdates(Vec<EndpointId>),
     FleetUpdated,
     Routes(Servers),
@@ -142,6 +144,8 @@ pub(super) fn blocking<T: Send + 'static>(
 pub(super) struct Requests {
     pub(super) pool: ConnectionPool,
     #[cfg(test)]
+    pub(super) report_bytes: std::sync::atomic::AtomicU64,
+    #[cfg(test)]
     pub(super) fleet_attempts: std::sync::atomic::AtomicU64,
     #[cfg(test)]
     pub(super) coverage_ids: std::sync::atomic::AtomicUsize,
@@ -180,6 +184,8 @@ impl Requests {
         options.max_pending_connections = routes::CONTACTS;
         Ok(Self {
             pool: ConnectionPool::new(endpoint.clone(), ALPN, options),
+            #[cfg(test)]
+            report_bytes: Default::default(),
             #[cfg(test)]
             fleet_attempts: Default::default(),
             #[cfg(test)]
@@ -224,6 +230,14 @@ async fn start(
 }
 
 impl Request {
+    fn decode_reply(&self, bytes: &[u8]) -> Result<Reply> {
+        let reply = serde_json::from_slice(bytes)?;
+        if matches!(self, Self::ContributionReports(..)) {
+            ensure!(serde_json::to_vec(&reply)? == bytes);
+        }
+        Ok(reply)
+    }
+
     fn wait(&self) -> Duration {
         match self {
             Self::Confirm(..) | Self::ConfirmForV1(..) => super::capture::CAPTURE,
@@ -324,8 +338,13 @@ impl Replication {
                 .fleet_attempts
                 .fetch_add(1, super::Ordering::Relaxed);
         }
-        let discovery =
-            fleet || matches!(request, Request::AdmitGossip | Request::ConfirmGossip(..));
+        let discovery = fleet
+            || matches!(
+                request,
+                Request::AdmitGossip
+                    | Request::ConfirmGossip(..)
+                    | Request::ContributionReports(..)
+            );
         ensure!(
             discovery
                 || matches!(request, Request::Confirm(..) | Request::ConfirmForV1(..))
@@ -343,6 +362,9 @@ impl Replication {
         let mut rx = timeout_at(deadline, async {
             let (mut tx, rx) = conn.open_bi().await?;
             ensure!(!self.fleets.removed(id), "removed peer ID");
+            if matches!(request, Request::ContributionReports(..)) {
+                ensure!(self.report_neighbour(id));
+            }
             send(&mut tx, &request).await?;
             Ok::<_, anyhow::Error>(rx)
         })
@@ -357,7 +379,14 @@ impl Replication {
         .lock()
         .unwrap()
         .push((id, serde_json::to_vec(&request)?.len() + bytes.len()));
-        let reply = serde_json::from_slice(&bytes)?;
+        #[cfg(test)]
+        if matches!(request, Request::ContributionReports(..)) {
+            self.requests.report_bytes.fetch_add(
+                (serde_json::to_vec(&request)?.len() + bytes.len()) as u64,
+                super::Ordering::Relaxed,
+            );
+        }
+        let reply = request.decode_reply(&bytes)?;
         #[cfg(test)]
         {
             let ids = match (&request, &reply) {
@@ -497,7 +526,10 @@ impl Replication {
         let peer = conn.remote_id();
         ensure!(!self.fleets.removed(peer), "removed peer ID");
         #[cfg(test)]
-        if matches!(request, Request::FleetUpdates(..)) {
+        if matches!(
+            request,
+            Request::FleetUpdates(..) | Request::ContributionReports(..)
+        ) {
             self.reached_gate.notify_one();
             drop(self.reply_gate.lock().await);
         }
@@ -511,6 +543,7 @@ impl Replication {
 
     async fn reply(&self, peer: EndpointId, request: Request) -> Result<Reply> {
         Ok(match request {
+            Request::ContributionReports(entries) => self.report_reply(peer, entries)?,
             Request::CheckFleetUpdates(entries) => {
                 ensure!(self.neighbours.lock().unwrap().direct(&peer));
                 Reply::MissingFleetUpdates(self.fleets.missing(entries)?)
@@ -718,4 +751,13 @@ impl ProtocolHandler for Replication {
             let _ = cache.shutdown().await;
         }
     }
+}
+
+#[test]
+fn a_contribution_report_reply_cannot_carry_extra_bytes() {
+    let request = Request::ContributionReports(vec![]);
+    let mut bytes = serde_json::to_vec(&Reply::ContributionReports(vec![], false)).unwrap();
+    assert!(request.decode_reply(&bytes).is_ok());
+    bytes.push(b' ');
+    assert!(request.decode_reply(&bytes).is_err());
 }

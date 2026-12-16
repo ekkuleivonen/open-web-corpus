@@ -225,7 +225,7 @@ fn edit(
 
 fn confirm(name: &str, recommended: &Contribution, limits: &mut Limits) -> Result<(), String> {
     eprintln!(
-        "The peer can fetch and index public pages, help answer queries, and store and share pages and indexes."
+        "The peer can fetch and index public pages, help answer queries, and store and share pages and indexes.\nPeers can pass on signed reports of your peer and fleet IDs, roles, contribution, IP country when known and OWC CPU, memory and storage usage for six hours. IP Geolocation by DB-IP (https://db-ip.com/)."
     );
     loop {
         let label = if *limits == Limits::default() {

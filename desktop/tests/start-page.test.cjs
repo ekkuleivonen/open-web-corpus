@@ -161,7 +161,7 @@ test("finish distinguishes a new fleet from a private invitation and connectivit
     return renderToStaticMarkup(React.createElement(Finish, { action, status })).replace(/<[^>]*>/g, " ");
   }
   const waiting = finish("network", {});
-  assert.match(waiting, /Looking for other peers.*don’t need to join again.*cannot recover.*Save fleet secret.*Invite someone.*Add another computer.*Open Crawls/);
+  assert.match(waiting, /Looking for other peers.*don’t need to join again.*cannot recover.*Save fleet secret.*Invite someone.*Add another computer.*Open Network/);
   assert.doesNotMatch(waiting, /Connected to other peers/);
   const added = finish("fleet", { laptop: null });
   assert.match(added, /Connected to other peers/);

@@ -227,8 +227,12 @@ impl Capacity {
     }
 }
 
-pub(crate) fn country(dir: &Path, addr: &EndpointAddr) -> Option<String> {
-    let db = Reader::open_readfile(dir.join("dbip-country-lite.mmdb")).ok()?;
+pub(crate) fn country(addr: &EndpointAddr) -> Option<String> {
+    country_from(include_bytes!("../dbip-country-lite.mmdb"), addr)
+}
+
+fn country_from(data: &[u8], addr: &EndpointAddr) -> Option<String> {
+    let db = Reader::from_source(data).ok()?;
     agreed_country(addr, |ip| {
         let record = db.lookup(ip).ok()?.decode::<geoip2::Country>().ok()??;
         Some(record.country.iso_code?.to_string())
@@ -355,6 +359,8 @@ mod tests {
             .with_ip_addr("192.168.1.5:1234".parse().unwrap());
         assert_eq!(agreed_country(&relay, |_| panic!()), None);
         let direct = relay.with_ip_addr("8.8.8.8:1234".parse().unwrap());
+        assert_eq!(country_from(&[], &direct), None);
+        assert!(country(&direct).is_some());
         assert_eq!(agreed_country(&direct, |_| None), None);
         assert_eq!(
             agreed_country(&direct, |_| Some("FI".into())).as_deref(),

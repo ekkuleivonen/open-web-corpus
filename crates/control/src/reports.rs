@@ -1,0 +1,58 @@
+use minicbor::{Decode, Encode};
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, Serialize, Deserialize)]
+pub struct CpuUsage {
+    #[n(0)]
+    pub elapsed_ms: u64,
+    #[n(1)]
+    pub cpu_ms: u64,
+    #[n(2)]
+    pub contributed_millicore_ms: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, Serialize, Deserialize)]
+pub struct MemoryUsage {
+    #[n(0)]
+    pub elapsed_ms: u64,
+    #[n(1)]
+    pub resident_bytes: u64,
+    #[n(2)]
+    pub contributed_bytes: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Encode, Decode, Serialize, Deserialize)]
+pub struct Usage {
+    #[n(0)]
+    pub cpu: Option<CpuUsage>,
+    #[n(1)]
+    pub memory: Option<MemoryUsage>,
+    #[n(2)]
+    pub stored_bytes: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, Serialize)]
+pub struct ContributionReport {
+    #[n(0)]
+    pub peer_id: String,
+    #[n(1)]
+    pub fleet_id: String,
+    #[n(2)]
+    pub published: u64,
+    #[n(3)]
+    pub contribution: crate::Contribution,
+    #[n(4)]
+    pub usage: Usage,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, Serialize)]
+pub struct NetworkView {
+    #[n(0)]
+    pub connected_peer: String,
+    #[n(1)]
+    pub neighbours: bool,
+    #[n(2)]
+    pub catching_up: bool,
+    #[n(3)]
+    pub reports: Vec<ContributionReport>,
+}

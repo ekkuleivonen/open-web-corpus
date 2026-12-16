@@ -17,6 +17,7 @@ import type {
   LogEntry,
   PeerEntry,
   NetworkStatus,
+  NetworkView,
   NewCrawl,
   QueryResult,
   TableInfo,
@@ -115,6 +116,10 @@ export const control = {
   },
   logs: (generation: number) => invoke<LogEntry[]>("logs", { generation }),
   status,
+  reports: (scope: Scope) => {
+    if (scope.generation !== generation) throw new Error("The connection changed.");
+    return workspace<NetworkView>("contribution_reports", { networkId: scope.networkId });
+  },
   chooseSetupFile: (recovery: boolean) => invoke<string | null>("choose_setup_file", { recovery }),
   reviewSetup: (input: SetupInput) => workspace<SetupReview>("review_setup", { input }),
   finishSetup: (input: SetupInput, fingerprint: string, limits: Limits, generation: number) =>

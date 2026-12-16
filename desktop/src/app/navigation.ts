@@ -1,14 +1,15 @@
-import { type LucideIcon, Compass, Workflow, ScrollText, Server, SquareTerminal } from "lucide-react";
+import { type LucideIcon, Globe, Compass, Workflow, ScrollText, Server, SquareTerminal } from "lucide-react";
 
 type Destination = {
   command: string;
-  to: "/explore" | "/query" | "/crawls" | "/logs" | "/peer";
+  to: "/network" | "/explore" | "/query" | "/crawls" | "/logs" | "/peer";
   label: string;
   icon: LucideIcon;
   key: string;
 };
 
 export const destinations = [
+  { command: "go-network", to: "/network", label: "Network", icon: Globe, key: "6" },
   { command: "go-query", to: "/query", label: "Query", icon: SquareTerminal, key: "1" },
   { command: "go-crawls", to: "/crawls", label: "Crawls", icon: Workflow, key: "2" },
   { command: "go-peer", to: "/peer", label: "My fleet", icon: Server, key: "3" },

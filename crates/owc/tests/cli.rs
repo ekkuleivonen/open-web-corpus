@@ -1031,14 +1031,21 @@ async fn a_network_without_protection_settings_needs_a_separate_collection() {
 async fn the_creator_rejoins_after_visitors_and_the_first_invitee_leave() {
     let [alice, bob, dave, eve] = std::array::from_fn(|_| Computer(short_dir()));
     alice.run(&["network", "create", "--yes"]).await;
-    for (inviter, joiner) in [(&alice, &bob), (&bob, &dave), (&dave, &eve)] {
-        let ticket = inviter.run(&["network", "invite"]).await;
-        assert!(joiner.join(&ticket, &["--yes"]).await.status.success());
-    }
-    let bob_id = bob.status().await["peerId"].as_str().unwrap().to_owned();
-    let dave_id = dave.status().await["peerId"].as_str().unwrap().to_owned();
-    let eve_id = eve.status().await["peerId"].as_str().unwrap().to_owned();
     tokio::time::timeout(Duration::from_secs(30), async {
+        let alice_id = alice.status().await["peerId"].as_str().unwrap().to_owned();
+        for (inviter, joiner) in [(&alice, &bob), (&bob, &dave), (&dave, &eve)] {
+            let ticket = inviter.run(&["network", "invite"]).await;
+            assert!(joiner.join(&ticket, &["--yes"]).await.status.success());
+            wait::until("the creator's contribution", || async {
+                joiner.status().await["neighbours"][&alice_id]
+                    .is_object()
+                    .then_some(())
+            })
+            .await;
+        }
+        let bob_id = bob.status().await["peerId"].as_str().unwrap().to_owned();
+        let dave_id = dave.status().await["peerId"].as_str().unwrap().to_owned();
+        let eve_id = eve.status().await["peerId"].as_str().unwrap().to_owned();
         wait::until("three direct contributions", || async {
             let status = alice.status().await;
             [&bob_id, &dave_id, &eve_id]

@@ -90,6 +90,10 @@ impl Neighbours {
             .collect()
     }
 
+    pub(crate) fn direct_ids(&self) -> impl Iterator<Item = EndpointId> + Clone + '_ {
+        self.direct.keys().copied()
+    }
+
     pub(crate) fn direct(&self, id: &EndpointId) -> bool {
         self.direct.contains_key(id)
     }
@@ -255,7 +259,7 @@ impl Discovery {
         }
         let own = replication.local_contribution(
             &limits.clone().map(|l| l.after_storing(replication.used())),
-            None,
+            contribution::country(&endpoint.addr()),
         );
         let contacts = Contacts::load(dir, &network, endpoint.id());
         let gossip = Gossip::builder().alpn(GOSSIP_ALPN).spawn(endpoint.clone());
@@ -303,7 +307,7 @@ impl Discovery {
             pid: Some(std::process::id()),
             network_id: self.network.id(),
             name: self.network.name.clone(),
-            contribution: self.own.lock().unwrap().clone(),
+            contribution: self.contribution(),
             archives: self.replication.status(Instant::now()),
             parsed: self.replication.parsed_status(Instant::now()),
             sql: Some(self.replication.sql_status()),
@@ -343,6 +347,10 @@ impl Discovery {
             .map(|(id, _)| *id)
     }
 
+    pub(crate) fn contribution(&self) -> Contribution {
+        self.own.lock().unwrap().clone()
+    }
+
     pub(crate) fn country(&self) -> Option<String> {
         self.own.lock().unwrap().ip_country.clone()
     }
@@ -351,10 +359,7 @@ impl Discovery {
         self.replication
             .run(|| {
                 let mut contributions = self.neighbours().contributions();
-                contributions.insert(
-                    self.router.endpoint().id(),
-                    self.own.lock().unwrap().clone(),
-                );
+                contributions.insert(self.router.endpoint().id(), self.contribution());
                 contributions
             })
             .await;
@@ -406,20 +411,18 @@ impl Discovery {
         let mut events = subscribe().await?;
         let mut deliveries = tokio::task::JoinSet::new();
         let mut sharing = BTreeMap::<_, tokio::task::AbortHandle>::new();
-        let countries = endpoint.watch_addr().stream().then(|addr| {
-            let dir = dir.to_owned();
-            async move {
-                tokio::task::spawn_blocking(move || contribution::country(&dir, &addr))
-                    .await
-                    .unwrap_or(None)
-            }
+        let countries = endpoint.watch_addr().stream().then(|addr| async move {
+            tokio::task::spawn_blocking(move || contribution::country(&addr))
+                .await
+                .unwrap_or(None)
         });
         tokio::pin!(countries);
         let mut config = interval(Duration::from_secs(2));
         let mut limits = self.initial_limits.clone();
-        let mut country = None;
+        let mut country = self.country();
         let mut refresh = next_refresh();
         loop {
+            let mut revised = false;
             tokio::select! {
                 Some(result) = deliveries.join_next() => {
                     if let Err(error) = result && error.is_panic()
@@ -443,6 +446,9 @@ impl Discovery {
                             }
                             let mut peers = self.neighbours();
                             peers.recommended.remove(&id);
+                            if peers.direct.is_empty() {
+                                self.replication.reconnected.notify_one();
+                            }
                             peers.direct.entry(id).or_default();
                             sharing.entry(id).or_insert_with(|| {
                                 deliveries.spawn(self.replication.clone().share_fleets(id))
@@ -498,16 +504,20 @@ impl Discovery {
                     continue;
                 }
                 _ = self.replication.limits_changed.notified() => {
-                    limits = Limits::read(dir);
+                    let updated = Limits::read(dir);
+                    revised = updated != limits;
+                    limits = updated;
                 }
                 _ = config.tick() => {
                     let updated = Limits::read(dir);
                     if updated == limits { continue; }
                     if let Err(error) = &updated { eprintln!("owc: {error}; no roles enabled"); }
+                    revised = true;
                     limits = updated;
                 }
                 Some(updated) = countries.next() => {
                     if country == updated { continue; }
+                    revised = true;
                     country = updated;
                 }
                 _ = sleep_until(refresh) => {
@@ -527,6 +537,9 @@ impl Discovery {
             }
             self.replication.changed.notify_one();
             *self.own.lock().unwrap() = own.clone();
+            if revised {
+                self.replication.revise_report();
+            }
             if events.is_joined() {
                 events
                     .broadcast_neighbors(contribution::encode(&own).into())
