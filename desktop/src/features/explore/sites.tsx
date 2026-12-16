@@ -36,12 +36,11 @@ function Result({ term, search, selected, open }: SitesProps) {
   const site = useRead(siteSql(term));
   const centre = String(site.data?.rows[0]?.[0] ?? "");
   return (
-    <>
-      <Status query={site} label="Site" />
+    <Status query={site} label="Site">
       {site.isSuccess && (centre
         ? <Graph key={centre} centre={centre} selected={selected} open={open} />
         : <Suggestions term={term} search={search} />)}
-    </>
+    </Status>
   );
 }
 

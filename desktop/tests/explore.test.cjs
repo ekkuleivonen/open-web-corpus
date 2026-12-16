@@ -75,10 +75,14 @@ test("a captured tag, attributes and JSON strings are text and the actual nested
   const img = render("dom", [1, "element", "img", 1, '{"src":"https://bad.test/","onerror":"run()"}', null]);
   const text = render("dom", [2, "text", null, 2, null, "<script>run()</script>"]);
   const item = render("json", [8, "string", '["reviews",null,null]', "[4,2]", null, '"<iframe>"']);
-  assert.match(img, /&lt;img&gt;/);
-  assert.match(text, /&lt;script&gt;/);
-  assert.match(item, /\[2\].*&lt;iframe&gt;/);
-  assert.doesNotMatch(img + text + item, /<(img|script|iframe)\b| onerror=/);
+  const { JSDOM } = require("jsdom");
+  const tree = JSDOM.fragment(img + text + item);
+  assert.equal(tree.querySelector("button").textContent, '<img src="https://bad.test/" onerror="run()">');
+  assert.equal(tree.querySelector("img, script, iframe, a, [src], [href], [onerror]"), null);
+  assert.match(tree.textContent, /<script>run\(\)<\/script>.*\[2\].*<iframe>/);
+  assert.match(render("dom", [1, "element", "img", 1, null, null]), /Large attributes omitted/);
+  const long = JSDOM.fragment(render("dom", [2, "text", null, 2, null, "ä".repeat(2047) + "🌊!"]));
+  assert.equal(long.textContent, "text " + "ä".repeat(2047) + "🌊…");
 });
 
 test("opening a draft cancels the earlier run and never attaches its late answer or starts the new SQL", async () => {

@@ -27,7 +27,9 @@ async function explore(t, answers) {
   const control = { sql: async (query) => {
     calls.push(query);
     if (!answers.has(query)) throw Error(`Unexpected SQL: ${query}`);
-    return { rows: answers.get(query), coverage: "Indexed" };
+    const result = answers.get(query);
+    if (result instanceof Error) throw result;
+    return Array.isArray(result) ? { rows: result, coverage: "Indexed" } : result;
   } };
   let menu;
   let pathname = "/explore";
@@ -134,4 +136,18 @@ test("moving through rows keeps the column window even when the next rows are sh
   assert.match(ui.pane().textContent, /shorter/);
   await ui.click("Previous");
   assert.equal(ui.button("row 0").getAttribute("aria-pressed"), "false");
+});
+
+test("only matching coverage is inherited; a partial branch and a failed child remain visible", async (t) => {
+  const answers = lookup("html");
+  answers.set(sql.branchSql(site, site, "/products/", 0), {
+    rows: [[null, url], ["old/", null]], coverage: "97 of 100 archived captures", indexingUncertain: true,
+  });
+  answers.set(sql.branchSql(site, site, "/products/old/", 0), Error("Missing holder"));
+  const ui = await explore(t, answers);
+  assert.equal(ui.pane().textContent.match(/Indexed/g).length, 1);
+  for (const name of [`Open pages on ${site}`, site, "products/", "old/"]) await ui.click(name);
+  assert.equal(ui.pane().textContent.match(/Indexed/g).length, 1);
+  assert.match(ui.pane().textContent, /97 of 100 archived captures.*Missing holder.*Try again/);
+  assert.doesNotMatch(ui.pane().textContent, /No pages/);
 });

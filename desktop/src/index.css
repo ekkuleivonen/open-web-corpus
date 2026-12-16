@@ -50,6 +50,10 @@
     --color-sidebar-foreground: var(--sidebar-foreground);
     --color-sidebar-muted-foreground: var(--sidebar-muted-foreground);
     --color-sidebar-row-hover: var(--sidebar-row-hover);
+    --color-tag: light-dark(#834267, #dba1c1);
+    --color-attribute: light-dark(#855419, #e0b47d);
+    --color-string: light-dark(#21665e, #90cdc0);
+    --color-number: light-dark(#365e99, #a0c3f4);
     --color-selected: var(--selected);
 }
 
