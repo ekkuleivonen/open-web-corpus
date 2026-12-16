@@ -146,7 +146,8 @@ test("only the default route redirects to Network; explicit destinations keep th
     "@/features/peer/peer-screen": {}, "@/features/query/query-screen": {}, "./shell": {},
   })("@/app/router").router;
   assert.throws(routes.find((r) => r.path === "/").beforeLoad, /\/network/);
-  const { destinationFor } = loader({})("@/app/navigation");
+  const { destinationFor, destinations } = loader({})("@/app/navigation");
+  assert.deepEqual(destinations.map((item) => item.label), ["Network", "Explore", "Query", "Crawls", "My fleet", "Logs"]);
   for (const [index, name] of ["query", "crawls", "peer", "logs", "explore", "network"].entries()) {
     const destination = destinationFor(`go-${name}`);
     assert.equal(destination.key, String(index + 1));

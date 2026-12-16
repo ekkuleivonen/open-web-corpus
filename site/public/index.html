@@ -35,28 +35,13 @@
       --font-mono: ui-monospace, "SF Mono", "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace;
 
       --bg: #000000;
-      --panel: #0a0a0a;
-      --table-header: #0d0d0d;
       --fg: #f5f5f5;
       --muted: #8a8a8e;
       --dim: #525257;
       --border: rgba(255, 255, 255, 0.11);
       --border-soft: rgba(255, 255, 255, 0.07);
-      --hover: rgba(255, 255, 255, 0.05);
       --active: rgba(255, 255, 255, 0.08);
       --tag-bg: rgba(255, 255, 255, 0.05);
-
-      --success: #10b981;
-      --success-fg: #34d399;
-      --warning: #f59e0b;
-      --warning-fg: #fbbf24;
-      --info: #3b82f6;
-      --info-fg: #60a5fa;
-    }
-
-    @keyframes owc-row-in {
-      from { opacity: 0; transform: translateY(3px); }
-      to { opacity: 1; transform: translateY(0); }
     }
 
     *, *::before, *::after {
@@ -474,379 +459,6 @@
       outline-offset: 2px;
     }
 
-    .window-shell {
-      position: relative;
-      z-index: 2;
-      max-width: 1020px;
-      margin: 0 auto;
-      border-radius: 12px;
-      border: 1px solid rgba(255, 255, 255, 0.13);
-      background: #050505;
-      box-shadow:
-        inset 0 1px 0 rgba(255, 255, 255, 0.07),
-        0 0 0 1px rgba(0, 0, 0, 0.8),
-        0 -24px 90px -40px rgba(255, 255, 255, 0.12),
-        0 30px 90px rgba(0, 0, 0, 0.9);
-      overflow: hidden;
-    }
-
-    .window-shell::before {
-      content: "";
-      position: absolute;
-      top: 0;
-      left: 12%;
-      right: 12%;
-      height: 1px;
-      background: linear-gradient(90deg, rgba(255, 255, 255, 0), rgba(255, 255, 255, 0.22), rgba(255, 255, 255, 0));
-      pointer-events: none;
-      z-index: 3;
-    }
-
-    .app-layout {
-      display: grid;
-      grid-template-columns: 196px minmax(0, 1fr) 212px;
-      min-height: 456px;
-    }
-
-    .sidebar {
-      border-right: 1px solid var(--border);
-      background: var(--bg);
-      display: flex;
-      flex-direction: column;
-      padding: 12px 8px;
-    }
-
-    .sidebar-brand {
-      height: 30px;
-      padding: 0 10px;
-      display: flex;
-      align-items: center;
-      margin-bottom: 8px;
-    }
-
-    .sidebar-brand svg {
-      height: 11px;
-      width: auto;
-      color: var(--fg);
-    }
-
-    .net-pill {
-      height: 28px;
-      padding: 0 10px;
-      margin-bottom: 12px;
-      border-radius: 7px;
-      border: 1px solid var(--border-soft);
-      background: rgba(255, 255, 255, 0.025);
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      font-size: 12px;
-      color: var(--fg);
-    }
-
-    .net-pill span:last-child {
-      font-size: 10px;
-      color: var(--dim);
-    }
-
-    .side-nav {
-      list-style: none;
-      margin: 0;
-      padding: 0;
-      display: grid;
-      gap: 2px;
-    }
-
-    .side-btn {
-      width: 100%;
-      height: 28px;
-      padding: 0 10px;
-      border: 0;
-      border-radius: 7px;
-      background: transparent;
-      color: var(--muted);
-      font-family: var(--font-sans);
-      font-size: 12.5px;
-      font-weight: 500;
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      cursor: pointer;
-      text-align: left;
-      transition: background 0.1s ease, color 0.1s ease;
-    }
-
-    .side-btn:hover {
-      background: var(--hover);
-      color: var(--fg);
-    }
-
-    .side-btn[aria-current="page"] {
-      background: var(--active);
-      color: var(--fg);
-    }
-
-    .side-btn svg {
-      width: 14px;
-      height: 14px;
-      flex-shrink: 0;
-      opacity: 0.8;
-    }
-
-    .center-pane {
-      display: flex;
-      flex-direction: column;
-      min-width: 0;
-      background: var(--bg);
-    }
-
-    .screen-head {
-      height: 46px;
-      padding: 0 14px;
-      border-bottom: 1px solid var(--border);
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 12px;
-    }
-
-    .screen-title {
-      font-size: 12.5px;
-      font-weight: 600;
-      line-height: 1.2;
-    }
-
-    .screen-sub {
-      font-size: 11px;
-      color: var(--muted);
-      line-height: 1.2;
-      margin-top: 2px;
-    }
-
-    .run-btn {
-      height: 26px;
-      padding: 0 10px;
-      border-radius: 7px;
-      border: 1px solid #f5f5f5;
-      background: #f5f5f5;
-      color: #0a0a0a;
-      font-family: var(--font-sans);
-      font-size: 12px;
-      font-weight: 550;
-      display: inline-flex;
-      align-items: center;
-      gap: 5px;
-      cursor: pointer;
-    }
-
-    .run-btn kbd {
-      font-family: var(--font-sans);
-      font-size: 10.5px;
-      font-weight: 400;
-      opacity: 0.55;
-    }
-
-    .sql-box {
-      padding: 12px 14px;
-      border-bottom: 1px solid var(--border);
-      background: var(--panel);
-      font-family: var(--font-mono);
-      font-size: 12px;
-      line-height: 1.58;
-      font-variant-numeric: tabular-nums;
-      overflow-x: auto;
-      margin: 0;
-    }
-
-    .sql-box .kw { color: var(--fg); font-weight: 600; }
-    .sql-box .str { color: var(--success-fg); }
-    .sql-box .num { color: var(--warning-fg); }
-    .sql-box .op { color: var(--muted); }
-
-    .table-area {
-      flex: 1;
-      overflow-x: auto;
-      background: var(--bg);
-    }
-
-    table {
-      width: 100%;
-      border-collapse: separate;
-      border-spacing: 0;
-      font-size: 11.5px;
-    }
-
-    th {
-      height: 26px;
-      padding: 0 12px;
-      text-align: left;
-      font-size: 10.5px;
-      font-weight: 500;
-      color: var(--muted);
-      background: var(--table-header);
-      border-bottom: 1px solid var(--border);
-      white-space: nowrap;
-    }
-
-    td {
-      height: 30px;
-      padding: 5px 12px;
-      border-bottom: 1px solid var(--border-soft);
-      white-space: nowrap;
-      vertical-align: middle;
-    }
-
-    tbody tr:hover td {
-      background: var(--hover);
-    }
-
-    tbody tr.arrival {
-      animation: owc-row-in 220ms ease-out both;
-    }
-
-    th.num, td.num {
-      text-align: right;
-      font-family: var(--font-mono);
-      font-variant-numeric: tabular-nums;
-    }
-
-    td.mono {
-      font-family: var(--font-mono);
-      font-variant-numeric: tabular-nums;
-    }
-
-    td.muted {
-      color: var(--muted);
-    }
-
-    .inspector {
-      border-left: 1px solid var(--border);
-      background: var(--panel);
-      padding: 10px 8px;
-      display: flex;
-      flex-direction: column;
-      gap: 14px;
-    }
-
-    .insp-heading {
-      padding: 0 8px 4px;
-      font-size: 10.5px;
-      font-weight: 500;
-      color: var(--dim);
-    }
-
-    .tbl-list {
-      list-style: none;
-      margin: 0;
-      padding: 0;
-      display: grid;
-      gap: 1px;
-    }
-
-    .tbl-btn {
-      width: 100%;
-      height: 26px;
-      padding: 0 8px;
-      border: 0;
-      border-radius: 6px;
-      background: transparent;
-      color: var(--muted);
-      font-family: var(--font-mono);
-      font-size: 11.5px;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      cursor: pointer;
-      transition: background 0.1s ease, color 0.1s ease;
-    }
-
-    .tbl-btn:hover {
-      background: var(--hover);
-      color: var(--fg);
-    }
-
-    .tbl-btn[aria-pressed="true"] {
-      background: var(--active);
-      color: var(--fg);
-    }
-
-    .tbl-cols {
-      font-family: var(--font-sans);
-      font-size: 10.5px;
-      font-variant-numeric: tabular-nums;
-      color: var(--dim);
-    }
-
-    .tag {
-      display: inline-flex;
-      align-items: center;
-      border-radius: 4px;
-      border: 1px solid var(--border);
-      background: var(--tag-bg);
-      padding: 0 5px;
-      font-size: 10px;
-      line-height: 1.6;
-      color: var(--muted);
-      margin-left: 6px;
-    }
-
-    .state {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      font-size: 11.5px;
-    }
-
-    .dot {
-      width: 6px;
-      height: 6px;
-      border-radius: 999px;
-      flex-shrink: 0;
-    }
-
-    .dot-ok { background: var(--success); }
-    .dot-warn { background: var(--warning); }
-    .dot-info { background: var(--info); }
-    .dot-idle { background: var(--dim); }
-
-    .status-bar {
-      height: 26px;
-      padding: 0 12px;
-      border-top: 1px solid var(--border);
-      background: var(--bg);
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      font-size: 10.5px;
-      color: var(--muted);
-      font-variant-numeric: tabular-nums;
-      overflow-x: auto;
-      white-space: nowrap;
-    }
-
-    .status-div {
-      width: 1px;
-      height: 9px;
-      background: var(--border);
-      flex-shrink: 0;
-    }
-
-    .status-right {
-      margin-left: auto;
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-    }
-
-    @media (max-width: 1024px) {
-      .app-layout {
-        grid-template-columns: 176px minmax(0, 1fr);
-      }
-      .inspector {
-        display: none;
-      }
-    }
-
     @media (max-width: 720px) {
       .reading section, footer {
         grid-template-columns: 1fr;
@@ -857,34 +469,16 @@
       .hero {
         padding: 56px 0 40px;
       }
-      .app-layout {
-        grid-template-columns: minmax(0, 1fr);
-        min-height: 360px;
-      }
-      .sidebar {
-        border-right: 0;
-        border-bottom: 1px solid var(--border);
-        flex-direction: row;
-        align-items: center;
-        gap: 8px;
-        padding: 8px 10px;
-        overflow-x: auto;
-      }
-      .sidebar-brand, .net-pill {
-        display: none;
-      }
-      .side-nav {
-        display: flex;
-        gap: 4px;
-      }
-      .side-btn {
-        width: auto;
-      }
       .cta-cli {
         max-width: calc(100vw - 32px);
       }
     }
   </style>
+  <link rel="stylesheet" href="preview/site-graph.css">
+  <link rel="stylesheet" href="preview/preview.css">
+  <link rel="license" href="preview/licences.txt">
+  <script defer src="preview/assets.js"></script>
+  <script defer src="preview/preview.js"></script>
 </head>
 <body>
   <main>
@@ -969,77 +563,27 @@
         </div>
       </section>
 
-      <div class="window-shell" aria-label="Open Web Corpus desktop app preview">
-        <div class="app-layout">
-          <aside class="sidebar">
-            <div class="sidebar-brand">
-              <svg viewBox="82 -1510 4951 1530" fill="currentColor" aria-hidden="true">
-                <path d="M792.0 20Q591.0 20 430.5 -69.0Q270.0 -158 176.0 -329.0Q82.0 -500 82.0 -744Q82.0 -990 176.0 -1161.0Q270.0 -1332 430.5 -1421.0Q591.0 -1510 792.0 -1510Q992.0 -1510 1152.5 -1421.0Q1313.0 -1332 1406.5 -1161.0Q1500.0 -990 1500.0 -744Q1500.0 -499 1406.5 -328.0Q1313.0 -157 1152.5 -68.5Q992.0 20 792.0 20ZM792.0 -290Q900.0 -290 978.0 -342.0Q1056.0 -394 1098.0 -495.5Q1140.0 -597 1140.0 -744Q1140.0 -892 1098.0 -994.0Q1056.0 -1096 978.0 -1148.0Q900.0 -1200 792.0 -1200Q683.0 -1200 605.0 -1147.5Q527.0 -1095 485.0 -993.5Q443.0 -892 443.0 -744Q443.0 -597 485.0 -496.0Q527.0 -395 605.0 -342.5Q683.0 -290 792.0 -290ZM1946.08 0 1548.08 -1490H1939.08L2086.08 -831Q2108.08 -731 2125.58 -614.5Q2143.08 -498 2160.08 -381.5Q2177.08 -265 2194.08 -161H2128.08Q2148.08 -265 2166.08 -381.5Q2184.08 -498 2204.08 -614.5Q2224.08 -731 2248.08 -831L2406.08 -1490H2765.08L2922.08 -831Q2946.08 -731 2966.08 -614.5Q2986.08 -498 3004.58 -381.5Q3023.08 -265 3042.08 -161H2975.08Q2993.08 -265 3009.58 -381.5Q3026.08 -498 3044.58 -614.5Q3063.08 -731 3084.08 -831L3231.08 -1490H3622.08L3224.08 0H2824.08L2650.08 -688Q2615.08 -829 2592.58 -993.5Q2570.08 -1158 2540.08 -1320H2630.08Q2596.08 -1160 2577.08 -997.0Q2558.08 -834 2521.08 -688L2347.08 0ZM4374.16 20Q4173.16 20 4013.66 -69.0Q3854.16 -158 3761.66 -329.0Q3669.16 -500 3669.16 -744Q3669.16 -990 3762.66 -1161.0Q3856.16 -1332 4016.16 -1421.0Q4176.16 -1510 4374.16 -1510Q4507.16 -1510 4620.16 -1473.5Q4733.16 -1437 4820.16 -1367.0Q4907.16 -1297 4961.66 -1195.5Q5016.16 -1094 5032.16 -964H4675.16Q4666.16 -1019 4642.16 -1062.5Q4618.16 -1106 4580.66 -1137.0Q4543.16 -1168 4493.16 -1184.0Q4443.16 -1200 4383.16 -1200Q4274.16 -1200 4194.66 -1146.0Q4115.16 -1092 4072.66 -990.5Q4030.16 -889 4030.16 -744Q4030.16 -595 4073.66 -493.5Q4117.16 -392 4195.66 -341.0Q4274.16 -290 4381.16 -290Q4441.16 -290 4491.16 -306.0Q4541.16 -322 4579.16 -353.0Q4617.16 -384 4642.16 -427.5Q4667.16 -471 4676.16 -526H5033.16Q5023.16 -426 4976.16 -329.5Q4929.16 -233 4845.66 -153.5Q4762.16 -74 4644.16 -27.0Q4526.16 20 4374.16 20Z"/>
-              </svg>
-            </div>
-            <div class="net-pill">
-              <span>main</span>
-              <span>▾</span>
-            </div>
-            <ul class="side-nav">
-              <li>
-                <button type="button" class="side-btn" data-screen="query" aria-current="page">
-                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M5 6l2 2-2 2M8.5 10H11"/></svg>
-                  <span>Query</span>
-                </button>
-              </li>
-              <li>
-                <button type="button" class="side-btn" data-screen="peers">
-                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="6" y="2" width="4" height="3.5" rx="1"/><rect x="2" y="10.5" width="4" height="3.5" rx="1"/><rect x="10" y="10.5" width="4" height="3.5" rx="1"/><path d="M8 5.5V8M4 10.5V8h8v2.5"/></svg>
-                  <span>Peer</span>
-                </button>
-              </li>
-            </ul>
-          </aside>
-
-          <div class="center-pane">
-            <div class="screen-head">
-              <div>
-                <div class="screen-title" id="screenTitle">Query</div>
-                <div class="screen-sub" id="screenSub">Read-only SQL over the pages this peer holds</div>
+      <div id="try-owc">
+        <div class="mini" aria-label="Try Open Web Corpus with example sites" role="region">
+          <div class="workbench">
+            <aside class="sidenav">
+              <div class="wordmark">
+                <svg viewBox="82 -1510 4951 1530" fill="currentColor" aria-hidden="true">
+                  <path d="M792.0 20Q591.0 20 430.5 -69.0Q270.0 -158 176.0 -329.0Q82.0 -500 82.0 -744Q82.0 -990 176.0 -1161.0Q270.0 -1332 430.5 -1421.0Q591.0 -1510 792.0 -1510Q992.0 -1510 1152.5 -1421.0Q1313.0 -1332 1406.5 -1161.0Q1500.0 -990 1500.0 -744Q1500.0 -499 1406.5 -328.0Q1313.0 -157 1152.5 -68.5Q992.0 20 792.0 20ZM792.0 -290Q900.0 -290 978.0 -342.0Q1056.0 -394 1098.0 -495.5Q1140.0 -597 1140.0 -744Q1140.0 -892 1098.0 -994.0Q1056.0 -1096 978.0 -1148.0Q900.0 -1200 792.0 -1200Q683.0 -1200 605.0 -1147.5Q527.0 -1095 485.0 -993.5Q443.0 -892 443.0 -744Q443.0 -597 485.0 -496.0Q527.0 -395 605.0 -342.5Q683.0 -290 792.0 -290ZM1946.08 0 1548.08 -1490H1939.08L2086.08 -831Q2108.08 -731 2125.58 -614.5Q2143.08 -498 2160.08 -381.5Q2177.08 -265 2194.08 -161H2128.08Q2148.08 -265 2166.08 -381.5Q2184.08 -498 2204.08 -614.5Q2224.08 -731 2248.08 -831L2406.08 -1490H2765.08L2922.08 -831Q2946.08 -731 2966.08 -614.5Q2986.08 -498 3004.58 -381.5Q3023.08 -265 3042.08 -161H2975.08Q2993.08 -265 3009.58 -381.5Q3026.08 -498 3044.58 -614.5Q3063.08 -731 3084.08 -831L3231.08 -1490H3622.08L3224.08 0H2824.08L2650.08 -688Q2615.08 -829 2592.58 -993.5Q2570.08 -1158 2540.08 -1320H2630.08Q2596.08 -1160 2577.08 -997.0Q2558.08 -834 2521.08 -688L2347.08 0ZM4374.16 20Q4173.16 20 4013.66 -69.0Q3854.16 -158 3761.66 -329.0Q3669.16 -500 3669.16 -744Q3669.16 -990 3762.66 -1161.0Q3856.16 -1332 4016.16 -1421.0Q4176.16 -1510 4374.16 -1510Q4507.16 -1510 4620.16 -1473.5Q4733.16 -1437 4820.16 -1367.0Q4907.16 -1297 4961.66 -1195.5Q5016.16 -1094 5032.16 -964H4675.16Q4666.16 -1019 4642.16 -1062.5Q4618.16 -1106 4580.66 -1137.0Q4543.16 -1168 4493.16 -1184.0Q4443.16 -1200 4383.16 -1200Q4274.16 -1200 4194.66 -1146.0Q4115.16 -1092 4072.66 -990.5Q4030.16 -889 4030.16 -744Q4030.16 -595 4073.66 -493.5Q4117.16 -392 4195.66 -341.0Q4274.16 -290 4381.16 -290Q4441.16 -290 4491.16 -306.0Q4541.16 -322 4579.16 -353.0Q4617.16 -384 4642.16 -427.5Q4667.16 -471 4676.16 -526H5033.16Q5023.16 -426 4976.16 -329.5Q4929.16 -233 4845.66 -153.5Q4762.16 -74 4644.16 -27.0Q4526.16 20 4374.16 20Z"/>
+                </svg>
               </div>
-              <button type="button" class="run-btn" id="actionBtn">Run <kbd>⌘↩</kbd></button>
+              <div class="computer">This computer</div>
+              <nav id="switch" aria-label="Preview workspaces"></nav>
+            </aside>
+            <div class="workspace">
+              <div class="heading">
+                <div id="title"></div>
+                <div class="tools" id="actions"></div>
+              </div>
+              <div id="workspace"></div>
             </div>
-            <pre class="sql-box" id="sqlBox"></pre>
-            <div class="table-area" id="tableArea"></div>
           </div>
-
-          <aside class="inspector" aria-label="Corpus tables">
-            <div>
-              <div class="insp-heading">Corpus</div>
-              <ul class="tbl-list">
-                <li><button type="button" class="tbl-btn" data-table="hosts" aria-pressed="true"><span>hosts</span><span class="tbl-cols">8</span></button></li>
-                <li><button type="button" class="tbl-btn" data-table="pages" aria-pressed="false"><span>pages</span><span class="tbl-cols">7</span></button></li>
-                <li><button type="button" class="tbl-btn" data-table="captures" aria-pressed="false"><span>captures</span><span class="tbl-cols">19</span></button></li>
-                <li><button type="button" class="tbl-btn" data-table="documents" aria-pressed="false"><span>documents</span><span class="tbl-cols">3</span></button></li>
-              </ul>
-            </div>
-            <div>
-              <div class="insp-heading">Parsed</div>
-              <ul class="tbl-list">
-                <li><button type="button" class="tbl-btn" data-table="dom" aria-pressed="false"><span>dom</span><span class="tbl-cols">15</span></button></li>
-                <li><button type="button" class="tbl-btn" data-table="links" aria-pressed="false"><span>links</span><span class="tbl-cols">7</span></button></li>
-                <li><button type="button" class="tbl-btn" data-table="json" aria-pressed="false"><span>json</span><span class="tbl-cols">9</span></button></li>
-              </ul>
-            </div>
-          </aside>
-        </div>
-
-        <div class="status-bar">
-          <span class="state"><span class="dot dot-ok"></span>Peer running</span>
-          <span class="status-div"></span>
-          <span>main</span>
-          <span class="status-div"></span>
-          <span>2 crawls running</span>
-          <span class="status-right">
-            <span class="dot dot-warn"></span>
-            <span>Sample data</span>
-          </span>
+          <div class="foot"><span class="led"></span>Peer running<i></i>Northern Atlas<i></i>2 crawls running</div>
         </div>
       </div>
     </div>
@@ -1731,163 +1275,8 @@
         }
       }
 
-      const tableViews = {
-        hosts: {
-          sql: '<span class="kw">SELECT</span> site<span class="op">,</span> host<span class="op">,</span> pages<span class="op">,</span> last_observed_at\n<span class="kw">FROM</span> hosts\n<span class="kw">ORDER BY</span> pages <span class="kw">DESC</span>\n<span class="kw">LIMIT</span> <span class="num">4</span><span class="op">;</span>',
-          cols: ["site", "host", "pages", "last_observed_at"],
-          numCols: [2],
-          rows: [
-            ["gov.uk", "www.gov.uk", "610,033", "2026-12-06 03:40"],
-            ["ycombinator.com", "news.ycombinator.com", "150,000", "2026-12-01 22:31"],
-            ["python.org", "docs.python.org", "48,210", "2026-12-04 09:12"],
-            ["ietf.org", "datatracker.ietf.org", "31,840", "2026-12-05 14:05"]
-          ]
-        },
-        pages: {
-          sql: '<span class="kw">SELECT</span> url<span class="op">,</span> capture_id<span class="op">,</span> observed_at<span class="op">,</span> last_attempt_http_status\n<span class="kw">FROM</span> pages\n<span class="kw">WHERE</span> site <span class="op">=</span> <span class="str">\'northharbor.example\'</span>\n<span class="kw">ORDER BY</span> url<span class="op">;</span>',
-          cols: ["url", "capture_id", "observed_at", "last_attempt_http_status"],
-          numCols: [3],
-          rows: [
-            ["https://northharbor.example/schedule", "a91d4c08", "2026-11-18 08:13", "200"],
-            ["https://northharbor.example/storage", "7e2b91f4", "2026-11-18 08:14", "200"],
-            ["https://northharbor.example/tariffs", "c4f8a1e2", "2026-11-18 08:12", "403"]
-          ]
-        },
-        captures: {
-          sql: '<span class="kw">SELECT</span> capture_id<span class="op">,</span> url<span class="op">,</span> http_status<span class="op">,</span> flagged<span class="op">,</span> flags\n<span class="kw">FROM</span> captures\n<span class="kw">WHERE</span> url <span class="op">=</span> <span class="str">\'https://northharbor.example/tariffs\'</span>\n<span class="kw">ORDER BY</span> observed_at<span class="op">;</span>',
-          cols: ["capture_id", "url", "http_status", "flagged", "flags"],
-          numCols: [2],
-          rows: [
-            ["c4f8a1e2", "https://northharbor.example/tariffs", "200", "false", "[]"],
-            ["9b12d07f", "https://northharbor.example/tariffs", "403", "true", '["http_error","blocked"]']
-          ]
-        },
-        documents: {
-          sql: '<span class="kw">SELECT</span> c<span class="op">.</span>url<span class="op">,</span> c<span class="op">.</span>format<span class="op">,</span> d<span class="op">.</span>parse_error\n<span class="kw">FROM</span> documents d\n<span class="kw">JOIN</span> captures c <span class="kw">USING</span> <span class="op">(</span>capture_id<span class="op">)</span>\n<span class="kw">WHERE</span> d<span class="op">.</span>parse_error <span class="kw">IS NOT NULL</span><span class="op">;</span>',
-          cols: ["url", "format", "parse_error"],
-          numCols: [],
-          rows: [
-            ["https://archive.example/export.csv", "csv", "document_malformed"],
-            ["https://bigfeed.example/sitemap.xml", "xml", "parse_memory_exceeded"]
-          ]
-        },
-        dom: {
-          sql: '<span class="kw">SELECT</span> p<span class="op">.</span>url<span class="op">,</span> d<span class="op">.</span>node_index<span class="op">,</span> d<span class="op">.</span>name<span class="op">,</span> d<span class="op">.</span>text\n<span class="kw">FROM</span> dom d\n<span class="kw">JOIN</span> pages p <span class="kw">USING</span> <span class="op">(</span>capture_id<span class="op">)</span>\n<span class="kw">WHERE</span> p<span class="op">.</span>site <span class="op">=</span> <span class="str">\'northharbor.example\'</span> <span class="kw">AND</span> d<span class="op">.</span>name <span class="op">=</span> <span class="str">\'h2\'</span><span class="op">;</span>',
-          cols: ["url", "node_index", "name", "text"],
-          numCols: [1],
-          rows: [
-            ["https://northharbor.example/storage", "12", "h2", "Cold storage per pallet: EUR 38 / week"],
-            ["https://northharbor.example/tariffs", "12", "h2", "Standard 20ft container: EUR 145"]
-          ]
-        },
-        links: {
-          sql: '<span class="kw">SELECT</span> raw_href<span class="op">,</span> anchor_text<span class="op">,</span> target_host\n<span class="kw">FROM</span> links\n<span class="kw">WHERE</span> capture_id <span class="op">=</span> <span class="str">\'c4f8a1e2\'</span>\n<span class="kw">ORDER BY</span> node_index<span class="op">;</span>',
-          cols: ["raw_href", "anchor_text", "target_host"],
-          numCols: [],
-          rows: [
-            ["/schedule#winter", "Winter berth schedule", "northharbor.example"],
-            ["/storage", "Cold storage rates", "northharbor.example"],
-            ["https://portauthority.example/notices", "Port notices", "portauthority.example"]
-          ]
-        },
-        json: {
-          sql: '<span class="kw">SELECT</span> path<span class="op">,</span> kind<span class="op">,</span> raw\n<span class="kw">FROM</span> json\n<span class="kw">WHERE</span> capture_id <span class="op">=</span> <span class="str">\'c4f8a1e2\'</span>\n<span class="kw">ORDER BY</span> value_index<span class="op">;</span>',
-          cols: ["path", "kind", "raw"],
-          numCols: [],
-          rows: [
-            ['["name"]', "string", '"20ft container"'],
-            ['["price"]', "number", "145"],
-            ['["currency"]', "string", '"EUR"']
-          ]
-        }
-      };
-
-      const screenTitle = document.getElementById("screenTitle");
-      const screenSub = document.getElementById("screenSub");
-      const actionBtn = document.getElementById("actionBtn");
-      const sqlBox = document.getElementById("sqlBox");
-      const tableArea = document.getElementById("tableArea");
-      const sideButtons = Array.from(document.querySelectorAll("[data-screen]"));
-      const tableButtons = Array.from(document.querySelectorAll("[data-table]"));
-
-      let activeScreen = "query";
-      let activeTable = "hosts";
-
-      function esc(str) {
-        return String(str)
-          .replace(/&/g, "&amp;")
-          .replace(/</g, "&lt;")
-          .replace(/>/g, "&gt;");
-      }
-
-      function renderTable(cols, rows, numCols) {
-        const head = "<thead><tr>" + cols.map(function (c, i) {
-          return "<th" + (numCols.indexOf(i) !== -1 ? ' class="num"' : "") + ">" + esc(c) + "</th>";
-        }).join("") + "</tr></thead>";
-
-        const body = "<tbody>" + rows.map(function (row, idx) {
-          return '<tr class="arrival" style="animation-delay:' + (idx * 18) + 'ms;">' + row.map(function (cell, i) {
-            const isNum = numCols.indexOf(i) !== -1;
-            const isDate = cell.indexOf("2026-") === 0;
-            const cls = isNum ? ' class="num"' : (isDate ? ' class="mono muted"' : ' class="mono"');
-            return "<td" + cls + ">" + esc(cell) + "</td>";
-          }).join("") + "</tr>";
-        }).join("") + "</tbody>";
-
-        return "<table>" + head + body + "</table>";
-      }
-
-      function renderScreen() {
-        sideButtons.forEach(function (btn) {
-          if (btn.getAttribute("data-screen") === activeScreen) {
-            btn.setAttribute("aria-current", "page");
-          } else {
-            btn.removeAttribute("aria-current");
-          }
-        });
-
-        tableButtons.forEach(function (btn) {
-          btn.setAttribute("aria-pressed", String(activeScreen === "query" && btn.getAttribute("data-table") === activeTable));
-        });
-
-        if (activeScreen === "query") {
-          const v = tableViews[activeTable];
-          screenTitle.textContent = "Query";
-          screenSub.textContent = "Read-only SQL over the pages this peer holds";
-          actionBtn.style.display = "inline-flex";
-          sqlBox.style.display = "block";
-          sqlBox.innerHTML = v.sql;
-          tableArea.innerHTML = renderTable(v.cols, v.rows, v.numCols);
-        } else {
-          screenTitle.textContent = "Peer";
-          screenSub.textContent = "This computer's peer in main";
-          actionBtn.style.display = "none";
-          sqlBox.style.display = "none";
-          tableArea.innerHTML =
-            '<table><thead><tr><th>Peer</th><th>State</th><th class="num">Crawls running</th><th>Doing</th></tr></thead><tbody>' +
-            '<tr class="arrival"><td class="mono">p_7f3a…c91e<span class="tag">this computer</span></td><td><span class="state"><span class="dot dot-ok"></span>running</span></td><td class="num">2</td><td class="muted">crawling www.gov.uk and docs.python.org</td></tr>' +
-            '</tbody></table>';
-        }
-      }
-
-      sideButtons.forEach(function (btn) {
-        btn.addEventListener("click", function () {
-          activeScreen = btn.getAttribute("data-screen");
-          renderScreen();
-        });
-      });
-
-      tableButtons.forEach(function (btn) {
-        btn.addEventListener("click", function () {
-          activeScreen = "query";
-          activeTable = btn.getAttribute("data-table");
-          renderScreen();
-        });
-      });
-
-      actionBtn.addEventListener("click", function () {
+      stage.addEventListener("preview-query", function () {
         if (!reducedMotion) spawnDistributedQuery();
-        renderScreen();
       });
 
       const downloadWrap = document.getElementById("downloadWrap");
@@ -1972,8 +1361,6 @@
           }
         });
       }
-
-      renderScreen();
     })();
   </script>
 </body>
