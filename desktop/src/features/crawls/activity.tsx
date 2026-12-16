@@ -44,7 +44,7 @@ function Chart({ data, selected, select, label }: {
               {ticks.map((value) => <span key={value}>{formatNumber(value)}</span>)}
             </div>
             <div className="h-14 cursor-crosshair touch-pan-y" onPointerMove={point}
-              onPointerDown={(event) => { range.current?.focus({ preventScroll: true }); point(event); }}>
+              onPointerDown={(event) => { event.preventDefault(); range.current?.focus({ preventScroll: true }); point(event); }}>
               <svg className="size-full overflow-visible" role="img" aria-label={`${name}: 0 to ${formatNumber(top)}`}>
                 {ticks.map((value) => <line key={value} x2="100%" y1={`${y(value)}%`} y2={`${y(value)}%`} className="stroke-border" />)}
                 <line x1={`${x(selected)}%`} x2={`${x(selected)}%`} y2="100%" className="stroke-muted-foreground" strokeDasharray="2 2" />
