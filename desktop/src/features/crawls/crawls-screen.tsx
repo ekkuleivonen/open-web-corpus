@@ -3,8 +3,9 @@ import { Plus } from "lucide-react";
 import { createContext, type ReactNode, useContext, useEffect, useState } from "react";
 import { openNewCrawl } from "@/app/session";
 import { type Column, DataTable } from "@/components/data-table";
-import { EmptyState, Inspector, Screen } from "@/components/layout/screen";
-import { Button } from "@/components/ui/button";
+import { EmptyState, Inspector, InspectorButton, Screen } from "@/components/layout/screen";
+import { Button, RefreshButton } from "@/components/ui/button";
+import { Select } from "@/components/ui/select";
 import { Input } from "@/components/ui/input";
 import { Kbd } from "@/components/ui/kbd";
 import { useStatus } from "@/features/peer/queries";
@@ -13,7 +14,8 @@ import { copyText, shortcut, showContextMenu } from "@/lib/native";
 import { formatNumber } from "@/lib/text";
 import { CrawlDetails, CrawlStatus, duration } from "./details";
 import { useKnownPeers } from "@/features/peer/fleet";
-import { PeerNames, Timestamp } from "./display";
+import { Timestamp } from "@/components/timestamp";
+import { PeerNames } from "./display";
 import { changeHistory, type Crawl, type History, initialHistory, type SortKey, statuses } from "./history";
 import { historyQuery, useRequests } from "./queries";
 
@@ -42,6 +44,7 @@ export function CrawlsScreen() {
 
 function Crawls({ peer, scope }: { peer: PeerStatus; scope: Scope }) {
   const { history, setHistory, selected, select } = useContext(View)!;
+  const [open, show] = useState(true);
   const [search, setSearch] = useState(history.pattern);
   const requests = useRequests(scope);
   const query = useQuery(historyQuery(scope, peer.fleetId, history, requests.length > 0 || peer.activeCrawls > 0));
@@ -68,7 +71,7 @@ function Crawls({ peer, scope }: { peer: PeerStatus; scope: Scope }) {
 
   function column(key: SortKey, header: string, cell: Column<Crawl>["cell"], align?: "right"): Column<Crawl> {
     return {
-      key, header, cell, align,
+      key, header, cell, align, fill: key === "pattern",
       sort: {
         direction: sort?.key !== key ? undefined : sort.descending ? "descending" : "ascending",
         toggle: () => change({ sort: { key, descending: sort?.key === key && !sort.descending } }),
@@ -76,7 +79,7 @@ function Crawls({ peer, scope }: { peer: PeerStatus; scope: Scope }) {
     };
   }
   const columns = [
-    column("pattern", "Pattern", (row) => <span className="block max-w-32 truncate font-mono xl:max-w-52" title={row.pattern}>{row.pattern}</span>),
+    column("pattern", "Pattern", (row) => <span className="block min-w-32 truncate font-mono" title={row.pattern}>{row.pattern}</span>),
     column("status", "Status", (row) => <CrawlStatus status={row.status} />),
     column("saved", "Saved", (row) => formatNumber(row.saved), "right"),
     column("indexed", "Indexed", (row) => formatNumber(row.indexed), "right"),
@@ -90,20 +93,19 @@ function Crawls({ peer, scope }: { peer: PeerStatus; scope: Scope }) {
       subtitle={sort ? "Last known progress" : "Active first, then newest"}
       actions={
         <>
-          <Button variant="outline" size="sm" disabled={query.isFetching} onClick={() => void query.refetch()}>Refresh</Button>
+          {crawl && <InspectorButton label="crawl details" open={open} toggle={() => show(!open)} />}
+          <RefreshButton busy={query.isFetching} onClick={() => void query.refetch()} />
           <Button size="sm" onClick={openNewCrawl}><Plus />New crawl<Kbd>{shortcut("N")}</Kbd></Button>
         </>
       }
-      inspector={
-        <Inspector>
-          {crawl ? (
-            <CrawlDetails key={crawl.id} crawl={crawl} scope={scope} peer={peer} now={now} stale={!current || query.isError} />
-          ) : <EmptyState>Select a crawl to inspect its progress and captures.</EmptyState>}
+      inspector={crawl &&
+        <Inspector open={open}>
+          <CrawlDetails key={crawl.id} crawl={crawl} scope={scope} peer={peer} now={now} stale={!current || query.isError} />
         </Inspector>
       }
     >
       <div className="flex flex-wrap items-center gap-2 border-b px-3 py-2 text-xs">
-        <div role="group" aria-label="Crawl starters" className="flex shrink-0 rounded-lg border bg-muted p-0.5">
+        <div role="group" aria-label="Crawl starters" className="flex shrink-0 rounded-md border bg-accent p-0.5">
           {[false, true].map((mine) => (
             <button key={String(mine)} aria-pressed={history.mine === mine} onClick={() => change({ mine })}
               className="rounded-md px-2 py-1 text-muted-foreground aria-pressed:bg-panel aria-pressed:font-medium aria-pressed:text-foreground aria-pressed:shadow-sm">
@@ -113,11 +115,10 @@ function Crawls({ peer, scope }: { peer: PeerStatus; scope: Scope }) {
         </div>
         <Input type="search" aria-label="Search patterns" placeholder="Search patterns" className="h-7 min-w-28 flex-1 text-xs"
           value={search} onChange={(event) => setSearch(event.target.value)} />
-        <select aria-label="Status" value={history.status} onChange={(event) => change({ status: event.target.value })}
-          className="h-7 rounded-lg border border-input bg-popover px-2">
+        <Select aria-label="Status" value={history.status} onChange={(event) => change({ status: event.target.value })}>
           <option value="">All statuses</option>
           {statuses.map((status) => <option key={status}>{status}</option>)}
-        </select>
+        </Select>
       </div>
       {requests.map((request) => <ActiveRequest key={request.id} {...request} />)}
       {query.isError && <p role="alert" className="border-b p-3 text-xs text-destructive-foreground select-text">
@@ -128,7 +129,7 @@ function Crawls({ peer, scope }: { peer: PeerStatus; scope: Scope }) {
       </p>}
       {rows.length > 0 ? (
         <DataTable label="Crawls" rememberWidthsAs="crawls" rows={rows} columns={columns} rowKey={(row) => row.id}
-          selectedKey={crawl?.id} onSelect={select}
+          selectedKey={crawl?.id} onSelect={(row) => { select(row); show(true); }}
           onContextMenu={(row) => void showContextMenu([
             { label: "Copy pattern", action: () => copyText(row.pattern) },
             { label: "Copy crawl ID", action: () => copyText(row.id) },

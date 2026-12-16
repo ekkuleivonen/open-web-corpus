@@ -1,8 +1,10 @@
 import type { ReactNode } from "react";
+import { PanelRightClose, PanelRightOpen } from "lucide-react";
+import { Button } from "@/components/ui/button";
 import { cn } from "cn";
 import { ResizeHandle, useResizableSize } from "./resizable";
 
-const INSPECTOR_WIDTH = { initial: 288, min: 220, max: 520 };
+const INSPECTOR_WIDTH = { initial: 300, min: 264, max: 520 };
 
 type ScreenProps = {
   title: string;
@@ -26,7 +28,7 @@ export function Screen({ title, subtitle, actions, inspector, children }: Screen
             </p>
           )}
         </div>
-        {actions && <div className="ml-auto flex items-center gap-1.5">{actions}</div>}
+        {actions && <div className="ml-auto flex items-center gap-2">{actions}</div>}
       </header>
       <div className="flex min-h-0 flex-1">
         <div className="flex min-w-0 flex-1 flex-col">{children}</div>
@@ -36,10 +38,16 @@ export function Screen({ title, subtitle, actions, inspector, children }: Screen
   );
 }
 
-export function Inspector({ children }: { children: ReactNode }) {
+export function InspectorButton({ label, open, toggle }: { label: string; open: boolean; toggle: () => void }) {
+  const action = `${open ? "Hide" : "Show"} ${label}`;
+  const Icon = open ? PanelRightClose : PanelRightOpen;
+  return <Button variant="outline" size="icon-sm" aria-label={action} title={action} aria-expanded={open} onClick={toggle}><Icon /></Button>;
+}
+
+export function Inspector({ children, open }: { children: ReactNode; open: boolean }) {
   const { size: width, resize, commit, reset } = useResizableSize("inspector", INSPECTOR_WIDTH);
   return (
-    <aside style={{ width }} className="relative flex shrink-0 flex-col border-l bg-panel">
+    <aside hidden={!open} style={{ width }} className="relative flex max-w-[55%] shrink-0 flex-col border-l bg-panel">
       <ResizeHandle edge="left" size={width} onResize={resize} onCommit={commit} onReset={reset} label="Resize details" />
       <div className="flex min-h-0 flex-1 flex-col overflow-auto">{children}</div>
     </aside>
@@ -57,11 +65,11 @@ export function InspectorSection({ title, children }: { title?: string; children
 
 export function PropertyList({ rows }: { rows: [string, ReactNode][] }) {
   return (
-    <dl className="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1.5 text-xs">
+    <dl className="grid grid-cols-[fit-content(42%)_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-xs">
       {rows.map(([label, value]) => (
         <div key={label} className="contents">
-          <dt className="text-muted-foreground">{label}</dt>
-          <dd className="min-w-0 font-mono break-all whitespace-pre-line select-text">{value}</dd>
+          <dt className="wrap-anywhere text-muted-foreground">{label}</dt>
+          <dd className="min-w-0 font-mono wrap-anywhere whitespace-pre-line select-text">{value}</dd>
         </div>
       ))}
     </dl>

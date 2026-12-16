@@ -2,7 +2,8 @@ import { useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { count, formatNumber } from "@/lib/text";
 import type { activity } from "./captures";
-import { axisTime, intervalLabel, PeerId } from "./display";
+import { axisTime, intervalLabel } from "@/components/timestamp";
+import { PeerId } from "./display";
 
 type Activity = ReturnType<typeof activity>;
 

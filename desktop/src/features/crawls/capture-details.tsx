@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import type { Scope } from "@/lib/control";
 import { formatNumber } from "@/lib/text";
 import { CrawlActivity } from "./activity";
-import { Timestamp } from "./display";
+import { Timestamp } from "@/components/timestamp";
 import type { Crawl } from "./history";
 import { activityQuery, previewQuery } from "./queries";
 import { outcomes, previewSize, type CaptureFilters, capturesSql } from "./captures";

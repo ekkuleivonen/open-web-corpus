@@ -107,7 +107,7 @@ export function Invitations({ status, newFleet = false }: { status: NetworkStatu
           }
         }}
       >
-        <DialogContent className="max-h-[calc(100vh-4rem)] overflow-y-auto text-sm" showCloseButton={!busy}>
+        <DialogContent className="text-sm" showCloseButton={!busy}>
           <DialogHeader>
             <DialogTitle>{dialog === "invite" ? "Invite someone" : "Add another computer"}</DialogTitle>
             <DialogDescription>

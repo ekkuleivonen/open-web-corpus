@@ -158,18 +158,19 @@ test("summary refreshes reuse historical activity and switching crawl or network
   }
 });
 
+const timeDisplay = loader({})("@/components/timestamp");
 const display = load("display", { "@/lib/native": {} });
 
 test("local crawl times keep exact capture precision and distinguish intervals across midnight", () => {
   const at = new Date(2026, 11, 15, 14, 34, 12, 123);
   const value = at.toISOString().replace(".123Z", ".123456789Z");
-  const time = (props) => renderToStaticMarkup(createElement(display.Timestamp, { value, ...props }));
-  assert.match(time(), />15 Dec 2026, 14:34:12 [^<]+<\/time>/);
+  const time = (props) => renderToStaticMarkup(createElement(timeDisplay.Timestamp, { value, ...props }));
+  assert.match(time(), />15 Dec 2026, 14:34:12\s[^<]+<\/time>/);
   assert.match(time({ short: true }), /title="15 Dec 2026, 14:34:12.123456789 /);
   assert.match(time({ now: at.getTime() + 1000 }), />just now</);
-  assert.match(display.intervalLabel(at.getTime(), 1).text, /14:34:12\.123.*14:34:12\.124/);
+  assert.match(timeDisplay.intervalLabel(at.getTime(), 1).text, /14:34:12\.123.*14:34:12\.124/);
   const midnight = new Date(2026, 11, 16).getTime();
-  assert.match(display.intervalLabel(midnight - 1000, 2000).text, /15 Dec 2026.*23:59:59.*16 Dec 2026.*00:00:01/);
+  assert.match(timeDisplay.intervalLabel(midnight - 1000, 2000).text, /15 Dec 2026.*23:59:59.*16 Dec 2026.*00:00:01/);
 });
 
 test("both activity lines share one selected interval and only peers in this fleet get a badge", () => {

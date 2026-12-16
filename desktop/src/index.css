@@ -50,13 +50,13 @@
     --color-sidebar-foreground: var(--sidebar-foreground);
     --color-sidebar-muted-foreground: var(--sidebar-muted-foreground);
     --color-sidebar-row-hover: var(--sidebar-row-hover);
-    --color-sidebar-row-active: var(--sidebar-row-active);
+    --color-selected: var(--selected);
 }
 
 :root {
     color-scheme: light;
     --radius: 0.5rem;
-    --control-radius: 0.5rem;
+    --control-radius: 5px;
     --background: var(--color-zinc-25);
     --foreground: var(--color-zinc-900);
     --card: var(--color-white);
@@ -68,7 +68,7 @@
     --secondary: var(--color-zinc-50);
     --secondary-foreground: var(--color-zinc-800);
     --muted: var(--color-zinc-50);
-    --muted-foreground: var(--color-zinc-500);
+    --muted-foreground: #66666c;
     --accent: var(--color-zinc-100);
     --accent-foreground: var(--color-zinc-900);
     --destructive: var(--color-red-500);
@@ -81,18 +81,18 @@
     --warning-foreground: var(--color-amber-700);
     --border: var(--color-zinc-200);
     --input: var(--color-zinc-300);
-    --ring: var(--color-zinc-400);
+    --ring: var(--color-zinc-600);
     --panel: var(--color-white);
     --table-header: var(--color-zinc-50);
-    --sidebar: var(--color-zinc-50);
+    --sidebar: #f8f8f8;
     --sidebar-foreground: var(--foreground);
     --sidebar-muted-foreground: var(--muted-foreground);
-    --sidebar-row-hover: var(--color-zinc-25);
-    --sidebar-row-active: var(--color-white);
+    --sidebar-row-hover: var(--accent);
+    --selected: #e9e9ea;
 
     @variant dark {
         color-scheme: dark;
-        --background: #000;
+        --background: #0c0c0c;
         --foreground: var(--color-neutral-100);
         --card: color-mix(in srgb, var(--color-neutral-950) 97%, var(--color-white));
         --card-foreground: var(--color-neutral-100);
@@ -100,7 +100,7 @@
         --popover-foreground: var(--color-neutral-100);
         --primary: var(--color-neutral-100);
         --primary-foreground: var(--color-neutral-950);
-        --ring: var(--color-neutral-500);
+        --ring: var(--color-neutral-300);
         --secondary: --alpha(var(--color-white) / 3%);
         --secondary-foreground: var(--color-neutral-100);
         --muted: --alpha(var(--color-white) / 3%);
@@ -113,13 +113,13 @@
         --success-foreground: var(--color-emerald-400);
         --warning-foreground: var(--color-amber-400);
         --border: --alpha(var(--color-white) / 11%);
-        --input: --alpha(var(--color-white) / 13%);
-        --panel: #0a0a0a;
-        --table-header: #0d0d0d;
-        --sidebar: #000;
+        --input: #414141;
+        --panel: #161616;
+        --table-header: #141414;
+        --sidebar: #121212;
         --sidebar-muted-foreground: #a3a3a3;
         --sidebar-row-hover: --alpha(var(--color-white) / 8%);
-        --sidebar-row-active: --alpha(var(--color-white) / 7%);
+        --selected: #303030;
     }
 }
 
@@ -146,10 +146,16 @@
 
 @layer base {
     * {
-        @apply border-border outline-ring/50;
+        @apply border-border outline-ring;
     }
     body {
-        @apply cursor-default bg-background font-sans text-[13px] text-foreground antialiased select-none;
+        @apply cursor-default bg-background font-sans text-[13px] text-foreground antialiased tabular-nums select-none;
+    }
+    :is(button, a, select, summary, [tabindex="0"]):focus-visible {
+        @apply outline-2 -outline-offset-2;
+    }
+    input {
+        @apply accent-primary;
     }
     input,
     textarea,

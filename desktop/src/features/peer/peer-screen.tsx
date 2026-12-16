@@ -3,7 +3,7 @@ import { Copy } from "lucide-react";
 import { useContext, useState } from "react";
 import { EmptyState, InspectorSection, PropertyList, Screen } from "@/components/layout/screen";
 import { Button } from "@/components/ui/button";
-import { Timestamp } from "@/features/crawls/display";
+import { Timestamp } from "@/components/timestamp";
 import { Invitations } from "@/features/network/invitations";
 import {
   control,

@@ -9,7 +9,8 @@ import { copyText } from "@/lib/native";
 import { formatNumber } from "@/lib/text";
 import type { Crawl, Status } from "./history";
 import { CaptureDetails } from "./capture-details";
-import { PeerId, Timestamp } from "./display";
+import { PeerId } from "./display";
+import { Timestamp } from "@/components/timestamp";
 
 const phases: Record<Status, [Tone, string]> = {
   crawling: ["info", "Following matching links. The crawl may finish below its limit."],

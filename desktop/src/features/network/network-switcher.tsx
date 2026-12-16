@@ -1,4 +1,4 @@
-import { ChevronsUpDown, Unplug } from "lucide-react";
+import { ChevronDown, Unplug } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -23,7 +23,7 @@ export function NetworkSwitcher() {
             <span className="block truncate">{selected.ssh ?? "This computer"}</span>
             {selected.data && <span className="block truncate text-xs text-muted-foreground">{selected.data}</span>}
           </span>
-          <ChevronsUpDown className="text-muted-foreground" />
+          <ChevronDown className="text-muted-foreground" />
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="max-w-sm min-w-52">
