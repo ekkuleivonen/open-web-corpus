@@ -8,7 +8,6 @@ const layoutWidth = 560;
 const centreX = layoutWidth / 2;
 const halfTarget = 22;
 const drift = 2;
-const countWidth = 30;
 const arrowSpace = 12;
 
 function clamp(x: number, margin: number, size: number) {
@@ -17,12 +16,15 @@ function clamp(x: number, margin: number, size: number) {
 
 export function siteLayout(sources: number[], width: number, height: number, arrive: boolean) {
   const scale = width / layoutWidth;
-  const compact = width < 540;
+  const compact = width < 540 || height < 350;
+  const short = height < 420;
+  const countWidth = short ? 24 : 30;
+  const innerRing = short ? 0.86 : 0.73;
   const spread = !arrive ? 1 : width < 660 ? 0.86 : 0.68;
   const peak = Math.max(1, ...sources);
   const points: SitePoint[] = [0, ...sources].map((count, i) => {
     const angle = -2.25 + 2 * Math.PI * (i - 1) / Math.max(1, sources.length);
-    const distance = !i ? 0 : sources.length < 5 ? 0.72 : i % 2 ? 1 : 0.73;
+    const distance = !i ? 0 : sources.length < 5 ? 0.72 : i % 2 ? 1 : innerRing;
     const dx = (centreX - 55) * distance * Math.cos(angle);
     const dy = (height / 2 - 53) * distance * Math.sin(angle);
     const radius = i ? 6 + (compact ? 9 : 13) * Math.sqrt(count / peak) : compact ? 36 : 46;
