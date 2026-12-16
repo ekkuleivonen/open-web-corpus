@@ -1,6 +1,7 @@
 import * as React from "react"
 import { cva, type VariantProps } from "class-variance-authority"
 import { cn } from "cn"
+import { RefreshCw } from "lucide-react"
 import { Slot } from "radix-ui"
 
 const buttonVariants = cva(
@@ -15,11 +16,12 @@ const buttonVariants = cva(
         "destructive-outline":
           "border-destructive/35 bg-transparent text-destructive-foreground hover:border-destructive/60 hover:bg-destructive/12",
         outline:
-          "border-input bg-popover text-foreground shadow-xs/5 not-dark:bg-clip-padding not-disabled:not-active:before:shadow-[0_1px_--theme(--color-black/4%)] hover:bg-accent/50 active:shadow-none dark:bg-input/32 dark:not-disabled:before:shadow-[0_-1px_--theme(--color-white/2%)] dark:not-disabled:not-active:before:shadow-[0_-1px_--theme(--color-white/6%)] dark:hover:bg-input/64",
+          "border-input bg-popover text-foreground shadow-xs/5 not-dark:bg-clip-padding not-disabled:not-active:before:shadow-[0_1px_--theme(--color-black/4%)] hover:bg-accent active:shadow-none",
         secondary:
           "border-transparent bg-secondary text-secondary-foreground hover:bg-secondary/90 active:bg-secondary/80",
+        segment: "border-transparent text-muted-foreground hover:text-foreground aria-pressed:bg-panel dark:aria-pressed:bg-selected aria-pressed:text-foreground aria-pressed:shadow-xs",
         ghost: "border-transparent text-foreground hover:bg-accent",
-        link: "border-transparent text-primary underline-offset-4 hover:underline",
+        link: "border-transparent text-primary underline decoration-muted-foreground/60 underline-offset-4 hover:decoration-current",
       },
       size: {
         default: "h-8 px-[calc(--spacing(3)-1px)]",
@@ -62,4 +64,10 @@ function Button({
   )
 }
 
-export { Button, buttonVariants }
+function RefreshButton({ busy, onClick, children = "Refresh" }: {
+  busy: boolean; onClick: () => void; children?: React.ReactNode
+}) {
+  return <Button size="sm" variant="outline" disabled={busy} onClick={onClick}><RefreshCw />{children}</Button>
+}
+
+export { Button, buttonVariants, RefreshButton }

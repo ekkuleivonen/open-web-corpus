@@ -62,7 +62,7 @@ export function ResultsTable({ result }: { result: QueryResult }) {
         </span>
         {exportError && <span className="ml-3 truncate text-destructive-foreground">{exportError}</span>}
         {result.rows.length > 0 && (
-          <span className="ml-auto flex gap-1">
+          <span className="ml-auto flex gap-2">
             <Button variant="ghost" size="xs" onClick={copyAll} title="Copy all rows, tab separated">
               <Copy />
               {copied ? "Copied" : "Copy"}
@@ -79,7 +79,7 @@ export function ResultsTable({ result }: { result: QueryResult }) {
           </span>
         )}
       </div>
-      <p className="shrink-0 border-b px-4 py-1 text-xs text-muted-foreground">
+      <p role="status" className={`shrink-0 border-b px-4 py-1 text-[11px] ${result.indexingUncertain || result.incompleteSummaries ? "text-warning-foreground" : "text-muted-foreground"}`}>
         {result.coverage}
       </p>
       {result.rows.length === 0 ? (

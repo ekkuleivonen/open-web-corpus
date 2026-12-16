@@ -4,10 +4,11 @@ const { JSDOM } = require("jsdom");
 const { act, createElement } = require("react");
 const loader = require("./loader.cjs");
 
-async function explore(t, answers) {
+async function explore(t, answers, prepare) {
   const { window } = new JSDOM("<main></main>");
   global.window = window;
   global.document = window.document;
+  prepare?.(window);
   global.IS_REACT_ACT_ENVIRONMENT = true;
   const { createRoot } = require("react-dom/client");
   const { notifyManager, QueryClient, QueryClientProvider } = require("@tanstack/react-query");
@@ -27,7 +28,9 @@ async function explore(t, answers) {
   const control = { sql: async (query) => {
     calls.push(query);
     if (!answers.has(query)) throw Error(`Unexpected SQL: ${query}`);
-    return { rows: answers.get(query), coverage: "Indexed" };
+    const result = answers.get(query);
+    if (result instanceof Error) throw result;
+    return Array.isArray(result) ? { rows: result, coverage: "Indexed" } : result;
   } };
   let menu;
   let pathname = "/explore";
@@ -43,7 +46,7 @@ async function explore(t, answers) {
   };
   const load = loader(imports);
   imports["./session"] = imports["@/app/session"] = load("@/app/session");
-  for (const file of ["sql", "reads", "sites", "pages", "elements"]) imports[`./${file}`] = load(`@/features/explore/${file}`);
+  for (const file of ["sql", "reads", "site-layout", "site-graph", "sites", "pages", "elements"]) imports[`./${file}`] = load(`@/features/explore/${file}`);
   const { ExploreScreen } = load("@/features/explore/explore-screen");
   const { MenuCommands } = load("@/app/menu-commands");
   function render(to) {
@@ -134,4 +137,97 @@ test("moving through rows keeps the column window even when the next rows are sh
   assert.match(ui.pane().textContent, /shorter/);
   await ui.click("Previous");
   assert.equal(ui.button("row 0").getAttribute("aria-pressed"), "false");
+});
+
+test("only matching coverage is inherited; a partial branch and a failed child remain visible", async (t) => {
+  const answers = lookup("html");
+  answers.set(sql.branchSql(site, site, "/products/", 0), {
+    rows: [[null, url], ["old/", null]], coverage: "97 of 100 archived captures", indexingUncertain: true,
+  });
+  answers.set(sql.branchSql(site, site, "/products/old/", 0), Error("Missing holder"));
+  const ui = await explore(t, answers);
+  assert.equal(ui.pane().textContent.match(/Indexed/g).length, 1);
+  for (const name of [`Open pages on ${site}`, site, "products/", "old/"]) await ui.click(name);
+  assert.equal(ui.pane().textContent.match(/Indexed/g).length, 1);
+  assert.match(ui.pane().textContent, /97 of 100 archived captures.*Missing holder.*Try again/);
+  assert.doesNotMatch(ui.pane().textContent, /No pages/);
+});
+
+test("dragging, focus, resizing and motion are local; only opening Pages reads again and stops the graph", async (t) => {
+  let resize, frame;
+  const motion = { matches: false, addEventListener(_, change) { this.change = change; }, removeEventListener() {} };
+  const ui = await explore(t, lookup("html"), (window) => {
+    Object.defineProperty(document, "hidden", { value: false });
+    window.matchMedia = () => motion;
+    window.requestAnimationFrame = (draw) => { frame = draw; return 1; };
+    window.cancelAnimationFrame = () => { frame = null; };
+    window.ResizeObserver = class {
+      constructor(fn) { resize = fn; }
+      observe() {}
+      disconnect() {}
+    };
+    window.IntersectionObserver = class {
+      constructor(fn) { this.show = fn; }
+      observe(group) {
+        Object.defineProperties(group, { clientWidth: { value: 886, writable: true }, clientHeight: { value: 500 } });
+        this.show([{ isIntersecting: true }]);
+      }
+      disconnect() {}
+    };
+  });
+  const node = ui.button(`Open pages on ${site}`);
+  const initial = node.style.transform;
+  frame(performance.now() + 100);
+  assert.notEqual(node.style.transform, initial);
+  await act(async () => node.focus());
+  const held = node.style.transform;
+  frame(performance.now() + 200);
+  assert.equal(node.style.transform, held);
+  assert.match(ui.pane().textContent, /Linked from 2 URLs/);
+  const arrow = ui.pane().querySelector("line");
+  const sources = arrow.parentElement.querySelector("text");
+  assert.equal(arrow.getAttribute("marker-end"), "url(#active)");
+  assert.equal(sources.textContent, "2");
+  function position() {
+    const [x, y, x1, y1, x2, y2] = [sources.getAttribute("x"), sources.getAttribute("y"),
+      ...["x1", "y1", "x2", "y2"].map((attr) => arrow.getAttribute(attr))].map(Number);
+    assert.ok((x - x1) * (x - x2) < 0);
+    assert.ok(Math.abs((x - x1) * (y2 - y1) - (y - y1) * (x2 - x1)) < 0.001);
+    return x;
+  }
+  const beforeResize = position();
+  motion.matches = true;
+  motion.change();
+  assert.equal(frame, null);
+  node.parentElement.clientWidth = 550;
+  resize();
+  assert.notEqual(node.style.transform, held);
+  assert.notEqual(position(), beforeResize);
+  node.setPointerCapture = () => {};
+  const pointer = (type, x) => act(async () => node.dispatchEvent(new window.MouseEvent(type, { bubbles: true, clientX: x, detail: 1 })));
+  await pointer("pointerdown", 100);
+  const start = node.style.transform;
+  const beforeDrag = position();
+  await pointer("pointermove", 170);
+  assert.notEqual(node.style.transform, start);
+  assert.notEqual(position(), beforeDrag);
+  await pointer("pointerup", 170);
+  await pointer("click", 170);
+  assert.deepEqual(ui.calls, [sql.siteSql("www.north.test"), sql.linkedSitesSql("north.test")]);
+  motion.matches = false;
+  motion.change();
+  assert.ok(frame);
+  await ui.click(`Open pages on ${site}`);
+  assert.equal(frame, null);
+  assert.equal(ui.calls.at(-1), sql.hostsSql(site, 0));
+});
+
+test("a missing holder for links does not prevent opening the centre's pages", async (t) => {
+  const answers = lookup("html");
+  answers.set(sql.linkedSitesSql("north.test"), Error("Missing holder"));
+  answers.set(sql.hostsSql("north.test", 0), [["north.test"]]);
+  const ui = await explore(t, answers);
+  await ui.click("Open pages on north.test");
+  assert.equal(ui.button("north.test").getAttribute("aria-expanded"), "false");
+  assert.equal(ui.calls.length, 3);
 });

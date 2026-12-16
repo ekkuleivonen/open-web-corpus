@@ -1,8 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { type Column, DataTable } from "@/components/data-table";
-import { EmptyState, Inspector, InspectorSection, PropertyList, Screen } from "@/components/layout/screen";
-import { Button } from "@/components/ui/button";
+import { EmptyState, Inspector, InspectorButton, InspectorSection, PropertyList, Screen } from "@/components/layout/screen";
+import { Button, RefreshButton } from "@/components/ui/button";
+import { Timestamp } from "@/components/timestamp";
 import { Input } from "@/components/ui/input";
 import { useStatus } from "@/features/peer/queries";
 import type { LogEntry } from "@/lib/control";
@@ -10,8 +11,12 @@ import { logsQuery } from "./queries";
 import { copyText, showContextMenu } from "@/lib/native";
 import { useSelection } from "@/lib/use-selection";
 
+function label(key: string) {
+  return key.replaceAll("_", " ").replace(/^./, (letter) => letter.toUpperCase()).replace(/ ms$/, " (ms)");
+}
+
 const columns: Column<LogEntry>[] = [
-  { key: "time", header: "Time (UTC)", className: "font-mono tabular-nums", cell: ({ fields }) => fields.time.slice(11, 23) },
+  { key: "time", header: "Time", cell: ({ fields }) => <Timestamp value={fields.time} short exact /> },
   { key: "what", header: "What happened", cell: ({ fields }) => fields.what.replaceAll("_", " ") },
   {
     key: "took",
@@ -23,7 +28,8 @@ const columns: Column<LogEntry>[] = [
   {
     key: "details",
     header: "Details",
-    className: "max-w-[30ch] text-muted-foreground",
+    fill: true,
+    className: "font-mono text-muted-foreground",
     cell: ({ fields }) => String(fields.error ?? fields.problem ?? fields.address ?? fields.site ?? fields.peer ?? fields.reach ?? ""),
   },
 ];
@@ -36,6 +42,7 @@ export function LogsScreen() {
 }
 
 function Logs({ generation, network, computer }: { generation: number; network: string; computer: string }) {
+  const [open, show] = useState(true);
   const [filter, setFilter] = useState("");
   const [paused, setPaused] = useState(false);
   const logs = useQuery(logsQuery(generation, paused));
@@ -51,23 +58,27 @@ function Logs({ generation, network, computer }: { generation: number; network: 
       actions={
         <>
           <Input type="search" className="h-7 w-40 text-xs" aria-label="Filter recent entries" placeholder="Filter recent entries" value={filter} onChange={(event) => setFilter(event.target.value)} />
-          <Button size="sm" variant="outline" disabled={logs.isFetching} onClick={() => void logs.refetch()}>Refresh</Button>
+          <RefreshButton busy={logs.isFetching} onClick={() => void logs.refetch()} />
           <Button size="sm" variant="outline" onClick={() => setPaused(!paused)}>{paused ? "Resume" : "Pause"}</Button>
+          {selected && <InspectorButton label="entry" open={open} toggle={() => show(!open)} />}
         </>
       }
-      inspector={
-        <Inspector>
-          {selected ? (
-            <InspectorSection title="Entry">
-              <PropertyList rows={Object.entries(selected.fields).map(([key, value]) => [key, String(value)])} />
-            </InspectorSection>
-          ) : <EmptyState>No entry selected</EmptyState>}
+      inspector={selected &&
+        <Inspector open={open}>
+          <InspectorSection title="Entry">
+            <PropertyList rows={Object.entries(selected.fields).map(([key, value]) => [label(key),
+              key === "time" ? <Timestamp value={String(value)} exact /> : String(value)])} />
+            <details className="mt-3 border-t pt-3 text-xs">
+              <summary>Raw entry</summary>
+              <pre className="mt-2 wrap-anywhere whitespace-pre-wrap select-text">{JSON.stringify(selected.fields, null, 2)}</pre>
+            </details>
+          </InspectorSection>
         </Inspector>
       }
     >
       {logs.isError ? (
         <EmptyState>Could not read the logs: {String(logs.error)}</EmptyState>
-      ) : logs.isPending ? null : rows.length === 0 ? (
+      ) : logs.isPending ? <EmptyState>Reading recent entries…</EmptyState> : rows.length === 0 ? (
         <EmptyState>{entries.length ? "No recent entries match this filter." : "This peer has not written anything yet."}</EmptyState>
       ) : (
         <DataTable
@@ -77,7 +88,7 @@ function Logs({ generation, network, computer }: { generation: number; network: 
           rows={rows}
           rowKey={(entry) => entry.id}
           selectedKey={selectedKey}
-          onSelect={select}
+          onSelect={(row) => { select(row); show(true); }}
           onContextMenu={({ fields }) => void showContextMenu([{ label: "Copy entry", action: () => copyText(JSON.stringify(fields)) }])}
         />
       )}

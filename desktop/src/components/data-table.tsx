@@ -10,6 +10,7 @@ export type Column<T> = {
   cell: (row: T) => ReactNode;
   align?: "right";
   className?: string;
+  fill?: boolean;
 };
 
 type DataTableProps<T> = {
@@ -44,6 +45,7 @@ export function DataTable<T>({
   const { widths, update, commit, replace } = useColumnWidths(rememberWidthsAs ?? null);
   const fixed = columns.every((column) => widths[column.key] !== undefined);
   const total = columns.reduce((sum, column) => sum + (widths[column.key] ?? 0), 0);
+  const filler = fixed || !columns.some((column) => column.fill);
   const selectedIndex = rows.findIndex((row) => rowKey(row) === selectedKey);
 
   useEffect(() => {
@@ -94,7 +96,7 @@ export function DataTable<T>({
   }
 
   return (
-    <div className="group/table min-h-0 flex-1 overflow-auto outline-none" tabIndex={0} onKeyDown={handleKey}>
+    <div className="min-h-0 flex-1 overflow-auto focus-visible:outline-2 focus-visible:-outline-offset-2" tabIndex={0} onKeyDown={handleKey}>
       <table
         role="grid"
         aria-label={label}
@@ -121,7 +123,7 @@ export function DataTable<T>({
                 }}
                 className={cn(
                   "relative h-7 truncate border-b text-left text-[11px] font-medium whitespace-nowrap text-muted-foreground",
-                  column.sort ? "px-1.5 first:pl-3" : "px-3",
+                  column.sort ? "px-1.5 first:pl-3 last:pr-3" : "px-3",
                   column.align === "right" && "text-right",
                 )}
               >
@@ -141,7 +143,7 @@ export function DataTable<T>({
                 />
               </th>
             ))}
-            <th aria-hidden className={cn("border-b", !fixed && "w-full")} />
+            {filler && <th aria-hidden className={cn("border-b", !fixed && "w-full")} />}
           </tr>
         </thead>
         <tbody ref={body}>
@@ -164,7 +166,7 @@ export function DataTable<T>({
                 className={cn(
                   "h-8 hover:bg-foreground/4",
                   animateArrival && "animate-[owc-row-in_240ms_ease-out_both] motion-reduce:animate-none",
-                  "aria-selected:bg-foreground/7 group-focus-within/table:aria-selected:bg-foreground/12",
+                  "aria-selected:bg-selected",
                 )}
               >
                 {columns.map((column) => (
@@ -172,15 +174,16 @@ export function DataTable<T>({
                     key={column.key}
                     className={cn(
                       "truncate border-b py-1.5 whitespace-nowrap",
-                      column.sort ? "px-1.5 first:pl-3" : "px-3",
+                      column.sort ? "px-1.5 first:pl-3 last:pr-3" : "px-3",
                       column.align === "right" && "text-right font-mono tabular-nums",
+                      !fixed && column.fill && "w-full min-w-36 max-w-0",
                       column.className,
                     )}
                   >
                     {column.cell(row)}
                   </td>
                 ))}
-                <td aria-hidden className="border-b" />
+                {filler && <td aria-hidden className="border-b" />}
               </tr>
             );
           })}

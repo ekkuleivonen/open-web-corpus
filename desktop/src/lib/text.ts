@@ -6,12 +6,6 @@ export function formatNumber(value: number) {
   return numberFormat.format(value);
 }
 
-export function formatTime(millis: number) {
-  const time = new Date(millis);
-  const pad = (part: number) => String(part).padStart(2, "0");
-  return `${time.getFullYear()}-${pad(time.getMonth() + 1)}-${pad(time.getDate())} ${pad(time.getHours())}:${pad(time.getMinutes())}`;
-}
-
 export function count(value: number, one: string, many = `${one}s`) {
   return `${formatNumber(value)} ${value === 1 ? one : many}`;
 }
@@ -19,7 +13,7 @@ export function count(value: number, one: string, many = `${one}s`) {
 export function amount(field: keyof Amounts, n: number | null) {
   if (n == null) return "Unknown";
   if (field === "cpu_millicores") {
-    const cores = n > 0 && n < 1 ? "<0.001" : formatNumber(n / 1000);
+    const cores = n > 0 && n < 1 ? "<0.001" : formatNumber(n >= 10_000 ? Math.round(n / 100) / 10 : n / 1000);
     return `${cores} ${n === 1000 ? "core" : "cores"}`;
   }
   const scale = Math.min(6, Math.max(0, Math.floor(Math.log2(n || 1) / 10)));

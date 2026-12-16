@@ -158,21 +158,24 @@ test("summary refreshes reuse historical activity and switching crawl or network
   }
 });
 
+const timeDisplay = loader({})("@/components/timestamp");
 const display = load("display", { "@/lib/native": {} });
 
 test("local crawl times keep exact capture precision and distinguish intervals across midnight", () => {
   const at = new Date(2026, 11, 15, 14, 34, 12, 123);
   const value = at.toISOString().replace(".123Z", ".123456789Z");
-  const time = (props) => renderToStaticMarkup(createElement(display.Timestamp, { value, ...props }));
-  assert.match(time(), />15 Dec 2026, 14:34:12 [^<]+<\/time>/);
+  const time = (props) => renderToStaticMarkup(createElement(timeDisplay.Timestamp, { value, ...props }));
+  assert.match(time(), />15 Dec 2026, 14:34:12\s[^<]+<\/time>/);
   assert.match(time({ short: true }), /title="15 Dec 2026, 14:34:12.123456789 /);
+  assert.match(time({ short: true }), />15 Dec, 14:34\s[^<]+<\/time>/);
+  assert.match(time({ exact: true, short: true }), />14:34:12\.123456789\s[^<]+<\/time>/);
   assert.match(time({ now: at.getTime() + 1000 }), />just now</);
-  assert.match(display.intervalLabel(at.getTime(), 1).text, /14:34:12\.123.*14:34:12\.124/);
+  assert.match(timeDisplay.intervalLabel(at.getTime(), 1).text, /14:34:12\.123.*14:34:12\.124/);
   const midnight = new Date(2026, 11, 16).getTime();
-  assert.match(display.intervalLabel(midnight - 1000, 2000).text, /15 Dec 2026.*23:59:59.*16 Dec 2026.*00:00:01/);
+  assert.match(timeDisplay.intervalLabel(midnight - 1000, 2000).text, /15 Dec 2026.*23:59:59.*16 Dec 2026.*00:00:01/);
 });
 
-test("both activity lines share one selected interval and only peers in this fleet get a badge", () => {
+test("activity charts scale independently but share one selected interval and only peers in this fleet get a badge", () => {
   const { CrawlActivity } = load("activity", {
     "@/components/ui/button": {},
     "@/lib/text": load("../../lib/text"),
@@ -185,6 +188,8 @@ test("both activity lines share one selected interval and only peers in this fle
     [1000, 1001, 1, "vps", "mine", 1, 0],
     [1000, 1001, 1, "alice", "other", 2, 0],
   ]);
+  assert.match(html, /aria-label="Captures: 0 to 10"/);
+  assert.match(html, /aria-label="Fetching peers: 0 to 2"/);
   assert.equal(html.match(/<polyline /g).length, 2);
   assert.equal(html.match(/type="range"/g).length, 1);
   assert.match(html, /aria-valuetext="[^"]+3 captures · 2 fetching peers"/);
@@ -196,6 +201,26 @@ test("both activity lines share one selected interval and only peers in this fle
   const single = chart([[1000, 1000, 0, "vps", "mine", 1, 0]]);
   assert.doesNotMatch(single, /type="range"|polyline/);
   assert.match(single, /1 capture · 1 fetching peer/);
+});
+
+test("capture previews inherit only matching coverage and keep an indexing warning beside empty results", () => {
+  const groups = { isSuccess: true, data: { value: activity([]), coverage: "Indexed" } };
+  const { CaptureDetails } = load("capture-details", {
+    "@tanstack/react-query": { useQuery: (answer) => answer },
+    "@/app/session": { useOpenQuery: () => null },
+    "@/components/layout/screen": { InspectorSection: "section" },
+    "./activity": {},
+    "./captures": load("captures"),
+    "./queries": { activityQuery: () => groups, previewQuery: (_, crawl) => crawl.preview },
+  });
+  function show(coverage, uncertain) {
+    const preview = { isSuccess: true, data: { value: [], coverage, uncertain } };
+    return renderToStaticMarkup(createElement(CaptureDetails, { crawl: { saved: 0, preview } }));
+  }
+  assert.equal(show("Indexed").match(/Indexed/g).length, 1);
+  const pending = show("Indexing pending", true);
+  assert.match(pending, /Indexed.*Indexing pending.*Check indexing before ruling out/);
+  assert.doesNotMatch(pending, /No matching captures/);
 });
 
 test("Crawls starts with All crawls and never reports an incomplete lookup as no matches", () => {
@@ -241,4 +266,36 @@ test("the desktop peer runs the list, activity, preview and editor SQL for a ref
     const sql = capturesSql(id, { outcome: "No response", flagged: true }, preview);
     assert.match(owc("sql", sql), /https:\/\/127\.0\.0\.1\/\s+NULL\s+\["refused"\]/);
   }
+});
+
+test("choosing an interval updates both readings and keeps the selected fetchers when a chart is hidden", async (t) => {
+  const { JSDOM } = require("jsdom");
+  const { act } = require("react");
+  const { window } = new JSDOM("<main></main>");
+  global.window = window;
+  global.document = window.document;
+  global.IS_REACT_ACT_ENVIRONMENT = true;
+  const { createRoot } = require("react-dom/client");
+  const root = createRoot(document.querySelector("main"));
+  t.after(async () => {
+    await act(async () => root.unmount());
+    window.close();
+    delete global.window;
+    delete global.document;
+    delete global.IS_REACT_ACT_ENVIRONMENT;
+  });
+  const { CrawlActivity } = load("activity", { "./display": display });
+  const data = activity([[1000, 1001, 0, "a", "one", 180, 0], [1000, 1001, 1, "b", "two", 3, 0]]);
+  await act(async () => root.render(createElement(CrawlActivity, { data, fleet: "one" })));
+  const slider = document.querySelector('input[type="range"]');
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set.call(slider, "0");
+    slider.dispatchEvent(new window.Event("input", { bubbles: true }));
+  });
+  assert.match(slider.getAttribute("aria-valuetext"), /180 captures · 1 fetching peer/);
+  assert.deepEqual([...document.querySelectorAll("circle")].map((c) => c.getAttribute("cx")), ["25%", "25%"]);
+  await act(async () => document.querySelector('[title="Hide captures"]').click());
+  assert.deepEqual([...document.querySelectorAll('[role="img"]')].map((c) => c.getAttribute("aria-label")), ["Fetching peers: 0 to 1"]);
+  assert.equal(slider.value, "0");
+  assert.equal(document.querySelector("tbody td:nth-child(2)").textContent, "180");
 });

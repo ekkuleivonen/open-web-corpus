@@ -1,8 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
-import { RefreshCw } from "lucide-react";
+import { Select } from "@/components/ui/select";
 import { useState } from "react";
 import { Screen, EmptyState } from "@/components/layout/screen";
-import { Button } from "@/components/ui/button";
+import { Button, RefreshButton } from "@/components/ui/button";
 import { useStatus } from "@/features/peer/queries";
 import { control, type ContributionReport as Report, type NetworkView, type Scope } from "@/lib/control";
 import { amount, count, formatNumber } from "@/lib/text";
@@ -11,9 +11,8 @@ import {
   type Metric, type Resource,
 } from "./reports";
 
-const select = "max-w-full rounded-md border bg-background px-2 py-1.5 text-xs font-medium";
-const note = "text-xs leading-relaxed text-muted-foreground";
-const heading = "text-base font-semibold";
+const note = "text-[11px] leading-relaxed text-muted-foreground";
+const heading = "text-[13px] font-semibold";
 
 export function NetworkScreen() {
   const status = useStatus();
@@ -34,9 +33,7 @@ function Network({ scope, name, removed }: { scope: Scope; name: string; removed
   const excluded = new Set(removed);
   return (
     <Screen title="Network" subtitle={name} actions={
-      <Button variant="ghost" size="sm" disabled={query.isFetching} onClick={() => void query.refetch()}>
-        <RefreshCw />Refresh
-      </Button>
+      <RefreshButton busy={query.isFetching} onClick={() => void query.refetch()} />
     }>
       {query.isError ? <EmptyState><p role="alert">Cannot read contribution reports from the connected peer. {String(query.error)}</p></EmptyState>
         : !query.data ? <EmptyState>Reading contribution reports…</EmptyState>
@@ -62,9 +59,9 @@ function Overview({ view }: { view: NetworkView }) {
   if (place && place !== unknown && !groups.has(place)) places.push(place);
   return (
     <div className="min-h-0 flex-1 overflow-auto text-[13px] tabular-nums select-text">
-      <div className="@container mx-auto max-w-5xl space-y-5 p-5">
-        <section className="space-y-3">
-          <h2 className="text-xl font-semibold tracking-tight">
+      <div className="@container space-y-3 px-5 py-3">
+        <section className="space-y-2">
+          <h2 className="text-sm font-semibold">
             {reports.length ? `${statement(reports)} reported in the last 6 hours` : "No reports from the last 6 hours yet"}
           </h2>
           <p className={note} role="status">
@@ -74,44 +71,44 @@ function Overview({ view }: { view: NetworkView }) {
           </p>
           <dl className="grid grid-cols-2 gap-4 @2xl:grid-cols-4">
             <div>
-              <dt>Known IP countries</dt><dd className="text-2xl font-semibold">{countryCount}</dd>
+              <dt>Known IP countries</dt><dd className="text-lg font-semibold">{countryCount}</dd>
               <dd className={note}>{reports.length - missing} of {reports.length} peers reported an IP country</dd>
             </div>
             {resources.map((field) => {
               const { total, values } = readings(reports, field);
               return <div key={field}>
-                <dt>{names[field]}</dt><dd className="text-2xl font-semibold">{amount(field, total)}</dd>
+                <dt>{names[field]}</dt><dd className="text-lg font-semibold">{amount(field, total)}</dd>
                 <dd className={note}>{values.length} of {reports.length} peers reported</dd>
               </div>;
             })}
           </dl>
         </section>
-        <section className="space-y-3 border-y py-4" aria-label="Map of contributions">
+        <section className="space-y-2 border-y py-3" aria-label="Map of contributions">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div role="group" aria-label="Map metric" className="flex flex-wrap gap-1">
+            <div role="group" aria-label="Map metric" className="flex flex-wrap rounded-md border bg-accent p-0.5">
               {(["peers", "fetching", ...resources] as const).map((key) => (
-                <Button key={key} size="sm" variant={key === metric ? "default" : "ghost"} aria-pressed={key === metric} onClick={() => map(key)}>
+                <Button key={key} size="xs" variant="segment" aria-pressed={key === metric} onClick={() => map(key)}>
                   {names[key]}
                 </Button>
               ))}
             </div>
-            <select className={select} aria-label="Group by" value={continents ? "continent" : "country"} onChange={(event) => {
+            <Select aria-label="Group by" value={continents ? "continent" : "country"} onChange={(event) => {
               group(event.target.value === "continent");
               choose("");
             }}>
               <option value="country">By IP country</option><option value="continent">By continent</option>
-            </select>
+            </Select>
           </div>
           <World {...{ groups, continents, metric, place, choose }} />
           <div className="flex flex-wrap items-center justify-between gap-2">
             <label className="flex flex-wrap items-center gap-2 font-medium">Show figures for
-              <select className={select} value={place} onChange={(event) => choose(event.target.value)}>
+              <Select value={place} onChange={(event) => choose(event.target.value)}>
                 <option value="">Whole network</option>
                 {[...places, unknown].map((key) => {
                   const group = groups.get(key) ?? [];
                   return <option key={key} value={key}>{placeName(key)} · {group.length ? display(metric, readings(group, metric).total) : "No reports"}</option>;
                 })}
-              </select>
+              </Select>
             </label>
             <Button size="sm" variant="outline" aria-pressed={place === unknown} onClick={() => choose(unknown)}>Unknown · {count(missing, "peer")}</Button>
           </div>
@@ -148,7 +145,7 @@ function World({ groups, continents, metric, place, choose }: WorldProps) {
   const maximum = Math.max(0, ...[...amounts.values()].map((value) => value ?? 0));
   const tint = (value: number) => `color-mix(in srgb, var(--info-foreground) ${22 + 78 * (maximum ? value / maximum : 0)}%, var(--background))`;
   return <>
-    <svg className="mx-auto block w-full max-w-3xl" viewBox="0 0 2000 1060" role="img" aria-label={`${names[metric]} by ${continents ? "continent" : "IP country"}. Use Show figures for to select a place.`}>
+    <svg className="mx-auto block h-[clamp(14rem,43vh,32rem)] w-full" viewBox="0 0 2000 1060" role="img" aria-label={`${names[metric]} by ${continents ? "continent" : "IP country"}. Use Show figures for to select a place.`}>
       {Object.entries(countries).map(([id, [continent, path]]) => {
         if (!path) return null;
         const key = continents ? continent : id;
@@ -173,7 +170,7 @@ function World({ groups, continents, metric, place, choose }: WorldProps) {
 
 function Contributions({ reports }: { reports: Report[] }) {
   return <div className="overflow-auto">
-    <table className="w-full text-right whitespace-nowrap [&_td]:py-2 [&_td]:pl-5">
+    <table className="w-full text-right text-xs whitespace-nowrap [&_td]:py-2 [&_td]:pl-5">
       <thead className={note}><tr><th className="text-left">Contribution</th><th>Total</th><th>Median per peer</th><th>Peers reporting</th></tr></thead>
       <tbody>{resources.map((field) => {
         const { total, values } = readings(reports, field);
@@ -194,8 +191,11 @@ function period(durations: number[]) {
   if (!durations.length) return "Not measured yet";
   const min = Math.min(...durations);
   const max = Math.max(...durations);
-  const duration = (ms: number) => ms < 60_000 ? `${formatNumber(ms / 1000)} s` : `${formatNumber(Math.round(ms / 6000) / 10)} min`;
-  return min === max ? duration(min) : `${duration(min)} to ${duration(max)}`;
+  const duration = (ms: number) => ms < 1000 ? `${ms} ms` : ms < 60_000
+    ? `${formatNumber(Math.round(ms / 100) / 10)} s` : `${formatNumber(Math.round(ms / 6000) / 10)} min`;
+  const from = duration(min);
+  const to = duration(max);
+  return from === to ? from : `${from} to ${to}`;
 }
 
 function Usage({ reports }: { reports: Report[] }) {
@@ -221,14 +221,14 @@ function Distribution({ reports, connected }: { reports: Report[]; connected: st
   return <section className="space-y-3 pb-5">
     <div className="flex flex-wrap items-center justify-between gap-2">
       <h3 className={heading}>Contribution by peer size</h3>
-      <select className={select} aria-label="Resource for peer sizes" value={field} onChange={(event) => choose(event.target.value as Resource)}>
+      <Select aria-label="Resource for peer sizes" value={field} onChange={(event) => choose(event.target.value as Resource)}>
         {resources.map((key) => <option key={key} value={key}>{names[key]}</option>)}
-      </select>
+      </Select>
     </div>
     {total ? <p>It takes {count(half, "peer")} to reach half the reported total ({percent(contributed / total)}).</p>
       : <p className={note}>No share to compare: {total === null ? "no readings" : "zero reported"}.</p>}
     <p className={note}>{known} of {reports.length} peers reported. {reports.length - known} unknown.</p>
-    <table className="w-full text-right [&_td]:py-1.5 [&_td]:pl-2">
+    <table className="w-full text-right text-xs [&_td]:py-1.5 [&_td]:pl-2">
       <thead className={note}><tr><th className="text-left">{field === "cpu_millicores" ? "Cores" : "GiB"}</th><th>Peers</th><th>Share of {names[field]}</th></tr></thead>
       <tbody>{rows.map((row) => <tr key={row.label} className={row.connected ? "bg-accent" : undefined}>
         <th className="text-left font-normal">{row.label}{row.connected && <span className="ml-2 text-xs font-medium text-info-foreground">Connected peer</span>}</th>

@@ -9,7 +9,8 @@ import { copyText } from "@/lib/native";
 import { formatNumber } from "@/lib/text";
 import type { Crawl, Status } from "./history";
 import { CaptureDetails } from "./capture-details";
-import { PeerId, Timestamp } from "./display";
+import { PeerId } from "./display";
+import { Timestamp } from "@/components/timestamp";
 
 const phases: Record<Status, [Tone, string]> = {
   crawling: ["info", "Following matching links. The crawl may finish below its limit."],
@@ -34,6 +35,19 @@ export function duration(crawl: Crawl, now: number) {
 type Props = { crawl: Crawl; scope: Scope; peer: PeerStatus; now: number; stale: boolean };
 
 export function CrawlDetails({ crawl, scope, peer, now, stale }: Props) {
+  const progress = (
+    <InspectorSection title="Progress">
+      <PropertyList rows={[
+        ["Last update", <Timestamp value={crawl.updated} />],
+        ["Started", <Timestamp value={crawl.started} />],
+        ["Finished", crawl.finished ? <Timestamp value={crawl.finished} /> : "Not confirmed"],
+        ["Duration", duration(crawl, now)],
+        ["Starter", <PeerId peer={crawl.peer} yours={crawl.fleet === peer.fleetId} />],
+        ["Crawl ID", <button className="text-left break-all hover:underline" title="Copy crawl ID" onClick={() => copyText(crawl.id)}>{crawl.id} <Copy className="inline size-3" /></button>],
+      ]} />
+      {!crawl.finished && <p className="text-[11px] text-muted-foreground">Last update shows confirmed progress, not a heartbeat.</p>}
+    </InspectorSection>
+  );
   return (
     <>
       <InspectorSection>
@@ -44,33 +58,22 @@ export function CrawlDetails({ crawl, scope, peer, now, stale }: Props) {
         </div>
         {stale && <p className="text-xs text-warning-foreground">Showing an earlier summary for this selection.</p>}
         <p className="text-xs text-muted-foreground">{phases[crawl.status][1]}</p>
-        <div className="grid grid-cols-3 gap-1 py-1">
+        <div className="grid grid-cols-3 gap-2 py-1 wrap-anywhere">
           {([ ["Saved", crawl.saved], ["Indexed", crawl.indexed], ["Limit", crawl.limit] ] as const).map(([label, value]) => (
             <div key={label}>
               <div className="text-[11px] text-muted-foreground">{label}</div>
-              <div className="font-mono text-sm tabular-nums">{formatNumber(value)}</div>
+              <div className="text-sm font-semibold tabular-nums">{formatNumber(value)}</div>
             </div>
           ))}
         </div>
         <div className="flex flex-wrap gap-2">
           <Button size="xs" variant="outline" onClick={() => newCrawlSheet.set({ pattern: crawl.pattern, limit: crawl.limit, from: null })}>Crawl again</Button>
-          {peer.peerId === crawl.peer && <Button size="xs" variant="ghost" asChild><Link to="/logs">Starter logs</Link></Button>}
+          {peer.peerId === crawl.peer && <Button size="xs" variant="outline" asChild><Link to="/logs">Starter logs</Link></Button>}
         </div>
       </InspectorSection>
-      <InspectorSection title="Progress">
-        <PropertyList rows={[
-          ["Last update", <Timestamp value={crawl.updated} />],
-          ["Started", <Timestamp value={crawl.started} />],
-          ["Finished", crawl.finished ? <Timestamp value={crawl.finished} /> : "Not confirmed"],
-          ["Duration", duration(crawl, now)],
-          ["Starter", <PeerId peer={crawl.peer} yours={crawl.fleet === peer.fleetId} />],
-          ["Crawl ID", <button className="text-left break-all hover:underline" title="Copy crawl ID" onClick={() => copyText(crawl.id)}>{crawl.id} <Copy className="inline size-3" /></button>],
-        ]} />
-        {!crawl.finished && <p className="text-[11px] text-muted-foreground">Last update shows confirmed progress, not a heartbeat.</p>}
-      </InspectorSection>
       {crawl.saved === 0 && !crawl.finished ? (
-        <InspectorSection title="Captures">No saved captures confirmed yet.</InspectorSection>
-      ) : <CaptureDetails scope={scope} crawl={crawl} fleet={peer.fleetId} />}
+        <>{progress}<InspectorSection title="Captures">No saved captures confirmed yet.</InspectorSection></>
+      ) : <CaptureDetails scope={scope} crawl={crawl} fleet={peer.fleetId}>{progress}</CaptureDetails>}
     </>
   );
 }

@@ -31,7 +31,7 @@ function captureQuery<T>(scope: Scope, crawl: Crawl, sql: string, read: (rows: V
     networkMode: "always",
     queryFn: async ({ signal }) => {
       const answer = await control.sql(sql, signal, scope);
-      return { value: read(answer.rows), coverage: answer.coverage, revision };
+      return { value: read(answer.rows), coverage: answer.coverage, uncertain: answer.indexingUncertain, revision };
     },
     staleTime: ({ state }) => state.data?.revision === revision ? Infinity : 0,
     refetchInterval: ({ state }) => state.status === "success" && state.data?.revision !== revision ? 30000 : false,

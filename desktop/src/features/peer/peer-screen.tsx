@@ -2,8 +2,9 @@ import { useIsMutating, useMutation, useQuery, useQueryClient, type UseQueryResu
 import { Copy } from "lucide-react";
 import { useContext, useState } from "react";
 import { EmptyState, InspectorSection, PropertyList, Screen } from "@/components/layout/screen";
+import { StateLabel } from "@/components/state-dot";
 import { Button } from "@/components/ui/button";
-import { Timestamp } from "@/features/crawls/display";
+import { Timestamp } from "@/components/timestamp";
 import { Invitations } from "@/features/network/invitations";
 import {
   control,
@@ -58,7 +59,7 @@ function Fleet({
         <Invitations status={status} />
       </div>
       <div className="flex min-h-0 flex-1 text-[13px]">
-        <nav aria-label="Peers in my fleet" className="w-1/3 max-w-72 shrink-0 space-y-1 overflow-y-auto p-2">
+        <nav aria-label="Peers in my fleet" className="w-[clamp(10.5rem,20vw,14rem)] shrink-0 space-y-1 overflow-y-auto p-2">
           {ids.map((id) => {
             const cached = known({ ...member, peerId: id });
             const seen = cached?.dataUpdatedAt;
@@ -67,13 +68,15 @@ function Fleet({
                 key={id}
                 aria-current={peerId === id}
                 onClick={() => select(id)}
-                className="block w-full space-y-1 rounded-lg p-2 text-left hover:bg-muted aria-current:bg-primary/10"
+                className="block w-full space-y-1 rounded-md p-2 text-left hover:bg-accent aria-current:bg-selected"
               >
                 <PeerLabel id={id} profile={cached?.data?.profile} />
-                <span className="block pl-6 text-xs text-muted-foreground">
+                <span className="block pl-6 text-[11px] text-muted-foreground">
                   {id === here && <span className="block">This computer</span>}
                   {id === peer.peerId ? (
                     "Connected peer"
+                  ) : cached?.error ? (
+                    <StateLabel tone="warning">Last check failed</StateLabel>
                   ) : seen ? (
                     <>
                       Last seen <Timestamp value={new Date(seen).toISOString()} now={Math.max(now, seen)} />
@@ -139,16 +142,16 @@ function Selected({ member, query, now, network, connected, local }: Props) {
           <PeerLabel profile={info?.profile} id={member.peerId} />
           {info && <Rename profile={info.profile} save={ready ? edit.mutate : undefined} />}
         </div>
-        <div className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
+        <div className="flex flex-wrap items-center gap-y-1 divide-x text-xs text-muted-foreground [&>span]:px-2 [&>span:first-child]:pl-0">
           {info && <span>OWC {info.version}</span>}
           {connected && <span>Connected peer</span>}
           {local && <span>This computer</span>}
-          <Button size="xs" variant="ghost" title={member.peerId} onClick={() => copyText(member.peerId)}>
+          <Button size="xs" variant="link" title={member.peerId} onClick={() => copyText(member.peerId)}>
             <Copy />
             Copy peer ID
           </Button>
         </div>
-        <details className="text-xs">
+        <details className="space-y-2 text-xs">
           <summary>Identity</summary>
           <PropertyList
             rows={[
@@ -158,34 +161,30 @@ function Selected({ member, query, now, network, connected, local }: Props) {
             ]}
           />
         </details>
-        <div role="status" className="space-y-1 text-xs">
-          {state === "stopped" && <p>Stopped via SSH.</p>}
-          {state === "recovery" && (
-            <p>
-              {afterSSH &&
-                afterSSH.at >= query.dataUpdatedAt &&
-                "SSH succeeded, but the peer hasn’t reconnected. "}
-              Couldn’t reach {name}.
-            </p>
+        <div role="status" className="space-y-1 border-t pt-2 text-xs wrap-anywhere">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            {state === "running" && <StateLabel tone="success">Live reply</StateLabel>}
+            {state === "stopped" && <StateLabel tone="idle">Stopped via SSH</StateLabel>}
+            {state === "recovery" && <StateLabel tone="warning">Unreachable</StateLabel>}
+            {state === "rejected" && <StateLabel tone="error">Unverified</StateLabel>}
+            {state === "unsupported" && <StateLabel tone="warning">Incompatible version</StateLabel>}
+            {state === "failed" && <StateLabel tone="error">Check failed</StateLabel>}
+            {state === "reconnecting" && <StateLabel tone="info">SSH succeeded. Reconnecting…</StateLabel>}
+            {state === "checking" && <StateLabel tone="info">{info ? "Reconnecting…" : "Connecting…"}</StateLabel>}
+            {info && <span className="text-muted-foreground">
+              {state === "running" ? "Updated " : "Showing last known details · Last seen "}
+              <Timestamp value={new Date(query.dataUpdatedAt).toISOString()} now={Math.max(now, query.dataUpdatedAt)} />
+            </span>}
+          </div>
+          {state === "recovery" && afterSSH && afterSSH.at >= query.dataUpdatedAt && (
+            <p>SSH succeeded, but the peer hasn’t reconnected.</p>
           )}
           {(state === "rejected" || state === "unsupported" || state === "failed") && (
-            <p>{query.error instanceof Error ? query.error.message : String(query.error)}</p>
-          )}
-          {state === "reconnecting" && <p>SSH succeeded. Reconnecting…</p>}
-          {state === "checking" && <p>{info ? "Reconnecting…" : "Connecting…"}</p>}
-          {info && state !== "running" && (
-            <p>
-              Last seen{" "}
-              <Timestamp
-                value={new Date(query.dataUpdatedAt).toISOString()}
-                now={Math.max(now, query.dataUpdatedAt)}
-              />{" "}
-              · Showing last known details
-            </p>
+            <p className="select-text">{query.error instanceof Error ? query.error.message : String(query.error)}</p>
           )}
           {edit.isPending && <p>Saving…</p>}
           {edit.isSuccess && <p>Changes confirmed by the peer.</p>}
-          {edit.error && <p role="alert">{String(edit.error)}</p>}
+          {edit.error && <p role="alert" className="text-destructive-foreground select-text">{String(edit.error)}</p>}
         </div>
         {connected && local ? (
           <LocalControls />

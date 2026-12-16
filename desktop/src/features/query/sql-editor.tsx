@@ -8,7 +8,7 @@ import { ResizeHandle, useResizableSize } from "@/components/layout/resizable";
 import type { TableInfo } from "@/lib/control";
 import { sqlHighlighting } from "./sql-theme";
 
-const EDITOR_HEIGHT = { initial: 176, min: 72, max: 640 };
+const EDITOR_HEIGHT = { initial: 204, min: 72, max: 640 };
 
 type SqlEditorProps = {
   ref?: Ref<CodeEditorHandle>;
@@ -35,7 +35,7 @@ export function SqlEditor({ ref, value, onChange, onRun, tables }: SqlEditorProp
   }, [tables]);
 
   return (
-    <div style={{ height }} className="relative shrink-0 border-b">
+    <div style={{ height }} className="relative max-h-[65%] shrink-0 border-b">
       <CodeEditor
         ref={ref}
         label="SQL query"

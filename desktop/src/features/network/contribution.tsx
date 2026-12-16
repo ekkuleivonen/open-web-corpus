@@ -128,7 +128,7 @@ export function Editor({
     disk_bytes: contribution.disk_bytes == null ? null : contribution.disk_bytes + storedBytes,
   };
   return (
-    <DialogContent className="max-h-[calc(100vh-5rem)] overflow-y-auto">
+    <DialogContent>
       <DialogHeader>
         <DialogTitle>Edit contribution to {name}</DialogTitle>
         <DialogDescription>

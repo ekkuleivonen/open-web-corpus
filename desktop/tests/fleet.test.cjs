@@ -9,6 +9,35 @@ const laptop = { generation: 1, networkId: "nordic", fleetId: "mine", peerId: "l
 const helsinki = { ...laptop, peerId: "helsinki" };
 const load = (fleetPeer) => loader({ "@/lib/control": { control: { fleetPeer } } })("@/features/peer/fleet");
 
+function show(client, status, fleet, queries, result) {
+  const { PeerScreen } = loader({
+    "@tanstack/react-query": {
+      useQueryClient: () => client,
+      useQuery: (options) => {
+        if (options.queryKey[0] === "this-computer") return { data: { peerId: "computer-7" } };
+        queries.push(options.queryKey);
+        return result;
+      },
+      useMutation: () => ({}),
+      useIsMutating: () => 0,
+    },
+    "./queries": { useStatus: () => ({ data: status, isSuccess: true, dataUpdatedAt: 61000 }) },
+    "./fleet": fleet,
+    "./details": { PeerLabel: ({ id }) => id, Details: () => null, Rename: () => null },
+    "./peer-action": { RunPeerAction: createContext(null) },
+    "./remote": { RemoteControls: ({ mode }) => mode },
+    "@/lib/control": { control: {} },
+    "@/lib/native": {},
+    "@/features/network/invitations": { Invitations: () => null },
+    "@/components/layout/screen": {
+      Screen: ({ children }) => children,
+      InspectorSection: ({ children }) => children,
+      PropertyList: () => null,
+    },
+  })("@/features/peer/peer-screen");
+  return renderToStaticMarkup(createElement(PeerScreen));
+}
+
 test("opening My fleet with 100 more peers inspects just the connected peer, not Alice or removed IDs", () => {
   const client = new QueryClient();
   const fleetIds = Object.fromEntries(Array.from({ length: 100 }, (_, n) => [`computer-${n}`, "mine"]));
@@ -20,37 +49,30 @@ test("opening My fleet with 100 more peers inspects just the connected peer, not
   const status = { peer, network: "Nordic news", generation: 1, ssh: "cloud" };
   const queries = [];
   const fleet = load(() => assert.fail("unexpected private request"));
-  const { PeerScreen } = loader({
-    "@tanstack/react-query": {
-      useQueryClient: () => client,
-      useQuery: (options) => {
-        if (options.queryKey[0] === "this-computer") return { data: { peerId: "computer-7" } };
-        queries.push(options.queryKey);
-        return { isPending: true };
-      },
-      useMutation: () => ({}),
-      useIsMutating: () => 0,
-    },
-    "./queries": { useStatus: () => ({ data: status, isSuccess: true }) },
-    "./fleet": fleet,
-    "./details": { PeerLabel: ({ id }) => id },
-    "./peer-action": { RunPeerAction: createContext(null) },
-    "./remote": { RemoteControls: () => null },
-    "@/lib/control": { control: {} },
-    "@/lib/native": {},
-    "@/features/network/invitations": { Invitations: () => null },
-    "@/components/layout/screen": {
-      Screen: ({ children }) => children,
-      InspectorSection: ({ children }) => children,
-      PropertyList: () => null,
-    },
-  })("@/features/peer/peer-screen");
-  const html = renderToStaticMarkup(createElement(PeerScreen));
+  const html = show(client, status, fleet, queries, { isPending: true });
   assert.deepEqual(queries, [fleet.fleetKey(laptop)]);
   assert.equal(html.match(/aria-current=/g).length, 101);
   assert.match(html, /laptop.*Connected peer.*computer-7<span[^>]+><span[^>]+>This computer/);
   assert.doesNotMatch(html, /alice|gone/);
   assert.deepEqual(fleet.members({ ...peer, removed: ["laptop"] }), []);
+  client.clear();
+});
+
+test("cached details after rejection or exhausted retries are never labelled live", async () => {
+  const client = new QueryClient();
+  const status = { peer: { ...laptop, fleetIds: { laptop: "mine" }, removed: [] }, ssh: "remote" };
+  const recent = { data: { profile: { name: "Laptop" } }, dataUpdatedAt: 1000 };
+  for (const [reply, label] of [["Rejected", "Unverified"], ["Unreachable", "Unreachable"]]) {
+    const fleet = load(() => reply);
+    const error = await fleet.request(laptop, "Inspect").catch((e) => e);
+    const failed = show(client, status, fleet, [], { ...recent, error, isError: true });
+    assert.match(failed, new RegExp(`${label}.*last known details.*Last seen.*1 min`));
+    assert.doesNotMatch(failed, /Live reply/);
+    assert.equal(failed.includes("recovery"), reply === "Unreachable");
+    const live = show(client, status, fleet, [], { ...recent, isSuccess: true });
+    assert.match(live, /Live reply.*Updated/);
+    assert.doesNotMatch(live, /last known/);
+  }
   client.clear();
 });
 

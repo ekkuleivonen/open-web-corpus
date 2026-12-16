@@ -1,7 +1,8 @@
 import { ChevronRight, SquareTerminal } from "lucide-react";
-import { useContext, useLayoutEffect, useRef, useState } from "react";
+import { Fragment, useContext, useLayoutEffect, useRef, useState } from "react";
 import { useOpenQuery } from "@/app/session";
 import { PropertyList } from "@/components/layout/screen";
+import { Timestamp } from "@/components/timestamp";
 import { Button } from "@/components/ui/button";
 import type { Value } from "@/lib/control";
 import { Lookup, Portion, Status, useRead } from "./reads";
@@ -16,7 +17,7 @@ export function Elements({ site, url, item }: { site: string; url: string; item:
     <>
       <div className="mb-4 border-b pb-4">
         <PropertyList rows={[
-          ["URL", url], ["Observed", item.time], ["Outcome", item.outcome], ["Flags", item.flags || "None"],
+          ["URL", url], ["Observed", <Timestamp value={item.time} />], ["Outcome", item.outcome], ["Flags", item.flags || "None"],
           ["Content type", item.media || "Not recorded"], ["Capture ID", item.id], ["Crawl", item.crawl], ["Fetcher", item.peer],
         ]} />
       </div>
@@ -35,13 +36,12 @@ function Document({ site, id, format }: DocumentProps & { format: string }) {
   const props = { site, id, selected: selection?.key, select };
   const row = document.data?.rows[0];
   return (
-    <>
-      <Status label="Document" query={document} />
+    <Status label="Document" query={document}>
       {document.isSuccess && (!row ? <p>No indexed document yet. Check indexing progress.</p>
-        : row[0] ? <p>Parsing failed: {row[0]}</p> : <>
-          {(format === "html" || format === "xml") && <div className="my-2 flex gap-1" role="group" aria-label="Structure">
+        : row[0] ? <p role="alert" className="text-destructive-foreground select-text">Parsing failed: {row[0]}</p> : <>
+          {(format === "html" || format === "xml") && <div className="my-2 flex w-fit rounded-md border bg-accent p-0.5" role="group" aria-label="Structure">
             {(["dom", "json"] as const).map((kind) => (
-              <Button key={kind} size="sm" aria-pressed={tree === kind} variant={tree === kind ? "default" : "outline"}
+              <Button key={kind} size="xs" aria-pressed={tree === kind} variant="segment"
                 onClick={() => { if (kind !== tree) { setTree(kind); select(undefined); } }}>
                 {kind === "dom" ? "DOM" : "Embedded JSON"}
               </Button>
@@ -50,7 +50,7 @@ function Document({ site, id, format }: DocumentProps & { format: string }) {
           {format === "csv" || format === "tsv" ? <Cells {...props} /> : <Nodes key={tree} {...props} tree={tree} parent={null} />}
           {selection && <Find site={site} selection={selection} />}
         </>)}
-    </>
+    </Status>
   );
 }
 
@@ -65,14 +65,14 @@ function Find({ site, selection }: { site: string; selection: Selection }) {
   const [what, label] = "tag" in structure ? ["elements", `<${structure.tag}>`]
     : "path" in structure ? ["paths", structure.path] : ["cells", `Column ${structure.column}`];
   return (
-    <div className="sticky -bottom-4 mt-4 flex flex-wrap items-center justify-between gap-2 border-t bg-panel py-3">
+    <div className="sticky -bottom-4 z-10 -mx-4 mt-4 px-4 flex flex-wrap items-center justify-between gap-2 border-t bg-panel py-3">
       <span className="min-w-0 flex-1 truncate text-xs" title={label}><code>{label}</code> · Across {site}</span>
       <Button ref={button} size="sm" onClick={() => openQuery(matchingSql(site, structure))}><SquareTerminal />Find matching {what} in SQL</Button>
     </div>
   );
 }
 
-const choice = "rounded px-1.5 py-1 text-left wrap-anywhere whitespace-pre-wrap hover:bg-accent aria-pressed:bg-info/15 aria-pressed:text-info-foreground";
+const choice = "rounded px-1.5 py-1 text-left wrap-anywhere whitespace-pre-wrap hover:bg-accent aria-pressed:bg-selected";
 
 function preview(value: Value) {
   const chars = Array.from(String(value ?? ""));
@@ -97,6 +97,25 @@ function Nodes(props: NodesProps) {
   );
 }
 
+function Attributes({ value }: { value: Value }) {
+  if (value === null) return <> [Large attributes omitted]</>;
+  try {
+    const attributes = Object.entries(JSON.parse(String(value)));
+    return attributes.map(([name, text]) => <Fragment key={name}>
+      {" "}<span className="text-attribute">{name}</span>=<span className="text-string">"{String(text)}"</span>
+    </Fragment>);
+  } catch {
+    return <> [Unreadable attributes]</>;
+  }
+}
+
+const jsonColours: Record<string, string> = {
+  string: "text-string",
+  number: "text-number",
+  boolean: "text-tag",
+  null: "text-muted-foreground italic",
+};
+
 export function Node({ row, ...props }: NodesProps & { row: Value[] }) {
   const [open, setOpen] = useState(false);
   const [index, kind, name, endOrIndices, attributesOrScript, value] = row;
@@ -104,20 +123,25 @@ export function Node({ row, ...props }: NodesProps & { row: Value[] }) {
   const expandable = dom ? Number(endOrIndices) > Number(index) : kind === "array" || kind === "object";
   const key = `${props.tree}:${index}`;
   const label = dom ? kind === "element" ? `<${name}>` : String(kind) : keyName(String(name), String(endOrIndices));
-  const attributes = kind === "element" && attributesOrScript === null ? "[Large attributes omitted]" : attributesOrScript;
-  const content = dom ? <>{label} {attributes !== "{}" && attributes} {preview(value)}</>
-    : <>{props.parent === null && attributesOrScript !== null && `Script ${attributesOrScript} · `}{label}: {preview(value) || kind}</>;
+  const content = dom ? kind === "element" ? (
+    <span className="text-muted-foreground">&lt;<span className="text-tag">{name}</span><Attributes value={attributesOrScript} />&gt;</span>
+  ) : <><span className="text-muted-foreground">{label}</span> {preview(value)}</> : (
+    <span className="text-muted-foreground">
+      {props.parent === null && attributesOrScript !== null && `Script ${attributesOrScript} · `}
+      <span className="text-attribute">{label}</span>: <span className={jsonColours[String(kind)]}>{preview(value) || kind}</span>
+    </span>
+  );
   return (
     <div>
-      <div className="flex items-start font-mono text-xs">
-        {expandable ? <button aria-label={`Children of ${label}`} aria-expanded={open} className="shrink-0 rounded p-1 hover:bg-accent" onClick={() => setOpen(!open)}>
+      <div className="flex items-start rounded font-mono text-xs hover:bg-accent has-[[aria-pressed=true]]:bg-selected">
+        {expandable ? <button aria-label={`Children of ${label}`} aria-expanded={open} className="shrink-0 rounded p-1 text-muted-foreground hover:text-foreground" onClick={() => setOpen(!open)}>
           <ChevronRight className={`size-4 ${open ? "rotate-90" : ""}`} />
         </button> : <span className="w-6 shrink-0" />}
         {dom && kind !== "element" ? <span className="px-1.5 py-1 wrap-anywhere whitespace-pre-wrap select-text">{content}</span>
-          : <button className={choice} aria-pressed={props.selected === key}
+          : <button className={`${choice} min-w-0 flex-1`} aria-pressed={props.selected === key}
             onClick={(event) => props.select({ key, keyboard: event.detail === 0, structure: dom ? { tag: String(name) } : { path: String(name) } })}>{content}</button>}
       </div>
-      {open && <div className="ml-3 border-l pl-2"><Nodes {...props} parent={Number(index)} /></div>}
+      {open && <div className="ml-3 border-l pl-1.5"><Nodes {...props} parent={Number(index)} /></div>}
     </div>
   );
 }

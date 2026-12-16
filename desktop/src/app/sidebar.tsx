@@ -5,7 +5,7 @@ import { NetworkSwitcher } from "@/features/network/network-switcher";
 import { shortcut } from "@/lib/native";
 import { destinations } from "./navigation";
 
-const SIDEBAR_WIDTH = { initial: 224, min: 180, max: 360 };
+const SIDEBAR_WIDTH = { initial: 180, min: 160, max: 360 };
 
 export function Sidebar() {
   const { size: width, resize, commit, reset } = useResizableSize("sidebar", SIDEBAR_WIDTH);
@@ -37,7 +37,7 @@ function NavGroup({ items }: { items: readonly (typeof destinations)[number][] }
                 activeOptions={{ exact: true }}
                 title={`${item.label} (${shortcut(item.key)})`}
                 draggable={false}
-                className="flex h-7 cursor-default items-center gap-2 rounded-[var(--control-radius)] px-2.5 text-[13px] font-medium text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground data-[status=active]:bg-sidebar-row-active data-[status=active]:text-sidebar-foreground [&_svg]:size-4 [&_svg]:shrink-0"
+                className="flex h-7 cursor-default items-center gap-2 rounded-[var(--control-radius)] px-2.5 text-[13px] font-medium text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground data-[status=active]:bg-selected data-[status=active]:font-semibold data-[status=active]:text-sidebar-foreground [&_svg]:size-4 [&_svg]:shrink-0"
               >
                 <item.icon />
                 {item.label}

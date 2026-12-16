@@ -1,9 +1,9 @@
 import { Link } from "@tanstack/react-router";
 import { ArrowLeft, Play, Square } from "lucide-react";
-import { useRef } from "react";
+import { useRef, useState } from "react";
 import { queryDraft } from "@/app/session";
 import type { CodeEditorHandle } from "@/components/code-editor";
-import { EmptyState, Inspector, Screen } from "@/components/layout/screen";
+import { Inspector, InspectorButton, Screen } from "@/components/layout/screen";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
 import type { TableInfo } from "@/lib/control";
@@ -24,6 +24,7 @@ export function QueryScreen() {
   const sql = draft?.sql ?? starterQueries[0].sql;
   const run = useStore(queryRun);
   const editor = useRef<CodeEditorHandle>(null);
+  const [open, show] = useState(true);
   const tables = useTables().data;
 
   const submit = () => runQuery(sql, draft?.scope);
@@ -39,7 +40,8 @@ export function QueryScreen() {
       subtitle="Read-only SQL over indexed data on this network"
       actions={
         <>
-          {draft?.from && <Button variant="ghost" size="sm" asChild>
+          <InspectorButton label="tables" open={open} toggle={() => show(!open)} />
+          {draft?.from && <Button variant="outline" size="sm" asChild>
             <Link to={draft.from}><ArrowLeft />Back to {draft.from === "/explore" ? "Explore" : "Crawls"}</Link>
           </Button>}
           {run.status === "running" ? (
@@ -58,7 +60,7 @@ export function QueryScreen() {
         </>
       }
       inspector={
-        <Inspector>
+        <Inspector open={open}>
           <TableBrowser
             onPreview={(table) => pickStarter(previewQuery(table.name))}
             onInsert={(text) => editor.current?.insert(text)}
@@ -70,7 +72,11 @@ export function QueryScreen() {
       {run.status === "running" ? (
         <QueryProgress startedAt={run.startedAt} onCancel={cancelQuery} />
       ) : run.status === "failed" ? (
-        <EmptyState className="text-destructive-foreground">{run.message}</EmptyState>
+        <div role="alert" className="overflow-auto border-b bg-panel px-4 py-3 text-xs">
+          <p className="font-medium text-destructive-foreground">Query failed</p>
+          <p className="my-2 font-mono wrap-anywhere whitespace-pre-wrap select-text">{run.message}</p>
+          <Button size="xs" variant="outline" onClick={() => editor.current?.focus()}>Edit SQL</Button>
+        </div>
       ) : run.status === "done" ? (
         <ResultsTable key={run.id} result={run.result} />
       ) : (
@@ -82,9 +88,9 @@ export function QueryScreen() {
 
 function Starters({ onPick }: { onPick: (sql: string) => void }) {
   return (
-    <div className="flex flex-1 flex-col items-center justify-center gap-4 p-8">
+    <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-auto p-4">
       <p className="text-xs text-muted-foreground">Press {shortcut("↩")} to run the query, or start from one of these</p>
-      <ul className="grid w-full max-w-xl grid-cols-2 gap-2">
+      <ul className="grid w-full grid-cols-[repeat(auto-fit,minmax(min(100%,16rem),1fr))] gap-2">
         {starterQueries.map((starter) => (
           <li key={starter.title}>
             <button

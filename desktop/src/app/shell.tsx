@@ -35,12 +35,12 @@ export function Shell() {
       <NetworkScope />
       <MenuBar choices={current} state={state} blocked={!!action} />
       {action && current?.selected ? (
-        <main className="flex h-screen items-center justify-center bg-background p-8 text-sm text-foreground">
-          <div className="max-w-md space-y-4 wrap-anywhere" aria-live="polite">
+        <main className="flex h-screen overflow-y-auto bg-background p-8 text-sm text-foreground">
+          <div className="m-auto max-w-md space-y-4 wrap-anywhere" aria-live="polite">
             <p>{current.selected.ssh ?? "This computer"}</p>
             {change.error ? (
               <>
-                <p role="alert" className="select-text">
+                <p role="alert" className="text-destructive-foreground select-text">
                   {String(change.error)}
                 </p>
                 <Button

@@ -164,13 +164,13 @@ export function FirstRemotePeer({ ready, setPreparing, fleet }: Props) {
         )
       )}
       {error && (
-        <p role="alert" className="select-text">
-          {String(error)}
+        <p role="alert" className="text-destructive-foreground select-text">
+          {ssh} · {String(error)}
         </p>
       )}
       {ssh && (
         <Button
-          variant="ghost"
+          variant="outline"
           disabled={setup.isPending}
           onClick={() => {
             setup.reset();
