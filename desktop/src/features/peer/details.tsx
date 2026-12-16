@@ -1,6 +1,7 @@
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 import { Cloud, Computer, Laptop, Monitor, Pencil, Server } from "lucide-react";
 import { InspectorSection } from "@/components/layout/screen";
+import { Timestamp } from "@/components/timestamp";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -22,7 +23,7 @@ export function PeerLabel({ profile, id }: { profile?: Profile; id: string }) {
   return (
     <span className="flex min-w-0 items-center gap-2 font-medium">
       <Icon className="size-4 shrink-0" />
-      <span className="truncate" title={id}>
+      <span className="truncate" title={profile?.name || id}>
         {profile?.name || `${id.slice(0, 10)}…`}
       </span>
     </span>
@@ -36,7 +37,7 @@ export function Rename({ profile, save }: { profile: Profile; save?: Save }) {
   return (
     <Dialog open={open} onOpenChange={show}>
       {save && (
-        <Button size="xs" variant="ghost" onClick={() => show(true)}>
+        <Button size="xs" variant="link" onClick={() => show(true)}>
           <Pencil />
           Edit name and icon
         </Button>
@@ -96,6 +97,14 @@ export function Rename({ profile, save }: { profile: Profile; save?: Save }) {
   );
 }
 
+const roles = new Map([
+  ["compute:crawl", "Fetch pages"],
+  ["compute:sql", "Answer queries"],
+  ["compute:parse", "Parse captures"],
+  ["storage:archive", "Store captures"],
+  ["storage:index", "Store indexes"],
+]);
+
 const resources = [
   ["CPU", "cpu_millicores"],
   ["Memory", "memory_bytes"],
@@ -111,8 +120,8 @@ export function Details({ info, save, network }: { info: PeerDetails; save?: Sav
           <table className="w-full text-right text-xs whitespace-nowrap tabular-nums">
             <thead className="text-muted-foreground">
               <tr>
-                {["", "Capacity", "Available", "Contribution"].map((label) => (
-                  <th key={label} className="pl-2 pb-1 font-medium">
+                {["Resource", "Capacity", "Available", "Contribution"].map((label) => (
+                  <th key={label} className="pb-1 font-medium first:text-left not-first:pl-2">
                     {label}
                   </th>
                 ))}
@@ -131,13 +140,16 @@ export function Details({ info, save, network }: { info: PeerDetails; save?: Sav
           </table>
         </div>
         <p className="text-xs text-muted-foreground">
-          Contribution is what the peer makes available now, not usage or a reservation.
+          Contribution is an estimate, not usage or a reservation. For storage it means additional space.
         </p>
-        <p className="text-xs">Roles: {info.contribution.roles.join(", ") || "None"}</p>
+        <p className="text-xs wrap-anywhere">
+          <span className="mr-2 text-muted-foreground">Roles</span>
+          {info.contribution.roles.map((role) => roles.get(role) ?? role).join(" · ") || "None"}
+        </p>
         {info.limits ? (
           <div className="flex flex-wrap items-center justify-between gap-1 text-xs">
             <p>
-              Saved limits:{" "}
+              <span className="mr-2 text-muted-foreground">Saved limits</span>
               {resources
                 .flatMap(([label, key]) => {
                   const value = info.limits![key];
@@ -196,10 +208,10 @@ export function Details({ info, save, network }: { info: PeerDetails; save?: Sav
 }
 
 function Entry({ line }: { line: string }) {
-  let label = "Log entry";
+  let label: ReactNode;
   try {
     const fields = JSON.parse(line);
-    label = `${fields.time} · ${String(fields.what).replaceAll("_", " ")}`;
+    label = <><Timestamp value={String(fields.time)} exact /> · {String(fields.what).replaceAll("_", " ")}</>;
   } catch {
     label = "Unreadable log entry";
   }
