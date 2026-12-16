@@ -1,0 +1,102 @@
+.site-graph {
+    --edge: color-mix(in srgb, var(--muted-foreground) 58%, var(--background));
+    --wash: color-mix(in srgb, var(--info) 12%, transparent);
+    background: radial-gradient(circle at center, color-mix(in srgb, var(--info) 4%, transparent), transparent 65%),
+        radial-gradient(color-mix(in srgb, var(--muted-foreground) 15%, transparent) 0.7px, transparent 1px) center / 19px 19px;
+}
+
+.site-graph button {
+    position: absolute;
+    top: 0;
+    left: 0;
+    display: grid;
+    place-items: center;
+    border-radius: 50%;
+    cursor: pointer;
+    touch-action: none;
+    font-size: 12px;
+    font-weight: 500;
+}
+
+.site-graph button:not([style]) {
+    opacity: 0;
+}
+
+.site-graph .centre {
+    width: calc(2 * var(--radius));
+    height: calc(2 * var(--radius));
+    margin: calc(-1 * var(--radius));
+    background: var(--primary);
+    color: var(--primary-foreground);
+    align-content: center;
+    gap: 4px;
+    box-shadow: 0 0 0 5px var(--background), 0 0 0 6px var(--border);
+}
+
+.site-graph .centre span {
+    max-width: calc(2 * var(--radius) - 10px);
+}
+
+.site-graph .linked {
+    width: 44px;
+    height: 44px;
+    margin: -22px;
+}
+
+.site-graph .linked::before {
+    content: "";
+    width: calc(2 * var(--radius));
+    height: calc(2 * var(--radius));
+    border-radius: inherit;
+    --tone: light-dark(#377fbe, #78b2e5);
+    background: radial-gradient(ellipse at 32% 24%, color-mix(in srgb, var(--tone) 68%, white), var(--tone) 70%, var(--info-foreground));
+    box-shadow: 0 0 0 4px var(--wash), inset 0 0 0 1px var(--tone);
+}
+
+.site-graph .linked span {
+    position: absolute;
+    max-width: var(--label-width);
+    top: calc(50% + var(--radius));
+    border-block-start: 5px solid transparent;
+    background-clip: padding-box;
+    background-color: var(--background);
+    padding: 0 2px;
+    line-height: 18px;
+}
+
+.site-graph .above span {
+    top: auto;
+    bottom: calc(50% + var(--radius));
+    border-block-start: 0;
+    border-block-end: 5px solid transparent;
+}
+
+.site-graph .centre:focus-visible {
+    outline-offset: 7px;
+}
+
+.site-graph .linked:focus-visible {
+    outline: none;
+}
+
+.site-graph .linked:focus-visible span {
+    text-decoration: underline 2px;
+    text-underline-offset: 2px;
+}
+
+.site-graph [aria-pressed="true"] span {
+    font-weight: 700;
+}
+
+.site-graph [data-active="true"] {
+    z-index: 1;
+}
+
+.site-graph .linked[data-active="true"] {
+    color: var(--info-foreground);
+}
+
+.site-graph .linked[data-active="true"]::before,
+.site-graph .centre[data-active="true"] {
+    box-shadow: 0 0 0 3px var(--background), 0 0 0 5px var(--info-foreground), 0 0 0 10px var(--wash);
+}

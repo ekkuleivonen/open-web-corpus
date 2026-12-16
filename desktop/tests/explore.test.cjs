@@ -9,11 +9,12 @@ const { QueryClient, QueryObserver } = require("@tanstack/react-query");
 const ui = { "@/components/ui/button": { Button: "button" }, "@/components/ui/input": { Input: "input" }, "./sql": sql };
 
 test("the centre remains a button during discovery and on failure, and a full graph has 15 distinct directed edges", () => {
-  const { Status, emptyResult } = load("features/explore/reads", { ...ui, "@/lib/control": {} });
+  const reads = load("features/explore/reads", { ...ui, "@/lib/control": {} });
+  const graph = load("features/explore/site-graph", { "./reads": reads, "./site-layout": load("features/explore/site-layout") });
   function show(result) {
     const useRead = (query) => query.includes("destination") ? result
       : { isSuccess: true, data: { rows: [["north.test"]], coverage: "indexing pending" } };
-    const { Sites } = load("features/explore/sites", { ...ui, "./reads": { Status, emptyResult, useRead } });
+    const { Sites } = load("features/explore/sites", { ...ui, "./reads": { ...reads, useRead }, "./site-graph": graph });
     return renderToStaticMarkup(createElement(Sites, { term: "www.north.test", selected: "site7.test" }));
   }
   for (const state of [{ isPending: true }, { isError: true, error: "missing holder" }]) {
@@ -104,4 +105,28 @@ test("opening a draft cancels the earlier run and never attaches its late answer
   await Promise.resolve();
   assert.equal(run.queryRun.get().status, "idle");
   assert.deepEqual(queryDraft.get(), { sql: draft, from: "/explore", scope });
+});
+
+test("settled site targets and long labels fit at the narrowest, launch and wide sizes", () => {
+  const { siteLayout } = load("features/explore/site-layout");
+  for (const [width, height] of [[350, 502], [544, 458], [886, 488], [1226, 728]]) {
+    for (const size of [0, 1, 14, 15]) {
+      const layout = siteLayout(Array.from({ length: size }, (_, i) => 500 - 30 * i), width, height, false);
+      const boxes = [];
+      function box(site, x, y, w, h) {
+        assert.ok(x >= w && x + w <= width && y >= h && y + h <= height);
+        for (const other of boxes) {
+          if (site === other.site) continue;
+          assert.ok(Math.abs(x - other.x) >= w + other.w || Math.abs(y - other.y) >= h + other.h);
+        }
+        boxes.push({ site, x, y, w, h });
+      }
+      layout.tick(0, true).forEach(({ x, y, labelWidth }, i) => {
+        const { radius, above } = layout.points[i];
+        box(i, x, y, i ? 22 : radius, i ? 22 : radius);
+        if (i) box(i, x, y + (above ? -1 : 1) * (radius + 14), labelWidth / 2, 9);
+        if (i > 1) assert.ok(radius < layout.points[i - 1].radius);
+      });
+    }
+  }
 });
