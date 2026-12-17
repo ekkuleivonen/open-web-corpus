@@ -252,7 +252,21 @@ impl Keep {
             })
             .map(|id| async move {
                 let request = Session::Offer(site.to_owned(), open);
-                let (_conn, mut rx) = peer.begin(peer.address(id).await, &request).await?;
+                let (_conn, mut rx) = peer
+                    .begin(peer.address(id).await, &request)
+                    .await
+                    .inspect_err(|error| {
+                        if !self.holders(site).contains(&peer.endpoint.id())
+                            && let Some(helper) = peer.helper.get()
+                        {
+                            helper.logs().write(
+                                owc_logs::Line::new("keeping site until holder confirms")
+                                    .text("site", site)
+                                    .text("holder", id)
+                                    .text("reason", error),
+                            );
+                        }
+                    })?;
                 let mut answer = [0];
                 timeout(HANDSHAKE, rx.read_exact(&mut answer)).await??;
                 Ok::<_, anyhow::Error>(answer[0])

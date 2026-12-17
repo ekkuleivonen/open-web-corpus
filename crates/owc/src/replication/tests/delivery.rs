@@ -1421,3 +1421,51 @@ async fn frontier_hands_a_redirect_to_the_other_keeper_and_reports_an_unreachabl
     };
     tokio::select! {_=a.service.run(Default::default)=>unreachable!(),_=b.service.run(Default::default)=>unreachable!(),result=timeout(Duration::from_secs(20),work)=>result?}
 }
+
+#[tokio::test]
+async fn a_recommendation_reaches_only_the_ranked_holder_missing_from_address_lookup() -> Result<()>
+{
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let neighbour = Peer::new(&net, &lookup).await;
+    let newcomer = Peer::new(&net, &lookup).await;
+    let displaced = Peer::new(&net, &lookup).await;
+    let holders = [newcomer.id()];
+    let newcomer = with_board(newcomer, &holders, &net, &lookup).await?;
+    let displaced = with_board(displaced, &holders, &net, &lookup).await?;
+    let source = displaced.attach()?;
+    let target = newcomer.attach()?;
+    let site = "example.com";
+    let capture = prepare_capture(&source, TERMS, 1);
+    source.with_store(|s| s.archive_group(&[capture]))?;
+    source.with_store(|s| s.seal())?;
+    let offer = Session::Offer(site.into(), None);
+    let service = &displaced.service;
+    set_contribution(service, neighbour.id(), ARCHIVE, 1 << 30);
+    lookup.remove_endpoint_info(newcomer.id());
+    assert!(service.begin(newcomer.id().into(), &offer).await.is_err());
+    assert_eq!(source.with_store(|s| s.verify())?, 1);
+    service.lookups.lock().unwrap().clear();
+    neighbour
+        .service
+        .ask(newcomer.service.endpoint.addr(), Request::Routes)
+        .await?;
+    set_contribution(&neighbour.service, newcomer.id(), ARCHIVE, 1 << 30);
+    let (conn, mut rx) = service.begin(newcomer.id().into(), &offer).await?;
+    assert_eq!(conn.remote_id(), newcomer.id());
+    assert_eq!(rx.read_to_end(1).await?, [1]);
+    let lookups = service.lookups.lock().unwrap().clone();
+    assert_eq!(lookups.len(), 1);
+    println!(
+        "one missing holder address: {} application bytes",
+        lookups[0].1
+    );
+    timeout(Duration::from_secs(5), async {
+        while source.with_store(|s| s.has_site(site)) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await?;
+    assert_eq!(target.with_store(|s| s.verify())?, 1);
+    Ok(())
+}

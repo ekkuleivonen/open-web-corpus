@@ -435,7 +435,27 @@ impl Replication {
     ) -> Result<(Connection, RecvStream)> {
         timeout(HANDSHAKE, async {
             ensure!(!self.fleets.removed(peer.id), "removed peer ID");
-            let conn = self.endpoint.connect(peer, ALPN).await?;
+            let id = peer.id;
+            let conn = match self.endpoint.connect(peer, ALPN).await {
+                Err(
+                    error @ ConnectError::Connect {
+                        source: ConnectWithOptsError::NoAddress { .. },
+                        ..
+                    },
+                ) if self.keep.is_some()
+                    && matches!(
+                        request,
+                        Session::Offer(..)
+                            | Session::Want(..)
+                            | Session::End(..)
+                            | Session::Follow(..)
+                    ) =>
+                {
+                    let addr = self.holder_address(id).await.ok_or(error)?;
+                    self.endpoint.connect(addr, ALPN).await?
+                }
+                result => result?,
+            };
             let rx = start(&conn, &self.fleets, &self.secret, &self.dir, request).await?;
             Ok((conn, rx))
         })

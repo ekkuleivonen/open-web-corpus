@@ -33,6 +33,7 @@ pub(super) const ROLE: &str = "compute:crawl";
 const FETCH_MEMORY: u64 = (1 << 30) + (128 << 20);
 
 pub(super) trait Helper: Send + Sync {
+    fn logs(&self) -> &Logs;
     fn ready(&self, site: &str) -> bool;
     fn borrow<'a>(
         &'a self,
@@ -53,6 +54,9 @@ struct Local<L, C> {
 }
 
 impl<L: Lookup, C: AddressCheck> Helper for Local<L, C> {
+    fn logs(&self) -> &Logs {
+        &self.logs
+    }
     fn ready(&self, site: &str) -> bool {
         self.fetcher.ready(site)
     }
