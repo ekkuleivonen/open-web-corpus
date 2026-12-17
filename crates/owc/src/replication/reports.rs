@@ -16,9 +16,10 @@ use owc_control::{
 use rand::seq::SliceRandom;
 use serde::{Deserialize, Serialize};
 
-use super::{Replication, Reply, Request, fleet::SignedFleetBinding};
+use super::{Replication, Reply, Request, disk, fleet::SignedFleetBinding};
 use crate::{contribution, discovery::Discovery};
 
+const COUNTER: &str = "peer-report-counter.json";
 const MAX_PERIOD: u64 = 6 * 3600;
 const COMPARISON: Duration = Duration::from_secs(2);
 const LIMIT: usize = 1024;
@@ -38,6 +39,7 @@ fn now() -> u64 {
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Signed {
     author: SignedFleetBinding,
+    counter: u64,
     published: u64,
     contribution: Contribution,
     usage: Usage,
@@ -48,38 +50,46 @@ pub(super) struct Signed {
 
 fn message(
     author: &SignedFleetBinding,
+    counter: u64,
     published: u64,
     contribution: &Contribution,
     usage: &Usage,
     fields: &BTreeMap<String, String>,
 ) -> Vec<u8> {
-    let original = (
-        "owc:contribution-report:1",
+    serde_json::to_vec(&(
+        "owc:peer-report:1",
         author,
+        counter,
         published,
         contribution,
         usage,
-    );
-    if fields.is_empty() {
-        serde_json::to_vec(&original).unwrap()
-    } else {
-        serde_json::to_vec(&(original, fields)).unwrap()
-    }
+        fields,
+    ))
+    .unwrap()
 }
 
 impl Signed {
     fn new(
         key: &SecretKey,
         author: SignedFleetBinding,
+        counter: u64,
         published: u64,
         contribution: Contribution,
         usage: Usage,
     ) -> Self {
         let fields =
             BTreeMap::from([("software_version".into(), env!("CARGO_PKG_VERSION").into())]);
-        let signature = key.sign(&message(&author, published, &contribution, &usage, &fields));
+        let signature = key.sign(&message(
+            &author,
+            counter,
+            published,
+            &contribution,
+            &usage,
+            &fields,
+        ));
         Self {
             author,
+            counter,
             published,
             contribution,
             usage,
@@ -116,7 +126,14 @@ impl Signed {
         }
         self.author.verify(network)?;
         self.author.peer.verify(
-            &message(&self.author, self.published, c, &self.usage, &self.fields),
+            &message(
+                &self.author,
+                self.counter,
+                self.published,
+                c,
+                &self.usage,
+                &self.fields,
+            ),
             &self.signature,
         )?;
         Ok(())
@@ -128,6 +145,7 @@ pub(super) struct Reports {
     latest: BTreeMap<EndpointId, Signed>,
     last_match: Option<(EndpointId, u64, blake3::Hash)>,
     revised: bool,
+    counter: u64,
     #[cfg(test)]
     time: Option<u64>,
 }
@@ -211,12 +229,38 @@ impl Replication {
         self.report_changed.notify_one();
     }
 
+    fn next_counter(&self) -> Result<u64> {
+        let path = self.dir.join(COUNTER);
+        let saved: u64 = disk::read(&path)?;
+        let previous = self.contribution_reports.lock().unwrap().counter.max(saved);
+        let floor = SystemTime::UNIX_EPOCH
+            .elapsed()
+            .unwrap_or_default()
+            .as_micros()
+            .try_into()?;
+        let counter = previous
+            .checked_add(1)
+            .ok_or_else(|| anyhow::anyhow!("peer report counter exhausted"))?
+            .max(floor);
+        disk::save(&path, &counter)?;
+        Ok(counter)
+    }
+
     fn publish(&self, at: u64, mut contribution: Contribution, usage: Usage) {
         contribution.inbound_bytes_per_second = None;
         contribution.outbound_bytes_per_second = None;
+        let counter = match self.next_counter() {
+            Ok(counter) => counter,
+            Err(error) => {
+                eprintln!("owc: cannot save peer report counter: {error}");
+                self.contribution_reports.lock().unwrap().revised = true;
+                return;
+            }
+        };
         let signed = Signed::new(
             self.endpoint.secret_key(),
             self.fleets.own,
+            counter,
             at,
             contribution,
             usage,
@@ -226,9 +270,12 @@ impl Replication {
             .is_ok()
             && self.fleets.accepts_report(&signed.author)
         {
-            self.current_reports(at)
-                .latest
-                .insert(self.endpoint.id(), signed);
+            let mut reports = self.current_reports(at);
+            if reports.counter >= counter {
+                return;
+            }
+            reports.counter = counter;
+            reports.latest.insert(self.endpoint.id(), signed);
             self.peer_report_posted.notify_one();
         }
     }
@@ -264,10 +311,9 @@ impl Replication {
             .latest
             .iter()
             .filter(|(id, report)| {
-                **id != peer
-                    && inventory
-                        .get(*id)
-                        .is_none_or(|time| report.published > *time)
+                inventory
+                    .get(*id)
+                    .is_none_or(|counter| report.counter > *counter)
             })
             .map(|(_, report)| report)
             .collect();
@@ -293,9 +339,22 @@ impl Replication {
         let network = self.fleets.own.binding.network_id;
         let mut verified = Vec::new();
         for report in batch {
-            if report.author.peer != self.endpoint.id()
-                && report.verify(network, at, self.stay_up()).is_ok()
-            {
+            if report.author.peer == self.endpoint.id() {
+                if report.author == self.fleets.own
+                    && report
+                        .verify(network, report.published, self.stay_up())
+                        .is_ok()
+                {
+                    let mut reports = self.contribution_reports.lock().unwrap();
+                    if report.counter > reports.counter {
+                        reports.counter = report.counter;
+                        reports.revised = true;
+                        self.report_changed.notify_one();
+                    }
+                }
+                continue;
+            }
+            if report.verify(network, at, self.stay_up()).is_ok() {
                 verified.push(report);
             }
         }
@@ -308,7 +367,7 @@ impl Replication {
                 continue;
             }
             if let Some(old) = reports.latest.get(&id) {
-                if old.published >= report.published || old.author != report.author {
+                if old.counter >= report.counter || old.author != report.author {
                     continue;
                 }
             } else if reports.latest.len()
@@ -341,7 +400,7 @@ impl Replication {
             .current_reports(self.report_time())
             .latest
             .iter()
-            .map(|(&id, report)| (id, report.published))
+            .map(|(&id, report)| (id, report.counter))
             .collect();
         let mut bytes = BATCH * (MAX_REPORT + 1) + 64;
         let Reply::ContributionReports(batch, more) = self

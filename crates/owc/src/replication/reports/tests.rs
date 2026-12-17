@@ -26,13 +26,14 @@ fn make(key: &SecretKey, fleet: &FleetSecret, time: u64, contribution: Contribut
         key,
         SignedFleetBinding::new(key, fleet),
         time,
+        time,
         contribution,
         Usage::default(),
     )
 }
 
 #[test]
-fn peer_report_keeps_unknown_signed_fields_and_accepts_the_original_message() -> Result<()> {
+fn peer_report_keeps_unknown_signed_fields_and_signs_the_counter() -> Result<()> {
     let key = SecretKey::generate();
     let network = [1; 32];
     let at = now();
@@ -42,19 +43,12 @@ fn peer_report_keeps_unknown_signed_fields_and_accepts_the_original_message() ->
         at,
         Contribution::default(),
     );
-    report.fields.clear();
-    report.signature = key.sign(&serde_json::to_vec(&(
-        "owc:contribution-report:1",
-        report.author,
-        at,
-        &report.contribution,
-        &report.usage,
-    ))?);
-    report.verify(network, at, FRESH)?;
-    assert!(serde_json::to_value(&report)?.get("fields").is_none());
+    report.counter += 1;
+    assert!(report.verify(network, at, FRESH).is_err());
     report.fields.insert("future".into(), "kept".into());
     report.signature = key.sign(&message(
         &report.author,
+        report.counter,
         at,
         &report.contribution,
         &report.usage,
@@ -100,6 +94,7 @@ async fn only_the_latest_valid_report_can_be_passed_on_and_it_never_admits_an_au
     let mut forged = signed(at);
     forged.signature = neighbour.sign(&message(
         &forged.author,
+        forged.counter,
         at,
         &forged.contribution,
         &forged.usage,
@@ -110,6 +105,7 @@ async fn only_the_latest_valid_report_can_be_passed_on_and_it_never_admits_an_au
     let forged_binding = Signed::new(
         &key,
         mismatched,
+        at,
         at,
         Contribution::default(),
         Usage::default(),
@@ -141,6 +137,7 @@ async fn only_the_latest_valid_report_can_be_passed_on_and_it_never_admits_an_au
     let bad_usage = Signed::new(
         &key,
         good.author,
+        at,
         at,
         Contribution::default(),
         Usage {
@@ -273,7 +270,7 @@ async fn catch_up_continues_after_a_full_reply_but_does_not_displace_the_local_p
     assert_eq!(first.len(), BATCH);
     let inventory = first
         .into_iter()
-        .map(|r| (r.author.peer, r.published))
+        .map(|r| (r.author.peer, r.counter))
         .collect();
     assert!(
         matches!(service.report_reply(other,inventory)?,Reply::ContributionReports(sent,false) if sent.len()==1)
@@ -703,5 +700,93 @@ async fn a_missed_broadcast_is_repaired_and_matching_boards_exchange_only_digest
     for task in tasks {
         task.abort();
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_higher_signed_counter_wins_even_if_the_clock_steps_back() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let reader = peer(dir.path(), Network::new(None).unwrap()).await;
+    let service = &reader.replication;
+    let key = SecretKey::generate();
+    let id = key.public();
+    let author = SignedFleetBinding::new(&key, &FleetSecret::load(dir.path())?);
+    service.fleets.admit(id, author)?;
+    service
+        .neighbours
+        .lock()
+        .unwrap()
+        .set_contribution(id, Contribution::default());
+    let at = now();
+    for (counter, posted) in [(1, at), (3, at - 10), (2, at + 1)] {
+        let report = Signed::new(
+            &key,
+            author,
+            counter,
+            posted,
+            Contribution::default(),
+            Usage::default(),
+        );
+        service.receive_reports(id, vec![report], false, at + 1)?;
+    }
+    assert_eq!(service.current_reports(at + 1).latest[&id].counter, 3);
+    let Reply::ContributionReports(batch, false) = service.report_reply(id, vec![(id, 2)])? else {
+        panic!()
+    };
+    assert_eq!(batch[0].published, at - 10);
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_peer_report_counter_survives_restart_and_recovers_after_file_loss() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let first = peer(dir.path(), Network::new(None).unwrap()).await;
+    let invite = first.invite();
+    let network = || Network::join(&invite).unwrap().network;
+    let path = dir.path().join(COUNTER);
+    let post = |peer: &Discovery, at| -> Result<Signed> {
+        let service = &peer.replication;
+        service.publish(at, Contribution::default(), Usage::default());
+        let report = service.current_reports(at).latest[&service.endpoint.id()].clone();
+        assert_eq!(disk::read::<u64>(&path)?, report.counter);
+        Ok(report)
+    };
+    let at = now();
+    let original = post(&first, at)?;
+    first.shutdown().await;
+    std::fs::remove_file(&path)?;
+    let second = peer(dir.path(), network()).await;
+    let recovered = post(&second, at)?;
+    assert!(recovered.counter > original.counter);
+    disk::save(&path, &(u64::MAX - 5))?;
+    let ahead = post(&second, at - 30)?;
+    assert_eq!(ahead.counter, u64::MAX - 4);
+    second.shutdown().await;
+    let third = peer(dir.path(), network()).await;
+    assert_eq!(post(&third, at - 60)?.counter, ahead.counter + 1);
+    third.shutdown().await;
+    std::fs::remove_file(&path)?;
+    let fourth = peer(dir.path(), network()).await;
+    let service = &fourth.replication;
+    let neighbour = SecretKey::generate().public();
+    service
+        .neighbours
+        .lock()
+        .unwrap()
+        .set_contribution(neighbour, Contribution::default());
+    let local = post(&fourth, at - 90)?;
+    service.receive_reports(neighbour, vec![ahead.clone()], false, at - 90)?;
+    assert_eq!(
+        service.current_reports(at - 90).latest[&service.endpoint.id()].counter,
+        local.counter
+    );
+    assert_eq!(post(&fourth, at - 90)?.counter, ahead.counter + 1);
+    std::fs::remove_file(&path)?;
+    std::fs::create_dir(&path)?;
+    service.publish(at, Contribution::default(), Usage::default());
+    assert_eq!(
+        service.current_reports(at).latest[&service.endpoint.id()].published,
+        at - 90
+    );
     Ok(())
 }
