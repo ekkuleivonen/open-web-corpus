@@ -208,6 +208,13 @@ struct PartState {
 
 type ArchiveDeadline = Box<dyn Fn(Option<SystemTime>, u64) + Send>;
 
+#[derive(Clone, Copy)]
+enum Write<'a> {
+    Original,
+    Rows(&'a [u8]),
+    Follow(u64, &'a [u8]),
+}
+
 pub struct Store {
     dir: PathBuf,
     key: SecretKey,
@@ -413,7 +420,10 @@ impl Store {
     fn notify_deadline(&self) {
         if let Some(tell) = &self.deadline {
             tell(
-                self.writers.first_key_value().map(|(_, w)| w.deadline),
+                self.writers
+                    .values()
+                    .find(|w| !w.following())
+                    .map(|w| w.deadline),
                 self.writers.len() as u64,
             );
         }
@@ -580,7 +590,7 @@ impl Store {
 
     pub fn archive(&mut self, part: &Part, signed: &SignedCapture) -> io::Result<Kept> {
         self.seal_due()?;
-        self.commit(part, signed, None, true)
+        self.commit(part, signed, Write::Original, true)
     }
 
     pub fn archive_group(&mut self, captures: &[SignedCapture]) -> io::Result<Vec<Kept>> {
@@ -598,7 +608,9 @@ impl Store {
         captures
             .iter()
             .enumerate()
-            .map(|(i, capture)| self.commit(&part, capture, None, i + 1 == captures.len()))
+            .map(|(i, capture)| {
+                self.commit(&part, capture, Write::Original, i + 1 == captures.len())
+            })
             .collect()
     }
 
@@ -641,7 +653,7 @@ impl Store {
         if let Some(existing) = rows.existing {
             return Ok(existing);
         }
-        self.commit(&plan.part, plan.signed, Some(&rows.text), true)
+        self.commit(&plan.part, plan.signed, Write::Rows(&rows.text), true)
     }
 
     pub fn keep_rows(&mut self, part: &Part, signed: &SignedCapture) -> io::Result<Kept> {
@@ -694,7 +706,7 @@ impl Store {
         &mut self,
         part: &Part,
         signed: &SignedCapture,
-        text: Option<&[u8]>,
+        write: Write<'_>,
         last: bool,
     ) -> io::Result<Kept> {
         if part
@@ -715,9 +727,9 @@ impl Store {
                 "reopen the store before indexing more captures here",
             ));
         }
-        let kept = self.append(part, signed, text, last);
+        let kept = self.append(part, signed, write, last);
         if kept.is_err() {
-            if text.is_some() && parsed(part) {
+            if matches!(write, Write::Rows(_)) && parsed(part) {
                 self.broken_rows.insert(part.clone());
             } else {
                 self.broken = true;
@@ -730,7 +742,7 @@ impl Store {
         &mut self,
         part: &Part,
         signed: &SignedCapture,
-        text: Option<&[u8]>,
+        write: Write<'_>,
         last: bool,
     ) -> io::Result<Kept> {
         let dir = self.part_dir(part);
@@ -786,7 +798,7 @@ impl Store {
         let open = state.open.as_mut().unwrap();
         let mut input_bytes = 0;
         let mut appended = None;
-        let warc_bytes = if let Some(text) = text {
+        let warc_bytes = if let Write::Rows(text) = write {
             let before = file.metadata()?.len();
             if let Some((sequence, location)) = signed.reference(part, self.key.public()) {
                 location.reference(&mut file, sequence)?;
@@ -802,10 +814,20 @@ impl Store {
             let piece = piece
                 .as_ref()
                 .ok_or_else(|| corrupt("capture has no site".into()))?;
+            let followed = match write {
+                Write::Follow(id, bytes) => Some((id, bytes)),
+                _ => None,
+            };
             let id = if let Some(&id) = self.pieces.get(piece) {
+                if self.writers[&id].following() != followed.is_some()
+                    || followed.is_some_and(|(expected, _)| expected != id)
+                {
+                    return Err(corrupt("different open archive file".into()));
+                }
                 id
             } else {
-                let writer = Writer::start(&self.dir, &self.policy, part, piece)?;
+                let writer =
+                    Writer::start(&self.dir, &self.policy, part, piece, followed.map(|v| v.0))?;
                 let id = writer.id;
                 self.pieces.insert(piece.clone(), id);
                 self.writers.insert(id, writer);
@@ -819,8 +841,13 @@ impl Store {
             }
             let writer = self.writers.get_mut(&id).unwrap();
             writer.select(&self.dir, part)?;
-            let (position, warc) =
-                writer.append(&self.dir, &mut meta, &signed.record, signed.body.as_deref())?;
+            let (position, warc) = writer.append(
+                &self.dir,
+                &mut meta,
+                &signed.record,
+                signed.body.as_deref(),
+                followed.map(|v| v.1),
+            )?;
             state.latest = Some(writer.commit());
             appended = Some((position, warc));
             position.write(&mut file)?;
@@ -914,6 +941,113 @@ impl Store {
         })
     }
 
+    pub fn open_archive(&self, site: &str) -> Option<crate::ArchiveFile> {
+        let id = self.pieces.get(site)?;
+        let commit = self.writers[id].commit();
+        Some(crate::ArchiveFile {
+            id: *id,
+            end: commit.end,
+            hash: commit.hash,
+        })
+    }
+
+    pub fn open_bytes(&self, site: &str) -> io::Result<Option<(crate::ArchiveFile, File)>> {
+        self.open_archive(site)
+            .map(|archive| {
+                Ok((
+                    archive,
+                    File::open(crate::writer::opened(&self.dir, archive.id))?,
+                ))
+            })
+            .transpose()
+    }
+
+    pub fn follow(
+        &mut self,
+        site: &str,
+        id: u64,
+        offset: u64,
+        bytes: &[u8],
+    ) -> io::Result<crate::ArchiveFile> {
+        if bytes.is_empty()
+            || id > i64::MAX as u64
+            || self
+                .open_archive(site)
+                .map(|file| (file.id, file.end))
+                .unwrap_or((id, 0))
+                != (id, offset)
+        {
+            return Err(corrupt("wrong archive file or offset".into()));
+        }
+        let part = Part::whole_site(site);
+        let mut next = self.parts.get(&part).map_or(1, |state| state.next);
+        let mut cursor = io::Cursor::new(bytes);
+        let mut captures = Vec::new();
+        while cursor.position() < bytes.len() as u64 {
+            let start = cursor.position() as usize;
+            let stored = crate::archive::read_capture(
+                &mut cursor,
+                Some((&part, next)),
+                Bodies::All,
+                bytes.len() as u64,
+            )?;
+            let signed = SignedCapture {
+                meta: crate::archive::Metadata::signed(stored.record.encode(), stored.signature),
+                record: stored.record,
+                original: None,
+                body: None,
+                document: None,
+            };
+            if *signed.record.network_id != self.fleet.network_id || signed.part()? != part {
+                return Err(corrupt("wrong network or piece".into()));
+            }
+            captures.push((signed, &bytes[start..cursor.position() as usize]));
+            next += 1;
+        }
+        for (i, (capture, raw)) in captures.iter().enumerate() {
+            self.commit(
+                &part,
+                capture,
+                Write::Follow(id, raw),
+                i + 1 == captures.len(),
+            )?;
+        }
+        self.open_archive(site)
+            .ok_or_else(|| corrupt("missing followed archive".into()))
+    }
+
+    pub fn seal_followed(&mut self, site: &str, file: crate::ArchiveFile) -> io::Result<PathBuf> {
+        if self.open_archive(site) != Some(file) || !self.writers[&file.id].following() {
+            return Err(corrupt("wrong archive end or hash".into()));
+        }
+        let mut hash = blake3::Hasher::new();
+        hash.update_reader(File::open(crate::writer::opened(&self.dir, file.id))?)?;
+        if hash.finalize().as_bytes() != &file.hash {
+            return Err(corrupt("followed archive hash mismatch".into()));
+        }
+        self.seal_writer(file.id)
+    }
+
+    pub fn sealed_archives(&self, site: &str) -> io::Result<Vec<crate::ArchiveFile>> {
+        let mut files = Vec::new();
+        for (path, marker) in crate::writer::piece_files(&self.dir, site)? {
+            let (id, hash) = marker
+                .file_name()
+                .and_then(|s| s.to_str())
+                .and_then(|s| s.split_once('-'))
+                .ok_or_else(|| corrupt("invalid archive location".into()))?;
+            files.push(crate::ArchiveFile {
+                id: id.parse().map_err(io::Error::other)?,
+                end: path.metadata()?.len(),
+                hash: *blake3::Hash::from_hex(hash)
+                    .map_err(io::Error::other)?
+                    .as_bytes(),
+            });
+        }
+        files.sort_by_key(|file| file.id);
+        Ok(files)
+    }
+
     pub fn sealed_files(&self, piece: &str) -> io::Result<Vec<PathBuf>> {
         Ok(crate::writer::piece_files(&self.dir, piece)?
             .into_iter()
@@ -939,7 +1073,7 @@ impl Store {
 
     pub fn seal_due(&mut self) -> io::Result<()> {
         let now = (self.policy.now)();
-        while let Some((&id, writer)) = self.writers.first_key_value()
+        while let Some((&id, writer)) = self.writers.iter().find(|(_, w)| !w.following())
             && writer.due(now)
         {
             self.seal_writer(id)?;
@@ -948,7 +1082,7 @@ impl Store {
     }
 
     pub fn seal(&mut self) -> io::Result<Option<PathBuf>> {
-        let Some((&id, _)) = self.writers.first_key_value() else {
+        let Some((&id, _)) = self.writers.iter().find(|(_, w)| !w.following()) else {
             return Ok(None);
         };
         self.seal_writer(id).map(Some)

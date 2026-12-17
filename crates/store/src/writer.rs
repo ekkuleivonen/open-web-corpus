@@ -92,7 +92,7 @@ impl Location {
     }
 }
 
-fn opened(root: &Path, id: u64) -> PathBuf {
+pub(crate) fn opened(root: &Path, id: u64) -> PathBuf {
     root.join("archive").join(format!("open-{id}.warc.gz"))
 }
 
@@ -100,7 +100,7 @@ fn manifest(root: &Path, id: u64) -> PathBuf {
     root.join("locations").join(id.to_string())
 }
 
-fn sealed(root: &Path, id: u64, hash: blake3::Hash) -> PathBuf {
+pub(crate) fn sealed(root: &Path, id: u64, hash: blake3::Hash) -> PathBuf {
     let day = DateTime::from_timestamp_nanos(id as i64).date_naive();
     root.join("archive")
         .join(day.to_string())
@@ -156,7 +156,7 @@ pub(crate) struct Commit {
     #[n(1)]
     pub end: u64,
     #[cbor(n(2), with = "minicbor::bytes")]
-    hash: [u8; 32],
+    pub hash: [u8; 32],
 }
 
 #[derive(Encode, Decode)]
@@ -175,6 +175,8 @@ struct Active {
     piece: Option<String>,
     #[n(6)]
     saved: Option<Commit>,
+    #[n(7)]
+    following: Option<bool>,
 }
 
 impl Active {
@@ -245,15 +247,23 @@ impl Writer {
         policy: &ArchivePolicy,
         part: &Part,
         piece: &str,
+        following: Option<u64>,
     ) -> io::Result<Self> {
         let dir = root.join("archive");
         make_dirs(&dir)?;
         make_dirs(&root.join("locations"))?;
-        let mut id = (policy.now)()
-            .duration_since(UNIX_EPOCH)
-            .map_err(io::Error::other)?
-            .as_nanos() as u64;
+        let mut id = if let Some(id) = following {
+            id
+        } else {
+            (policy.now)()
+                .duration_since(UNIX_EPOCH)
+                .map_err(io::Error::other)?
+                .as_nanos() as u64
+        };
         while manifest(root, id).try_exists()? || opened(root, id).try_exists()? {
+            if following.is_some() {
+                return Err(corrupt("archive file already exists".into()));
+            }
             id += 1;
         }
         let active = Active {
@@ -264,6 +274,7 @@ impl Writer {
             start: 0,
             piece: Some(piece.to_owned()),
             saved: None,
+            following: following.map(|_| true),
         };
         active.save(root)?;
         File::create_new(opened(root, id))?;
@@ -387,12 +398,18 @@ impl Writer {
         meta: &mut Metadata,
         record: &CaptureRecord,
         body: Option<&[u8]>,
+        followed: Option<&[u8]>,
     ) -> io::Result<(Location, File)> {
         let mut file = OpenOptions::new()
             .append(true)
             .open(opened(root, self.id))?;
         let start = self.length;
-        meta.write(&mut file, &mut self.hash, record, body)?;
+        if let Some(bytes) = followed {
+            file.write_all(bytes)?;
+            self.hash.update(bytes);
+        } else {
+            meta.write(&mut file, &mut self.hash, record, body)?;
+        }
         self.length = file.stream_position()?;
         self.pending.insert(meta.capture_id);
         Ok((
@@ -405,8 +422,14 @@ impl Writer {
         ))
     }
 
+    pub fn following(&self) -> bool {
+        self.active.following == Some(true)
+    }
+
     pub fn due(&self, now: SystemTime) -> bool {
-        self.length != 0 && (self.length >= self.active.target || now >= self.deadline)
+        !self.following()
+            && self.length != 0
+            && (self.length >= self.active.target || now >= self.deadline)
     }
 
     pub fn seal(&self, root: &Path) -> io::Result<PathBuf> {

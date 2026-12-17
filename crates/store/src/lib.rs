@@ -39,3 +39,10 @@ pub use store::{
     Kept, PartCheck, PartSnapshot, PreparedRows, RowPlan, Store, Stored, discovery_parts,
     index_input_bytes,
 };
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ArchiveFile {
+    pub id: u64,
+    pub end: u64,
+    pub hash: [u8; 32],
+}
