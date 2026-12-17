@@ -1,6 +1,7 @@
 import json
 import time
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 
 from testworld.world import World, WorldTest, run
 
@@ -8,7 +9,7 @@ from testworld.world import World, WorldTest, run
 class RankedWorld(WorldTest):
     root = '/root/.local/share/owc/peer'
 
-    def predict(self, sites, age=8, stay_up=None):
+    def prepare(self, age, stay_up=None):
         first = self.world.peers[0]
         options = ['--report-stay-up-seconds', str(stay_up)] if stay_up else []
         self.world.owc(first, 'network', 'create', '--yes', '--max-age-seconds', str(age), *options)
@@ -21,15 +22,25 @@ class RankedWorld(WorldTest):
             container = self.world.container(peer)
             ids[peer] = json.loads(run('docker', 'exec', container, 'cat', f'{self.root}/network.json'))['peer']
             run('docker', 'exec', container, 'touch', f'{self.root}/ranking')
+        return ids
+
+    def predict(self, sites, age=8, stay_up=None):
+        ids = self.prepare(age, stay_up)
+        for peer in ids:
             self.world.owc(peer, 'peer', 'start')
+        return ids, self.ranking(self.world.peers[0], self.board(ids), sites)
+
+    def board(self, ids, offer=None):
         deadline = time.monotonic() + 90
         while True:
-            boards = [json.loads(self.world.owc(p, 'board', '--json'))['board'] for p in self.world.peers]
-            if len(boards[0]) == len(ids) and all(b == boards[0] for b in boards):
+            boards = [json.loads(self.world.owc(p, 'board', '--json'))['board'] for p in ids]
+            offers = {r['peerId']: r['storageOffered'] for r in boards[0]}
+            if (len(offers) == len(ids) and all(b == boards[0] for b in boards)
+                    and (offer is None or offer in offers.items())):
                 break
             self.assertLess(time.monotonic(), deadline, [len(b) for b in boards])
             time.sleep(0.2)
-        return ids, self.ranking(first, boards[0], sites)
+        return boards[0]
 
     def ranking(self, first, board, sites):
         lines = [f"peer {row['peerId']} {row['storageOffered']}" for row in board]
@@ -71,7 +82,7 @@ class FollowingAnArchive(RankedWorld):
         query = "SELECT count(*), count(DISTINCT capture_id) FROM captures WHERE site='big.test'"
         with ThreadPoolExecutor(1) as pool:
             crawl = pool.submit(self.world.run_owc, asker, ['crawl', 'http://big.test/*', '--limit', '40'])
-            deadline = time.monotonic() + 30
+            deadline = time.monotonic() + 150
             while len(self.world.requests()) < 3 or not all(
                     any('open-' in f for f in self.files(p)) for p in holders):
                 self.assertLess(time.monotonic(), deadline)
@@ -108,7 +119,7 @@ class FollowingAnArchive(RankedWorld):
                 "JOIN documents t USING(capture_id) WHERE c.site='big.test' AND d.name='h1'")
         with ThreadPoolExecutor(1) as pool:
             crawl = pool.submit(self.world.owc, asker, 'crawl', 'http://big.test/*', '--limit', '40')
-            deadline = time.monotonic() + 30
+            deadline = time.monotonic() + 150
             while not self.files(returning):
                 self.assertLess(time.monotonic(), deadline)
                 time.sleep(0.2)
@@ -200,25 +211,47 @@ class FourPeers(RankedWorld):
     world = World(peers=0, open_peers=4, auto_start=False)
 
     def test_only_the_three_predicted_holders_keep_the_same_files(self):
-        ids, pieces = self.predict(['big.test'], age=3)
+        ids, pieces = self.predict(['big.test'], age=3, stay_up=32)
         writer, = [p for p in ids if ids[p] not in pieces['big.test']]
 
-        def settled(outside, count):
+        def settled(outside, count, absent=False, retiring=None):
             deadline = time.monotonic() + 45
             while True:
                 files = {p: self.files(p) for p in ids}
                 names = [files[p] for p in ids if p != outside]
-                if (not files[outside] and len(names[0]) == count and names.count(names[0]) == 3
+                if retiring and not files[outside]:
+                    self.assertTrue(all(set(retiring) <= set(self.files(p)) for p in ids if p != outside))
+                if ((absent or not files[outside]) and len(names[0]) == count and names.count(names[0]) == 3
                         and not any('open-' in name for name in names[0])):
                     return names[0]
                 self.assertLess(time.monotonic(), deadline, files)
                 time.sleep(0.5)
 
-        self.world.owc(writer, 'crawl', 'http://big.test/', '--limit', '1')
+        keeper, second, returning = [next(p for p in ids if ids[p] == id) for id in pieces['big.test']]
+        self.world.owc(keeper, 'crawl', 'http://big.test/', '--limit', '1')
         first = settled(writer, 1)
-        self.world.owc(writer, 'crawl', 'http://big.test/about/7', '--limit', '1')
-        before = settled(writer, 2)
+        query = "SELECT count(*) FROM captures WHERE site='big.test'"
+        self.world.owc(returning, 'peer', 'stop')
+        self.world.owc(keeper, 'crawl', 'http://big.test/about/7', '--limit', '1')
+        deadline = time.monotonic() + 60
+        while True:
+            standby = self.files(writer)
+            board = json.loads(self.world.owc(writer, 'board', '--json'))['board']
+            if ids[returning] not in {row['peerId'] for row in board}:
+                break
+            self.assertLess(time.monotonic(), deadline, board)
+            self.assertEqual(standby, [])
+            self.assertEqual(self.files(returning), first)
+            self.assertTrue(all(set(first) <= set(self.files(p)) for p in [keeper, second]))
+            self.wait_for_count(keeper, query, 2)
+            time.sleep(0.5)
+        replacement = settled(returning, 2, absent=True)
+        self.assertEqual(self.files(returning), first)
+        self.world.owc(returning, 'peer', 'start')
+        before = settled(writer, 2, retiring=replacement)
+        self.assertEqual(before, replacement)
         self.assertIn(first[0], before)
+        self.wait_for_count(returning, query, 2)
         displaced = next(p for p in ids if p != writer)
         run('docker', 'exec', '-i', self.world.container(displaced), 'tee', f'{self.root}/contribution.json',
             input=json.dumps({'disk_bytes': 0}))
@@ -228,28 +261,25 @@ class FourPeers(RankedWorld):
 class TenPeers(RankedWorld):
     world = World(peers=0, open_peers=10, auto_start=False)
 
-    def test_twenty_sites_each_end_on_their_predicted_three_holders(self):
-        sites = [f'site-{i}.test' for i in range(20)]
-        ids, pieces = self.predict(sites, age=4)
-        expected = {peer: sorted(site for site in sites if ids[peer] in pieces[site]) for peer in ids}
+    def check_sites(self, ids, pieces, names):
+        expected = {peer: sorted(site for site in pieces if ids[peer] in pieces[site]) for peer in ids}
         self.assertGreaterEqual(sum(bool(group) for group in expected.values()), 6)
         self.assertEqual(sum(map(len, expected.values())), 60)
-        for site in sites:
-            url = f'http://{site}/'
-            self.assertEqual(self.world.captured(self.world.owc(self.world.peers[0], 'crawl', url, '--limit', '1')), {url})
         deadline = time.monotonic() + 60
         while True:
-            files = {p: self.files(p) for p in ids}
-            if all(len(files[p]) == len(expected[p]) and not any('open-' in f for f in files[p]) for p in ids):
+            files = {p: [f for f in self.files(p) if 'open-' not in f
+                         and (not names or f.split('/')[-1] in names.values())] for p in ids}
+            if all(len(files[p]) == len(expected[p]) for p in ids):
                 break
             self.assertLess(time.monotonic(), deadline, (files, expected))
             time.sleep(0.5)
-        names = {}
         for peer in ids:
             rows = run('docker', 'exec', self.world.container(peer), 'python3', '-c', '''
 import gzip, pathlib, sys
 from urllib.parse import urlsplit
 for file in pathlib.Path(sys.argv[1]).rglob('*.warc.gz'):
+    if 'open-' in file.name:
+        continue
     with gzip.open(file) as data:
         for line in data:
             if line.lower().startswith(b'warc-target-uri:'):
@@ -259,6 +289,101 @@ for file in pathlib.Path(sys.argv[1]).rglob('*.warc.gz'):
             held = []
             for line in rows.splitlines():
                 site, name = line.split()
+                if site not in pieces:
+                    continue
                 held.append(site)
                 self.assertEqual(name, names.setdefault(site, name))
             self.assertEqual(sorted(held), expected[peer])
+
+    def test_twenty_sites_each_end_on_their_predicted_three_holders(self):
+        sites = [f'site-{i}.test' for i in range(20)]
+        ids = self.prepare(20)
+        first = self.world.peers[0]
+        peers = {id: peer for peer, id in ids.items()}
+        board = [{'peerId': id, 'storageOffered': 1} for id in peers]
+        order = self.ranking(first, board, ['big.test'])['big.test']
+        newcomer = next(peers[id] for id in order[1:] if peers[id] != first)
+        original = {p: id for p, id in ids.items() if p != newcomer}
+        for peer in original:
+            self.world.owc(peer, 'peer', 'start')
+        before = self.ranking(first, self.board(original), sites)
+        after = self.ranking(first, board, sites)
+        moved = [site for site in sites if before[site] != after[site]]
+        self.assertEqual(moved, [site for site in sites if ids[newcomer] in after[site]])
+        for site in sites:
+            url = f'http://{site}/'
+            self.assertEqual(self.world.captured(self.world.owc(first, 'crawl', url, '--limit', '1')), {url})
+        names = {}
+        self.check_sites(original, before, names)
+        keeper = peers[order[0]]
+
+        def arrivals():
+            return [r for r in self.world.requests() if r['host'].split(':')[0].split('.')[-2:] == ['big', 'test']]
+
+        def received(request):
+            return datetime.fromisoformat(request['time'].replace('Z', '+00:00')).timestamp()
+
+        started = time.time()
+        with ThreadPoolExecutor(1) as pool:
+            crawl = pool.submit(self.world.run_owc, keeper, ['crawl', 'http://big.test/*', '--limit', '100'])
+            deadline = time.monotonic() + 30
+            while len(arrivals()) < 2:
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(0.2)
+            self.world.owc(newcomer, 'peer', 'start')
+            self.assertEqual(self.ranking(first, self.board(ids), sites), after)
+            while not any('open-' in f for f in self.files(newcomer)):
+                self.assertLess(time.monotonic(), deadline, self.files(newcomer))
+                time.sleep(0.2)
+            self.assertLess(received(arrivals()[0]) - started, 30)
+            fresh = ['other.test', 'formats.test', 'status.test', 'trap.test', 'feeds.test']
+            stable = next(site for site, group in self.ranking(first, board, fresh).items() if group[0] != ids[newcomer])
+            asked = time.time()
+            self.world.owc(first, 'crawl', f'http://{stable}/', '--limit', '1')
+            delay = received(next(r for r in self.world.requests() if r['host'] == stable)) - asked
+            self.assertLess(delay, 30)
+            for site in moved:
+                code, answer = self.world.run_owc(newcomer, ['sql', f"SELECT count(*) FROM captures WHERE site='{site}'"])
+                if code:
+                    self.assertIn('0 of 1 peers answered', answer)
+                else:
+                    self.assertEqual(int(answer.splitlines()[1]), 1, answer)
+            self.check_sites(ids, after, names)
+            self.assertFalse(crawl.done())
+            limit = 16 << 20
+            changed = time.time()
+            run('docker', 'exec', '-i', self.world.container(keeper), 'tee', f'{self.root}/contribution.json',
+                input=json.dumps({'disk_bytes': limit}))
+            code, answer = crawl.result(timeout=30)
+            self.assertNotEqual(code, 0, answer)
+        count = len(arrivals())
+        remaining = self.board(ids, (ids[keeper], limit))
+        current = self.ranking(first, remaining, ['big.test'])['big.test']
+        self.assertEqual(current[0], order[1])
+        result = self.world.owc(peers[current[0]], 'crawl', 'http://big.test/*', '--limit', '3')
+        self.assertEqual(len(self.world.captured(result)), 3)
+        requests = arrivals()
+        times = [received(r) for r in requests]
+        self.assertGreaterEqual(times[count] - changed, 120)
+        for request, a, b in zip(requests, times, times[1:]):
+            self.assertGreaterEqual(b - a, max(1, request['duration_ms'] / 1000))
+        self.check_unreachable_holder(keeper, ids, first, after, remaining, names)
+
+    def check_unreachable_holder(self, keeper, ids, first, after, remaining, names):
+        peers = {id: peer for peer, id in ids.items()}
+        site = next(site for site in after if ids[keeper] not in after[site])
+        displaced = peers[after[site][-1]]
+        rest = [r for r in remaining if r['peerId'] != ids[displaced]]
+        replacement, = set(self.ranking(first, rest, [site])[site]) - set(after[site])
+        self.world.cut([displaced], [peers[replacement]])
+        run('docker', 'exec', '-i', self.world.container(displaced), 'tee', f'{self.root}/contribution.json',
+            input=json.dumps({'disk_bytes': 0}))
+        deadline = time.monotonic() + 30
+        while True:
+            entries = json.loads(self.world.owc(displaced, 'logs', '--json', '--limit', '100'))['entries']
+            if any(e['fields'].get('site') == site and e['fields'].get('holder') == replacement
+                   and e['fields']['what'] == 'keeping site until holder confirms' for e in entries):
+                break
+            self.assertLess(time.monotonic(), deadline, entries)
+            time.sleep(0.5)
+        self.assertTrue(any(f.endswith(names[site]) for f in self.files(displaced)))

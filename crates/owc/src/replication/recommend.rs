@@ -78,6 +78,23 @@ impl Suggestion {
 }
 
 impl Replication {
+    pub(super) async fn holder_address(&self, id: EndpointId) -> Option<EndpointAddr> {
+        let mut search = Search::default();
+        loop {
+            if let Some(found) = self
+                .neighbours
+                .lock()
+                .unwrap()
+                .candidates(super::ARCHIVE)
+                .find(|c| c.addr.id == id && !c.addr.is_empty())
+            {
+                return Some(found.addr);
+            }
+            let elapsed = search.next(self, super::ARCHIVE)?.await;
+            search.spent += elapsed;
+        }
+    }
+
     pub(super) async fn recommend(&self, requester: EndpointId, role: &str) -> Reply {
         let mut selected: Vec<_> = self
             .neighbours
@@ -118,7 +135,7 @@ impl Search {
         needed: bool,
     ) -> bool {
         if needed && self.query.is_none() {
-            self.query = self.next(service, role);
+            self.query = self.next(service.clone(), role);
         }
         let Some(query) = &mut self.query else {
             return false;
@@ -128,11 +145,11 @@ impl Search {
         true
     }
 
-    fn next(
+    fn next<'a>(
         &mut self,
-        service: &Arc<Replication>,
+        service: impl std::ops::Deref<Target = Replication> + Send + 'a,
         role: &'static str,
-    ) -> Option<BoxFuture<'static, Duration>> {
+    ) -> Option<BoxFuture<'a, Duration>> {
         if self.started.is_some_and(|at| at.elapsed() >= LIFETIME) {
             *self = Self::default();
         }
@@ -157,7 +174,6 @@ impl Search {
         };
         self.started.get_or_insert_with(Instant::now);
         self.tried.insert(addr.id);
-        let service = service.clone();
         Some(Box::pin(async move {
             let _dial = dial;
             let sent = Instant::now();

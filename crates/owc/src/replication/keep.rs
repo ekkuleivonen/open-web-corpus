@@ -13,7 +13,7 @@ use iroh::{
 use iroh_blobs::Hash;
 use owc_store::{ArchiveFile, SignedCapture};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     io,
     path::Path,
     sync::{Arc, Mutex, Weak},
@@ -53,7 +53,6 @@ fn the_same_board_in_any_order_names_the_same_holders_in_order() {
 #[derive(Default)]
 struct Piece {
     frontier: Weak<owc_crawl::frontier::Frontier>,
-    pause: Option<Instant>,
     writer: Weak<EndpointId>,
     stopped: Option<u64>,
     agreed: Option<Instant>,
@@ -70,6 +69,7 @@ struct Pending {
 
 pub(super) struct Keep {
     view: watch::Sender<Board>,
+    history: Mutex<VecDeque<(Instant, Board)>>,
     pub(super) pace: owc_fetcher::rate::Sites,
     pieces: Mutex<BTreeMap<String, Piece>>,
     sealed: mpsc::UnboundedSender<String>,
@@ -89,6 +89,7 @@ impl Keep {
         let (sealed, seals) = mpsc::unbounded_channel();
         Ok(Some(Self {
             view: watch::Sender::new(Vec::new()),
+            history: Mutex::default(),
             pace: owc_fetcher::rate::Sites::new(Default::default()),
             pieces: Mutex::default(),
             sealed,
@@ -121,8 +122,21 @@ impl Keep {
         Ok(frontier)
     }
 
+    fn history(&self) -> std::sync::MutexGuard<'_, VecDeque<(Instant, Board)>> {
+        let mut history = self.history.lock().unwrap();
+        let now = Instant::now();
+        while history.front().is_some_and(|(until, _)| *until <= now) {
+            history.pop_front();
+        }
+        history
+    }
+
     pub(super) fn pause(&self, site: &str) -> Option<Instant> {
-        self.pieces.lock().unwrap().get(site).and_then(|p| p.pause)
+        let view = self.view.borrow();
+        let current = holders(&view, site);
+        self.history().iter().rev().find_map(|(until, board)| {
+            (holders(board, site).first() != current.first()).then_some(*until)
+        })
     }
 
     pub(super) fn compared(&self, site: &str, other: EndpointId) {
@@ -160,17 +174,21 @@ impl Keep {
             for (site, piece) in self.pieces.lock().unwrap().iter_mut() {
                 let before = holders(old, site);
                 let after = holders(&view, site);
-                if before.first() != after.first() {
-                    piece.pause = Some(Instant::now() + owc_crawl::work::SILENCE);
-                }
                 if before != after {
                     piece.agreed = None;
                     piece.confirmed.clear();
                 }
             }
-            *old = view;
+            self.history().push_back((
+                Instant::now() + owc_crawl::work::SILENCE,
+                std::mem::replace(old, view),
+            ));
             true
         });
+    }
+
+    pub(super) fn reconnected(&self) {
+        self.view.send_modify(|_| ());
     }
 
     pub(super) fn changed(&self, site: &str) {
@@ -233,12 +251,28 @@ impl Keep {
         let mut replies = stream::iter(self.holders(site))
             .filter(|id| {
                 futures::future::ready(
-                    *id != peer.endpoint.id() && only.is_none_or(|other| other == *id),
+                    *id != peer.endpoint.id()
+                        && peer.same_version(*id)
+                        && only.is_none_or(|other| other == *id),
                 )
             })
             .map(|id| async move {
                 let request = Session::Offer(site.to_owned(), open);
-                let (_conn, mut rx) = peer.begin(peer.address(id).await, &request).await?;
+                let (_conn, mut rx) = peer
+                    .begin(peer.address(id).await, &request)
+                    .await
+                    .inspect_err(|error| {
+                        if !self.holders(site).contains(&peer.endpoint.id())
+                            && let Some(helper) = peer.helper.get()
+                        {
+                            helper.logs().write(
+                                owc_logs::Line::new("keeping site until holder confirms")
+                                    .text("site", site)
+                                    .text("holder", id)
+                                    .text("reason", error),
+                            );
+                        }
+                    })?;
                 let mut answer = [0];
                 timeout(HANDSHAKE, rx.read_exact(&mut answer)).await??;
                 Ok::<_, anyhow::Error>(answer[0])
@@ -514,6 +548,17 @@ impl Replication {
     ) -> Result<()> {
         let keep = self.keep.as_ref().context("not following")?;
         let writer = conn.remote_id();
+        if file.is_some() && keep.keeper(&site)? != writer && self.network_view().catching_up {
+            let mut view = keep.view.subscribe();
+            let id = writer.to_string();
+            drop(
+                timeout(
+                    HANDSHAKE,
+                    view.wait_for(|board| board.iter().any(|p| p.id == id)),
+                )
+                .await??,
+            );
+        }
         let permit = if !keep.holders(&site).contains(&self.endpoint.id()) {
             Err(io::Error::other("not a holder"))
         } else if file.is_some() {

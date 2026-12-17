@@ -1015,7 +1015,14 @@ async fn a_named_holder_must_confirm_every_file_before_the_writer_lets_go() -> R
     keep.confirm(&a.service, site, c.id(), files[..1].to_vec())
         .await?;
     assert_eq!(store.with_store(|s| s.verify())?, 2);
-    keep.confirm(&a.service, site, c.id(), files).await?;
+    let newcomer = SecretKey::generate().public();
+    keep.refresh(offers(&[newcomer, b.id(), c.id()]));
+    keep.confirm(&a.service, site, c.id(), files.clone())
+        .await?;
+    keep.confirm(&a.service, site, newcomer, files.clone())
+        .await?;
+    assert_eq!(store.with_store(|s| s.verify())?, 2);
+    keep.confirm(&a.service, site, b.id(), files).await?;
     assert_eq!(store.with_store(|s| s.verify())?, 0);
     assert!(store.with_store(|s| s.sealed_archives(site))?.is_empty());
     Ok(())
@@ -1246,6 +1253,9 @@ async fn frontier_shares_a_site_between_wants_and_spaces_ten_fetchers() -> Resul
         }
         peers.push(peer);
     }
+    tokio::time::pause();
+    tokio::time::advance(owc_crawl::work::SILENCE).await;
+    tokio::time::resume();
     let keeper = &peers[0].service;
     let url = format!("http://big.test:{}/", server.main);
     let refused = Session::Borrow(Box::new(owc_crawl::work::Job {
@@ -1318,13 +1328,14 @@ async fn a_frontier_change_waits_out_the_previous_loan_without_delaying_unchange
     let keep = keep::Keep::read(dir.path())?.unwrap();
     let mut board = offers(&[old, new]);
     board[0].weight = 1;
-    keep.refresh(board);
+    keep.refresh(board.clone());
     let moving = "status.test";
     let stable = "other.test";
     assert_eq!(keep.keeper(moving)?, old);
     assert_eq!(keep.keeper(stable)?, new);
-    keep.frontier(moving)?;
-    keep.frontier(stable)?;
+    let loan = owc_crawl::work::SILENCE;
+    assert_eq!(keep.pause(moving), Some(tokio::time::Instant::now() + loan));
+    tokio::time::advance(loan).await;
     assert!(keep.pause(moving).is_none());
     keep.refresh(offers(&[new]));
     let deadline = tokio::time::Instant::now() + owc_crawl::work::SILENCE;
@@ -1334,6 +1345,12 @@ async fn a_frontier_change_waits_out_the_previous_loan_without_delaying_unchange
     keep.refresh(offers(&[new]));
     assert_eq!(keep.pause(moving), Some(deadline));
     assert!(keep.pause(stable).is_none());
+    keep.refresh(board);
+    let last = tokio::time::Instant::now() + loan;
+    assert_eq!(keep.pause(moving), Some(last));
+    assert!(keep.pause(stable).is_none());
+    tokio::time::advance(loan).await;
+    assert!(keep.pause(moving).is_none());
     Ok(())
 }
 
@@ -1357,6 +1374,9 @@ async fn frontier_hands_a_redirect_to_the_other_keeper_and_reports_an_unreachabl
     for peer in [a, b] {
         peer.service.keep.as_ref().unwrap().refresh(board.clone());
     }
+    tokio::time::pause();
+    tokio::time::advance(owc_crawl::work::SILENCE).await;
+    tokio::time::resume();
     let (sa, _ra) = writer(&a.service, None)?;
     let (sb, _rb) = writer(&b.service, None)?;
     for peer in [&a, &b] {
@@ -1400,4 +1420,98 @@ async fn frontier_hands_a_redirect_to_the_other_keeper_and_reports_an_unreachabl
         Ok::<_, anyhow::Error>(())
     };
     tokio::select! {_=a.service.run(Default::default)=>unreachable!(),_=b.service.run(Default::default)=>unreachable!(),result=timeout(Duration::from_secs(20),work)=>result?}
+}
+
+#[tokio::test]
+async fn a_recommendation_reaches_only_the_ranked_holder_missing_from_address_lookup() -> Result<()>
+{
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let neighbour = Peer::new(&net, &lookup).await;
+    let newcomer = Peer::new(&net, &lookup).await;
+    let displaced = Peer::new(&net, &lookup).await;
+    let holders = [newcomer.id()];
+    let neighbour = with_board(neighbour, &holders, &net, &lookup).await?;
+    let newcomer = with_board(newcomer, &holders, &net, &lookup).await?;
+    let displaced = with_board(displaced, &holders, &net, &lookup).await?;
+    let source = displaced.attach()?;
+    let target = newcomer.attach()?;
+    let site = "example.com";
+    let capture = prepare_capture(&source, TERMS, 1);
+    source.with_store(|s| s.archive_group(&[capture]))?;
+    source.with_store(|s| s.seal())?;
+    let offer = Session::Offer(site.into(), None);
+    let service = &displaced.service;
+    set_contribution(service, neighbour.id(), ARCHIVE, 1 << 30);
+    lookup.remove_endpoint_info(newcomer.id());
+    assert!(service.begin(newcomer.id().into(), &offer).await.is_err());
+    assert_eq!(source.with_store(|s| s.verify())?, 1);
+    service.lookups.lock().unwrap().clear();
+    neighbour
+        .service
+        .ask(newcomer.service.endpoint.addr(), Request::Routes)
+        .await?;
+    set_contribution(&neighbour.service, newcomer.id(), ARCHIVE, 1 << 30);
+    let (conn, mut rx) = service.begin(newcomer.id().into(), &offer).await?;
+    assert_eq!(conn.remote_id(), newcomer.id());
+    assert_eq!(rx.read_to_end(1).await?, [1]);
+    let lookups = service.lookups.lock().unwrap().clone();
+    assert_eq!(lookups.len(), 1);
+    println!(
+        "one missing holder address: {} application bytes",
+        lookups[0].1
+    );
+    timeout(Duration::from_secs(5), async {
+        while source.with_store(|s| s.has_site(site)) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await?;
+    assert_eq!(target.with_store(|s| s.verify())?, 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_missed_seal_waits_for_a_neighbour_when_nothing_else_changes() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let neighbour = Peer::new(&net, &lookup).await;
+    let holder = Peer::new(&net, &lookup).await;
+    let displaced = Peer::new(&net, &lookup).await;
+    let holders = [holder.id()];
+    let holder = with_board(holder, &holders, &net, &lookup).await?;
+    let displaced = with_board(displaced, &holders, &net, &lookup).await?;
+    let source = displaced.attach()?;
+    let target = holder.attach()?;
+    let capture = prepare_capture(&source, TERMS, 1);
+    source.with_store(|s| s.archive_group(&[capture]))?;
+    source.with_store(|s| s.seal())?;
+    let service = &displaced.service;
+    set_contribution(service, neighbour.id(), ARCHIVE, 1 << 30);
+    lookup.remove_endpoint_info(holder.id());
+    let check = async {
+        timeout(Duration::from_secs(10), async {
+            while service.lookups.lock().unwrap().is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await?;
+        lookup.add_endpoint_info(holder.service.endpoint.addr());
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(3600)).await;
+        tokio::time::resume();
+        assert_eq!(source.with_store(|s| s.verify())?, 1);
+        assert_eq!(target.with_store(|s| s.verify())?, 0);
+        set_contribution(service, holder.id(), ARCHIVE, 1 << 30);
+        service.changed.notify_one();
+        timeout(Duration::from_secs(10), async {
+            while source.with_store(|s| s.has_site("example.com")) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await?;
+        assert_eq!(target.with_store(|s| s.verify())?, 1);
+        Ok(())
+    };
+    tokio::select! { _ = service.run(Default::default) => unreachable!(), result = check => result }
 }

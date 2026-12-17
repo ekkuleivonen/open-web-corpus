@@ -176,10 +176,11 @@ impl Replication {
                 page
             } else {
                 ensure!(site(&address.url).as_ref() == Some(&name));
-                if let Some(until) = keep.pause(&name) {
+                let mut slot = keep.pace.slot(&name).await;
+                while let Some(until) = keep.pause(&name) {
+                    ensure!(keep.keeper(&name)? == own, "not the keeper of {name}");
                     sleep_until(until).await;
                 }
-                let mut slot = keep.pace.slot(&name).await;
                 let _writer = keep.may_write(self, &name, own, None)?;
                 let job = Job {
                     address: address.url,
@@ -232,13 +233,14 @@ impl Replication {
     async fn visit(&self, mut job: Job, slot: &mut owc_fetcher::rate::Slot) -> Result<Visit> {
         let helper = self.helper.get().context("fetcher not running")?;
         let store = self.archive_writer()?;
-        let candidates: Vec<_> = self
+        let mut candidates: Vec<_> = self
             .neighbours
             .lock()
             .unwrap()
             .direct_ids()
             .filter(|id| *id != self.endpoint.id())
             .collect();
+        candidates.retain(|id| self.same_version(*id));
         if !candidates.is_empty() {
             let id = candidates[rand::random_range(0..candidates.len())];
             let session = Session::Borrow(Box::new(job));

@@ -340,6 +340,9 @@ impl Replication {
     ) -> Result<Reply> {
         let id = peer.id;
         ensure!(!self.fleets.removed(id), "removed peer ID");
+        if matches!(request, Request::CanAnswer(_) | Request::Length(..)) {
+            ensure!(self.same_version(id), "peer on another version");
+        }
         let fleet = matches!(
             request,
             Request::CheckFleetUpdates(..) | Request::FleetUpdates(..)
@@ -435,7 +438,28 @@ impl Replication {
     ) -> Result<(Connection, RecvStream)> {
         timeout(HANDSHAKE, async {
             ensure!(!self.fleets.removed(peer.id), "removed peer ID");
-            let conn = self.endpoint.connect(peer, ALPN).await?;
+            let id = peer.id;
+            ensure!(self.same_version(id), "peer on another version");
+            let conn = match self.endpoint.connect(peer, ALPN).await {
+                Err(
+                    error @ ConnectError::Connect {
+                        source: ConnectWithOptsError::NoAddress { .. },
+                        ..
+                    },
+                ) if self.keep.is_some()
+                    && matches!(
+                        request,
+                        Session::Offer(..)
+                            | Session::Want(..)
+                            | Session::End(..)
+                            | Session::Follow(..)
+                    ) =>
+                {
+                    let addr = self.holder_address(id).await.ok_or(error)?;
+                    self.endpoint.connect(addr, ALPN).await?
+                }
+                result => result?,
+            };
             let rx = start(&conn, &self.fleets, &self.secret, &self.dir, request).await?;
             Ok((conn, rx))
         })
@@ -563,6 +587,11 @@ impl Replication {
     }
 
     async fn reply(&self, peer: EndpointId, request: Request) -> Result<Reply> {
+        if matches!(request, Request::CanAnswer(_) | Request::Length(..))
+            && !self.same_version(peer)
+        {
+            return Ok(Reply::Refused);
+        }
         if self.keep.is_some()
             && !matches!(
                 request,
@@ -575,6 +604,7 @@ impl Replication {
                     | Request::CheckFleetUpdates(..)
                     | Request::FleetUpdates(..)
                     | Request::Routes
+                    | Request::RecommendV1(_)
             )
         {
             return Ok(Reply::Refused);
@@ -702,6 +732,10 @@ impl Replication {
         .await??;
         ensure!(!self.fleets.removed(conn.remote_id()), "removed peer ID");
         if self.keep.is_some() {
+            ensure!(
+                matches!(request, Session::Requests) || self.same_version(conn.remote_id()),
+                "peer on another version"
+            );
             ensure!(
                 matches!(
                     request,

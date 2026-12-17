@@ -926,3 +926,83 @@ async fn stored_bytes_do_not_change_a_holders_offer() -> Result<()> {
     assert_eq!(offer(900_000), 1_000_000);
     Ok(())
 }
+
+#[tokio::test]
+async fn the_ranking_changes_on_arrival_expiry_and_return_but_not_before_expiry() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    std::fs::write(dir.path().join("ranking"), [])?;
+    let mut network = Network::new(None).unwrap();
+    network.protection.report_stay_up_seconds = 20.try_into()?;
+    let local = peer(dir.path(), network).await;
+    let service = &local.replication;
+    let fleet = FleetSecret::load(dir.path())?;
+    let keep = service.keep.as_ref().unwrap();
+    let report = |n, when, at| -> Result<()> {
+        let key = SecretKey::from_bytes(&[n; 32]);
+        let id = key.public();
+        service
+            .fleets
+            .admit(id, SignedFleetBinding::new(&key, &fleet))?;
+        service
+            .neighbours
+            .lock()
+            .unwrap()
+            .set_contribution(id, Contribution::default());
+        let offer = Contribution {
+            disk_bytes: Some(1),
+            ..Default::default()
+        };
+        service.receive_reports(id, vec![make(&key, &fleet, when, offer)], false, at)?;
+        Ok(())
+    };
+    for n in 1..=3 {
+        report(n, 105, 105)?;
+    }
+    let sites = || {
+        (0..20)
+            .map(|n| keep.holders(&format!("site-{n}.test")))
+            .collect::<Vec<_>>()
+    };
+    let before = sites();
+    report(4, 100, 105)?;
+    let after = sites();
+    assert!(before.iter().zip(&after).any(|(a, b)| a == b));
+    assert!(before.iter().zip(&after).any(|(a, b)| a != b));
+    let key = SecretKey::from_bytes(&[4; 32]);
+    let mut other = make(
+        &key,
+        &fleet,
+        106,
+        Contribution {
+            disk_bytes: Some(1),
+            ..Default::default()
+        },
+    );
+    other
+        .fields
+        .insert("software_version".into(), "other".into());
+    other.signature = key.sign(&message(
+        &other.author,
+        other.counter,
+        other.published,
+        &other.contribution,
+        &other.usage,
+        &other.fields,
+    ));
+    service.receive_reports(key.public(), vec![other], false, 106)?;
+    assert_eq!(sites(), after);
+    assert!(!service.same_version(key.public()));
+    report(4, 107, 107)?;
+    assert!(service.same_version(key.public()));
+    assert_eq!(sites(), after);
+    for n in 1..=3 {
+        report(n, 110, 110)?;
+    }
+    drop(service.current_reports(126));
+    assert_eq!(sites(), after);
+    drop(service.current_reports(127));
+    assert_eq!(sites(), before);
+    report(4, 128, 128)?;
+    assert_eq!(sites(), after);
+    Ok(())
+}
