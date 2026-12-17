@@ -1,7 +1,6 @@
 mod data;
 pub mod fleet;
 pub mod frame;
-pub mod parsed;
 pub mod protocol;
 pub mod reports;
 

@@ -144,6 +144,7 @@ fn fast_config() -> MeshConfig {
         gc_grace_secs: 0,
         replication_k: 3,
         lease_ttl_ms: 5_000,
+        lease_wait: Duration::from_millis(150),
         host_pace_ms: 0,
         blob_gc_interval: Duration::from_secs(60),
         rpc_timeout: Duration::from_secs(2),
@@ -251,7 +252,7 @@ fn choose_four_keys() -> [SecretKey; 4] {
                     let keys = [&base[i], &base[j], &base[k], &base[l]];
                     let records: Vec<PeerRecord> = keys
                         .iter()
-                        .map(|key| PeerRecord::sign(key, 1, 1 << 30, 1, 1))
+                        .map(|key| PeerRecord::sign(key, [1; 32], 1, 1 << 30, 1, 1))
                         .collect();
                     let alpha = holders(&records, "alpha.test", 3);
                     let beta = holders(&records, "beta.test", 3);
@@ -698,4 +699,538 @@ async fn safe_gc_keeps_pack_until_all_three_holders_confirm() {
     peer_b.stop().await;
     c_restarted.stop().await;
     peer_d.stop().await;
+}
+
+#[tokio::test]
+async fn has_blob_refuses_confirmation_when_responder_not_in_holders() {
+    let server = LocalSiteServer::start(Duration::ZERO).await;
+    let mut cfg = fast_config();
+    cfg.replication_k = 1;
+    cfg.pull_gc_interval = Duration::from_secs(60);
+    cfg.reconcile_interval = Duration::from_secs(60);
+
+    let peer_a = TestPeer::start_with_key(
+        tempfile::tempdir().unwrap(),
+        Network::new(None).unwrap(),
+        SecretKey::generate(),
+        server.fetcher(),
+        cfg.clone(),
+    )
+    .await;
+    let ticket = peer_a.mesh.invite();
+    let peer_b = TestPeer::start_with_key(
+        tempfile::tempdir().unwrap(),
+        Network::join(&ticket).unwrap().network,
+        SecretKey::generate(),
+        server.fetcher(),
+        cfg,
+    )
+    .await;
+
+    wait_for("peers discover each other", Duration::from_secs(15), || {
+        let a = Arc::clone(&peer_a.mesh);
+        let b = Arc::clone(&peer_b.mesh);
+        async move {
+            a.active_peers().is_ok_and(|l| l.len() == 2)
+                && b.active_peers().is_ok_and(|l| l.len() == 2)
+        }
+    })
+    .await;
+
+    let (_tx, cancel) = watch::channel(Signal::Running);
+    let url = format!("http://alpha.test:{}/", server.addr.port());
+    peer_b
+        .mesh
+        .start_crawl(
+            url.clone(),
+            CrawlRequest {
+                pattern: Pattern::parse(&url).unwrap(),
+                from: None,
+                limit: 1,
+            },
+            None,
+            cancel,
+        )
+        .await
+        .unwrap();
+
+    let pack_id = peer_b.mesh.catalog_packs().unwrap()[0].pack_id;
+    assert!(peer_b.mesh.has_local_pack(pack_id).await);
+
+    let zero_b = PeerRecord::sign(
+        &peer_b.mesh.key,
+        peer_b.mesh.network.network_id(),
+        now_secs().saturating_add(100),
+        0,
+        1,
+        now_secs(),
+    );
+    peer_b
+        .mesh
+        .catalog
+        .lock()
+        .unwrap()
+        .upsert_peer(&zero_b)
+        .unwrap();
+
+    let reply = peer_a
+        .mesh
+        .rpc(
+            peer_b.mesh.peer_id(),
+            RpcRequest::HasBlob {
+                pack_id: minicbor::bytes::ByteArray::from(*pack_id.as_bytes()),
+            },
+        )
+        .await
+        .unwrap();
+    assert!(
+        matches!(reply, RpcReply::HasBlobReply { has: false }),
+        "responder that is not a holder on its own board must return has: false, got {reply:?}"
+    );
+
+    peer_a.stop().await;
+    peer_b.stop().await;
+}
+
+#[tokio::test]
+async fn zero_disk_bytes_advertises_zero_and_is_excluded_from_holders() {
+    let server = LocalSiteServer::start(Duration::ZERO).await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut limits = crate::contribution::Limits::default();
+    limits.disk_bytes = Some(0);
+    limits.save(dir.path()).unwrap();
+    let peer = TestPeer::start_with_key(
+        dir,
+        Network::new(None).unwrap(),
+        SecretKey::generate(),
+        server.fetcher(),
+        fast_config(),
+    )
+    .await;
+
+    let active = peer.mesh.active_peers().unwrap();
+    assert_eq!(active.len(), 1);
+    assert_eq!(active[0].offered_bytes, 0);
+    assert!(holders(&active, "alpha.test", 3).is_empty());
+
+    peer.stop().await;
+}
+
+#[tokio::test]
+async fn coordinator_paces_same_host_and_enforces_lease_owner() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = fast_config();
+    cfg.host_pace_ms = 200;
+    let pattern_str = "http://*.test/*".to_owned();
+    let request = CrawlRequest {
+        pattern: Pattern::parse(&pattern_str).unwrap(),
+        from: Some(url::Url::parse("http://a.test/1").unwrap()),
+        limit: 10,
+    };
+    let (_tx, cancel) = watch::channel(Signal::Running);
+    let crawl_id = "test-pace-crawl";
+    let coord = crawl::Coordinator::open(
+        dir.path(),
+        crawl_id,
+        pattern_str,
+        request,
+        &cfg,
+        cancel,
+        None,
+    )
+    .unwrap();
+    let db_path = dir.path().join("crawls").join(format!("{crawl_id}.sqlite"));
+    assert!(db_path.exists());
+
+    let w1 = SecretKey::generate().public();
+    let w2 = SecretKey::generate().public();
+
+    let (first, done) = coord.try_lease(w1, 8, 1_000).unwrap();
+    assert!(!done);
+    assert_eq!(first, vec!["http://a.test/1"]);
+
+    coord.complete(
+        w2,
+        vec![protocol::UrlOutcome {
+            url: "http://a.test/1".into(),
+            ok: true,
+            http_status: Some(200),
+            flag: None,
+            discovered_links: vec!["http://a.test/2".into(), "http://b.test/1".into()],
+        }],
+    );
+    let (still_leased, _) = coord.try_lease(w2, 8, 1_500).unwrap();
+    assert!(still_leased.is_empty());
+
+    coord.complete(
+        w1,
+        vec![protocol::UrlOutcome {
+            url: "http://a.test/1".into(),
+            ok: true,
+            http_status: Some(200),
+            flag: None,
+            discovered_links: vec![
+                "http://a.test/2".into(),
+                "http://a.test/3".into(),
+                "http://b.test/1".into(),
+            ],
+        }],
+    );
+
+    let (batch, done) = coord.try_lease(w1, 8, 2_000).unwrap();
+    assert!(!done);
+    assert_eq!(batch.len(), 2);
+    assert!(batch.contains(&"http://a.test/2".to_owned()));
+    assert!(batch.contains(&"http://b.test/1".to_owned()));
+    assert!(!batch.contains(&"http://a.test/3".to_owned()));
+
+    let (too_soon, _) = coord.try_lease(w2, 8, 2_100).unwrap();
+    assert!(too_soon.is_empty());
+
+    let (after_pace, _) = coord.try_lease(w2, 8, 2_200).unwrap();
+    assert_eq!(after_pace, vec!["http://a.test/3"]);
+
+    drop(coord);
+    assert!(
+        !db_path.exists(),
+        "crawl sqlite file must be removed when coordinator drops"
+    );
+}
+
+#[tokio::test]
+async fn single_url_crawl_follows_redirects() {
+    let listener = TcpListener::bind((IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
+        .await
+        .unwrap();
+    let addr = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 4096];
+                let Ok(n) = stream.read(&mut buf).await else {
+                    return;
+                };
+                if n == 0 {
+                    return;
+                }
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let path = req
+                    .lines()
+                    .next()
+                    .and_then(|l| l.split_whitespace().nth(1))
+                    .unwrap_or("/");
+                let resp = if path == "/old" {
+                    format!(
+                        "HTTP/1.1 301 Moved Permanently\r\nLocation: http://redir.test:{}/final\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        addr.port()
+                    )
+                } else {
+                    let body = "<html><body><h1>Arrived</h1></body></html>";
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                };
+                let _ = stream.write_all(resp.as_bytes()).await;
+                let _ = stream.shutdown().await;
+            });
+        }
+    });
+    let fetcher: Arc<dyn PageFetcher> = Arc::new(Fetcher::with(
+        TestLookup::new(),
+        OnlyThis(addr),
+        Limits::default(),
+        Pace {
+            interval: Duration::from_millis(1),
+            longest_wait: Duration::from_secs(2),
+        },
+    ));
+    let peer = TestPeer::start_with_key(
+        tempfile::tempdir().unwrap(),
+        Network::new(None).unwrap(),
+        SecretKey::generate(),
+        fetcher,
+        fast_config(),
+    )
+    .await;
+
+    let url = format!("http://redir.test:{}/old", addr.port());
+    let (_tx, cancel) = watch::channel(Signal::Running);
+    let report = peer
+        .mesh
+        .start_crawl(
+            url.clone(),
+            CrawlRequest {
+                pattern: Pattern::parse(&url).unwrap(),
+                from: None,
+                limit: 1,
+            },
+            None,
+            cancel,
+        )
+        .await
+        .unwrap();
+    assert_eq!(report.captured, 1);
+
+    let (rows, _) = collect_rows(
+        &peer.mesh,
+        "SELECT path, http_status FROM captures ORDER BY path",
+    )
+    .await;
+    assert_eq!(
+        rows,
+        vec![
+            vec![Value::Text("/final".into()), Value::Integer(200)],
+            vec![Value::Text("/old".into()), Value::Integer(301)],
+        ]
+    );
+
+    peer.stop().await;
+    task.abort();
+}
+
+#[tokio::test]
+async fn forged_crawl_open_is_rejected() {
+    let server = LocalSiteServer::start(Duration::ZERO).await;
+    let peer_a = TestPeer::start_with_key(
+        tempfile::tempdir().unwrap(),
+        Network::new(None).unwrap(),
+        SecretKey::generate(),
+        server.fetcher(),
+        fast_config(),
+    )
+    .await;
+    let ticket = peer_a.mesh.invite();
+    let peer_b = TestPeer::start_with_key(
+        tempfile::tempdir().unwrap(),
+        Network::join(&ticket).unwrap().network,
+        SecretKey::generate(),
+        server.fetcher(),
+        fast_config(),
+    )
+    .await;
+
+    wait_for("peers synced", Duration::from_secs(15), || {
+        let b = Arc::clone(&peer_b.mesh);
+        async move { b.active_peers().is_ok_and(|l| l.len() == 2) }
+    })
+    .await;
+
+    let attacker = SecretKey::generate();
+    let crawl_id = "forged-crawl-1".to_owned();
+    let bad_sig = attacker.sign(&protocol::crawl_open_signing_bytes(
+        peer_b.mesh.network.network_id(),
+        &crawl_id,
+        peer_a.mesh.peer_id(),
+    ));
+    let forged = GossipMsg::CrawlOpen {
+        crawl_id,
+        coordinator: minicbor::bytes::ByteArray::from(*peer_a.mesh.peer_id().as_bytes()),
+        signature: minicbor::bytes::ByteArray::from(bad_sig.to_bytes()),
+    };
+    peer_b
+        .mesh
+        .handle_gossip(peer_a.mesh.peer_id(), &forged.encode().unwrap())
+        .await;
+    assert_eq!(peer_b.mesh.crawl.active_worker_count(), 0);
+
+    peer_a.stop().await;
+    peer_b.stop().await;
+}
+
+#[tokio::test]
+async fn removed_peer_preserves_historical_packs_and_converges_catalog() {
+    let server = LocalSiteServer::start(Duration::ZERO).await;
+    let net_a = Network::new(None).unwrap();
+    let fleet = FleetSecret::generate(net_a.network_id());
+
+    let dir_a = tempfile::tempdir().unwrap();
+    let key_a = SecretKey::generate();
+    owc_keys::save_private(&dir_a.path().join("peer.key"), &key_a.to_bytes()).unwrap();
+    fleet.save(&dir_a.path().join(owc_keys::FLEET_KEY)).unwrap();
+    let peer_a =
+        TestPeer::start_with_key(dir_a, net_a, key_a, server.fetcher(), fast_config()).await;
+    let ticket = peer_a.mesh.invite();
+
+    let dir_b = tempfile::tempdir().unwrap();
+    let key_b = SecretKey::generate();
+    owc_keys::save_private(&dir_b.path().join("peer.key"), &key_b.to_bytes()).unwrap();
+    fleet.save(&dir_b.path().join(owc_keys::FLEET_KEY)).unwrap();
+    let peer_b = TestPeer::start_with_key(
+        dir_b,
+        Network::join(&ticket).unwrap().network,
+        key_b,
+        server.fetcher(),
+        fast_config(),
+    )
+    .await;
+
+    wait_for(
+        "A and B discover each other",
+        Duration::from_secs(15),
+        || {
+            let a = Arc::clone(&peer_a.mesh);
+            let b = Arc::clone(&peer_b.mesh);
+            async move {
+                a.active_peers().is_ok_and(|l| l.len() == 2)
+                    && b.active_peers().is_ok_and(|l| l.len() == 2)
+            }
+        },
+    )
+    .await;
+
+    let (_tx, cancel) = watch::channel(Signal::Running);
+    let url = format!("http://alpha.test:{}/", server.addr.port());
+    peer_b
+        .mesh
+        .start_crawl(
+            url.clone(),
+            CrawlRequest {
+                pattern: Pattern::parse(&url).unwrap(),
+                from: None,
+                limit: 1,
+            },
+            None,
+            cancel,
+        )
+        .await
+        .unwrap();
+    let pack_id = peer_b.mesh.catalog_packs().unwrap()[0].pack_id;
+
+    wait_for("A replicates pack from B", Duration::from_secs(15), || {
+        let a = Arc::clone(&peer_a.mesh);
+        async move { a.has_local_pack(pack_id).await && a.has_pack_index(pack_id) }
+    })
+    .await;
+
+    let b_id = peer_b.mesh.peer_id();
+    peer_b.stop().await;
+    peer_a.mesh.remove_peer(b_id).await.unwrap();
+
+    let peer_c = TestPeer::start_with_key(
+        tempfile::tempdir().unwrap(),
+        Network::join(&ticket).unwrap().network,
+        SecretKey::generate(),
+        server.fetcher(),
+        fast_config(),
+    )
+    .await;
+
+    wait_for(
+        "A and C converge to identical summary_hash with B's historical pack",
+        Duration::from_secs(20),
+        || {
+            let a = Arc::clone(&peer_a.mesh);
+            let c = Arc::clone(&peer_c.mesh);
+            async move {
+                let a_hash = a.catalog_summary_hash().ok();
+                let c_hash = c.catalog_summary_hash().ok();
+                let c_has_pack = c
+                    .catalog_packs()
+                    .is_ok_and(|ps| ps.iter().any(|p| p.pack_id == pack_id));
+                let a_active = a.active_peers().unwrap_or_default();
+                let c_active = c.active_peers().unwrap_or_default();
+                a_hash.is_some()
+                    && a_hash == c_hash
+                    && c_has_pack
+                    && a_active.len() == 2
+                    && c_active.len() == 2
+                    && a_active.iter().all(|p| p.peer_id != b_id)
+                    && c_active.iter().all(|p| p.peer_id != b_id)
+            }
+        },
+    )
+    .await;
+
+    peer_a.stop().await;
+    peer_c.stop().await;
+}
+
+#[tokio::test]
+async fn remote_sql_error_surfaces_instead_of_offline() {
+    let server = LocalSiteServer::start(Duration::ZERO).await;
+    let dir_a = tempfile::tempdir().unwrap();
+    let mut limits = crate::contribution::Limits::default();
+    limits.disk_bytes = Some(0);
+    limits.save(dir_a.path()).unwrap();
+    let mut cfg = fast_config();
+    cfg.replication_k = 1;
+
+    let peer_a = TestPeer::start_with_key(
+        dir_a,
+        Network::new(None).unwrap(),
+        SecretKey::generate(),
+        server.fetcher(),
+        cfg.clone(),
+    )
+    .await;
+    let ticket = peer_a.mesh.invite();
+    let peer_b = TestPeer::start_with_key(
+        tempfile::tempdir().unwrap(),
+        Network::join(&ticket).unwrap().network,
+        SecretKey::generate(),
+        server.fetcher(),
+        cfg,
+    )
+    .await;
+
+    wait_for("peers synced", Duration::from_secs(15), || {
+        let a = Arc::clone(&peer_a.mesh);
+        let b = Arc::clone(&peer_b.mesh);
+        async move {
+            a.active_peers().is_ok_and(|l| l.len() == 2)
+                && b.active_peers().is_ok_and(|l| l.len() == 2)
+        }
+    })
+    .await;
+
+    let (_tx, cancel) = watch::channel(Signal::Running);
+    let url = format!("http://alpha.test:{}/", server.addr.port());
+    peer_b
+        .mesh
+        .start_crawl(
+            url.clone(),
+            CrawlRequest {
+                pattern: Pattern::parse(&url).unwrap(),
+                from: None,
+                limit: 1,
+            },
+            None,
+            cancel,
+        )
+        .await
+        .unwrap();
+
+    wait_for(
+        "A sees pack in catalog and B indexed it",
+        Duration::from_secs(15),
+        || {
+            let a = Arc::clone(&peer_a.mesh);
+            let b = Arc::clone(&peer_b.mesh);
+            async move {
+                let Ok(packs) = a.catalog_packs() else {
+                    return false;
+                };
+                packs.len() == 1 && b.has_pack_index(packs[0].pack_id)
+            }
+        },
+    )
+    .await;
+
+    let err = peer_a
+        .mesh
+        .run_sql(
+            "SELECT 1 / 0 FROM captures WHERE site = 'alpha.test'",
+            QueryLimits::of_this_machine().unwrap(),
+        )
+        .await
+        .err()
+        .expect("remote SQL error must fail query instead of returning offline");
+    assert!(!err.is_empty());
+
+    peer_a.stop().await;
+    peer_b.stop().await;
 }

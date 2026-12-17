@@ -38,12 +38,6 @@ pub struct Protection {
     pub offline_grace_seconds: u32,
 }
 
-impl Protection {
-    pub fn max_age(self) -> std::time::Duration {
-        std::time::Duration::from_secs(self.max_age_seconds.get().into())
-    }
-}
-
 impl Default for Protection {
     fn default() -> Self {
         Self {

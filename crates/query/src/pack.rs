@@ -2,8 +2,11 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, Cursor};
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
 
 use async_trait::async_trait;
 use datafusion::arrow::array::{RecordBatch, RecordBatchOptions, RecordBatchReader};
@@ -25,16 +28,16 @@ use datafusion::physical_plan::{
 };
 use datafusion::prelude::SessionContext;
 use datafusion::sql::sqlparser::ast::{
-    BinaryOperator, Expr as SqlExpr, JoinConstraint, JoinOperator, Select, SelectItem, SetExpr,
-    Statement, TableFactor, Value as SqlValue,
+    BinaryOperator, Expr as SqlExpr, JoinConstraint, JoinOperator, Select, SetExpr, Statement,
+    TableFactor, Value as SqlValue, visit_expressions,
 };
 use datafusion::sql::sqlparser::dialect::GenericDialect;
 use datafusion::sql::sqlparser::parser::Parser;
 use datafusion::sql::sqlparser::tokenizer::Token;
-use futures::{StreamExt, TryStreamExt};
-use iroh::EndpointId;
+use futures::{Stream, StreamExt, TryStreamExt};
+use iroh_base::EndpointId;
 use iroh_blobs::Hash;
-use owc_pack::{Catalog, PackIndex, PackManifest, PackTable, PeerRecord, holders};
+use owc_pack::{Catalog, PackIndex, PackManifest, PackReadGuard, PackTable, PeerRecord, holders};
 use parquet::arrow::ProjectionMask;
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use tokio::sync::mpsc;
@@ -62,7 +65,7 @@ pub fn extract_sites(sql: &str) -> SiteScope {
     let SetExpr::Select(select) = query.body.as_ref() else {
         return SiteScope::All;
     };
-    if query.with.is_some() || !safe_sources(select) || has_subquery_in_select(select) {
+    if query.with.is_some() || !safe_sources(select) || has_subquery(query.as_ref()) {
         return SiteScope::All;
     }
     select
@@ -71,92 +74,112 @@ pub fn extract_sites(sql: &str) -> SiteScope {
         .map_or(SiteScope::All, sites_from_expr)
 }
 
+fn table_ref_name(factor: &TableFactor) -> Option<String> {
+    let TableFactor::Table { name, alias, .. } = factor else {
+        return None;
+    };
+    if let Some(a) = alias {
+        return Some(a.name.value.to_ascii_lowercase());
+    }
+    name.0
+        .last()
+        .and_then(|p| p.as_ident())
+        .map(|id| id.value.to_ascii_lowercase())
+}
+
 fn safe_sources(select: &Select) -> bool {
     let [from] = select.from.as_slice() else {
         return false;
     };
-    matches!(from.relation, TableFactor::Table { .. })
-        && from.joins.iter().all(|j| {
-            matches!(j.relation, TableFactor::Table { .. })
-                && match &j.join_operator {
-                    JoinOperator::Join(c)
-                    | JoinOperator::Inner(c)
-                    | JoinOperator::Left(c)
-                    | JoinOperator::LeftOuter(c) => capture_id_join(c),
-                    _ => false,
-                }
-        })
+    let Some(base) = table_ref_name(&from.relation) else {
+        return false;
+    };
+    let mut seen = HashSet::from([base]);
+    for j in &from.joins {
+        let Some(rhs) = table_ref_name(&j.relation) else {
+            return false;
+        };
+        if seen.contains(&rhs) {
+            return false;
+        }
+        let ok = match &j.join_operator {
+            JoinOperator::Join(c)
+            | JoinOperator::Inner(c)
+            | JoinOperator::Left(c)
+            | JoinOperator::LeftOuter(c) => capture_id_join(c, &seen, &rhs),
+            _ => false,
+        };
+        if !ok {
+            return false;
+        }
+        seen.insert(rhs);
+    }
+    true
 }
 
-fn capture_id_join(c: &JoinConstraint) -> bool {
+fn capture_id_join(c: &JoinConstraint, seen: &HashSet<String>, rhs: &str) -> bool {
     match c {
         JoinConstraint::Using(cols) => cols.iter().any(|n| {
             n.0.last()
                 .and_then(|p| p.as_ident())
                 .is_some_and(|id| id.value.eq_ignore_ascii_case("capture_id"))
         }),
-        JoinConstraint::On(e) => has_capture_id_eq(e),
+        JoinConstraint::On(e) => has_capture_id_eq(e, seen, rhs),
         _ => false,
     }
 }
 
-fn has_capture_id_eq(e: &SqlExpr) -> bool {
+fn qualified_col(e: &SqlExpr, name: &str) -> Option<String> {
+    let SqlExpr::CompoundIdentifier(parts) = e else {
+        return None;
+    };
+    if parts.len() < 2
+        || !parts
+            .last()
+            .is_some_and(|id| id.value.eq_ignore_ascii_case(name))
+    {
+        return None;
+    }
+    Some(parts[parts.len() - 2].value.to_ascii_lowercase())
+}
+
+fn has_capture_id_eq(e: &SqlExpr, seen: &HashSet<String>, rhs: &str) -> bool {
     match e {
-        SqlExpr::Nested(x) => has_capture_id_eq(x),
+        SqlExpr::Nested(x) => has_capture_id_eq(x, seen, rhs),
         SqlExpr::BinaryOp {
             left,
             op: BinaryOperator::And,
             right,
-        } => has_capture_id_eq(left) || has_capture_id_eq(right),
+        } => has_capture_id_eq(left, seen, rhs) || has_capture_id_eq(right, seen, rhs),
         SqlExpr::BinaryOp {
             left,
             op: BinaryOperator::Eq,
             right,
-        } => is_col(left, "capture_id") && is_col(right, "capture_id"),
+        } => match (
+            qualified_col(left, "capture_id"),
+            qualified_col(right, "capture_id"),
+        ) {
+            (Some(a), Some(b)) if a != b => {
+                (seen.contains(&a) && b == rhs) || (seen.contains(&b) && a == rhs)
+            }
+            _ => false,
+        },
         _ => false,
     }
 }
 
-fn has_subquery_in_select(s: &Select) -> bool {
-    s.projection.iter().any(|item| match item {
-        SelectItem::UnnamedExpr(e) | SelectItem::ExprWithAlias { expr: e, .. } => has_subquery(e),
-        _ => false,
-    }) || s.selection.as_ref().is_some_and(has_subquery)
-        || s.having.as_ref().is_some_and(has_subquery)
-}
-
-fn has_subquery(e: &SqlExpr) -> bool {
-    match e {
-        SqlExpr::Subquery(_) | SqlExpr::InSubquery { .. } | SqlExpr::Exists { .. } => true,
-        SqlExpr::Nested(x)
-        | SqlExpr::UnaryOp { expr: x, .. }
-        | SqlExpr::IsNull(x)
-        | SqlExpr::IsNotNull(x)
-        | SqlExpr::Cast { expr: x, .. } => has_subquery(x),
-        SqlExpr::BinaryOp { left, right, .. }
-        | SqlExpr::AnyOp { left, right, .. }
-        | SqlExpr::AllOp { left, right, .. } => has_subquery(left) || has_subquery(right),
-        SqlExpr::InList { expr, list, .. } => has_subquery(expr) || list.iter().any(has_subquery),
-        SqlExpr::Between {
-            expr, low, high, ..
-        } => has_subquery(expr) || has_subquery(low) || has_subquery(high),
-        SqlExpr::Like { expr, pattern, .. } | SqlExpr::ILike { expr, pattern, .. } => {
-            has_subquery(expr) || has_subquery(pattern)
+fn has_subquery<T: datafusion::sql::sqlparser::ast::Visit>(node: &T) -> bool {
+    visit_expressions(node, |e| {
+        if matches!(
+            e,
+            SqlExpr::Subquery(_) | SqlExpr::InSubquery { .. } | SqlExpr::Exists { .. }
+        ) {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
         }
-        SqlExpr::Case {
-            operand,
-            conditions,
-            else_result,
-            ..
-        } => {
-            operand.as_deref().is_some_and(has_subquery)
-                || conditions
-                    .iter()
-                    .any(|w| has_subquery(&w.condition) || has_subquery(&w.result))
-                || else_result.as_deref().is_some_and(has_subquery)
-        }
-        _ => false,
-    }
+    })
+    .is_break()
 }
 
 fn is_col(e: &SqlExpr, name: &str) -> bool {
@@ -421,6 +444,12 @@ pub(crate) fn read_parquet_batches(
     })))
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RemoteError {
+    Sql(String),
+    Unreachable(String),
+}
+
 #[async_trait]
 pub trait PackRemote: Send + Sync {
     async fn run_sql(
@@ -428,7 +457,7 @@ pub trait PackRemote: Send + Sync {
         peer: EndpointId,
         pack_ids: Vec<Hash>,
         sql: String,
-    ) -> Result<Vec<u8>, String>;
+    ) -> Result<Vec<u8>, RemoteError>;
 
     async fn scan_table(
         &self,
@@ -438,7 +467,7 @@ pub trait PackRemote: Send + Sync {
         projection: Option<Vec<usize>>,
         filter_sql: Option<String>,
         limit: Option<usize>,
-    ) -> Result<Vec<u8>, String>;
+    ) -> Result<Vec<u8>, RemoteError>;
 }
 
 pub struct PackQueryAnswer {
@@ -450,6 +479,7 @@ pub struct PackQueryAnswer {
 struct GroupState {
     chosen: Option<EndpointId>,
     failed: HashSet<EndpointId>,
+    reached: bool,
     offline: bool,
 }
 
@@ -487,7 +517,7 @@ impl SharedGroup {
 
     fn mark_offline(&self) -> bool {
         let mut g = self.state.lock().unwrap();
-        let was_reached = g.chosen.is_some();
+        let was_reached = g.reached;
         g.offline = true;
         was_reached
     }
@@ -756,7 +786,7 @@ fn stream_remote_group(
             return Ok(Vec::new());
         };
         for peer in candidates {
-            let Ok(bytes) = ctx
+            let bytes = match ctx
                 .remote
                 .scan_table(
                     peer,
@@ -767,9 +797,13 @@ fn stream_remote_group(
                     limit,
                 )
                 .await
-            else {
-                group.state.lock().unwrap().failed.insert(peer);
-                continue;
+            {
+                Ok(bytes) => bytes,
+                Err(RemoteError::Sql(err)) => return Err(DataFusionError::Execution(err)),
+                Err(RemoteError::Unreachable(_)) => {
+                    group.state.lock().unwrap().failed.insert(peer);
+                    continue;
+                }
             };
             if bytes.len() > ctx.output_limit {
                 return Err(DataFusionError::Execution(
@@ -778,7 +812,12 @@ fn stream_remote_group(
             }
             match decode_ipc_batches(&bytes) {
                 Ok((decoded, batches)) if decoded.fields() == expected_schema.fields() => {
-                    group.state.lock().unwrap().chosen = Some(peer);
+                    let mut g = group.state.lock().unwrap();
+                    if g.offline {
+                        return Ok(Vec::new());
+                    }
+                    g.chosen = Some(peer);
+                    g.reached = true;
                     return Ok(batches);
                 }
                 _ => {
@@ -962,18 +1001,49 @@ async fn empty_pack_schema(
     Ok(Arc::new(frame.schema().as_arrow().clone()))
 }
 
+struct GuardedStream {
+    inner: SendableRecordBatchStream,
+    _guard: PackReadGuard,
+}
+
+impl Stream for GuardedStream {
+    type Item = DFResult<RecordBatch>;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        self.inner.as_mut().poll_next(cx)
+    }
+}
+
 pub async fn query_local_packs(
     pack_index: &PackIndex,
     pack_ids: &[Hash],
     sql: &str,
     limits: QueryLimits,
 ) -> Result<Answer, String> {
+    let guard = pack_index.read_guard().await;
+    query_local_packs_with_guard(pack_index, pack_ids, sql, limits, guard).await
+}
+
+pub async fn query_local_packs_with_guard(
+    pack_index: &PackIndex,
+    pack_ids: &[Hash],
+    sql: &str,
+    limits: QueryLimits,
+    guard: PackReadGuard,
+) -> Result<Answer, String> {
     let deadline = Instant::now() + limits.time;
     timeout_at(deadline, async {
         let ctx = pack_context(pack_index, pack_ids, limits).await?;
         let (schema, stream) = execute_sql_stream(&ctx, sql, limits).await?;
         let cols = schema.fields().iter().map(|f| f.name().clone()).collect();
-        Ok(Answer::from_stream(cols, stream, limits, deadline))
+        let guarded = Box::pin(RecordBatchStreamAdapter::new(
+            Arc::clone(&schema),
+            GuardedStream {
+                inner: stream,
+                _guard: guard,
+            },
+        ));
+        Ok(Answer::from_stream(cols, guarded, limits, deadline))
     })
     .await
     .unwrap_or_else(|_| Err(limits.time_exceeded()))
@@ -1037,6 +1107,17 @@ pub async fn query_local_packs_ipc(
     sql: &str,
     limits: QueryLimits,
 ) -> Result<Vec<u8>, String> {
+    let guard = pack_index.read_guard().await;
+    query_local_packs_ipc_with_guard(pack_index, pack_ids, sql, limits, &guard).await
+}
+
+pub async fn query_local_packs_ipc_with_guard(
+    pack_index: &PackIndex,
+    pack_ids: &[Hash],
+    sql: &str,
+    limits: QueryLimits,
+    _guard: &PackReadGuard,
+) -> Result<Vec<u8>, String> {
     let deadline = Instant::now() + limits.time;
     timeout_at(deadline, async {
         let ctx = pack_context(pack_index, pack_ids, limits).await?;
@@ -1055,6 +1136,24 @@ pub async fn scan_local_packs_ipc(
     filter_sql: Option<&str>,
     limit: Option<usize>,
     limits: QueryLimits,
+) -> Result<Vec<u8>, String> {
+    let guard = pack_index.read_guard().await;
+    scan_local_packs_ipc_with_guard(
+        pack_index, table, pack_ids, projection, filter_sql, limit, limits, &guard,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn scan_local_packs_ipc_with_guard(
+    pack_index: &PackIndex,
+    table: PackTable,
+    pack_ids: &[Hash],
+    projection: Option<Vec<usize>>,
+    filter_sql: Option<&str>,
+    limit: Option<usize>,
+    limits: QueryLimits,
+    _guard: &PackReadGuard,
 ) -> Result<Vec<u8>, String> {
     if let Some(filter) = filter_sql {
         let mut parser = Parser::new(&GenericDialect {})
@@ -1128,10 +1227,22 @@ pub async fn execute_pack_query(
     remote: Arc<dyn PackRemote>,
     limits: QueryLimits,
 ) -> Result<PackQueryAnswer, String> {
+    let guard = pack_index.read_guard().await;
+    execute_pack_query_with_guard(pack_index, plan, sql, remote, limits, guard).await
+}
+
+pub async fn execute_pack_query_with_guard(
+    pack_index: &PackIndex,
+    plan: PackPlan,
+    sql: &str,
+    remote: Arc<dyn PackRemote>,
+    limits: QueryLimits,
+    guard: PackReadGuard,
+) -> Result<PackQueryAnswer, String> {
     let deadline = Instant::now() + limits.time;
     if plan.total_packs == 0 {
         return Ok(PackQueryAnswer {
-            answer: query_local_packs(pack_index, &[], sql, limits).await?,
+            answer: query_local_packs_with_guard(pack_index, &[], sql, limits, guard).await?,
             coverage: plan.coverage(0, 0, BTreeMap::new()),
         });
     }
@@ -1140,7 +1251,7 @@ pub async fn execute_pack_query(
             let schema = empty_pack_schema(pack_index, sql, limits).await?;
             Answer::empty(schema, limits, deadline)
         } else {
-            query_local_packs(pack_index, &plan.local_packs, sql, limits).await?
+            query_local_packs_with_guard(pack_index, &plan.local_packs, sql, limits, guard).await?
         };
         let coverage = plan.coverage(
             plan.local_packs.len(),
@@ -1151,6 +1262,7 @@ pub async fn execute_pack_query(
     }
     if plan.local_packs.is_empty() && plan.remote_groups.len() == 1 && plan.missing_sites.is_empty()
     {
+        drop(guard);
         let empty_schema = empty_pack_schema(pack_index, sql, limits).await?;
         let group = &plan.remote_groups[0];
         for &peer in &group.candidates {
@@ -1160,11 +1272,17 @@ pub async fn execute_pack_query(
             )
             .await
             .map_err(|_| limits.time_exceeded())?;
-            let Ok(bytes) = reply else { continue };
+            let bytes = match reply {
+                Ok(bytes) => bytes,
+                Err(RemoteError::Sql(err)) => return Err(err),
+                Err(RemoteError::Unreachable(_)) => continue,
+            };
             if bytes.len() > limits.output {
                 return Err(limits.output_exceeded());
             }
-            if let Ok((schema, batches)) = decode_ipc_batches(&bytes) {
+            if let Ok((schema, batches)) = decode_ipc_batches(&bytes)
+                && schema.fields() == empty_schema.fields()
+            {
                 return Ok(PackQueryAnswer {
                     answer: Answer::from_batches(schema, batches, limits, deadline),
                     coverage: plan.coverage(
@@ -1236,29 +1354,24 @@ pub async fn execute_pack_query(
     })
     .await
     .unwrap_or_else(|_| Err(limits.time_exceeded()))?;
+    drop(guard);
 
     let mut offline_sites = plan.missing_sites.clone();
-    let mut offline_packs: usize = offline_sites.values().sum();
-    let remote_captures: u64 = groups.iter().map(|g| g.assignment.capture_count).sum();
-    let mut offline_captures = plan
-        .total_captures
-        .saturating_sub(plan.local_captures)
-        .saturating_sub(remote_captures);
+    let mut answered_packs = plan.local_packs.len();
+    let mut answered_captures = plan.local_captures;
     for group in groups.iter() {
-        if group.state.lock().unwrap().offline {
+        let g = group.state.lock().unwrap();
+        if g.offline {
             *offline_sites
                 .entry(group.assignment.site.clone())
                 .or_default() += group.assignment.pack_ids.len();
-            offline_packs += group.assignment.pack_ids.len();
-            offline_captures += group.assignment.capture_count;
+        } else if g.reached {
+            answered_packs += group.assignment.pack_ids.len();
+            answered_captures += group.assignment.capture_count;
         }
     }
-    let coverage = plan.coverage(
-        plan.total_packs.saturating_sub(offline_packs),
-        plan.total_captures.saturating_sub(offline_captures),
-        offline_sites,
-    );
-    let answer = if coverage.answered_packs == 0 && plan.total_packs > 0 {
+    let coverage = plan.coverage(answered_packs, answered_captures, offline_sites);
+    let answer = if coverage.answered_packs == 0 && !coverage.offline_sites.is_empty() {
         Answer::empty(schema, limits, deadline)
     } else {
         Answer::from_batches(schema, batches, limits, deadline)

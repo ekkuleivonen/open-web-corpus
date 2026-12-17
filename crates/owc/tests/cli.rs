@@ -142,6 +142,7 @@ async fn pack_with_failed_fetches(peer_dir: &Path) {
         .unwrap();
     let mut writer = PackWriter::new(
         key.clone(),
+        fleet.network_id,
         peer_dir.join("pack-tmp"),
         blobs.clone(),
         PackWriterConfig::default(),
@@ -171,7 +172,7 @@ async fn pack_with_failed_fetches(peer_dir: &Path) {
         writer.push(&signed, 1_780_000_000).await.unwrap();
     }
     let manifests = writer.flush_all(1_780_000_000).await.unwrap();
-    let catalog = Catalog::open(&peer_dir.join("catalog.sqlite")).unwrap();
+    let catalog = Catalog::open(&peer_dir.join("catalog.sqlite"), fleet.network_id).unwrap();
     for m in manifests {
         catalog.insert_pack(&m).unwrap();
     }

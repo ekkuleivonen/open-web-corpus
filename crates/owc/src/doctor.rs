@@ -2,10 +2,12 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use iroh_blobs::Hash;
+use minicbor::bytes::ByteArray;
 use owc_control::{Copies, DoctorReport, Problem, SealedFile};
-use owc_pack::PackManifest;
+use owc_pack::{PackManifest, holders};
 
 use crate::mesh::Mesh;
+use crate::mesh::protocol::{RpcReply, RpcRequest};
 
 const KEEP: &str = "keep the data folder and make a backup before repairing";
 
@@ -36,6 +38,7 @@ pub(crate) async fn examine(
         .into_iter()
         .map(|m| (m.pack_id, m))
         .collect();
+    let active = mesh.active_peers().unwrap_or_default();
 
     let local_ids = mesh.local_pack_ids().await;
     for pack_id in local_ids {
@@ -53,19 +56,32 @@ pub(crate) async fn examine(
                 if mesh.pack_index.has_index(pack_id) {
                     report.sql_parts += 1;
                 }
-                if let Some(m) = manifests.get(&pack_id) {
+                let copies = if let Some(m) = manifests.get(&pack_id) {
                     report.captures += u64::from(m.capture_count);
-                }
+                    let site_holders = holders(&active, &m.site, mesh.config.replication_k);
+                    let mut confirmed = u64::from(intact);
+                    let mut unknown = 0u64;
+                    for &holder in site_holders.iter().filter(|&&h| h != mesh.peer_id()) {
+                        let req = RpcRequest::HasBlob {
+                            pack_id: ByteArray::from(*pack_id.as_bytes()),
+                        };
+                        match mesh.rpc(holder, req).await {
+                            Ok(RpcReply::HasBlobReply { has: true }) => confirmed += 1,
+                            Ok(_) => {}
+                            Err(_) => unknown += 1,
+                        }
+                    }
+                    Some(Copies { confirmed, unknown })
+                } else {
+                    None
+                };
                 report.sealed.push(SealedFile {
                     kind: "pack".into(),
                     path: mesh.pack_index.pack_dir(pack_id).display().to_string(),
                     hash: hex,
                     bytes: bytes.len() as u64,
                     intact,
-                    copies: Some(Copies {
-                        confirmed: 1,
-                        unknown: 0,
-                    }),
+                    copies,
                 });
             }
             Err(err) => {

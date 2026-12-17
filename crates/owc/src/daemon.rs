@@ -108,9 +108,17 @@ where
     let DaemonOptions {
         progress_capacity,
         write_timeout,
-        mesh: mesh_config,
+        mesh: mut mesh_config,
     } = options;
     let (saved, key) = Membership::load(&data)?;
+    mesh_config.replication_k = usize::from(saved.network.protection.copies.get());
+    mesh_config.pack_max_age_secs = u64::from(saved.network.protection.max_age_seconds.get());
+    mesh_config.pack_seal_interval =
+        Duration::from_secs(mesh_config.pack_max_age_secs.clamp(1, 60));
+    mesh_config.peer_ttl_secs = u64::from(saved.network.protection.offline_grace_seconds).max(60);
+    mesh_config.peer_record_refresh_secs = mesh_config
+        .peer_record_refresh_secs
+        .min((mesh_config.peer_ttl_secs / 3).max(1));
     let lock = acquire_lock(&data)?;
     let peer_id = saved.peer.to_string();
     let logs = Logs::open(&data);
@@ -362,13 +370,9 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
             let response = Response::reports(mesh.network_view());
             let _ = write_bounded(&mut stream, &response, write_timeout).await;
         }
-        owc_control::protocol::COMMAND_PARSED => {
-            let response = Response::parsed(owc_control::parsed::Plan::default());
-            let _ = write_bounded(&mut stream, &response, write_timeout).await;
-        }
         owc_control::protocol::COMMAND_FLEET => {
             let reply = match (request.peer_id.and_then(|s| s.parse().ok()), request.fleet) {
-                (Some(id), Some(operation)) => mesh.manage_local(id, operation),
+                (Some(id), Some(operation)) => mesh.manage_local(id, operation).await,
                 _ => owc_control::fleet::Reply::Rejected,
             };
             let _ = write_bounded(&mut stream, &Response::fleet(reply), write_timeout).await;

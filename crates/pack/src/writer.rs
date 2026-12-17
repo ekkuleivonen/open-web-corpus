@@ -92,6 +92,7 @@ impl Drop for OpenSite {
 
 pub struct PackWriter {
     key: SecretKey,
+    network_id: [u8; 32],
     temp_dir: PathBuf,
     blobs: FsStore,
     config: PackWriterConfig,
@@ -102,6 +103,7 @@ pub struct PackWriter {
 impl PackWriter {
     pub fn new(
         key: SecretKey,
+        network_id: [u8; 32],
         temp_dir: impl Into<PathBuf>,
         blobs: FsStore,
         config: PackWriterConfig,
@@ -110,6 +112,7 @@ impl PackWriter {
         fs::create_dir_all(&temp_dir)?;
         Ok(Self {
             key,
+            network_id,
             temp_dir,
             blobs,
             config,
@@ -188,6 +191,14 @@ impl PackWriter {
         self.seal_sites(sites, now).await
     }
 
+    pub async fn flush_sites(
+        &mut self,
+        sites: impl IntoIterator<Item = String>,
+        now: u64,
+    ) -> io::Result<Vec<PackManifest>> {
+        self.seal_sites(sites.into_iter().collect(), now).await
+    }
+
     async fn seal_sites(&mut self, sites: Vec<String>, now: u64) -> io::Result<Vec<PackManifest>> {
         let mut manifests = Vec::with_capacity(sites.len());
         for site in sites {
@@ -221,6 +232,7 @@ impl PackWriter {
         }
         let manifest = PackManifest::sign(
             &self.key,
+            self.network_id,
             pack_id,
             open.site.clone(),
             now,

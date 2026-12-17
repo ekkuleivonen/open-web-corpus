@@ -1,4 +1,5 @@
 use anyhow::{Result, ensure};
+use iroh::EndpointId;
 use iroh::endpoint::{RecvStream, SendStream};
 use minicbor::bytes::{ByteArray, ByteVec};
 use minicbor::{Decode, Encode};
@@ -7,6 +8,21 @@ pub const ALPN: &[u8] = b"owc/boring/1";
 pub const MAX_REQ_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_RESP_BYTES: usize = 128 * 1024 * 1024;
 pub const MAX_GOSSIP_BYTES: usize = 400;
+const CRAWL_OPEN_DOMAIN: &str = "owc:crawl-open:v1";
+
+pub fn crawl_open_signing_bytes(
+    network_id: [u8; 32],
+    crawl_id: &str,
+    coordinator: EndpointId,
+) -> Vec<u8> {
+    minicbor::to_vec((
+        CRAWL_OPEN_DOMAIN,
+        ByteArray::from(network_id),
+        crawl_id,
+        ByteArray::from(*coordinator.as_bytes()),
+    ))
+    .expect("encoding crawl-open payload cannot fail")
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
 pub struct UrlOutcome {
@@ -97,6 +113,14 @@ pub struct CatalogExchange {
 }
 
 #[derive(Clone, Debug, Encode, Decode)]
+pub enum QueryRpcError {
+    #[n(0)]
+    Sql(#[n(0)] String),
+    #[n(1)]
+    Unavailable(#[n(0)] String),
+}
+
+#[derive(Clone, Debug, Encode, Decode)]
 pub enum RpcReply {
     #[n(0)]
     CatalogMatch,
@@ -131,7 +155,7 @@ pub enum RpcReply {
         done: bool,
     },
     #[n(6)]
-    QueryIpcReply(#[n(0)] Result<ByteVec, String>),
+    QueryIpcReply(#[n(0)] Result<ByteVec, QueryRpcError>),
 }
 
 #[derive(Clone, Debug, Encode, Decode)]
@@ -151,6 +175,8 @@ pub enum GossipMsg {
         crawl_id: String,
         #[n(1)]
         coordinator: ByteArray<32>,
+        #[n(2)]
+        signature: ByteArray<64>,
     },
     #[n(3)]
     Fleet(#[n(0)] ByteVec),

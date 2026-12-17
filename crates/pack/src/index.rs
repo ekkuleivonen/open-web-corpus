@@ -9,15 +9,18 @@ use arrow_array::{
 };
 use arrow_schema::{DataType, Field, Schema, SchemaRef, TimeUnit};
 use iroh_blobs::Hash;
+use iroh_blobs::api::blobs::BlobStatus;
 use iroh_blobs::store::fs::FsStore;
 use owc_parse::{CsvRow, Dom, Format, JsonRow, LinkRow, PARSER_VERSION, ParseProgram, Rows};
 use owc_store::{RowsTable, Stored, documents_schema, first_header, hex, read_warc, readable};
 use parquet::arrow::arrow_writer::ArrowWriter;
 use parquet::basic::{Compression, ZstdLevel};
 use parquet::file::properties::WriterProperties;
+use tokio::sync::{OwnedRwLockReadGuard, RwLock};
 use url::Url;
 
-use crate::manifest::pack_tag;
+use crate::manifest::{MAX_PACK_BLOB_BYTES, PackManifest, pack_tag};
+use crate::writer::capture_site;
 
 const CAPTURES_BATCH_SIZE: usize = 1024;
 const PARSE_FORMATS: [Format; 5] = [
@@ -108,10 +111,13 @@ pub fn captures_schema() -> SchemaRef {
     Arc::clone(&CAPTURES_SCHEMA)
 }
 
+pub struct PackReadGuard(#[allow(dead_code)] OwnedRwLockReadGuard<()>);
+
 #[derive(Clone, Debug)]
 pub struct PackIndex {
     root: PathBuf,
     parser_version: u32,
+    lock: Arc<RwLock<()>>,
 }
 
 impl PackIndex {
@@ -123,7 +129,12 @@ impl PackIndex {
         Self {
             root: data_dir.into(),
             parser_version,
+            lock: Arc::new(RwLock::new(())),
         }
+    }
+
+    pub async fn read_guard(&self) -> PackReadGuard {
+        PackReadGuard(Arc::clone(&self.lock).read_owned().await)
     }
 
     pub fn pack_dir(&self, pack_id: Hash) -> PathBuf {
@@ -146,19 +157,70 @@ impl PackIndex {
 
     pub async fn ensure_indexed(
         &self,
-        pack_id: Hash,
+        manifest: &PackManifest,
+        network_id: [u8; 32],
         fs_store: &FsStore,
         parse_program: &ParseProgram,
     ) -> io::Result<PathBuf> {
+        let guard = self.read_guard().await;
+        self.ensure_indexed_with_guard(manifest, network_id, fs_store, parse_program, &guard)
+            .await
+    }
+
+    pub async fn ensure_indexed_with_guard(
+        &self,
+        manifest: &PackManifest,
+        network_id: [u8; 32],
+        fs_store: &FsStore,
+        parse_program: &ParseProgram,
+        _guard: &PackReadGuard,
+    ) -> io::Result<PathBuf> {
+        manifest.verify(network_id)?;
+        if manifest.byte_size == 0 || manifest.byte_size > MAX_PACK_BLOB_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "pack manifest byte size out of bounds",
+            ));
+        }
+        let pack_id = manifest.pack_id;
         let final_dir = self.pack_dir(pack_id);
         if self.has_index(pack_id) {
             return Ok(final_dir);
+        }
+        match fs_store
+            .blobs()
+            .status(pack_id)
+            .await
+            .map_err(io::Error::other)?
+        {
+            BlobStatus::Complete { size }
+                if size == manifest.byte_size && size <= MAX_PACK_BLOB_BYTES => {}
+            BlobStatus::Complete { .. } => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "blob size does not match pack manifest",
+                ));
+            }
+            _ => {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "pack blob not complete locally",
+                ));
+            }
         }
         let warc_bytes = fs_store
             .blobs()
             .get_bytes(pack_id)
             .await
             .map_err(io::Error::other)?;
+        if warc_bytes.len() as u64 != manifest.byte_size
+            || warc_bytes.len() as u64 > MAX_PACK_BLOB_BYTES
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "blob length does not match pack manifest",
+            ));
+        }
         if Hash::new(&warc_bytes) != pack_id {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -166,13 +228,17 @@ impl PackIndex {
             ));
         }
         let index = self.clone();
+        let manifest = manifest.clone();
         let program = parse_program.clone();
-        tokio::task::spawn_blocking(move || index.build_from_bytes(pack_id, &warc_bytes, &program))
-            .await
-            .map_err(io::Error::other)?
+        tokio::task::spawn_blocking(move || {
+            index.build_from_bytes(&manifest, network_id, &warc_bytes, &program)
+        })
+        .await
+        .map_err(io::Error::other)?
     }
 
     pub async fn delete_pack(&self, pack_id: Hash, fs_store: &FsStore) -> io::Result<()> {
+        let _guard = self.lock.write().await;
         match fs::remove_dir_all(self.pack_dir(pack_id)) {
             Ok(()) => {}
             Err(err) if err.kind() == io::ErrorKind::NotFound => {}
@@ -188,10 +254,12 @@ impl PackIndex {
 
     fn build_from_bytes(
         &self,
-        pack_id: Hash,
+        manifest: &PackManifest,
+        network_id: [u8; 32],
         warc_bytes: &[u8],
         parse_program: &ParseProgram,
     ) -> io::Result<PathBuf> {
+        let pack_id = manifest.pack_id;
         let final_dir = self.pack_dir(pack_id);
         if self.has_index(pack_id) {
             return Ok(final_dir);
@@ -214,7 +282,23 @@ impl PackIndex {
             .map(|t| open_writer(staging.path(), t))
             .collect::<io::Result<_>>()?;
         let mut captures = Vec::new();
+        let mut total_captures = 0u32;
         read_warc(warc_tmp.path(), |stored, _range| {
+            if stored.record.network_id.as_slice() != network_id {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "capture network_id does not match network",
+                ));
+            }
+            if capture_site(&stored.record)? != manifest.site {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "capture site does not match pack manifest",
+                ));
+            }
+            total_captures = total_captures.checked_add(1).ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidData, "pack capture count overflow")
+            })?;
             let id = hex(&stored.capture_id);
             if let Some(doc) = stored.document.as_deref() {
                 let ct = first_header(&stored.record, b"content-type")
@@ -282,6 +366,12 @@ impl PackIndex {
                 &mut writers[PackTable::Captures as usize],
                 captures_batch(&captures)?,
             )?;
+        }
+        if total_captures != manifest.capture_count {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "capture count does not match pack manifest",
+            ));
         }
         for w in writers {
             w.into_inner().map_err(io::Error::other)?.sync_all()?;

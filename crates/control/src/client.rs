@@ -136,24 +136,6 @@ impl Client {
         }
     }
 
-    pub async fn parsed(
-        mut self,
-        selection: crate::parsed::Selection,
-        local: bool,
-    ) -> Result<crate::parsed::Plan, ClientError> {
-        write_frame(&mut self.stream, &Request::parsed(selection, local)).await?;
-        let response = Self::read_response(&mut self.stream).await?;
-        match response.kind {
-            crate::protocol::RESPONSE_PARSED => response
-                .parsed
-                .ok_or_else(|| ClientError::Protocol("missing parsed view".into())),
-            RESPONSE_ERROR => Err(remote_error(response)),
-            other => Err(ClientError::Protocol(format!(
-                "unexpected response kind {other} for parsed lookup"
-            ))),
-        }
-    }
-
     pub async fn fleet(
         mut self,
         peer_id: String,

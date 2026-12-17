@@ -23,7 +23,7 @@ impl Admission {
 
 impl EndpointHooks for Admission {
     async fn before_connect(&self, addr: &EndpointAddr, alpn: &[u8]) -> BeforeConnectOutcome {
-        if alpn == GOSSIP_ALPN {
+        if alpn == GOSSIP_ALPN || alpn == iroh_blobs::ALPN {
             let Some(mesh) = self.mesh() else {
                 return BeforeConnectOutcome::Reject;
             };
@@ -51,9 +51,9 @@ impl EndpointHooks for Admission {
             return reject(b"removed peer ID");
         }
         if (conn.alpn() == GOSSIP_ALPN || conn.alpn() == iroh_blobs::ALPN)
-            && !mesh.fleets.is_admitted(conn.remote_id())
+            && !mesh.fleets.has_authenticated(conn.remote_id())
         {
-            return reject(b"peer not admitted");
+            return reject(b"peer not authenticated");
         }
         AfterHandshakeOutcome::Accept
     }

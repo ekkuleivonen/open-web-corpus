@@ -6,19 +6,22 @@ use std::time::Duration;
 use anyhow::{Result, ensure};
 use bytes::Bytes;
 use futures::StreamExt;
-use iroh::{EndpointAddr, EndpointId, TransportAddr};
+use iroh::{EndpointAddr, EndpointId, Signature, TransportAddr};
+use iroh_blobs::api::blobs::BlobStatus;
+use iroh_blobs::api::remote::GetProgressItem;
 use iroh_blobs::{Hash, HashAndFormat};
 use iroh_gossip::{Event, TopicId};
 use minicbor::bytes::{ByteArray, ByteVec};
 use owc_pack::{
-    DEFAULT_MAX_AGE_SECS, DEFAULT_MAX_BYTES, PackManifest, PeerRecord, holders, pack_tag,
+    DEFAULT_MAX_AGE_SECS, DEFAULT_MAX_BYTES, MAX_PACK_BLOB_BYTES, PackManifest, PeerRecord,
+    holders, pack_tag,
 };
 use tokio::time::{MissedTickBehavior, timeout};
 
 use super::contacts::Contacts;
 use super::protocol::{
     ALPN, CatalogDelta, CatalogExchange, GossipMsg, MAX_REQ_BYTES, MAX_RESP_BYTES, RpcReply,
-    RpcRequest, read_msg, write_msg,
+    RpcRequest, crawl_open_signing_bytes, read_msg, write_msg,
 };
 use super::{Mesh, now_secs};
 use crate::contribution::{Capacity, Limits};
@@ -39,6 +42,7 @@ pub struct MeshConfig {
     pub gc_grace_secs: u64,
     pub replication_k: usize,
     pub lease_ttl_ms: u64,
+    pub lease_wait: Duration,
     pub host_pace_ms: u64,
     pub blob_gc_interval: Duration,
     pub rpc_timeout: Duration,
@@ -57,10 +61,19 @@ impl Default for MeshConfig {
             gc_grace_secs: 300,
             replication_k: 3,
             lease_ttl_ms: 60_000,
-            host_pace_ms: 0,
+            lease_wait: Duration::from_millis(2_000),
+            host_pace_ms: 200,
             blob_gc_interval: Duration::from_secs(300),
             rpc_timeout: Duration::from_secs(10),
         }
+    }
+}
+
+struct SyncingPeerGuard(Arc<Mesh>, EndpointId);
+
+impl Drop for SyncingPeerGuard {
+    fn drop(&mut self) {
+        self.0.state.lock().unwrap().syncing_peers.remove(&self.1);
     }
 }
 
@@ -131,13 +144,10 @@ impl Mesh {
                 event = receiver.next() => {
                     let Some(event) = event else { break };
                     match event {
-                        Ok(Event::NeighborUp(peer)) if self.fleets.is_admitted(peer) => {
+                        Ok(Event::NeighborUp(peer)) if self.fleets.has_authenticated(peer) => {
                             self.state.lock().unwrap().neighbours.insert(peer);
                             if self.peer_id() < peer {
-                                let mesh = Arc::clone(&self);
-                                tokio::spawn(async move {
-                                    let _ = mesh.sync_with_peer(peer).await;
-                                });
+                                self.spawn_sync_with_peer(peer);
                             }
                             self.publish_own_peer_record(false).await;
                         }
@@ -163,6 +173,7 @@ impl Mesh {
                 _ = self.sync_notify.notified() => self.trigger_pull_and_gc(),
                 _ = self.fleets.changed.notified() => {
                     self.state.lock().unwrap().neighbours.retain(|id| !self.fleets.removed(*id));
+                    self.prune_removed_peers();
                     self.save_contacts_and_fleets().await;
                     self.trigger_pull_and_gc();
                 }
@@ -175,13 +186,39 @@ impl Mesh {
                     self.publish_own_peer_record(false).await;
                     let peers: Vec<_> = self.state.lock().unwrap().neighbours.iter().copied().collect();
                     for peer in peers {
-                        let mesh = Arc::clone(&self);
-                        tokio::spawn(async move { let _ = mesh.sync_with_peer(peer).await; });
+                        self.spawn_sync_with_peer(peer);
                     }
                 }
             }
         }
         Ok(())
+    }
+
+    pub(crate) fn prune_removed_peers(&self) {
+        let cat = self.catalog.lock().unwrap();
+        for (peer, _, is_removed) in self.fleets.known_peers() {
+            if is_removed {
+                let _ = cat.delete_peer(peer);
+            }
+        }
+    }
+
+    pub(crate) fn spawn_sync_with_peer(self: &Arc<Self>, peer: EndpointId) {
+        if peer == self.peer_id() || self.fleets.removed(peer) {
+            return;
+        }
+        let Ok(permit) = Arc::clone(&self.sync_slots).try_acquire_owned() else {
+            return;
+        };
+        if !self.state.lock().unwrap().syncing_peers.insert(peer) {
+            return;
+        }
+        let mesh = Arc::clone(self);
+        tokio::spawn(async move {
+            let _permit = permit;
+            let _guard = SyncingPeerGuard(Arc::clone(&mesh), peer);
+            let _ = mesh.sync_with_peer(peer).await;
+        });
     }
 
     pub(crate) async fn broadcast_gossip(&self, msg: &GossipMsg) -> Result<()> {
@@ -208,8 +245,7 @@ impl Mesh {
                     .contribution(&l, None)
                     .disk_bytes
             })
-            .unwrap_or(0)
-            .max(1);
+            .unwrap_or(0);
         let prev_seq = self
             .catalog
             .lock()
@@ -223,6 +259,7 @@ impl Mesh {
             });
         let record = PeerRecord::sign(
             &self.key,
+            self.network.network_id(),
             PeerRecord::next_seq(prev_seq, now),
             offered,
             PEER_RECORD_VERSION,
@@ -267,49 +304,63 @@ impl Mesh {
     }
 
     pub(crate) async fn flush_due_packs(&self) {
-        for m in self
+        let manifests = self
             .pack_writer
             .lock()
             .await
             .flush_due(now_secs())
             .await
-            .unwrap_or_default()
-        {
+            .unwrap_or_default();
+        for m in manifests {
             self.publish_sealed_pack(m).await;
         }
     }
 
     pub(crate) async fn flush_all_packs(&self) {
-        for m in self
+        let manifests = self
             .pack_writer
             .lock()
             .await
             .flush_all(now_secs())
             .await
-            .unwrap_or_default()
-        {
+            .unwrap_or_default();
+        for m in manifests {
             self.publish_sealed_pack(m).await;
         }
     }
 
-    async fn handle_gossip(self: &Arc<Self>, from: EndpointId, raw: &[u8]) {
+    pub(crate) async fn flush_pack_sites(&self, sites: Vec<String>) {
+        if sites.is_empty() {
+            return;
+        }
+        let manifests = self
+            .pack_writer
+            .lock()
+            .await
+            .flush_sites(sites, now_secs())
+            .await
+            .unwrap_or_default();
+        for m in manifests {
+            self.publish_sealed_pack(m).await;
+        }
+    }
+
+    pub(crate) async fn handle_gossip(self: &Arc<Self>, from: EndpointId, raw: &[u8]) {
         self.gossip_msgs_received.fetch_add(1, Ordering::Relaxed);
         let Ok(msg) = GossipMsg::decode(raw) else {
             return;
         };
+        let net_id = self.network.network_id();
         match msg {
             GossipMsg::Pack(bytes) => {
                 let Ok(m) = PackManifest::decode(&bytes) else {
                     return;
                 };
-                if m.verify().is_err() || self.fleets.removed(m.author) {
+                if m.verify(net_id).is_err() {
                     return;
                 }
                 if self.fleets.fleet_id(m.author).is_none() {
-                    let mesh = Arc::clone(self);
-                    tokio::spawn(async move {
-                        let _ = mesh.sync_with_peer(from).await;
-                    });
+                    self.spawn_sync_with_peer(from);
                     return;
                 }
                 if self
@@ -326,14 +377,11 @@ impl Mesh {
                 let Ok(rec) = PeerRecord::decode(&record) else {
                     return;
                 };
-                if rec.verify().is_err() || self.fleets.removed(rec.peer_id) {
+                if rec.verify(net_id).is_err() || self.fleets.removed(rec.peer_id) {
                     return;
                 }
                 if self.fleets.fleet_id(rec.peer_id).is_none() {
-                    let mesh = Arc::clone(self);
-                    tokio::spawn(async move {
-                        let _ = mesh.sync_with_peer(from).await;
-                    });
+                    self.spawn_sync_with_peer(from);
                     return;
                 }
                 self.remember_peer_addrs(rec.peer_id, addrs);
@@ -350,16 +398,25 @@ impl Mesh {
             GossipMsg::CrawlOpen {
                 crawl_id,
                 coordinator,
+                signature,
             } => {
                 if let Ok(coord) = EndpointId::from_bytes(&coordinator)
                     && self.fleets.is_admitted(coord)
+                    && coord
+                        .verify(
+                            &crawl_open_signing_bytes(net_id, &crawl_id, coord),
+                            &Signature::from_bytes(&signature),
+                        )
+                        .is_ok()
                 {
                     self.spawn_remote_crawl_worker(crawl_id, coord);
                 }
             }
             GossipMsg::Fleet(bytes) => {
-                if let Ok(update) = FleetUpdate::decode(&bytes) {
-                    let _ = self.fleets.learn(&[update], false);
+                if let Ok(update) = FleetUpdate::decode(&bytes)
+                    && self.fleets.learn(&[update], false).unwrap_or(false)
+                {
+                    self.prune_removed_peers();
                 }
             }
         }
@@ -421,16 +478,18 @@ impl Mesh {
         for chunk in fleets.chunks(256) {
             let _ = self.fleets.learn(chunk, false);
         }
+        self.prune_removed_peers();
         for (raw_id, addrs) in delta.peer_addrs {
             if let Ok(peer) = EndpointId::from_bytes(&raw_id) {
                 self.remember_peer_addrs(peer, addrs);
             }
         }
+        let net_id = self.network.network_id();
         let mut changed = false;
         let cat = self.catalog.lock().unwrap();
         for raw in delta.peers {
             if let Ok(rec) = PeerRecord::decode(&raw)
-                && rec.verify().is_ok()
+                && rec.verify(net_id).is_ok()
                 && self.fleets.is_admitted(rec.peer_id)
                 && cat.upsert_peer(&rec).unwrap_or(false)
             {
@@ -439,8 +498,8 @@ impl Mesh {
         }
         for raw in delta.manifests {
             if let Ok(m) = PackManifest::decode(&raw)
-                && m.verify().is_ok()
-                && self.fleets.is_admitted(m.author)
+                && m.verify(net_id).is_ok()
+                && self.fleets.fleet_id(m.author).is_some()
                 && cat.insert_pack(&m).unwrap_or(false)
             {
                 changed = true;
@@ -601,7 +660,30 @@ impl Mesh {
         });
     }
 
+    async fn ensure_own_peer_fresh(&self) {
+        let now = now_secs();
+        let max_age = self
+            .config
+            .peer_record_refresh_secs
+            .min(self.config.peer_ttl_secs / 2)
+            .max(1);
+        let stale = {
+            let cat = self.catalog.lock().unwrap();
+            cat.all_peers()
+                .ok()
+                .and_then(|ps| ps.into_iter().find(|p| p.peer_id == self.peer_id()))
+                .is_none_or(|p| {
+                    now.saturating_sub(p.updated_at) >= max_age
+                        || p.updated_at < now.saturating_sub(self.config.peer_ttl_secs)
+                })
+        };
+        if stale {
+            self.publish_own_peer_record(true).await;
+        }
+    }
+
     pub async fn run_pull_and_gc_once(&self) {
+        self.ensure_own_peer_fresh().await;
         let Ok(active) = self.active_peers() else {
             return;
         };
@@ -609,10 +691,18 @@ impl Mesh {
             return;
         };
         let local = self.peer_id();
+        let net_id = self.network.network_id();
         let mut by_id = BTreeMap::new();
         for pack in all_packs {
             let site_holders = holders(&active, &pack.site, self.config.replication_k);
-            if site_holders.contains(&local) {
+            if site_holders.contains(&local)
+                && !self.state.lock().unwrap().bad_packs.contains(&pack.pack_id)
+            {
+                if pack.byte_size == 0 || pack.byte_size > MAX_PACK_BLOB_BYTES {
+                    self.state.lock().unwrap().bad_packs.insert(pack.pack_id);
+                    by_id.insert(pack.pack_id, pack);
+                    continue;
+                }
                 if !self.has_local_pack(pack.pack_id).await {
                     let mut sources = Vec::new();
                     if pack.author != local && !self.fleets.removed(pack.author) {
@@ -623,20 +713,26 @@ impl Mesh {
                             sources.push(h);
                         }
                     }
-                    let _ = self.download_pack(pack.pack_id, &sources).await;
+                    let _ = self.download_pack(&pack, &sources).await;
                 }
                 if self.has_local_pack(pack.pack_id).await
                     && !self.pack_index.has_index(pack.pack_id)
-                {
-                    let _ = self
+                    && let Err(err) = self
                         .pack_index
-                        .ensure_indexed(pack.pack_id, &self.blobs, &self.parse_program)
-                        .await;
+                        .ensure_indexed(&pack, net_id, &self.blobs, &self.parse_program)
+                        .await
+                    && err.kind() == std::io::ErrorKind::InvalidData
+                {
+                    self.state.lock().unwrap().bad_packs.insert(pack.pack_id);
+                    let _ = self.pack_index.delete_pack(pack.pack_id, &self.blobs).await;
                 }
             }
             by_id.insert(pack.pack_id, pack);
         }
 
+        if !active.iter().any(|p| p.peer_id == local) {
+            return;
+        }
         let now = now_secs();
         for pack_id in self.local_pack_ids().await {
             let Some(pack) = by_id.get(&pack_id) else {
@@ -645,6 +741,7 @@ impl Mesh {
             let site_holders = holders(&active, &pack.site, self.config.replication_k);
             if site_holders.contains(&local)
                 || site_holders.is_empty()
+                || site_holders.len() < self.config.replication_k
                 || now < pack.created_at.saturating_add(self.config.gc_grace_secs)
             {
                 continue;
@@ -668,28 +765,65 @@ impl Mesh {
         }
     }
 
-    async fn download_pack(&self, pack_id: Hash, sources: &[EndpointId]) -> Result<()> {
+    async fn download_pack(&self, manifest: &PackManifest, sources: &[EndpointId]) -> Result<()> {
+        let pack_id = manifest.pack_id;
+        ensure!(
+            manifest.byte_size > 0 && manifest.byte_size <= MAX_PACK_BLOB_BYTES,
+            "pack {} size out of bounds",
+            pack_id.to_hex()
+        );
         let _temp = self
             .blobs
             .tags()
             .temp_tag(HashAndFormat::raw(pack_id))
             .await?;
         for &source in sources {
-            let Ok(Ok(conn)) = timeout(
+            let conn = match timeout(
                 self.config.rpc_timeout,
                 self.endpoint.connect(source, iroh_blobs::ALPN),
             )
             .await
-            else {
-                continue;
+            {
+                Ok(Ok(conn)) => conn,
+                _ => {
+                    if self.sync_with_peer(source).await.is_err() {
+                        continue;
+                    }
+                    let Ok(Ok(conn)) = timeout(
+                        self.config.rpc_timeout,
+                        self.endpoint.connect(source, iroh_blobs::ALPN),
+                    )
+                    .await
+                    else {
+                        continue;
+                    };
+                    conn
+                }
             };
-            if self
+            let stream = self
                 .blobs
                 .remote()
                 .fetch(conn, HashAndFormat::raw(pack_id))
-                .await
-                .is_ok()
-                && self.blobs.blobs().has(pack_id).await.unwrap_or(false)
+                .stream();
+            tokio::pin!(stream);
+            let mut finished = false;
+            while let Some(item) = stream.next().await {
+                match item {
+                    GetProgressItem::Progress(bytes) if bytes > manifest.byte_size => break,
+                    GetProgressItem::Progress(_) => {}
+                    GetProgressItem::Done(_) => {
+                        finished = true;
+                        break;
+                    }
+                    GetProgressItem::Error(_) => break,
+                }
+            }
+            if finished
+                && matches!(
+                    self.blobs.blobs().status(pack_id).await,
+                    Ok(BlobStatus::Complete { size })
+                        if size == manifest.byte_size && size <= MAX_PACK_BLOB_BYTES
+                )
             {
                 self.blobs
                     .tags()

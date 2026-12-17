@@ -12,8 +12,8 @@ use iroh_blobs::store::GcConfig;
 use iroh_blobs::store::fs::{FsStore, options::Options};
 
 pub use catalog::Catalog;
-pub use index::{PackIndex, PackTable, captures_schema};
-pub use manifest::{PackManifest, PeerRecord, pack_tag};
+pub use index::{PackIndex, PackReadGuard, PackTable, captures_schema};
+pub use manifest::{MAX_PACK_BLOB_BYTES, PackManifest, PeerRecord, pack_tag};
 pub use rank::holders;
 pub use writer::{DEFAULT_MAX_AGE_SECS, DEFAULT_MAX_BYTES, PackWriter, PackWriterConfig};
 

@@ -26,11 +26,15 @@ use iroh_gossip::{Gossip, GossipSender};
 use owc_control::{Contribution, PROTOCOL_VERSION, StatusInfo};
 use owc_logs::Logs;
 use owc_pack::{
-    Catalog, PackIndex, PackWriter, PackWriterConfig, PeerRecord, open_blob_store, pack_tag,
+    Catalog, PackIndex, PackWriter, PackWriterConfig, PeerRecord, holders, open_blob_store,
+    pack_tag,
 };
 use owc_parse::ParseProgram;
-use tokio::sync::{Notify, watch};
+use tokio::sync::{Notify, Semaphore, watch};
 use tokio::time::timeout;
+
+const MAX_CONCURRENT_STREAMS: usize = 64;
+const MAX_CONCURRENT_SYNCS: usize = 16;
 
 use self::contacts::Contacts;
 use self::crawl::{CrawlEngine, PageFetcher};
@@ -60,6 +64,8 @@ pub(crate) fn now_ms() -> u64 {
 pub(crate) struct PeerState {
     pub(crate) neighbours: BTreeSet<EndpointId>,
     pub(crate) peer_addrs: BTreeMap<EndpointId, Vec<String>>,
+    pub(crate) syncing_peers: HashSet<EndpointId>,
+    pub(crate) bad_packs: HashSet<Hash>,
     pub(crate) last_peer_refresh: u64,
 }
 
@@ -72,8 +78,12 @@ impl ProtocolHandler for MeshHandler {
             return Ok(());
         };
         while let Ok((mut send, mut recv)) = conn.accept_bi().await {
+            let Ok(permit) = Arc::clone(&mesh.stream_slots).acquire_owned().await else {
+                break;
+            };
             let (mesh, conn) = (Arc::clone(&mesh), conn.clone());
             tokio::spawn(async move {
+                let _permit = permit;
                 let _ = mesh.handle_stream(conn, &mut send, &mut recv).await;
             });
         }
@@ -105,6 +115,8 @@ pub struct Mesh {
     pub(crate) sync_notify: Notify,
     pub(crate) sync_running: AtomicBool,
     pub(crate) sync_dirty: AtomicBool,
+    pub(crate) stream_slots: Arc<Semaphore>,
+    pub(crate) sync_slots: Arc<Semaphore>,
     pub(crate) query_rpcs_handled: AtomicU64,
     pub(crate) alpn_rpcs_handled: AtomicU64,
     pub(crate) gossip_msgs_received: AtomicU64,
@@ -203,14 +215,16 @@ impl Mesh {
         logs: Logs,
         config: MeshConfig,
     ) -> Result<Arc<Self>, String> {
-        let fleets = Fleets::open(&dir, network.network_id(), &key).map_err(|e| e.to_string())?;
+        let network_id = network.network_id();
+        let fleets = Fleets::open(&dir, network_id, &key).map_err(|e| e.to_string())?;
         let blobs = open_blob_store(&dir.join("blobs"), config.blob_gc_interval)
             .await
             .map_err(|e| format!("opening blob store: {e}"))?;
-        let catalog = Catalog::open(&dir.join("catalog.sqlite"))
+        let catalog = Catalog::open(&dir.join("catalog.sqlite"), network_id)
             .map_err(|e| format!("opening catalog: {e}"))?;
         let pack_writer = PackWriter::new(
             key.clone(),
+            network_id,
             dir.join("pack-tmp"),
             blobs.clone(),
             PackWriterConfig {
@@ -252,6 +266,8 @@ impl Mesh {
             sync_notify: Notify::new(),
             sync_running: AtomicBool::new(false),
             sync_dirty: AtomicBool::new(false),
+            stream_slots: Arc::new(Semaphore::new(MAX_CONCURRENT_STREAMS)),
+            sync_slots: Arc::new(Semaphore::new(MAX_CONCURRENT_SYNCS)),
             query_rpcs_handled: AtomicU64::new(0),
             alpn_rpcs_handled: AtomicU64::new(0),
             gossip_msgs_received: AtomicU64::new(0),
@@ -262,6 +278,7 @@ impl Mesh {
         if let Err(error) = Limits::read(&mesh.dir) {
             eprintln!("owc: {error}; no roles enabled");
         }
+        mesh.prune_removed_peers();
         mesh.publish_own_peer_record(true).await;
         Ok(mesh)
     }
@@ -409,6 +426,7 @@ impl Mesh {
 
     pub async fn remove_peer(&self, peer_id: EndpointId) -> Result<()> {
         let update = self.fleets.remove(peer_id)?;
+        self.prune_removed_peers();
         let _ = self
             .broadcast_gossip(&GossipMsg::Fleet(minicbor::bytes::ByteVec::from(
                 update.encode(),
@@ -490,7 +508,7 @@ impl Mesh {
                 return Ok(());
             }
             RpcRequest::HasBlob { pack_id } => RpcReply::HasBlobReply {
-                has: self.has_local_pack(Hash::from_bytes(*pack_id)).await,
+                has: self.confirms_holding_pack(Hash::from_bytes(*pack_id)).await,
             },
             RpcRequest::CrawlLease { crawl_id, max_urls } => {
                 match self.crawl.coordinator(&crawl_id) {
@@ -504,7 +522,7 @@ impl Mesh {
             }
             RpcRequest::CrawlComplete { crawl_id, outcomes } => {
                 match self.crawl.coordinator(&crawl_id) {
-                    Some(coord) => coord.complete(outcomes),
+                    Some(coord) => coord.complete(conn.remote_id(), outcomes),
                     None => RpcReply::CrawlCompleteAck { done: true },
                 }
             }
@@ -527,6 +545,19 @@ impl Mesh {
         Ok(())
     }
 
+    async fn confirms_holding_pack(&self, pack_id: Hash) -> bool {
+        if !self.has_local_pack(pack_id).await {
+            return false;
+        }
+        let Ok(Some(pack)) = self.catalog.lock().unwrap().manifest(pack_id) else {
+            return false;
+        };
+        let Ok(active) = self.active_peers() else {
+            return false;
+        };
+        holders(&active, &pack.site, self.config.replication_k).contains(&self.peer_id())
+    }
+
     pub async fn shutdown(&self) {
         let _ = self.shutdown_tx.send(true);
         self.flush_all_packs().await;
@@ -535,7 +566,7 @@ impl Mesh {
         let _ = self.blobs.shutdown().await;
     }
 
-    pub(crate) fn manage_local(
+    pub(crate) async fn manage_local(
         &self,
         peer: EndpointId,
         operation: owc_control::fleet::Operation,
@@ -547,6 +578,7 @@ impl Mesh {
         let profile_path = self.dir.join("profile.json");
         let capacity = Capacity::measure(&self.dir);
         let recommended = capacity.contribution(&Limits::default(), None);
+        let local_ids = self.local_pack_ids().await;
         let stored_bytes: u64 = self
             .catalog
             .lock()
@@ -554,7 +586,7 @@ impl Mesh {
             .packs_for(None, None, None)
             .unwrap_or_default()
             .iter()
-            .filter(|m| m.author == self.peer_id())
+            .filter(|m| local_ids.contains(&m.pack_id))
             .map(|m| m.byte_size)
             .sum();
         match operation {
@@ -601,6 +633,7 @@ impl Mesh {
                 if let Err(e) = res {
                     return Reply::Failed(e.to_string());
                 }
+                self.publish_own_peer_record(true).await;
             }
         }
         let (cap, available) = capacity.readings(&self.dir);

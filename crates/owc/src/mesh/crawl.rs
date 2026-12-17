@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, UNIX_EPOCH};
@@ -13,19 +13,23 @@ use owc_control::{CaptureEvent, CrawlReport};
 use owc_crawl::{CrawlRequest, Pattern, Signal};
 use owc_fetcher::{AddressCheck, Capture, Fetcher, Lookup};
 use owc_logs::Line;
+use owc_pack::writer::capture_site;
 use owc_parse::{Format, ParseProgram, normal_form, refresh_address, resolve};
 use owc_store::record::{CaptureRecord, header, sha256, signed_message};
 use owc_store::{SignedCapture, first_header, readable};
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use tokio::sync::{Notify, mpsc, watch};
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout};
 use url::Url;
 
-use super::protocol::{GossipMsg, RpcReply, RpcRequest, UrlOutcome};
+use super::protocol::{GossipMsg, RpcReply, RpcRequest, UrlOutcome, crawl_open_signing_bytes};
 use super::{Mesh, MeshConfig, now_ms, now_secs};
 
 const LEASE_BATCH: u32 = 2;
-const LEASE_WAIT: Duration = Duration::from_millis(150);
+const MAX_LEASE_URLS: u32 = 8;
+const MAX_REMOTE_CRAWL_WORKERS: usize = 4;
+const MAX_REDIRECT_HOPS: usize = 10;
+const MAX_CRAWL_ID_LEN: usize = 128;
 
 #[async_trait]
 pub trait PageFetcher: Send + Sync {
@@ -78,6 +82,11 @@ impl CrawlEngine {
     pub(crate) fn coordinator(&self, crawl_id: &str) -> Option<Arc<Coordinator>> {
         self.coordinators.lock().unwrap().get(crawl_id).cloned()
     }
+
+    #[cfg(test)]
+    pub(crate) fn active_worker_count(&self) -> usize {
+        self.active_workers.lock().unwrap().len()
+    }
 }
 
 struct ActivePatternGuard<'a>(&'a CrawlEngine, Arc<str>);
@@ -97,8 +106,10 @@ pub(crate) struct Coordinator {
     pattern_str: String,
     limit: u64,
     lease_ttl_ms: u64,
+    lease_wait: Duration,
     host_pace_ms: u64,
-    db: Mutex<Connection>,
+    db_path: PathBuf,
+    db: Mutex<Option<Connection>>,
     done_count: AtomicU64,
     finished: AtomicBool,
     cancelled: watch::Receiver<Signal>,
@@ -106,8 +117,23 @@ pub(crate) struct Coordinator {
     progress: Mutex<Option<mpsc::Sender<CaptureEvent>>>,
 }
 
+impl Drop for Coordinator {
+    fn drop(&mut self) {
+        if let Ok(mut slot) = self.db.lock() {
+            slot.take();
+        }
+        let _ = fs::remove_file(&self.db_path);
+        let mut wal = self.db_path.as_os_str().to_os_string();
+        wal.push("-wal");
+        let _ = fs::remove_file(wal);
+        let mut shm = self.db_path.as_os_str().to_os_string();
+        shm.push("-shm");
+        let _ = fs::remove_file(shm);
+    }
+}
+
 impl Coordinator {
-    fn open(
+    pub(crate) fn open(
         dir: &Path,
         crawl_id: &str,
         pattern_str: String,
@@ -118,8 +144,8 @@ impl Coordinator {
     ) -> Result<Arc<Self>, String> {
         let crawls_dir = dir.join("crawls");
         fs::create_dir_all(&crawls_dir).map_err(|e| e.to_string())?;
-        let conn = Connection::open(crawls_dir.join(format!("{crawl_id}.sqlite")))
-            .map_err(|e| e.to_string())?;
+        let db_path = crawls_dir.join(format!("{crawl_id}.sqlite"));
+        let conn = Connection::open(&db_path).map_err(|e| e.to_string())?;
         conn.execute_batch(
             "PRAGMA journal_mode = WAL;
              PRAGMA synchronous = NORMAL;
@@ -149,8 +175,10 @@ impl Coordinator {
             pattern_str,
             limit: request.limit,
             lease_ttl_ms: config.lease_ttl_ms,
+            lease_wait: config.lease_wait,
             host_pace_ms: config.host_pace_ms,
-            db: Mutex::new(conn),
+            db_path,
+            db: Mutex::new(Some(conn)),
             done_count: AtomicU64::new(0),
             finished: AtomicBool::new(false),
             cancelled,
@@ -163,80 +191,111 @@ impl Coordinator {
         *self.cancelled.borrow() != Signal::Running
     }
 
-    fn try_lease(&self, worker: EndpointId, max_urls: u32, now: u64) -> (Vec<String>, bool) {
+    pub(crate) fn try_lease(
+        &self,
+        worker: EndpointId,
+        max_urls: u32,
+        now: u64,
+    ) -> rusqlite::Result<(Vec<String>, bool)> {
         if self.finished.load(Ordering::Acquire) || self.is_cancelled() {
-            return (Vec::new(), true);
+            return Ok((Vec::new(), true));
         }
         let done = self.done_count.load(Ordering::Acquire);
         if done >= self.limit {
             self.finished.store(true, Ordering::Release);
             self.notify.notify_waiters();
-            return (Vec::new(), true);
+            return Ok((Vec::new(), true));
         }
-        let conn = self.db.lock().unwrap();
-        let _ = conn.execute(
+        let mut slot = self.db.lock().unwrap();
+        let Some(conn) = slot.as_mut() else {
+            return Ok((Vec::new(), true));
+        };
+        let tx = conn.transaction()?;
+        tx.execute(
             "UPDATE crawl_urls SET status = 'pending', leased_by = NULL, leased_until = NULL
              WHERE status = 'leased' AND leased_until <= ?1",
             params![now],
-        );
-        let count_status = |s: &str| -> u64 {
-            conn.query_row(
-                "SELECT COUNT(*) FROM crawl_urls WHERE status = ?1",
-                [s],
-                |r| r.get(0),
-            )
-            .unwrap_or(0)
-        };
-        let (leased, pending) = (count_status("leased"), count_status("pending"));
+        )?;
+        let leased: u64 = tx.query_row(
+            "SELECT COUNT(*) FROM crawl_urls WHERE status = 'leased'",
+            [],
+            |r| r.get(0),
+        )?;
+        let pending: u64 = tx.query_row(
+            "SELECT COUNT(*) FROM crawl_urls WHERE status = 'pending'",
+            [],
+            |r| r.get(0),
+        )?;
         if pending == 0 && leased == 0 {
+            tx.commit()?;
             self.finished.store(true, Ordering::Release);
             self.notify.notify_waiters();
-            return (Vec::new(), true);
+            return Ok((Vec::new(), true));
         }
-        let want = u64::from(max_urls.max(1))
+        let want = u64::from(max_urls.clamp(1, MAX_LEASE_URLS))
             .min(self.limit.saturating_sub(done.saturating_add(leased)))
             as usize;
         if want == 0 {
-            return (Vec::new(), false);
+            tx.commit()?;
+            return Ok((Vec::new(), false));
         }
-        let rows: Vec<(String, String)> = conn
-            .prepare(
+        let lease_until = now.saturating_add(self.lease_ttl_ms);
+        let mut urls = Vec::with_capacity(want);
+        if self.host_pace_ms > 0 {
+            let mut pick = tx.prepare(
                 "SELECT u.url, u.host FROM crawl_urls u
                  LEFT JOIN host_pace p ON p.host = u.host
                  WHERE u.status = 'pending' AND (p.next_at IS NULL OR p.next_at <= ?1)
-                 ORDER BY u.rowid ASC LIMIT ?2",
-            )
-            .unwrap()
-            .query_map(params![now, want as i64], |r| Ok((r.get(0)?, r.get(1)?)))
-            .unwrap()
-            .filter_map(Result::ok)
-            .collect();
-        let lease_until = now.saturating_add(self.lease_ttl_ms);
-        let mut urls = Vec::with_capacity(rows.len());
-        for (url, host) in rows {
-            if conn
-                .execute(
-                    "UPDATE crawl_urls SET status = 'leased', leased_by = ?1, leased_until = ?2
-                     WHERE url = ?3 AND status = 'pending'",
-                    params![worker.as_bytes().as_slice(), lease_until, &url],
-                )
-                .is_ok_and(|n| n > 0)
-            {
-                if self.host_pace_ms > 0 {
-                    let _ = conn.execute(
-                        "INSERT INTO host_pace (host, next_at) VALUES (?1, ?2)
-                         ON CONFLICT(host) DO UPDATE SET next_at = excluded.next_at",
-                        params![host, now.saturating_add(self.host_pace_ms)],
-                    );
+                 ORDER BY u.rowid ASC LIMIT 1",
+            )?;
+            let mut mark = tx.prepare(
+                "UPDATE crawl_urls SET status = 'leased', leased_by = ?1, leased_until = ?2
+                 WHERE url = ?3 AND status = 'pending'",
+            )?;
+            let mut pace = tx.prepare(
+                "INSERT INTO host_pace (host, next_at) VALUES (?1, ?2)
+                 ON CONFLICT(host) DO UPDATE SET next_at = excluded.next_at",
+            )?;
+            for _ in 0..want {
+                let next: Option<(String, String)> = pick
+                    .query_row(params![now], |r| Ok((r.get(0)?, r.get(1)?)))
+                    .optional()?;
+                let Some((url, host)) = next else {
+                    break;
+                };
+                if mark.execute(params![worker.as_bytes().as_slice(), lease_until, &url])? > 0 {
+                    pace.execute(params![host, now.saturating_add(self.host_pace_ms)])?;
+                    urls.push(url);
                 }
-                urls.push(url);
+            }
+        } else {
+            let rows: Vec<String> = {
+                let mut stmt = tx.prepare(
+                    "SELECT url FROM crawl_urls
+                     WHERE status = 'pending'
+                     ORDER BY rowid ASC LIMIT ?1",
+                )?;
+                let mapped = stmt.query_map(params![want as i64], |r| r.get(0))?;
+                mapped.collect::<rusqlite::Result<Vec<String>>>()?
+            };
+            let mut mark = tx.prepare(
+                "UPDATE crawl_urls SET status = 'leased', leased_by = ?1, leased_until = ?2
+                 WHERE url = ?3 AND status = 'pending'",
+            )?;
+            for url in rows {
+                if mark.execute(params![worker.as_bytes().as_slice(), lease_until, &url])? > 0 {
+                    urls.push(url);
+                }
             }
         }
-        (urls, false)
+        tx.commit()?;
+        Ok((urls, false))
     }
 
     pub(crate) async fn lease(&self, worker: EndpointId, max_urls: u32) -> RpcReply {
-        let (urls, done) = self.try_lease(worker, max_urls, now_ms());
+        let (urls, done) = self
+            .try_lease(worker, max_urls, now_ms())
+            .unwrap_or((Vec::new(), false));
         if !urls.is_empty() || done {
             return RpcReply::CrawlLeaseReply {
                 urls,
@@ -245,14 +304,16 @@ impl Coordinator {
             };
         }
         let mut cancel = self.cancelled.clone();
-        let _ = timeout(LEASE_WAIT, async {
+        let _ = timeout(self.lease_wait, async {
             tokio::select! {
                 _ = self.notify.notified() => {}
                 _ = cancel.wait_for(|s| *s != Signal::Running) => {}
             }
         })
         .await;
-        let (urls, done) = self.try_lease(worker, max_urls, now_ms());
+        let (urls, done) = self
+            .try_lease(worker, max_urls, now_ms())
+            .unwrap_or((Vec::new(), false));
         RpcReply::CrawlLeaseReply {
             urls,
             pattern: self.pattern_str.clone(),
@@ -260,27 +321,31 @@ impl Coordinator {
         }
     }
 
-    pub(crate) fn complete(&self, outcomes: Vec<UrlOutcome>) -> RpcReply {
+    pub(crate) fn complete(&self, worker: EndpointId, outcomes: Vec<UrlOutcome>) -> RpcReply {
         let mut events = Vec::with_capacity(outcomes.len());
         {
-            let conn = self.db.lock().unwrap();
+            let slot = self.db.lock().unwrap();
+            let Some(conn) = slot.as_ref() else {
+                return RpcReply::CrawlCompleteAck { done: true };
+            };
             for outcome in outcomes {
-                if conn
+                let updated = conn
                     .execute(
                         "UPDATE crawl_urls SET status = 'done', leased_by = NULL, leased_until = NULL
-                         WHERE url = ?1 AND status != 'done'",
-                        params![&outcome.url],
+                         WHERE url = ?1 AND status = 'leased' AND leased_by = ?2",
+                        params![&outcome.url, worker.as_bytes().as_slice()],
                     )
-                    .is_ok_and(|n| n > 0)
-                {
-                    self.done_count.fetch_add(1, Ordering::AcqRel);
-                    events.push(CaptureEvent {
-                        observed_at_millis: now_ms(),
-                        http_status: outcome.http_status,
-                        flag: outcome.flag,
-                        url: outcome.url,
-                    });
+                    .is_ok_and(|n| n > 0);
+                if !updated {
+                    continue;
                 }
+                self.done_count.fetch_add(1, Ordering::AcqRel);
+                events.push(CaptureEvent {
+                    observed_at_millis: now_ms(),
+                    http_status: outcome.http_status,
+                    flag: outcome.flag,
+                    url: outcome.url,
+                });
                 if self.pattern.has_wildcard() {
                     for link in outcome.discovered_links {
                         if let Ok(parsed) = Url::parse(&link) {
@@ -337,9 +402,10 @@ impl Mesh {
             .push(Arc::clone(&p));
         let _active = ActivePatternGuard(&self.crawl, p);
         let crawl_id = format!(
-            "c{}-{}",
+            "c{}-{}-{}",
             now_ms(),
-            self.crawl.next_id.fetch_add(1, Ordering::Relaxed)
+            self.crawl.next_id.fetch_add(1, Ordering::Relaxed),
+            self.peer_id()
         );
         let coord = Coordinator::open(
             &self.dir,
@@ -360,14 +426,20 @@ impl Mesh {
             .lock()
             .unwrap()
             .insert(crawl_id.clone(), Arc::clone(&coord));
+        let sig = self.key.sign(&crawl_open_signing_bytes(
+            self.network.network_id(),
+            &crawl_id,
+            self.peer_id(),
+        ));
         let _ = self
             .broadcast_gossip(&GossipMsg::CrawlOpen {
                 crawl_id: crawl_id.clone(),
                 coordinator: ByteArray::from(*self.peer_id().as_bytes()),
+                signature: ByteArray::from(sig.to_bytes()),
             })
             .await;
 
-        let started = tokio::time::Instant::now();
+        let started = Instant::now();
         self.run_crawl_worker(crawl_id.clone(), self.peer_id(), cancel.clone())
             .await;
 
@@ -375,6 +447,7 @@ impl Mesh {
         let captured = coord.done_count.load(Ordering::Acquire);
         let capped = captured >= coord.limit;
         let cancelled = coord.is_cancelled();
+        drop(coord);
         let ending = if cancelled {
             "cancelled"
         } else if capped {
@@ -410,15 +483,15 @@ impl Mesh {
         crawl_id: String,
         coordinator: EndpointId,
     ) {
-        if coordinator == self.peer_id()
-            || !self
-                .crawl
-                .active_workers
-                .lock()
-                .unwrap()
-                .insert(crawl_id.clone())
+        if coordinator == self.peer_id() || crawl_id.is_empty() || crawl_id.len() > MAX_CRAWL_ID_LEN
         {
             return;
+        }
+        {
+            let mut workers = self.crawl.active_workers.lock().unwrap();
+            if workers.len() >= MAX_REMOTE_CRAWL_WORKERS || !workers.insert(crawl_id.clone()) {
+                return;
+            }
         }
         let mesh = Arc::clone(self);
         let (_, cancel_rx) = watch::channel(Signal::Running);
@@ -429,6 +502,39 @@ impl Mesh {
         });
     }
 
+    async fn store_capture(
+        &self,
+        crawl_id: &str,
+        url: &Url,
+        capture: Capture,
+        batch_sites: &mut HashSet<String>,
+        touched_sites: &mut HashSet<String>,
+    ) -> (CaptureRecord, Option<u16>, Option<String>, Option<Url>) {
+        self.log_fetch(crawl_id, url, &capture);
+        let record = self.build_record(crawl_id, url, &capture);
+        let http_status = capture.http_status;
+        let flag = capture.flag.map(|f| f.as_str().to_owned());
+        let redirect = capture.redirect_url.clone();
+        if let Ok(site) = capture_site(&record) {
+            batch_sites.insert(site.clone());
+            touched_sites.insert(site);
+        }
+        if let Ok(signed) = self.sign_record(record.clone(), capture.body) {
+            let sealed = self
+                .pack_writer
+                .lock()
+                .await
+                .push(&signed, now_secs())
+                .await
+                .ok()
+                .flatten();
+            if let Some(manifest) = sealed {
+                self.publish_sealed_pack(manifest).await;
+            }
+        }
+        (record, http_status, flag, redirect)
+    }
+
     async fn run_crawl_worker(
         self: &Arc<Self>,
         crawl_id: String,
@@ -436,7 +542,10 @@ impl Mesh {
         cancel: watch::Receiver<Signal>,
     ) {
         let shutdown = self.shutdown_tx.subscribe();
-        let mut empty_retries = 0u32;
+        let idle_budget =
+            Duration::from_millis(self.config.lease_ttl_ms.saturating_mul(2).max(10_000));
+        let mut idle_since: Option<Instant> = None;
+        let mut touched_sites: HashSet<String> = HashSet::new();
         while *cancel.borrow() == Signal::Running && !*shutdown.borrow() {
             let reply = if coordinator == self.peer_id() {
                 let Some(c) = self.crawl.coordinator(&crawl_id) else {
@@ -465,14 +574,18 @@ impl Mesh {
                 break;
             }
             if urls.is_empty() {
-                empty_retries += 1;
-                if coordinator != self.peer_id() && empty_retries > 200 {
-                    break;
+                if coordinator != self.peer_id() {
+                    let started = idle_since.get_or_insert_with(Instant::now);
+                    if started.elapsed() >= idle_budget {
+                        break;
+                    }
                 }
                 continue;
             }
-            empty_retries = 0;
+            idle_since = None;
             let parsed_pattern = Pattern::parse(&pattern).ok();
+            let has_wildcard = parsed_pattern.as_ref().is_some_and(Pattern::has_wildcard);
+            let mut batch_sites = HashSet::new();
             let mut outcomes = Vec::with_capacity(urls.len());
             for url_str in urls {
                 if *cancel.borrow() != Signal::Running || *shutdown.borrow() {
@@ -488,45 +601,85 @@ impl Mesh {
                     });
                     continue;
                 };
-                let capture = self.fetcher.fetch(&url).await;
-                self.log_fetch(&crawl_id, &url, &capture);
-                let record = self.build_record(&crawl_id, &url, &capture);
-                let discovered_links = match &parsed_pattern {
-                    Some(pat) if pat.has_wildcard() => {
-                        extract_links(&self.parse_program, &record, &url, &capture, pat).await
+                if has_wildcard {
+                    let capture = self.fetcher.fetch(&url).await;
+                    let record = self.build_record(&crawl_id, &url, &capture);
+                    let discovered_links = match &parsed_pattern {
+                        Some(pat) => {
+                            extract_links(&self.parse_program, &record, &url, &capture, pat).await
+                        }
+                        None => Vec::new(),
+                    };
+                    let (_, http_status, flag, _) = self
+                        .store_capture(
+                            &crawl_id,
+                            &url,
+                            capture,
+                            &mut batch_sites,
+                            &mut touched_sites,
+                        )
+                        .await;
+                    let ok = flag.is_none();
+                    outcomes.push(UrlOutcome {
+                        url: url_str,
+                        ok,
+                        http_status,
+                        flag,
+                        discovered_links,
+                    });
+                } else {
+                    let mut current = url;
+                    let mut seen_hops = HashSet::from([normal_form(&current)]);
+                    let mut last_status = None;
+                    let mut last_flag = None;
+                    for hop in 0..=MAX_REDIRECT_HOPS {
+                        if *cancel.borrow() != Signal::Running || *shutdown.borrow() {
+                            break;
+                        }
+                        let capture = self.fetcher.fetch(&current).await;
+                        let (_, http_status, flag, redirect) = self
+                            .store_capture(
+                                &crawl_id,
+                                &current,
+                                capture,
+                                &mut batch_sites,
+                                &mut touched_sites,
+                            )
+                            .await;
+                        last_status = http_status;
+                        last_flag = flag;
+                        if let Some(next) = redirect
+                            && hop < MAX_REDIRECT_HOPS
+                            && matches!(next.scheme(), "http" | "https")
+                        {
+                            let norm = normal_form(&next);
+                            if seen_hops.insert(norm.clone()) {
+                                current = norm;
+                                continue;
+                            }
+                        }
+                        break;
                     }
-                    _ => Vec::new(),
-                };
-                let http_status = capture.http_status;
-                let flag = capture.flag.map(|f| f.as_str().to_owned());
-                let ok = flag.is_none();
-                if let Ok(signed) = self.sign_record(record, capture.body) {
-                    let sealed = self
-                        .pack_writer
-                        .lock()
-                        .await
-                        .push(&signed, now_secs())
-                        .await
-                        .ok()
-                        .flatten();
-                    if let Some(manifest) = sealed {
-                        self.publish_sealed_pack(manifest).await;
-                    }
+                    let ok = last_flag.is_none();
+                    outcomes.push(UrlOutcome {
+                        url: url_str,
+                        ok,
+                        http_status: last_status,
+                        flag: last_flag,
+                        discovered_links: Vec::new(),
+                    });
                 }
-                outcomes.push(UrlOutcome {
-                    url: url_str,
-                    ok,
-                    http_status,
-                    flag,
-                    discovered_links,
-                });
             }
             if outcomes.is_empty() {
                 continue;
             }
+            if coordinator != self.peer_id() {
+                self.flush_pack_sites(batch_sites.into_iter().collect())
+                    .await;
+            }
             let ack = if coordinator == self.peer_id() {
                 match self.crawl.coordinator(&crawl_id) {
-                    Some(c) => Ok(c.complete(outcomes)),
+                    Some(c) => Ok(c.complete(self.peer_id(), outcomes)),
                     None => break,
                 }
             } else {
@@ -543,7 +696,8 @@ impl Mesh {
                 break;
             }
         }
-        self.flush_all_packs().await;
+        self.flush_pack_sites(touched_sites.into_iter().collect())
+            .await;
     }
 
     fn log_fetch(&self, crawl_id: &str, url: &Url, capture: &Capture) {

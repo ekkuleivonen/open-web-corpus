@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use iroh::{EndpointId, SecretKey};
+use iroh_base::{EndpointId, SecretKey};
 use iroh_blobs::Hash;
 use owc_keys::FleetSecret;
 use owc_pack::{
@@ -16,8 +16,8 @@ use owc_pack::{
 };
 use owc_parse::ParseLimits;
 use owc_query::pack::{
-    PackCoverage, PackRemote, SiteScope, decode_ipc_batches, execute_pack_query, extract_sites,
-    plan_query, query_local_packs, query_local_packs_ipc, scan_local_packs_ipc,
+    PackCoverage, PackRemote, RemoteError, SiteScope, decode_ipc_batches, execute_pack_query,
+    extract_sites, plan_query, query_local_packs, query_local_packs_ipc, scan_local_packs_ipc,
 };
 use owc_query::{Answer, QueryLimits, Value};
 use owc_store::SignedCapture;
@@ -137,19 +137,24 @@ impl PackRemote for MockRemote {
         peer: EndpointId,
         pack_ids: Vec<Hash>,
         sql: String,
-    ) -> Result<Vec<u8>, String> {
+    ) -> Result<Vec<u8>, RemoteError> {
         self.run_sql_calls.lock().unwrap().push(RunSqlCall {
             peer,
             pack_ids: pack_ids.clone(),
             sql: sql.clone(),
         });
         if self.down.lock().unwrap().contains(&peer) {
-            return Err(format!("peer {peer} offline"));
+            return Err(RemoteError::Unreachable(format!("peer {peer} offline")));
         }
         let Some(index) = self.indexes.get(&peer) else {
-            return Err(format!("unknown peer {peer}"));
+            return Err(RemoteError::Unreachable(format!("unknown peer {peer}")));
         };
-        query_local_packs_ipc(index, &pack_ids, &sql, self.limits).await
+        if !pack_ids.iter().all(|&id| index.has_index(id)) {
+            return Err(RemoteError::Unreachable("pack missing".into()));
+        }
+        query_local_packs_ipc(index, &pack_ids, &sql, self.limits)
+            .await
+            .map_err(RemoteError::Sql)
     }
 
     async fn scan_table(
@@ -160,7 +165,7 @@ impl PackRemote for MockRemote {
         projection: Option<Vec<usize>>,
         filter_sql: Option<String>,
         limit: Option<usize>,
-    ) -> Result<Vec<u8>, String> {
+    ) -> Result<Vec<u8>, RemoteError> {
         self.scan_calls.lock().unwrap().push(ScanCall {
             peer,
             table,
@@ -170,11 +175,14 @@ impl PackRemote for MockRemote {
             limit,
         });
         if self.down.lock().unwrap().contains(&peer) {
-            return Err(format!("peer {peer} offline"));
+            return Err(RemoteError::Unreachable(format!("peer {peer} offline")));
         }
         let Some(index) = self.indexes.get(&peer) else {
-            return Err(format!("unknown peer {peer}"));
+            return Err(RemoteError::Unreachable(format!("unknown peer {peer}")));
         };
+        if !pack_ids.iter().all(|&id| index.has_index(id)) {
+            return Err(RemoteError::Unreachable("pack missing".into()));
+        }
         scan_local_packs_ipc(
             index,
             table,
@@ -185,6 +193,7 @@ impl PackRemote for MockRemote {
             self.limits,
         )
         .await
+        .map_err(RemoteError::Sql)
     }
 }
 
@@ -199,11 +208,13 @@ async fn build_pack(
     dir: &std::path::Path,
     blobs: &iroh_blobs::store::fs::FsStore,
     author: &SecretKey,
+    network_id: [u8; 32],
     captures: &[SignedCapture],
     now: u64,
 ) -> Vec<PackManifest> {
     let mut writer = PackWriter::new(
         author.clone(),
+        network_id,
         dir.join(format!("tmp-{}", author.public())),
         blobs.clone(),
         PackWriterConfig::default(),
@@ -254,6 +265,54 @@ fn extract_sites_handles_eq_in_and_conservative_fallbacks() {
     assert_eq!(
         extract_sites(
             "SELECT * FROM captures WHERE site = 'a.com' AND url IN (SELECT target_url FROM links)"
+        ),
+        SiteScope::All
+    );
+    assert_eq!(
+        extract_sites(
+            "SELECT c.url FROM captures c JOIN links l ON c.capture_id = l.capture_id WHERE c.site = 'example.com'"
+        ),
+        SiteScope::Sites(vec!["example.com".into()])
+    );
+    assert_eq!(
+        extract_sites(
+            "SELECT c1.url FROM captures c1 JOIN captures c2 ON c1.capture_id = c1.capture_id WHERE c1.site = 'a.com'"
+        ),
+        SiteScope::All
+    );
+    assert_eq!(
+        extract_sites(
+            "SELECT c1.url FROM captures c1 JOIN links l ON capture_id = capture_id WHERE c1.site = 'a.com'"
+        ),
+        SiteScope::All
+    );
+    assert_eq!(
+        extract_sites(
+            "SELECT coalesce((SELECT max(url) FROM captures), '') FROM captures WHERE site = 'a.com'"
+        ),
+        SiteScope::All
+    );
+    assert_eq!(
+        extract_sites(
+            "SELECT url FROM captures WHERE site = 'a.com' AND (1, (SELECT count(*) FROM links)) = (1, 1)"
+        ),
+        SiteScope::All
+    );
+    assert_eq!(
+        extract_sites(
+            "SELECT url FROM captures WHERE site = 'a.com' ORDER BY (SELECT count(*) FROM links)"
+        ),
+        SiteScope::All
+    );
+    assert_eq!(
+        extract_sites(
+            "SELECT url FROM captures WHERE site = 'a.com' LIMIT (SELECT count(*) FROM links)"
+        ),
+        SiteScope::All
+    );
+    assert_eq!(
+        extract_sites(
+            "SELECT c.url FROM captures c JOIN links l ON c.capture_id = l.capture_id AND l.target_url = (SELECT max(url) FROM captures) WHERE c.site = 'a.com'"
         ),
         SiteScope::All
     );
@@ -311,6 +370,7 @@ async fn single_site_two_packs_from_two_peers_matches_all_views_and_schemas() {
         dir.path(),
         &blobs,
         &peer_a,
+        fleet.network_id,
         &[
             make_capture(
                 &peer_a,
@@ -340,6 +400,7 @@ async fn single_site_two_packs_from_two_peers_matches_all_views_and_schemas() {
         dir.path(),
         &blobs,
         &peer_b,
+        fleet.network_id,
         &[
             make_capture(
                 &peer_b,
@@ -378,8 +439,11 @@ async fn single_site_two_packs_from_two_peers_matches_all_views_and_schemas() {
 
     let pack_ids: Vec<Hash> = m_a.iter().chain(&m_b).map(|m| m.pack_id).collect();
     assert_eq!(pack_ids.len(), 2);
-    for &id in &pack_ids {
-        index.ensure_indexed(id, &blobs, &parser).await.unwrap();
+    for m in m_a.iter().chain(&m_b) {
+        index
+            .ensure_indexed(m, fleet.network_id, &blobs, &parser)
+            .await
+            .unwrap();
     }
 
     let expected_tables: HashMap<String, Vec<String>> = owc_query::tables()
@@ -559,7 +623,7 @@ async fn remote_single_site_fast_path_failover_and_all_offline_behavior() {
     let holder_keys = [seeded_key(11), seeded_key(12), seeded_key(13)];
     let peers: Vec<PeerRecord> = holder_keys
         .iter()
-        .map(|k| PeerRecord::sign(k, 1, 10 << 30, 1, 1_700_000_000))
+        .map(|k| PeerRecord::sign(k, fleet.network_id, 1, 10 << 30, 1, 1_700_000_000))
         .collect();
     let ranked = holders(&peers, "example.com", 3);
     assert_eq!(ranked.len(), 3);
@@ -568,6 +632,7 @@ async fn remote_single_site_fast_path_failover_and_all_offline_behavior() {
         dir.path(),
         &blobs,
         &holder_keys[0],
+        fleet.network_id,
         &[make_capture(
             &holder_keys[0],
             &fleet,
@@ -585,6 +650,7 @@ async fn remote_single_site_fast_path_failover_and_all_offline_behavior() {
         dir.path(),
         &blobs,
         &holder_keys[1],
+        fleet.network_id,
         &[
             make_capture(
                 &holder_keys[1],
@@ -611,7 +677,7 @@ async fn remote_single_site_fast_path_failover_and_all_offline_behavior() {
     )
     .await;
 
-    let catalog = Catalog::open_in_memory().unwrap();
+    let catalog = Catalog::open_in_memory(fleet.network_id).unwrap();
     for m in m1.iter().chain(&m2) {
         catalog.insert_pack(m).unwrap();
     }
@@ -620,7 +686,7 @@ async fn remote_single_site_fast_path_failover_and_all_offline_behavior() {
     for &peer in &ranked {
         let idx = PackIndex::new(dir.path().join(format!("peer-{peer}")));
         for m in m1.iter().chain(&m2) {
-            idx.ensure_indexed(m.pack_id, &blobs, &parser)
+            idx.ensure_indexed(m, fleet.network_id, &blobs, &parser)
                 .await
                 .unwrap();
         }
@@ -680,6 +746,27 @@ async fn remote_single_site_fast_path_failover_and_all_offline_behavior() {
     assert!(remote.scan_calls().is_empty());
 
     remote.clear_calls();
+    let div_zero = "SELECT 1 / 0 FROM captures WHERE site = 'example.com'";
+    let div_plan = plan_query(
+        local_key.public(),
+        &catalog,
+        &peers,
+        &HashSet::new(),
+        div_zero,
+        3,
+    )
+    .unwrap();
+    let div_err = execute_pack_query(&local_index, div_plan, div_zero, remote.clone(), limits())
+        .await
+        .err()
+        .expect("remote SQL error must surface instead of reporting offline");
+    assert!(!div_err.is_empty());
+    let div_calls = remote.run_sql_calls();
+    assert_eq!(div_calls.len(), 2);
+    assert_eq!(div_calls[0].peer, ranked[0]);
+    assert_eq!(div_calls[1].peer, ranked[1]);
+
+    remote.clear_calls();
     remote.set_down(ranked[1], true);
     remote.set_down(ranked[2], true);
     let res = execute_pack_query(&local_index, plan, sql, remote.clone(), limits())
@@ -714,13 +801,14 @@ async fn multi_site_global_query_pushdown_joins_and_partial_offline_coverage() {
     ];
     let peers: Vec<PeerRecord> = peer_keys
         .iter()
-        .map(|k| PeerRecord::sign(k, 1, 10 << 30, 1, 1_700_000_000))
+        .map(|k| PeerRecord::sign(k, fleet.network_id, 1, 10 << 30, 1, 1_700_000_000))
         .collect();
 
     let m_ex = build_pack(
         dir.path(),
         &blobs,
         &peer_keys[0],
+        fleet.network_id,
         &[
             make_capture(
                 &peer_keys[0],
@@ -750,6 +838,7 @@ async fn multi_site_global_query_pushdown_joins_and_partial_offline_coverage() {
         dir.path(),
         &blobs,
         &peer_keys[1],
+        fleet.network_id,
         &[make_capture(
             &peer_keys[1],
             &fleet,
@@ -764,7 +853,7 @@ async fn multi_site_global_query_pushdown_joins_and_partial_offline_coverage() {
     )
     .await;
 
-    let catalog = Catalog::open_in_memory().unwrap();
+    let catalog = Catalog::open_in_memory(fleet.network_id).unwrap();
     for m in m_ex.iter().chain(&m_other) {
         catalog.insert_pack(m).unwrap();
     }
@@ -776,12 +865,12 @@ async fn multi_site_global_query_pushdown_joins_and_partial_offline_coverage() {
         let peer = k.public();
         let idx = PackIndex::new(dir.path().join(format!("peer-{peer}")));
         if ex_holders.contains(&peer) {
-            idx.ensure_indexed(m_ex[0].pack_id, &blobs, &parser)
+            idx.ensure_indexed(&m_ex[0], fleet.network_id, &blobs, &parser)
                 .await
                 .unwrap();
         }
         if other_holders.contains(&peer) {
-            idx.ensure_indexed(m_other[0].pack_id, &blobs, &parser)
+            idx.ensure_indexed(&m_other[0], fleet.network_id, &blobs, &parser)
                 .await
                 .unwrap();
         }
@@ -962,7 +1051,7 @@ async fn multi_site_global_query_pushdown_joins_and_partial_offline_coverage() {
 
     let local_with_ex = PackIndex::new(dir.path().join("local-mixed"));
     local_with_ex
-        .ensure_indexed(m_ex[0].pack_id, &blobs, &parser)
+        .ensure_indexed(&m_ex[0], fleet.network_id, &blobs, &parser)
         .await
         .unwrap();
     remote.clear_calls();
@@ -1003,19 +1092,19 @@ async fn multi_site_global_query_pushdown_joins_and_partial_offline_coverage() {
     }
     let only_ex_down_peers: Vec<PeerRecord> = peer_keys
         .iter()
-        .map(|k| PeerRecord::sign(k, 1, 10 << 30, 1, 1_700_000_000))
+        .map(|k| PeerRecord::sign(k, fleet.network_id, 1, 10 << 30, 1, 1_700_000_000))
         .collect();
     let isolated_ex = seeded_key(30);
     let isolated_other = seeded_key(31);
     let mut iso_indexes = HashMap::new();
     let idx_ex = PackIndex::new(dir.path().join("iso-ex"));
     idx_ex
-        .ensure_indexed(m_ex[0].pack_id, &blobs, &parser)
+        .ensure_indexed(&m_ex[0], fleet.network_id, &blobs, &parser)
         .await
         .unwrap();
     let idx_other = PackIndex::new(dir.path().join("iso-other"));
     idx_other
-        .ensure_indexed(m_other[0].pack_id, &blobs, &parser)
+        .ensure_indexed(&m_other[0], fleet.network_id, &blobs, &parser)
         .await
         .unwrap();
     iso_indexes.insert(isolated_ex.public(), idx_ex);
@@ -1057,6 +1146,23 @@ async fn multi_site_global_query_pushdown_joins_and_partial_offline_coverage() {
         "Answered from 1 of 2 packs (1 of 3 captures; 1 packs offline: example.com)"
     );
 
+    let res = execute_pack_query(
+        &local_index,
+        partial_plan.clone(),
+        "SELECT 1",
+        iso_remote.clone(),
+        limits(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        collect_rows(res.answer).await,
+        vec![vec![Value::Integer(1)]]
+    );
+    assert_eq!(res.coverage.answered_packs, 0);
+    assert_eq!(res.coverage.total_packs, 2);
+    assert!(res.coverage.offline_sites.is_empty());
+
     iso_remote.set_down(isolated_other.public(), true);
     let res = execute_pack_query(
         &local_index,
@@ -1077,7 +1183,7 @@ async fn multi_site_global_query_pushdown_joins_and_partial_offline_coverage() {
 #[tokio::test]
 async fn empty_corpus_returns_zero_of_zero_packs_without_rpcs() {
     let dir = tempfile::tempdir().unwrap();
-    let catalog = Catalog::open_in_memory().unwrap();
+    let catalog = Catalog::open_in_memory([8; 32]).unwrap();
     let local_index = PackIndex::new(dir.path().join("idx"));
     let local_key = seeded_key(40);
     let remote = MockRemote::new(HashMap::new());

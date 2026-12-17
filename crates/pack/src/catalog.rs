@@ -16,23 +16,30 @@ const PEER_COLS: &str = "peer_id, seq, offered_bytes, version, updated_at, signa
 
 pub struct Catalog {
     conn: Connection,
+    network_id: [u8; 32],
 }
 
 impl Catalog {
-    pub fn open(path: &Path) -> io::Result<Self> {
+    pub fn open(path: &Path, network_id: [u8; 32]) -> io::Result<Self> {
         if let Some(parent) = path.parent()
             && !parent.as_os_str().is_empty()
         {
             fs::create_dir_all(parent)?;
         }
-        Self::init(Connection::open(path).map_err(io::Error::other)?)
+        Self::init(
+            Connection::open(path).map_err(io::Error::other)?,
+            network_id,
+        )
     }
 
-    pub fn open_in_memory() -> io::Result<Self> {
-        Self::init(Connection::open_in_memory().map_err(io::Error::other)?)
+    pub fn open_in_memory(network_id: [u8; 32]) -> io::Result<Self> {
+        Self::init(
+            Connection::open_in_memory().map_err(io::Error::other)?,
+            network_id,
+        )
     }
 
-    fn init(conn: Connection) -> io::Result<Self> {
+    fn init(conn: Connection, network_id: [u8; 32]) -> io::Result<Self> {
         conn.execute_batch(
             "PRAGMA journal_mode = WAL;
              PRAGMA synchronous = NORMAL;
@@ -59,11 +66,11 @@ impl Catalog {
              );",
         )
         .map_err(io::Error::other)?;
-        Ok(Self { conn })
+        Ok(Self { conn, network_id })
     }
 
     pub fn insert_pack(&self, m: &PackManifest) -> io::Result<bool> {
-        m.verify()?;
+        m.verify(self.network_id)?;
         let changed = self
             .conn
             .execute(
@@ -87,7 +94,7 @@ impl Catalog {
     }
 
     pub fn upsert_peer(&self, r: &PeerRecord) -> io::Result<bool> {
-        r.verify()?;
+        r.verify(self.network_id)?;
         let changed = self
             .conn
             .execute(
@@ -112,6 +119,25 @@ impl Catalog {
             )
             .map_err(io::Error::other)?;
         Ok(changed > 0)
+    }
+
+    pub fn delete_peer(&self, peer_id: EndpointId) -> io::Result<bool> {
+        let changed = self
+            .conn
+            .execute(
+                "DELETE FROM peers WHERE peer_id = ?1",
+                [peer_id.as_bytes().as_slice()],
+            )
+            .map_err(io::Error::other)?;
+        Ok(changed > 0)
+    }
+
+    pub fn manifest(&self, pack_id: Hash) -> io::Result<Option<PackManifest>> {
+        let sql = format!("SELECT {PACK_COLS} FROM packs WHERE pack_id = ?1");
+        self.conn
+            .query_row(&sql, [pack_id.as_bytes().as_slice()], row_to_manifest)
+            .optional()
+            .map_err(io::Error::other)
     }
 
     pub fn summary_hash(&self) -> io::Result<[u8; 32]> {

@@ -6,6 +6,7 @@ use minicbor::bytes::{ByteArray, ByteSlice};
 
 const PACK_MANIFEST_DOMAIN: &[u8] = b"owc:pack-manifest:v1";
 const PEER_RECORD_DOMAIN: &[u8] = b"owc:peer-record:v1";
+pub const MAX_PACK_BLOB_BYTES: u64 = 64 << 20;
 
 pub fn pack_tag(pack_id: Hash) -> Vec<u8> {
     format!("owc:pack:{}", pack_id.to_hex()).into_bytes()
@@ -40,6 +41,7 @@ impl PackManifest {
     #[allow(clippy::too_many_arguments)]
     pub fn sign(
         key: &SecretKey,
+        network_id: [u8; 32],
         pack_id: Hash,
         site: String,
         created_at: u64,
@@ -59,13 +61,13 @@ impl PackManifest {
             byte_size,
             signature: Signature::from_bytes(&[0; 64]),
         };
-        manifest.signature = key.sign(&manifest.signing_bytes());
+        manifest.signature = key.sign(&manifest.signing_bytes(network_id));
         manifest
     }
 
-    pub fn verify(&self) -> io::Result<()> {
+    pub fn verify(&self, network_id: [u8; 32]) -> io::Result<()> {
         self.author
-            .verify(&self.signing_bytes(), &self.signature)
+            .verify(&self.signing_bytes(network_id), &self.signature)
             .map_err(|_| invalid("invalid pack manifest signature"))
     }
 
@@ -101,8 +103,9 @@ impl PackManifest {
         })
     }
 
-    fn signing_bytes(&self) -> Vec<u8> {
+    fn signing_bytes(&self, network_id: [u8; 32]) -> Vec<u8> {
         let body = minicbor::to_vec((
+            <&ByteSlice>::from(network_id.as_slice()),
             <&ByteSlice>::from(self.pack_id.as_bytes().as_slice()),
             <&ByteSlice>::from(self.author.as_bytes().as_slice()),
             self.site.as_str(),
@@ -136,6 +139,7 @@ impl PeerRecord {
 
     pub fn sign(
         key: &SecretKey,
+        network_id: [u8; 32],
         seq: u64,
         offered_bytes: u64,
         version: u32,
@@ -149,13 +153,13 @@ impl PeerRecord {
             updated_at,
             signature: Signature::from_bytes(&[0; 64]),
         };
-        record.signature = key.sign(&record.signing_bytes());
+        record.signature = key.sign(&record.signing_bytes(network_id));
         record
     }
 
-    pub fn verify(&self) -> io::Result<()> {
+    pub fn verify(&self, network_id: [u8; 32]) -> io::Result<()> {
         self.peer_id
-            .verify(&self.signing_bytes(), &self.signature)
+            .verify(&self.signing_bytes(network_id), &self.signature)
             .map_err(|_| invalid("invalid peer record signature"))
     }
 
@@ -185,8 +189,9 @@ impl PeerRecord {
         })
     }
 
-    fn signing_bytes(&self) -> Vec<u8> {
+    fn signing_bytes(&self, network_id: [u8; 32]) -> Vec<u8> {
         let body = minicbor::to_vec((
+            <&ByteSlice>::from(network_id.as_slice()),
             <&ByteSlice>::from(self.peer_id.as_bytes().as_slice()),
             self.seq,
             self.offered_bytes,

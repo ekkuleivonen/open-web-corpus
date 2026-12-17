@@ -64,4 +64,8 @@
 
 **Parsed source** — The part of the parsed index published by one peer for a site and prefix. A query selects one version of each source, even if several peers hold copies.
 
+**Pack** — An immutable, content-addressed compressed WARC blob containing signed captures for one site, authored by one peer and identified by its BLAKE3 hash. Each holder derives local Parquet tables from the pack for SQL queries.
+
+**Catalog** — The per-network append-only index of signed pack manifests and active peer storage records, kept in SQLite and synchronised across peers by gossip and summary-hash reconciliation.
+
 For example, you manage the peers on your laptop and home server. Alice manages the peer on her desktop. If all three peers join the same network, your fleet still consists of just the two you manage.

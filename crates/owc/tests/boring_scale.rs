@@ -137,6 +137,7 @@ fn fast_config() -> MeshConfig {
         gc_grace_secs: 0,
         replication_k: 3,
         lease_ttl_ms: 5_000,
+        lease_wait: Duration::from_millis(150),
         host_pace_ms: 0,
         blob_gc_interval: Duration::from_secs(60),
         rpc_timeout: Duration::from_secs(2),
@@ -365,7 +366,7 @@ fn choose_four_keys_with_distinct_non_holders(sites: &[&str; 4]) -> [SecretKey; 
                     let keys = [&base[i], &base[j], &base[k], &base[l]];
                     let records: Vec<PeerRecord> = keys
                         .iter()
-                        .map(|key| PeerRecord::sign(key, 1, 1 << 30, 1, 1))
+                        .map(|key| PeerRecord::sign(key, [1; 32], 1, 1 << 30, 1, 1))
                         .collect();
                     let non_holders: Vec<EndpointId> = sites
                         .iter()

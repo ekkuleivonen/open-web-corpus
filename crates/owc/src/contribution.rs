@@ -103,47 +103,6 @@ impl Limits {
         Ok(())
     }
 
-    pub fn after_storing(mut self, bytes: u64) -> Self {
-        self.disk_bytes = self.disk_bytes.map(|cap| cap.saturating_sub(bytes));
-        self
-    }
-
-    pub fn allows(&self, role: &str) -> bool {
-        self.roles
-            .as_ref()
-            .is_none_or(|roles| roles.iter().any(|s| s == role))
-    }
-
-    pub fn can_build(&self, bytes: u64) -> bool {
-        self.allows("storage:archive")
-            && self.cpu_millicores != Some(0)
-            && self.fits_in_memory(bytes)
-    }
-
-    pub fn allows_capture(&self, role: &str, bytes: u64) -> bool {
-        self.allows(role)
-            && (!matches!(role, "storage:index" | "compute:sql") || self.cpu_millicores != Some(0))
-            && self.fits_in_memory(bytes)
-    }
-
-    fn share_of(&self, available: Option<u64>) -> u64 {
-        self.memory_bytes
-            .unwrap_or(u64::MAX)
-            .min(available.map_or(u64::MAX, |n| n / 2))
-    }
-
-    pub fn memory_allowance(&self) -> u64 {
-        self.share_of(memory())
-    }
-
-    pub fn fits_in_memory(&self, bytes: u64) -> bool {
-        self.memory_allowance() >= bytes
-    }
-
-    pub fn space(&self, dir: &Path) -> Option<u64> {
-        disk(dir).map(|bytes| (bytes / 2).min(self.disk_bytes.unwrap_or(u64::MAX)))
-    }
-
     pub fn read(dir: &Path) -> Result<Self, String> {
         let path = dir.join("contribution.json");
         let invalid = || format!("invalid contribution settings in {}", path.display());
@@ -272,9 +231,10 @@ mod tests {
         };
         edit(&mut limits, Limit::At(5 * gib / 2), Limit::At(60 * gib)).unwrap();
         assert_eq!(limits.memory_bytes, Some(5 * gib / 2));
-        let actual = capacity.contribution(&limits.clone().after_storing(stored), None);
+        assert_eq!(limits.disk_bytes, Some(60 * gib));
+        let actual = capacity.contribution(&limits, None);
         assert_eq!(actual.memory_bytes, Some(2 * gib));
-        assert_eq!(actual.disk_bytes, Some(10 * gib));
+        assert_eq!(actual.disk_bytes, Some(20 * gib));
         assert!(edit(&mut limits, Limit::At(3 * gib), Limit::Keep).is_err());
         assert!(edit(&mut limits, Limit::Keep, Limit::At(70 * gib + 1)).is_err());
     }

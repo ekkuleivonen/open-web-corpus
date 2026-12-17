@@ -79,8 +79,11 @@ fn count_rows(paths: &[std::path::PathBuf], expected_schema: &arrow_schema::Sche
 fn manifest_and_peer_record_signatures_reject_any_tampering() {
     let key = SecretKey::generate();
     let other = SecretKey::generate();
+    let net = [42u8; 32];
+    let other_net = [99u8; 32];
     let manifest = PackManifest::sign(
         &key,
+        net,
         Hash::new(b"pack-bytes"),
         "example.com".into(),
         1_700_000_100,
@@ -89,105 +92,109 @@ fn manifest_and_peer_record_signatures_reject_any_tampering() {
         7,
         4096,
     );
-    manifest.verify().unwrap();
+    manifest.verify(net).unwrap();
+    assert!(manifest.verify(other_net).is_err());
     let wire = manifest.encode();
     let decoded = PackManifest::decode(&wire).unwrap();
     assert_eq!(decoded, manifest);
-    decoded.verify().unwrap();
+    decoded.verify(net).unwrap();
     let mut padded = wire.clone();
     padded.push(0);
     assert!(PackManifest::decode(&padded).is_err());
 
     let mut tampered = manifest.clone();
     tampered.pack_id = Hash::new(b"other");
-    assert!(tampered.verify().is_err());
+    assert!(tampered.verify(net).is_err());
 
     let mut tampered = manifest.clone();
     tampered.author = other.public();
-    assert!(tampered.verify().is_err());
+    assert!(tampered.verify(net).is_err());
 
     let mut tampered = manifest.clone();
     tampered.site = "evil.com".into();
-    assert!(tampered.verify().is_err());
+    assert!(tampered.verify(net).is_err());
 
     let mut tampered = manifest.clone();
     tampered.created_at += 1;
-    assert!(tampered.verify().is_err());
+    assert!(tampered.verify(net).is_err());
 
     let mut tampered = manifest.clone();
     tampered.min_ts += 1;
-    assert!(tampered.verify().is_err());
+    assert!(tampered.verify(net).is_err());
 
     let mut tampered = manifest.clone();
     tampered.max_ts += 1;
-    assert!(tampered.verify().is_err());
+    assert!(tampered.verify(net).is_err());
 
     let mut tampered = manifest.clone();
     tampered.capture_count += 1;
-    assert!(tampered.verify().is_err());
+    assert!(tampered.verify(net).is_err());
 
     let mut tampered = manifest.clone();
     tampered.byte_size += 1;
-    assert!(tampered.verify().is_err());
+    assert!(tampered.verify(net).is_err());
 
     let mut tampered = manifest.clone();
     let mut sig = tampered.signature.to_bytes();
     sig[0] ^= 1;
     tampered.signature = Signature::from_bytes(&sig);
-    assert!(tampered.verify().is_err());
+    assert!(tampered.verify(net).is_err());
 
     assert_eq!(PeerRecord::next_seq(None, 100), 100);
     assert_eq!(PeerRecord::next_seq(Some(100), 95), 101);
     assert_eq!(PeerRecord::next_seq(Some(100), 150), 150);
 
-    let peer = PeerRecord::sign(&key, 1_700_000_010, 10 << 30, 1, 1_700_000_010);
-    peer.verify().unwrap();
+    let peer = PeerRecord::sign(&key, net, 1_700_000_010, 10 << 30, 1, 1_700_000_010);
+    peer.verify(net).unwrap();
+    assert!(peer.verify(other_net).is_err());
     let peer_wire = peer.encode();
     let decoded_peer = PeerRecord::decode(&peer_wire).unwrap();
     assert_eq!(decoded_peer, peer);
-    decoded_peer.verify().unwrap();
+    decoded_peer.verify(net).unwrap();
     let mut padded_peer = peer_wire.clone();
     padded_peer.push(0);
     assert!(PeerRecord::decode(&padded_peer).is_err());
 
     let mut bad = peer.clone();
     bad.peer_id = other.public();
-    assert!(bad.verify().is_err());
+    assert!(bad.verify(net).is_err());
 
     let mut bad = peer.clone();
     bad.seq += 1;
-    assert!(bad.verify().is_err());
+    assert!(bad.verify(net).is_err());
 
     let mut bad = peer.clone();
     bad.offered_bytes += 1;
-    assert!(bad.verify().is_err());
+    assert!(bad.verify(net).is_err());
 
     let mut bad = peer.clone();
     bad.version += 1;
-    assert!(bad.verify().is_err());
+    assert!(bad.verify(net).is_err());
 
     let mut bad = peer.clone();
     bad.updated_at += 1;
-    assert!(bad.verify().is_err());
+    assert!(bad.verify(net).is_err());
 
     let mut bad = peer.clone();
     let mut sig = bad.signature.to_bytes();
     sig[63] ^= 1;
     bad.signature = Signature::from_bytes(&sig);
-    assert!(bad.verify().is_err());
+    assert!(bad.verify(net).is_err());
 }
 
 #[test]
 fn catalog_gset_is_commutative_idempotent_and_tracks_diffs_and_filters() {
     let dir = tempfile::tempdir().unwrap();
-    let cat_a = Catalog::open(&dir.path().join("a.sqlite")).unwrap();
-    let cat_b = Catalog::open(&dir.path().join("b.sqlite")).unwrap();
+    let net = [5u8; 32];
+    let cat_a = Catalog::open(&dir.path().join("a.sqlite"), net).unwrap();
+    let cat_b = Catalog::open(&dir.path().join("b.sqlite"), net).unwrap();
 
     let key1 = SecretKey::generate();
     let key2 = SecretKey::generate();
 
     let p1 = PackManifest::sign(
         &key1,
+        net,
         Hash::new(b"p1"),
         "a.example".into(),
         100,
@@ -198,6 +205,7 @@ fn catalog_gset_is_commutative_idempotent_and_tracks_diffs_and_filters() {
     );
     let p2 = PackManifest::sign(
         &key1,
+        net,
         Hash::new(b"p2"),
         "a.example".into(),
         200,
@@ -208,6 +216,7 @@ fn catalog_gset_is_commutative_idempotent_and_tracks_diffs_and_filters() {
     );
     let p3 = PackManifest::sign(
         &key2,
+        net,
         Hash::new(b"p3"),
         "b.example".into(),
         300,
@@ -222,9 +231,9 @@ fn catalog_gset_is_commutative_idempotent_and_tracks_diffs_and_filters() {
     assert!(cat_a.insert_pack(&forged_pack).is_err());
     assert!(cat_a.all_pack_ids().unwrap().is_empty());
 
-    let r1_old = PeerRecord::sign(&key1, 10, 100, 1, 1000);
-    let r1_new = PeerRecord::sign(&key1, 12, 200, 1, 1050);
-    let r2 = PeerRecord::sign(&key2, 5, 400, 1, 900);
+    let r1_old = PeerRecord::sign(&key1, net, 10, 100, 1, 1000);
+    let r1_new = PeerRecord::sign(&key1, net, 12, 200, 1, 1050);
+    let r2 = PeerRecord::sign(&key2, net, 5, 400, 1, 900);
 
     let mut forged_peer = r2.clone();
     forged_peer.offered_bytes = 999;
@@ -287,7 +296,7 @@ fn ranking_is_deterministic_proportional_and_low_churn() {
         bytes[0] = seed;
         bytes[1] = seed.wrapping_mul(31);
         let key = SecretKey::from_bytes(&bytes);
-        PeerRecord::sign(&key, seq, offered, 1, 1000)
+        PeerRecord::sign(&key, [1; 32], seq, offered, 1, 1000)
     };
 
     let zero = make_peer(1, 1, 0);
@@ -313,7 +322,7 @@ fn ranking_is_deterministic_proportional_and_low_churn() {
                 let mut seed = [0u8; 32];
                 seed[..8].copy_from_slice(&(i as u64 + 1000).to_le_bytes());
                 let key = SecretKey::from_bytes(&seed);
-                PeerRecord::sign(&key, 1, ((i % 5) as u64 + 1) << 30, 1, 1000)
+                PeerRecord::sign(&key, [1; 32], 1, ((i % 5) as u64 + 1) << 30, 1, 1000)
             })
             .collect();
         let mut reversed = peers.clone();
@@ -349,7 +358,7 @@ fn ranking_is_deterministic_proportional_and_low_churn() {
                 let mut seed = [0u8; 32];
                 seed[..8].copy_from_slice(&(i as u64 + 5000).to_le_bytes());
                 let key = SecretKey::from_bytes(&seed);
-                PeerRecord::sign(&key, 1, 1 << 30, 1, 1000)
+                PeerRecord::sign(&key, [1; 32], 1, 1 << 30, 1, 1000)
             })
             .collect()
     };
@@ -393,6 +402,7 @@ async fn writer_seals_by_site_age_and_size_and_cleans_temp_files() {
 
     let mut writer = PackWriter::new(
         key.clone(),
+        fleet.network_id,
         &temp_dir,
         blobs.clone(),
         PackWriterConfig {
@@ -441,7 +451,7 @@ async fn writer_seals_by_site_age_and_size_and_cleans_temp_files() {
     assert_eq!(example_manifest.capture_count, 2);
     assert_eq!(example_manifest.min_ts, 1000);
     assert_eq!(example_manifest.max_ts, 1010);
-    example_manifest.verify().unwrap();
+    example_manifest.verify(fleet.network_id).unwrap();
 
     let still_due = writer.flush_due(1020).await.unwrap();
     assert!(still_due.is_empty());
@@ -480,16 +490,17 @@ async fn end_to_end_multi_peer_same_site_index_and_delete() {
     let blobs = open_blob_store(&dir.path().join("blobs"), Duration::from_millis(50))
         .await
         .unwrap();
-    let catalog = Catalog::open(&dir.path().join("catalog.sqlite")).unwrap();
+    let fleet = FleetSecret::generate([1; 32]);
+    let catalog = Catalog::open(&dir.path().join("catalog.sqlite"), fleet.network_id).unwrap();
     let index = PackIndex::new(dir.path());
     let parser = parse_program::parse_program(ParseLimits::default());
 
     let peer_a = SecretKey::generate();
     let peer_b = SecretKey::generate();
-    let fleet = FleetSecret::generate([1; 32]);
 
     let mut writer_a = PackWriter::new(
         peer_a.clone(),
+        fleet.network_id,
         dir.path().join("tmp-a"),
         blobs.clone(),
         PackWriterConfig::default(),
@@ -497,6 +508,7 @@ async fn end_to_end_multi_peer_same_site_index_and_delete() {
     .unwrap();
     let mut writer_b = PackWriter::new(
         peer_b.clone(),
+        fleet.network_id,
         dir.path().join("tmp-b"),
         blobs.clone(),
         PackWriterConfig::default(),
@@ -606,7 +618,7 @@ async fn end_to_end_multi_peer_same_site_index_and_delete() {
     for m in example_packs.iter().rev().chain(&other_packs) {
         assert!(!index.has_index(m.pack_id));
         let indexed_dir = index
-            .ensure_indexed(m.pack_id, &blobs, &parser)
+            .ensure_indexed(m, fleet.network_id, &blobs, &parser)
             .await
             .unwrap();
         assert_eq!(
@@ -619,7 +631,7 @@ async fn end_to_end_multi_peer_same_site_index_and_delete() {
         assert!(index.has_index(m.pack_id));
         assert_eq!(
             index
-                .ensure_indexed(m.pack_id, &blobs, &parser)
+                .ensure_indexed(m, fleet.network_id, &blobs, &parser)
                 .await
                 .unwrap(),
             indexed_dir
@@ -768,4 +780,103 @@ async fn end_to_end_multi_peer_same_site_index_and_delete() {
     assert!(index.has_index(kept_id));
     assert!(blobs.tags().get(pack_tag(kept_id)).await.unwrap().is_some());
     assert!(blobs.blobs().has(kept_id).await.unwrap());
+}
+
+#[tokio::test]
+async fn ensure_indexed_rejects_mismatched_site_network_and_size() {
+    let dir = tempfile::tempdir().unwrap();
+    let blobs = open_blob_store(&dir.path().join("blobs"), Duration::from_secs(60))
+        .await
+        .unwrap();
+    let index = PackIndex::new(dir.path());
+    let parser = parse_program::parse_program(ParseLimits::default());
+    let key = SecretKey::generate();
+    let fleet = FleetSecret::generate([11; 32]);
+    let other_net = [22; 32];
+
+    let mut writer = PackWriter::new(
+        key.clone(),
+        fleet.network_id,
+        dir.path().join("tmp"),
+        blobs.clone(),
+        PackWriterConfig::default(),
+    )
+    .unwrap();
+    writer
+        .push(
+            &make_capture(
+                &key,
+                &fleet,
+                "https://example.com/a",
+                1_700_000_000,
+                "text/html",
+                "html",
+                b"<h1>A</h1>",
+            ),
+            1_700_000_001,
+        )
+        .await
+        .unwrap();
+    let manifest = writer.flush_all(1_700_000_002).await.unwrap().remove(0);
+
+    let wrong_site = PackManifest::sign(
+        &key,
+        fleet.network_id,
+        manifest.pack_id,
+        "evil.test".into(),
+        manifest.created_at,
+        manifest.min_ts,
+        manifest.max_ts,
+        manifest.capture_count,
+        manifest.byte_size,
+    );
+    assert!(
+        index
+            .ensure_indexed(&wrong_site, fleet.network_id, &blobs, &parser)
+            .await
+            .is_err()
+    );
+    assert!(!index.has_index(manifest.pack_id));
+
+    let wrong_size = PackManifest::sign(
+        &key,
+        fleet.network_id,
+        manifest.pack_id,
+        manifest.site.clone(),
+        manifest.created_at,
+        manifest.min_ts,
+        manifest.max_ts,
+        manifest.capture_count,
+        manifest.byte_size + 10,
+    );
+    assert!(
+        index
+            .ensure_indexed(&wrong_size, fleet.network_id, &blobs, &parser)
+            .await
+            .is_err()
+    );
+
+    let wrong_net_manifest = PackManifest::sign(
+        &key,
+        other_net,
+        manifest.pack_id,
+        manifest.site.clone(),
+        manifest.created_at,
+        manifest.min_ts,
+        manifest.max_ts,
+        manifest.capture_count,
+        manifest.byte_size,
+    );
+    assert!(
+        index
+            .ensure_indexed(&wrong_net_manifest, other_net, &blobs, &parser)
+            .await
+            .is_err()
+    );
+
+    index
+        .ensure_indexed(&manifest, fleet.network_id, &blobs, &parser)
+        .await
+        .unwrap();
+    assert!(index.has_index(manifest.pack_id));
 }
