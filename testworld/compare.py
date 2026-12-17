@@ -254,7 +254,7 @@ def column(name, scenario, way, folder, dry):
     tag = folder.name
     output = folder / f'{way}.json'
     report = {'scenario': name, **asdict(scenario), 'way': way, 'dry': dry, 'runs': [],
-              'limits': {'copies': 3, 'seal_age_seconds': 8, 'pace': 'shipped settings; no harness throttle'},
+              'limits': {'copies': 3, 'seal_age_seconds': 8, 'peer_memory_bytes': 3 << 30, 'pace': 'shipped settings; no harness throttle'},
               'calculated': ['rates', 'mean_body_bytes', 'median', 'worst'],
               'copy_time': 'from crawl start until observed in WARCs, not disk confirmation',
               'traffic': 'eth0 counters include background traffic; SQL bytes exclude lookups and transport'}
@@ -283,6 +283,7 @@ def attempt(scenario, report, group, folder, target, i, dry):
     report['runs'].append(result)
     world = ComparisonWorld(scenario, group, target)
     report['command_deadlines_seconds'] = world.command_seconds
+    report['cgroup_parent'] = world.cgroup_parent
     with (folder / f'{way}-{i}.log').open('w') as log, contextlib.redirect_stdout(log), contextlib.redirect_stderr(log):
         try:
             world.up(folder.name)

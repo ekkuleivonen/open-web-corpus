@@ -139,3 +139,15 @@ class Comparison(unittest.TestCase):
         self.assertFalse(world.kept(record, holders))
         record['peers'] = world.peers[1:4]
         self.assertTrue(world.kept(record, holders))
+
+    def test_world_limit_covers_the_server_and_routers_without_pricing_out_fetchers(self):
+        from unittest.mock import patch
+        from testworld.comparison import ComparisonWorld, SCENARIOS
+
+        with patch.dict('os.environ', WORLD_CGROUP_PARENT='comparison.slice'):
+            world = ComparisonWorld(SCENARIOS['history'], 'test', '/tmp/owc')
+        world.name = 'test'
+        world.number = 0
+        services = world.compose(world.target)['services']
+        self.assertTrue(all(s['cgroup_parent'] == 'comparison.slice' for s in services.values()))
+        self.assertTrue(all(services[p]['mem_limit'] == '3g' for p in world.peers))

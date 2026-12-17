@@ -88,6 +88,7 @@ def mount(target):
 class ComparisonWorld(World):
     def __init__(self, scenario, group, target):
         self.target = target
+        self.cgroup_parent = os.getenv('WORLD_CGROUP_PARENT')
         self.scenario = scenario
         self.command_seconds = {'crawl': max(180, scenario.pages * 4), 'sql': 180}
         home = scenario.peers - 1 if scenario.network == 'home' else 0
@@ -106,6 +107,9 @@ class ComparisonWorld(World):
     def compose(self, target):
         spec = super().compose(target)
         services = spec['services']
+        if self.cgroup_parent:
+            for service in services.values():
+                service['cgroup_parent'] = self.cgroup_parent
         services['server']['command'] = ['python3', '-m', 'testworld.pages', self.scenario.load,
                                          str(self.scenario.pages)]
         for i, peer in enumerate(self.peers):
@@ -113,7 +117,7 @@ class ComparisonWorld(World):
             service['environment'] = {'PATH': '/target/release:/usr/bin:/bin'}
             service['volumes'] = [mount(target)]
             service['volumes'].append(f'{ROOT}/testworld/copies.py:/opt/copies.py:ro')
-            service['mem_limit'] = '768m'
+            service['mem_limit'] = '3g'
             if self.scenario.network == 'unequal':
                 service['cpus'] = 2 if i % 2 else 0.5
         return spec
