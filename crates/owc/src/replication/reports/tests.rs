@@ -673,10 +673,11 @@ async fn a_missed_broadcast_is_repaired_and_matching_boards_exchange_only_digest
         );
         sender.current_reports(at).latest.insert(id, report);
         assert!(reader.network_view().reports.is_empty());
-        timeout(
-            COMPARISON + Duration::from_secs(1),
-            wait(|| reader.network_view().reports.len() == 1),
-        )
+        timeout(COMPARISON + Duration::from_secs(2), async {
+            while reader.network_view().reports.is_empty() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
         .await?;
         assert!(!reader.network_view().catching_up);
         Ok::<_, anyhow::Error>(())
@@ -778,5 +779,46 @@ async fn the_peer_report_counter_survives_restart_and_recovers_after_file_loss()
         service.current_reports(at).latest[&service.endpoint.id()].published,
         at - 90
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn learning_a_binding_recovers_a_report_refused_before_the_binding_arrived() -> Result<()> {
+    let first = tempfile::tempdir()?;
+    let second = tempfile::tempdir()?;
+    let a = peer(first.path(), Network::new(None).unwrap()).await;
+    let b = peer(second.path(), Network::join(&a.invite()).unwrap().network).await;
+    let run = |peer: Arc<Discovery>| {
+        tokio::spawn(async move { peer.exchange(peer.replication.dir()).await.unwrap() })
+    };
+    let tasks = [run(a.clone()), run(b.clone())];
+    let sender = &a.replication;
+    let reader = &b.replication;
+    let id = sender.endpoint.id();
+    wait(|| sender.report_neighbour(reader.endpoint.id()) && reader.report_neighbour(id)).await;
+    let check = async {
+        wait(|| reader.network_view().last_board_match.is_some()).await;
+        let at = now();
+        let report = make(
+            &SecretKey::generate(),
+            &FleetSecret::load(first.path())?,
+            at,
+            Contribution::default(),
+        );
+        reader.receive_peer_report(id, &serde_json::to_vec(&report)?)?;
+        assert!(reader.network_view().reports.is_empty());
+        sender.fleets.admit(report.author.peer, report.author)?;
+        sender.receive_reports(reader.endpoint.id(), vec![report], false, at)?;
+        timeout(
+            Duration::from_secs(4),
+            wait(|| reader.network_view().reports.len() == 1),
+        )
+        .await?;
+        Ok::<_, anyhow::Error>(())
+    };
+    tokio::select! { _ = reader.compare_boards() => unreachable!(), result = check => result? }
+    for task in tasks {
+        task.abort();
+    }
     Ok(())
 }

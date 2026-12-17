@@ -3,7 +3,7 @@ mod tests;
 mod usage;
 
 use futures::{StreamExt, stream::FuturesUnordered};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::{Arc, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -21,7 +21,7 @@ use crate::{contribution, discovery::Discovery};
 
 const COUNTER: &str = "peer-report-counter.json";
 const MAX_PERIOD: u64 = 6 * 3600;
-const COMPARISON: Duration = Duration::from_secs(2);
+const COMPARISON: Duration = Duration::from_secs(30);
 const LIMIT: usize = 1024;
 const BATCH: usize = 32;
 const MAX_BATCHES: usize = 4;
@@ -429,7 +429,7 @@ impl Replication {
         ))
     }
 
-    async fn compare_board(self: &Arc<Self>, peer: EndpointId) -> Result<()> {
+    async fn compare_board(self: &Arc<Self>, peer: EndpointId) -> Result<bool> {
         let Reply::BoardDigest(digest) = self
             .ask_bounded(peer.into(), Request::BoardDigest, &mut 96)
             .await?
@@ -445,7 +445,7 @@ impl Replication {
                 let mut reports = self.current_reports(at);
                 if reports.digest() == digest {
                     reports.last_match = Some((peer, at, digest));
-                    break;
+                    return Ok(false);
                 }
             }
             if !more || round == MAX_BATCHES {
@@ -453,28 +453,39 @@ impl Replication {
             }
             more = self.ask_reports(peer).await?;
         }
-        Ok(())
+        Ok(more)
     }
 
     async fn compare_boards(self: &Arc<Self>) {
         let mut interval = tokio::time::interval(COMPARISON);
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let mut comparing = BTreeSet::new();
+        let mut updates = self.fleets.updates.subscribe();
+        let mut comparing = BTreeMap::new();
         let mut requests = FuturesUnordered::new();
         loop {
-            tokio::select! {
-                _ = interval.tick() => (),
-                _ = self.board_link.notified() => (),
-                Some(peer) = requests.next() => {
-                    comparing.remove(&peer);
+            let repeat = tokio::select! {
+                _ = interval.tick() => None,
+                _ = self.compare_board_now.notified() => None,
+                _ = updates.changed() => None,
+                Some((peer, more)) = requests.next() => {
+                    let pending = comparing.remove(&peer).unwrap_or(false);
+                    let more: bool = more;
+                    if !pending && !more {
+                        continue;
+                    }
+                    Some(peer)
+                }
+            };
+            for peer in self.neighbours.lock().unwrap().direct_ids() {
+                if repeat.is_some_and(|id| id != peer) {
                     continue;
                 }
-            }
-            for peer in self.neighbours.lock().unwrap().direct_ids() {
-                if comparing.insert(peer) {
+                if let Some(pending) = comparing.get_mut(&peer) {
+                    *pending = true;
+                } else {
+                    comparing.insert(peer, false);
                     requests.push(async move {
-                        let _ = self.compare_board(peer).await;
-                        peer
+                        (peer, self.compare_board(peer).await.unwrap_or(false))
                     });
                 }
             }
@@ -511,6 +522,9 @@ impl Discovery {
             let wake = at.abs_diff(clock.0 + clock.1.elapsed().as_secs()) > 5
                 || at.saturating_sub(clock.0) > 120;
             clock = (at, Instant::now());
+            if wake {
+                replication.compare_board_now.notify_one();
+            }
             let (published, due) = {
                 let mut reports = replication.contribution_reports.lock().unwrap();
                 let published = reports

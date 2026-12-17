@@ -150,7 +150,7 @@ pub(crate) struct Fleets {
     secret: FleetSecret,
     disk: Mutex<rusqlite::Connection>,
     state: Mutex<State>,
-    updates: watch::Sender<()>,
+    pub(super) updates: watch::Sender<()>,
     pub changed: Notify,
 }
 
