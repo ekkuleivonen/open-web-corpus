@@ -610,6 +610,7 @@ impl Store {
         {
             return Err(corrupt("a group must belong to one piece".into()));
         }
+        self.check_writer(&part.site, None)?;
         self.seal_due()?;
         let mut group = Group::default();
         captures
@@ -988,6 +989,19 @@ impl Store {
         })
     }
 
+    fn check_writer(&self, site: &str, followed: Option<u64>) -> io::Result<()> {
+        if let Some(id) = self.pieces.get(site) {
+            let writer = &self.writers[id];
+            if writer.following().then_some(*id) != followed {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    format!("another peer is collecting {site}"),
+                ));
+            }
+        }
+        Ok(())
+    }
+
     pub fn open_archive(&self, site: &str) -> Option<crate::ArchiveFile> {
         let id = self.pieces.get(site)?;
         let commit = self.writers[id].commit();
@@ -1020,6 +1034,7 @@ impl Store {
         bytes: &[u8],
     ) -> io::Result<()> {
         let id = file.id;
+        self.check_writer(site, Some(id))?;
         if bytes.is_empty()
             || offset.checked_add(bytes.len() as u64) != Some(file.end)
             || id > i64::MAX as u64

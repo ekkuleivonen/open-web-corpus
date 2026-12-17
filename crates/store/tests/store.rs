@@ -954,3 +954,43 @@ fn a_capture_in_two_followed_files_has_one_local_offset() -> std::io::Result<()>
     );
     Ok(())
 }
+
+#[test]
+fn a_second_writer_cannot_displace_a_followed_file() -> std::io::Result<()> {
+    let a = test_peer::folder()?;
+    let b = test_peer::folder()?;
+    let h = test_peer::folder()?;
+    let mut first = Store::open(a.path())?;
+    let mut second = Store::open(b.path())?;
+    let mut holder = Store::open(h.path())?;
+    let site = "example.com";
+    record_pages(&mut first, &[("/first", 1)]);
+    let open = first.open_archive(site).unwrap();
+    let before = fs::read(open_warc(a.path()).unwrap())?;
+    holder.follow(site, open, 0, &before)?;
+    record_pages(&mut second, &[("/second", 1)]);
+    let other = second.open_archive(site).unwrap();
+    let bytes = fs::read(open_warc(b.path()).unwrap())?;
+    let refused = holder.follow(site, other, 0, &bytes).unwrap_err();
+    let local = holder.prepare(
+        CaptureRecord::new("https://example.com/local", 3, "r1"),
+        None,
+        None,
+    )?;
+    let conflict = holder.archive_group(&[local]).unwrap_err();
+    assert!(!holder.is_broken(), "{refused}; {conflict}");
+    for error in [refused, conflict] {
+        assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+        assert!(error.to_string().contains("another peer is collecting"));
+    }
+    assert_eq!(fs::read(open_warc(h.path()).unwrap())?, before);
+    record_pages(&mut first, &[("/next", 1)]);
+    let end = first.open_archive(site).unwrap();
+    let bytes = fs::read(first.seal()?.unwrap())?;
+    holder.follow(site, end, open.end, &bytes[before.len()..])?;
+    assert_eq!(fs::read(holder.seal_followed(site, end)?)?, bytes);
+    drop(holder);
+    assert_eq!(Store::open(h.path())?.verify()?, 2);
+    assert_eq!(second.verify()?, 1);
+    Ok(())
+}
