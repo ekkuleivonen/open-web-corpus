@@ -33,7 +33,7 @@ class Comparison(unittest.TestCase):
     def test_unbuilt_work_cannot_fall_through_to_main_or_local_sql(self):
         from testworld.comparison import SCENARIOS, unavailable
 
-        for name in ('count', 'fetch', 'down', 'live', 'join', 'change', 'cross'):
+        for name in ('fetch', 'change', 'cross'):
             self.assertTrue(unavailable(SCENARIOS[name], 'holders'))
             self.assertIsNone(unavailable(SCENARIOS[name], 'main'))
         self.assertIsNone(unavailable(SCENARIOS['keep'], 'holders'))
@@ -89,7 +89,7 @@ class Comparison(unittest.TestCase):
         world.status_of.return_value = {'sql': []}
         world.traffic.return_value = (0, 0)
         world.run_owc.return_value = (0, 'count(*)\n0\n(1 row)')
-        result = {'metrics': {}}
+        result = {'metrics': {}, 'reader': 'reader', 'holders': {}}
         with self.assertRaisesRegex(ValueError, 'wrong answer without error'):
             ask(world, result)
         self.assertIsNone(result['answer']['connections'])
@@ -183,3 +183,33 @@ class Comparison(unittest.TestCase):
             sample(world, result, {'http://sample.test/': 'test'}, {})
         self.assertEqual(result['sites']['sample.test']['requests'], 3)
         self.assertGreater(result['metrics']['captures_per_second'], 0)
+
+    def test_remote_questions_use_neither_the_writer_nor_a_holder(self):
+        from testworld.comparison import ComparisonWorld, unavailable
+        from testworld.compare import reduced
+
+        for name in ('count', 'history', 'live', 'join', 'down'):
+            scenario = reduced(name)
+            self.assertIsNone(unavailable(scenario, 'holders'))
+            world = ComparisonWorld(scenario, 'test', '/tmp/owc')
+            holders = world.others[:3]
+            self.assertEqual(len(holders), 3)
+            self.assertNotIn(world.reader({'sample.test': holders}), [world.writer, *holders])
+            with self.assertRaisesRegex(ValueError, 'asking peer'):
+                world.reader({'sample.test': world.others[-3:]})
+
+    def test_an_ordinary_local_count_cannot_pass_as_a_holder_answer(self):
+        from unittest.mock import Mock
+        from testworld.comparison import SCENARIOS
+        from testworld.compare import ask
+
+        world = Mock(scenario=SCENARIOS['count'])
+        world.status_of.return_value = {'sql': []}
+        world.traffic.return_value = (0, 0)
+        world.run_owc.return_value = (0, 'count(*)\n6\n(1 row, 0.1 s, no known local indexing backlog)')
+        result = {'metrics': {}, 'reader': 'reader', 'holders': {'sample.test': ['a', 'b', 'c']}}
+        with self.assertRaisesRegex(ValueError, 'Missing holder coverage'):
+            ask(world, result)
+        world.run_owc.return_value = (0, 'count(*)\n6\n(1 row, 0.1 s, 1 of 1 peers answered. Coverage: 6 of 6 archived captures.)')
+        ask(world, result)
+        self.assertEqual(result['answer']['outcome'], 'correct')

@@ -31,7 +31,7 @@ def totals(status):
 
 def ask(world, result):
     question = world.scenario.question
-    peer = world.others[-1] if world.others else world.writer
+    peer = result['reader']
     before = totals(world.status_of(peer))
     tx, rx = world.traffic(peer)
     start = time.monotonic()
@@ -49,6 +49,9 @@ def ask(world, result):
     if code:
         result['answer']['outcome'] = 'test deadline' if code == 124 else 'reported failure'
         raise ValueError(output.strip())
+    if result['holders'] and '1 of 1 peers answered' not in output:
+        result['answer']['outcome'] = 'missing holder coverage'
+        raise ValueError('Missing holder coverage: ' + output)
     rows = output.splitlines()[1:-1]
     if question == 'history':
         correct = len({row.split()[-1] for row in rows}) == len(rows) == world.scenario.pages
@@ -58,7 +61,8 @@ def ask(world, result):
         correct = len(rows) == 1 and int(rows[0]) == world.scenario.pages
     result['answer']['outcome'] = 'live count within observed requests' if question == 'live' else 'correct'
     if not correct:
-        warnings = ('awaiting indexing', 'incomplete', 'coverage unknown', 'No archived captures confirmed')
+        warnings = ('awaiting indexing', 'incomplete', 'coverage unknown', 'No archived captures confirmed',
+                    'No captures on the answering holders', 'Missing sites:')
         warned = any(warning in output for warning in warnings)
         result['answer']['outcome'] = 'reported incomplete' if warned else 'wrong answer without error'
         raise ValueError(result['answer']['outcome'] + ': ' + output)
@@ -201,6 +205,8 @@ def trial(world, way, result):
     result['peers'] = ids
     holders = world.placement(way, ids, pages)
     result['holders'] = holders
+    if world.scenario.question:
+        result['reader'] = world.reader(holders)
     before = world.each(world.traffic)
     start = time.monotonic()
     time.sleep(5)
@@ -212,10 +218,14 @@ def trial(world, way, result):
     records = sample(world, result, pages, holders)
     end = world.each(world.traffic)
     metrics['collection_interface_tx_bytes'] = sum(end[p][0] - after[p][0] for p in world.peers)
+    if holders and world.others and world.scenario.question and any(
+            result['reader'] in record['peers'] for record in records.values()):
+        raise ValueError('The asking peer has a copy')
     if world.newcomer:
         join(world, result, records, end)
     elif world.scenario.network == 'restart':
-        peer = next(p for p in next(iter(records.values()))['peers'] if p != world.others[-1])
+        copies = holders.get('sample.test') or next(iter(records.values()))['peers']
+        peer = next(p for p in copies if p != result['reader'])
         result['stopped'] = peer
         world.kill_peer(peer)
         try:
@@ -341,7 +351,7 @@ def table(reports):
 
 def reduced(name, full_peers=False):
     scenario = SCENARIOS[name]
-    peers = 5 if scenario.network == 'join' else min(4, scenario.peers)
+    peers = min(5 if scenario.network == 'join' or scenario.question else 4, scenario.peers)
     pages = {'big': 12, 'small': 10, 'fetch': 12, 'join': 8, 'live': 10}.get(name, scenario.pages)
     return replace(scenario, peers=scenario.peers if full_peers else peers, pages=pages)
 
@@ -385,11 +395,13 @@ def main():
     if dry == '0':
         dry = False
     ways = ('origin-main', 'main', 'holders')
-    if name not in (*SCENARIOS, 'all') or way not in (*ways, 'all'):
-        sys.exit('Choose WAY=all, origin-main, main or holders and SCENARIO=all, ' + ', '.join(SCENARIOS))
+    if name not in (*SCENARIOS, 'all', 'questions') or way not in (*ways, 'all'):
+        sys.exit('Choose WAY=all, origin-main, main or holders and SCENARIO=all, questions, ' + ', '.join(SCENARIOS))
     group = checked(os.getenv('WORLD') or 'compare')
     names = list(SCENARIOS) if name == 'all' else [name]
-    if dry:
+    if name == 'questions':
+        names = [n for n, scenario in SCENARIOS.items() if scenario.question and scenario.peers > 1]
+    if dry and not os.getenv('WAY'):
         ways = ways[:2]
     elif way != 'all':
         ways = (way,)
@@ -398,7 +410,7 @@ def main():
     releases = dict(builds(w for w in ways if any(not unavailable(SCENARIOS[n], w) for n in names)))
     failed = False
     for n in names:
-        failed |= compare(n, ways, group, folder / f'{folder.name}-{n}' if name == 'all' else folder, releases, dry)
+        failed |= compare(n, ways, group, folder / f'{folder.name}-{n}' if len(names) > 1 else folder, releases, dry)
     sys.exit(int(failed))
 
 

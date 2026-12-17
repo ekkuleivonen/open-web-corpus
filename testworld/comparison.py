@@ -25,28 +25,26 @@ class Scenario:
 SCENARIOS = {
     'alone': Scenario(1, 'open', 'site', 6, 'count'),
     'keep': Scenario(4, 'open', 'site', 6),
-    'count': Scenario(4, 'open', 'site', 6, 'count'),
-    'history': Scenario(4, 'home', 'history', 3, 'history'),
+    'count': Scenario(5, 'open', 'site', 6, 'count'),
+    'history': Scenario(5, 'home', 'history', 3, 'history'),
     'cross': Scenario(10, 'open', 'cross', 2),
     'big': Scenario(10, 'open', 'site', 1000),
     'small': Scenario(10, 'open', 'small', 1000),
     'fetch': Scenario(50, 'open', 'fetch', 200),
     'join': Scenario(10, 'unequal', 'site', 100, 'join'),
-    'live': Scenario(4, 'slow', 'site', 40, 'live'),
+    'live': Scenario(5, 'slow', 'site', 40, 'live'),
     'change': Scenario(5, 'join', 'site', 6),
-    'down': Scenario(4, 'restart', 'site', 6, 'down'),
+    'down': Scenario(5, 'restart', 'site', 6, 'down'),
 }
 
 
 def unavailable(scenario, way):
     if way == 'holders':
-        if scenario.question:
-            return 'Asking a holder is not built yet.'
         if scenario.load == 'cross':
             return 'The frontier cannot yet pass a link to another site’s keeper.'
         if scenario.load == 'fetch':
             return 'Other peers fetching for the writer is not built yet.'
-        if scenario.network in ('join', 'restart'):
+        if scenario.network == 'join':
             return 'The ranking cannot yet reassign a site when a peer joins or leaves.'
 
 
@@ -172,6 +170,14 @@ class ComparisonWorld(World):
         if (status['archives'] is None) != bool(holders):
             raise ValueError('The peer did not start with the requested placement')
         return holders
+
+    def reader(self, holders):
+        if not self.others:
+            return self.writer
+        peer = self.others[-1]
+        if any(peer in peers for peers in holders.values()):
+            raise ValueError('The asking peer is a holder')
+        return peer
 
     def kept(self, record, holders):
         if not holders:
