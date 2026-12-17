@@ -6,6 +6,7 @@ pub(crate) mod fleet;
 pub(crate) mod health;
 mod index;
 mod keep;
+mod keeper;
 mod live;
 mod maintain;
 pub(crate) mod management;
@@ -16,6 +17,7 @@ mod records;
 pub(crate) mod reports;
 mod routes;
 mod sql;
+pub(crate) use sql::Running;
 mod transfer;
 
 use std::collections::{BTreeMap, BTreeSet};

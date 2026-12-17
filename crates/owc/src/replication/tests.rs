@@ -27,16 +27,22 @@ async fn with_board(
 ) -> Result<Peer> {
     fs::write(peer.dir.path().join("ranking"), [])?;
     let peer = peer.restart(network, lookup).await;
-    peer.service.keep.as_ref().unwrap().refresh(
-        board
-            .iter()
-            .map(|id| owc_ranking::Peer {
-                id: id.to_string(),
-                weight: 1,
-            })
-            .collect(),
-    );
+    peer.service.keep.as_ref().unwrap().refresh(offers(board));
     Ok(peer)
+}
+
+fn offers(board: &[EndpointId]) -> Vec<owc_ranking::Peer<String>> {
+    board
+        .iter()
+        .map(|id| owc_ranking::Peer {
+            id: id.to_string(),
+            weight: if Some(id) == board.first() {
+                1 << 55
+            } else {
+                1
+            },
+        })
+        .collect()
 }
 
 impl Peer {

@@ -86,10 +86,14 @@ impl<L: Lookup, C: AddressCheck> Fetcher<L, C> {
     }
 
     pub async fn fetch(&self, url: &Url) -> Capture {
+        self.measured(url).await.0
+    }
+
+    pub async fn measured(&self, url: &Url) -> (Capture, Outcome) {
         let asked = Instant::now();
         let mut capture = Capture::new(url, request_headers());
         let Some(site) = site(url).filter(|_| refuse_url(url).is_none()) else {
-            return capture.flagged(Flag::Refused);
+            return (capture.flagged(Flag::Refused), Outcome::Strained(None));
         };
         let slot = self.sites.slot(&site).await;
         capture.waited = asked.elapsed();
@@ -97,16 +101,17 @@ impl<L: Lookup, C: AddressCheck> Fetcher<L, C> {
             Ok(addresses) => addresses,
             Err(Unreachable::Refused) => {
                 slot.unused();
-                return capture.flagged(Flag::Refused);
+                return (capture.flagged(Flag::Refused), Outcome::Strained(None));
             }
             Err(Unreachable::NotFound) => {
                 slot.finish(Outcome::Strained(None));
-                return capture.flagged(Flag::NetworkError);
+                return (capture.flagged(Flag::NetworkError), Outcome::Strained(None));
             }
         };
         let (capture, answered_after) = self.exchange(capture, &addresses).await;
-        slot.finish(outcome(&capture, answered_after));
-        capture
+        let result = outcome(&capture, answered_after);
+        slot.finish(result);
+        (capture, result)
     }
 
     async fn addresses(&self, url: &Url) -> Result<Vec<SocketAddr>, Unreachable> {

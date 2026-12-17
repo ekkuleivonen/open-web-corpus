@@ -27,18 +27,18 @@ impl Default for Pace {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Outcome {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Outcome {
     Answered(Duration),
     Strained(Option<Duration>),
 }
 
-pub(crate) struct Sites {
+pub struct Sites {
     pace: Pace,
     sites: Mutex<HashMap<String, Arc<SiteLock<Site>>>>,
 }
 
-pub(crate) struct Slot {
+pub struct Slot {
     site: OwnedMutexGuard<Site>,
     pace: Pace,
     settled: bool,
@@ -51,7 +51,7 @@ struct Site {
 }
 
 impl Sites {
-    pub(crate) fn new(pace: Pace) -> Sites {
+    pub fn new(pace: Pace) -> Sites {
         Sites {
             pace,
             sites: Mutex::new(HashMap::new()),
@@ -68,7 +68,7 @@ impl Sites {
         })
     }
 
-    pub(crate) async fn slot(&self, site: &str) -> Slot {
+    pub async fn slot(&self, site: &str) -> Slot {
         let lock = {
             let mut sites = self
                 .sites
@@ -98,7 +98,10 @@ impl Sites {
 }
 
 impl Slot {
-    pub(crate) fn finish(mut self, outcome: Outcome) {
+    pub fn lent(&mut self, until: Instant) {
+        self.site.next = Some(until);
+    }
+    pub fn finish(mut self, outcome: Outcome) {
         self.site.record(self.pace, Instant::now(), outcome);
         self.settled = true;
     }
@@ -111,7 +114,12 @@ impl Slot {
 impl Drop for Slot {
     fn drop(&mut self) {
         if !self.settled {
-            self.site.next = Some(Instant::now() + self.site.interval);
+            self.site.next = Some(
+                self.site
+                    .next
+                    .unwrap_or_else(Instant::now)
+                    .max(Instant::now() + self.site.interval),
+            );
         }
     }
 }

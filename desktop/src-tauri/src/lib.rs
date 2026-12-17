@@ -135,6 +135,7 @@ async fn collect(client: Client, sql: String) -> Result<Answer, ClientError> {
     answer.indexing_uncertain = match status {
         owc_control::QueryStatus::Local(pending) => pending != Some(false),
         owc_control::QueryStatus::Shared(c) => c.ready < c.archived || c.pending_outside > 0,
+        owc_control::QueryStatus::Holders { captures, .. } => captures.ready < captures.archived,
         owc_control::QueryStatus::Summaries(_) => false,
     };
     answer.coverage = status.to_string();

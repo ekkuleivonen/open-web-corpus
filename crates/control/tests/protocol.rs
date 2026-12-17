@@ -346,9 +346,10 @@ async fn an_empty_answer_only_succeeds_with_its_coverage() {
     });
     for missing in [true, false] {
         let (client, mut server) = UnixStream::pair().unwrap();
+        let coverage = status.clone();
         let reply = tokio::spawn(async move {
             let _: Request = read_frame(&mut server).await.unwrap().unwrap();
-            let mut done = Response::answer_done(status);
+            let mut done = Response::answer_done(coverage);
             if missing {
                 done.query_status = None;
             }
