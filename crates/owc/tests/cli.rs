@@ -263,6 +263,11 @@ async fn doctor_reports_a_recovered_peer_healthy_and_names_each_damaged_file() {
     let mut torn = fs::OpenOptions::new().append(true).open(&open).unwrap();
     std::io::Write::write_all(&mut torn, b"half of a record").unwrap();
     drop(torn);
+    fs::write(
+        peer.join("contribution.json"),
+        br#"{"roles":["storage:archive","compute:parse","compute:sql","compute:crawl"]}"#,
+    )
+    .unwrap();
     let database = peer.join("index/parsed-v1.sqlite");
     fs::create_dir_all(database.parent().unwrap()).unwrap();
     rusqlite::Connection::open(&database)
