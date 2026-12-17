@@ -18,7 +18,7 @@ from urllib.parse import quote
 
 ROOT = Path(__file__).resolve().parent.parent
 FOLDER = ROOT / "target" / "test-world"
-IMAGE = "owc-world"
+IMAGE = os.environ.get("WORLD_IMAGE", "owc-world")
 TARGET_VOLUME = "owc-world-target"
 CARGO_VOLUME = "owc-world-cargo"
 CANARY_PORT = 8082
@@ -252,7 +252,8 @@ class World:
 
     def peer_address(self, peer):
         if peer in self.open_peers:
-            return f"{internet(self.number)}.{11 + self.open_peers.index(peer)}"
+            number = 11 + self.open_peers.index(peer)
+            return f"{internet(self.number)}.{number if number < 20 else number + 10}"
         peer_idx = self.home_peers.index(peer)
         router_idx = self.router_index_for(peer)
         slot = peer_idx // len(self.routers)
@@ -684,7 +685,8 @@ class WorldTest(unittest.TestCase):
     maxDiff = None
 
     def setUp(self):
-        self.world.up(re.sub(r"(?<!^)(?=[A-Z])", "-", type(self).__name__).lower())
+        name = re.sub(r"(?<!^)(?=[A-Z])", "-", type(self).__name__).lower()
+        self.world.up(os.environ.get("WORLD_PREFIX", "") + name)
 
     def wait_for_count(self, peer, query, expected):
         deadline = time.monotonic() + 5
