@@ -20,6 +20,12 @@
 
 **Holder** — A peer that the ranking names to keep a piece. A holder keeps the piece’s captures, builds its tables and answers questions about it. Not built yet.
 
+**Archive holder** — A holder that keeps a piece’s files. Not built yet.
+
+**Index holder** — A holder that builds a piece’s tables and answers questions about it. It reads the piece’s files and does not keep them. Not built yet.
+
+**Coordinator** — The peer that runs a crawl. It hands out addresses to fetchers, sets the pace and passes captures on to the holders in one order. It keeps nothing lasting. Not built yet.
+
 **Fleet** — One or more peers you manage within a single network. You have a separate fleet in each network. Every peer belongs to one fleet and shares its fleet secret.
 
 **Connected peer** — The peer the desktop uses for SQL and new crawls. Selecting a peer in **My fleet** does not change this connection. **This computer** means the computer running the desktop.
