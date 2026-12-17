@@ -477,10 +477,27 @@ async fn a_blocked_report_request_cannot_block_a_removal_on_the_same_pool() -> R
 }
 
 #[tokio::test]
+async fn short_stay_up_time_sets_both_the_repeat_and_expiry() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut network = Network::new(None).unwrap();
+    network.protection.report_stay_up_seconds = 20.try_into()?;
+    let local = peer(dir.path(), network).await;
+    let joined = Network::join(&local.invite()).unwrap();
+    assert_eq!(joined.network.protection.report_stay_up_seconds.get(), 20);
+    let service = &local.replication;
+    assert_eq!(service.report_period(), 5);
+    service.publish(100, Contribution::default(), Usage::default());
+    assert_eq!(service.current_reports(119).latest.len(), 1);
+    assert!(service.current_reports(120).latest.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
 async fn an_unchanged_peer_renews_on_schedule_and_after_its_clock_steps_back() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let local = peer(dir.path(), Network::new(None).unwrap()).await;
     let service = &local.replication;
+    assert_eq!(service.report_period(), PERIOD);
     let offset = service.report_offset() % PERIOD;
     let start = PERIOD + offset + 60;
     let advance = |at| {
@@ -500,10 +517,12 @@ async fn an_unchanged_peer_renews_on_schedule_and_after_its_clock_steps_back() -
         advance(at);
         wait(|| {
             service
-                .network_view()
-                .reports
-                .iter()
-                .any(|r| r.published == at)
+                .contribution_reports
+                .lock()
+                .unwrap()
+                .latest
+                .get(&service.endpoint.id())
+                .is_some_and(|r| r.published == at)
         })
         .await;
         assert_eq!(
