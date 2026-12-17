@@ -197,11 +197,11 @@ where
     };
 
     let exchange = discovery.exchange(&data);
-    let replicate = discovery.replicate();
+    let mut replicate = Box::pin(discovery.replicate());
     let mut reporting = Box::pin(discovery.reporting());
     let mut catch_up = Box::pin(discovery.replication.check_sealed_warcs(logs.clone()));
     let mut sealing = Box::pin(seal_when_due(Arc::clone(&crawl_store), due.clone()));
-    tokio::pin!(exchange, shutdown, replicate);
+    tokio::pin!(exchange, shutdown);
 
     loop {
         tokio::select! {
@@ -271,6 +271,7 @@ where
         }
     }
 
+    drop(replicate);
     drop(reporting);
     drop(conn_ctx);
     drop(sealing);
