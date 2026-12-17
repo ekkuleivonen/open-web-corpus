@@ -5,6 +5,7 @@ mod test_peer;
 pub mod archival;
 pub mod crawl;
 pub mod file;
+pub mod frontier;
 pub mod index;
 pub mod pattern;
 mod queue;
