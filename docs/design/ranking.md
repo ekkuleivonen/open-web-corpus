@@ -570,6 +570,8 @@ Two holders first compare one hash of their list of sealed files for the piece. 
 
 The more pieces a peer holds, the longer a round takes. With ten seconds between checks, 1,000 pieces take about three hours and 10,000 about a day. That is acceptable, because the round only has to catch what the two triggers miss. Ten seconds is a starting figure.
 
+The round is not optional. Without it, a holder that missed the writer’s last offer stayed without the file for good on a quiet network. Measured, the round costs a peer about 0.65 MB an hour at rest, however many sites it holds. That is roughly 470 MB a month.
+
 ### What a tool does
 
 iroh-blobs fetches a sealed file by its hash and checks it on arrival.
@@ -611,7 +613,8 @@ Capture fingerprints and difference sketches are not used between holders, becau
 - **A peer is here while its report is up.** That is the only clock. There is no separate wait before giving up on a peer.
 - **Being asleep costs nothing.** At least three holders are kept so that one of them being off is no reason to copy anything.
 - **When a holder’s report goes off the board, the ranking names another peer in its place.** The remaining holders tell it, and it pulls the piece from them.
-- **Never knowingly down to one copy.** If only one holder of a site is still answering, the next peer is brought in at once, without waiting for the report to go.
+- **Never knowingly down to one copy.** If only one holder of a site is still answering, the next peer is brought in at once, without waiting for the report to go. This is not in the first build. The board says whose reports are up, not who is answering now, so it needs a check of who is answering and a temporary holder.
+- **A peer is reached by its ID.** Where iroh’s own lookup cannot find a peer, a peer asks its neighbours for the address. No address is put into a peer report.
 - **A peer that comes back keeps what it had.** It catches up on what it missed and is a holder again.
 - **A peer lets go of a site only when two things are true.** It is no longer one of the site’s holders, and the holders have confirmed that they hold everything it holds. Nobody ever drops the last copy.
 - **A site is let go of as a whole,** never one file at a time. A peer that is still writing a site keeps it until it stops.
