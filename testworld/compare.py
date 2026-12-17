@@ -311,7 +311,6 @@ def table(reports):
         failures = sum('failure' in run for run in report['runs'])
         outcomes.append('skipped' if 'skipped' in report else f"{failures} failed of {len(report['runs'])}")
     lines.append(f"{'runs':40}" + ''.join(f'  {outcome:>23}' for outcome in outcomes))
-    lines.extend(f"{r['way']}: {r.get('revision', 'supplied binary')} {r['release_sha256']}" for r in reports if 'release_sha256' in r)
     keys = sorted({key for r in reports for key in r.get('summary', {})})
     for key in keys:
         row = f'{key:40}'
@@ -323,6 +322,12 @@ def table(reports):
     lines.extend(f"{r['way']}: {r['skipped']}" for r in reports if 'skipped' in r)
     if reports[0]['question']:
         lines.append('Connections per question unavailable. SQL workers are not connections.')
+    for report in reports:
+        if 'release_sha256' in report:
+            lines.append(f"{report['way']}: {report.get('revision', 'supplied binary')}, SHA-256 {report['release_sha256']}")
+        for i, trial in enumerate(report['runs'], 1):
+            load = ' '.join(f'{value:.2f}' for value in trial['load_average'])
+            lines.append(f"{report['way']} {i}: {trial['wall_seconds']:.1f} s, load {load}, {trial.get('failure', 'OK')}")
     return '\n'.join(lines)
 
 
@@ -366,13 +371,18 @@ def compare(name, ways, group, folder, releases, dry):
 def main():
     name = os.getenv('SCENARIO') or 'count'
     way = os.getenv('WAY') or 'main'
+    if os.getenv('DRY', '0') not in ('0', '1'):
+        sys.exit('Use DRY=1 for a reduced run or DRY=0 for full sizes.')
     dry = os.getenv('DRY') == '1'
     ways = ('origin-main', 'main', 'holders')
     if name not in (*SCENARIOS, 'all') or way not in (*ways, 'all'):
         sys.exit('Choose WAY=all, origin-main, main or holders and SCENARIO=all, ' + ', '.join(SCENARIOS))
     group = checked(os.getenv('WORLD') or 'compare')
     names = list(SCENARIOS) if name == 'all' else [name]
-    ways = ways[:2] if dry else ways if way == 'all' else (way,)
+    if dry:
+        ways = ways[:2]
+    elif way != 'all':
+        ways = (way,)
     folder = FOLDER / '_results' / f'{group}-{name}-{"dry" if dry else way}-{uuid.uuid4().hex[:8]}'
     print(folder, flush=True)
     releases = dict(builds(w for w in ways if any(not unavailable(SCENARIOS[n], w) for n in names)))

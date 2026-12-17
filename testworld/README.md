@@ -80,7 +80,7 @@ Good to know:
 
 ## Compare placement in release builds
 
-Run one scenario at a time from the integration checkout. For example, collect the same six pages on four peers:
+Run one world at a time from the integration checkout. For example, collect the same six pages on four peers:
 
 ```sh
 make world-compare SCENARIO=keep WAY=all WORLD=evening
@@ -88,7 +88,7 @@ make world-compare SCENARIO=count WAY=main WORLD=evening
 make world-compare SCENARIO=count WAY=main WORLD=evening OWC_BIN=/absolute/path/to/release/owc
 ```
 
-`WAY=all` runs the following columns in order. Pick one to run it alone. The defaults are `SCENARIO=count` and `WAY=main`.
+`WAY=all` runs one trial of each column in order, then repeats that round four more times. Each release is built once per invocation, before timing any trials. The two integration columns share one executable. The report gives the commit and executable digest for each build. Pick one to run it alone. The defaults are `SCENARIO=count` and `WAY=main`.
 
 | `WAY` | Program and placement |
 |---|---|
@@ -97,6 +97,10 @@ make world-compare SCENARIO=count WAY=main WORLD=evening OWC_BIN=/absolute/path/
 | `holders` | Same build, with the writer’s three peers named in `holders.json`. This measures following the writer, **not** selection by the ranking. |
 
 For the last two columns you can supply a **trusted Linux release executable** with `OWC_BIN`. The report records its SHA-256; it cannot tell how an arbitrary binary was compiled. In `all`, the two integration columns must have the same digest. Use the same Cargo release settings for the baseline and the integration build.
+
+Use `make world-compare SCENARIO=all DRY=1 WORLD=evening` to check every scenario without starting a large world. `DRY=1` always runs `origin-main` and `main` once each, overriding `WAY`. It uses at most four peers (five for `change`), 12 pages for `big` and `fetch`, 10 for `small` and `live`, and eight for `join`. These are checks of the setup, not comparison results. Successful dry trials record each peer container’s peak memory in bytes where cgroup v2 exposes it. This includes the tools running inside that container.
+
+`SCENARIO=all` without `DRY=1` runs full sizes, **including 50 peers**. Check available memory first. Failed trials stay in the report, and the command finishes the remaining scenarios before returning a failure. Trial wall time includes starting and removing the world, unlike the crawl and question times.
 
 Keep `WORLD` the same for a comparison. Each run gets fresh containers and empty stores. The first run saves just the network settings, peer and fleet keys and the inviter’s ports under `target/test-world/_members/<WORLD>/`, by network size and layout. **Keep this directory private.** Delete it after finishing both builds. If the saved subnet is busy the trial fails rather than changing the invitation. Concurrent builders should each set a different `WORLD`, `WORLD_IMAGE` (Docker tag) and `WORLD_PREFIX` (prefix for `make world-test` names). Don’t run other worlds while measuring. Check available memory and per-peer use before trying 50 peers. Each comparison peer has a 768 MiB Docker ceiling; Docker containers do not inherit the build’s memory limit.
 
