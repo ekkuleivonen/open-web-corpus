@@ -184,6 +184,7 @@ impl Replication {
                     published: report.published,
                     contribution: report.contribution.clone(),
                     usage: report.usage.clone(),
+                    software_version: report.fields.get("software_version").cloned(),
                 })
                 .collect(),
         }

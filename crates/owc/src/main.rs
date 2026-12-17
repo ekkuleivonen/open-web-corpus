@@ -49,6 +49,11 @@ struct Owc {
 
 #[derive(Subcommand)]
 enum Command {
+    #[command(about = "Show current peer reports on this network’s board")]
+    Board {
+        #[arg(long)]
+        json: bool,
+    },
     /// Show this peer, its contribution and its direct neighbours.
     Status {
         #[arg(long)]
@@ -372,6 +377,15 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
         Command::Status { json } => reads::status(&peer_dir, data_flag.as_deref(), json)
             .await
             .map(Some),
+        Command::Board { json } => {
+            let board = Client::connect(&peer_dir)
+                .await
+                .map_err(client_error)?
+                .reports()
+                .await
+                .map_err(client_error)?;
+            Ok(Some(reads::board(board, json)))
+        }
         Command::Logs { json, limit } => {
             let logs = Client::connect(&peer_dir)
                 .await

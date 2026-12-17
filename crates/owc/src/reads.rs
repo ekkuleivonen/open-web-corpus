@@ -9,6 +9,59 @@ use serde_json::{Map, Value, json};
 
 use super::{PROBE_TIMEOUT, ProbeError, probe_status};
 
+pub fn board(view: owc_control::reports::NetworkView, json: bool) -> String {
+    let caught_up = view.neighbours && !view.catching_up;
+    if json {
+        let board: Vec<_> = view
+            .reports
+            .iter()
+            .map(|report| {
+                json!({
+                    "peerId": report.peer_id,
+                    "postedAtSeconds": report.published,
+                    "storageOffered": report.contribution.disk_bytes,
+                    "bytesStored": report.usage.stored_bytes,
+                    "softwareVersion": report.software_version,
+                })
+            })
+            .collect();
+        return json!({"version": 1, "caughtUpWithNeighbour": caught_up, "board": board})
+            .to_string();
+    }
+    let mut lines = vec![
+        format!(
+            "Caught up with one neighbour: {}",
+            if caught_up {
+                "yes"
+            } else if view.neighbours {
+                "no"
+            } else {
+                "no neighbours"
+            }
+        ),
+        "peer  posted (UTC)  offered (bytes)  stored (bytes)  version".to_owned(),
+    ];
+    for report in view.reports {
+        let posted = chrono::DateTime::from_timestamp(report.published as i64, 0).unwrap();
+        lines.push(format!(
+            "{}  {}  {}  {}  {}",
+            report.peer_id,
+            posted.to_rfc3339(),
+            report
+                .contribution
+                .disk_bytes
+                .map_or_else(|| "unknown".into(), |n| n.to_string()),
+            report.usage.stored_bytes,
+            report
+                .software_version
+                .as_deref()
+                .unwrap_or("unknown")
+                .escape_default()
+        ));
+    }
+    lines.join("\n")
+}
+
 fn describe(info: &StatusInfo, copies: u8) -> String {
     let mut lines = vec![format!("network {}", info.network_id)];
     if let Some(name) = &info.name {

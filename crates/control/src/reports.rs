@@ -43,6 +43,9 @@ pub struct ContributionReport {
     pub contribution: crate::Contribution,
     #[n(4)]
     pub usage: Usage,
+    #[n(5)]
+    #[serde(skip)]
+    pub software_version: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, Serialize)]
