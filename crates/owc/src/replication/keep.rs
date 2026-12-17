@@ -481,6 +481,9 @@ impl Replication {
             let _ = timeout(HANDSHAKE, tx.stopped()).await;
             return Ok(());
         };
+        if file.is_some() {
+            let _ = keep.sealed.send(site.clone());
+        }
         self.follow(&site, writer, file, false).await
     }
 
