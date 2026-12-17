@@ -1431,6 +1431,7 @@ async fn a_recommendation_reaches_only_the_ranked_holder_missing_from_address_lo
     let newcomer = Peer::new(&net, &lookup).await;
     let displaced = Peer::new(&net, &lookup).await;
     let holders = [newcomer.id()];
+    let neighbour = with_board(neighbour, &holders, &net, &lookup).await?;
     let newcomer = with_board(newcomer, &holders, &net, &lookup).await?;
     let displaced = with_board(displaced, &holders, &net, &lookup).await?;
     let source = displaced.attach()?;

@@ -595,6 +595,7 @@ impl Replication {
                     | Request::CheckFleetUpdates(..)
                     | Request::FleetUpdates(..)
                     | Request::Routes
+                    | Request::RecommendV1(_)
             )
         {
             return Ok(Reply::Refused);
