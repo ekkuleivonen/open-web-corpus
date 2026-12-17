@@ -1694,3 +1694,49 @@ async fn frontier_wants_share_one_session_while_another_keeper_is_silent() -> Re
     };
     tokio::select! {_=b.service.run(Default::default)=>unreachable!(),result=work=>result}
 }
+
+#[tokio::test]
+async fn a_warm_connection_does_not_hide_an_unanswered_want_or_offer() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let server = TestServer::start().await;
+    let b = Peer::new(&net, &lookup).await;
+    let holders = [b.id()];
+    let a = with_board(Peer::new(&net, &lookup).await, &holders, &net, &lookup).await?;
+    let b = with_board(b, &holders, &net, &lookup).await?;
+    let logs = Logs::open(a.dir.path());
+    a.service
+        .enable_crawling(Arc::new(server.fetcher()), logs.clone());
+    let store = a.attach()?;
+    let capture = prepare_capture(&store, TERMS, 1);
+    store.with_store(|s| s.archive_group(&[capture]))?;
+    store.with_store(|s| s.seal())?;
+    let conn = a.service.requests.pool.get_or_connect(b.id()).await?;
+    let slots = &b.service.requests.streams;
+    let _held = slots.acquire_many(slots.available_permits() as u32).await?;
+    let (tx, _rx) = tokio::sync::mpsc::channel(1);
+    let request = CrawlRequest {
+        pattern: Pattern::parse("http://other.test/")?,
+        from: None,
+        limit: 1,
+    };
+    let check = async {
+        let started = tokio::time::Instant::now();
+        let error = a.service.register(&request, tx).await.unwrap_err();
+        assert!(error.is::<tokio::time::error::Elapsed>(), "{error}");
+        assert!(started.elapsed() >= protocol::HANDSHAKE);
+        assert!(conn.close_reason().is_none());
+        loop {
+            if owc_logs::recent(a.dir.path(), 10)?.iter().any(|entry| {
+                entry.line.contains("keeping site until holder confirms")
+                    && entry.line.contains(&b.id().to_string())
+            }) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(store.with_store(|s| s.verify())?, 1);
+        Ok::<_, anyhow::Error>(())
+    };
+    tokio::select! {_=a.service.run(Default::default)=>unreachable!(),result=timeout(Duration::from_secs(9),check)=>result?}
+}

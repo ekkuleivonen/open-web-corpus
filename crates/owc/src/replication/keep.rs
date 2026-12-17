@@ -262,24 +262,27 @@ impl Keep {
             .map(|id| async move {
                 let _place = peer.requests.place(id, Place::Offer).await;
                 let request = FrontierRequest::Offer(site.to_owned(), open);
-                let (_conn, mut rx) = peer
-                    .frontier_request(peer.address(id).await, request)
-                    .await
-                    .inspect_err(|error| {
-                        if !self.holders(site).contains(&peer.endpoint.id())
-                            && let Some(helper) = peer.helper.get()
-                        {
-                            helper.logs().write(
-                                owc_logs::Line::new("keeping site until holder confirms")
-                                    .text("site", site)
-                                    .text("holder", id)
-                                    .text("reason", error),
-                            );
-                        }
-                    })?;
-                let mut answer = [0];
-                timeout(HANDSHAKE, rx.read_exact(&mut answer)).await??;
-                Ok::<_, anyhow::Error>(answer[0])
+                let reply = async {
+                    let (_conn, mut rx) = peer
+                        .frontier_request(peer.address(id).await, request)
+                        .await?;
+                    let mut answer = [0];
+                    timeout(HANDSHAKE, rx.read_exact(&mut answer)).await??;
+                    ensure!(answer[0] != 0, "holder refused offer");
+                    Ok::<_, anyhow::Error>(answer[0])
+                };
+                reply.await.inspect_err(|error| {
+                    if !self.holders(site).contains(&peer.endpoint.id())
+                        && let Some(helper) = peer.helper.get()
+                    {
+                        helper.logs().write(
+                            owc_logs::Line::new("keeping site until holder confirms")
+                                .text("site", site)
+                                .text("holder", id)
+                                .text("reason", error),
+                        );
+                    }
+                })
             })
             .buffer_unordered(8);
         while let Some(result) = replies.next().await {

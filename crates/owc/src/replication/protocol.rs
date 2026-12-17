@@ -537,11 +537,17 @@ impl Replication {
         peer: EndpointAddr,
         request: FrontierRequest,
     ) -> Result<(ConnectionRef, RecvStream)> {
-        let (conn, mut tx, rx) = self.frontier_stream(peer).await?;
-        timeout(
-            HANDSHAKE,
-            send(&mut tx, &Request::Frontier(Box::new(request))),
-        )
+        let (conn, mut tx, mut rx) = self.frontier_stream(peer).await?;
+        let want = matches!(request, FrontierRequest::Want(_));
+        timeout(HANDSHAKE, async {
+            send(&mut tx, &Request::Frontier(Box::new(request))).await?;
+            if want {
+                let mut ready = [0];
+                rx.read_exact(&mut ready).await?;
+                ensure!(ready == [1], "keeper refused want");
+            }
+            Ok::<_, anyhow::Error>(())
+        })
         .await??;
         Ok((conn, rx))
     }

@@ -146,6 +146,7 @@ impl Replication {
     }
 
     pub(super) async fn serve_want(&self, mut tx: SendStream, want: Want) -> Result<()> {
+        tx.write_all(&[1]).await?;
         let result = async {
             let request = CrawlRequest {
                 pattern: Pattern::parse(&want.pattern)?,
