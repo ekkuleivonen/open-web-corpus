@@ -105,6 +105,8 @@ class App:
         hosts["load.rate.test"] = ("rate-load", self.rates.load_host)
         hosts["strict.rate.test"] = ("rate-strict", self.rates.strict_host)
         hosts["other.test"] = ("other", scenarios.other)
+        for i in range(20):
+            hosts[f"site-{i}.test"] = ("other", scenarios.other)
         hosts[REPLAY_SUFFIX[1:]] = ("replay", self.replay.handle)
         return hosts
 
