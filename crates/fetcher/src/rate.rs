@@ -100,9 +100,6 @@ impl Sites {
 }
 
 impl Slot {
-    pub fn lent(&mut self, until: Instant) {
-        self.site.next = Some(until);
-    }
     pub fn finish(mut self, outcome: Outcome) {
         self.site.record(self.pace, Instant::now(), outcome);
         self.settled = true;

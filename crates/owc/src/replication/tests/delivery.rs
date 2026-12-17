@@ -1,6 +1,7 @@
 use super::*;
 
 mod ends;
+mod pace;
 mod repair;
 use crate::discovery::Discovery;
 use crate::{parse_program, test_server};
