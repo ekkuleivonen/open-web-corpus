@@ -29,7 +29,8 @@ pub(super) const TRANSFER: Duration = Duration::from_secs(3600);
 
 #[derive(Serialize, Deserialize)]
 pub(super) enum Session {
-    Follow(String, super::Hash, Option<(u64, u64)>),
+    Offer(String, Option<u64>),
+    Follow(String, bool, super::Hash, Option<(u64, u64)>),
     Requests,
     PinViews(Vec<(super::Hash, super::Hash)>),
     SqlV2(super::sql::Job),
@@ -677,13 +678,19 @@ impl Replication {
         ensure!(!self.fleets.removed(conn.remote_id()), "removed peer ID");
         if self.keep.is_some() {
             ensure!(
-                matches!(request, Session::Follow(..) | Session::Requests),
+                matches!(
+                    request,
+                    Session::Offer(..) | Session::Follow(..) | Session::Requests
+                ),
                 "old placement disabled"
             );
         }
         let reply = match request {
-            Session::Follow(site, known, offset) => {
-                return self.serve_follow(conn, tx, site, known, offset).await;
+            Session::Offer(site, file) => return self.offer(conn, tx, site, file).await,
+            Session::Follow(site, offered, known, offset) => {
+                return self
+                    .serve_follow(conn, tx, site, offered, known, offset)
+                    .await;
             }
             Session::Requests => return self.serve_requests(conn, tx).await,
             Session::PinViews(views) => return self.hold_views(conn, tx, views, size).await,

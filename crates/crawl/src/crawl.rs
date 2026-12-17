@@ -504,6 +504,11 @@ impl<L: Lookup, C: AddressCheck, S: StoreLock> Worker<'_, L, C, S> {
         if self.queue.is_none() {
             ensure!(keep && crate::file::valid_id(&job.crawl) && job.crawl.len() <= 64);
         }
+        let _collecting = if keep && let Some(network) = self.store.network() {
+            network.collecting(&Part::of(&job.address)?.site)?
+        } else {
+            None
+        };
         let fetched = self.fetcher.fetch(&job.address).await;
         let mut record = record_of(&fetched, &job);
         let parse_started = Instant::now();

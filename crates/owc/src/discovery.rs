@@ -509,6 +509,7 @@ impl Discovery {
                     limits = updated;
                 }
                 _ = config.tick() => {
+                    self.replication.refresh_holders();
                     let updated = Limits::read(dir);
                     if updated == limits { continue; }
                     if let Err(error) = &updated { eprintln!("owc: {error}; no roles enabled"); }

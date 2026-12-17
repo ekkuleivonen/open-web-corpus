@@ -929,7 +929,7 @@ async fn a_named_holder_catches_up_then_answers_before_the_next_seal() -> Result
     let lookup = MemoryLookup::new();
     let a = Peer::new(&network, &lookup).await;
     let b = Peer::new(&network, &lookup).await;
-    let pieces = serde_json::json!({"example.com": {"writer": a.id(), "holders": [b.id()]}});
+    let pieces = serde_json::json!({"example.com": [a.id(),b.id()]});
     for peer in [&a, &b] {
         fs::write(peer.dir.path().join("holders.json"), pieces.to_string())?;
     }
@@ -974,4 +974,122 @@ async fn a_named_holder_catches_up_then_answers_before_the_next_seal() -> Result
         }
     };
     tokio::select! { _ = a.service.run(Default::default) => unreachable!(), result=check => result }
+}
+
+async fn with_holders(
+    peer: Peer,
+    holders: &[EndpointId],
+    network: &Network,
+    lookup: &MemoryLookup,
+) -> Result<Peer> {
+    let pieces = serde_json::json!({"example.com": holders});
+    fs::write(peer.dir.path().join("holders.json"), pieces.to_string())?;
+    Ok(peer.restart(network, lookup).await)
+}
+
+#[tokio::test]
+async fn a_named_holder_must_confirm_every_file_before_the_writer_lets_go() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    let c = Peer::new(&net, &lookup).await;
+    let a = with_holders(a, &[b.id(), c.id()], &net, &lookup).await?;
+    let c = with_holders(c, &[b.id()], &net, &lookup).await?;
+    let store = a.attach()?;
+    let _other = c.attach()?;
+    let site = "example.com";
+    let keep = a.service.keep.as_ref().unwrap();
+    for n in 1..=2 {
+        let capture = prepare_capture(&store, "https://example.com/terms", n);
+        store.with_store(|s| s.archive_group(&[capture]))?;
+        store.with_store(|s| s.seal())?;
+    }
+    let files = store.with_store(|s| s.sealed_archives(site))?;
+    let (_conn, mut rx) = a
+        .service
+        .begin(
+            c.id().into(),
+            &Session::Offer(site.into(), Some(files[0].id)),
+        )
+        .await?;
+    assert_eq!(rx.read_to_end(1).await?, [0]);
+    keep.confirm(&a.service, site, b.id(), files.clone())
+        .await?;
+    assert_eq!(store.with_store(|s| s.sealed_archives(site))?, files);
+    keep.confirm(&a.service, site, c.id(), files[..1].to_vec())
+        .await?;
+    assert_eq!(store.with_store(|s| s.verify())?, 2);
+    keep.confirm(&a.service, site, c.id(), files).await?;
+    assert_eq!(store.with_store(|s| s.verify())?, 0);
+    assert!(store.with_store(|s| s.sealed_archives(site))?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn two_named_holders_start_together_stop_and_share_both_sealed_files() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    let c = Peer::new(&net, &lookup).await;
+    let holders = [a.id(), b.id(), c.id()];
+    let a = with_holders(a, &holders, &net, &lookup).await?;
+    let b = with_holders(b, &holders, &net, &lookup).await?;
+    let c = with_holders(c, &holders, &net, &lookup).await?;
+    let first = a.attach()?;
+    let second = b.attach()?;
+    let third = c.attach()?;
+    let site = "example.com";
+    let check = async {
+        let ka = a.service.keep.as_ref().unwrap();
+        let kb = b.service.keep.as_ref().unwrap();
+        let pa = ka.may_write(&a.service, site, a.id(), None)?;
+        let pb = kb.may_write(&b.service, site, b.id(), None)?;
+        let one = prepare_capture(&first, "https://example.com/one", 1);
+        let two = prepare_capture(&second, "https://example.com/two", 2);
+        let (left, right) = tokio::join!(
+            ka.write(&a.service, &one, 4096),
+            kb.write(&b.service, &two, 4096)
+        );
+        for result in [left, right] {
+            assert!(
+                result
+                    .unwrap_err()
+                    .to_string()
+                    .contains("another peer is collecting")
+            );
+        }
+        drop((pa, pb));
+        for (store, keep) in [(&first, ka), (&second, kb)] {
+            assert_eq!(store.with_store(|s| s.verify())?, 1);
+            store.with_store(|s| s.seal())?;
+            keep.changed();
+        }
+        timeout(Duration::from_secs(10), async {
+            loop {
+                if [&first, &second, &third]
+                    .iter()
+                    .all(|store| store.with_store(|s| s.sealed_archives(site)).unwrap().len() == 2)
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await?;
+        let expected = first.with_store(|s| s.sealed_archives(site))?;
+        for store in [&first, &second, &third] {
+            assert_eq!(store.with_store(|s| s.sealed_archives(site))?, expected);
+            assert_eq!(store.with_store(|s| s.verify())?, 2);
+            let ids: std::collections::BTreeSet<_> = store
+                .with_store(|s| s.captures(&Part::whole_site(site)))?
+                .into_iter()
+                .map(|r| r.capture_id)
+                .collect();
+            assert_eq!(ids, [one.id(), two.id()].into());
+        }
+        Ok::<_, anyhow::Error>(())
+    };
+    tokio::select! { _=a.service.run(Default::default)=>unreachable!(),_=b.service.run(Default::default)=>unreachable!(), result=check=>result }
 }
