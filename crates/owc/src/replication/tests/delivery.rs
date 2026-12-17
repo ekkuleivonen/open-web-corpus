@@ -1472,21 +1472,33 @@ async fn a_recommendation_reaches_only_the_ranked_holder_missing_from_address_lo
 }
 
 #[tokio::test]
-async fn a_missed_seal_waits_for_a_neighbour_when_nothing_else_changes() -> Result<()> {
+async fn the_slow_round_repairs_a_missed_seal_without_a_neighbour_change() -> Result<()> {
+    missed_seal(true).await
+}
+
+#[tokio::test]
+async fn the_slow_round_skips_a_displaced_peer() -> Result<()> {
+    missed_seal(false).await
+}
+
+async fn missed_seal(held: bool) -> Result<()> {
     let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
     let neighbour = Peer::new(&net, &lookup).await;
     let holder = Peer::new(&net, &lookup).await;
-    let displaced = Peer::new(&net, &lookup).await;
-    let holders = [holder.id()];
+    let sender = Peer::new(&net, &lookup).await;
+    let mut holders = vec![holder.id()];
+    if held {
+        holders.push(sender.id());
+    }
     let holder = with_board(holder, &holders, &net, &lookup).await?;
-    let displaced = with_board(displaced, &holders, &net, &lookup).await?;
-    let source = displaced.attach()?;
+    let sender = with_board(sender, &holders, &net, &lookup).await?;
+    let source = sender.attach()?;
     let target = holder.attach()?;
     let capture = prepare_capture(&source, TERMS, 1);
     source.with_store(|s| s.archive_group(&[capture]))?;
     source.with_store(|s| s.seal())?;
-    let service = &displaced.service;
+    let service = &sender.service;
     set_contribution(service, neighbour.id(), ARCHIVE, 1 << 30);
     lookup.remove_endpoint_info(holder.id());
     let check = async {
@@ -1498,8 +1510,20 @@ async fn a_missed_seal_waits_for_a_neighbour_when_nothing_else_changes() -> Resu
         .await?;
         lookup.add_endpoint_info(holder.service.endpoint.addr());
         tokio::time::pause();
-        tokio::time::advance(Duration::from_secs(3600)).await;
+        tokio::time::advance(Duration::from_secs(10)).await;
         tokio::time::resume();
+        if held {
+            timeout(Duration::from_secs(5), async {
+                while !target.with_store(|s| s.has_site("example.com")) {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await?;
+            assert_eq!(source.with_store(|s| s.verify())?, 1);
+            assert_eq!(target.with_store(|s| s.verify())?, 1);
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
         assert_eq!(source.with_store(|s| s.verify())?, 1);
         assert_eq!(target.with_store(|s| s.verify())?, 0);
         set_contribution(service, holder.id(), ARCHIVE, 1 << 30);
@@ -1514,4 +1538,65 @@ async fn a_missed_seal_waits_for_a_neighbour_when_nothing_else_changes() -> Resu
         Ok(())
     };
     tokio::select! { _ = service.run(Default::default) => unreachable!(), result = check => result }
+}
+
+#[tokio::test]
+async fn the_slow_round_spaces_open_files_even_after_a_long_pause() -> Result<()> {
+    quiet_open_files(true).await
+}
+
+#[tokio::test]
+async fn without_the_ranking_the_slow_round_never_offers_open_files() -> Result<()> {
+    quiet_open_files(false).await
+}
+
+async fn quiet_open_files(ranking: bool) -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    let holders = [a.id(), b.id()];
+    let a = if ranking {
+        with_board(a, &holders, &net, &lookup).await?
+    } else {
+        a
+    };
+    let b = with_board(b, &holders, &net, &lookup).await?;
+    let source = a.attach()?;
+    let copy = b.attach()?;
+    let run = a.service.run(Default::default);
+    tokio::pin!(run);
+    assert!(futures::poll!(&mut run).is_pending());
+    for i in 0..12 {
+        let capture = prepare_capture(&source, &format!("https://site{i:02}.com/"), i);
+        source.with_store(|s| s.archive_group(&[capture]))?;
+    }
+    let check = async {
+        for (count, seconds) in [(1, 3600), (2, 10)] {
+            tokio::time::pause();
+            tokio::time::advance(Duration::from_secs(seconds)).await;
+            tokio::time::resume();
+            if !ranking {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                assert!(copy.with_store(|s| s.parts().is_empty()));
+                return Ok(());
+            }
+            timeout(Duration::from_secs(5), async {
+                while copy.with_store(|s| s.parts().len()) < count {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await?;
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            assert_eq!(copy.with_store(|s| s.parts().len()), count);
+            let site = format!("site{:02}.com", count - 1);
+            assert!(copy.with_store(|s| s.following(&site)));
+            assert_eq!(
+                copy.with_store(|s| s.open_archive(&site)),
+                source.with_store(|s| s.open_archive(&site))
+            );
+        }
+        Ok(())
+    };
+    tokio::select! { _ = run => unreachable!(), result = check => result }
 }
