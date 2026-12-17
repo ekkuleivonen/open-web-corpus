@@ -113,8 +113,7 @@ def sample(world, result, pages, holders):
 
     def observe():
         records = world.copies()
-        ready = [r for r in records.values() if (set(holders) <= set(r['peers']) if holders
-                                               else len(r['peers']) >= min(3, len(world.peers)))]
+        ready = [r for r in records.values() if world.kept(r, holders)]
         if ready and len(world.peers) >= 3:
             metrics.setdefault('first_three_observed_seconds', time.monotonic() - started)
         return records, ready

@@ -156,10 +156,10 @@ class ComparisonWorld(World):
                                                   f'{DATA}/network.json'))['peer'])
 
     def placement(self, way, ids, pages):
-        holders = []
+        holders = {}
         if way == 'holders':
-            holders = self.others[:3] or [self.writer]
-            pieces = {urlsplit(url).hostname: [ids[p] for p in holders] for url in pages}
+            holders = {urlsplit(url).hostname: self.others[:3] or [self.writer] for url in pages}
+            pieces = {site: [ids[p] for p in peers] for site, peers in holders.items()}
             self.each(lambda p: self.write(p, f'{DATA}/holders.json', json.dumps(pieces)))
         self.start()
         status = self.status_of(self.writer)
@@ -168,6 +168,12 @@ class ComparisonWorld(World):
         if (status['archives'] is None) != bool(holders):
             raise ValueError('The peer did not start with the requested placement')
         return holders
+
+    def kept(self, record, holders):
+        if not holders:
+            return len(record['peers']) >= min(3, len(self.peers))
+        site = urlsplit(record['url']).hostname
+        return bool(holders.get(site)) and set(holders[site]) <= set(record['peers'])
 
     def status_of(self, peer):
         return json.loads(self.owc(peer, 'status', '--json'))['peer']

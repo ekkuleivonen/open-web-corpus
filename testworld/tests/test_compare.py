@@ -128,3 +128,14 @@ class Comparison(unittest.TestCase):
             compare('keep', ways, 'test', Path(path) / 'keep', releases, False)
             self.assertEqual([(c.args[1]['way'], c.args[5]) for c in attempt.call_args_list],
                              [(way, i) for i in range(1, 6) for way in ways])
+
+    def test_three_copies_on_another_sites_holders_do_not_count(self):
+        from testworld.comparison import ComparisonWorld, SCENARIOS
+
+        world = ComparisonWorld(SCENARIOS['cross'], 'test', '/tmp/owc')
+        holders = {'status.test': world.peers[:3], 'other.test': world.peers[1:4]}
+        record = {'url': 'http://other.test/landing', 'peers': world.peers[:3]}
+        self.assertTrue(world.kept(record, {}))
+        self.assertFalse(world.kept(record, holders))
+        record['peers'] = world.peers[1:4]
+        self.assertTrue(world.kept(record, holders))
