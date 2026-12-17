@@ -151,9 +151,7 @@ where
     let replication = Arc::clone(&discovery.replication);
     store.measure_resources(move || replication.resources());
     let replication = Arc::clone(&discovery.replication);
-    let following = discovery.follows_pieces();
-    store.on_deadline(move |when, followed, open, sealed| {
-        let when = when.into_iter().chain(followed.filter(|_| following)).min();
+    store.on_deadline(discovery.follows_pieces(), move |when, open, sealed| {
         deadline.send_replace(when);
         if replication.open.swap(open, Ordering::Relaxed) > open {
             replication.archive_sealed(sealed);

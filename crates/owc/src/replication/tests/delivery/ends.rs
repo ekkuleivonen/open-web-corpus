@@ -20,6 +20,7 @@ async fn ends(split: bool) -> Result<()> {
     let c = Peer::new(&net, &lookup).await;
     let late = Peer::new(&net, &lookup).await;
     let all = [a.id(), b.id(), c.id(), late.id()];
+    late.router.shutdown().await?;
     let left = [a.id(), c.id()];
     let right = [b.id()];
     let group = if split { &left[..] } else { &all[..3] };
@@ -48,6 +49,10 @@ async fn ends(split: bool) -> Result<()> {
         pair.0.with_store(|s| s.follow(site, file, 0, &bytes))?;
         stores.push(pair);
     }
+    let extra = prepare_capture(&original, "https://example.com/extra", 4);
+    original.with_store(|s| s.archive_group(&[extra]))?;
+    drop(original);
+    source.router.shutdown().await?;
     c.service.seal_followed_due().await?;
     a.service.seal_followed_due().await?;
     b.service.seal_followed_due().await?;
@@ -91,8 +96,8 @@ async fn ends(split: bool) -> Result<()> {
             [vec![Value::Integer(3)]]
         );
     }
-    let extra = prepare_capture(&original, "https://example.com/extra", 4);
-    original.with_store(|s| s.archive_group(&[extra]))?;
+    let source = source.restart(&net, &lookup).await;
+    let original = source.attach()?;
     original.with_store(|s| s.seal())?;
     let returned = files(&original)[0];
     for (p, (store, _)) in peers.iter().zip(&stores) {

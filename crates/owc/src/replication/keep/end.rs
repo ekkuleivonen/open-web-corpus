@@ -4,10 +4,10 @@ use futures::TryStreamExt;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
 impl Replication {
-    fn copies(&self, peer: EndpointId, site: &str) -> Result<Holders> {
+    fn check_holders(&self, peer: EndpointId, site: &str) -> Result<()> {
         let holders = self.keep.as_ref().context("not following")?.holders(site);
         ensure!(holders.contains(&peer) && holders.contains(&self.endpoint.id()));
-        Ok(holders)
+        Ok(())
     }
 
     pub(in crate::replication) fn archive_length(
@@ -16,7 +16,7 @@ impl Replication {
         site: &str,
         id: u64,
     ) -> Result<Reply> {
-        self.copies(peer, site)?;
+        self.check_holders(peer, site)?;
         self.archive_writer()?.with_store(|s| {
             if let Some(file) = s.open_archive(site).filter(|f| f.id == id) {
                 return Ok(Reply::Length(file.end));
@@ -50,11 +50,7 @@ impl Replication {
             .await
     }
 
-    pub(in crate::replication) async fn longest(
-        &self,
-        site: &str,
-        file: ArchiveFile,
-    ) -> io::Result<()> {
+    async fn longest(&self, site: &str, file: ArchiveFile) -> io::Result<()> {
         let keep = self.keep.as_ref().unwrap();
         let others = keep
             .holders(site)
@@ -125,7 +121,7 @@ impl Replication {
         let request = Session::End(site.into(), from.id, from.end, decide);
         let (_conn, mut rx) = self.begin(self.address(id).await, &request).await?;
         let mut header = [0; 40];
-        timeout(TRANSFER, rx.read_exact(&mut header)).await??;
+        timeout(HANDSHAKE, rx.read_exact(&mut header)).await??;
         let end = u64::from_le_bytes(header[..8].try_into()?);
         ensure!((from.end..=MAX_FILE).contains(&end));
         let n = end - from.end;
@@ -142,6 +138,7 @@ impl Replication {
             end,
             hash: header[8..].try_into()?,
         };
+        ensure!(space.fits_capture(&self.dir, ARCHIVE) && space.fits_capture(&self.dir, INDEX));
         self.finish_end(site, from, file, bytes).await?;
         space.commit(n);
         Ok(())
@@ -156,7 +153,7 @@ impl Replication {
         offset: u64,
         decide: bool,
     ) -> Result<()> {
-        self.copies(conn.remote_id(), &site)?;
+        self.check_holders(conn.remote_id(), &site)?;
         let store = self.archive_writer()?;
         if decide
             && let Some((_, file)) = store
@@ -188,7 +185,7 @@ impl Replication {
         let mut tail = input.take(file.end - offset);
         timeout(TRANSFER, tokio::io::copy(&mut tail, &mut tx)).await??;
         tx.finish()?;
-        timeout(HANDSHAKE,tx.stopped()).await??;
+        timeout(HANDSHAKE, tx.stopped()).await??;
         Ok(())
     }
 }

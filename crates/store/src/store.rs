@@ -206,8 +206,7 @@ struct PartState {
     writable: bool,
 }
 
-type ArchiveDeadline =
-    Box<dyn Fn(Option<SystemTime>, Option<SystemTime>, u64, Option<&str>) + Send>;
+type ArchiveDeadline = Box<dyn Fn(Option<SystemTime>, u64, Option<&str>) + Send>;
 
 #[derive(Default)]
 struct Group {
@@ -230,7 +229,7 @@ pub struct Store {
     policy: ArchivePolicy,
     writers: BTreeMap<u64, Writer>,
     pieces: BTreeMap<String, u64>,
-    deadline: Option<ArchiveDeadline>,
+    deadline: Option<(bool, ArchiveDeadline)>,
     changed: Option<Sender<()>>,
     publications: Option<Arc<crate::Readers>>,
     parts: BTreeMap<Part, PartState>,
@@ -453,22 +452,19 @@ impl Store {
 
     pub fn on_deadline(
         &mut self,
-        tell: impl Fn(Option<SystemTime>, Option<SystemTime>, u64, Option<&str>) + Send + 'static,
+        include_followed: bool,
+        tell: impl Fn(Option<SystemTime>, u64, Option<&str>) + Send + 'static,
     ) {
-        self.deadline = Some(Box::new(tell));
+        self.deadline = Some((include_followed, Box::new(tell)));
         self.notify_deadline(None);
     }
 
     fn notify_deadline(&self, sealed: Option<&str>) {
-        if let Some(tell) = &self.deadline {
+        if let Some((include_followed, tell)) = &self.deadline {
             tell(
                 self.writers
                     .values()
-                    .find(|w| !w.following())
-                    .map(|w| w.deadline),
-                self.writers
-                    .values()
-                    .find(|w| w.following())
+                    .find(|w| *include_followed || !w.following())
                     .map(|w| w.deadline),
                 self.writers.len() as u64,
                 sealed,

@@ -688,7 +688,7 @@ impl Replication {
                 }
                 tx.write_all(&end).await?;
                 tx.finish()?;
-                timeout(HANDSHAKE, tx.stopped()).await??;
+                let _ = timeout(HANDSHAKE, tx.stopped()).await;
                 keep.confirm(self, &site, conn.remote_id(), files).await?;
                 return Ok(());
             }
