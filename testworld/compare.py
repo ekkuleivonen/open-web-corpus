@@ -10,8 +10,8 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from datetime import datetime, timezone
 
-from .comparison import ComparisonWorld, SCENARIOS, unavailable
-from .world import FOLDER, IMAGE, checked, prepare, run
+from .comparison import ComparisonWorld, SCENARIOS, mount, release, unavailable
+from .world import FOLDER, IMAGE, checked, run
 
 COUNT = "SELECT count(*) FROM captures WHERE site='sample.test'"
 QUESTIONS = {
@@ -64,6 +64,18 @@ def ask(world, result):
         raise ValueError(result['answer']['outcome'] + ': ' + output)
 
 
+def site_load(requests, result):
+    metrics = result['metrics']
+    seconds = metrics['crawl_seconds']
+    counts = Counter(r['host'] for r in requests)
+    result['sites'] = {host: {'requests': n, 'requests_per_second': n / seconds} for host, n in counts.items()}
+    metrics['requests_per_second'] = len(requests) / seconds
+    metrics['busiest_site_requests_per_second'] = max(counts.values(), default=0) / seconds
+    if requests:
+        result['mean_body_bytes'] = statistics.mean(r['bytes_sent'] for r in requests)
+    result['fetch_addresses'] = sorted({r['client'].rsplit(':', 1)[0] for r in requests})
+
+
 def sample(world, result, pages, holders):
     metrics = result['metrics']
     expected = Counter([next(iter(pages))] * world.scenario.pages) if world.scenario.load == 'history' else Counter(pages.keys())
@@ -93,11 +105,14 @@ def sample(world, result, pages, holders):
             if observe()[1]:
                 break
             time.sleep(0.5)
-        metrics['crawl_seconds'] = crawl.result()
+        try:
+            metrics['crawl_seconds'] = crawl.result()
+        except Exception:
+            metrics['crawl_seconds'] = time.monotonic() - started
+            site_load(world.requests(), result)
+            raise
     metrics['captures_per_second'] = world.scenario.pages / metrics['crawl_seconds']
-    requests = world.requests()
-    result['mean_body_bytes'] = statistics.mean(r['bytes_sent'] for r in requests)
-    result['fetch_addresses'] = sorted({r['client'].rsplit(':', 1)[0] for r in requests})
+    site_load(world.requests(), result)
     if world.scenario.load == 'fetch' and len(result['fetch_addresses']) < 2:
         raise ValueError('Only one fetcher reached the site')
     deadline = time.monotonic() + 120
@@ -199,8 +214,8 @@ def summary(runs):
 def main():
     name = os.getenv('SCENARIO') or 'count'
     way = os.getenv('WAY') or 'main'
-    if name not in SCENARIOS or way not in ('main', 'holders'):
-        sys.exit('Choose WAY=main or holders and SCENARIO=' + ', '.join(SCENARIOS))
+    if name not in SCENARIOS or way not in ('origin-main', 'main', 'holders'):
+        sys.exit('Choose WAY=origin-main, main or holders and SCENARIO=' + ', '.join(SCENARIOS))
     scenario = SCENARIOS[name]
     group = checked(os.getenv('WORLD') or 'compare')
     tag = f'{group}-{name}-{way}-{uuid.uuid4().hex[:8]}'
@@ -208,7 +223,7 @@ def main():
     folder.mkdir(parents=True)
     output = folder / 'result.json'
     report = {'scenario': name, **asdict(scenario), 'way': way, 'runs': [],
-              'limits': {'copies': 3, 'seal_age_seconds': 8, 'per_fetcher_requests_per_site_per_second': 1},
+              'limits': {'copies': 3, 'seal_age_seconds': 8, 'pace': 'shipped settings; no harness throttle'},
               'calculated': ['rates', 'mean_body_bytes', 'median', 'worst'],
               'copy_time': 'from crawl start until observed in WARCs, not disk confirmation',
               'traffic': 'eth0 counters include background traffic; SQL bytes exclude lookups and transport'}
@@ -219,17 +234,18 @@ def main():
         output.write_text(json.dumps(report, indent=2))
         print('SKIPPED:', reason)
         return
+    print('Requests and captures per second use the same crawl interval. One host per site.')
     print('Calculated rates; copy times from crawl start until observed, not disk confirmations.')
-    print('Site limit: at most one request per second per fetcher. Requested captures:', scenario.pages)
+    print('Shipped pace (currently at most one request per second per fetcher per site). Crawl limit:', scenario.pages)
     if scenario.question:
         print('Connections per question unavailable. Interface bytes include other traffic.')
-    target = prepare(True)
-    report['release_sha256'] = run('docker', 'run', '--rm', '--volume', f'{target}:/target:ro',
+    target = release(way, report)
+    report['release_sha256'] = run('docker', 'run', '--rm', '--volume', mount(target),
                                    IMAGE, 'sha256sum', '/target/release/owc').split()[0]
     for i in range(1, 6):
         result = {'started': datetime.now(timezone.utc).isoformat(), 'load_average': os.getloadavg(), 'metrics': {}}
         report['runs'].append(result)
-        world = ComparisonWorld(scenario, group)
+        world = ComparisonWorld(scenario, group, target)
         with (folder / f'{i}.log').open('w') as log, contextlib.redirect_stdout(log), contextlib.redirect_stderr(log):
             try:
                 world.up(tag)

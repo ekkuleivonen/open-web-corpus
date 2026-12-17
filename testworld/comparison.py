@@ -1,5 +1,6 @@
 import json
 import os
+from pathlib import Path
 import subprocess
 import tempfile
 import time
@@ -7,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
-from .world import FOLDER, IMAGE, ROOT, TARGET_VOLUME, World, checked, run
+from .world import FOLDER, IMAGE, ROOT, TARGET_VOLUME, World, build_image, build_owc, check_docker, checked, run
 
 DATA = '/root/.local/share/owc/peer'
 
@@ -41,16 +42,54 @@ def unavailable(scenario, way):
     if way == 'holders':
         if scenario.question:
             return 'Asking a holder is not built yet.'
+        if scenario.load == 'cross':
+            return 'The frontier cannot yet pass a link to another site’s keeper.'
         if scenario.load == 'fetch':
             return 'Other peers fetching for the writer is not built yet.'
         if scenario.network in ('join', 'restart'):
             return 'The ranking cannot yet reassign a site when a peer joins or leaves.'
 
 
-class ComparisonWorld(World):
-    release = True
+def release(way, report):
+    check_docker()
+    build_image()
+    binary = os.getenv('OWC_BIN')
+    if way == 'origin-main':
+        if binary:
+            raise ValueError('WAY=origin-main always builds origin/main. Use WAY=main for a supplied binary.')
+        revision = run('git', 'rev-parse', '--verify', 'origin/main^{commit}').strip()
+        report['revision'] = revision
+        target = FOLDER / '_main'
+        with tempfile.TemporaryDirectory() as source:
+            archive = Path(source) / 'source.tar'
+            run('git', 'archive', '-o', archive, revision)
+            run('tar', '-xf', archive, '-C', source)
+            run('cargo', 'build', '--release', '--locked', '--bin', 'owc', '--target-dir', target,
+                cwd=source, shown=True)
+        binary = target / 'release' / 'owc'
+    elif binary:
+        binary = Path(binary).resolve(strict=True)
+        if not binary.is_file() or 'debug' in binary.parts:
+            raise ValueError('OWC_BIN must name a release executable')
+        report['supplied_release'] = str(binary)
+    else:
+        report['revision'] = run('git', 'rev-parse', 'HEAD').strip()
+        target = build_owc(release=True)
+        if target == TARGET_VOLUME:
+            return target
+        binary = Path(target) / 'release' / 'owc'
+    return str(binary)
 
-    def __init__(self, scenario, group):
+
+def mount(target):
+    if target == TARGET_VOLUME:
+        return f'{target}:/target:ro'
+    return f'{target}:/target/release/owc:ro'
+
+
+class ComparisonWorld(World):
+    def __init__(self, scenario, group, target):
+        self.target = target
         self.scenario = scenario
         home = scenario.peers - 1 if scenario.network == 'home' else 0
         super().__init__(peers=home, open_peers=scenario.peers - home,
@@ -73,8 +112,7 @@ class ComparisonWorld(World):
         for i, peer in enumerate(self.peers):
             service = services[peer]
             service['environment'] = {'PATH': '/target/release:/usr/bin:/bin'}
-            if target != TARGET_VOLUME:
-                service['volumes'] = [f'{target}/release:/target/release:ro']
+            service['volumes'] = [mount(target)]
             service['volumes'].append(f'{ROOT}/testworld/copies.py:/opt/copies.py:ro')
             service['mem_limit'] = '768m'
             if self.scenario.network == 'unequal':
@@ -119,7 +157,7 @@ class ComparisonWorld(World):
                                                   f'{DATA}/network.json'))['peer'])
 
     def placement(self, way, ids, pages):
-        if way == 'main':
+        if way != 'holders':
             return []
         holders = self.others[:3] or [self.writer]
         pieces = {urlsplit(url).hostname: [ids[p] for p in holders] for url in pages}

@@ -91,7 +91,7 @@ def build_image():
     run("docker", "build", "--quiet", "--tag", IMAGE, ROOT / "testworld" / "image")
 
 
-def build_owc(release):
+def build_owc(release=False):
     flags = ["--release"] if release else []
     how = os.environ.get("BUILD") or ("host" if platform.system() == "Linux" else "container")
     if how == "host":
@@ -116,15 +116,16 @@ def build_owc(release):
     return str(target)
 
 
-prepared = {}
+prepared_target = None
 
 
-def prepare(release=False):
-    if release not in prepared:
+def prepare():
+    global prepared_target
+    if prepared_target is None:
         check_docker()
         build_image()
-        prepared[release] = build_owc(release)
-    return prepared[release]
+        prepared_target = build_owc()
+    return prepared_target
 
 
 def checked(name):
@@ -162,7 +163,7 @@ def free_number(router_count=1, numbers=range(60)):
 
 
 class World:
-    release = False
+    target = None
 
     def __init__(self, peers=1, open_peers=0, router="closed", routers=None, auto_start=True):
         modes = [router] if routers is None else list(routers)
@@ -341,7 +342,7 @@ class World:
 
     def up(self, name="default", numbers=range(60)):
         self.name = checked(name)
-        target = prepare(self.release)
+        target = self.target or prepare()
         self.down()
         self.number = free_number(len(self.routers), numbers)
         self.folder.mkdir(parents=True)

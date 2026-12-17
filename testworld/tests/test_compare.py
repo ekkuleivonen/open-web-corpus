@@ -33,7 +33,7 @@ class Comparison(unittest.TestCase):
     def test_unbuilt_work_cannot_fall_through_to_main_or_local_sql(self):
         from testworld.comparison import SCENARIOS, unavailable
 
-        for name in ('count', 'fetch', 'down', 'live', 'join', 'change'):
+        for name in ('count', 'fetch', 'down', 'live', 'join', 'change', 'cross'):
             self.assertTrue(unavailable(SCENARIOS[name], 'holders'))
             self.assertIsNone(unavailable(SCENARIOS[name], 'main'))
         self.assertIsNone(unavailable(SCENARIOS['keep'], 'holders'))
@@ -55,3 +55,13 @@ class Comparison(unittest.TestCase):
         with patch('testworld.world.run', side_effect=['net', '30.77.2.0/24']):
             with self.assertRaisesRegex(Missing, 'busy'):
                 free_number(numbers=[2])
+
+    def test_site_load_includes_repeated_requests_but_not_other_sites(self):
+        from testworld.compare import site_load
+
+        result = {'metrics': {'crawl_seconds': 2}}
+        requests = [{'host': host, 'client': 'a:80', 'bytes_sent': 3} for host in ['a', 'b', 'a']]
+        site_load(requests, result)
+        self.assertEqual(result['metrics']['requests_per_second'], 1.5)
+        self.assertEqual(result['metrics']['busiest_site_requests_per_second'], 1)
+        self.assertEqual(result['sites']['b']['requests_per_second'], 0.5)
