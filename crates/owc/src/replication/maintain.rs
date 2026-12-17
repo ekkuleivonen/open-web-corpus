@@ -82,6 +82,9 @@ impl Replication {
     }
 
     pub async fn run(&self, contributions: impl Fn() -> Contributions) {
+        if let Some(keep) = &self.keep {
+            return keep.run(self).await;
+        }
         tokio::join!(
             self.protect(&contributions),
             self.share_parsed(),

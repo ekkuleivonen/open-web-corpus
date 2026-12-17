@@ -866,3 +866,55 @@ fn a_local_write_after_restart_cannot_hide_a_later_dated_remote_original_from_re
     assert_eq!(store.receive("example.com", &remote).unwrap(), 0);
     assert_eq!(store.verify().unwrap(), 2);
 }
+
+#[test]
+fn a_holder_resumes_at_its_checkpoint_and_checks_the_file_before_sealing() {
+    let a = test_peer::folder().unwrap();
+    let b = test_peer::folder().unwrap();
+    let mut writer = Store::open(a.path()).unwrap();
+    let mut holder = Store::open(b.path()).unwrap();
+    let site = "example.com";
+    record_pages(&mut writer, &[("/one", 1), ("/two", 2)]);
+    let first = writer.open_archive(site).unwrap();
+    let bytes = fs::read(open_warc(a.path()).unwrap()).unwrap();
+    holder.follow(site, first, 0, &bytes).unwrap();
+    let path = open_warc(b.path()).unwrap();
+    drop(holder);
+    use std::io::Write;
+    fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap()
+        .write_all(b"interrupted")
+        .unwrap();
+    let mut holder = Store::open_with(
+        b.path(),
+        ArchivePolicy {
+            max_age: Duration::ZERO,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(holder.open_archive(site), Some(first));
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    record_pages(&mut writer, &[("/three", 1)]);
+    let end = writer.open_archive(site).unwrap();
+    let sealed = writer.seal().unwrap().unwrap();
+    let bytes = fs::read(&sealed).unwrap();
+    let tail = &bytes[first.end as usize..];
+    assert!(holder.follow(site, end, 0, tail).is_err());
+    let mut wrong = end;
+    wrong.hash[0] ^= 1;
+    assert!(holder.follow(site, wrong, first.end, tail).is_err());
+    assert_eq!(holder.open_archive(site), Some(first));
+    holder.follow(site, end, first.end, tail).unwrap();
+    let mut damaged = bytes.clone();
+    damaged[1] ^= 1;
+    fs::write(&path, damaged).unwrap();
+    assert!(holder.seal_followed(site, end).is_err());
+    fs::write(&path, &bytes).unwrap();
+    let copy = holder.seal_followed(site, end).unwrap();
+    assert_eq!(sealed.file_name(), copy.file_name());
+    assert_eq!(fs::read(copy).unwrap(), bytes);
+    assert_eq!(holder.verify().unwrap(), 3);
+}

@@ -5,6 +5,7 @@ mod disk;
 pub(crate) mod fleet;
 pub(crate) mod health;
 mod index;
+mod keep;
 mod live;
 mod maintain;
 pub(crate) mod management;
@@ -45,6 +46,7 @@ use protocol::{Reply, Request, Session};
 
 pub(crate) const ARCHIVE: &str = "storage:archive";
 const INDEX: &str = "storage:index";
+const LIVE_BYTES: usize = 128 << 20;
 const INDEX_COPIES: usize = 2;
 
 type Servers = BTreeMap<EndpointId, EndpointAddr>;
@@ -86,6 +88,7 @@ struct History {
 }
 
 pub(crate) struct Replication {
+    keep: Option<keep::Keep>,
     dir: PathBuf,
     endpoint: Endpoint,
     requests: protocol::Requests,
@@ -183,6 +186,7 @@ impl Replication {
             board_changed: Notify::new(),
             report_changed: Notify::new(),
             peer_report_posted: Notify::new(),
+            keep: keep::Keep::read(dir)?,
             requests: protocol::Requests::new(
                 &endpoint,
                 fleets.clone(),
@@ -222,7 +226,7 @@ impl Replication {
             write: Arc::default(),
             live_write: Arc::default(),
             repair_write: tokio::sync::Mutex::new(()),
-            live_bytes: Arc::new(Semaphore::new(128 << 20)),
+            live_bytes: Arc::new(Semaphore::new(LIVE_BYTES)),
             database: Arc::default(),
             receipts: Mutex::default(),
             used: Arc::new(AtomicU64::new(disk::stored(dir)?)),
@@ -280,6 +284,10 @@ impl Replication {
     }
 
     pub fn new_segment(&self) {
+        if let Some(keep) = &self.keep {
+            keep.changed();
+            return;
+        }
         let mut progress = self.progress.lock().unwrap();
         self.generation.fetch_add(1, Ordering::Relaxed);
         if let Some(count) = &mut progress.count {

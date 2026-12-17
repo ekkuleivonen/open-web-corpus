@@ -175,7 +175,8 @@ impl Fetchers for Team {
         self.paused = false;
         let mut load = service.load.lock().unwrap();
         load.waiting.remove(&self.id);
-        if wanted == 0
+        if service.keep.is_some()
+            || wanted == 0
             || service
                 .neighbours
                 .lock()
