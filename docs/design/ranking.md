@@ -908,7 +908,7 @@ Settled on 17 December 2026 from a study of how established crawlers split and p
 - **A fetcher borrows one address at a time,** and returns the signed capture and the links it found. An address is lent for two minutes, as on `main`.
 - **One request to a site at a time, at least a second apart,** with the backing off that `main` already does when a site slows down or says to wait. On `main` every fetching peer keeps that gap by itself, so ten peers put ten times the load on a site.
 - **A link to another site is handed over with one credit from the want’s budget, and goes one step.** Budget is taken off before it is handed over, so it is never spent twice.
-- **A keeper that takes over starts with a pause,** long enough for anything the last keeper lent out to come back.
+- **A peer lends addresses for a site only if it has been that site’s keeper, by its own board, for the whole of the last two minutes.** Two minutes is how long an address is lent, so anything the last keeper lent out has come back or run out by then. A keeper that stays keeper is not delayed when other peers join or leave. A peer that has just started waits two minutes before lending for any site.
 
 Left for later: freshness, a standby that follows the keeper’s queue, a log of wants, a pace for each host inside a site, and robots rules. `main` does not read robots rules today, so the first build is run against test sites only.
 
