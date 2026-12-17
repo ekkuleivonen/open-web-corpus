@@ -21,7 +21,7 @@ use crate::{contribution, discovery::Discovery};
 
 const COUNTER: &str = "peer-report-counter.json";
 const MAX_PERIOD: u64 = 6 * 3600;
-const COMPARISON: Duration = Duration::from_secs(30);
+const COMPARISON: Duration = Duration::from_secs(2);
 const LIMIT: usize = 1024;
 const BATCH: usize = 32;
 const MAX_BATCHES: usize = 4;
