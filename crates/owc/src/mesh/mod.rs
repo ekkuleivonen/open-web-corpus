@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -105,6 +105,9 @@ pub struct Mesh {
     pub(crate) sync_notify: Notify,
     pub(crate) sync_running: AtomicBool,
     pub(crate) sync_dirty: AtomicBool,
+    pub(crate) query_rpcs_handled: AtomicU64,
+    pub(crate) alpn_rpcs_handled: AtomicU64,
+    pub(crate) gossip_msgs_received: AtomicU64,
     pub(crate) shutdown_tx: watch::Sender<bool>,
 }
 
@@ -249,6 +252,9 @@ impl Mesh {
             sync_notify: Notify::new(),
             sync_running: AtomicBool::new(false),
             sync_dirty: AtomicBool::new(false),
+            query_rpcs_handled: AtomicU64::new(0),
+            alpn_rpcs_handled: AtomicU64::new(0),
+            gossip_msgs_received: AtomicU64::new(0),
             shutdown_tx,
         });
         admission.attach(&mesh);
@@ -262,6 +268,34 @@ impl Mesh {
 
     pub fn peer_id(&self) -> EndpointId {
         self.endpoint.id()
+    }
+
+    pub fn endpoint(&self) -> &Endpoint {
+        &self.endpoint
+    }
+
+    pub fn catalog_summary_hash(&self) -> std::io::Result<[u8; 32]> {
+        self.catalog.lock().unwrap().summary_hash()
+    }
+
+    pub fn catalog_packs(&self) -> std::io::Result<Vec<owc_pack::PackManifest>> {
+        self.catalog.lock().unwrap().packs_for(None, None, None)
+    }
+
+    pub fn has_pack_index(&self, pack_id: Hash) -> bool {
+        self.pack_index.has_index(pack_id)
+    }
+
+    pub fn query_rpcs_handled(&self) -> u64 {
+        self.query_rpcs_handled.load(Ordering::Relaxed)
+    }
+
+    pub fn alpn_rpcs_handled(&self) -> u64 {
+        self.alpn_rpcs_handled.load(Ordering::Relaxed)
+    }
+
+    pub fn gossip_msgs_received(&self) -> u64 {
+        self.gossip_msgs_received.load(Ordering::Relaxed)
     }
 
     pub fn invite(&self) -> String {
@@ -383,7 +417,7 @@ impl Mesh {
         Ok(())
     }
 
-    pub(crate) fn active_peers(&self) -> std::io::Result<Vec<PeerRecord>> {
+    pub fn active_peers(&self) -> std::io::Result<Vec<PeerRecord>> {
         let mut peers = self
             .catalog
             .lock()
@@ -393,7 +427,7 @@ impl Mesh {
         Ok(peers)
     }
 
-    pub(crate) async fn has_local_pack(&self, pack_id: Hash) -> bool {
+    pub async fn has_local_pack(&self, pack_id: Hash) -> bool {
         self.blobs
             .tags()
             .get(pack_tag(pack_id))
@@ -404,7 +438,7 @@ impl Mesh {
             && self.blobs.blobs().has(pack_id).await.unwrap_or(false)
     }
 
-    pub(crate) async fn local_pack_ids(&self) -> HashSet<Hash> {
+    pub async fn local_pack_ids(&self) -> HashSet<Hash> {
         let mut out = HashSet::new();
         let Ok(stream) = self.blobs.tags().list_prefix(b"owc:pack:").await else {
             return out;
@@ -447,6 +481,7 @@ impl Mesh {
                 .authenticate(&conn, send, recv, &self.network.membership_key()),
         )
         .await??;
+        self.alpn_rpcs_handled.fetch_add(1, Ordering::Relaxed);
         let reply = match timeout(ttl, read_msg::<RpcRequest>(recv, MAX_REQ_BYTES)).await?? {
             RpcRequest::CatalogSummary { hash, fleet_hash } => {
                 self.handle_catalog_summary(*hash, *fleet_hash, send, recv)

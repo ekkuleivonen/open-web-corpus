@@ -130,7 +130,7 @@ impl Network {
         blake3::Hash::from(self.network_id()).to_string()
     }
 
-    pub(crate) fn network_id(&self) -> [u8; 32] {
+    pub fn network_id(&self) -> [u8; 32] {
         *blake3::hash(&self.topic).as_bytes()
     }
 

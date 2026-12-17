@@ -131,6 +131,7 @@ impl FleetUpdate {
 struct State {
     known: BTreeMap<EndpointId, FleetUpdate>,
     unsaved: BTreeSet<EndpointId>,
+    authenticated: BTreeSet<EndpointId>,
     connections: Vec<WeakConnectionHandle>,
 }
 
@@ -234,13 +235,25 @@ impl Fleets {
         input.read_exact(&mut bytes).await?;
         let peer = conn.remote_id();
         let signed = serde_json::from_slice(&bytes)?;
-        if let Some(known) = self.state.lock().unwrap().known.get(&peer) {
-            ensure!(known.signed == signed, "conflicting fleet binding");
-            ensure!(known.removal.is_none(), "removed peer ID");
-            return Ok(());
+        {
+            let mut state = self.state.lock().unwrap();
+            if let Some(known) = state.known.get(&peer) {
+                ensure!(known.signed == signed, "conflicting fleet binding");
+                ensure!(known.removal.is_none(), "removed peer ID");
+                state.authenticated.insert(peer);
+                return Ok(());
+            }
         }
         let fleets = self.clone();
-        tokio::task::spawn_blocking(move || fleets.admit(peer, signed)).await?
+        tokio::task::spawn_blocking(move || fleets.admit(peer, signed)).await??;
+        self.state.lock().unwrap().authenticated.insert(peer);
+        Ok(())
+    }
+
+    pub fn has_authenticated(&self, peer: EndpointId) -> bool {
+        let state = self.state.lock().unwrap();
+        state.authenticated.contains(&peer)
+            && state.known.get(&peer).is_some_and(|e| e.removal.is_none())
     }
 
     pub fn is_admitted(&self, peer: EndpointId) -> bool {
@@ -306,7 +319,7 @@ impl Fleets {
                 }
                 entry.verify(self.secret.network_id)?;
                 let own = entry.signed.binding.fleet_id == self.own.binding.fleet_id;
-                if own || entry.removal.is_some() {
+                if own || direct || entry.removal.is_some() {
                     immediate.push(entry);
                 }
                 updates.push(entry);
@@ -322,6 +335,7 @@ impl Fleets {
             state.known.insert(peer, entry);
             if entry.removal.is_some() {
                 state.unsaved.remove(&peer);
+                state.authenticated.remove(&peer);
                 state.connections.retain(|handle| {
                     let Some(conn) = handle.upgrade() else {
                         return false;
@@ -333,7 +347,7 @@ impl Fleets {
                     false
                 });
                 self.changed.notify_one();
-            } else if entry.signed.binding.fleet_id != self.own.binding.fleet_id {
+            } else if !direct && entry.signed.binding.fleet_id != self.own.binding.fleet_id {
                 state.unsaved.insert(peer);
             }
         }

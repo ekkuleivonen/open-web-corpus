@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use async_trait::async_trait;
 use iroh::EndpointId;
@@ -106,6 +107,7 @@ impl Mesh {
         pack_ids: Vec<ByteArray<32>>,
         sql: String,
     ) -> RpcReply {
+        self.query_rpcs_handled.fetch_add(1, Ordering::Relaxed);
         let hashes = from_wire_ids(pack_ids);
         let res = async {
             self.ensure_packs_ready(&hashes).await?;
@@ -124,6 +126,7 @@ impl Mesh {
         filter_sql: Option<String>,
         limit: Option<u64>,
     ) -> RpcReply {
+        self.query_rpcs_handled.fetch_add(1, Ordering::Relaxed);
         let Some(&table) = PackTable::ALL.get(usize::from(table)) else {
             return RpcReply::QueryIpcReply(Err("unknown pack table".to_owned()));
         };

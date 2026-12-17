@@ -30,7 +30,9 @@ impl EndpointHooks for Admission {
             if mesh.fleets.removed(addr.id) {
                 return BeforeConnectOutcome::Reject;
             }
-            if mesh.authenticate_and_sync(addr.clone()).await.is_err() {
+            if !mesh.fleets.has_authenticated(addr.id)
+                && mesh.authenticate_and_sync(addr.clone()).await.is_err()
+            {
                 return BeforeConnectOutcome::Reject;
             }
         }

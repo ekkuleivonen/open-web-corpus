@@ -133,8 +133,12 @@ impl Mesh {
                     match event {
                         Ok(Event::NeighborUp(peer)) if self.fleets.is_admitted(peer) => {
                             self.state.lock().unwrap().neighbours.insert(peer);
-                            let mesh = Arc::clone(&self);
-                            tokio::spawn(async move { let _ = mesh.sync_with_peer(peer).await; });
+                            if self.peer_id() < peer {
+                                let mesh = Arc::clone(&self);
+                                tokio::spawn(async move {
+                                    let _ = mesh.sync_with_peer(peer).await;
+                                });
+                            }
                             self.publish_own_peer_record(false).await;
                         }
                         Ok(Event::NeighborDown(peer)) => {
@@ -289,6 +293,7 @@ impl Mesh {
     }
 
     async fn handle_gossip(self: &Arc<Self>, from: EndpointId, raw: &[u8]) {
+        self.gossip_msgs_received.fetch_add(1, Ordering::Relaxed);
         let Ok(msg) = GossipMsg::decode(raw) else {
             return;
         };
@@ -596,7 +601,7 @@ impl Mesh {
         });
     }
 
-    pub(crate) async fn run_pull_and_gc_once(&self) {
+    pub async fn run_pull_and_gc_once(&self) {
         let Ok(active) = self.active_peers() else {
             return;
         };
