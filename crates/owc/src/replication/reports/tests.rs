@@ -28,6 +28,47 @@ fn make(key: &SecretKey, fleet: &FleetSecret, time: u64, contribution: Contribut
     )
 }
 
+#[test]
+fn peer_report_keeps_unknown_signed_fields_and_accepts_the_original_message() -> Result<()> {
+    let key = SecretKey::generate();
+    let network = [1; 32];
+    let at = now();
+    let mut report = make(
+        &key,
+        &FleetSecret::generate(network),
+        at,
+        Contribution::default(),
+    );
+    report.fields.clear();
+    report.signature = key.sign(&serde_json::to_vec(&(
+        "owc:contribution-report:1",
+        report.author,
+        at,
+        &report.contribution,
+        &report.usage,
+    ))?);
+    report.verify(network, at)?;
+    assert!(serde_json::to_value(&report)?.get("fields").is_none());
+    report.fields.insert("future".into(), "kept".into());
+    report.signature = key.sign(&message(
+        &report.author,
+        at,
+        &report.contribution,
+        &report.usage,
+        &report.fields,
+    ));
+    let bytes = serde_json::to_vec(&Reply::ContributionReports(vec![report], false))?;
+    let Reply::ContributionReports(mut batch, false) = serde_json::from_slice(&bytes)? else {
+        unreachable!()
+    };
+    let mut forwarded = batch.pop().unwrap();
+    forwarded.verify(network, at)?;
+    assert_eq!(forwarded.fields["future"], "kept");
+    forwarded.fields.insert("future".into(), "changed".into());
+    assert!(forwarded.verify(network, at).is_err());
+    Ok(())
+}
+
 #[tokio::test]
 async fn only_the_latest_valid_report_can_be_passed_on_and_it_never_admits_an_author() -> Result<()>
 {
@@ -59,6 +100,7 @@ async fn only_the_latest_valid_report_can_be_passed_on_and_it_never_admits_an_au
         at,
         &forged.contribution,
         &forged.usage,
+        &forged.fields,
     ));
     let mut mismatched = good.author;
     mismatched.binding = fleet.bind(other);
@@ -432,7 +474,7 @@ async fn a_blocked_report_request_cannot_block_a_removal_on_the_same_pool() -> R
 }
 
 #[tokio::test]
-async fn even_an_unchanged_peer_renews_before_expiry_on_its_three_hour_schedule() -> Result<()> {
+async fn an_unchanged_peer_renews_on_schedule_and_after_its_clock_steps_back() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let local = peer(dir.path(), Network::new(None).unwrap()).await;
     let service = &local.replication;
@@ -451,7 +493,7 @@ async fn even_an_unchanged_peer_renews_before_expiry_on_its_three_hour_schedule(
     assert_eq!(first.contribution.ip_country, None);
     assert_eq!(first.usage.cpu, None);
     assert_eq!(first.usage.memory, None);
-    for at in [2 * PERIOD + offset, 3 * PERIOD + offset] {
+    for at in [2 * PERIOD + offset, 3 * PERIOD + offset, start - 1] {
         advance(at);
         wait(|| {
             service

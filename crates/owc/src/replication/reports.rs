@@ -41,6 +41,8 @@ pub(super) struct Signed {
     published: u64,
     contribution: Contribution,
     usage: Usage,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    fields: BTreeMap<String, String>,
     signature: Signature,
 }
 
@@ -49,15 +51,20 @@ fn message(
     published: u64,
     contribution: &Contribution,
     usage: &Usage,
+    fields: &BTreeMap<String, String>,
 ) -> Vec<u8> {
-    serde_json::to_vec(&(
+    let original = (
         "owc:contribution-report:1",
         author,
         published,
         contribution,
         usage,
-    ))
-    .unwrap()
+    );
+    if fields.is_empty() {
+        serde_json::to_vec(&original).unwrap()
+    } else {
+        serde_json::to_vec(&(original, fields)).unwrap()
+    }
 }
 
 impl Signed {
@@ -68,12 +75,15 @@ impl Signed {
         contribution: Contribution,
         usage: Usage,
     ) -> Self {
-        let signature = key.sign(&message(&author, published, &contribution, &usage));
+        let fields =
+            BTreeMap::from([("software_version".into(), env!("CARGO_PKG_VERSION").into())]);
+        let signature = key.sign(&message(&author, published, &contribution, &usage, &fields));
         Self {
             author,
             published,
             contribution,
             usage,
+            fields,
             signature,
         }
     }
@@ -106,7 +116,7 @@ impl Signed {
         }
         self.author.verify(network)?;
         self.author.peer.verify(
-            &message(&self.author, self.published, c, &self.usage),
+            &message(&self.author, self.published, c, &self.usage, &self.fields),
             &self.signature,
         )?;
         Ok(())
