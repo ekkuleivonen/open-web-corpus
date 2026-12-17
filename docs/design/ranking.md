@@ -248,7 +248,7 @@ Holders are weighed by storage offered. A peer that offers twice the storage has
 
 **Decided 17 December 2026. Revised the same day after two outside reviews.** Captures are kept by site, in pieces. A small site is one piece. The peers that keep a piece are its holders.
 
-**A capture is kept by the three holders of its piece: the peers the ranking names for that piece.** In the terms of section 5, that is `choose(ranking(board, piece, storage offered), three holders)`.
+**A capture is kept by the holders of its piece: the three to six peers the ranking names for that piece.** In the terms of section 5, that is `choose(ranking(board, piece, storage offered), enough holders)`.
 
 ```
  ranking for example.com:   a120   j990   c771   b202   k310 …
@@ -274,11 +274,11 @@ A site too big for one piece is cut into 2, 4, 8 or more equal pieces. A capture
  piece 4    k310 · b202 · f400
 ```
 
-One fact is needed that the board does not carry: how many pieces a site is in. The three peers that the ranking names for the site itself keep that number. It only ever grows. A peer that does not know it asks one of them.
+One fact is needed that the board does not carry: how many pieces a site is in. The peers that the ranking names for the site itself keep that number. It only ever grows. A peer that does not know it asks one of them.
 
 Most sites are never cut. In a simulation of 6,000 sites with a few very large ones, 137 were.
 
-In the sections that follow, "the site’s holders" means the holders of its one piece. For a site that has been cut, it means the three peers named for the site itself.
+In the sections that follow, "the site’s holders" means the holders of its one piece. For a site that has been cut, it means the peers named for the site itself.
 
 ### A peer that is filling up takes less
 
@@ -290,11 +290,11 @@ Holders are weighed by storage offered. A peer that passes 90% full lowers the s
 
 In the same simulation, storage was 60% used. Weighing by storage offered alone asked 6 of 200 peers to hold more than they offered. With the step, no peer went over 90%, and settling moved 0.2% of all copies.
 
-### Three holders, picked with an eye on their hours
+### Three to six holders, picked with an eye on their hours
 
-Every piece has three holders. Three is a network setting.
+Every piece has at least three holders and at most six. Both numbers are network settings. Within them the algorithm does its best.
 
-The first holder is the first peer in the piece’s ranking. Each of the other two is picked from the next few peers in the ranking: the one whose usual hours add the most to the hours already covered. Each peer report says when the peer is usually running, for each hour of the week.
+The first holder is the first peer in the piece’s ranking. Each of the others is picked from the next few peers in the ranking: the one whose usual hours add the most to the hours already covered. Each peer report says when the peer is usually running, for each hour of the week.
 
 ```
  a weekday, in UTC        0        6        12        18       24
@@ -306,18 +306,22 @@ The first holder is the first peer in the piece’s ranking. Each of the other t
 
 a120 is first in the ranking, so it is a holder. Of the next three, c771 and b202 each cover hours that nobody covers yet, so they are taken. j990 keeps the same hours as a120 and is passed over.
 
-- The number of copies does not change with hours. Hours only decide which of a few neighbours in the ranking is taken.
-- Where every peer is always on, hours change nothing. The holders are the first three in the ranking.
-- Where peers keep different hours, the same three copies reach further. In a simulated network of mixed hours, a site could be reached for about 90% of the week with the first three in the ranking, and for 96% to 99% when hours picked among the next three to six.
+After the fewest, the algorithm keeps adding holders the same way while the holders so far are expected to be reachable for less than 99% of the week. It stops at the most, or sooner if the next few peers would add almost nothing. The 99% belongs to the algorithm and is the same in every network.
+
+- A piece never has fewer holders than the fewest, however good their hours look. That number is about not losing a capture. The hours are about reaching it.
+- Where every peer is always on, every piece has three holders: the first three in the ranking.
+- Where peers keep different hours, a few pieces get a fourth, fifth or sixth holder. In a simulated network of mixed hours, three holders could be reached for 94% of the week. Three to six could be reached for 99%, using 13% more storage.
+- Where few peers can be counted on, pieces get more copies, spread over less reliable peers. In a simulated network with no always-on peers, three holders could be reached for 68% of the week and three to six for 89%, using nearly twice the storage.
 - A peer in a fleet already chosen is passed over. Peers of one owner tend to stop together.
-- With fewer than three peers, the algorithm takes what there is. One peer on the board means one holder.
+- With fewer peers than the fewest, the algorithm takes what there is. One peer on the board means one holder.
 
 ### What this costs
 
 - A big site needs one number that is not on the board: how many pieces it is in.
 - Pieces move when a full peer lowers its weight, and when a site is cut.
+- Where few peers can be counted on, nearly every piece goes to the most holders, and the network holds about half as many sites.
 - Where hours matter, peers that are always on are picked more often. In the simulation they carried 1.3 to 1.4 times their share.
-- The holders of a piece can change as peers’ usual hours drift. The algorithm reads the hours coarsely.
+- The holders of a piece, and how many there are, can change as peers’ usual hours drift. So usual hours on the board change slowly and in coarse steps.
 - A peer’s usual hours are its own claim, and a newcomer has none yet.
 - The board shows when each computer is usually on. That says something about its owner’s habits.
 
@@ -338,6 +342,7 @@ Every capture says which crawl it belongs to, so "what did this crawl collect" i
 - The size of a step, and when a peer raises its weight again.
 - How coarsely a peer’s usual hours are read.
 - How many peers down the ranking the algorithm looks for the right hours.
+- How little a peer must add to be worth another copy.
 
 ## 7. Collecting a site
 
@@ -437,7 +442,7 @@ DataFusion gives the question’s conditions, so the site it names can be read f
 
 ### What this costs
 
-- Nobody has a list of every site. If all the holders of a site are off, a question about everything cannot know that site is missing. It can only say how many peers answered. Three holders keep that rare.
+- Nobody has a list of every site. If all the holders of a site are off, a question about everything cannot know that site is missing. It can only say how many peers answered. Having several holders keeps that rare.
 - A question about a big site goes to one holder of each piece.
 - A question that names no site asks every peer.
 
@@ -517,7 +522,7 @@ Capture fingerprints and difference sketches are not used between holders, becau
 ### What this costs
 
 - One request of our own, for following an open file.
-- Every holder parses every capture, so the parsing is done three times.
+- Every holder parses every capture, so the parsing is done once for each holder.
 - A rule for a writer that stops, set out above.
 
 ### Still to decide
@@ -544,7 +549,7 @@ Capture fingerprints and difference sketches are not used between holders, becau
 ```
 
 - **A peer is here while its report is up.** That is the only clock. There is no separate wait before giving up on a peer.
-- **Being asleep costs nothing.** Three holders are kept so that one of them being off is no reason to copy anything.
+- **Being asleep costs nothing.** At least three holders are kept so that one of them being off is no reason to copy anything.
 - **When a holder’s report goes off the board, the ranking names another peer in its place.** The remaining holders tell it, and it pulls the piece from them.
 - **Never knowingly down to one copy.** If only one holder of a site is still answering, the next peer is brought in at once, without waiting for the report to go.
 - **A peer that comes back keeps what it had.** It catches up on what it missed and is a holder again.
@@ -622,7 +627,8 @@ iroh-docs hands a newcomer the board and tells it when it has caught up. Its tic
 - **When a site has been too busy for long enough, its holders raise its copies wanted.** They keep that number next to the number of pieces, as section 6 sets out.
 - **The holders are then that many peers from the ranking,** by the same rule as always. Askers find the extra holders the way they find any holder, and a restart forgets nothing.
 - **When the site has been quiet for long enough, its holders lower the number.** The peer that is no longer a holder lets go as section 10 sets out.
-- **It is built once a measurement shows that three holders are not enough,** not before.
+- **Copies wanted never goes above the most holders a network allows.** A piece has at most that many, whether the reason is hours or load.
+- **It is built once a measurement shows that the holders a piece already has are not enough,** not before.
 
 Popular sites end up with more copies, which also makes them safer.
 
@@ -630,7 +636,7 @@ This does not help a short burst. Copying a site takes longer than ten busy minu
 
 ### The settings
 
-How readily a network adds holders is its own choice. The network’s settings hold five plain numbers, for those who want control. The figures are starting guesses.
+How readily a network adds holders is its own choice. The network’s settings hold four plain numbers, for those who want control. The figures are starting guesses. The most holders a piece may have is set in section 6.
 
 | Setting | Default |
 |---|---|
@@ -638,16 +644,14 @@ How readily a network adds holders is its own choice. The network’s settings h
 | Holders are added after a site has been too busy for | 1 hour |
 | Holders added at a time | 1 |
 | An extra holder lets go after the site has been quiet for | 3 days |
-| Most extra holders per site | 5 |
 
-The desktop app can hide the last four behind three levels:
+The desktop app can hide the last three behind three levels:
 
 | | Sparing | Balanced | Generous |
 |---|---|---|---|
 | Added after too busy for | 6 hours | 1 hour | 10 minutes |
 | Added at a time | 1 | 1 | 2 |
 | Lets go after quiet for | 1 day | 3 days | 2 weeks |
-| Most extra holders per site | 2 | 5 | 10 |
 | Favours | storage | neither | speed |
 
 "Too busy" is measured in askers turned away because that is per site and easy to picture. How hard a computer is working is not per site.
@@ -664,14 +668,14 @@ Changing which settings exist, or what one of them means, is a change to the pro
 
 | Setting | Default | Section |
 |---|---|---|
-| Holders of each piece | 3 | 6 |
+| Fewest holders of a piece | 3 | 6 |
+| Most holders of a piece | 6 | 6 |
 | How long a peer report stays up | 3 days | 10 |
 | How long a newcomer is measured before it counts as a holder | 1 week | 11 |
 | A site is too busy when its holders turn away more than this share of askers | 10% | 12 |
 | Holders are added after a site has been too busy for | 1 hour | 12 |
 | Holders added at a time | 1 | 12 |
 | An extra holder lets go after the site has been quiet for | 3 days | 12 |
-| Most extra holders per site | 5 | 12 |
 
 ### Still to decide
 
