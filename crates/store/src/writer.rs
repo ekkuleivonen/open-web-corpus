@@ -399,10 +399,14 @@ impl Writer {
         record: &CaptureRecord,
         body: Option<&[u8]>,
         followed: Option<&[u8]>,
+        file: Option<File>,
     ) -> io::Result<(Location, File)> {
-        let mut file = OpenOptions::new()
-            .append(true)
-            .open(opened(root, self.id))?;
+        let mut file = match file {
+            Some(file) => file,
+            None => OpenOptions::new()
+                .append(true)
+                .open(opened(root, self.id))?,
+        };
         let start = self.length;
         if let Some(bytes) = followed {
             file.write_all(bytes)?;

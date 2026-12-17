@@ -208,6 +208,12 @@ struct PartState {
 
 type ArchiveDeadline = Box<dyn Fn(Option<SystemTime>, u64) + Send>;
 
+#[derive(Default)]
+struct Group {
+    offsets: Option<File>,
+    warc: Option<File>,
+}
+
 #[derive(Clone, Copy)]
 enum Write<'a> {
     Original,
@@ -590,7 +596,7 @@ impl Store {
 
     pub fn archive(&mut self, part: &Part, signed: &SignedCapture) -> io::Result<Kept> {
         self.seal_due()?;
-        self.commit(part, signed, Write::Original, true)
+        self.commit(part, signed, Write::Original, &mut Group::default(), true)
     }
 
     pub fn archive_group(&mut self, captures: &[SignedCapture]) -> io::Result<Vec<Kept>> {
@@ -605,11 +611,18 @@ impl Store {
             return Err(corrupt("a group must belong to one piece".into()));
         }
         self.seal_due()?;
+        let mut group = Group::default();
         captures
             .iter()
             .enumerate()
             .map(|(i, capture)| {
-                self.commit(&part, capture, Write::Original, i + 1 == captures.len())
+                self.commit(
+                    &part,
+                    capture,
+                    Write::Original,
+                    &mut group,
+                    i + 1 == captures.len(),
+                )
             })
             .collect()
     }
@@ -653,7 +666,13 @@ impl Store {
         if let Some(existing) = rows.existing {
             return Ok(existing);
         }
-        self.commit(&plan.part, plan.signed, Write::Rows(&rows.text), true)
+        self.commit(
+            &plan.part,
+            plan.signed,
+            Write::Rows(&rows.text),
+            &mut Group::default(),
+            true,
+        )
     }
 
     pub fn keep_rows(&mut self, part: &Part, signed: &SignedCapture) -> io::Result<Kept> {
@@ -707,6 +726,7 @@ impl Store {
         part: &Part,
         signed: &SignedCapture,
         write: Write<'_>,
+        group: &mut Group,
         last: bool,
     ) -> io::Result<Kept> {
         if part
@@ -727,7 +747,7 @@ impl Store {
                 "reopen the store before indexing more captures here",
             ));
         }
-        let kept = self.append(part, signed, write, last);
+        let kept = self.append(part, signed, write, group, last);
         if kept.is_err() {
             if matches!(write, Write::Rows(_)) && parsed(part) {
                 self.broken_rows.insert(part.clone());
@@ -743,6 +763,7 @@ impl Store {
         part: &Part,
         signed: &SignedCapture,
         write: Write<'_>,
+        group: &mut Group,
         last: bool,
     ) -> io::Result<Kept> {
         let dir = self.part_dir(part);
@@ -766,7 +787,9 @@ impl Store {
             .and_then(|url| url.host_str().and_then(owc_address::site));
 
         let state = self.parts.get_mut(part).unwrap();
-        let mut file = if let Some(index) = &state.open {
+        let mut file = if let Some(file) = group.offsets.take() {
+            file
+        } else if let Some(index) = &state.open {
             OpenOptions::new()
                 .append(true)
                 .open(open_path(&dir, index.first))?
@@ -847,6 +870,7 @@ impl Store {
                 &signed.record,
                 signed.body.as_deref(),
                 followed.map(|v| v.1),
+                group.warc.take(),
             )?;
             state.latest = Some(writer.commit());
             appended = Some((position, warc));
@@ -912,7 +936,11 @@ impl Store {
         if finish {
             self.try_finish_index(part)?;
         }
-        if let Some((position, _)) = appended {
+        if let Some((position, warc)) = appended {
+            if !confirm {
+                group.offsets = Some(file);
+                group.warc = Some(warc);
+            }
             if position.start == 0 {
                 self.notify_deadline();
             }
@@ -1019,11 +1047,13 @@ impl Store {
             captures.push((signed, &bytes[start..cursor.position() as usize]));
             next += 1;
         }
+        let mut group = Group::default();
         for (i, (capture, raw)) in captures.iter().enumerate() {
             self.commit(
                 &part,
                 capture,
                 Write::Follow(id, raw),
+                &mut group,
                 i + 1 == captures.len(),
             )?;
         }
