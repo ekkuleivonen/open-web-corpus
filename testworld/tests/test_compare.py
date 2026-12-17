@@ -94,3 +94,14 @@ class Comparison(unittest.TestCase):
             ask(world, result)
         self.assertIsNone(result['answer']['connections'])
         self.assertNotIn('sql_workers', result['metrics'])
+
+    def test_retries_count_towards_load_but_cannot_replace_another_page(self):
+        from collections import Counter
+        from testworld.compare import check_requests
+
+        request = {'host': 'sample.test', 'target': '/', 'status': 200, 'client_closed_early': False}
+        expected = Counter(['http://sample.test/'])
+        check_requests([request, request], expected)
+        expected['http://sample.test/missing'] = 1
+        with self.assertRaisesRegex(ValueError, '1 fewer'):
+            check_requests([request, request], expected)

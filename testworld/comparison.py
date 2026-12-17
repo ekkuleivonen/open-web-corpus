@@ -209,8 +209,6 @@ class ComparisonWorld(World):
         if load == 'history':
             url = next(iter(pages))
             visits = [self.owc(self.writer, 'crawl', url, '--limit', '1') for _ in range(self.scenario.pages)]
-            if not all(self.captured(output) == {url} for output in visits):
-                raise ValueError('Missing visit to ' + url)
             return sum(output.count(': capped,') for output in visits)
         if load == 'small':
             self.write(self.writer, '/tmp/sites', ''.join(f'{url} --limit 1\n' for url in pages))
@@ -220,10 +218,6 @@ class ComparisonWorld(World):
         else:
             args = ['http://sample.test/set/*', '--from', 'http://sample.test/set/', '--limit', str(len(pages))]
         output = self.owc(self.writer, 'crawl', *args)
-        captured = self.captured(output)
-        if captured != set(pages):
-            raise ValueError(f'Expected {len(pages)} pages, missing {len(set(pages) - captured)}, '
-                             f'unexpected {len(captured - set(pages))}: {output[-500:]}')
         return output.count(': capped,')
 
 

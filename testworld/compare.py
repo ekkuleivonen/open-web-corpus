@@ -89,6 +89,17 @@ def site_load(requests, result):
     result['fetch_addresses'] = sorted({r['client'].rsplit(':', 1)[0] for r in requests})
 
 
+def check_requests(requests, expected):
+    seen = Counter(f"http://{r['host']}{r['target']}" for r in requests)
+    if expected - seen or seen.keys() - expected.keys():
+        raise ValueError(f'Server saw {sum((expected - seen).values())} fewer expected visits and '
+                         f'{len(seen.keys() - expected.keys())} unexpected addresses. See crawl log.')
+    for request in requests:
+        expected_status = 302 if request['host'] == 'status.test' else 200
+        if request['status'] != expected_status or request['client_closed_early']:
+            raise ValueError(f"Unexpected response from {request['host']}{request['target']}: {request['status']}")
+
+
 def sample(world, result, pages, holders):
     metrics = result['metrics']
     expected = Counter(pages.keys())
@@ -126,13 +137,9 @@ def sample(world, result, pages, holders):
             metrics['crawl_seconds'] = time.monotonic() - started
             site_load(world.requests(), result)
             raise
-    metrics['captures_per_second'] = world.scenario.pages / metrics['crawl_seconds']
     requests = world.requests()
     site_load(requests, result)
-    for request in requests:
-        expected_status = 302 if request['host'] == 'status.test' else 200
-        if request['status'] != expected_status or request['client_closed_early']:
-            raise ValueError(f"Unexpected response from {request['host']}{request['target']}: {request['status']}")
+    check_requests(requests, expected)
     if world.scenario.load == 'fetch' and len(result['fetch_addresses']) < 2:
         raise ValueError('Only one fetcher reached the site')
     deadline = time.monotonic() + 120
@@ -143,6 +150,7 @@ def sample(world, result, pages, holders):
         if time.monotonic() >= deadline:
             raise TimeoutError(f'Only {len(ready)}/{world.scenario.pages} captures observed on the required peers')
         time.sleep(0.5)
+    metrics['captures_per_second'] = len(records) / metrics['crawl_seconds']
     result['copies'] = records
     elapsed = time.monotonic() - started
     metrics.update(all_observed_seconds=elapsed, kept_per_second=world.scenario.pages / elapsed)
