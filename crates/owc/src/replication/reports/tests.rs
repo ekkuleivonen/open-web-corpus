@@ -528,6 +528,20 @@ async fn an_unchanged_peer_renews_on_schedule_and_after_its_clock_steps_back() -
         );
         assert!(service.traffic.lock().unwrap().is_empty());
     }
+    service.contribution_reports.lock().unwrap().time = Some(start - 600);
+    timeout(
+        Duration::from_secs(3),
+        wait(|| {
+            service
+                .contribution_reports
+                .lock()
+                .unwrap()
+                .latest
+                .get(&service.endpoint.id())
+                .is_some_and(|r| r.published == start - 600)
+        }),
+    )
+    .await?;
     task.abort();
     Ok(())
 }

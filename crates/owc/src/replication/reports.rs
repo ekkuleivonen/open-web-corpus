@@ -578,9 +578,8 @@ impl Discovery {
                     replication.publish(at, contribution, usage);
                 }
             }
-            let deadline = sample.min(next(at, offset, period)).min(at + 1);
             tokio::select! {
-                _ = tokio::time::sleep(Duration::from_secs(deadline.saturating_sub(replication.report_time()))) => (),
+                _ = tokio::time::sleep(Duration::from_secs(1)) => (),
                 _ = replication.report_changed.notified() => (),
             }
         }
