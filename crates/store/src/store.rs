@@ -206,7 +206,7 @@ struct PartState {
     writable: bool,
 }
 
-type ArchiveDeadline = Box<dyn Fn(Option<SystemTime>, u64) + Send>;
+type ArchiveDeadline = Box<dyn Fn(Option<SystemTime>, u64, Option<&str>) + Send>;
 
 #[derive(Default)]
 struct Group {
@@ -450,12 +450,15 @@ impl Store {
         self.policy.resources = Box::new(read);
     }
 
-    pub fn on_deadline(&mut self, tell: impl Fn(Option<SystemTime>, u64) + Send + 'static) {
+    pub fn on_deadline(
+        &mut self,
+        tell: impl Fn(Option<SystemTime>, u64, Option<&str>) + Send + 'static,
+    ) {
         self.deadline = Some(Box::new(tell));
-        self.notify_deadline();
+        self.notify_deadline(None);
     }
 
-    fn notify_deadline(&self) {
+    fn notify_deadline(&self, sealed: Option<&str>) {
         if let Some(tell) = &self.deadline {
             tell(
                 self.writers
@@ -463,6 +466,7 @@ impl Store {
                     .find(|w| !w.following())
                     .map(|w| w.deadline),
                 self.writers.len() as u64,
+                sealed,
             );
         }
     }
@@ -998,7 +1002,7 @@ impl Store {
                 group.warc = Some(warc);
             }
             if position.start == 0 {
-                self.notify_deadline();
+                self.notify_deadline(None);
             }
             if seal {
                 self.seal_writer(position.id)?;
@@ -1283,7 +1287,7 @@ impl Store {
         let sealed = writer.seal(&self.dir);
         self.broken |= sealed.is_err();
         let path = sealed?;
-        self.notify_deadline();
+        self.notify_deadline((!writer.following()).then_some(writer.piece()));
         Ok(path)
     }
 

@@ -277,11 +277,17 @@ impl Replication {
         self.used.load(Ordering::Relaxed)
     }
 
-    pub fn new_segment(&self) {
+    pub fn archive_sealed(&self, site: Option<&str>) {
         if let Some(keep) = &self.keep {
-            keep.changed();
-            return;
+            if let Some(site) = site {
+                keep.changed(site);
+            }
+        } else {
+            self.new_segment();
         }
+    }
+
+    pub fn new_segment(&self) {
         let mut progress = self.progress.lock().unwrap();
         self.generation.fetch_add(1, Ordering::Relaxed);
         if let Some(count) = &mut progress.count {

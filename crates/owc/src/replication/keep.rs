@@ -19,7 +19,7 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    sync::{Notify, mpsc, oneshot, watch},
+    sync::{mpsc, oneshot, watch},
     time::{Instant, timeout, timeout_at},
 };
 
@@ -46,7 +46,8 @@ struct Pending {
 pub(super) struct Keep {
     view: watch::Sender<Pieces>,
     pieces: Mutex<BTreeMap<String, Piece>>,
-    sealed: Notify,
+    sealed: mpsc::UnboundedSender<String>,
+    seals: Mutex<Option<mpsc::UnboundedReceiver<String>>>,
     send: mpsc::Sender<Pending>,
     receive: Mutex<Option<mpsc::Receiver<Pending>>>,
     changed: watch::Sender<()>,
@@ -60,10 +61,12 @@ impl Keep {
         }
         let pieces = serde_json::from_slice(&std::fs::read(path)?)?;
         let (send, receive) = mpsc::channel(1024);
+        let (sealed, seals) = mpsc::unbounded_channel();
         Ok(Some(Self {
             view: watch::Sender::new(pieces),
             pieces: Mutex::default(),
-            sealed: Notify::new(),
+            sealed,
+            seals: Mutex::new(Some(seals)),
             send,
             receive: Mutex::new(Some(receive)),
             changed: watch::Sender::new(()),
@@ -94,9 +97,9 @@ impl Keep {
         }
     }
 
-    pub(super) fn changed(&self) {
+    pub(super) fn changed(&self, site: &str) {
         self.changed.send_replace(());
-        self.sealed.notify_one();
+        let _ = self.sealed.send(site.into());
     }
 
     pub(super) fn may_write(
@@ -280,7 +283,7 @@ impl Keep {
         }
     }
 
-    async fn reconcile(&self, peer: &Replication, only: Option<EndpointId>, compare: bool) {
+    async fn reconcile(&self, peer: &Replication, only: Option<EndpointId>) {
         let own = peer.endpoint.id();
         let sites: Vec<_> = self.view.borrow().keys().cloned().collect();
         stream::iter(sites)
@@ -295,17 +298,10 @@ impl Keep {
                 let (open, following, has_files) = writer
                     .with_store(|s| (s.open_archive(&site), s.following(&site), s.has_site(&site)));
                 drop(writer);
-                if !following
-                    && has_files
-                    && (if compare {
-                        open.is_some() || !holders.contains(&own)
-                    } else {
-                        open.is_none()
-                    })
-                {
+                if !following && has_files && (open.is_some() || !holders.contains(&own)) {
                     let _ = self.tell(peer, &site, open.map(|f| f.id), only).await;
                 }
-                if compare && holders.contains(&own) {
+                if holders.contains(&own) {
                     for other in holders {
                         if other != own && only.is_none_or(|id| id == other) {
                             let _ = peer.follow(&site, other, None, false).await;
@@ -317,18 +313,26 @@ impl Keep {
     }
 
     async fn events(&self, peer: &Replication) {
+        let seals = self.seals.lock().unwrap().take().unwrap();
+        let announce = stream::unfold(seals, |mut seals| async move {
+            seals.recv().await.map(|site| (site, seals))
+        })
+        .for_each_concurrent(8, |site| async move {
+            let _ = self.tell(peer, &site, None, None).await;
+        });
+        tokio::pin!(announce);
         let mut view = self.view.subscribe();
         let mut connected = BTreeSet::new();
         let mut work = stream::FuturesUnordered::new();
-        work.push(self.reconcile(peer, None, true));
+        work.push(self.reconcile(peer, None));
         loop {
             tokio::select! {
                 Some(())=work.next()=>(),
-                _=self.sealed.notified()=>work.push(self.reconcile(peer,None,false)),
-                Ok(())=view.changed()=>work.push(self.reconcile(peer,None,true)),
+                _= &mut announce => return,
+                Ok(())=view.changed()=>work.push(self.reconcile(peer,None)),
                 _=peer.changed.notified()=>{
                     let current:BTreeSet<_>=peer.neighbours.lock().unwrap().direct_ids().collect();
-                    for id in current.difference(&connected) {work.push(self.reconcile(peer,Some(*id),true));}
+                    for id in current.difference(&connected) {work.push(self.reconcile(peer,Some(*id)));}
                     connected=current;
                 }
             }

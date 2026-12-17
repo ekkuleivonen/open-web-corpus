@@ -964,7 +964,7 @@ async fn a_named_holder_catches_up_then_answers_before_the_next_seal() -> Result
                 assert_eq!(headings(&a.service,&source,"terms").await, headings(&b.service,&copy,"terms").await);
                 assert_eq!(source.with_store(|s|s.open_archive("example.com")),copy.with_store(|s|s.open_archive("example.com")));
                 let path = source.with_store(|s|s.seal())?.unwrap();
-                keep.changed();
+                keep.changed("example.com");
                 timeout(Duration::from_secs(5),async {
                     while copy.with_store(|s|s.open_archive("example.com")).is_some(){ tokio::task::yield_now().await; }
                 }).await?;
@@ -1064,7 +1064,7 @@ async fn two_named_holders_start_together_stop_and_share_both_sealed_files() -> 
         for (store, keep) in [(&first, ka), (&second, kb)] {
             assert_eq!(store.with_store(|s| s.verify())?, 1);
             store.with_store(|s| s.seal())?;
-            keep.changed();
+            keep.changed("example.com");
         }
         timeout(Duration::from_secs(10), async {
             loop {

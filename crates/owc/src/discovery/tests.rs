@@ -422,7 +422,7 @@ async fn a_suggested_receiver_can_confirm_a_lost_reply_after_the_fetcher_restart
             ..Default::default()
         },
     )?;
-    store.on_deadline(move |deadline, _| {
+    store.on_deadline(move |deadline, _, _| {
         if deadline.is_none()
             && let Some(conn) = connection.lock().unwrap().take()
         {
