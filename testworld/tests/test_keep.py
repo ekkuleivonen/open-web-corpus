@@ -61,8 +61,10 @@ class FollowingAnArchive(WorldTest):
             self.wait_for_count(peer, query, 40 if peer in holders else 0)
             self.assertEqual(json.loads(self.world.owc(peer, 'doctor', '--json'))['problems'], [])
         self.assertEqual(self.files(other), [])
-        for site in ['status.test', 'other.test']:
-            self.world.owc(asker, 'crawl', f'http://{site}/', '--limit', '1')
+        cross = self.world.owc(asker, 'crawl', 'http://*.test/*', '--from',
+                               'http://status.test/redirect/other-site', '--limit', '2')
+        self.assertEqual(self.world.captured(cross), {'http://status.test/redirect/other-site',
+                                                      'http://other.test/landing'})
         deadline = time.monotonic() + 45
         while self.files(asker):
             self.assertLess(time.monotonic(), deadline, [self.files(p) for p in self.world.peers])
