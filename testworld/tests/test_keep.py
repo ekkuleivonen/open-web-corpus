@@ -24,6 +24,8 @@ class FollowingAnArchive(WorldTest):
         ids = {p: json.loads(run('docker', 'exec', self.world.container(p), 'cat',
                                  f'{self.root}/network.json'))['peer'] for p in self.world.peers}
         pieces = {'big.test': {'writer': ids[writer], 'holders': [ids[p] for p in holders]}}
+        pieces['status.test'] = {'writer': ids[writer], 'holders': [ids[third]]}
+        pieces['other.test'] = {'writer': ids[writer], 'holders': [ids[second]]}
         for peer in self.world.peers:
             run('docker', 'exec', '-i', self.world.container(peer), 'tee', f'{self.root}/holders.json',
                 input=json.dumps(pieces))
@@ -52,3 +54,13 @@ class FollowingAnArchive(WorldTest):
             self.assertEqual(json.loads(self.world.owc(peer, 'doctor', '--json'))['problems'], [])
         self.wait_for_count(other, query, 0)
         self.assertEqual(self.files(other), [])
+        self.world.owc(writer, 'crawl', 'http://*.test/*', '--from',
+                       'http://status.test/redirect/other-site', '--limit', '2')
+        target = "FROM captures WHERE site='other.test' AND url='http://other.test/landing'"
+        for peer in [writer, second]:
+            self.wait_for_count(peer, 'SELECT count(*) ' + target, 1)
+        question = 'SELECT url, capture_id ' + target
+        self.assertEqual(self.world.owc(writer, 'sql', question).splitlines()[1:-1],
+                         self.world.owc(second, 'sql', question).splitlines()[1:-1])
+        for peer in [returning, third, other]:
+            self.wait_for_count(peer, 'SELECT count(*) ' + target, 0)
