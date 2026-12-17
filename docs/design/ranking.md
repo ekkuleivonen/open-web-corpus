@@ -114,7 +114,7 @@ A short repeat is ruled out. The facts every peer must agree on move slowly, and
  (a120) ── its signed report ──▶ iroh-gossip ──▶ every running peer
                                                  each checks it, and keeps it if it is newer
 
- a link comes up, and every 30 seconds
+ a link comes up, and every 2 seconds
  (k310) ── "what does your board add up to?" ──▶ (j990)
         ◀── a short summary ──
  the same:    done
@@ -125,7 +125,7 @@ A short repeat is ruled out. The facts every peer must agree on move slowly, and
 Everyone learns a120’s facts. j990 learns which peers k310 has heard from.
 
 - **Live.** A new report is broadcast to the whole network at once. In the test world it reached the last of 50 peers in about two seconds.
-- **Repair.** Neighbours compare a short summary of their boards when a link comes up and every 30 seconds. Only if the summaries differ do they exchange anything more. Thirty seconds is a starting figure.
+- **Repair.** Neighbours compare a short summary of their boards when a link comes up and every two seconds. Only if the summaries differ do they exchange anything more. A peer also compares when it learns a new fleet binding and when it wakes.
 - **A newcomer** compares with its first neighbours straight away.
 - **Not kept on disk.** A peer that restarts posts its own report again and gets the rest from a neighbour.
 
@@ -167,7 +167,8 @@ In the test world, with real admission and five runs at each size. Seconds, medi
 ### What this costs
 
 - **A made-up report is passed on, though never kept.** iroh-gossip relays a message before OWC has checked it, so an admitted peer can make others carry junk. This is left open while hostile peers are not yet a concern.
-- **Comparing costs traffic at rest.** Every two seconds it was about 0.8 MB an hour each way for a peer, roughly 600 MB a month. Every 30 seconds should be about 40 MB a month. That figure is worked out, not measured.
+- **Comparing costs traffic at rest.** Every two seconds it is about 0.8 MB an hour each way for a peer, roughly 600 MB a month. Comparing less often was tried and cost more in all, as set out below.
+- **A peer at rest sends a lot, and little of it is the board.** In the test world a peer sent 7 to 13 MB an hour with the board comparing every two seconds, and 8 to 19 MB an hour on `main`. That is several GB a month for an idle peer. Nobody has looked into why yet.
 - **The board is only as fast as the fleet bindings under it.** A report from a peer whose binding has not arrived yet is refused. On an overloaded machine, two runs left a newcomer short of a few bindings after 90 seconds.
 - **After a quick restart, the other peers keep the peer’s previous report for about half a minute** in small networks, until their old connections to it time out. The peer stays on the board meanwhile.
 - **A peer holds at most 1,024 reports.** A larger network needs that raised.
@@ -180,6 +181,7 @@ The 180-second contributions that `main` sends to direct neighbours to choose pe
 | What | What running or reading it showed |
 |---|---|
 | Comparing with one neighbour every five minutes, as `main` does for contribution reports | Built and run. It was correct, but a change took 14 minutes to reach four peers and 29 minutes to reach ten. |
+| Comparing every 30 seconds | Built and run. The comparison messages fell from 0.8 MB an hour to 0.06. But all that a peer sent at rest rose, from 13 MB an hour to 29 with 50 peers. Comparing every two seconds had kept the connections between neighbours open. At 30 seconds they close in between, and opening one again costs far more than the message it carries. |
 | Checking a report before passing it on, without iroh-gossip’s broadcast | Run in a study with 50 peers. It was the fastest, at 0.1 seconds, and passed no made-up report on. It needs more code of OWC’s own and used about four times the traffic for a change. |
 | [iroh-docs](https://github.com/n0-computer/iroh-docs) 0.101.0 | Built and run. It sends a report’s content separately from its signed entry, and the content did not always follow. In a ten-peer run, six peers had an entry and never got its content. It also never expires anything, and needed an unreleased upstream commit to work with the libraries `main` uses. |
 | [iroh-smol-kv](https://github.com/n0-computer/iroh-smol-kv) 0.5.0 | Run. It stamps each write with the system clock and stopped working when the clock was stepped back five minutes. It also re-sends everything it holds on a timer. |
@@ -389,7 +391,7 @@ A fetcher learns only the addresses it was given.
 - **The holder running a crawl says so about once a minute** to the site’s other holders. After five minutes of silence the next holder in the site’s ranking takes over, and the one after it at ten minutes. Five minutes is a starting figure.
 - **Silence means no word from the holder, not no new captures.** A site can ask a crawl to slow down, and the crawl then goes quiet for a good reason.
 - **A holder that takes over starts from the request and the captures already kept.** What is left is the links found so far that match the request and have not been fetched.
-- **Two holders can run the same crawl for a while,** for instance when their boards differ for a moment. That costs some repeated fetching and nothing else. A holder stands down when it finds another holder, higher in the site’s ranking, running the crawl.
+- **One peer writes for a site at a time.** If two start at the same moment, for instance when their boards differ, the holders accept one file and refuse the other. The peer higher in the site’s ranking carries on and the other stops. What the other had captured still reaches the holders once its file seals. The cost is some repeated fetching and nothing else.
 - **Repeated work is fine.** Fetching a page twice wastes a little and harms nothing. Each fetch is a real capture with its own capture ID, and no capture is counted twice in an answer.
 - **A fetcher keeps nothing.** It gets an address, fetches it, signs the capture and hands it back. An address is lent for two minutes. If no capture comes back, it is given out again. Fetching needs almost no memory of the past, so a peer that is rarely on, or whose disk is full, can still be a good fetcher.
 - **One place sets the pace of a crawl: the holder running it.** A crawl is as fast as the number of peers fetching for it, up to what the site can take. The holder starts cautiously, adds fetchers while the site keeps answering as quickly as before, and pulls back when the site slows down or refuses. The rule is simple at first and improves with releases.
@@ -502,6 +504,7 @@ Section 15 adds index holders, which read the same files to build tables and do 
 The writer and the holders learn which captures were collected. Nobody else does.
 
 - **One peer writes an open file.** It is the peer collecting the site. That is one of the holders, or a peer that hands the piece to its holders.
+- **The writer tells the holders.** When it starts a file for a site, it works out the site’s holders from its own board and tells each one. A peer follows only if its own board also says it is a holder. If it refuses, the writer asks again after the next board comparison. Nothing about this is recorded, so after a restart the writer says it again.
 - **The holders follow the open file as it grows.** Each appends the same bytes in the same order and builds its own tables from them.
 - **A capture’s bytes are on every holder within seconds.** It does not sit on one peer until a file is full.
 - **Its tables follow as fast as a holder can build them.** In the first build that is about 27 captures a second. During a faster crawl a holder’s tables fall behind, and its answers say how far.
@@ -510,7 +513,7 @@ The writer and the holders learn which captures were collected. Nobody else does
 - **A holder that lacks a sealed file fetches it** and checks it against its hash.
 - **A holder re-reads its own sealed files from time to time** and checks each against its hash. A file that went bad on disk is fetched again.
 - **Until a holder agrees with the others, it answers questions with "cannot tell",** as section 8 sets out.
-- **A writer that is not a holder lets go** once the file is sealed and the holders have confirmed it, as section 10 sets out.
+- **A writer that is not a holder lets go of the site** once it has no open file for it and the holders have confirmed every sealed file, as section 10 sets out.
 
 ### When the writer stops
 
@@ -518,7 +521,9 @@ The holders’ copies of an open file can then be of different lengths. Each is 
 
 - **When the file reaches its age, the first holder in the piece’s ranking that is running seals it** at the longest copy among the holders, and says so. The others match it.
 - **Captures the writer took in but never sent are still only on the writer.** When it comes back it finds its file sealed shorter, and writes what was left over into a new file.
-- **Two peers can each write an open file for one piece,** for instance two holders running one crawl for a while. Each file is followed and sealed by itself. A piece is a set of sealed files, in no order.
+- **One peer writes for a site at a time.** A holder that is following an open file for a site refuses a second writer for it, as section 7 sets out.
+- **A piece is a set of sealed files, in no order.** They can come from different writers over time.
+- **Each peer numbers captures for itself.** A holder keeps the writer’s bytes exactly as they are and gives each capture its own local number, so files from different writers never clash. The number shows in no answer.
 - **A capture that ends up in two sealed files is counted once,** by its capture ID.
 
 ### When holders compare
@@ -578,6 +583,7 @@ Capture fingerprints and difference sketches are not used between holders, becau
 - **Never knowingly down to one copy.** If only one holder of a site is still answering, the next peer is brought in at once, without waiting for the report to go.
 - **A peer that comes back keeps what it had.** It catches up on what it missed and is a holder again.
 - **A peer lets go of a site only when two things are true.** It is no longer one of the site’s holders, and the holders have confirmed that they hold everything it holds. Nobody ever drops the last copy.
+- **A site is let go of as a whole,** never one file at a time. A peer that is still writing a site keeps it until it stops.
 - **A peer leaving on purpose says so first.** It hands its sites over, then lets go.
 
 ### How long a report stays up is a network setting
