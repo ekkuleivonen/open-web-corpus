@@ -43,8 +43,20 @@ pub struct Protection {
         skip_serializing_if = "is_default_stay_up"
     )]
     pub report_stay_up_seconds: NonZeroU32,
-    #[arg(long, default_value_t = Protection::default().site_requests_per_second, help = "Maximum frontier requests per site in any second")]
+    #[arg(long, default_value_t = default_site_requests(), help = "Maximum frontier requests per site in any second")]
+    #[serde(
+        default = "default_site_requests",
+        skip_serializing_if = "is_default_site_requests"
+    )]
     pub site_requests_per_second: NonZeroU32,
+}
+
+fn default_site_requests() -> NonZeroU32 {
+    NonZeroU32::new(100).unwrap()
+}
+
+fn is_default_site_requests(limit: &NonZeroU32) -> bool {
+    *limit == default_site_requests()
 }
 
 fn default_stay_up() -> NonZeroU32 {
@@ -68,7 +80,7 @@ impl Default for Protection {
             max_age_seconds: 900.try_into().unwrap(),
             offline_grace_seconds: 86400,
             report_stay_up_seconds: default_stay_up(),
-            site_requests_per_second: 100.try_into().unwrap(),
+            site_requests_per_second: default_site_requests(),
         }
     }
 }
