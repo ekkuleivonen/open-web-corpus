@@ -38,6 +38,10 @@ class FollowingAnArchive(WorldTest):
                 self.assertLess(time.monotonic(), deadline)
                 time.sleep(0.2)
             self.assertFalse(crawl.done())
+            code, reason = self.world.run_owc(returning, ['crawl', 'http://big.test/*', '--limit', '1'])
+            self.assertNotEqual(code, 0, reason)
+            self.assertIn('another peer is collecting big.test', reason)
+            self.assertFalse(any(e.get('what') == 'fetch' for e in self.world.events_on(returning)))
             self.world.owc(returning, 'peer', 'stop')
             self.assertEqual(len(self.world.captured(crawl.result())), 40)
         deadline = time.monotonic() + 45
