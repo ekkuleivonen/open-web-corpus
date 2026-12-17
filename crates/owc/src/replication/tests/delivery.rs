@@ -1740,3 +1740,43 @@ async fn a_warm_connection_does_not_hide_an_unanswered_want_or_offer() -> Result
     };
     tokio::select! {_=a.service.run(Default::default)=>unreachable!(),result=timeout(Duration::from_secs(9),check)=>result?}
 }
+
+#[tokio::test]
+async fn a_sealed_offer_can_arrive_before_the_replacement_holders_board() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    let a = with_board(a, &[b.id()], &net, &lookup).await?;
+    let b = with_board(b, &[a.id()], &net, &lookup).await?;
+    let source = a.attach()?;
+    let replacement = b.attach()?;
+    let capture = prepare_capture(&source, TERMS, 1);
+    source.with_store(|s| s.archive_group(&[capture]))?;
+    source.with_store(|s| s.seal())?;
+    let (_conn, mut rx) = a
+        .service
+        .frontier_request(
+            b.id().into(),
+            protocol::FrontierRequest::Offer("example.com".into(), None),
+        )
+        .await?;
+    let reply = rx.read_to_end(1);
+    tokio::pin!(reply);
+    assert!(
+        timeout(Duration::from_millis(150), &mut reply)
+            .await
+            .is_err()
+    );
+    assert_eq!(replacement.with_store(|s| s.verify())?, 0);
+    b.service.keep.as_ref().unwrap().refresh(offers(&[b.id()]));
+    assert_eq!(timeout(protocol::HANDSHAKE, reply).await??, [1]);
+    timeout(protocol::HANDSHAKE, async {
+        while source.with_store(|s| s.has_site("example.com")) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await?;
+    assert_eq!(replacement.with_store(|s| s.verify())?, 1);
+    Ok(())
+}

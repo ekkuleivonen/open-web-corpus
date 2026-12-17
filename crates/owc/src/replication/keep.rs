@@ -608,18 +608,29 @@ impl Replication {
     ) -> Result<()> {
         let keep = self.keep.as_ref().context("not following")?;
         let writer = conn.remote_id();
-        if file.is_some() && keep.keeper(&site)? != writer && self.network_view().catching_up {
+        let own = self.endpoint.id();
+        let current = keep.holders(&site);
+        let replacing = file.is_none() && current.contains(&writer) && !current.contains(&own);
+        if replacing
+            || (file.is_some() && keep.keeper(&site)? != writer && self.network_view().catching_up)
+        {
             let mut view = keep.view.subscribe();
             let id = writer.to_string();
             drop(
                 timeout(
                     HANDSHAKE,
-                    view.wait_for(|board| board.iter().any(|p| p.id == id)),
+                    view.wait_for(|board| {
+                        if replacing {
+                            holders(board, &site).contains(&own)
+                        } else {
+                            board.iter().any(|p| p.id == id)
+                        }
+                    }),
                 )
                 .await??,
             );
         }
-        let permit = if !keep.holders(&site).contains(&self.endpoint.id()) {
+        let permit = if !keep.holders(&site).contains(&own) {
             Err(io::Error::other("not a holder"))
         } else if file.is_some() {
             let mut permission = keep.may_write(self, &site, writer, file);
