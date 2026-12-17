@@ -51,6 +51,9 @@ impl Drop for FilePin {
                 state.pinned.remove(path);
             }
         }
+        if state.pinned.is_empty() {
+            self.readers.resumed.notify_all();
+        }
         if let Some(wake) = &state.wake {
             let _ = wake.send(());
         }
@@ -82,6 +85,21 @@ impl Readers {
             number,
             retained: Mutex::default(),
         })
+    }
+
+    pub fn wait_until_free(&self) {
+        let mut state = self.state();
+        while !state.active.is_empty() || !state.pinned.is_empty() {
+            state = self
+                .resumed
+                .wait(state)
+                .unwrap_or_else(|poison| poison.into_inner());
+        }
+    }
+
+    pub(crate) fn while_free<T>(&self, work: impl FnOnce() -> T) -> Option<T> {
+        let state = self.state();
+        (state.active.is_empty() && state.pinned.is_empty()).then(work)
     }
 
     pub fn take_changes(&self) -> BTreeSet<crate::Part> {
@@ -188,6 +206,9 @@ impl Drop for ReaderGuard {
     fn drop(&mut self) {
         let mut state = self.readers.state();
         state.active.remove(&self.number);
+        if state.active.is_empty() {
+            self.readers.resumed.notify_all();
+        }
         if let Some(cutoff) = state.waiting_on
             && state.clear_of(cutoff)
         {

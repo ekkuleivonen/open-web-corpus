@@ -1102,3 +1102,54 @@ async fn a_redirect_target_answers_the_same_site_question_on_writer_and_holder()
     assert_eq!(answers[1].len(), 1);
     assert_eq!(answers[0], answers[1]);
 }
+
+#[tokio::test]
+async fn a_site_collected_again_has_the_same_rows_in_either_arrival_order() -> std::io::Result<()> {
+    for same_writer in [true, false] {
+        let mut files = Vec::new();
+        let mut writers = Vec::new();
+        let first = tempfile::tempdir()?;
+        let second = tempfile::tempdir()?;
+        fixture::keys(first.path());
+        owc_keys::create(second.path(), &fixture::fleet())?;
+        for (n, dir) in [&first, if same_writer { &first } else { &second }]
+            .into_iter()
+            .enumerate()
+        {
+            let mut writer = Store::open(dir.path())?;
+            writers.push(writer.peer());
+            keep(&mut writer, n, PAGES[n]);
+            assert_eq!(writer.captures(&part())?[0].sequence, 1);
+            let path = writer.seal()?.unwrap();
+            files.push((
+                writer.sealed_archives("example.com")?[0],
+                path.file_name().unwrap().to_owned(),
+                fs::read(path)?,
+            ));
+            build_missing_rows(dir.path(), &program(), &AtomicBool::new(false))?;
+            assert!(writer.let_go("example.com", &[files[n].0])? > 0);
+            assert!(snapshot(dir.path())?.is_empty());
+            assert_eq!(writer.verify()?, 0);
+        }
+        assert_eq!(writers[0] == writers[1], same_writer);
+        let mut results = Vec::new();
+        for order in [[0, 1], [1, 0]] {
+            let dir = tempfile::tempdir()?;
+            owc_keys::create(dir.path(), &fixture::fleet())?;
+            for i in order {
+                let mut holder = Store::open(dir.path())?;
+                let (file, name, bytes) = &files[i];
+                holder.follow("example.com", *file, 0, bytes)?;
+                let path = holder.seal_followed("example.com", *file)?;
+                assert_eq!(path.file_name().unwrap(), name);
+                assert_eq!(&fs::read(path)?, bytes);
+            }
+            let holder = Store::open(dir.path())?;
+            assert_eq!(holder.verify()?, 2);
+            build_missing_rows(dir.path(), &program(), &AtomicBool::new(false))?;
+            results.push(answers(dir.path(), &Readers::new()).await);
+        }
+        assert_eq!(results[0], results[1]);
+    }
+    Ok(())
+}

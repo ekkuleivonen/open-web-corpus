@@ -535,10 +535,10 @@ impl Records {
             _ if self.archive.standalone => {
                 return Err(corrupt("unexpected WARC reference in parsed copy".into()));
             }
-            Input::Original(position) => self.read_warc(position, None)?,
+            Input::Original(position) => self.read_warc(position, self.cursor.next, false)?,
+            Input::Followed(position, sequence) => self.read_warc(position, sequence, false)?,
             Input::Reference(position, sequence) => {
-                let mut stored = self.read_warc(position, Some(sequence))?;
-                stored.sequence = self.cursor.next;
+                let mut stored = self.read_warc(position, sequence, true)?;
                 stored.archived = false;
                 stored
             }
@@ -585,7 +585,12 @@ impl Records {
         Ok(meta.stored(record, document, false))
     }
 
-    fn read_warc(&mut self, position: Location, original: Option<u64>) -> io::Result<Stored> {
+    fn read_warc(
+        &mut self,
+        position: Location,
+        sequence: u64,
+        reference: bool,
+    ) -> io::Result<Stored> {
         if self
             .source
             .as_ref()
@@ -604,37 +609,40 @@ impl Records {
         source.seek(SeekFrom::Start(position.start))?;
         let limit = source.get_ref().metadata()?.len();
         let archive;
-        let expected = if let Some(sequence) = original {
+        let expected = if reference {
             if self.part.parser().is_none() {
                 return Err(corrupt("unexpected archive reference".into()));
             }
             archive = crate::store::received(&self.part.site);
-            (&archive, sequence)
+            (&archive, Some(sequence))
         } else {
-            (&self.part, self.cursor.next)
+            (&self.part, Some(sequence))
         };
-        let stored = read_capture(source, Some(expected), self.bodies, limit).map_err(|error| {
-            corrupt(format!(
-                "{} at byte {}: {error}",
-                path.display(),
-                position.start
-            ))
-        })?;
+        let mut stored =
+            read_capture(source, Some(expected), self.bodies, limit).map_err(|error| {
+                corrupt(format!(
+                    "{} at byte {}: {error}",
+                    path.display(),
+                    position.start
+                ))
+            })?;
         if source.stream_position()? != position.end {
             return Err(corrupt("wrong compressed capture length".into()));
         }
+        stored.sequence = self.cursor.next;
         Ok(stored)
     }
 }
 
 fn metadata(
     reader: &mut (impl BufRead + Seek),
-    expected: Option<(&Part, u64)>,
+    expected: Option<(&Part, Option<u64>)>,
     limit: u64,
 ) -> io::Result<(Metadata, CaptureRecord, u64)> {
     let member = Member::read(reader, "metadata")?;
     let meta = Metadata::decode(&member.block)?;
-    let record = meta.check(expected)?;
+    let record =
+        meta.check(expected.map(|(part, number)| (part, number.unwrap_or(meta.sequence))))?;
     member.check(&meta, &record, "metadata")?;
     let end = reader
         .stream_position()?
@@ -668,7 +676,7 @@ pub fn signed_capture(bytes: &[u8], id: [u8; 32]) -> io::Result<crate::SignedCap
 
 pub(crate) fn read_capture(
     reader: &mut (impl BufRead + Seek),
-    expected: Option<(&Part, u64)>,
+    expected: Option<(&Part, Option<u64>)>,
     bodies: Bodies,
     limit: u64,
 ) -> io::Result<Stored> {
