@@ -137,24 +137,24 @@ impl Replication {
                 break;
             }
         }
+        let missing: Vec<_> = sites
+            .iter()
+            .filter(|s| !choices.contains_key(*s))
+            .cloned()
+            .collect();
+        ensure!(
+            !choices.is_empty(),
+            "0 of {} peers answered; no ready holder for {}",
+            missing.len(),
+            missing.join(", ")
+        );
         let mut assigned = BTreeMap::<_, BTreeSet<_>>::new();
         for (site, (_, _, id)) in choices {
             assigned.entry(id).or_default().insert(site);
         }
-        let missing: Vec<_> = sites
-            .iter()
-            .filter(|s| !assigned.values().any(|a| a.contains(*s)))
-            .cloned()
-            .collect();
-        let expected = (assigned.len() + missing.len()) as u64;
-        ensure!(
-            missing.is_empty(),
-            "0 of {expected} peers answered; no ready holder for {}",
-            missing.join(", ")
-        );
         let mut status = QueryStatus::Holders {
-            answered: expected,
-            expected,
+            answered: assigned.len() as u64,
+            missing,
             captures: Default::default(),
             agreed_seconds_ago: None,
         };

@@ -427,7 +427,7 @@ impl fmt::Display for CaptureCoverage {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
 pub enum QueryStatus {
     #[n(0)]
     Local(#[n(0)] Option<bool>),
@@ -440,7 +440,7 @@ pub enum QueryStatus {
         #[n(0)]
         answered: u64,
         #[n(1)]
-        expected: u64,
+        missing: Vec<String>,
         #[n(2)]
         captures: CaptureCoverage,
         #[n(3)]
@@ -454,11 +454,15 @@ impl fmt::Display for QueryStatus {
             Self::Shared(captures) => captures.fmt(f),
             Self::Holders {
                 answered,
-                expected,
+                missing,
                 captures,
                 agreed_seconds_ago,
             } => {
+                let expected = answered + missing.len() as u64;
                 write!(f, "{answered} of {expected} peers answered. ")?;
+                if !missing.is_empty() {
+                    write!(f, "Missing sites: {}. ", missing.join(", "))?;
+                }
                 if captures.archived == 0 {
                     f.write_str("No captures on the answering holders.")?;
                 } else {

@@ -133,6 +133,19 @@ async fn an_empty_answer_does_not_hide_unindexed_captures() {
         (QueryStatus::Local(Some(true)), true),
         (QueryStatus::Local(None), true),
         (
+            QueryStatus::Holders {
+                answered: 1,
+                missing: Vec::new(),
+                captures: CaptureCoverage {
+                    ready: 0,
+                    archived: 1,
+                    ..Default::default()
+                },
+                agreed_seconds_ago: Some(10),
+            },
+            true,
+        ),
+        (
             QueryStatus::Shared(CaptureCoverage {
                 ready: 97,
                 archived: 100,
@@ -149,7 +162,7 @@ async fn an_empty_answer_does_not_hide_unindexed_captures() {
                     .await
                     .unwrap()
                     .unwrap();
-                write_frame(&mut stream, &Response::answer_done(coverage))
+                write_frame(&mut stream, &Response::answer_done(coverage.clone()))
                     .await
                     .unwrap();
             }

@@ -915,6 +915,13 @@ async fn asking_a_holder_counts_only_assigned_sites_and_reports_the_ready_prefix
         assert!(run.status.to_string().contains("2 of 2 peers answered"));
         assert_eq!(collect(run).await?.0, vec![vec![Value::Integer(2)]]);
     }
+    let run = start(&reader, &count.replace("wikipedia.org", "missing.test")).await?;
+    assert!(
+        run.status
+            .to_string()
+            .starts_with("1 of 2 peers answered. Missing sites: missing.test.")
+    );
+    assert_eq!(collect(run).await?.0, vec![vec![Value::Integer(1)]]);
     fails(&reader, "SELECT count(*) FROM captures", "name a site").await;
     fails(
         &reader,
