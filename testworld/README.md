@@ -78,6 +78,54 @@ Good to know:
 - **`world-kill`, `world-start`, `world-cut` and `world-mend` print the line a test would use** for the same thing.
 - **The first `make world-up` is slow.** It builds an image for the containers, which takes a minute or two, and on a Mac it builds `owc`, which takes a few minutes. After that a world is up in a few seconds.
 
+## Compare placement in release builds
+
+Run one scenario at a time from the integration checkout. For example, collect the same six pages on four peers:
+
+```sh
+make world-compare SCENARIO=keep WAY=all WORLD=evening
+make world-compare SCENARIO=count WAY=main WORLD=evening
+make world-compare SCENARIO=count WAY=main WORLD=evening OWC_BIN=/absolute/path/to/release/owc
+```
+
+`WAY=all` runs the following columns in order. Pick one to run it alone. The defaults are `SCENARIO=count` and `WAY=main`.
+
+| `WAY` | Program and placement |
+|---|---|
+| `origin-main` | Build the local Git reference `origin/main` with Cargo in a temporary source directory. This doesn’t fetch or change your checkout. Refresh the reference first if necessary. Requires a Linux build host. |
+| `main` | Build this checkout, using its ordinary placement. |
+| `holders` | Same build, with the writer’s three peers named in `holders.json`. This measures following the writer, **not** selection by the ranking. |
+
+For the last two columns you can supply a **trusted Linux release executable** with `OWC_BIN`. The report records its SHA-256; it cannot tell how an arbitrary binary was compiled. In `all`, the two integration columns must have the same digest. Use the same Cargo release settings for the baseline and the integration build.
+
+Keep `WORLD` the same for a comparison. Each run gets fresh containers and empty stores. The first run saves just the network settings, peer and fleet keys and the inviter’s ports under `target/test-world/_members/<WORLD>/`, by network size and layout. **Keep this directory private.** Delete it after finishing both builds. If the saved subnet is busy the trial fails rather than changing the invitation. Concurrent builders should each set a different `WORLD`, `WORLD_IMAGE` (Docker tag) and `WORLD_PREFIX` (prefix for `make world-test` names). Don’t run other worlds while measuring. Check available memory and per-peer use before trying 50 peers. Each comparison peer has a 768 MiB Docker ceiling; Docker containers do not inherit the build’s memory limit.
+
+| `SCENARIO` | Peers | Work |
+|---|---:|---|
+| `alone` | 1 | Collect six pages and count locally. No three-copy time. |
+| `keep`, `count` | 4 | Collect six pages. `count` also asks for the site’s count from another peer. |
+| `history` | 4 | Three visits to one saved page. Ask for its history from behind a home router. Three peers have separate closed routers. |
+| `cross` | 10 | Follow the test server’s redirect from `status.test` to `other.test`. |
+| `big` | 10 | Collect 1,000 pages from one site at the program’s pace. |
+| `small` | 10 | One file of 1,000 requests for one page each on 1,000 distinct sites. |
+| `fetch` | 50 | Collect 200 pages from one site. Fail if the server sees fewer than two fetching addresses. |
+| `join` | 10 | Join captures, DOM rows and documents for 100 pages. Alternate 0.5 CPU and 4 GiB offered disk with 2 CPUs and 256 MiB. CPU is capped by Docker; disk is a contribution limit, not a separate physical device. |
+| `live` | 4 | Ask during a 40-page crawl. Linux `tc netem` limits each peer’s outgoing traffic to 10 Mbit/s, adding 40 ms delay and 0.5% loss. Requires host support for netem. |
+| `change` | 4 → 5 | Start the fifth peer after collection. Measure until all four know its fleet binding. |
+| `down` | 4 | Kill a peer with an observed WARC copy, ask for the count, then restart it. |
+
+`holders` skips questions, the multi-fetcher and cross-site frontier cases, and changes needing the ranking. Skips give a reason and no numbers. Add a row to `SCENARIOS` in [comparison.py](comparison.py) to combine a size, network, load, page count and optional question. The world already provides routers, process failure and restart. The comparison adds link shaping, unequal limits and enough non-overlapping addresses for 50 open peers.
+
+### Reading the numbers
+
+Each invocation prints its results directory under `target/test-world/_results/`. `summary.txt` gives median / worst over successful runs (lowest throughput, highest time or cost). Each column has a JSON file with individual results, machine load averages at the start of each run, page lists, peer IDs, answers and failures. Each trial has its own command log. Five attempts, no replacement runs. A failed trial makes the command fail. A missing figure is not zero.
+
+- Except for `cross`, the test server cycles through successful non-empty saved HTML responses up to 128 KiB, in batch order. A generated contents page links them on a single site. The report identifies the batch and response for each address and calculates the mean body bytes sent, including the contents page where used.
+- Captures/s and requests/s use the same elapsed crawl command time. The server counts every request, including repeats. Each site has one host. Compare the busiest site as well as the total. No added throttle or change to the program’s site limits. A short burst can exceed a sustained rate. See the command log for the capture cap or any refusals.
+- Networks ask for three copies including the original, with an eight-second sealing age. `warcio` reads response record IDs in open and sealed WARCs and replicas. The time from starting the crawl to first observing the same response on three peers is **not** a disk confirmation time. With named holders all three must have it. The second time covers all requested visits; the rate divides visits by that time. Polling takes time and reads data on the peers.
+- SQL time includes the command. Requester stats are differences in `owc status --json`, excluding lookups and transport. A worker is **not** a connection. Connection counts are unavailable. A live answer is checked against the number of requests seen, not certified fresh. Wrong answers, warnings about missing data and command errors are recorded separately.
+- Interface counters include background traffic. The idle sample is five seconds after peers see neighbours, not a long-term average. Collection traffic covers all peers; question traffic covers the asker. Changes compare WARC locations on disk, not availability: stopping a peer leaves its files intact. The leave interval includes the question, the return interval ends on reconnection. These are observations at those points, not a wait for the network’s offline grace period.
+
 ## What is in a world
 
 | Thing | Where |
@@ -106,7 +154,7 @@ A canary is a listener that the program must never reach. Each one prints a line
 
 A second world gets the next ranges, `30.77.1.0/24` and `192.168.2.0/24`, because Docker refuses two networks on one range. `make world-status` shows the addresses of a world.
 
-Saved real responses are not served in a world, so the names under `replay.test` lead nowhere.
+Outside `world-compare`, saved real responses are not served in a world, so the names under `replay.test` lead nowhere.
 
 ## Turning a session into a test
 
@@ -194,4 +242,4 @@ With `BUILD=container`, the build cache persists in the Docker volumes `owc-worl
 
 ## Limits
 
-The world has IPv4 home routers only. It does not simulate sleeping machines, slow links or deleted data folders. Saved responses are disabled with `--no-replay`; use the [standalone test server](../testserver/README.md#replaytest) for them.
+The world has IPv4 home routers only. It does not simulate sleeping machines or deleted data folders. Outside `world-compare`, saved responses are disabled with `--no-replay`; use the [standalone test server](../testserver/README.md#replaytest) for them.
