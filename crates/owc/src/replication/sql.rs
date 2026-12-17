@@ -90,6 +90,7 @@ fn pattern(fragments: &[Fragment]) -> &'static str {
 
 struct Remote {
     conn: Connection,
+    channel: Option<BoxCloneSyncChannel>,
     completed: bool,
 }
 fn worker_error(reason: ConnectionError) -> &'static str {
@@ -393,15 +394,20 @@ impl Replication {
             ));
         }
         let remotes = try_join_all(jobs).await?;
-        let (sessions, channels): (Vec<_>, Vec<_>) = remotes.into_iter().unzip();
-        let channels = channels.into_iter().flatten().collect();
+        let channels = remotes
+            .iter()
+            .filter_map(|remote| {
+                let channel = remote.channel.clone()?;
+                Some((target(remote.conn.remote_id()), channel))
+            })
+            .collect();
         let answer = plan
             .execute(channels, local, limits, deadline, guard)
             .await
             .map_err(anyhow::Error::msg)?;
         #[cfg(test)]
         self.sql.plans.lock().unwrap().push(answer.cost.display());
-        Ok((answer, sessions, status))
+        Ok((answer, remotes, status))
     }
 
     async fn connect_sql(
@@ -411,15 +417,15 @@ impl Replication {
         budget: Arc<Budget>,
         buffer: usize,
         keys: Option<&BTreeSet<&str>>,
-    ) -> Result<(Remote, Option<(Url, BoxCloneSyncChannel)>)> {
-        let url = target(addr.id);
+    ) -> Result<Remote> {
         let coverage_only = matches!(&request, Session::SqlV2(job) if job.fragments.is_empty());
         let (conn, reply) = self
             .begin(addr, &request)
             .await
             .context("SQL holder unavailable")?;
-        let remote = Remote {
+        let mut remote = Remote {
             conn,
+            channel: None,
             completed: false,
         };
         if let Err(error) = crawls::ready(reply, &budget, keys).await {
@@ -431,11 +437,11 @@ impl Replication {
             return Err(error);
         }
         if coverage_only {
-            return Ok((remote, None));
+            return Ok(remote);
         }
         let wire = Wire(remote.conn.open_bi().await?, budget, remote.conn.clone());
-        let channel = grpc::channel(wire, buffer).await?;
-        Ok((remote, Some((url, channel))))
+        remote.channel = Some(grpc::channel(wire, buffer).await?);
+        Ok(remote)
     }
 
     pub(super) fn worker_limits(&self) -> Result<QueryLimits> {
