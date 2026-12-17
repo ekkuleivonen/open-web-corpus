@@ -23,9 +23,9 @@ class FollowingAnArchive(WorldTest):
         self.world.owc(writer, 'peer', 'stop')
         ids = {p: json.loads(run('docker', 'exec', self.world.container(p), 'cat',
                                  f'{self.root}/network.json'))['peer'] for p in self.world.peers}
-        pieces = {'big.test': {'writer': ids[writer], 'holders': [ids[p] for p in holders]}}
-        pieces['status.test'] = {'writer': ids[writer], 'holders': [ids[third]]}
-        pieces['other.test'] = {'writer': ids[writer], 'holders': [ids[second]]}
+        pieces = {'big.test': [ids[p] for p in holders],
+                  'status.test': [ids[p] for p in [returning, third, other]],
+                  'other.test': [ids[p] for p in [returning, second, other]]}
         for peer in self.world.peers:
             run('docker', 'exec', '-i', self.world.container(peer), 'tee', f'{self.root}/holders.json',
                 input=json.dumps(pieces))
@@ -40,27 +40,40 @@ class FollowingAnArchive(WorldTest):
             self.assertFalse(crawl.done())
             self.world.owc(returning, 'peer', 'stop')
             self.assertEqual(len(self.world.captured(crawl.result())), 40)
-        self.world.owc(returning, 'peer', 'start')
         deadline = time.monotonic() + 45
         while True:
             expected = self.files(writer)
             if expected and not any('open-' in path for path in expected) and all(
-                    self.files(p) == expected for p in holders):
+                    self.files(p) == expected for p in [second, third]):
                 break
             self.assertLess(time.monotonic(), deadline, [self.files(p) for p in self.world.peers])
             time.sleep(0.5)
-        for peer in [writer, *holders]:
-            self.wait_for_count(peer, query, 40)
+        self.wait_for_count(writer, query, 40)
+        self.world.owc(returning, 'peer', 'start')
+        deadline = time.monotonic() + 45
+        while self.files(writer) or any(self.files(p) != expected for p in holders):
+            self.assertLess(time.monotonic(), deadline, [self.files(p) for p in self.world.peers])
+            time.sleep(0.5)
+        for peer in self.world.peers:
+            self.wait_for_count(peer, query, 40 if peer in holders else 0)
             self.assertEqual(json.loads(self.world.owc(peer, 'doctor', '--json'))['problems'], [])
-        self.wait_for_count(other, query, 0)
         self.assertEqual(self.files(other), [])
         self.world.owc(writer, 'crawl', 'http://*.test/*', '--from',
                        'http://status.test/redirect/other-site', '--limit', '2')
-        target = "FROM captures WHERE site='other.test' AND url='http://other.test/landing'"
-        for peer in [writer, second]:
-            self.wait_for_count(peer, 'SELECT count(*) ' + target, 1)
-        question = 'SELECT url, capture_id ' + target
-        self.assertEqual(self.world.owc(writer, 'sql', question).splitlines()[1:-1],
-                         self.world.owc(second, 'sql', question).splitlines()[1:-1])
-        for peer in [returning, third, other]:
-            self.wait_for_count(peer, 'SELECT count(*) ' + target, 0)
+        deadline = time.monotonic() + 45
+        while self.files(writer):
+            self.assertLess(time.monotonic(), deadline, [self.files(p) for p in self.world.peers])
+            time.sleep(0.5)
+        for site in ['status.test', 'other.test']:
+            question = f"SELECT url, capture_id FROM captures WHERE site='{site}'"
+            answers = set()
+            for peer in self.world.peers:
+                count = int(ids[peer] in pieces[site])
+                self.wait_for_count(peer, f"SELECT count(*) FROM captures WHERE site='{site}'", count)
+                if count:
+                    answers.add(self.world.owc(peer, 'sql', question).splitlines()[1])
+            self.assertEqual(len(answers), 1)
+        for peer in self.world.peers:
+            self.assertEqual(len(self.files(peer)), sum(ids[peer] in group for group in pieces.values())
+                             + (len(expected) - 1 if peer in holders else 0))
+            self.assertEqual(json.loads(self.world.owc(peer, 'doctor', '--json'))['problems'], [])
