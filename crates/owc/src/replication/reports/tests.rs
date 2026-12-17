@@ -892,3 +892,37 @@ async fn broadcasting_peer_reports_keeps_contributions_reaching_every_neighbour(
     .await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn stored_bytes_do_not_change_a_holders_offer() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    std::fs::write(dir.path().join("ranking"), [])?;
+    let local = peer(dir.path(), Network::new(None).unwrap()).await;
+    let service = &local.replication;
+    let at = now();
+    let offer = |stored_bytes| {
+        let contribution = Contribution {
+            disk_bytes: Some(1_000_000 - stored_bytes),
+            ..Default::default()
+        };
+        service.publish(
+            at,
+            contribution,
+            Usage {
+                stored_bytes,
+                ..Default::default()
+            },
+        );
+        let report = service.network_view().reports.pop().unwrap();
+        assert_eq!(report.usage.stored_bytes, stored_bytes);
+        report.contribution.disk_bytes.unwrap()
+    };
+    assert_eq!(offer(0), offer(900_000));
+    std::fs::write(
+        dir.path().join("contribution.json"),
+        r#"{"disk_bytes":1000000}"#,
+    )?;
+    assert_eq!(offer(0), 1_000_000);
+    assert_eq!(offer(900_000), 1_000_000);
+    Ok(())
+}
