@@ -17,7 +17,7 @@ use owc_logs::{Line, Logs};
 use owc_parse::ParseProgram;
 use owc_query::QueryLimits;
 use owc_store::{Readers, RowsBuilder, RowsPolicy};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::UnixStream;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
@@ -811,32 +811,56 @@ async fn send_rows(
     let limits = QueryLimits::of_this_machine()?;
     let deadline = tokio::time::Instant::now() + limits.time;
     let mut running = peer.sql(&sql, readers, limits).await?;
-    let result = tokio::time::timeout_at(deadline, async {
-        let mut framer = Framer::new(running.answer.columns.clone(), limits)?;
-        while let Some(rows) = running.next_rows().await? {
-            for row in rows {
-                if let Some(frame) = framer.push(row.into_iter().map(value_of).collect())? {
+    loop {
+        let holders = matches!(running.status, owc_control::QueryStatus::Holders { .. });
+        let result = tokio::time::timeout_at(deadline, frame_rows(writer, &mut running, limits))
+            .await
+            .unwrap_or_else(|_| Err(Some(limits.time_exceeded())))
+            .map_err(|error: Option<String>| {
+                error.map(|mut message| {
+                    if !message.ends_with("discard partial rows") {
+                        message.push_str("; discard partial rows");
+                    }
+                    message
+                })
+            });
+        if holders && let Err(Some(error)) = result {
+            running = running.restart(peer, &sql, readers, limits, error).await?;
+            continue;
+        }
+        running.finish(&result);
+        return result.map(|()| running.status);
+    }
+}
+
+async fn frame_rows(
+    writer: &mut (impl AsyncWrite + Unpin),
+    running: &mut crate::replication::Running,
+    limits: QueryLimits,
+) -> Result<(), Option<String>> {
+    let mut buffered = Vec::new();
+    let mut framer = Framer::new(running.answer.columns.clone(), limits)?;
+    while let Some(rows) = running.next_rows().await? {
+        for row in rows {
+            if let Some(frame) = framer.push(row.into_iter().map(value_of).collect())? {
+                if matches!(running.status, owc_control::QueryStatus::Holders { .. }) {
+                    write_frame(&mut buffered, &frame).await.map_err(|_| None)?;
+                    if buffered.len() > limits.output {
+                        return Err(Some(limits.output_exceeded()));
+                    }
+                } else {
                     write_frame(writer, &frame).await.map_err(|_| None)?;
                 }
             }
         }
-        if let Some(frame) = framer.finish() {
-            write_frame(writer, &frame).await.map_err(|_| None)?;
-        }
-        Ok(())
-    })
-    .await
-    .unwrap_or_else(|_| Err(Some(limits.time_exceeded())))
-    .map_err(|error: Option<String>| {
-        error.map(|mut message| {
-            if !message.ends_with("discard partial rows") {
-                message.push_str("; discard partial rows");
-            }
-            message
-        })
-    });
-    running.finish(&result);
-    result.map(|()| running.status)
+    }
+    if !buffered.is_empty() {
+        writer.write_all(&buffered).await.map_err(|_| None)?;
+    }
+    if let Some(frame) = framer.finish() {
+        write_frame(writer, &frame).await.map_err(|_| None)?;
+    }
+    Ok(())
 }
 
 fn answer_frame(columns: &[String], rows: Vec<Vec<Value>>) -> Response {

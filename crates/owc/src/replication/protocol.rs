@@ -48,6 +48,7 @@ pub(super) enum Session {
 
 #[derive(Serialize, Deserialize)]
 pub(super) enum Request {
+    CanAnswer(Vec<String>),
     AdmitGossip,
     ConfirmGossip([u8; 16], [u8; 32]),
     ContributionReports(Vec<(EndpointId, u64)>),
@@ -76,6 +77,8 @@ pub(super) enum Request {
 
 #[derive(Serialize, Deserialize)]
 pub(super) enum Reply {
+    Available(usize, Vec<String>),
+    Answering(super::sql::Progress),
     GossipApproval([u8; 16]),
     ContributionReports(Vec<super::reports::Signed>, bool),
     MissingFleetUpdates(Vec<EndpointId>),
@@ -345,7 +348,8 @@ impl Replication {
         let discovery = fleet
             || matches!(
                 request,
-                Request::AdmitGossip
+                Request::CanAnswer(_)
+                    | Request::AdmitGossip
                     | Request::ConfirmGossip(..)
                     | Request::ContributionReports(..)
             );
@@ -549,7 +553,8 @@ impl Replication {
         if self.keep.is_some()
             && !matches!(
                 request,
-                Request::AdmitGossip
+                Request::CanAnswer(_)
+                    | Request::AdmitGossip
                     | Request::ConfirmGossip(..)
                     | Request::ContributionReports(..)
                     | Request::CheckFleetUpdates(..)
@@ -560,6 +565,7 @@ impl Replication {
             return Ok(Reply::Refused);
         }
         Ok(match request {
+            Request::CanAnswer(sites) => self.can_answer(sites),
             Request::ContributionReports(entries) => self.report_reply(peer, entries)?,
             Request::CheckFleetUpdates(entries) => {
                 ensure!(self.neighbours.lock().unwrap().direct(&peer));
@@ -687,6 +693,7 @@ impl Replication {
                         | Session::Requests
                         | Session::Want(_)
                         | Session::Borrow(_)
+                        | Session::SqlV2(_)
                 ),
                 "old placement disabled"
             );
