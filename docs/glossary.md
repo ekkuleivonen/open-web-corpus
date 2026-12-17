@@ -10,6 +10,12 @@
 
 **OWC usage** — CPU time and resident memory of the peer process over a measured period, and the bytes OWC has stored. CPU and memory exclude separate parser processes. **Additional storage** is how much more storage the peer contributes.
 
+**Peer report** — A peer’s signed account of itself in one network, posted on the board. It says how much storage the peer offers, its fleet, IP country and software version, with figures on how it has been running. A peer posts only its own report. It is not a promise that the peer is ready for work. Not built yet: today a peer publishes a contribution report.
+
+**Board** — The latest peer report from every known peer in one network. Each peer keeps a copy, and connected peers bring their copies into line. A report stays up for a set time after it was posted. Unless the peer renews it, it is then off the board. Different peers can briefly see different boards. Not built yet.
+
+**Ranking** — An ordering of the peers on the board for one piece of work, such as keeping a file or fetching a site. Every peer computes it the same way, so peers with the same board get the same ranking without asking each other. Not built yet.
+
 **Fleet** — One or more peers you manage within a single network. You have a separate fleet in each network. Every peer belongs to one fleet and shares its fleet secret.
 
 **Connected peer** — The peer the desktop uses for SQL and new crawls. Selecting a peer in **My fleet** does not change this connection. **This computer** means the computer running the desktop.
