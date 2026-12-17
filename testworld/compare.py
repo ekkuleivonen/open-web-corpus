@@ -10,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, replace
 from datetime import datetime, timedelta, timezone
 
-from .comparison import ComparisonWorld, SCENARIOS, mount, release, unavailable
+from .comparison import ComparisonWorld, SCENARIOS, mount, release
 from .world import FOLDER, IMAGE, checked, run
 
 COUNT = "SELECT count(*) FROM captures WHERE site='sample.test'"
@@ -199,6 +199,20 @@ def join(world, result, records, traffic):
         if pending:
             time.sleep(0.5)
     result['metrics']['join_known_seconds'] = time.monotonic() - started
+    if result['holders']:
+        holders = world.predict(result['peers'], result['holders'])
+        result['holders_after_join'] = holders
+        result['weights_after_join'] = world.weights
+        deadline = time.monotonic() + 120
+        while True:
+            copies = world.copies()
+            if records.keys() == copies.keys() and all(world.kept(r, holders) for r in copies.values()):
+                break
+            if time.monotonic() >= deadline:
+                movement(world, result, 'join', records, traffic)
+                raise TimeoutError('Not all captures reached the predicted holders after the join')
+            time.sleep(0.5)
+        result['metrics']['join_holders_observed_seconds'] = time.monotonic() - started
     movement(world, result, 'join', records, traffic)
 
 
@@ -211,6 +225,8 @@ def trial(world, way, result):
     result['peers'] = ids
     holders = world.placement(way, ids, pages)
     result['holders'] = holders
+    if holders:
+        result['weights'] = world.weights
     result['wants'] = world.wants
     if world.scenario.question:
         result['reader'] = world.reader(holders)
@@ -280,12 +296,6 @@ def column(name, scenario, way, folder, dry):
               'copy_time': 'from crawl start until observed in WARCs, not disk confirmation',
               'traffic': 'eth0 counters include background traffic; SQL bytes exclude lookups and transport'}
     print(tag, scenario, output, flush=True)
-    reason = unavailable(scenario, way)
-    if reason:
-        report['skipped'] = reason
-        output.write_text(json.dumps(report, indent=2))
-        print('SKIPPED:', reason)
-        return report
     print('Requests and captures per second use the same crawl interval. One host per site.')
     print('Calculated rates; copy times from crawl start until observed, not disk confirmations.')
     print('No harness throttle. Requested captures:', scenario.pages)
@@ -334,7 +344,7 @@ def table(reports):
     outcomes = []
     for report in reports:
         failures = sum('failure' in run for run in report['runs'])
-        outcomes.append('skipped' if 'skipped' in report else f"{failures} failed of {len(report['runs'])}")
+        outcomes.append(f"{failures} failed of {len(report['runs'])}")
     lines.append(f"{'runs':40}" + ''.join(f'  {outcome:>23}' for outcome in outcomes))
     keys = sorted({key for r in reports for key in r.get('summary', {})})
     for key in keys:
@@ -344,7 +354,6 @@ def table(reports):
             value = f"{stats['median']:.5g} / {stats['worst']:.5g}" if stats else '—'
             row += f'  {value:>23}'
         lines.append(row)
-    lines.extend(f"{r['way']}: {r['skipped']}" for r in reports if 'skipped' in r)
     if reports[0]['question']:
         lines.append('Connections per question unavailable. SQL workers are not connections.')
     for report in reports:
@@ -368,24 +377,20 @@ def compare(name, ways, group, folder, releases, dry):
     folder.mkdir(parents=True)
     reports = [column(name, scenario, way, folder, dry) for way in ways]
     for report in reports:
-        if 'skipped' not in report:
-            report.update(releases[report['way']][1])
+        report.update(releases[report['way']][1])
     for i in range(1, 2 if dry else 6):
         for report in reports:
-            if 'skipped' in report:
-                continue
             target = releases[report['way']][0]
             attempt(scenario, report, group, folder, target, i, dry)
     for report in reports:
-        if 'skipped' not in report:
-            report['summary'] = summary(report['runs'])
-            (folder / (report['way'] + '.json')).write_text(json.dumps(report, indent=2))
+        report['summary'] = summary(report['runs'])
+        (folder / (report['way'] + '.json')).write_text(json.dumps(report, indent=2))
     runs = [run for r in reports for run in r['runs']]
     completed = [r for r in runs if 'failure' not in r]
     for run in completed:
         if any(run[k] != completed[0][k] for k in ('pages', 'peers')):
             sys.exit('Different pages or peer identities. Results cannot be compared.')
-    if len({r['release_sha256'] for r in reports if r['way'] != 'origin-main' and 'skipped' not in r}) > 1:
+    if len({r['release_sha256'] for r in reports if r['way'] != 'origin-main'}) > 1:
         sys.exit('Different integration builds. Results cannot be compared.')
     text = table(reports)
     (folder / 'summary.txt').write_text(text + '\n')
@@ -414,7 +419,7 @@ def main():
         ways = (way,)
     folder = FOLDER / '_results' / f'{group}-{name}-{"dry" if dry else way}-{uuid.uuid4().hex[:8]}'
     print(folder, flush=True)
-    releases = dict(builds(w for w in ways if any(not unavailable(SCENARIOS[n], w) for n in names)))
+    releases = dict(builds(ways))
     failed = False
     for n in names:
         failed |= compare(n, ways, group, folder / f'{folder.name}-{n}' if len(names) > 1 else folder, releases, dry)
