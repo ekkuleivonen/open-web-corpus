@@ -32,6 +32,7 @@ pub(super) enum Session {
     Want(super::keeper::Want),
     Borrow(Box<owc_crawl::work::Job>),
     Offer(String, Option<u64>),
+    End(String, u64, u64, bool),
     Follow(String, Option<u64>, super::Hash, Option<(u64, u64)>),
     Requests,
     PinViews(Vec<(super::Hash, super::Hash)>),
@@ -49,6 +50,7 @@ pub(super) enum Session {
 #[derive(Serialize, Deserialize)]
 pub(super) enum Request {
     CanAnswer(Vec<String>),
+    Length(String, u64),
     AdmitGossip,
     ConfirmGossip([u8; 16], [u8; 32]),
     ContributionReports(Vec<(EndpointId, u64)>),
@@ -78,6 +80,7 @@ pub(super) enum Request {
 #[derive(Serialize, Deserialize)]
 pub(super) enum Reply {
     Available(usize, Vec<String>),
+    Length(u64),
     Answering(super::sql::Progress),
     GossipApproval([u8; 16]),
     ContributionReports(Vec<super::reports::Signed>, bool),
@@ -348,7 +351,8 @@ impl Replication {
         let discovery = fleet
             || matches!(
                 request,
-                Request::CanAnswer(_)
+                Request::Length(..)
+                    | Request::CanAnswer(_)
                     | Request::AdmitGossip
                     | Request::ConfirmGossip(..)
                     | Request::ContributionReports(..)
@@ -553,7 +557,8 @@ impl Replication {
         if self.keep.is_some()
             && !matches!(
                 request,
-                Request::CanAnswer(_)
+                Request::Length(..)
+                    | Request::CanAnswer(_)
                     | Request::AdmitGossip
                     | Request::ConfirmGossip(..)
                     | Request::ContributionReports(..)
@@ -565,6 +570,7 @@ impl Replication {
             return Ok(Reply::Refused);
         }
         Ok(match request {
+            Request::Length(site, id) => self.archive_length(peer, &site, id)?,
             Request::CanAnswer(sites) => self.can_answer(sites),
             Request::ContributionReports(entries) => self.report_reply(peer, entries)?,
             Request::CheckFleetUpdates(entries) => {
@@ -688,7 +694,8 @@ impl Replication {
             ensure!(
                 matches!(
                     request,
-                    Session::Offer(..)
+                    Session::End(..)
+                        | Session::Offer(..)
                         | Session::Follow(..)
                         | Session::Requests
                         | Session::Want(_)
@@ -701,6 +708,9 @@ impl Replication {
         let reply = match request {
             Session::Want(want) => return self.serve_want(tx, want).await,
             Session::Borrow(job) => return self.borrow(conn, tx, *job).await,
+            Session::End(site, id, offset, decide) => {
+                return self.serve_end(conn, tx, site, id, offset, decide).await;
+            }
             Session::Offer(site, file) => return self.offer(conn, tx, site, file).await,
             Session::Follow(site, offered, known, offset) => {
                 return self

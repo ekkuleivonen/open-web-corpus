@@ -1,5 +1,6 @@
 use super::*;
 
+mod ends;
 mod repair;
 use crate::discovery::Discovery;
 use crate::{parse_program, test_server};
@@ -31,7 +32,15 @@ fn writer(
     peer: &Replication,
     network: Option<Arc<Discovery>>,
 ) -> Result<(Arc<CrawlStore>, RowsBuilder)> {
-    let mut store = Store::open(&peer.dir)?;
+    writer_with_policy(peer, network, Default::default())
+}
+
+fn writer_with_policy(
+    peer: &Replication,
+    network: Option<Arc<Discovery>>,
+    policy: owc_store::ArchivePolicy,
+) -> Result<(Arc<CrawlStore>, RowsBuilder)> {
+    let mut store = Store::open_with(&peer.dir, policy)?;
     let program = parse_program::parse_program(Default::default());
     let readers = Readers::new();
     let builder = RowsBuilder::start(peer.dir.clone(), program.clone(), readers.clone(), |e| {
