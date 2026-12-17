@@ -210,8 +210,10 @@ impl Replication {
                     from: Some(link.linked),
                     limit: 1,
                 };
-                let report=Box::pin(self.route_want(&child,Hop::Link(link.follows),progress)).await
-                    .with_context(|| format!("partial want: {captured} captured; could not confirm the handoff to {destination}"))?;
+                let handoff = self.route_want(&child, Hop::Link(link.follows), progress);
+                let report = Box::pin(handoff).await.with_context(|| {
+                    format!("partial want: {captured} captured; could not confirm the handoff to {destination}")
+                })?;
                 captured += report.captured;
             }
         }

@@ -123,7 +123,11 @@ impl Want {
         self.capped |= page.capture.truncated;
         let site = owc_fetcher::site(url);
         let mut handoffs = Vec::new();
+        let mut known = tx.prepare("SELECT 1 FROM interests WHERE want=? AND address IN (?,?)")?;
         page.candidates(|linked, jump| {
+            if self.left == 0 && self.capped {
+                return Ok(());
+            }
             let address = normal_form(&linked);
             if !request.pattern.matches(&address) {
                 return Ok(());
@@ -136,10 +140,7 @@ impl Want {
                     "http"
                 });
             }
-            if tx
-                .prepare("SELECT 1 FROM interests WHERE want=? AND address IN (?,?)")?
-                .exists(params![self.id, address.as_str(), other.as_str()])?
-            {
+            if known.exists(params![self.id, address.as_str(), other.as_str()])? {
                 return Ok(());
             }
             if self.left == 0 {
@@ -159,6 +160,7 @@ impl Want {
             self.left -= 1;
             Ok(())
         })?;
+        drop(known);
         tx.commit()?;
         Ok(handoffs)
     }
@@ -168,7 +170,11 @@ impl Drop for Want {
     fn drop(&mut self) {
         let db = self.frontier.db.lock().unwrap();
         let _ = db.execute("DELETE FROM interests WHERE want=?", [self.id]);
-        let _=db.execute("DELETE FROM pages WHERE NOT EXISTS(SELECT 1 FROM interests WHERE interests.address=pages.address)",[]);
+        let _ = db.execute(
+            "DELETE FROM pages WHERE NOT EXISTS(
+                SELECT 1 FROM interests WHERE interests.address=pages.address)",
+            [],
+        );
     }
 }
 
@@ -191,19 +197,7 @@ mod tests {
         let mut first = frontier.register(&request)?;
         let mut other = frontier.register(&request)?;
         let start = first.next_address()?.unwrap().url;
-        let report = CaptureReport {
-            address: start,
-            crawl: String::new(),
-            attempt: 1,
-            observed_at_millis: 0,
-            status: Some(200),
-            flag: None,
-            id: Some([1; 32]),
-            archive: Archive::NotKept,
-            permission: None,
-            count: 0,
-            truncated: false,
-        };
+        let report = report(start);
         let page = ResultPage::new(
             report,
             &request.pattern,
@@ -223,6 +217,52 @@ mod tests {
                 .previous
                 .is_none()
         );
+        Ok(())
+    }
+    fn report(start: Url) -> CaptureReport {
+        CaptureReport {
+            address: start,
+            crawl: String::new(),
+            attempt: 1,
+            observed_at_millis: 0,
+            status: Some(200),
+            flag: None,
+            id: Some([1; 32]),
+            archive: Archive::NotKept,
+            permission: None,
+            count: 0,
+            truncated: false,
+        }
+    }
+
+    #[test]
+    fn a_duplicate_handoff_leaves_one_place_for_a_local_link_but_not_two() -> Result<()> {
+        let frontier = Frontier::open()?;
+        let request = CrawlRequest {
+            pattern: Pattern::parse("http://*.test/*")?,
+            from: Some("http://a.test/".parse()?),
+            limit: 3,
+        };
+        let mut want = frontier.register(&request)?;
+        let page = ResultPage::new(
+            report(want.next_address()?.unwrap().url),
+            &request.pattern,
+            [
+                ("http://b.test/one".parse()?, false),
+                ("http://b.test/one".parse()?, true),
+                ("http://a.test/two".parse()?, false),
+                ("http://c.test/three".parse()?, false),
+            ]
+            .into_iter(),
+        )?;
+        let links = want.accept(&request, &page)?;
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].linked.as_str(), "http://b.test/one");
+        assert_eq!(
+            want.next_address()?.unwrap().url.as_str(),
+            "http://a.test/two"
+        );
+        assert!(want.capped);
         Ok(())
     }
 }
