@@ -92,8 +92,8 @@ def site_load(requests, result):
 def check_requests(requests, expected):
     seen = Counter(f"http://{r['host']}{r['target']}" for r in requests)
     if expected - seen or seen.keys() - expected.keys():
-        raise ValueError(f'Server saw {sum((expected - seen).values())} fewer expected visits and '
-                         f'{len(seen.keys() - expected.keys())} unexpected addresses. See crawl log.')
+        raise ValueError(f'Missing visits: {sum((expected - seen).values())}. Unexpected addresses: '
+                         f'{len(seen.keys() - expected.keys())}. See crawl log.')
     for request in requests:
         expected_status = 302 if request['host'] == 'status.test' else 200
         if request['status'] != expected_status or request['client_closed_early']:
@@ -291,19 +291,19 @@ def column(name, way, group, folder):
 
 
 def table(reports):
-    lines = ['Calculated rates. Successful runs only: median / worst', f"{'':40}" + ''.join(f"{r['way']:>23}" for r in reports)]
+    lines = ['Calculated rates. Successful runs only: median / worst', f"{'':40}" + ''.join(f"  {r['way']:>23}" for r in reports)]
     outcomes = []
     for report in reports:
         failures = sum('failure' in run for run in report['runs'])
         outcomes.append('skipped' if 'skipped' in report else f'{failures} failed of 5')
-    lines.append(f"{'runs':40}" + ''.join(f'{outcome:>23}' for outcome in outcomes))
+    lines.append(f"{'runs':40}" + ''.join(f'  {outcome:>23}' for outcome in outcomes))
     keys = sorted({key for r in reports for key in r.get('summary', {})})
     for key in keys:
         row = f'{key:40}'
         for report in reports:
             stats = report.get('summary', {}).get(key)
             value = f"{stats['median']:.5g} / {stats['worst']:.5g}" if stats else '—'
-            row += f'{value:>23}'
+            row += f'  {value:>23}'
         lines.append(row)
     lines.extend(f"{r['way']}: {r['skipped']}" for r in reports if 'skipped' in r)
     if reports[0]['question']:

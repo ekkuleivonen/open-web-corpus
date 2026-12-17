@@ -103,5 +103,13 @@ class Comparison(unittest.TestCase):
         expected = Counter(['http://sample.test/'])
         check_requests([request, request], expected)
         expected['http://sample.test/missing'] = 1
-        with self.assertRaisesRegex(ValueError, '1 fewer'):
+        with self.assertRaisesRegex(ValueError, 'Missing visits: 1'):
             check_requests([request, request], expected)
+
+    def test_large_byte_counts_remain_separate_in_the_three_columns(self):
+        from testworld.compare import table
+
+        stats = {'median': 1886400, 'worst': 2265500}
+        reports = [{'way': name, 'runs': [], 'question': '', 'summary': {'tx_bytes': stats}}
+                   for name in ('origin-main', 'main', 'holders')]
+        self.assertEqual(len(table(reports).splitlines()[-1].split()), 10)
