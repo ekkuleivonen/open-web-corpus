@@ -229,7 +229,7 @@ pub struct Store {
     policy: ArchivePolicy,
     writers: BTreeMap<u64, Writer>,
     pieces: BTreeMap<String, u64>,
-    deadline: Option<ArchiveDeadline>,
+    deadline: Option<(bool, ArchiveDeadline)>,
     changed: Option<Sender<()>>,
     publications: Option<Arc<crate::Readers>>,
     parts: BTreeMap<Part, PartState>,
@@ -452,18 +452,19 @@ impl Store {
 
     pub fn on_deadline(
         &mut self,
+        include_followed: bool,
         tell: impl Fn(Option<SystemTime>, u64, Option<&str>) + Send + 'static,
     ) {
-        self.deadline = Some(Box::new(tell));
+        self.deadline = Some((include_followed, Box::new(tell)));
         self.notify_deadline(None);
     }
 
     fn notify_deadline(&self, sealed: Option<&str>) {
-        if let Some(tell) = &self.deadline {
+        if let Some((include_followed, tell)) = &self.deadline {
             tell(
                 self.writers
                     .values()
-                    .find(|w| !w.following())
+                    .find(|w| *include_followed || !w.following())
                     .map(|w| w.deadline),
                 self.writers.len() as u64,
                 sealed,
@@ -1175,6 +1176,28 @@ impl Store {
         Ok(())
     }
 
+    pub fn receive_sealed(
+        &mut self,
+        site: &str,
+        mut file: crate::ArchiveFile,
+        bytes: &[u8],
+    ) -> io::Result<()> {
+        const DAY: u64 = 86_400_000_000_000;
+        let day = file.id / DAY * DAY;
+        while crate::writer::manifest(&self.dir, file.id).try_exists()?
+            || self.writers.contains_key(&file.id)
+        {
+            file.id = if file.id == i64::MAX as u64 || file.id + 1 == day + DAY {
+                day
+            } else {
+                file.id + 1
+            };
+        }
+        self.follow(site, file, 0, bytes)?;
+        self.seal_followed(site, file)?;
+        Ok(())
+    }
+
     pub fn seal_followed(&mut self, site: &str, file: crate::ArchiveFile) -> io::Result<PathBuf> {
         if self.open_archive(site) != Some(file) || !self.writers[&file.id].following() {
             return Err(corrupt("wrong archive end or hash".into()));
@@ -1262,6 +1285,16 @@ impl Store {
             readers.changed(&part);
         }
         Ok(confirmed.iter().map(|f| f.end).sum())
+    }
+
+    pub fn followed_due(&self) -> Vec<(String, crate::ArchiveFile)> {
+        let now = (self.policy.now)();
+        self.writers
+            .values()
+            .take_while(|w| w.deadline <= now)
+            .filter(|w| w.following())
+            .filter_map(|w| Some((w.piece().to_owned(), self.open_archive(w.piece())?)))
+            .collect()
     }
 
     pub fn seal_due(&mut self) -> io::Result<()> {

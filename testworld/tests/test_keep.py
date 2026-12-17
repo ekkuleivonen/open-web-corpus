@@ -8,9 +8,10 @@ from testworld.world import World, WorldTest, run
 class RankedWorld(WorldTest):
     root = '/root/.local/share/owc/peer'
 
-    def predict(self, sites, age=8):
+    def predict(self, sites, age=8, stay_up=None):
         first = self.world.peers[0]
-        self.world.owc(first, 'network', 'create', '--yes', '--max-age-seconds', str(age))
+        options = ['--report-stay-up-seconds', str(stay_up)] if stay_up else []
+        self.world.owc(first, 'network', 'create', '--yes', '--max-age-seconds', str(age), *options)
         ticket = self.world.owc(first, 'network', 'invite').strip()
         for peer in self.world.peers[1:]:
             self.world.join(peer, ticket, '--no-start')
@@ -28,11 +29,14 @@ class RankedWorld(WorldTest):
                 break
             self.assertLess(time.monotonic(), deadline, [len(b) for b in boards])
             time.sleep(0.2)
-        lines = [f"peer {row['peerId']} {row['storageOffered']}" for row in boards[0]]
+        return ids, self.ranking(first, boards[0], sites)
+
+    def ranking(self, first, board, sites):
+        lines = [f"peer {row['peerId']} {row['storageOffered']}" for row in board]
         lines += [f'key {site}' for site in sites]
         result = run('docker', 'exec', '-i', self.world.container(first), '/target/debug/owc-ranking',
                      input='\n'.join(lines) + '\ntake 3\n')
-        return ids, {site: group for site, *group in (line.split() for line in result.splitlines()[1:])}
+        return {site: group for site, *group in (line.split() for line in result.splitlines()[1:])}
 
     def files(self, peer):
         return sorted(run('docker', 'exec', self.world.container(peer), 'find', self.root,
@@ -46,12 +50,59 @@ class FollowingAnArchive(RankedWorld):
         return bool(run('docker', 'exec', self.world.container(peer), 'find', self.root,
                         '-path', f'*/parts/-{site}/*', '-type', 'f', '-print', '-quit').strip())
 
+    def askers(self, ids, holders):
+        others = [p for p in ids if p not in holders]
+        deadline = time.monotonic() + 30
+        while True:
+            neighbours = json.loads(self.world.owc(holders[0], 'status', '--json'))['peer']['neighbours']
+            for peer in others:
+                if ids[peer] in neighbours:
+                    return peer, next(p for p in others if p != peer)
+            self.assertLess(time.monotonic(), deadline, neighbours)
+            time.sleep(0.2)
+
+    def test_the_next_keeper_collects_after_the_writer_stops_in_an_open_file(self):
+        ids, pieces = self.predict(['big.test'], age=20, stay_up=24)
+        peers = {id: peer for peer, id in ids.items()}
+        keeper, *holders = [peers[id] for id in pieces['big.test']]
+        asker, _ = self.askers(ids, [keeper, *holders])
+        board = json.loads(self.world.owc(asker, 'board', '--json'))['board']
+        after = self.ranking(asker, [row for row in board if row['peerId'] != ids[keeper]], ['big.test'])
+        query = "SELECT count(*), count(DISTINCT capture_id) FROM captures WHERE site='big.test'"
+        with ThreadPoolExecutor(1) as pool:
+            crawl = pool.submit(self.world.run_owc, asker, ['crawl', 'http://big.test/*', '--limit', '40'])
+            deadline = time.monotonic() + 30
+            while len(self.world.requests()) < 3 or not all(
+                    any('open-' in f for f in self.files(p)) for p in holders):
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(0.1)
+            self.assertFalse(crawl.done())
+            self.world.kill_peer(keeper)
+            holders = [peers[id] for id in after['big.test']]
+            code, result = crawl.result(timeout=90)
+            self.assertNotEqual(code, 0, result)
+        deadline = time.monotonic() + 40
+        while True:
+            files = [self.files(p) for p in holders]
+            if files[0] and all('open-' not in f for f in files[0]) and files[0] == files[1] == files[2]:
+                break
+            self.assertLess(time.monotonic(), deadline, files)
+            time.sleep(0.2)
+        for peer in holders:
+            answer = self.world.owc(peer, 'sql', query)
+            count, distinct = map(int, answer.splitlines()[1].split())
+            self.assertEqual(count, distinct, answer)
+            self.assertGreaterEqual(count, 2)
+        again = self.world.owc(asker, 'crawl', 'http://big.test/*', '--limit', '2')
+        self.assertEqual(len(self.world.captured(again)), 2)
+        self.wait_for_count(asker, "SELECT count(*) FROM captures WHERE site='big.test'", count + 2)
+
     def test_only_the_holders_follow_and_a_returning_holder_finishes_the_same_files(self):
         ids, pieces = self.predict(['big.test', 'status.test', 'other.test'])
         peers = {id: peer for peer, id in ids.items()}
         holders = [peers[id] for id in pieces['big.test']]
         second, third, returning = holders
-        asker, other = [p for p in ids if p not in holders]
+        asker, other = self.askers(ids, holders)
         query = "SELECT count(*) FROM captures WHERE site='big.test'"
         join = ("SELECT count(*) FROM captures c JOIN dom d USING(capture_id) "
                 "JOIN documents t USING(capture_id) WHERE c.site='big.test' AND d.name='h1'")
@@ -89,9 +140,25 @@ class FollowingAnArchive(RankedWorld):
         self.wait_for_count(other, join, 40)
         self.world.owc(returning, 'peer', 'start')
         deadline = time.monotonic() + 45
-        while self.files(asker) or any(self.files(p) != expected for p in holders):
-            self.assertLess(time.monotonic(), deadline, [self.files(p) for p in self.world.peers])
+        while True:
+            copies = [self.files(p) for p in holders]
+            if (copies[0] == copies[1] == copies[2] and set(expected) <= set(copies[0])
+                    and not any('open-' in f for f in copies[0])):
+                break
+            self.assertLess(time.monotonic(), deadline, copies)
             time.sleep(0.5)
+        extra = set(copies[0]) - set(expected)
+        if extra:
+            prefix, = extra
+            run('docker', 'exec', self.world.container(returning), 'python3', '-c', '''
+from pathlib import Path
+import sys
+root = Path(sys.argv[1])
+prefix = (root / sys.argv[2]).read_bytes()
+assert prefix and any((root / name).read_bytes().startswith(prefix) for name in sys.argv[3:])
+''', self.root, prefix, *expected)
+        expected = copies[0]
+        self.assertEqual(self.files(asker), [])
         for peer in self.world.peers:
             self.wait_for_count(peer, query, 40)
             self.assertEqual(self.has_tables(peer, 'big.test'), peer in holders)
