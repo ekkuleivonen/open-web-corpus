@@ -218,7 +218,7 @@ struct Group {
 enum Write<'a> {
     Original,
     Rows(&'a [u8]),
-    Follow(u64, &'a [u8], u64),
+    Follow(u64, &'a [u8], Option<u64>),
 }
 
 pub struct Store {
@@ -872,9 +872,24 @@ impl Store {
                 followed.map(|v| v.1),
                 group.warc.take(),
             )?;
+            if let Write::Follow(_, _, None) = write {
+                if last {
+                    warc.sync_data()?;
+                    writer.save_commit(&self.dir)?;
+                } else {
+                    group.warc = Some(warc);
+                    group.offsets = Some(file);
+                }
+                return Ok(Kept {
+                    capture_id: meta.capture_id,
+                    sequence: 0,
+                    warc_bytes: position.end - position.start,
+                    input_bytes: 0,
+                });
+            }
             state.latest = Some(writer.commit());
             appended = Some((position, warc));
-            if let Write::Follow(_, _, sequence) = write {
+            if let Write::Follow(_, _, Some(sequence)) = write {
                 position.followed(&mut file, sequence)?;
             } else {
                 position.write(&mut file)?;
@@ -1051,17 +1066,52 @@ impl Store {
             captures.push((
                 signed,
                 &bytes[start..cursor.position() as usize],
-                stored.sequence,
+                Some(stored.sequence),
             ));
         }
+        let mut possible = HashSet::new();
+        if let Some(state) = self.parts.get(&part) {
+            for (capture, _, _) in &captures {
+                if state
+                    .newest
+                    .is_none_or(|time| capture.record.observed_at <= time)
+                    && self.plan_rows(&part, capture).possible_replay
+                {
+                    possible.insert(capture.id());
+                }
+            }
+        }
+        let mut seen = HashSet::new();
+        if !possible.is_empty() {
+            let mut filter = Sbbf::new_with_num_of_bytes(256 << 10);
+            let mut newest = None;
+            self.part_snapshot_existing(&part)?.each_record(|row| {
+                filter.insert(row.capture_id.as_slice());
+                if possible.contains(&row.capture_id) {
+                    seen.insert(row.capture_id);
+                }
+                newest = newest.max(Some(row.record.observed_at));
+                Ok(())
+            })?;
+            self.parts.get_mut(&part).unwrap().newest = newest;
+            self.replay_filter = Some((part.clone(), filter));
+        }
         let mut group = Group::default();
+        for (capture, _, sequence) in &mut captures {
+            if !seen.insert(capture.id()) {
+                *sequence = None;
+            }
+        }
+        let last_new = captures
+            .iter()
+            .rposition(|(_, _, sequence)| sequence.is_some());
         for (i, (capture, raw, sequence)) in captures.iter().enumerate() {
             self.commit(
                 &part,
                 capture,
                 Write::Follow(id, raw, *sequence),
                 &mut group,
-                i + 1 == captures.len(),
+                i + 1 == captures.len() || last_new == Some(i),
             )?;
         }
         Ok(())

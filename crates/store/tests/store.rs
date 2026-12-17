@@ -918,3 +918,39 @@ fn a_holder_resumes_at_its_checkpoint_and_checks_the_file_before_sealing() {
     assert_eq!(fs::read(copy).unwrap(), bytes);
     assert_eq!(holder.verify().unwrap(), 3);
 }
+
+#[test]
+fn a_capture_in_two_followed_files_has_one_local_offset() -> std::io::Result<()> {
+    let a = test_peer::folder()?;
+    let b = test_peer::folder()?;
+    let h = test_peer::folder()?;
+    let mut first = Store::open(a.path())?;
+    let mut second = Store::open(b.path())?;
+    let signed = first.prepare(
+        CaptureRecord::new("https://example.com/shared", 1, "r1"),
+        None,
+        None,
+    )?;
+    first.archive_group(std::slice::from_ref(&signed))?;
+    record_pages(&mut second, &[("/new", 1)]);
+    second.archive_group(&[signed])?;
+    for writer in [&mut first, &mut second] {
+        let path = writer.seal()?.unwrap();
+        let file = writer.sealed_archives("example.com")?[0];
+        let bytes = fs::read(&path)?;
+        let mut holder = Store::open(h.path())?;
+        holder.follow("example.com", file, 0, &bytes)?;
+        drop(holder);
+        let mut holder = Store::open(h.path())?;
+        let copy = holder.seal_followed("example.com", file)?;
+        assert_eq!(path.file_name(), copy.file_name());
+        assert_eq!(fs::read(copy)?, bytes);
+    }
+    let holder = Store::open(h.path())?;
+    assert_eq!(holder.verify()?, 2);
+    assert_eq!(
+        urls(&holder),
+        ["https://example.com/shared", "https://example.com/new"]
+    );
+    Ok(())
+}
