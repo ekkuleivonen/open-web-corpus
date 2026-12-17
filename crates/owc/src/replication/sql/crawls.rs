@@ -113,6 +113,15 @@ pub(super) async fn send(
     Ok(())
 }
 
+#[derive(Debug)]
+pub(super) struct Refusal(&'static str);
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
 pub(super) async fn ready(
     rx: impl AsyncRead + Unpin,
     budget: &Budget,
@@ -149,7 +158,10 @@ pub(super) async fn ready(
                 checked = true;
             }
             Reply::SqlError(failure) => anyhow::bail!(failure.message()),
-            Reply::Stale => anyhow::bail!("SQL snapshot is stale or missing"),
+            Reply::Stale => anyhow::bail!(Refusal("SQL snapshot is stale or missing")),
+            Reply::Refused | Reply::Busy => anyhow::bail!(Refusal(
+                "worker refused SQL: check permission, capacity and supported operations"
+            )),
             _ => anyhow::bail!(
                 "worker refused SQL: check permission, capacity and supported operations"
             ),

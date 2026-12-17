@@ -163,6 +163,34 @@ impl Running {
         }
         Ok(rows)
     }
+    pub(crate) async fn restart(
+        mut self,
+        peer: &Replication,
+        sql: &str,
+        readers: &Arc<Readers>,
+        limits: QueryLimits,
+        error: String,
+    ) -> Result<Self, String> {
+        let disconnected = self.remotes.iter().filter_map(|remote| {
+            let reason = remote.conn.close_reason()?;
+            (worker_error(reason) == "required SQL worker disconnected")
+                .then(|| remote.conn.remote_id())
+        });
+        let before = self.report.unavailable.len();
+        self.report.unavailable.extend(disconnected);
+        if !matches!(self.status, QueryStatus::Holders { .. })
+            || self.report.unavailable.len() == before
+            || self.report.budget.traffic().exhausted
+        {
+            self.report.failed(&error);
+            return Err(error);
+        }
+        drop(self.answer);
+        drop(self.remotes);
+        self.report.rows = 0;
+        peer.attempt(sql, readers, limits, self.report).await
+    }
+
     pub(crate) fn finish(&mut self, result: &Result<(), Option<String>>) {
         match result {
             Ok(()) => self.report.outcome = "success",
@@ -194,7 +222,17 @@ impl Replication {
         readers: &Arc<Readers>,
         limits: QueryLimits,
     ) -> Result<Running, String> {
-        let mut report = self.sql.report("requester", limits);
+        self.attempt(sql, readers, limits, self.sql.report("requester", limits))
+            .await
+    }
+
+    async fn attempt(
+        &self,
+        sql: &str,
+        readers: &Arc<Readers>,
+        limits: QueryLimits,
+        mut report: Report,
+    ) -> Result<Running, String> {
         let deadline = report.started + limits.time;
         match timeout_at(
             deadline,
@@ -249,7 +287,16 @@ impl Replication {
         report: &mut Report,
     ) -> Result<(Answer, Vec<Remote>, QueryStatus)> {
         if self.keep.is_some() {
-            return self.ask_sites(sql, readers, limits, deadline, report).await;
+            loop {
+                let result = self.ask_sites(sql, readers, limits, deadline, report).await;
+                if let Err(error) = &result
+                    && let Some(&id) = error.downcast_ref::<EndpointId>()
+                    && report.unavailable.insert(id)
+                {
+                    continue;
+                }
+                return result;
+            }
         }
         let own = self.endpoint.id();
         let contributions = self.neighbours.lock().unwrap().contributions();
@@ -481,16 +528,7 @@ impl Replication {
         keys: Option<&BTreeSet<&str>>,
     ) -> Result<Remote> {
         let coverage_only = matches!(&request, Session::SqlV2(job) if job.fragments.is_empty());
-        let (conn, reply) = self
-            .begin(addr, &request)
-            .await
-            .context("SQL holder unavailable")?;
-        let mut remote = Remote {
-            conn,
-            channel: None,
-            completed: false,
-            progress: None,
-        };
+        let id = addr.id;
         let sites = matches!(
             &request,
             Session::SqlV2(Job {
@@ -498,12 +536,27 @@ impl Replication {
                 ..
             })
         );
+        let unavailable = |e: anyhow::Error| if sites { e.context(id) } else { e };
+        let (conn, reply) = self
+            .begin(addr, &request)
+            .await
+            .context("SQL holder unavailable")
+            .map_err(unavailable)?;
+        let mut remote = Remote {
+            conn,
+            channel: None,
+            completed: false,
+            progress: None,
+        };
         match crawls::ready(reply, &budget, keys).await {
             Ok(progress) => {
                 ensure!(progress.is_some() == sites, "wrong SQL coverage reply");
                 remote.progress = progress;
             }
             Err(error) => {
+                if sites && (error.is::<std::io::Error>() || error.is::<crawls::Refusal>()) {
+                    return Err(unavailable(error));
+                }
                 if error.is::<std::io::Error>()
                     && let Some(reason) = remote.conn.close_reason()
                 {
@@ -515,8 +568,16 @@ impl Replication {
         if coverage_only {
             return Ok(remote);
         }
-        let wire = Wire(remote.conn.open_bi().await?, budget, remote.conn.clone());
-        remote.channel = Some(grpc::channel(wire, buffer).await?);
+        let wire = Wire(
+            remote
+                .conn
+                .open_bi()
+                .await
+                .map_err(|e| unavailable(e.into()))?,
+            budget,
+            remote.conn.clone(),
+        );
+        remote.channel = Some(grpc::channel(wire, buffer).await.map_err(unavailable)?);
         Ok(remote)
     }
 
@@ -570,7 +631,10 @@ impl Replication {
                 if job.fragments.len() > distributed::MAX_INPUTS {
                     return Err(Reply::SqlError(Failure::Streams));
                 }
-                if !job.check_crawls && job.fragments.is_empty() {
+                if !job.check_crawls
+                    && job.fragments.is_empty()
+                    && matches!(job.work, Work::Published(_))
+                {
                     return Err(Reply::Refused);
                 }
                 let (parts, version, progress) = match job.work {

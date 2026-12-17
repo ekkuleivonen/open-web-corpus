@@ -924,3 +924,55 @@ async fn asking_a_holder_counts_only_assigned_sites_and_reports_the_ready_prefix
     .await;
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn asking_a_holder_waits_for_comparison_and_restarts_without_a_lost_worker() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    let reader = Peer::new(&net, &lookup).await;
+    let pieces = serde_json::json!({"example.com":[a.id(), b.id()]});
+    for peer in [&a, &b, &reader] {
+        fs::write(peer.dir.path().join("holders.json"), pieces.to_string())?;
+    }
+    let a = a.restart(&net, &lookup).await;
+    let b = b.restart(&net, &lookup).await;
+    let reader = reader.restart(&net, &lookup).await;
+    let stores = [a.attach()?, b.attach()?];
+    let sql = "SELECT count(*) FROM captures WHERE site='example.com'";
+    fails(&reader, sql, "0 of 1").await;
+    tokio::select! {
+        _ = a.service.keep.as_ref().unwrap().run(&a.service) => unreachable!(),
+        done = timeout(Duration::from_secs(5),async {
+            while [&a,&b].iter().any(|p| p.service.keep.as_ref().unwrap().agreement(SITE,p.id()).is_err()) {
+                tokio::task::yield_now().await;
+            }
+        }) => done?,
+    }
+    for (peer, store) in [&a, &b].into_iter().zip(&stores) {
+        add_capture(store, 1)?;
+        build(peer, store, RowsPolicy::default()).await?;
+    }
+    let mut run = start(&reader, sql).await?;
+    let (lost, other) = if run.workers() == [a.id()] {
+        (&a, &b)
+    } else {
+        (&b, &a)
+    };
+    lost.router.shutdown().await?;
+    let error = run.next_rows().await.unwrap_err();
+    let run = run
+        .restart(
+            &reader.service,
+            sql,
+            &Readers::new(),
+            QueryLimits::of_this_machine().unwrap(),
+            error,
+        )
+        .await
+        .map_err(anyhow::Error::msg)?;
+    assert_eq!(run.workers(), [other.id()]);
+    assert_eq!(collect(run).await?.0, vec![vec![Value::Integer(1)]]);
+    Ok(())
+}
