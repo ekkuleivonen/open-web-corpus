@@ -17,6 +17,11 @@ pub struct Want {
     pub capped: bool,
 }
 
+pub struct Handoff {
+    pub linked: Url,
+    pub follows: Option<[u8; 32]>,
+}
+
 pub struct Address {
     pub url: Url,
     pub linked: Url,
@@ -101,7 +106,7 @@ impl Want {
         .transpose()
     }
 
-    pub fn accept(&mut self, request: &CrawlRequest, page: &ResultPage) -> Result<()> {
+    pub fn accept(&mut self, request: &CrawlRequest, page: &ResultPage) -> Result<Vec<Handoff>> {
         let mut db = self.frontier.db.lock().unwrap();
         let tx = db.transaction()?;
         let url = &page.capture.address;
@@ -117,9 +122,10 @@ impl Want {
         )?;
         self.capped |= page.capture.truncated;
         let site = owc_fetcher::site(url);
+        let mut handoffs = Vec::new();
         page.candidates(|linked, jump| {
             let address = normal_form(&linked);
-            if !request.pattern.matches(&address) || owc_fetcher::site(&address) != site {
+            if !request.pattern.matches(&address) {
                 return Ok(());
             }
             let mut other = address.clone();
@@ -140,18 +146,21 @@ impl Want {
                 self.capped = true;
                 return Ok(());
             }
-            if add(
-                &tx,
-                self.id,
-                &linked,
-                if jump { page.capture.id } else { None },
-            )? {
-                self.left -= 1;
+            let follows = if jump { page.capture.id } else { None };
+            if owc_fetcher::site(&address) == site {
+                ensure!(add(&tx, self.id, &linked, follows)?);
+            } else {
+                tx.execute(
+                    "INSERT INTO interests(want,address,done) VALUES (?,?,1)",
+                    params![self.id, address.as_str()],
+                )?;
+                handoffs.push(Handoff { linked, follows });
             }
+            self.left -= 1;
             Ok(())
         })?;
         tx.commit()?;
-        Ok(())
+        Ok(handoffs)
     }
 }
 

@@ -1317,3 +1317,58 @@ async fn a_frontier_change_waits_out_the_previous_loan_without_delaying_unchange
     assert!(keep.pause("stable.test").is_none());
     Ok(())
 }
+
+#[tokio::test]
+async fn frontier_hands_a_redirect_to_the_other_keeper_and_reports_an_unreachable_keeper()
+-> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let server = TestServer::start().await;
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    let pieces = serde_json::json!({"status.test":[a.id()],"other.test":[b.id()]});
+    for peer in [&a, &b] {
+        fs::write(peer.dir.path().join("holders.json"), pieces.to_string())?;
+    }
+    let a = a.restart(&net, &lookup).await;
+    let b = b.restart(&net, &lookup).await;
+    let (sa, _ra) = writer(&a.service, None)?;
+    let (sb, _rb) = writer(&b.service, None)?;
+    for peer in [&a, &b] {
+        peer.service
+            .enable_crawling(Arc::new(server.fetcher()), Default::default());
+    }
+    let mut request = CrawlRequest {
+        pattern: Pattern::parse("http://*.test/*")?,
+        from: Some(format!("http://status.test:{}/redirect/other-site", server.main).parse()?),
+        limit: 1,
+    };
+    let work = async {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        assert_eq!(a.service.register(&request, tx.clone()).await?.captured, 1);
+        assert_eq!(sb.with_store(|s| s.verify())?, 0);
+        request.limit = 2;
+        assert_eq!(a.service.register(&request, tx.clone()).await?.captured, 2);
+        assert_eq!(sa.with_store(|s| s.verify())?, 2);
+        let landing = sb.with_store(|s| s.captures(&Part::whole_site("other.test")))?;
+        assert_eq!(landing.len(), 1);
+        assert_eq!(rx.try_recv()?.status, Some(302));
+        let parent = rx.try_recv()?.id.unwrap();
+        assert_eq!(landing[0].record.follows.as_deref(), Some(&parent));
+        assert_eq!(rx.try_recv()?.address.path(), "/landing");
+        b.router.shutdown().await?;
+        let error = a
+            .service
+            .register(&request, tx)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("partial want") && error.contains("other.test"),
+            "{error}"
+        );
+        assert_eq!(server.log().await.len(), 4);
+        Ok::<_, anyhow::Error>(())
+    };
+    tokio::select! {_=a.service.run(Default::default)=>unreachable!(),_=b.service.run(Default::default)=>unreachable!(),result=timeout(Duration::from_secs(20),work)=>result?}
+}

@@ -27,6 +27,13 @@ pub(super) struct Want {
     pattern: String,
     from: Option<Url>,
     limit: u64,
+    hop: Hop,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+enum Hop {
+    Start,
+    Link(Option<[u8; 32]>),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -79,15 +86,26 @@ impl Replication {
         request: &CrawlRequest,
         progress: mpsc::Sender<CaptureReport>,
     ) -> Result<Report> {
+        self.route_want(request, Hop::Start, &mut Progress::Here(progress))
+            .await
+    }
+
+    async fn route_want(
+        &self,
+        request: &CrawlRequest,
+        hop: Hop,
+        progress: &mut Progress<'_>,
+    ) -> Result<Report> {
         let name = start(request)?;
         let keeper = self.keep.as_ref().context("no frontier")?.keeper(&name)?;
         if keeper == self.endpoint.id() {
-            return self.collect_want(request, Progress::Here(progress)).await;
+            return self.collect_want(request, hop, progress).await;
         }
         let session = Session::Want(Want {
             pattern: request.pattern.to_string(),
             from: request.from.clone(),
             limit: request.limit,
+            hop,
         });
         let (_conn, mut rx) = self.begin(self.address(keeper).await, &session).await?;
         let mut count = 0;
@@ -104,10 +122,7 @@ impl Replication {
                 Event::Page(report) => {
                     count += 1;
                     ensure!(count <= request.limit);
-                    progress
-                        .send(*report)
-                        .await
-                        .map_err(|_| anyhow::anyhow!("want cancelled"))?;
+                    progress.page(*report).await?;
                 }
                 Event::End(result) => {
                     let report = result.map_err(anyhow::Error::msg)?;
@@ -125,7 +140,8 @@ impl Replication {
                 from: want.from,
                 limit: want.limit,
             };
-            self.collect_want(&request, Progress::Remote(&mut tx)).await
+            self.collect_want(&request, want.hop, &mut Progress::Remote(&mut tx))
+                .await
         }
         .await;
         send(&mut tx, Event::End(result.map_err(|e| e.to_string()))).await?;
@@ -137,8 +153,13 @@ impl Replication {
     async fn collect_want(
         &self,
         request: &CrawlRequest,
-        mut progress: Progress<'_>,
+        hop: Hop,
+        progress: &mut Progress<'_>,
     ) -> Result<Report> {
+        ensure!(
+            matches!(hop, Hop::Start) || request.limit == 1,
+            "a handed link needs one credit"
+        );
         let keep = self.keep.as_ref().context("no frontier")?;
         let name = start(request)?;
         let own = self.endpoint.id();
@@ -163,7 +184,10 @@ impl Replication {
                 let job = Job {
                     address: address.url,
                     linked: address.linked,
-                    follows: address.follows,
+                    follows: match hop {
+                        Hop::Start => address.follows,
+                        Hop::Link(follows) => follows,
+                    },
                     attempt: 1,
                     crawl: String::new(),
                     pattern: String::new(),
@@ -175,10 +199,21 @@ impl Replication {
                 page.capture.archive = Archive::Confirmed(own);
                 page
             };
-            want.accept(request, &page)?;
+            let links = want.accept(request, &page)?;
             drop(turn);
             captured += 1;
             progress.page(page.capture).await?;
+            for link in links {
+                let destination = site(&link.linked).context("link has no site")?;
+                let child = CrawlRequest {
+                    pattern: request.pattern.clone(),
+                    from: Some(link.linked),
+                    limit: 1,
+                };
+                let report=Box::pin(self.route_want(&child,Hop::Link(link.follows),progress)).await
+                    .with_context(|| format!("partial want: {captured} captured; could not confirm the handoff to {destination}"))?;
+                captured += report.captured;
+            }
         }
         Ok(Report {
             crawl: String::new(),
