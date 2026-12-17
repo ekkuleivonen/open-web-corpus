@@ -47,7 +47,7 @@ def ask(world, result):
         for key in ('workers', 'sent_bytes', 'received_bytes'):
             metrics['sql_' + key] = after[key] - before[key]
     if code:
-        result['answer']['outcome'] = 'reported failure'
+        result['answer']['outcome'] = 'test deadline' if code == 124 else 'reported failure'
         raise ValueError(output.strip())
     rows = output.splitlines()[1:-1]
     if question == 'history':
@@ -97,7 +97,7 @@ def sample(world, result, pages, holders):
     started = time.monotonic()
 
     def collect():
-        world.crawl(pages)
+        result['crawls_at_capture_limit'] = world.crawl(pages)
         return time.monotonic() - started
 
     def observe():
@@ -248,7 +248,9 @@ def column(name, way, group, folder):
         return report
     print('Requests and captures per second use the same crawl interval. One host per site.')
     print('Calculated rates; copy times from crawl start until observed, not disk confirmations.')
-    print('Shipped pace; no harness throttle. Requested captures:', scenario.pages)
+    print('No harness throttle. Requested captures:', scenario.pages)
+    if way != 'holders':
+        print('Site limit: each fetcher waits at least a second between requests to a site.')
     if scenario.question:
         print('Connections per question unavailable. Interface bytes include other traffic.')
     target = release(way, report)
@@ -258,6 +260,7 @@ def column(name, way, group, folder):
         result = {'started': datetime.now(timezone.utc).isoformat(), 'load_average': os.getloadavg(), 'metrics': {}}
         report['runs'].append(result)
         world = ComparisonWorld(scenario, group, target)
+        report['command_deadlines_seconds'] = world.command_seconds
         with (folder / f'{way}-{i}.log').open('w') as log, contextlib.redirect_stdout(log), contextlib.redirect_stderr(log):
             try:
                 world.up(tag)
@@ -269,6 +272,8 @@ def column(name, way, group, folder):
                 result['failure'] = f'{type(error).__name__}: {error}'
         print(i, 'load', result['load_average'], result.get('failure', 'OK'),
               result.get('answer', {}).get('outcome', ''), flush=True)
+        if result.get('crawls_at_capture_limit'):
+            print('  Crawls reaching the requested capture limit:', result['crawls_at_capture_limit'])
         if 'mean_body_bytes' in result:
             print(f"  Mean body {result['mean_body_bytes']:.1f} bytes. Page list in {output.name}.")
         output.write_text(json.dumps(report, indent=2))

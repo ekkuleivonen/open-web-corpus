@@ -164,6 +164,7 @@ def free_number(router_count=1, numbers=range(60)):
 
 class World:
     target = None
+    command_seconds = {}
 
     def __init__(self, peers=1, open_peers=0, router="closed", routers=None, auto_start=True):
         modes = [router] if routers is None else list(routers)
@@ -509,7 +510,10 @@ class World:
 
     def run_owc(self, peer, arguments, show_invitation=False, ticket=None):
         self.known(peer)
-        prefix = ["docker", "exec", self.container(peer), "owc"]
+        prefix = ["docker", "exec", self.container(peer)]
+        if arguments and arguments[0] in self.command_seconds:
+            prefix.extend(["timeout", "--kill-after=5", str(self.command_seconds[arguments[0]])])
+        prefix.append("owc")
         if ticket is not None:
             prefix.insert(2, "-i")
         command = [*prefix, *arguments]

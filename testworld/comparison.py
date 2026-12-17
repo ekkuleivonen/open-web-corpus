@@ -89,6 +89,7 @@ class ComparisonWorld(World):
     def __init__(self, scenario, group, target):
         self.target = target
         self.scenario = scenario
+        self.command_seconds = {'crawl': max(180, scenario.pages * 4), 'sql': 180}
         home = scenario.peers - 1 if scenario.network == 'home' else 0
         super().__init__(peers=home, open_peers=scenario.peers - home,
                          routers=['closed'] * max(1, min(home, 4)), auto_start=False)
@@ -206,11 +207,11 @@ class ComparisonWorld(World):
     def crawl(self, pages):
         load = self.scenario.load
         if load == 'history':
-            url = 'http://sample.test/set/0'
-            for _ in range(self.scenario.pages):
-                if self.captured(self.owc(self.writer, 'crawl', url, '--limit', '1')) != {url}:
-                    raise ValueError('Missing visit to ' + url)
-            return
+            url = next(iter(pages))
+            visits = [self.owc(self.writer, 'crawl', url, '--limit', '1') for _ in range(self.scenario.pages)]
+            if not all(self.captured(output) == {url} for output in visits):
+                raise ValueError('Missing visit to ' + url)
+            return sum(output.count(': capped,') for output in visits)
         if load == 'small':
             self.write(self.writer, '/tmp/sites', ''.join(f'{url} --limit 1\n' for url in pages))
             args = ['--file', '/tmp/sites']
@@ -223,6 +224,7 @@ class ComparisonWorld(World):
         if captured != set(pages):
             raise ValueError(f'Expected {len(pages)} pages, missing {len(set(pages) - captured)}, '
                              f'unexpected {len(captured - set(pages))}: {output[-500:]}')
+        return output.count(': capped,')
 
 
 def by_capture(records):
