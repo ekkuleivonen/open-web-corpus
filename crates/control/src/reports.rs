@@ -43,6 +43,9 @@ pub struct ContributionReport {
     pub contribution: crate::Contribution,
     #[n(4)]
     pub usage: Usage,
+    #[n(5)]
+    #[serde(skip)]
+    pub software_version: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, Serialize)]
@@ -55,4 +58,7 @@ pub struct NetworkView {
     pub catching_up: bool,
     #[n(3)]
     pub reports: Vec<ContributionReport>,
+    #[n(4)]
+    #[serde(skip)]
+    pub last_board_match: Option<u64>,
 }

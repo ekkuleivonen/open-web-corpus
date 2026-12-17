@@ -97,14 +97,14 @@ def build_owc(release=False):
     if how == "host":
         if not shutil.which("cargo"):
             raise Missing("cargo is not installed, so owc cannot be built on this machine. Install Rust, or build in a container: BUILD=container")
-        run("cargo", "build", *flags, "--bin", "owc", shown=True, cwd=ROOT)
+        run("cargo", "build", *flags, "--bin", "owc", "--bin", "owc-ranking", shown=True, cwd=ROOT)
         target = Path(os.environ.get("CARGO_TARGET_DIR") or ROOT / "target").resolve()
     elif how == "container":
         version = re.search(r'channel\s*=\s*"([^"]+)"', (ROOT / "rust-toolchain.toml").read_text()).group(1)
         say("Building owc for Linux in a container. The first time takes a few minutes.")
         run("docker", "run", "--rm", "--volume", f"{ROOT}:/repo:ro", "--volume", f"{CARGO_VOLUME}:/usr/local/cargo/registry",
             "--volume", f"{TARGET_VOLUME}:/target", "--env", "CARGO_TARGET_DIR=/target", "--env", f"RUSTUP_TOOLCHAIN={version}",
-            "--workdir", "/repo", f"rust:{version}-slim-trixie", "cargo", "build", *flags, "--locked", "--bin", "owc", shown=True)
+            "--workdir", "/repo", f"rust:{version}-slim-trixie", "cargo", "build", *flags, "--locked", "--bin", "owc", "--bin", "owc-ranking", shown=True)
         target = TARGET_VOLUME
     else:
         raise Missing(f"BUILD is {how!r}. It can be host or container.")
@@ -259,8 +259,8 @@ class World:
 
     def peer_address(self, peer):
         if peer in self.open_peers:
-            number = 11 + self.open_peers.index(peer)
-            return f"{internet(self.number)}.{number if number < 20 else number + 10}"
+            slot = 11 + self.open_peers.index(peer)
+            return f"{internet(self.number)}.{slot if slot < 20 else slot + MAX_ROUTERS}"
         peer_idx = self.home_peers.index(peer)
         router_idx = self.router_index_for(peer)
         slot = peer_idx // len(self.routers)
@@ -702,11 +702,17 @@ class WorldTest(unittest.TestCase):
     def wait_for_count(self, peer, query, expected):
         deadline = time.monotonic() + 5
         while True:
-            answer = self.world.owc(peer, "sql", query)
-            count = int(answer.splitlines()[1])
-            if count >= expected or time.monotonic() >= deadline:
-                self.assertEqual(count, expected, answer)
-                return
+            try:
+                answer = self.world.owc(peer, "sql", query)
+            except CommandFailed as error:
+                missing = re.fullmatch(r"owc: 0 of 1 peers answered; no ready holder for ([^,\s]+)\n?", error.output)
+                if not missing or f"site='{missing[1]}'" not in query or time.monotonic() >= deadline:
+                    raise
+            else:
+                count = int(answer.splitlines()[1])
+                if count >= expected or time.monotonic() >= deadline:
+                    self.assertEqual(count, expected, answer)
+                    return
             time.sleep(0.1)
 
     def run(self, result=None):

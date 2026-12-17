@@ -938,12 +938,9 @@ async fn a_named_holder_catches_up_then_answers_before_the_next_seal() -> Result
     let lookup = MemoryLookup::new();
     let a = Peer::new(&network, &lookup).await;
     let b = Peer::new(&network, &lookup).await;
-    let pieces = serde_json::json!({"example.com": [a.id(),b.id()]});
-    for peer in [&a, &b] {
-        fs::write(peer.dir.path().join("holders.json"), pieces.to_string())?;
-    }
-    let a = a.restart(&network, &lookup).await;
-    let b = b.restart(&network, &lookup).await;
+    let board = [a.id(), b.id()];
+    let a = with_board(a, &board, &network, &lookup).await?;
+    let b = with_board(b, &board, &network, &lookup).await?;
     let (source, _a_rows) = writer(&a.service, None)?;
     let (copy, _b_rows) = writer(&b.service, None)?;
     let keep = a.service.keep.as_ref().unwrap();
@@ -985,17 +982,6 @@ async fn a_named_holder_catches_up_then_answers_before_the_next_seal() -> Result
     tokio::select! { _ = a.service.run(Default::default) => unreachable!(), result=check => result }
 }
 
-async fn with_holders(
-    peer: Peer,
-    holders: &[EndpointId],
-    network: &Network,
-    lookup: &MemoryLookup,
-) -> Result<Peer> {
-    let pieces = serde_json::json!({"example.com": holders});
-    fs::write(peer.dir.path().join("holders.json"), pieces.to_string())?;
-    Ok(peer.restart(network, lookup).await)
-}
-
 #[tokio::test]
 async fn a_named_holder_must_confirm_every_file_before_the_writer_lets_go() -> Result<()> {
     let net = Network::new(None).unwrap();
@@ -1003,8 +989,8 @@ async fn a_named_holder_must_confirm_every_file_before_the_writer_lets_go() -> R
     let a = Peer::new(&net, &lookup).await;
     let b = Peer::new(&net, &lookup).await;
     let c = Peer::new(&net, &lookup).await;
-    let a = with_holders(a, &[b.id(), c.id()], &net, &lookup).await?;
-    let c = with_holders(c, &[b.id()], &net, &lookup).await?;
+    let a = with_board(a, &[b.id(), c.id()], &net, &lookup).await?;
+    let c = with_board(c, &[b.id()], &net, &lookup).await?;
     let store = a.attach()?;
     let _other = c.attach()?;
     let site = "example.com";
@@ -1043,7 +1029,7 @@ async fn the_first_holder_alone_may_write_even_when_it_sorts_last() -> Result<()
     let b = Peer::new(&net, &lookup).await;
     let (a, b) = if a.id() > b.id() { (a, b) } else { (b, a) };
     let holders = [a.id(), b.id()];
-    let b = with_holders(b, &holders, &net, &lookup).await?;
+    let b = with_board(b, &holders, &net, &lookup).await?;
     let store = b.attach()?;
     let keep = b.service.keep.as_ref().unwrap();
     assert_eq!(keep.keeper("example.com")?, a.id());
@@ -1061,9 +1047,9 @@ async fn two_named_holders_start_together_stop_and_share_both_sealed_files() -> 
     let b = Peer::new(&net, &lookup).await;
     let c = Peer::new(&net, &lookup).await;
     let holders = [a.id(), b.id(), c.id()];
-    let a = with_holders(a, &holders, &net, &lookup).await?;
-    let b = with_holders(b, &[holders[1], holders[0], holders[2]], &net, &lookup).await?;
-    let c = with_holders(c, &holders, &net, &lookup).await?;
+    let a = with_board(a, &holders, &net, &lookup).await?;
+    let b = with_board(b, &[holders[1], holders[0], holders[2]], &net, &lookup).await?;
+    let c = with_board(c, &holders, &net, &lookup).await?;
     let first = a.attach()?;
     let second = b.attach()?;
     let third = c.attach()?;
@@ -1123,15 +1109,24 @@ async fn two_named_holders_start_together_stop_and_share_both_sealed_files() -> 
 
 #[tokio::test]
 async fn a_named_holder_recovers_from_a_fellow_holder_after_the_writer_is_gone() -> Result<()> {
+    recover_from_holder(false).await
+}
+
+#[tokio::test]
+async fn a_running_holder_tells_the_others_about_a_newly_received_sealed_file() -> Result<()> {
+    recover_from_holder(true).await
+}
+
+async fn recover_from_holder(running: bool) -> Result<()> {
     let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
     let a = Peer::new(&net, &lookup).await;
     let b = Peer::new(&net, &lookup).await;
     let c = Peer::new(&net, &lookup).await;
     let holders = [b.id(), c.id()];
-    let a = with_holders(a, &holders, &net, &lookup).await?;
-    let b = with_holders(b, &holders, &net, &lookup).await?;
-    let c = with_holders(c, &holders, &net, &lookup).await?;
+    let a = with_board(a, &holders, &net, &lookup).await?;
+    let b = with_board(b, &holders, &net, &lookup).await?;
+    let c = with_board(c, &holders, &net, &lookup).await?;
     let source = a.attach()?;
     let first = b.attach()?;
     let late = c.attach()?;
@@ -1154,17 +1149,32 @@ async fn a_named_holder_recovers_from_a_fellow_holder_after_the_writer_is_gone()
             Ok::<_, anyhow::Error>(())
         }
     };
-    let (conn, mut rx) = a
-        .service
-        .begin(b.id().into(), &Session::Offer(site.into(), None))
-        .await?;
-    assert_eq!(rx.read_to_end(1).await?, [1]);
-    caught_up(first.clone()).await?;
+    let offer = async {
+        let (conn, mut rx) = a
+            .service
+            .begin(b.id().into(), &Session::Offer(site.into(), None))
+            .await?;
+        assert_eq!(rx.read_to_end(1).await?, [1]);
+        caught_up(first.clone()).await?;
+        Ok::<_, anyhow::Error>(conn)
+    };
+    if running {
+        let check = async {
+            let _conn = offer.await?;
+            caught_up(late.clone()).await
+        };
+        tokio::select! {
+            biased;
+            _ = b.service.keep.as_ref().unwrap().run(&b.service) => unreachable!(),
+            result = check => return result,
+        }
+    }
+    let conn = offer.await?;
     drop(conn);
     a.router.shutdown().await?;
     drop((a, source));
     assert!(late.with_store(|s| s.sealed_archives(site))?.is_empty());
-    tokio::select! { _=c.service.run(Default::default)=>unreachable!(), result=caught_up(late.clone())=>result }
+    tokio::select! { _=b.service.run(Default::default)=>unreachable!(), _=c.service.run(Default::default)=>unreachable!(), result=caught_up(late.clone())=>result }
 }
 
 #[tokio::test]
@@ -1174,8 +1184,8 @@ async fn a_named_holder_returns_after_the_writer_has_started_the_next_file() -> 
     let a = Peer::new(&net, &lookup).await;
     let b = Peer::new(&net, &lookup).await;
     let holders = [a.id(), b.id()];
-    let a = with_holders(a, &holders, &net, &lookup).await?;
-    let b = with_holders(b, &holders, &net, &lookup).await?;
+    let a = with_board(a, &holders, &net, &lookup).await?;
+    let b = with_board(b, &holders, &net, &lookup).await?;
     let source = a.attach()?;
     let copy = b.attach()?;
     let site = "example.com";
@@ -1192,7 +1202,7 @@ async fn a_named_holder_returns_after_the_writer_has_started_the_next_file() -> 
     write(2)?;
     source.with_store(|s| s.seal())?;
     write(3)?;
-    let b = b.restart(&net, &lookup).await;
+    let b = with_board(b, &holders, &net, &lookup).await?;
     let copy = b.attach()?;
     let open = source.with_store(|s| s.open_archive(site)).unwrap();
     let (_conn, mut rx) = a
@@ -1220,9 +1230,7 @@ async fn frontier_shares_a_site_between_wants_and_spaces_ten_fetchers() -> Resul
     for _ in 0..10 {
         let peer = Peer::new(&net, &lookup).await;
         let keeper = peers.first().map(Peer::id).unwrap_or(peer.id());
-        let pieces = serde_json::json!({"big.test":[keeper]});
-        fs::write(peer.dir.path().join("holders.json"), pieces.to_string())?;
-        let peer = peer.restart(&net, &lookup).await;
+        let peer = with_board(peer, &[keeper], &net, &lookup).await?;
         let (store, rows) = writer(&peer.service, None)?;
         stores.push((store, rows));
         assert!(
@@ -1304,26 +1312,28 @@ async fn frontier_shares_a_site_between_wants_and_spaces_ten_fetchers() -> Resul
 async fn a_frontier_change_waits_out_the_previous_loan_without_delaying_unchanged_sites()
 -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let old = SecretKey::generate().public();
-    let new = SecretKey::generate().public();
-    let view = |first| {
-        fs::write(
-            dir.path().join("holders.json"),
-            serde_json::json!({"moving.test":[first],"stable.test":[new]}).to_string(),
-        )
-    };
-    view(old)?;
+    let old = SecretKey::from_bytes(&[1; 32]).public();
+    let new = SecretKey::from_bytes(&[2; 32]).public();
+    fs::write(dir.path().join("ranking"), [])?;
     let keep = keep::Keep::read(dir.path())?.unwrap();
-    assert!(keep.pause("moving.test").is_none());
-    view(new)?;
-    keep.refresh(dir.path());
+    let mut board = offers(&[old, new]);
+    board[0].weight = 1;
+    keep.refresh(board);
+    let moving = "status.test";
+    let stable = "other.test";
+    assert_eq!(keep.keeper(moving)?, old);
+    assert_eq!(keep.keeper(stable)?, new);
+    keep.frontier(moving)?;
+    keep.frontier(stable)?;
+    assert!(keep.pause(moving).is_none());
+    keep.refresh(offers(&[new]));
     let deadline = tokio::time::Instant::now() + owc_crawl::work::SILENCE;
-    assert_eq!(keep.keeper("moving.test")?, new);
-    assert_eq!(keep.pause("moving.test"), Some(deadline));
+    assert_eq!(keep.keeper(moving)?, new);
+    assert_eq!(keep.pause(moving), Some(deadline));
     tokio::time::advance(Duration::from_secs(1)).await;
-    keep.refresh(dir.path());
-    assert_eq!(keep.pause("moving.test"), Some(deadline));
-    assert!(keep.pause("stable.test").is_none());
+    keep.refresh(offers(&[new]));
+    assert_eq!(keep.pause(moving), Some(deadline));
+    assert!(keep.pause(stable).is_none());
     Ok(())
 }
 
@@ -1333,14 +1343,20 @@ async fn frontier_hands_a_redirect_to_the_other_keeper_and_reports_an_unreachabl
     let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
     let server = TestServer::start().await;
-    let a = Peer::new(&net, &lookup).await;
-    let b = Peer::new(&net, &lookup).await;
-    let pieces = serde_json::json!({"status.test":[a.id()],"other.test":[b.id()]});
-    for peer in [&a, &b] {
-        fs::write(peer.dir.path().join("holders.json"), pieces.to_string())?;
+    let mut peers = Vec::new();
+    for i in [1, 2] {
+        let dir = tempfile::tempdir()?;
+        fs::write(dir.path().join("ranking"), [])?;
+        peers.push(Peer::open(&net, &lookup, dir, SecretKey::from_bytes(&[i; 32])).await);
     }
-    let a = a.restart(&net, &lookup).await;
-    let b = b.restart(&net, &lookup).await;
+    let [a, b] = peers.as_slice() else {
+        unreachable!()
+    };
+    let mut board = offers(&[a.id(), b.id()]);
+    board[0].weight = 1;
+    for peer in [a, b] {
+        peer.service.keep.as_ref().unwrap().refresh(board.clone());
+    }
     let (sa, _ra) = writer(&a.service, None)?;
     let (sb, _rb) = writer(&b.service, None)?;
     for peer in [&a, &b] {
@@ -1355,10 +1371,14 @@ async fn frontier_hands_a_redirect_to_the_other_keeper_and_reports_an_unreachabl
     let work = async {
         let (tx, mut rx) = tokio::sync::mpsc::channel(8);
         assert_eq!(a.service.register(&request, tx.clone()).await?.captured, 1);
-        assert_eq!(sb.with_store(|s| s.verify())?, 0);
+        assert!(!sb.with_store(|s| s.has_site("other.test")));
         request.limit = 2;
         assert_eq!(a.service.register(&request, tx.clone()).await?.captured, 2);
-        assert_eq!(sa.with_store(|s| s.verify())?, 2);
+        assert_eq!(
+            sa.with_store(|s| s.captures(&Part::whole_site("status.test")))?
+                .len(),
+            2
+        );
         let landing = sb.with_store(|s| s.captures(&Part::whole_site("other.test")))?;
         assert_eq!(landing.len(), 1);
         assert_eq!(rx.try_recv()?.status, Some(302));

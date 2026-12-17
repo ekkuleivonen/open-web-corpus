@@ -49,6 +49,11 @@ impl Neighbours {
         self.direct.insert(id, Some((Instant::now(), contribution)));
     }
 
+    pub(crate) fn contribution_digest(&self, peer: EndpointId) -> Option<u64> {
+        let (seen, contribution) = self.direct.get(&peer)?.as_ref()?;
+        (seen.elapsed() < LIFETIME * 2 / 3).then(|| contribution::digest(contribution))
+    }
+
     fn receive(
         &mut self,
         from: EndpointId,
@@ -56,8 +61,16 @@ impl Neighbours {
         bytes: &[u8],
         now: Instant,
     ) -> bool {
-        if scope == DeliveryScope::Neighbors
-            && let Some(entry) = self.direct.get_mut(&from)
+        scope == DeliveryScope::Neighbors && self.receive_contribution(from, bytes, now)
+    }
+
+    pub(crate) fn receive_contribution(
+        &mut self,
+        from: EndpointId,
+        bytes: &[u8],
+        now: Instant,
+    ) -> bool {
+        if let Some(entry) = self.direct.get_mut(&from)
             && let Some(contribution) = contribution::decode(bytes)
         {
             return entry.replace((now, contribution)).is_none();
@@ -146,7 +159,6 @@ pub(crate) struct Discovery {
     gossip: Gossip,
     contacts: Arc<tokio::sync::Mutex<Contacts>>,
     initial_limits: Result<Limits, String>,
-    own: Mutex<Contribution>,
 }
 
 fn next_refresh() -> Instant {
@@ -261,6 +273,7 @@ impl Discovery {
             &limits.clone().map(|l| l.after_storing(replication.used())),
             contribution::country(&endpoint.addr()),
         );
+        *replication.own_contribution.lock().unwrap() = own;
         let contacts = Contacts::load(dir, &network, endpoint.id());
         let gossip = Gossip::builder().alpn(GOSSIP_ALPN).spawn(endpoint.clone());
         let router = Router::builder(endpoint)
@@ -279,7 +292,6 @@ impl Discovery {
             gossip,
             contacts: Arc::new(tokio::sync::Mutex::new(contacts)),
             initial_limits: limits,
-            own: Mutex::new(own),
         })
     }
 
@@ -325,13 +337,6 @@ impl Discovery {
         jobs.shutdown().await;
         let _ = self.router.shutdown().await;
         self.save_contacts(self.replication.dir(), Vec::new()).await;
-        self.save_fleets();
-    }
-
-    fn save_fleets(&self) {
-        if let Err(error) = self.replication.fleets.flush() {
-            eprintln!("owc: saving known fleet bindings: {error}");
-        }
     }
 
     fn neighbours(&self) -> std::sync::MutexGuard<'_, Neighbours> {
@@ -348,11 +353,16 @@ impl Discovery {
     }
 
     pub(crate) fn contribution(&self) -> Contribution {
-        self.own.lock().unwrap().clone()
+        self.replication.own_contribution.lock().unwrap().clone()
     }
 
     pub(crate) fn country(&self) -> Option<String> {
-        self.own.lock().unwrap().ip_country.clone()
+        self.replication
+            .own_contribution
+            .lock()
+            .unwrap()
+            .ip_country
+            .clone()
     }
 
     pub async fn replicate(&self) {
@@ -409,6 +419,7 @@ impl Discovery {
             self.gossip.subscribe(topic, bootstrap.clone()).await
         };
         let mut events = subscribe().await?;
+        anyhow::ensure!(events.max_content_size() >= replication::reports::MAX_REPORT);
         let mut deliveries = tokio::task::JoinSet::new();
         let mut sharing = BTreeMap::<_, tokio::task::AbortHandle>::new();
         let countries = endpoint.watch_addr().stream().then(|addr| async move {
@@ -437,6 +448,12 @@ impl Discovery {
                     }
                     continue;
                 }
+                _ = self.replication.peer_report_posted.notified(), if events.is_joined() => {
+                    if let Some(report) = self.replication.own_peer_report() {
+                        events.broadcast(report.into()).await?;
+                    }
+                    continue;
+                }
                 event = events.next() => {
                     let Some(event) = event else { return Ok(()) };
                     match event? {
@@ -446,10 +463,8 @@ impl Discovery {
                             }
                             let mut peers = self.neighbours();
                             peers.recommended.remove(&id);
-                            if peers.direct.is_empty() {
-                                self.replication.reconnected.notify_one();
-                            }
                             peers.direct.entry(id).or_default();
+                            self.replication.compare_board_now.notify_one();
                             sharing.entry(id).or_insert_with(|| {
                                 deliveries.spawn(self.replication.clone().share_fleets(id))
                             });
@@ -459,6 +474,7 @@ impl Discovery {
                                 task.abort();
                             }
                             self.neighbours().direct.remove(&id);
+                            self.replication.board_changed.notify_one();
                             self.replication.changed.notify_one();
                             self.refresh_contacts(dir).await;
                             continue;
@@ -466,6 +482,10 @@ impl Discovery {
                         Event::Received(msg) => {
                             let id = msg.delivered_from;
                             if fleets.removed(id) {
+                                continue;
+                            }
+                            if matches!(msg.scope, DeliveryScope::Swarm(_)) {
+                                let _ = self.replication.receive_peer_report(id, &msg.content);
                                 continue;
                             }
                             let first = self.neighbours().receive(id, msg.scope, &msg.content, Instant::now());
@@ -485,6 +505,10 @@ impl Discovery {
                         }
                         _ => continue,
                     }
+                }
+                _ = self.replication.contacts_changed.notified() => {
+                    self.refresh_contacts(dir).await;
+                    continue;
                 }
                 _ = fleets.changed.notified() => {
                     {
@@ -509,7 +533,6 @@ impl Discovery {
                     limits = updated;
                 }
                 _ = config.tick() => {
-                    self.replication.refresh_holders();
                     let updated = Limits::read(dir);
                     if updated == limits { continue; }
                     if let Err(error) = &updated { eprintln!("owc: {error}; no roles enabled"); }
@@ -522,7 +545,6 @@ impl Discovery {
                     country = updated;
                 }
                 _ = sleep_until(refresh) => {
-                    self.save_fleets();
                     refresh = next_refresh();
                     self.refresh_contacts(dir).await;
                 }
@@ -537,7 +559,7 @@ impl Discovery {
                 own.outbound_bytes_per_second = self.replication.resources().0;
             }
             self.replication.changed.notify_one();
-            *self.own.lock().unwrap() = own.clone();
+            *self.replication.own_contribution.lock().unwrap() = own.clone();
             if revised {
                 self.replication.revise_report();
             }

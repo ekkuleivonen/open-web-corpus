@@ -37,6 +37,20 @@ pub struct Protection {
         help = "Wait this many seconds before replacing an offline copy"
     )]
     pub offline_grace_seconds: u32,
+    #[arg(long, default_value_t = default_stay_up(), help = "How many seconds a peer report stays on the board")]
+    #[serde(
+        default = "default_stay_up",
+        skip_serializing_if = "is_default_stay_up"
+    )]
+    pub report_stay_up_seconds: NonZeroU32,
+}
+
+fn default_stay_up() -> NonZeroU32 {
+    NonZeroU32::new(3 * 86400).unwrap()
+}
+
+fn is_default_stay_up(seconds: &NonZeroU32) -> bool {
+    *seconds == default_stay_up()
 }
 
 impl Protection {
@@ -51,6 +65,7 @@ impl Default for Protection {
             copies: 2.try_into().unwrap(),
             max_age_seconds: 900.try_into().unwrap(),
             offline_grace_seconds: 86400,
+            report_stay_up_seconds: default_stay_up(),
         }
     }
 }

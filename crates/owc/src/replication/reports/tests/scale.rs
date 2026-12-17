@@ -23,7 +23,6 @@ struct Peer {
     dir: TempDir,
     discovery: Arc<Discovery>,
     task: JoinHandle<()>,
-    last: Option<EndpointId>,
     published: u64,
     connections: Connections,
 }
@@ -49,7 +48,6 @@ impl Peer {
             dir,
             discovery,
             task,
-            last: None,
             published: 0,
             connections,
         }
@@ -152,11 +150,16 @@ async fn round(peers: &mut [Peer], at: u64, publish: bool) {
             p.publish(at);
         }
     }
-    join_all(
-        peers
-            .iter_mut()
-            .map(|p| p.discovery.replication.exchange_reports(&mut p.last)),
-    )
+    join_all(peers.iter().flat_map(|p| {
+        let ids = p
+            .service()
+            .neighbours
+            .lock()
+            .unwrap()
+            .direct_ids()
+            .collect::<Vec<_>>();
+        ids.into_iter().map(|id| p.service().compare_board(id))
+    }))
     .await;
 }
 
@@ -201,7 +204,7 @@ async fn run(n: usize, on: bool) -> Result<()> {
         for tick in 1..=ticks {
             let began = tokio::time::Instant::now();
             if on {
-                at += EXCHANGE;
+                at += PERIOD / 36;
                 round(&mut peers, at, publish).await;
                 if label == "initial"
                     && peers.iter().all(|p| {
@@ -260,7 +263,7 @@ async fn run(n: usize, on: bool) -> Result<()> {
         for _ in 0..12 {
             let began = tokio::time::Instant::now();
             if on {
-                at += EXCHANGE;
+                at += PERIOD / 36;
                 round(&mut peers, at, true).await;
             }
             tokio::time::sleep_until(began + span).await;

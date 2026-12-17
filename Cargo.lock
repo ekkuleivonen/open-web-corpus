@@ -4080,6 +4080,7 @@ dependencies = [
  "owc-logs",
  "owc-parse",
  "owc-query",
+ "owc-ranking",
  "owc-store",
  "prost",
  "rand 0.10.4",

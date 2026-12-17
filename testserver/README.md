@@ -50,6 +50,7 @@ Sizes below use binary units: 1 KiB is 1,024 bytes and 1 MiB is 1,048,576 bytes.
 | `load.rate.test` | Answers more slowly as its total load rises |
 | `strict.rate.test` | Answers 429 to one client going too fast |
 | `other.test` | Another site. A crawl of a generated site should never ask it for anything |
+| `site-0.test` through `site-19.test` | Twenty single-page sites for checking how the ranking spreads copies |
 | `replay.test` and every name ending in `.replay.test` | Real responses from `testdata/` |
 
 The front pages link to the scenarios below. Generated sites also have deliberately unlinked pages.

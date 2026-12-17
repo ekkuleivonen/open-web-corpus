@@ -2,6 +2,7 @@
 mod tests;
 mod usage;
 
+use futures::{StreamExt, stream::FuturesUnordered};
 use std::collections::BTreeMap;
 use std::sync::{Arc, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
@@ -15,16 +16,16 @@ use owc_control::{
 use rand::seq::SliceRandom;
 use serde::{Deserialize, Serialize};
 
-use super::{Replication, Reply, Request, fleet::SignedFleetBinding};
+use super::{Replication, Reply, Request, disk, fleet::SignedFleetBinding};
 use crate::{contribution, discovery::Discovery};
 
-const PERIOD: u64 = 3 * 3600;
-const FRESH: u64 = 2 * PERIOD;
-const EXCHANGE: u64 = 5 * 60;
+const COUNTER: &str = "peer-report-counter.json";
+const MAX_PERIOD: u64 = 6 * 3600;
+const COMPARISON: Duration = Duration::from_secs(2);
 const LIMIT: usize = 1024;
 const BATCH: usize = 32;
 const MAX_BATCHES: usize = 4;
-const MAX_REPORT: usize = 2048;
+pub(crate) const MAX_REPORT: usize = 2048;
 const MAX_BYTES: u64 = (1 << 53) - 1;
 const MAX_CORES: u64 = 8192;
 
@@ -38,24 +39,31 @@ fn now() -> u64 {
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Signed {
     author: SignedFleetBinding,
+    counter: u64,
     published: u64,
     contribution: Contribution,
     usage: Usage,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    fields: BTreeMap<String, String>,
     signature: Signature,
 }
 
 fn message(
     author: &SignedFleetBinding,
+    counter: u64,
     published: u64,
     contribution: &Contribution,
     usage: &Usage,
+    fields: &BTreeMap<String, String>,
 ) -> Vec<u8> {
     serde_json::to_vec(&(
-        "owc:contribution-report:1",
+        "owc:peer-report:1",
         author,
+        counter,
         published,
         contribution,
         usage,
+        fields,
     ))
     .unwrap()
 }
@@ -64,27 +72,39 @@ impl Signed {
     fn new(
         key: &SecretKey,
         author: SignedFleetBinding,
+        counter: u64,
         published: u64,
         contribution: Contribution,
         usage: Usage,
     ) -> Self {
-        let signature = key.sign(&message(&author, published, &contribution, &usage));
+        let fields =
+            BTreeMap::from([("software_version".into(), env!("CARGO_PKG_VERSION").into())]);
+        let signature = key.sign(&message(
+            &author,
+            counter,
+            published,
+            &contribution,
+            &usage,
+            &fields,
+        ));
         Self {
             author,
+            counter,
             published,
             contribution,
             usage,
+            fields,
             signature,
         }
     }
 
-    fn fresh(&self, at: u64) -> bool {
+    fn fresh(&self, at: u64, stay_up: u64) -> bool {
         at.checked_sub(self.published)
-            .is_some_and(|age| age < FRESH)
+            .is_some_and(|age| age < stay_up)
     }
 
-    fn verify(&self, network: [u8; 32], at: u64) -> Result<()> {
-        ensure!(self.fresh(at));
+    fn verify(&self, network: [u8; 32], at: u64, stay_up: u64) -> Result<()> {
+        ensure!(self.fresh(at, stay_up));
         ensure!(serde_json::to_vec(self)?.len() <= MAX_REPORT);
         let c = &self.contribution;
         ensure!(
@@ -96,17 +116,24 @@ impl Signed {
         ensure!(contribution::decode(&contribution::encode(c)).is_some());
         ensure!(self.usage.stored_bytes <= MAX_BYTES);
         if let Some(cpu) = &self.usage.cpu {
-            ensure!((1..=(PERIOD + 120) * 1000).contains(&cpu.elapsed_ms));
+            ensure!((1..=(MAX_PERIOD + 120) * 1000).contains(&cpu.elapsed_ms));
             ensure!(cpu.cpu_ms <= cpu.elapsed_ms * MAX_CORES);
             ensure!(cpu.contributed_millicore_ms <= cpu.elapsed_ms * MAX_CORES * 1000);
         }
         if let Some(memory) = &self.usage.memory {
-            ensure!((1..=(PERIOD + 120) * 1000).contains(&memory.elapsed_ms));
+            ensure!((1..=(MAX_PERIOD + 120) * 1000).contains(&memory.elapsed_ms));
             ensure!(memory.resident_bytes <= MAX_BYTES && memory.contributed_bytes <= MAX_BYTES);
         }
         self.author.verify(network)?;
         self.author.peer.verify(
-            &message(&self.author, self.published, c, &self.usage),
+            &message(
+                &self.author,
+                self.counter,
+                self.published,
+                c,
+                &self.usage,
+                &self.fields,
+            ),
             &self.signature,
         )?;
         Ok(())
@@ -116,13 +143,32 @@ impl Signed {
 #[derive(Default)]
 pub(super) struct Reports {
     latest: BTreeMap<EndpointId, Signed>,
-    caught_up: bool,
+    last_match: Option<(EndpointId, u64, blake3::Hash)>,
     revised: bool,
+    counter: u64,
     #[cfg(test)]
     time: Option<u64>,
 }
 
+impl Reports {
+    fn digest(&self) -> blake3::Hash {
+        let mut hash = blake3::Hasher::new();
+        for report in self.latest.values() {
+            hash.update(&report.signature.to_bytes());
+        }
+        hash.finalize()
+    }
+}
+
 impl Replication {
+    fn stay_up(&self) -> u64 {
+        self.policy.report_stay_up_seconds.get().into()
+    }
+
+    fn report_period(&self) -> u64 {
+        (self.stay_up() / 4).clamp(1, MAX_PERIOD)
+    }
+
     fn report_offset(&self) -> u64 {
         let own = self.fleets.own;
         let hash = blake3::keyed_hash(&own.binding.network_id, own.peer.as_bytes());
@@ -139,10 +185,44 @@ impl Replication {
 
     fn current_reports(&self, at: u64) -> MutexGuard<'_, Reports> {
         let mut reports = self.contribution_reports.lock().unwrap();
+        let count = reports.latest.len();
+        reports.latest.retain(|_, report| {
+            report.fresh(at, self.stay_up()) && self.fleets.accepts_report(&report.author)
+        });
+        if count != reports.latest.len() {
+            self.refresh_holders(&reports);
+        }
         reports
-            .latest
-            .retain(|_, report| report.fresh(at) && self.fleets.accepts_report(&report.author));
-        reports
+    }
+
+    fn refresh_holders(&self, reports: &Reports) {
+        if let Some(keep) = &self.keep {
+            keep.refresh(
+                reports
+                    .latest
+                    .iter()
+                    .filter(|(_, report)| {
+                        report
+                            .fields
+                            .get("software_version")
+                            .is_some_and(|v| v == env!("CARGO_PKG_VERSION"))
+                    })
+                    .filter_map(|(id, report)| {
+                        let weight = report.contribution.disk_bytes?;
+                        (weight > 0).then(|| owc_ranking::Peer {
+                            id: id.to_string(),
+                            weight,
+                        })
+                    })
+                    .collect(),
+            );
+        }
+    }
+
+    fn matches_neighbour(&self, reports: &Reports) -> bool {
+        reports.last_match.is_some_and(|(peer, _, digest)| {
+            self.report_neighbour(peer) && reports.digest() == digest
+        })
     }
 
     pub(crate) fn network_view(&self) -> NetworkView {
@@ -157,7 +237,9 @@ impl Replication {
         NetworkView {
             connected_peer: self.endpoint.id().to_string(),
             neighbours,
-            catching_up: !reports.caught_up && neighbours || reports.latest.len() == LIMIT,
+            last_board_match: reports.last_match.map(|(_, at, _)| at),
+            catching_up: reports.latest.len() == LIMIT
+                || neighbours && !self.matches_neighbour(&reports),
             reports: reports
                 .latest
                 .values()
@@ -167,6 +249,7 @@ impl Replication {
                     published: report.published,
                     contribution: report.contribution.clone(),
                     usage: report.usage.clone(),
+                    software_version: report.fields.get("software_version").cloned(),
                 })
                 .collect(),
         }
@@ -174,27 +257,78 @@ impl Replication {
 
     pub(crate) fn revise_report(&self) {
         self.contribution_reports.lock().unwrap().revised = true;
+        self.report_changed.notify_one();
+    }
+
+    fn next_counter(&self) -> Result<u64> {
+        let path = self.dir.join(COUNTER);
+        let saved: u64 = disk::read(&path)?;
+        let previous = self.contribution_reports.lock().unwrap().counter.max(saved);
+        let floor = SystemTime::UNIX_EPOCH
+            .elapsed()
+            .unwrap_or_default()
+            .as_micros()
+            .try_into()?;
+        let counter = previous
+            .checked_add(1)
+            .ok_or_else(|| anyhow::anyhow!("peer report counter exhausted"))?
+            .max(floor);
+        disk::save(&path, &counter)?;
+        Ok(counter)
     }
 
     fn publish(&self, at: u64, mut contribution: Contribution, usage: Usage) {
+        if self.keep.is_some() {
+            contribution.disk_bytes = contribution::Limits::read(&self.dir)
+                .ok()
+                .and_then(|limits| limits.storage_offered(&self.dir));
+        }
         contribution.inbound_bytes_per_second = None;
         contribution.outbound_bytes_per_second = None;
+        let counter = match self.next_counter() {
+            Ok(counter) => counter,
+            Err(error) => {
+                eprintln!("owc: cannot save peer report counter: {error}");
+                self.contribution_reports.lock().unwrap().revised = true;
+                return;
+            }
+        };
         let signed = Signed::new(
             self.endpoint.secret_key(),
             self.fleets.own,
+            counter,
             at,
             contribution,
             usage,
         );
         if signed
-            .verify(self.fleets.own.binding.network_id, at)
+            .verify(self.fleets.own.binding.network_id, at, self.stay_up())
             .is_ok()
             && self.fleets.accepts_report(&signed.author)
         {
-            self.current_reports(at)
-                .latest
-                .insert(self.endpoint.id(), signed);
+            let mut reports = self.current_reports(at);
+            if reports.counter >= counter {
+                return;
+            }
+            reports.counter = counter;
+            reports.latest.insert(self.endpoint.id(), signed);
+            self.peer_report_posted.notify_one();
+            self.refresh_holders(&reports);
+            self.board_changed.notify_one();
         }
+    }
+
+    pub(crate) fn own_peer_report(&self) -> Option<Vec<u8>> {
+        let reports = self.current_reports(self.report_time());
+        serde_json::to_vec(reports.latest.get(&self.endpoint.id())?).ok()
+    }
+
+    pub(crate) fn receive_peer_report(&self, peer: EndpointId, bytes: &[u8]) -> Result<()> {
+        ensure!(bytes.len() <= MAX_REPORT);
+        let report: Signed = serde_json::from_slice(bytes)?;
+        ensure!(serde_json::to_vec(&report)? == bytes);
+        self.receive_reports(peer, vec![report], false, self.report_time())?;
+        Ok(())
     }
 
     pub(super) fn report_neighbour(&self, peer: EndpointId) -> bool {
@@ -215,10 +349,9 @@ impl Replication {
             .latest
             .iter()
             .filter(|(id, report)| {
-                **id != peer
-                    && inventory
-                        .get(*id)
-                        .is_none_or(|time| report.published > *time)
+                inventory
+                    .get(*id)
+                    .is_none_or(|counter| report.counter > *counter)
             })
             .map(|(_, report)| report)
             .collect();
@@ -241,13 +374,25 @@ impl Replication {
         at: u64,
     ) -> Result<bool> {
         ensure!(batch.len() <= BATCH && self.report_neighbour(peer));
-        let mut complete = !more;
         let network = self.fleets.own.binding.network_id;
         let mut verified = Vec::new();
         for report in batch {
-            if report.author.peer == self.endpoint.id() || report.verify(network, at).is_err() {
-                complete = false;
-            } else {
+            if report.author.peer == self.endpoint.id() {
+                if report.author == self.fleets.own
+                    && report
+                        .verify(network, report.published, self.stay_up())
+                        .is_ok()
+                {
+                    let mut reports = self.contribution_reports.lock().unwrap();
+                    if report.counter > reports.counter {
+                        reports.counter = report.counter;
+                        reports.revised = true;
+                        self.report_changed.notify_one();
+                    }
+                }
+                continue;
+            }
+            if report.verify(network, at, self.stay_up()).is_ok() {
                 verified.push(report);
             }
         }
@@ -257,17 +402,15 @@ impl Replication {
         for report in verified {
             let id = report.author.peer;
             if !self.fleets.accepts_report(&report.author) {
-                complete = false;
                 continue;
             }
             if let Some(old) = reports.latest.get(&id) {
-                if old.published >= report.published || old.author != report.author {
+                if old.counter >= report.counter || old.author != report.author {
                     continue;
                 }
             } else if reports.latest.len()
                 >= LIMIT - usize::from(!reports.latest.contains_key(&self.endpoint.id()))
             {
-                complete = false;
                 let neighbours = self.neighbours.lock().unwrap();
                 if !neighbours.direct(&id) {
                     continue;
@@ -286,7 +429,10 @@ impl Replication {
             reports.latest.insert(id, report);
             progress = true;
         }
-        reports.caught_up = complete;
+        if progress {
+            self.refresh_holders(&reports);
+            self.board_changed.notify_one();
+        }
         Ok(more && progress && reports.latest.len() < LIMIT)
     }
 
@@ -296,7 +442,7 @@ impl Replication {
             .current_reports(self.report_time())
             .latest
             .iter()
-            .map(|(&id, report)| (id, report.published))
+            .map(|(&id, report)| (id, report.counter))
             .collect();
         let mut bytes = BATCH * (MAX_REPORT + 1) + 64;
         let Reply::ContributionReports(batch, more) = self
@@ -316,29 +462,108 @@ impl Replication {
         .await?
     }
 
-    async fn exchange_reports(self: &Arc<Self>, last: &mut Option<EndpointId>) {
-        let peer = {
-            let neighbours = self.neighbours.lock().unwrap();
-            let mut ids = neighbours
-                .direct_ids()
-                .filter(|id| !self.fleets.removed(*id));
-            let after = last.unwrap_or(self.endpoint.id());
-            ids.clone().find(|id| *id > after).or_else(|| ids.next())
+    pub(super) fn board_digest(&self, peer: EndpointId, known: Option<u64>) -> Result<Reply> {
+        ensure!(self.report_neighbour(peer));
+        let own = self.own_contribution.lock().unwrap();
+        let missing =
+            (known != Some(contribution::digest(&own))).then(|| contribution::encode(&own));
+        drop(own);
+        Ok(Reply::BoardDigest(
+            self.current_reports(self.report_time())
+                .digest()
+                .to_string(),
+            missing,
+        ))
+    }
+
+    async fn compare_board(self: &Arc<Self>, peer: EndpointId) -> Result<bool> {
+        let known = self.neighbours.lock().unwrap().contribution_digest(peer);
+        let Reply::BoardDigest(digest, missing) = self
+            .ask_bounded(
+                peer.into(),
+                Request::BoardDigest(known),
+                &mut (96 + 4 * 256),
+            )
+            .await?
+        else {
+            anyhow::bail!("board digest unavailable");
         };
-        let joining = last.is_none();
-        *last = peer;
-        let Some(peer) = peer else { return };
-        for round in 0..MAX_BATCHES {
-            match self.ask_reports(peer).await {
-                Ok(true) => continue,
-                Ok(false) if self.contribution_reports.lock().unwrap().caught_up => break,
-                Ok(false) => (),
-                Err(_) => self.contribution_reports.lock().unwrap().caught_up = false,
+        let digest = blake3::Hash::from_hex(digest)?;
+        if let Some(bytes) = missing {
+            ensure!(self.report_neighbour(peer));
+            let mut neighbours = self.neighbours.lock().unwrap();
+            if neighbours.contribution_digest(peer) == known {
+                if neighbours.receive_contribution(peer, &bytes, tokio::time::Instant::now()) {
+                    self.contacts_changed.notify_one();
+                }
+                self.changed.notify_one();
             }
-            if !joining || round != 0 || !self.report_neighbour(peer) {
+        }
+        let mut more = true;
+        for round in 0..=MAX_BATCHES {
+            ensure!(self.report_neighbour(peer));
+            let at = self.report_time();
+            {
+                let mut reports = self.current_reports(at);
+                if reports.digest() == digest {
+                    reports.last_match = Some((peer, at, digest));
+                    return Ok(false);
+                }
+            }
+            if !more || round == MAX_BATCHES {
                 break;
             }
-            tokio::time::sleep(Duration::from_secs(1)).await;
+            more = self.ask_reports(peer).await?;
+        }
+        Ok(more)
+    }
+
+    async fn confirm_board(&self) {
+        loop {
+            self.board_changed.notified().await;
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            let reports = self.current_reports(self.report_time());
+            if !self.matches_neighbour(&reports) {
+                self.compare_board_now.notify_one();
+            }
+        }
+    }
+
+    async fn compare_boards(self: &Arc<Self>) {
+        let mut interval = tokio::time::interval(COMPARISON);
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut updates = self.fleets.updates.subscribe();
+        let mut comparing = BTreeMap::new();
+        let mut requests = FuturesUnordered::new();
+        loop {
+            let repeat = tokio::select! {
+                _ = interval.tick() => None,
+                _ = self.compare_board_now.notified() => None,
+                _ = updates.changed() => None,
+                Some((peer, more)) = requests.next() => {
+                    let pending = comparing.remove(&peer).unwrap_or(false);
+                    if !(pending || more) {
+                        continue;
+                    }
+                    Some(peer)
+                }
+            };
+            if self.keep.is_some() {
+                drop(self.current_reports(self.report_time()));
+            }
+            for peer in self.neighbours.lock().unwrap().direct_ids() {
+                if repeat.is_some_and(|id| id != peer) {
+                    continue;
+                }
+                if let Some(pending) = comparing.get_mut(&peer) {
+                    *pending = true;
+                } else {
+                    comparing.insert(peer, false);
+                    requests.push(async move {
+                        (peer, self.compare_board(peer).await.unwrap_or(false))
+                    });
+                }
+            }
         }
     }
 }
@@ -355,15 +580,20 @@ impl Discovery {
         };
         self.replication
             .publish(self.replication.report_time(), self.contribution(), usage);
-        self.renew_reports()
+        async {
+            tokio::join!(
+                self.renew_reports(),
+                self.replication.compare_boards(),
+                self.replication.confirm_board()
+            );
+        }
     }
 
     async fn renew_reports(&self) {
         let replication = &self.replication;
         let offset = replication.report_offset();
+        let period = replication.report_period();
         let mut totals = usage::Totals::default();
-        let mut last = None;
-        let mut exchange = next(replication.report_time(), offset, EXCHANGE);
         let mut sample = 0;
         let mut clock = (replication.report_time(), Instant::now());
         loop {
@@ -371,6 +601,9 @@ impl Discovery {
             let wake = at.abs_diff(clock.0 + clock.1.elapsed().as_secs()) > 5
                 || at.saturating_sub(clock.0) > 120;
             clock = (at, Instant::now());
+            if wake {
+                replication.compare_board_now.notify_one();
+            }
             let (published, due) = {
                 let mut reports = replication.contribution_reports.lock().unwrap();
                 let published = reports
@@ -378,7 +611,7 @@ impl Discovery {
                     .get(&replication.endpoint.id())
                     .map(|r| r.published);
                 let due = published.is_none_or(|time| {
-                    at < time || at >= next(time, offset, PERIOD) || reports.revised && at > time
+                    at < time || at >= next(time, offset, period) || reports.revised
                 }) && !replication.fleets.removed(replication.endpoint.id());
                 if due {
                     reports.revised = false;
@@ -391,7 +624,7 @@ impl Discovery {
                     .await
                     .ok()
                     .flatten();
-                if published.is_some_and(|time| at < time || at - time > PERIOD + 120) {
+                if published.is_some_and(|time| at < time || at - time > period + 120) {
                     totals = usage::Totals::default();
                 } else if wake {
                     totals.interrupted();
@@ -403,21 +636,9 @@ impl Discovery {
                     replication.publish(at, contribution, usage);
                 }
             }
-            if wake || at >= exchange {
-                replication.exchange_reports(&mut last).await;
-                exchange = next(replication.report_time(), offset, EXCHANGE);
-            }
-            let deadline = sample
-                .min(exchange)
-                .min(next(at, offset, PERIOD))
-                .min(at + 5);
             tokio::select! {
-                _ = tokio::time::sleep(Duration::from_secs(deadline.saturating_sub(replication.report_time()))) => (),
-                _ = replication.reconnected.notified() => {
-                    replication.contribution_reports.lock().unwrap().caught_up = false;
-                    last = None;
-                    exchange = 0;
-                }
+                _ = tokio::time::sleep(Duration::from_secs(1)) => (),
+                _ = replication.report_changed.notified() => (),
             }
         }
     }

@@ -95,7 +95,10 @@ pub(crate) struct Replication {
     endpoint: Endpoint,
     requests: protocol::Requests,
     contribution_reports: Mutex<reports::Reports>,
-    pub(crate) reconnected: Notify,
+    pub(crate) compare_board_now: Notify,
+    pub(crate) board_changed: Notify,
+    report_changed: Notify,
+    pub(crate) peer_report_posted: Notify,
     pub active_crawls: management::ActiveCrawls,
     pub limits_changed: Notify,
     inspections: Arc<Semaphore>,
@@ -112,6 +115,8 @@ pub(crate) struct Replication {
     load: Mutex<crawl::Load>,
     dials: Arc<Semaphore>,
     pub writer: OnceLock<Weak<CrawlStore>>,
+    pub(crate) own_contribution: Mutex<owc_control::Contribution>,
+    pub(crate) contacts_changed: Notify,
     pub neighbours: Mutex<crate::discovery::Neighbours>,
     inviter: Option<EndpointAddr>,
     book: Mutex<Servers>,
@@ -181,8 +186,11 @@ impl Replication {
         Ok(Self {
             dir: dir.to_owned(),
             contribution_reports: Mutex::default(),
+            compare_board_now: Notify::new(),
+            board_changed: Notify::new(),
+            report_changed: Notify::new(),
+            peer_report_posted: Notify::new(),
             keep: keep::Keep::read(dir)?,
-            reconnected: Notify::new(),
             requests: protocol::Requests::new(
                 &endpoint,
                 fleets.clone(),
@@ -206,6 +214,8 @@ impl Replication {
             load: Mutex::default(),
             dials: Arc::new(Semaphore::new(routes::FANOUT)),
             writer: OnceLock::new(),
+            own_contribution: Mutex::default(),
+            contacts_changed: Notify::new(),
             neighbours: Mutex::default(),
             inviter: network
                 .bootstrap

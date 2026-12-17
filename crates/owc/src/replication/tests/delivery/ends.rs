@@ -19,15 +19,16 @@ async fn ends(split: bool) -> Result<()> {
     let b = Peer::new(&net, &lookup).await;
     let c = Peer::new(&net, &lookup).await;
     let late = Peer::new(&net, &lookup).await;
-    let all = [a.id(), b.id(), c.id(), late.id()];
+    let all = [a.id(), b.id(), c.id()];
+    let joined = [a.id(), b.id(), late.id()];
     late.router.shutdown().await?;
     let left = [a.id(), c.id()];
     let right = [b.id()];
-    let group = if split { &left[..] } else { &all[..3] };
-    let a = with_holders(a, group, &net, &lookup).await?;
-    let b = with_holders(b, if split { &right } else { group }, &net, &lookup).await?;
-    let c = with_holders(c, group, &net, &lookup).await?;
-    let source = with_holders(source, &all, &net, &lookup).await?;
+    let group = if split { &left[..] } else { &all[..] };
+    let a = with_board(a, group, &net, &lookup).await?;
+    let b = with_board(b, if split { &right } else { group }, &net, &lookup).await?;
+    let c = with_board(c, group, &net, &lookup).await?;
+    let source = with_board(source, &all, &net, &lookup).await?;
     let original = source.attach()?;
     let site = "example.com";
     let mut stores = vec![];
@@ -66,22 +67,20 @@ async fn ends(split: bool) -> Result<()> {
         if split { 2 } else { 3 }
     );
     eprintln!("split={split} short={} long={}", short.end, long.end);
-    let late = with_holders(late, &all, &net, &lookup).await?;
+    let late = with_board(late, &joined, &net, &lookup).await?;
     stores.push(writer(&late.service, None)?);
     let peers = [&c, &a, &b, &late];
-    for p in peers {
-        fs::write(
-            p.dir.path().join("holders.json"),
-            serde_json::json!({"example.com":all}).to_string(),
-        )?;
-        p.service.refresh_holders();
+    for p in [&a, &b, &c] {
+        p.service.keep.as_ref().unwrap().refresh(offers(&all));
     }
     for p in [&a, &c] {
         p.service.follow(site, b.id(), None, false).await?;
     }
-    for p in [&b, &late] {
-        p.service.follow(site, a.id(), None, false).await?;
+    b.service.follow(site, a.id(), None, false).await?;
+    for p in [&a, &b] {
+        p.service.keep.as_ref().unwrap().refresh(offers(&joined));
     }
+    late.service.follow(site, a.id(), None, false).await?;
     for (p, (store, _)) in peers.iter().zip(&stores) {
         assert_eq!(files(store).len(), if split { 2 } else { 1 });
         assert_eq!(store.with_store(|s| s.verify())?, 3);
@@ -96,11 +95,19 @@ async fn ends(split: bool) -> Result<()> {
             [vec![Value::Integer(3)]]
         );
     }
-    let source = source.restart(&net, &lookup).await;
+    let source = with_board(source, &all, &net, &lookup).await?;
     let original = source.attach()?;
     original.with_store(|s| s.seal())?;
     let returned = files(&original)[0];
     for (p, (store, _)) in peers.iter().zip(&stores) {
+        if p.id() == a.id() {
+            source
+                .service
+                .keep
+                .as_ref()
+                .unwrap()
+                .refresh(offers(&joined));
+        }
         p.service.follow(site, source.id(), None, false).await?;
         let hashes: BTreeSet<_> = files(store).iter().map(|f| f.hash).collect();
         assert_eq!(hashes, [short.hash, long.hash, returned.hash].into());

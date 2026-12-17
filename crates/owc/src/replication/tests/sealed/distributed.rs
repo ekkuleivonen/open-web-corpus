@@ -867,13 +867,17 @@ async fn asking_a_holder_counts_only_assigned_sites_and_reports_the_ready_prefix
     let a = Peer::new(&net, &lookup).await;
     let b = Peer::new(&net, &lookup).await;
     let reader = Peer::new(&net, &lookup).await;
-    let pieces = serde_json::json!({"example.com":[a.id()],"wikipedia.org":[b.id()]});
-    for peer in [&a, &b, &reader] {
-        fs::write(peer.dir.path().join("holders.json"), pieces.to_string())?;
-    }
-    let a = a.restart(&net, &lookup).await;
-    let b = b.restart(&net, &lookup).await;
-    let reader = reader.restart(&net, &lookup).await;
+    let board = [a.id(), b.id()];
+    let a = with_board(a, &board, &net, &lookup).await?;
+    let b = with_board(b, &board, &net, &lookup).await?;
+    let reader = with_board(reader, &board, &net, &lookup).await?;
+    a.service.keep.as_ref().unwrap().compared(SITE, b.id());
+    b.service
+        .keep
+        .as_ref()
+        .unwrap()
+        .compared("wikipedia.org", a.id());
+    reader.service.keep.as_ref().unwrap().compared(SITE, a.id());
     let stores = [attach(&a)?, attach(&b)?, attach(&reader)?];
     for (peer, store) in [&a, &b, &reader].into_iter().zip(&stores) {
         add_capture(store, 1)?;
@@ -895,9 +899,8 @@ async fn asking_a_holder_counts_only_assigned_sites_and_reports_the_ready_prefix
         message_bytes: owc_query::distributed::MAX_MESSAGE,
     };
     assert!(matches!(
-        reader
-            .service
-            .exchange(b.id().into(), Session::SqlV2(job))
+        b.service
+            .exchange(reader.id().into(), Session::SqlV2(job))
             .await?,
         Reply::Stale
     ));
@@ -939,13 +942,11 @@ async fn asking_a_holder_waits_for_comparison_and_restarts_without_a_lost_worker
     let a = Peer::new(&net, &lookup).await;
     let b = Peer::new(&net, &lookup).await;
     let reader = Peer::new(&net, &lookup).await;
-    let pieces = serde_json::json!({"example.com":[a.id(), b.id()]});
-    for peer in [&a, &b, &reader] {
-        fs::write(peer.dir.path().join("holders.json"), pieces.to_string())?;
-    }
-    let a = a.restart(&net, &lookup).await;
-    let b = b.restart(&net, &lookup).await;
-    let reader = reader.restart(&net, &lookup).await;
+    let board = [a.id(), b.id()];
+    let a = with_board(a, &board, &net, &lookup).await?;
+    let b = with_board(b, &board, &net, &lookup).await?;
+    let reader = with_board(reader, &board, &net, &lookup).await?;
+    a.service.keep.as_ref().unwrap().changed(SITE);
     let stores = [a.attach()?, b.attach()?];
     let sql = "SELECT count(*) FROM captures WHERE site='example.com'";
     fails(&reader, sql, "0 of 1").await;
