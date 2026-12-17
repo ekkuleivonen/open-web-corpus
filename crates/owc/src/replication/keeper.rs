@@ -1,6 +1,6 @@
 use super::{
-    Replication, Session,
-    protocol::{HANDSHAKE, MAX_METADATA},
+    Replication, Request,
+    protocol::{self, FrontierRequest, HANDSHAKE, MAX_METADATA, Place},
 };
 use anyhow::{Context, Result, ensure};
 use iroh::{
@@ -101,13 +101,25 @@ impl Replication {
         if keeper == self.endpoint.id() {
             return self.collect_want(request, hop, progress).await;
         }
-        let session = Session::Want(Want {
+        let session = FrontierRequest::Want(Want {
             pattern: request.pattern.to_string(),
             from: request.from.clone(),
             limit: request.limit,
             hop,
         });
-        let (_conn, mut rx) = self.begin(self.address(keeper).await, &session).await?;
+        let _place = self
+            .requests
+            .place(
+                keeper,
+                match hop {
+                    Hop::Start => Place::Want,
+                    Hop::Link(_) => Place::Link,
+                },
+            )
+            .await;
+        let (_conn, mut rx) = self
+            .frontier_request(self.address(keeper).await, session)
+            .await?;
         let mut count = 0;
         loop {
             let mut size = [0; 4];
@@ -134,6 +146,7 @@ impl Replication {
     }
 
     pub(super) async fn serve_want(&self, mut tx: SendStream, want: Want) -> Result<()> {
+        tx.write_all(&[1]).await?;
         let result = async {
             let request = CrawlRequest {
                 pattern: Pattern::parse(&want.pattern)?,
@@ -233,6 +246,10 @@ impl Replication {
     async fn visit(&self, mut job: Job, slot: &mut owc_fetcher::rate::Slot) -> Result<Visit> {
         let helper = self.helper.get().context("fetcher not running")?;
         let store = self.archive_writer()?;
+        let keep = self.keep.as_ref().context("no frontier")?;
+        let name = site(&job.address).context("no site")?;
+        let still_keeper =
+            || keep.keeper(&name).ok() == Some(self.endpoint.id()) && keep.pause(&name).is_none();
         let mut candidates: Vec<_> = self
             .neighbours
             .lock()
@@ -243,42 +260,51 @@ impl Replication {
         candidates.retain(|id| self.same_version(*id));
         if !candidates.is_empty() {
             let id = candidates[rand::random_range(0..candidates.len())];
-            let session = Session::Borrow(Box::new(job));
-            let until = Instant::now() + SILENCE;
-            slot.lent(until);
-            let reply = timeout_at(until, self.lend(id, &session)).await;
-            let Session::Borrow(original) = session else {
-                unreachable!()
-            };
-            job = *original;
-            match reply {
-                Ok(Ok(Some(visit))) => {
-                    ensure!(
-                        visit.0.capture.address == job.address
-                            && visit.1.record().url == job.address.as_str()
-                            && visit.0.capture.id == Some(visit.1.id())
-                    );
-                    return Ok(visit);
-                }
-                Ok(Ok(None)) => (),
-                _ => {
-                    sleep_until(until).await;
-                    job.attempt += 1;
+            let _place = self.requests.place(id, Place::Borrow).await;
+            if let Ok((_conn, mut tx, mut rx)) = self.frontier_stream(self.address(id).await).await
+            {
+                ensure!(still_keeper(), "keeper changed for {name}");
+                let until = Instant::now() + SILENCE;
+                slot.lent(until);
+                let request = Request::Frontier(Box::new(FrontierRequest::Borrow(Box::new(job))));
+                let reply = timeout_at(until, async {
+                    timeout(HANDSHAKE, protocol::send(&mut tx, &request)).await??;
+                    Self::loan_reply(&mut rx, id).await
+                })
+                .await;
+                drop(_place);
+                let Request::Frontier(inner) = request else {
+                    unreachable!()
+                };
+                let FrontierRequest::Borrow(original) = *inner else {
+                    unreachable!()
+                };
+                job = *original;
+                match reply {
+                    Ok(Ok(Some(visit))) => {
+                        ensure!(
+                            visit.0.capture.address == job.address
+                                && visit.1.record().url == job.address.as_str()
+                                && visit.0.capture.id == Some(visit.1.id())
+                        );
+                        return Ok(visit);
+                    }
+                    Ok(Ok(None)) => (),
+                    _ => {
+                        sleep_until(until).await;
+                        job.attempt += 1;
+                    }
                 }
             }
         }
-        ensure!(
-            self.keep
-                .as_ref()
-                .context("no frontier")?
-                .keeper(&site(&job.address).context("no site")?)?
-                == self.endpoint.id()
-        );
+        ensure!(still_keeper(), "keeper changed for {name}");
         helper.borrow(&store, job).await
     }
 
-    async fn lend(&self, id: EndpointId, session: &Session) -> Result<Option<Visit>> {
-        let (_conn, mut rx) = self.begin(self.address(id).await, session).await?;
+    async fn loan_reply(
+        rx: &mut iroh::endpoint::RecvStream,
+        id: EndpointId,
+    ) -> Result<Option<Visit>> {
         let mut size = [0; 4];
         rx.read_exact(&mut size).await?;
         let size = u32::from_le_bytes(size) as usize;

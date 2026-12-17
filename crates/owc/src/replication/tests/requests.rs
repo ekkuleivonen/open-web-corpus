@@ -434,3 +434,58 @@ async fn an_approval_only_admits_the_confirmed_gossip_handshake_once() -> Result
     assert!(server.status(0).neighbours.is_empty());
     Ok(())
 }
+
+#[tokio::test]
+async fn frontier_queues_before_the_deadline_and_bounds_simultaneous_lookups() -> Result<()> {
+    use owc_crawl::{CrawlRequest, Pattern};
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let ids: Vec<_> = (1..=8)
+        .map(|i| SecretKey::from_bytes(&[i; 32]).public())
+        .collect();
+    let a = with_board(Peer::new(&net, &lookup).await, &ids, &net, &lookup).await?;
+    let mut board = offers(&ids);
+    board[0].weight = 1;
+    a.service.keep.as_ref().unwrap().refresh(board);
+    let pending = PendingLookups::hold(&a)?;
+    let gate = a
+        .service
+        .requests
+        .openings
+        .acquire_many(routes::FANOUT as u32)
+        .await?;
+    let (tx, _rx) = tokio::sync::mpsc::channel(1);
+    let wants = futures::future::join_all((0..48).map(|i| {
+        let service = &a.service;
+        let tx = tx.clone();
+        async move {
+            let request = CrawlRequest {
+                pattern: Pattern::parse(&format!("http://site-{i}.test/")).unwrap(),
+                from: None,
+                limit: 1,
+            };
+            service.register(&request, tx).await
+        }
+    }));
+    tokio::pin!(wants);
+    assert!(futures::poll!(&mut wants).is_pending());
+    tokio::time::pause();
+    tokio::time::advance(protocol::HANDSHAKE * 2).await;
+    tokio::time::resume();
+    assert!(futures::poll!(&mut wants).is_pending());
+    assert_eq!(pending.started.available_permits(), 0);
+    drop(gate);
+    tokio::select! {
+        _=&mut wants=>panic!("unresolved wants finished"),
+        _=tokio::time::sleep(Duration::from_millis(200))=>(),
+    }
+    assert_eq!(pending.started.available_permits(), routes::FANOUT);
+    pending.release.close();
+    let results = timeout(Duration::from_secs(4), wants).await?;
+    assert_eq!(results.len(), 48);
+    for result in results {
+        let error = result.unwrap_err();
+        assert!(!error.is::<tokio::time::error::Elapsed>(), "{error}");
+    }
+    Ok(())
+}

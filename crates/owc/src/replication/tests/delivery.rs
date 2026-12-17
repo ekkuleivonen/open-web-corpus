@@ -1003,9 +1003,9 @@ async fn a_named_holder_must_confirm_every_file_before_the_writer_lets_go() -> R
     let files = store.with_store(|s| s.sealed_archives(site))?;
     let (_conn, mut rx) = a
         .service
-        .begin(
+        .frontier_request(
             c.id().into(),
-            &Session::Offer(site.into(), Some(files[0].id)),
+            protocol::FrontierRequest::Offer(site.into(), Some(files[0].id)),
         )
         .await?;
     assert_eq!(rx.read_to_end(1).await?, [0]);
@@ -1159,7 +1159,10 @@ async fn recover_from_holder(running: bool) -> Result<()> {
     let offer = async {
         let (conn, mut rx) = a
             .service
-            .begin(b.id().into(), &Session::Offer(site.into(), None))
+            .frontier_request(
+                b.id().into(),
+                protocol::FrontierRequest::Offer(site.into(), None),
+            )
             .await?;
         assert_eq!(rx.read_to_end(1).await?, [1]);
         caught_up(first.clone()).await?;
@@ -1214,7 +1217,10 @@ async fn a_named_holder_returns_after_the_writer_has_started_the_next_file() -> 
     let open = source.with_store(|s| s.open_archive(site)).unwrap();
     let (_conn, mut rx) = a
         .service
-        .begin(b.id().into(), &Session::Offer(site.into(), Some(open.id)))
+        .frontier_request(
+            b.id().into(),
+            protocol::FrontierRequest::Offer(site.into(), Some(open.id)),
+        )
         .await?;
     assert_eq!(rx.read_to_end(1).await?, [1]);
     timeout(Duration::from_secs(5), async {
@@ -1258,7 +1264,7 @@ async fn frontier_shares_a_site_between_wants_and_spaces_ten_fetchers() -> Resul
     tokio::time::resume();
     let keeper = &peers[0].service;
     let url = format!("http://big.test:{}/", server.main);
-    let refused = Session::Borrow(Box::new(owc_crawl::work::Job {
+    let refused = protocol::FrontierRequest::Borrow(Box::new(owc_crawl::work::Job {
         address: url.parse()?,
         linked: url.parse()?,
         pattern: String::new(),
@@ -1268,7 +1274,7 @@ async fn frontier_shares_a_site_between_wants_and_spaces_ten_fetchers() -> Resul
     }));
     let (_conn, mut rx) = peers[1]
         .service
-        .begin(peers[2].id().into(), &refused)
+        .frontier_request(peers[2].id().into(), refused)
         .await?;
     assert_eq!(rx.read_to_end(4).await?, [0; 4]);
     assert!(server.log().await.is_empty());
@@ -1440,11 +1446,16 @@ async fn a_recommendation_reaches_only_the_ranked_holder_missing_from_address_lo
     let capture = prepare_capture(&source, TERMS, 1);
     source.with_store(|s| s.archive_group(&[capture]))?;
     source.with_store(|s| s.seal())?;
-    let offer = Session::Offer(site.into(), None);
+    let offer = || protocol::FrontierRequest::Offer(site.into(), None);
     let service = &displaced.service;
     set_contribution(service, neighbour.id(), ARCHIVE, 1 << 30);
     lookup.remove_endpoint_info(newcomer.id());
-    assert!(service.begin(newcomer.id().into(), &offer).await.is_err());
+    assert!(
+        service
+            .frontier_request(newcomer.id().into(), offer())
+            .await
+            .is_err()
+    );
     assert_eq!(source.with_store(|s| s.verify())?, 1);
     service.lookups.lock().unwrap().clear();
     neighbour
@@ -1452,7 +1463,9 @@ async fn a_recommendation_reaches_only_the_ranked_holder_missing_from_address_lo
         .ask(newcomer.service.endpoint.addr(), Request::Routes)
         .await?;
     set_contribution(&neighbour.service, newcomer.id(), ARCHIVE, 1 << 30);
-    let (conn, mut rx) = service.begin(newcomer.id().into(), &offer).await?;
+    let (conn, mut rx) = service
+        .frontier_request(newcomer.id().into(), offer())
+        .await?;
     assert_eq!(conn.remote_id(), newcomer.id());
     assert_eq!(rx.read_to_end(1).await?, [1]);
     let lookups = service.lookups.lock().unwrap().clone();
@@ -1599,4 +1612,171 @@ async fn quiet_open_files(ranking: bool) -> Result<()> {
         Ok(())
     };
     tokio::select! { _ = run => unreachable!(), result = check => result }
+}
+
+#[tokio::test]
+async fn frontier_wants_share_one_session_while_another_keeper_is_silent() -> Result<()> {
+    use futures::{StreamExt, stream::FuturesUnordered};
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let server = TestServer::start().await;
+    let b = Peer::new(&net, &lookup).await;
+    let holders = [b.id()];
+    let b = with_board(b, &holders, &net, &lookup).await?;
+    let a = with_board(Peer::new(&net, &lookup).await, &holders, &net, &lookup).await?;
+    let (_store, _rows) = writer(&b.service, None)?;
+    b.service
+        .enable_crawling(Arc::new(server.fetcher()), Default::default());
+    let silent = SecretKey::generate().public();
+    let socket = std::net::UdpSocket::bind("127.0.0.1:0")?;
+    lookup.add_endpoint_info(EndpointAddr::new(silent).with_ip_addr(socket.local_addr()?));
+    let mut board = offers(&[b.id(), silent]);
+    board[0].weight = 1;
+    let keep = a.service.keep.as_ref().unwrap();
+    keep.refresh(board);
+    tokio::time::pause();
+    tokio::time::advance(owc_crawl::work::SILENCE).await;
+    tokio::time::resume();
+    let (tx, mut rx) = tokio::sync::mpsc::channel(32);
+    let submit = |id, count| {
+        let names = (0..)
+            .map(|i| format!("site-{i}.test"))
+            .filter(move |name| keep.keeper(name).unwrap() == id)
+            .take(count);
+        names
+            .map(|site| {
+                let service = &a.service;
+                let tx = tx.clone();
+                let pattern = Pattern::parse(&format!("http://{site}:{}/", server.main)).unwrap();
+                async move {
+                    service
+                        .register(
+                            &CrawlRequest {
+                                pattern,
+                                from: None,
+                                limit: 1,
+                            },
+                            tx,
+                        )
+                        .await
+                }
+            })
+            .collect::<FuturesUnordered<_>>()
+    };
+    let work = async {
+        let start = tokio::time::Instant::now();
+        let mut silent = submit(silent, 16);
+        let reports = tokio::select! {
+            biased;
+            _ = silent.next() => panic!("silent keeper finished first"),
+            reports = timeout(protocol::HANDSHAKE, submit(b.id(), 24).collect::<Vec<_>>()) => reports?,
+        };
+        for report in reports {
+            assert_eq!(report?.captured, 1);
+        }
+        assert_eq!(rx.len(), 24);
+        assert_eq!(server.log().await.len(), 24);
+        assert_eq!(
+            b.service.requests.sessions.available_permits(),
+            routes::MAX_ROOTS - 1
+        );
+        assert_eq!(
+            a.service.requests.openings.available_permits(),
+            routes::FANOUT - 1
+        );
+        let result = timeout(Duration::from_secs(7), silent.next())
+            .await?
+            .unwrap();
+        assert!(result.is_err());
+        assert!((5..=7).contains(&start.elapsed().as_secs()));
+        rx.close();
+        Ok::<_, anyhow::Error>(())
+    };
+    tokio::select! {_=b.service.run(Default::default)=>unreachable!(),result=work=>result}
+}
+
+#[tokio::test]
+async fn a_warm_connection_does_not_hide_an_unanswered_want_or_offer() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let server = TestServer::start().await;
+    let b = Peer::new(&net, &lookup).await;
+    let holders = [b.id()];
+    let a = with_board(Peer::new(&net, &lookup).await, &holders, &net, &lookup).await?;
+    let b = with_board(b, &holders, &net, &lookup).await?;
+    let logs = Logs::open(a.dir.path());
+    a.service
+        .enable_crawling(Arc::new(server.fetcher()), logs.clone());
+    let store = a.attach()?;
+    let capture = prepare_capture(&store, TERMS, 1);
+    store.with_store(|s| s.archive_group(&[capture]))?;
+    store.with_store(|s| s.seal())?;
+    let conn = a.service.requests.pool.get_or_connect(b.id()).await?;
+    let slots = &b.service.requests.streams;
+    let _held = slots.acquire_many(slots.available_permits() as u32).await?;
+    let (tx, _rx) = tokio::sync::mpsc::channel(1);
+    let request = CrawlRequest {
+        pattern: Pattern::parse("http://other.test/")?,
+        from: None,
+        limit: 1,
+    };
+    let check = async {
+        let started = tokio::time::Instant::now();
+        let error = a.service.register(&request, tx).await.unwrap_err();
+        assert!(error.is::<tokio::time::error::Elapsed>(), "{error}");
+        assert!(started.elapsed() >= protocol::HANDSHAKE);
+        assert!(conn.close_reason().is_none());
+        loop {
+            if owc_logs::recent(a.dir.path(), 10)?.iter().any(|entry| {
+                entry.line.contains("keeping site until holder confirms")
+                    && entry.line.contains(&b.id().to_string())
+            }) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(store.with_store(|s| s.verify())?, 1);
+        Ok::<_, anyhow::Error>(())
+    };
+    tokio::select! {_=a.service.run(Default::default)=>unreachable!(),result=timeout(Duration::from_secs(9),check)=>result?}
+}
+
+#[tokio::test]
+async fn a_sealed_offer_can_arrive_before_the_replacement_holders_board() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    let a = with_board(a, &[b.id()], &net, &lookup).await?;
+    let b = with_board(b, &[a.id()], &net, &lookup).await?;
+    let source = a.attach()?;
+    let replacement = b.attach()?;
+    let capture = prepare_capture(&source, TERMS, 1);
+    source.with_store(|s| s.archive_group(&[capture]))?;
+    source.with_store(|s| s.seal())?;
+    let (_conn, mut rx) = a
+        .service
+        .frontier_request(
+            b.id().into(),
+            protocol::FrontierRequest::Offer("example.com".into(), None),
+        )
+        .await?;
+    let reply = rx.read_to_end(1);
+    tokio::pin!(reply);
+    assert!(
+        timeout(Duration::from_millis(150), &mut reply)
+            .await
+            .is_err()
+    );
+    assert_eq!(replacement.with_store(|s| s.verify())?, 0);
+    b.service.keep.as_ref().unwrap().refresh(offers(&[b.id()]));
+    assert_eq!(timeout(protocol::HANDSHAKE, reply).await??, [1]);
+    timeout(protocol::HANDSHAKE, async {
+        while source.with_store(|s| s.has_site("example.com")) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await?;
+    assert_eq!(replacement.with_store(|s| s.verify())?, 1);
+    Ok(())
 }

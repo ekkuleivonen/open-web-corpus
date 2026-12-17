@@ -465,13 +465,14 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
             Client::connect(&peer_dir)
                 .await
                 .map_err(client_error)?
-                .crawls_until(
+                .wants_until(
                     crawls,
                     |event| eprint!("{}", log_line(&event) + "\n"),
                     |report| {
                         let _ = std::io::stderr().flush();
                         println!("{}", crawl_summary(&report));
                     },
+                    |error| eprintln!("owc: {error}"),
                     tokio::signal::ctrl_c(),
                 )
                 .await

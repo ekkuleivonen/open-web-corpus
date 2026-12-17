@@ -1,7 +1,7 @@
 use std::{
-    collections::VecDeque,
+    collections::{BTreeMap, VecDeque},
     path::Path,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, Weak},
     time::Duration,
 };
 
@@ -28,10 +28,14 @@ pub(super) const HANDSHAKE: Duration = Duration::from_secs(5);
 pub(super) const TRANSFER: Duration = Duration::from_secs(3600);
 
 #[derive(Serialize, Deserialize)]
-pub(super) enum Session {
+pub(super) enum FrontierRequest {
     Want(super::keeper::Want),
     Borrow(Box<owc_crawl::work::Job>),
     Offer(String, Option<u64>),
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) enum Session {
     End(String, u64, u64, bool),
     Follow(String, Option<u64>, super::Hash, Option<(u64, u64)>),
     Requests,
@@ -49,6 +53,7 @@ pub(super) enum Session {
 
 #[derive(Serialize, Deserialize)]
 pub(super) enum Request {
+    Frontier(Box<FrontierRequest>),
     CanAnswer(Vec<String>),
     Length(String, u64),
     AdmitGossip,
@@ -153,7 +158,18 @@ pub(super) fn blocking<T: Send + 'static>(
     })
 }
 
+#[derive(Clone, Copy, Ord, PartialOrd, Eq, PartialEq)]
+pub(super) enum Place {
+    Opening,
+    Want,
+    Link,
+    Borrow,
+    Offer,
+}
+
 pub(super) struct Requests {
+    places: Mutex<BTreeMap<(EndpointId, Place), Weak<Semaphore>>>,
+    pub(super) openings: Semaphore,
     pub(super) pool: ConnectionPool,
     #[cfg(test)]
     pub(super) report_bytes: std::sync::atomic::AtomicU64,
@@ -195,6 +211,8 @@ impl Requests {
         options.max_connections = routes::MAX_ROOTS;
         options.max_pending_connections = routes::CONTACTS;
         Ok(Self {
+            places: Mutex::default(),
+            openings: Semaphore::new(routes::FANOUT),
             pool: ConnectionPool::new(endpoint.clone(), ALPN, options),
             #[cfg(test)]
             report_bytes: Default::default(),
@@ -207,6 +225,33 @@ impl Requests {
             sessions: Semaphore::new(routes::MAX_ROOTS),
             streams: Arc::new(Semaphore::new(routes::CONTACTS * routes::FANOUT)),
         })
+    }
+
+    pub(super) async fn place(&self, id: EndpointId, kind: Place) -> OwnedSemaphorePermit {
+        let queue = {
+            let mut places = self.places.lock().unwrap();
+            places.retain(|_, q| q.strong_count() > 0);
+            let entry = places.entry((id, kind)).or_default();
+            entry.upgrade().unwrap_or_else(|| {
+                let count = if kind == Place::Opening {
+                    1
+                } else {
+                    routes::FANOUT
+                };
+                let queue = Arc::new(Semaphore::new(count));
+                *entry = Arc::downgrade(&queue);
+                queue
+            })
+        };
+        queue.acquire_owned().await.unwrap()
+    }
+
+    async fn opening(
+        &self,
+        id: EndpointId,
+    ) -> (OwnedSemaphorePermit, tokio::sync::SemaphorePermit<'_>) {
+        let peer = self.place(id, Place::Opening).await;
+        (peer, self.openings.acquire().await.unwrap())
     }
 
     fn hint(&self, peer: EndpointAddr) -> bool {
@@ -272,6 +317,11 @@ async fn read_reply(rx: &mut RecvStream, remaining: &mut usize) -> Result<Vec<u8
     Ok(bytes)
 }
 
+async fn retry_opening(backoff: &mut Duration) {
+    tokio::time::sleep(*backoff).await;
+    *backoff = (*backoff * 2).min(Duration::from_millis(100));
+}
+
 impl Replication {
     async fn request_connection(
         &self,
@@ -288,8 +338,7 @@ impl Replication {
             match &opening {
                 Ok(Err(PoolConnectError::TooManyPendingConnections { .. })) => {
                     remember_failure = false;
-                    timeout_at(deadline, tokio::time::sleep(backoff)).await?;
-                    backoff = (backoff * 2).min(Duration::from_millis(100));
+                    timeout_at(deadline, retry_opening(&mut backoff)).await?;
                     continue;
                 }
                 Ok(Err(PoolConnectError::Timeout { .. }))
@@ -431,11 +480,89 @@ impl Replication {
         Ok(reply)
     }
 
+    pub(super) async fn frontier_stream(
+        &self,
+        peer: EndpointAddr,
+    ) -> Result<(ConnectionRef, SendStream, RecvStream)> {
+        let id = peer.id;
+        self.requests.hint(peer);
+        let mut backoff = Duration::from_millis(5);
+        let mut searched = false;
+        loop {
+            let opening = self.requests.opening(id).await;
+            ensure!(
+                !self.fleets.removed(id) && self.same_version(id),
+                "unavailable frontier peer"
+            );
+            let deadline = Instant::now() + HANDSHAKE;
+            let conn = match self.requests.pool.get_or_connect(id).await {
+                Err(
+                    PoolConnectError::TooManyPendingConnections { .. }
+                    | PoolConnectError::TooManyConnections { .. },
+                ) => {
+                    drop(opening);
+                    retry_opening(&mut backoff).await;
+                    continue;
+                }
+                Err(PoolConnectError::ConnectError { source, .. })
+                    if !searched
+                        && matches!(
+                            source.as_ref(),
+                            ConnectError::Connect {
+                                source: ConnectWithOptsError::NoAddress { .. },
+                                ..
+                            }
+                        ) =>
+                {
+                    searched = true;
+                    let Some(addr) = timeout_at(deadline, self.holder_address(id)).await? else {
+                        return Err(anyhow::anyhow!(source));
+                    };
+                    self.requests.hint(addr);
+                    continue;
+                }
+                result => result?,
+            };
+            let (tx, rx) = timeout_at(deadline, conn.open_bi()).await??;
+            ensure!(
+                !self.fleets.removed(id) && self.same_version(id),
+                "unavailable frontier peer"
+            );
+            return Ok((conn, tx, rx));
+        }
+    }
+
+    pub(super) async fn frontier_request(
+        &self,
+        peer: EndpointAddr,
+        request: FrontierRequest,
+    ) -> Result<(ConnectionRef, RecvStream)> {
+        let (conn, mut tx, mut rx) = self.frontier_stream(peer).await?;
+        let want = matches!(request, FrontierRequest::Want(_));
+        timeout(HANDSHAKE, async {
+            send(&mut tx, &Request::Frontier(Box::new(request))).await?;
+            if want {
+                let mut ready = [0];
+                rx.read_exact(&mut ready).await?;
+                ensure!(ready == [1], "keeper refused want");
+            }
+            Ok::<_, anyhow::Error>(())
+        })
+        .await??;
+        Ok((conn, rx))
+    }
+
     pub(super) async fn begin(
         &self,
         peer: EndpointAddr,
         request: &Session,
     ) -> Result<(Connection, RecvStream)> {
+        let _opening =
+            if self.keep.is_some() && matches!(request, Session::Follow(..) | Session::End(..)) {
+                Some(self.requests.opening(peer.id).await)
+            } else {
+                None
+            };
         timeout(HANDSHAKE, async {
             ensure!(!self.fleets.removed(peer.id), "removed peer ID");
             let id = peer.id;
@@ -447,13 +574,7 @@ impl Replication {
                         ..
                     },
                 ) if self.keep.is_some()
-                    && matches!(
-                        request,
-                        Session::Offer(..)
-                            | Session::Want(..)
-                            | Session::End(..)
-                            | Session::Follow(..)
-                    ) =>
+                    && matches!(request, Session::End(..) | Session::Follow(..)) =>
                 {
                     let addr = self.holder_address(id).await.ok_or(error)?;
                     self.endpoint.connect(addr, ALPN).await?
@@ -518,16 +639,34 @@ impl Replication {
     }
 
     async fn serve_requests(&self, conn: Connection, mut tx: SendStream) -> Result<()> {
-        let _session = self.requests.sessions.try_acquire()?;
+        let session = self.requests.sessions.try_acquire()?;
         timeout(HANDSHAKE, send(&mut tx, &Reply::Ready)).await??;
         drop(tx);
         let mut active = FuturesUnordered::new();
+        let mut wants = FuturesUnordered::new();
+        let mut loans = FuturesUnordered::new();
+        let mut following = FuturesUnordered::new();
         loop {
             tokio::select! {
-                _ = conn.closed() => return Ok(()),
-                Some(()) = active.next() => (),
+                _ = conn.closed() => break,
+                Some(result) = active.next() => match result {
+                    Some((FrontierRequest::Offer(site, file), tx)) if following.len() < routes::MAX_ROOTS => {
+                        following.push(self.offer(conn.clone(), tx, site, file));
+                    }
+                    Some((FrontierRequest::Want(want), tx)) if wants.len() < routes::CONTACTS => {
+                        wants.push(self.serve_want(tx, want));
+                    }
+                    Some((FrontierRequest::Borrow(job), tx)) if loans.len() < routes::CONTACTS => {
+                        loans.push(self.borrow(conn.clone(), tx, *job));
+                    }
+                    Some((_,mut tx)) => { let _ = tx.reset(1u8.into()); }
+                    None => (),
+                },
+                Some(_) = wants.next() => (),
+                Some(_) = loans.next() => (),
+                Some(_) = following.next() => (),
                 incoming = conn.accept_bi(), if active.len() <= routes::CONTACTS => {
-                    let (tx, rx) = incoming?;
+                    let Ok((tx, rx)) = incoming else { break };
                     let slot = if active.len() == routes::CONTACTS {
                         None
                     } else {
@@ -535,41 +674,65 @@ impl Replication {
                     };
                     active.push(self.serve_request(&conn, tx, rx, slot));
                 }
-                _ = tokio::time::sleep(HANDSHAKE * 2), if active.is_empty() => return Ok(()),
+                _ = tokio::time::sleep(HANDSHAKE * 2), if active.is_empty() && wants.is_empty() && loans.is_empty() && following.is_empty() => return Ok(()),
             }
         }
+        drop(active);
+        drop(wants);
+        drop(loans);
+        drop(session);
+        while following.next().await.is_some() {}
+        Ok(())
     }
 
     async fn serve_request(
         &self,
         conn: &Connection,
         mut tx: SendStream,
-        rx: RecvStream,
+        mut rx: RecvStream,
         slot: Option<OwnedSemaphorePermit>,
-    ) {
+    ) -> Option<(FrontierRequest, SendStream)> {
         let handle = async {
-            let Some(slot) = slot.map(Arc::new) else {
-                return timeout(HANDSHAKE, send(&mut tx, &Reply::Busy)).await?;
+            let slot = match slot {
+                Some(slot) => slot,
+                None if self.keep.is_some() => {
+                    self.requests.streams.clone().acquire_owned().await?
+                }
+                None => {
+                    timeout(HANDSHAKE, send(&mut tx, &Reply::Busy)).await??;
+                    return Ok(None);
+                }
             };
+            let slot = Arc::new(slot);
+            let bytes = timeout(HANDSHAKE, rx.read_to_end(MAX_METADATA)).await??;
+            let request: Request = serde_json::from_slice(&bytes)?;
+            drop(bytes);
+            let peer = conn.remote_id();
+            ensure!(!self.fleets.removed(peer), "removed peer ID");
+            if let Request::Frontier(request) = request {
+                ensure!(self.keep.is_some() && self.same_version(peer));
+                return Ok(Some(*request));
+            }
             let reply = tokio::select! {
-                _ = tx.stopped() => return Ok(()),
-                reply = REQUEST_SLOT.scope(slot.clone(), self.read_request(conn, rx)) => reply?,
+                _ = tx.stopped() => return Ok(None),
+                reply = REQUEST_SLOT.scope(slot.clone(), self.read_request(conn, request)) => reply?,
             };
             timeout(HANDSHAKE, send(&mut tx, &reply)).await??;
             timeout(HANDSHAKE, tx.stopped()).await??;
-            Ok::<_, anyhow::Error>(())
+            Ok::<_, anyhow::Error>(None)
         };
-        if handle.await.is_err() {
-            let _ = tx.reset(1u8.into());
+        match handle.await {
+            Ok(Some(request)) => Some((request, tx)),
+            Ok(None) => None,
+            Err(_) => {
+                let _ = tx.reset(1u8.into());
+                None
+            }
         }
     }
 
-    async fn read_request(&self, conn: &Connection, mut rx: RecvStream) -> Result<Reply> {
-        let bytes = timeout(HANDSHAKE, rx.read_to_end(MAX_METADATA)).await??;
-        let request: Request = serde_json::from_slice(&bytes)?;
-        drop(bytes);
+    async fn read_request(&self, conn: &Connection, request: Request) -> Result<Reply> {
         let peer = conn.remote_id();
-        ensure!(!self.fleets.removed(peer), "removed peer ID");
         #[cfg(test)]
         if matches!(
             request,
@@ -610,6 +773,7 @@ impl Replication {
             return Ok(Reply::Refused);
         }
         Ok(match request {
+            Request::Frontier(_) => Reply::Refused,
             Request::BoardDigest(known) => self.board_digest(peer, known)?,
             Request::Length(site, id) => self.archive_length(peer, &site, id)?,
             Request::CanAnswer(sites) => self.can_answer(sites),
@@ -739,24 +903,15 @@ impl Replication {
             ensure!(
                 matches!(
                     request,
-                    Session::End(..)
-                        | Session::Offer(..)
-                        | Session::Follow(..)
-                        | Session::Requests
-                        | Session::Want(_)
-                        | Session::Borrow(_)
-                        | Session::SqlV2(_)
+                    Session::End(..) | Session::Follow(..) | Session::Requests | Session::SqlV2(_)
                 ),
                 "old placement disabled"
             );
         }
         let reply = match request {
-            Session::Want(want) => return self.serve_want(tx, want).await,
-            Session::Borrow(job) => return self.borrow(conn, tx, *job).await,
             Session::End(site, id, offset, decide) => {
                 return self.serve_end(conn, tx, site, id, offset, decide).await;
             }
-            Session::Offer(site, file) => return self.offer(conn, tx, site, file).await,
             Session::Follow(site, offered, known, offset) => {
                 return self
                     .serve_follow(conn, tx, site, offered, known, offset)

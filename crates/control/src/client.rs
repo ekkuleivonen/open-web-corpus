@@ -292,13 +292,26 @@ impl Client {
     }
 
     pub async fn crawls_until(
+        self,
+        args: Vec<CrawlArgs>,
+        on_capture: impl FnMut(CaptureEvent),
+        on_report: impl FnMut(CrawlReport),
+        cancel: impl Future<Output = io::Result<()>>,
+    ) -> Result<(), ClientError> {
+        self.wants_until(args, on_capture, on_report, |_| {}, cancel)
+            .await
+    }
+
+    pub async fn wants_until(
         mut self,
         args: Vec<CrawlArgs>,
         mut on_capture: impl FnMut(CaptureEvent),
         mut on_report: impl FnMut(CrawlReport),
+        mut on_failure: impl FnMut(&ControlError),
         cancel: impl Future<Output = io::Result<()>>,
     ) -> Result<(), ClientError> {
         let mut waiting = args.len();
+        let mut failed = 0;
         write_frame(&mut self.stream, &Request::crawls(args)).await?;
         let (mut reader, mut writer) = self.stream.split();
         tokio::pin!(cancel);
@@ -323,6 +336,12 @@ impl Client {
                     on_capture(event);
                 }
                 RESPONSE_CRAWL_DONE => {
+                    if let Some(error) = response.error {
+                        on_failure(&error);
+                        failed += 1;
+                        waiting -= 1;
+                        continue;
+                    }
                     let report = response.crawl_done.ok_or_else(|| {
                         ClientError::Protocol("missing report payload".to_owned())
                     })?;
@@ -336,6 +355,12 @@ impl Client {
                     )));
                 }
             }
+        }
+        if failed > 0 {
+            return Err(ClientError::Remote(ControlError::new(
+                crate::ErrorCode::Internal,
+                format!("failed wants: {failed}"),
+            )));
         }
         Ok(())
     }

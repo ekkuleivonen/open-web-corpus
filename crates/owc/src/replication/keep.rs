@@ -1,7 +1,7 @@
 mod end;
 use super::{
     ARCHIVE, INDEX, Replication, Reservation, Segment, Session,
-    protocol::{HANDSHAKE, TRANSFER, blocking},
+    protocol::{FrontierRequest, HANDSHAKE, Place, TRANSFER, blocking},
     transfer::receive_blob,
 };
 use anyhow::{Context, Result, ensure};
@@ -260,25 +260,29 @@ impl Keep {
                 )
             })
             .map(|id| async move {
-                let request = Session::Offer(site.to_owned(), open);
-                let (_conn, mut rx) = peer
-                    .begin(peer.address(id).await, &request)
-                    .await
-                    .inspect_err(|error| {
-                        if !self.holders(site).contains(&peer.endpoint.id())
-                            && let Some(helper) = peer.helper.get()
-                        {
-                            helper.logs().write(
-                                owc_logs::Line::new("keeping site until holder confirms")
-                                    .text("site", site)
-                                    .text("holder", id)
-                                    .text("reason", error),
-                            );
-                        }
-                    })?;
-                let mut answer = [0];
-                timeout(HANDSHAKE, rx.read_exact(&mut answer)).await??;
-                Ok::<_, anyhow::Error>(answer[0])
+                let _place = peer.requests.place(id, Place::Offer).await;
+                let request = FrontierRequest::Offer(site.to_owned(), open);
+                let reply = async {
+                    let (_conn, mut rx) = peer
+                        .frontier_request(peer.address(id).await, request)
+                        .await?;
+                    let mut answer = [0];
+                    timeout(HANDSHAKE, rx.read_exact(&mut answer)).await??;
+                    ensure!(answer[0] != 0, "holder refused offer");
+                    Ok::<_, anyhow::Error>(answer[0])
+                };
+                reply.await.inspect_err(|error| {
+                    if !self.holders(site).contains(&peer.endpoint.id())
+                        && let Some(helper) = peer.helper.get()
+                    {
+                        helper.logs().write(
+                            owc_logs::Line::new("keeping site until holder confirms")
+                                .text("site", site)
+                                .text("holder", id)
+                                .text("reason", error),
+                        );
+                    }
+                })
             })
             .buffer_unordered(8);
         while let Some(result) = replies.next().await {
@@ -604,18 +608,29 @@ impl Replication {
     ) -> Result<()> {
         let keep = self.keep.as_ref().context("not following")?;
         let writer = conn.remote_id();
-        if file.is_some() && keep.keeper(&site)? != writer && self.network_view().catching_up {
+        let own = self.endpoint.id();
+        let current = keep.holders(&site);
+        let replacing = file.is_none() && current.contains(&writer) && !current.contains(&own);
+        if replacing
+            || (file.is_some() && keep.keeper(&site)? != writer && self.network_view().catching_up)
+        {
             let mut view = keep.view.subscribe();
             let id = writer.to_string();
             drop(
                 timeout(
                     HANDSHAKE,
-                    view.wait_for(|board| board.iter().any(|p| p.id == id)),
+                    view.wait_for(|board| {
+                        if replacing {
+                            holders(board, &site).contains(&own)
+                        } else {
+                            board.iter().any(|p| p.id == id)
+                        }
+                    }),
                 )
                 .await??,
             );
         }
-        let permit = if !keep.holders(&site).contains(&self.endpoint.id()) {
+        let permit = if !keep.holders(&site).contains(&own) {
             Err(io::Error::other("not a holder"))
         } else if file.is_some() {
             let mut permission = keep.may_write(self, &site, writer, file);
