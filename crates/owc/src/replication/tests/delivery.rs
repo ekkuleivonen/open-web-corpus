@@ -1616,6 +1616,7 @@ async fn quiet_open_files(ranking: bool) -> Result<()> {
 
 #[tokio::test]
 async fn frontier_wants_share_one_session_while_another_keeper_is_silent() -> Result<()> {
+    use futures::{StreamExt, stream::FuturesUnordered};
     let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
     let server = TestServer::start().await;
@@ -1642,31 +1643,33 @@ async fn frontier_wants_share_one_session_while_another_keeper_is_silent() -> Re
             .map(|i| format!("site-{i}.test"))
             .filter(move |name| keep.keeper(name).unwrap() == id)
             .take(count);
-        futures::future::join_all(names.map(|site| {
-            let service = &a.service;
-            let tx = tx.clone();
-            let pattern = Pattern::parse(&format!("http://{site}:{}/", server.main)).unwrap();
-            async move {
-                service
-                    .register(
-                        &CrawlRequest {
-                            pattern,
-                            from: None,
-                            limit: 1,
-                        },
-                        tx,
-                    )
-                    .await
-            }
-        }))
+        names
+            .map(|site| {
+                let service = &a.service;
+                let tx = tx.clone();
+                let pattern = Pattern::parse(&format!("http://{site}:{}/", server.main)).unwrap();
+                async move {
+                    service
+                        .register(
+                            &CrawlRequest {
+                                pattern,
+                                from: None,
+                                limit: 1,
+                            },
+                            tx,
+                        )
+                        .await
+                }
+            })
+            .collect::<FuturesUnordered<_>>()
     };
     let work = async {
-        let silent = submit(silent, 16);
-        tokio::pin!(silent);
-        assert!(futures::poll!(&mut silent).is_pending());
+        let start = tokio::time::Instant::now();
+        let mut silent = submit(silent, 16);
         let reports = tokio::select! {
-            _=&mut silent=>panic!("silent keeper finished first"),
-            reports=timeout(protocol::HANDSHAKE,submit(b.id(),24))=>reports?,
+            biased;
+            _ = silent.next() => panic!("silent keeper finished first"),
+            reports = timeout(protocol::HANDSHAKE, submit(b.id(), 24).collect::<Vec<_>>()) => reports?,
         };
         for report in reports {
             assert_eq!(report?.captured, 1);
@@ -1681,6 +1684,11 @@ async fn frontier_wants_share_one_session_while_another_keeper_is_silent() -> Re
             a.service.requests.openings.available_permits(),
             routes::FANOUT - 1
         );
+        let result = timeout(Duration::from_secs(7), silent.next())
+            .await?
+            .unwrap();
+        assert!(result.is_err());
+        assert!((5..=7).contains(&start.elapsed().as_secs()));
         rx.close();
         Ok::<_, anyhow::Error>(())
     };
