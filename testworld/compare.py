@@ -78,13 +78,19 @@ def site_load(requests, result):
     for host, arrivals in times.items():
         window = deque()
         peak = 0
-        for arrival in sorted(arrivals):
+        arrivals.sort()
+        for arrival in arrivals:
             while window and arrival - window[0] >= timedelta(seconds=1):
                 window.popleft()
             window.append(arrival)
             peak = max(peak, len(window))
         sites[host] = {'requests': len(arrivals), 'requests_per_second': len(arrivals) / seconds,
                        'peak_in_one_second': peak}
+        if len(arrivals) > 1:
+            sites[host]['minimum_gap_seconds'] = min((b - a).total_seconds() for a, b in zip(arrivals, arrivals[1:]))
+    gaps = [s['minimum_gap_seconds'] for s in sites.values() if 'minimum_gap_seconds' in s]
+    if gaps:
+        metrics['minimum_site_gap_seconds'] = min(gaps)
     metrics['requests_per_second'] = len(requests) / seconds
     metrics['busiest_site_requests_per_second'] = max((s['requests_per_second'] for s in sites.values()), default=0)
     metrics['peak_site_requests_in_one_second'] = max((s['peak_in_one_second'] for s in sites.values()), default=0)
@@ -205,6 +211,7 @@ def trial(world, way, result):
     result['peers'] = ids
     holders = world.placement(way, ids, pages)
     result['holders'] = holders
+    result['wants'] = world.wants
     if world.scenario.question:
         result['reader'] = world.reader(holders)
     before = world.each(world.traffic)
@@ -246,7 +253,7 @@ def summary(runs):
     stats = {}
     for key in sorted(set.intersection(*(set(run) for run in complete))):
         values = [run[key] for run in complete]
-        worst = min if key in ('captures_per_second', 'kept_per_second') else max
+        worst = min if key in ('captures_per_second', 'kept_per_second', 'minimum_site_gap_seconds') else max
         stats[key] = {'median': statistics.median(values), 'worst': worst(values)}
     return stats
 

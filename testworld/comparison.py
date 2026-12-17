@@ -1,5 +1,7 @@
 import json
 import os
+import re
+import shutil
 from pathlib import Path
 import subprocess
 import tempfile
@@ -38,11 +40,19 @@ SCENARIOS = {
 }
 
 
+def frontier():
+    path = 'crates/crawl/src/frontier.rs'
+    ref = os.getenv('OWC_REF')
+    if ref:
+        return bool(run('git', 'ls-tree', '--name-only', ref, '--', path).strip())
+    return (ROOT / path).is_file()
+
+
 def unavailable(scenario, way):
     if way == 'holders':
-        if scenario.load == 'cross':
+        if scenario.load == 'cross' and not frontier():
             return 'The frontier cannot yet pass a link to another site’s keeper.'
-        if scenario.load == 'fetch':
+        if scenario.load == 'fetch' and not frontier():
             return 'Other peers fetching for the writer is not built yet.'
         if scenario.network == 'join':
             return 'The ranking cannot yet reassign a site when a peer joins or leaves.'
@@ -52,8 +62,11 @@ def release(way, report):
     check_docker()
     build_image()
     binary = os.getenv('OWC_BIN')
-    if way == 'origin-main':
-        revision = run('git', 'rev-parse', '--verify', 'origin/main^{commit}').strip()
+    ref = 'origin/main' if way == 'origin-main' else os.getenv('OWC_REF')
+    if way != 'origin-main' and binary and ref:
+        raise ValueError('Choose either OWC_BIN or OWC_REF')
+    if ref:
+        revision = run('git', 'rev-parse', '--verify', '--end-of-options', ref + '^{commit}').strip()
         report['revision'] = revision
         target = FOLDER / '_main'
         with tempfile.TemporaryDirectory() as source:
@@ -62,7 +75,9 @@ def release(way, report):
             run('tar', '-xf', archive, '-C', source)
             run('cargo', 'build', '--release', '--locked', '--bin', 'owc', '--target-dir', target,
                 cwd=source, shown=True)
-        binary = target / 'release' / 'owc'
+        binary = target / revision / 'owc'
+        binary.parent.mkdir(exist_ok=True)
+        shutil.copy2(target / 'release' / 'owc', binary)
     elif binary:
         binary = Path(binary).resolve(strict=True)
         if not binary.is_file() or 'debug' in binary.parts:
@@ -159,8 +174,13 @@ class ComparisonWorld(World):
 
     def placement(self, way, ids, pages):
         holders = {}
+        self.wants = way == 'holders' and frontier()
         if way == 'holders':
-            holders = {urlsplit(url).hostname: self.others[:3] or [self.writer] for url in pages}
+            peers = self.others or [self.writer]
+            sites = sorted({urlsplit(url).hostname for url in pages})
+            for i, site in enumerate(sites):
+                start = i % len(peers)
+                holders[site] = (peers[start:] + peers[:start])[:3]
             pieces = {site: [ids[p] for p in peers] for site, peers in holders.items()}
             self.each(lambda p: self.write(p, f'{DATA}/holders.json', json.dumps(pieces)))
         self.start()
@@ -225,12 +245,19 @@ class ComparisonWorld(World):
         records = self.each(lambda p: json.loads(run('docker', 'exec', self.container(p), 'python3', '/opt/copies.py')))
         return by_capture(records)
 
+    def collect(self, args, expected):
+        output = self.owc(self.writer, 'crawl', *args)
+        if self.wants:
+            reports = re.findall(r'^want for .+: (?:finished|capped), (\d+) pages? captured$', output, re.MULTILINE)
+            if sum(map(int, reports)) != expected:
+                raise ValueError(f'Expected wants for {expected} pages, got {reports}: {output[-500:]}')
+        return output.count(': capped,')
+
     def crawl(self, pages):
         load = self.scenario.load
         if load == 'history':
             url = next(iter(pages))
-            visits = [self.owc(self.writer, 'crawl', url, '--limit', '1') for _ in range(self.scenario.pages)]
-            return sum(output.count(': capped,') for output in visits)
+            return sum(self.collect([url, '--limit', '1'], 1) for _ in range(self.scenario.pages))
         if load == 'small':
             self.write(self.writer, '/tmp/sites', ''.join(f'{url} --limit 1\n' for url in pages))
             args = ['--file', '/tmp/sites']
@@ -238,8 +265,7 @@ class ComparisonWorld(World):
             args = ['http://*.test/*', '--from', 'http://status.test/redirect/other-site', '--limit', '2']
         else:
             args = ['http://sample.test/set/*', '--from', 'http://sample.test/set/', '--limit', str(len(pages))]
-        output = self.owc(self.writer, 'crawl', *args)
-        return output.count(': capped,')
+        return self.collect(args, len(pages))
 
 
 def by_capture(records):

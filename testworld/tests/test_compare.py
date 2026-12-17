@@ -33,9 +33,15 @@ class Comparison(unittest.TestCase):
     def test_unbuilt_work_cannot_fall_through_to_main_or_local_sql(self):
         from testworld.comparison import SCENARIOS, unavailable
 
-        for name in ('fetch', 'change', 'cross'):
-            self.assertTrue(unavailable(SCENARIOS[name], 'holders'))
-            self.assertIsNone(unavailable(SCENARIOS[name], 'main'))
+        from unittest.mock import patch
+
+        with patch('testworld.comparison.frontier', return_value=False):
+            for name in ('fetch', 'change', 'cross'):
+                self.assertTrue(unavailable(SCENARIOS[name], 'holders'))
+                self.assertIsNone(unavailable(SCENARIOS[name], 'main'))
+        with patch('testworld.comparison.frontier', return_value=True):
+            for name in ('fetch', 'cross'):
+                self.assertIsNone(unavailable(SCENARIOS[name], 'holders'))
         self.assertIsNone(unavailable(SCENARIOS['keep'], 'holders'))
 
     def test_worst_is_lowest_rate_but_longest_wait_and_failure_is_not_zero(self):
@@ -67,6 +73,7 @@ class Comparison(unittest.TestCase):
         self.assertEqual(result['metrics']['busiest_site_requests_per_second'], 1)
         self.assertEqual(result['sites']['b']['requests_per_second'], 0.5)
         self.assertEqual(result['metrics']['peak_site_requests_in_one_second'], 1)
+        self.assertEqual(result['metrics']['minimum_site_gap_seconds'], 1)
         site_load(requests + [requests[-1]], result)
         self.assertEqual(result['metrics']['peak_site_requests_in_one_second'], 2)
 
@@ -213,3 +220,15 @@ class Comparison(unittest.TestCase):
         world.run_owc.return_value = (0, 'count(*)\n6\n(1 row, 0.1 s, 1 of 1 peers answered. Coverage: 6 of 6 archived captures.)')
         ask(world, result)
         self.assertEqual(result['answer']['outcome'], 'correct')
+
+    def test_only_a_finished_or_capped_want_can_confirm_a_handoff(self):
+        from unittest.mock import patch
+        from testworld.comparison import ComparisonWorld, SCENARIOS
+
+        world = ComparisonWorld(SCENARIOS['cross'], 'test', '/tmp/owc')
+        world.wants = True
+        with patch.object(world, 'owc', return_value='want for http://*.test/*: finished, 2 pages captured\n'):
+            self.assertEqual(world.collect([], 2), 0)
+        with patch.object(world, 'owc', return_value='crawl 1 of http://*.test/*: capped, 2 pages captured\n'):
+            with self.assertRaisesRegex(ValueError, 'Expected wants'):
+                world.collect([], 2)
