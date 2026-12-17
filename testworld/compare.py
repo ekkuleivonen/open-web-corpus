@@ -1,5 +1,6 @@
 import contextlib
 import json
+import multiprocessing
 import os
 import statistics
 import sys
@@ -71,9 +72,15 @@ def ask(world, result):
 def site_load(requests, result):
     metrics = result['metrics']
     seconds = metrics['crawl_seconds']
+    result['requests'] = requests
     times = defaultdict(list)
+    events = defaultdict(list)
     for request in requests:
-        times[request['host']].append(datetime.fromisoformat(request['time'].replace('Z', '+00:00')))
+        host = request['host']
+        start = datetime.fromisoformat(request['time'].replace('Z', '+00:00'))
+        times[host].append(start)
+        end = start + timedelta(milliseconds=request['duration_ms'])
+        events[host].extend([(start, 1), (end, -1)])
     sites = result['sites'] = {}
     for host, arrivals in times.items():
         window = deque()
@@ -86,6 +93,12 @@ def site_load(requests, result):
             peak = max(peak, len(window))
         sites[host] = {'requests': len(arrivals), 'requests_per_second': len(arrivals) / seconds,
                        'peak_in_one_second': peak}
+        active = 0
+        overlap = 1
+        for _, delta in sorted(events[host]):
+            active += delta
+            overlap = max(overlap, active)
+        sites[host]['peak_overlap'] = overlap
         if len(arrivals) > 1:
             sites[host]['minimum_gap_seconds'] = min((b - a).total_seconds() for a, b in zip(arrivals, arrivals[1:]))
     gaps = [s['minimum_gap_seconds'] for s in sites.values() if 'minimum_gap_seconds' in s]
@@ -94,6 +107,7 @@ def site_load(requests, result):
     metrics['requests_per_second'] = len(requests) / seconds
     metrics['busiest_site_requests_per_second'] = max((s['requests_per_second'] for s in sites.values()), default=0)
     metrics['peak_site_requests_in_one_second'] = max((s['peak_in_one_second'] for s in sites.values()), default=0)
+    metrics['peak_site_overlap'] = max((s['peak_overlap'] for s in sites.values()), default=0)
     if requests:
         result['mean_body_bytes'] = statistics.mean(r['bytes_sent'] for r in requests)
     result['fetch_addresses'] = sorted({r['client'].rsplit(':', 1)[0] for r in requests})
@@ -293,7 +307,7 @@ def column(name, scenario, way, folder, dry):
     output = folder / f'{way}.json'
     report = {'scenario': name, **asdict(scenario), 'way': way, 'dry': bool(dry), 'runs': [],
               'limits': {'copies': 3, 'seal_age_seconds': 8, 'peer_memory_bytes': 3 << 30, 'pace': 'shipped settings; no harness throttle'},
-              'calculated': ['rates', 'mean_body_bytes', 'median', 'worst'],
+              'calculated': ['rates', 'peak_site_overlap', 'mean_body_bytes', 'median', 'worst'],
               'copy_time': 'from crawl start until observed in WARCs, not disk confirmation',
               'traffic': 'eth0 counters include background traffic; SQL bytes exclude lookups and transport'}
     print(tag, scenario, output, flush=True)
@@ -309,18 +323,10 @@ def column(name, scenario, way, folder, dry):
     return report
 
 
-def attempt(scenario, report, group, folder, target, i, dry):
-    way = report['way']
-    output = folder / f'{way}.json'
-    start = time.monotonic()
-    result = {'started': datetime.now(timezone.utc).isoformat(), 'load_average': os.getloadavg(), 'metrics': {}}
-    report['runs'].append(result)
-    world = ComparisonWorld(scenario, group, target)
-    report['command_deadlines_seconds'] = world.command_seconds
-    report['cgroup_parent'] = world.cgroup_parent
-    with (folder / f'{way}-{i}.log').open('w') as log, contextlib.redirect_stdout(log), contextlib.redirect_stderr(log):
+def run_trial(world, name, way, result, dry, log_path, saved):
+    with log_path.open('w', buffering=1) as log, contextlib.redirect_stdout(log), contextlib.redirect_stderr(log):
         try:
-            world.up(folder.name)
+            world.up(name)
             try:
                 trial(world, way, result)
             finally:
@@ -332,6 +338,39 @@ def attempt(scenario, report, group, folder, target, i, dry):
                 world.down()
         except Exception as error:
             result['failure'] = f'{type(error).__name__}: {error}'
+    saved.write_text(json.dumps(result))
+
+
+def attempt(scenario, report, group, folder, target, i, dry):
+    way = report['way']
+    output = folder / f'{way}.json'
+    start = time.monotonic()
+    result = {'started': datetime.now(timezone.utc).isoformat(), 'load_average': os.getloadavg(), 'metrics': {}}
+    report['runs'].append(result)
+    world = ComparisonWorld(scenario, group, target)
+    report['command_deadlines_seconds'] = world.command_seconds
+    report['cgroup_parent'] = world.cgroup_parent
+    deadline = report['trial_deadline_seconds'] = min(2700, 420 + world.command_seconds['crawl'])
+    log = folder / f'{way}-{i}.log'
+    saved = log.with_suffix('.result')
+    process = multiprocessing.Process(target=run_trial, args=(world, folder.name, way, result, dry, log, saved))
+    process.start()
+    process.join(deadline)
+    if process.exitcode == 0:
+        result.update(json.loads(saved.read_text()))
+        saved.unlink()
+    else:
+        if process.exitcode is None:
+            process.kill()
+            process.join()
+            result['failure'] = f'Trial deadline: {deadline} seconds'
+        else:
+            result['failure'] = f'Trial exited with status {process.exitcode}'
+        with log.open('a') as stream:
+            print(result['failure'], file=stream)
+        world.name = folder.name
+        world.down()
+    result['load_average_end'] = os.getloadavg()
     result['wall_seconds'] = time.monotonic() - start
     print(way, i, round(result['wall_seconds'], 1), 's, load', result['load_average'], result.get('failure', 'OK'),
           result.get('answer', {}).get('outcome', ''), flush=True)
@@ -383,6 +422,9 @@ def compare(name, ways, group, folder, releases, dry):
         report.update(releases[report['way']][1])
     for i in range(1, 2 if dry else 6):
         for report in reports:
+            stop = os.getenv('STOP_AT')
+            if stop and datetime.now(timezone.utc) >= datetime.fromisoformat(stop):
+                sys.exit(f'Stopped before {name} {report["way"]} trial {i} at {stop}')
             target = releases[report['way']][0]
             attempt(scenario, report, group, folder, target, i, dry)
     for report in reports:

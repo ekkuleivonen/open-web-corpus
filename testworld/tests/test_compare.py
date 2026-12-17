@@ -69,7 +69,7 @@ class Comparison(unittest.TestCase):
         from testworld.compare import site_load
 
         result = {'metrics': {'crawl_seconds': 2}}
-        requests = [{'host': host, 'client': 'a:80', 'bytes_sent': 3, 'time': f'2026-12-17T00:00:0{second}Z'}
+        requests = [{'host': host, 'client': 'a:80', 'bytes_sent': 3, 'duration_ms': 1, 'time': f'2026-12-17T00:00:0{second}Z'}
                     for host, second in [('a', 1), ('b', 0), ('a', 0)]]
         site_load(requests, result)
         self.assertEqual(result['metrics']['requests_per_second'], 1.5)
@@ -78,6 +78,10 @@ class Comparison(unittest.TestCase):
         self.assertEqual(result['metrics']['peak_site_requests_in_one_second'], 1)
         self.assertEqual(result['metrics']['minimum_site_gap_seconds'], 1)
         site_load(requests + [requests[-1]], result)
+        self.assertEqual(result['metrics']['peak_site_requests_in_one_second'], 2)
+        self.assertEqual(result['metrics']['peak_site_overlap'], 2)
+        site_load(requests + [dict(requests[-1], time='2026-12-17T00:00:00.001Z')], result)
+        self.assertEqual(result['metrics']['peak_site_overlap'], 1)
         self.assertEqual(result['metrics']['peak_site_requests_in_one_second'], 2)
 
     def test_a_supplied_main_binary_cannot_pass_for_a_build_using_holders(self):
@@ -180,7 +184,7 @@ class Comparison(unittest.TestCase):
         world.crawl.side_effect = lambda pages: asked.wait(5)
         world.status_of.return_value = {'activeCrawls': 1}
         request = {'host': 'sample.test', 'target': '/', 'status': 200, 'client_closed_early': False,
-                   'time': '2026-12-17T00:00:00Z', 'bytes_sent': 12, 'client': 'a:80'}
+                   'time': '2026-12-17T00:00:00Z', 'bytes_sent': 12, 'duration_ms': 1, 'client': 'a:80'}
         world.requests.return_value = [request] * 3
         world.copies.return_value = {'id': {'url': 'http://sample.test/', 'peers': ['writer']}}
         result = {'metrics': {}}
@@ -250,3 +254,34 @@ class Comparison(unittest.TestCase):
             self.assertEqual([c.args[2] for c in movement.call_args_list], ['join', 'join_holders'])
         self.assertEqual(result['holders_after_join'], {'site': ['b', 'a']})
         self.assertLessEqual(result['metrics']['join_known_seconds'], result['metrics']['join_holders_observed_seconds'])
+
+    def test_a_trial_deadline_records_one_failure_and_removes_only_its_world(self):
+        import json
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from testworld.compare import attempt
+        from testworld.comparison import ComparisonWorld, SCENARIOS
+
+        with TemporaryDirectory() as path, patch('testworld.compare.multiprocessing.Process') as process, \
+                patch.object(ComparisonWorld, 'down', autospec=True) as down:
+            process.return_value.exitcode = None
+            report = {'way': 'main', 'runs': []}
+            attempt(SCENARIOS['keep'], report, 'test', Path(path), '/bin/owc', 1, False)
+            process.return_value.kill.assert_called_once()
+            self.assertEqual(down.call_args.args[0].name, Path(path).name)
+            saved = json.loads((Path(path) / 'main.json').read_text())
+            self.assertEqual(len(saved['runs']), 1)
+            self.assertIn('Trial deadline', saved['runs'][0]['failure'])
+
+    def test_no_trial_starts_after_the_cutoff(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from testworld.compare import compare
+
+        with TemporaryDirectory() as path, patch.dict('os.environ', STOP_AT='2000-01-01T00:00:00+00:00'), \
+                patch('testworld.compare.attempt') as attempt:
+            with self.assertRaisesRegex(SystemExit, 'Stopped before keep main trial 1'):
+                compare('keep', ['main'], 'test', Path(path) / 'keep', {'main': ('/bin/owc', {})}, False)
+            attempt.assert_not_called()
