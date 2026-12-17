@@ -63,6 +63,10 @@ impl Live {
 }
 
 impl Archival for Discovery {
+    fn follows_pieces(&self) -> bool {
+        self.replication.keep.is_some()
+    }
+
     fn fetchers(
         &self,
         site: &str,
@@ -88,6 +92,9 @@ impl Archival for Discovery {
         Box::pin(async move {
             let service = &self.replication;
             let bytes = SignedCapture::space_for(capture.encoded().len(), capture.body().len())?;
+            if let Some(keep) = &service.keep {
+                return keep.write(service, capture, bytes).await;
+            }
             let Some((_permit, writer, space)) = service.admit(ARCHIVE, bytes).await else {
                 return Ok(false);
             };

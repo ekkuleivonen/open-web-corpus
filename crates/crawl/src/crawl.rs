@@ -613,7 +613,7 @@ async fn recover_checks(store: &mut impl StoreLock, queue: &mut Queue, logs: &Lo
             };
             write_outcome(peer.clone(), result)
         } else {
-            let network = store.network().is_some();
+            let network = store.network().is_some_and(|peer| !peer.follows_pieces());
             let present = store.with_state(|s, _, _| {
                 if network {
                     s.has_received(&part.site, own, id)

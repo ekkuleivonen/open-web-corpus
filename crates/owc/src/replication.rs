@@ -5,6 +5,7 @@ mod disk;
 pub(crate) mod fleet;
 pub(crate) mod health;
 mod index;
+mod keep;
 mod live;
 mod maintain;
 pub(crate) mod management;
@@ -86,6 +87,7 @@ struct History {
 }
 
 pub(crate) struct Replication {
+    keep: Option<keep::Keep>,
     dir: PathBuf,
     endpoint: Endpoint,
     requests: protocol::Requests,
@@ -176,6 +178,7 @@ impl Replication {
         Ok(Self {
             dir: dir.to_owned(),
             contribution_reports: Mutex::default(),
+            keep: keep::Keep::read(dir)?,
             reconnected: Notify::new(),
             requests: protocol::Requests::new(
                 &endpoint,
@@ -274,6 +277,10 @@ impl Replication {
     }
 
     pub fn new_segment(&self) {
+        if let Some(keep) = &self.keep {
+            keep.changed();
+            return;
+        }
         let mut progress = self.progress.lock().unwrap();
         self.generation.fetch_add(1, Ordering::Relaxed);
         if let Some(count) = &mut progress.count {

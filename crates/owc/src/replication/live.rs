@@ -153,6 +153,9 @@ impl Indexing for Crawl {
     fn submit(&self, capture: SignedCapture, logs: &Logs) {
         let started = Instant::now();
         let service = self.peer.replication.clone();
+        if service.keep.is_some() {
+            return;
+        }
         let live = Live::new(&capture);
         let Ok(space) = live.space(capture.encoded().len(), capture.body().len()) else {
             return report(

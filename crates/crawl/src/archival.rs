@@ -33,6 +33,9 @@ pub trait Fetchers: Send {
 }
 
 pub trait Archival: Send + Sync {
+    fn follows_pieces(&self) -> bool {
+        false
+    }
     fn fetchers(&self, site: &str, pulls: tokio::sync::mpsc::Sender<Pull>) -> Box<dyn Fetchers>;
     fn indexing(self: std::sync::Arc<Self>) -> Box<dyn Indexing>;
     fn country(&self) -> Option<(String, String)>;

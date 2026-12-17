@@ -228,6 +228,12 @@ impl Replication {
         deadline: Instant,
         report: &mut Report,
     ) -> Result<(Answer, Vec<Remote>, QueryStatus)> {
+        if self.keep.is_some() {
+            let answer = owc_query::ask(&self.dir, sql, limits, readers)
+                .await
+                .map_err(anyhow::Error::msg)?;
+            return Ok((answer, vec![], QueryStatus::Local(Some(false))));
+        }
         let own = self.endpoint.id();
         let contributions = self.neighbours.lock().unwrap().contributions();
         let mut roots = self.index_roots(&contributions);
