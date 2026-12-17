@@ -179,6 +179,7 @@ The peer ID and the time of posting come with the iroh-docs entry, so they are n
 |---|---|---|
 | Storage offered | The most storage the peer will use for OWC in this network. Its owner sets it | It is the one dial an owner turns. The compute a peer needs for keeping captures, building tables and answering follows from this figure |
 | Bytes stored | How much OWC has stored on the peer | With storage offered, it shows how full a peer is and whether files are spread fairly |
+| Storage counted | The share of its storage offered that the ranking counts. The peer lowers it a step when it passes 90% full | Every peer then computes the same ranking for a peer that is filling up. See section 6 |
 | Fleet ID | The peer’s fleet | Peers in one fleet tend to fail together |
 | IP country | As in the glossary | Where a fetch comes from, and where copies sit |
 | Software version | The one version of the program | It tells others how this peer behaves. See section 4 |
@@ -201,8 +202,8 @@ Everything else in section 1 waits until we have a reason to add it.
 
 - Same version means same behaviour.
 - A newer peer knows what older versions did. An older peer knows only that a higher version is newer than itself.
-- The network runs as the highest version that more than two thirds of the board are at or above.
-- A peer below that version does nothing new and tells its owner to upgrade. Section 14 sets out what it may still do.
+- A peer works only with peers on its own version. It treats the rest as asleep.
+- Peers upgrade themselves. Section 14 sets this out.
 
 An older peer cannot tell a harmless release from a breaking one, so it treats every newer version as breaking. That is deliberate. It keeps versioning to one number, and it encourages people to upgrade.
 
@@ -243,38 +244,57 @@ Holders are weighed by storage offered. A peer that offers twice the storage has
 
 - How coarsely the ranking reads storage offered, so that small changes don’t move captures.
 
-## 6. A site’s captures are kept together when they fit
+## 6. A site’s captures are kept together
 
-**Decided 17 December 2026.** Captures are kept by site. The peers that keep a site’s captures are its holders.
+**Decided 17 December 2026. Revised the same day after two outside reviews.** Captures are kept by site, in pieces. A small site is one piece. The peers that keep a piece are its holders.
 
-**A capture is kept by the first peers in its site’s ranking that have room for it, as many as it takes to be sure enough of reaching one.** In the terms of section 5, that is `choose(ranking(board, site, storage offered), enough holders, has room)`.
+**A capture is kept by the three holders of its piece: the peers the ranking names for that piece.** In the terms of section 5, that is `choose(ranking(board, piece, storage offered), three holders)`.
 
 ```
  ranking for example.com:   a120   j990   c771   b202   k310 …
-
- at first            kept by             a120 · j990 · c771
- j990 fills up       new captures go to  a120 · c771 · b202      j990 keeps what it has
- a120 fills up       new captures go to  c771 · b202 · k310
+                            └───── holders ─────┘
 ```
 
-The example uses three holders. How many there really are is set out below.
-
-- A small site stays whole on its first holders. A page’s history then sits in one place, and a question about the site goes to a few peers.
-- A peer that offers a lot of storage holds a large site whole, simply because it never fills.
-- On smaller peers the same site spreads down the ranking, one peer at a time, as each fills.
-- A new peer with room, high in a site’s ranking, pulls that site to itself. Peers further down can then let go of it.
-
-Keeping a site together is a preference, not a requirement. No peer is made to hold a huge site’s whole history, and there is no fixed size at which a site is "too large". Nobody needs to know how big a site is. Room comes from the peer report: storage offered and bytes stored.
-
-The board can show room on a peer that has just filled, because bytes stored is refreshed only at the slow repeat. That does no harm. The peer says it is full when asked, and the sender moves to the next peer. The board saves pointless asks. The peer’s own reply is the truth.
+- Any peer can work out who holds a capture from the capture and the board. Nothing depends on who had room on the day the capture arrived.
+- A small site stays whole on its holders. A page’s history sits in one place, and a question about the site goes to one peer.
+- A peer that joins high in a piece’s ranking becomes a holder and pulls the piece to itself. The peer it displaced can then let go, as section 10 sets out.
 
 All of this happens inside the algorithm. Code outside it only asks who holds an address or a site.
 
-### How many holders
+### A big site is cut into pieces
 
-The network sets how sure it wants to be of reaching a capture, not how many copies to keep. The target is the share of the week during which at least one holder is expected to be running. The default is 99%. The number of holders follows from who they are.
+A site too big for one piece is cut into 2, 4, 8 or more equal pieces. A capture’s piece comes from a hash of its address. So any peer can work out the piece from the capture alone, and every capture of one address is in the same piece.
 
-Each peer report says when the peer is usually running, for each hour of the week. Walking the ranking, the algorithm takes peers whose hours add to the hours already covered, until the target is met.
+```
+ example.com in four pieces, each with its own ranking
+
+ piece 1    a120 · j990 · c771
+ piece 2    b202 · a120 · k310
+ piece 3    f400 · c771 · j990
+ piece 4    k310 · b202 · f400
+```
+
+One fact is needed that the board does not carry: how many pieces a site is in. The three peers that the ranking names for the site itself keep that number. It only ever grows. A peer that does not know it asks one of them.
+
+Most sites are never cut. In a simulation of 6,000 sites with a few very large ones, 137 were.
+
+In the sections that follow, "the site’s holders" means the holders of its one piece. For a site that has been cut, it means the three peers named for the site itself.
+
+### A peer that is filling up takes less
+
+Holders are weighed by storage offered. A peer that passes 90% full lowers the share of its storage that counts by one step, and posts that in its peer report. Every peer then computes the same ranking, with a little less for the full peer. The pieces it no longer ranks for move to the peers that now do.
+
+- Fullness is all a peer has to say about its capacity. Nobody needs to know how big a site is.
+- It changes in steps, and rarely. A peer near the line does not send pieces back and forth.
+- The step comes at 90% so that a holder still has room for new captures while pieces move away.
+
+In the same simulation, storage was 60% used. Weighing by storage offered alone asked 6 of 200 peers to hold more than they offered. With the step, no peer went over 90%, and settling moved 0.2% of all copies.
+
+### Three holders, picked with an eye on their hours
+
+Every piece has three holders. Three is a network setting.
+
+The first holder is the first peer in the piece’s ranking. Each of the other two is picked from the next few peers in the ranking: the one whose usual hours add the most to the hours already covered. Each peer report says when the peer is usually running, for each hour of the week.
 
 ```
  a weekday, in UTC        0        6        12        18       24
@@ -284,22 +304,20 @@ Each peer report says when the peer is usually running, for each hour of the wee
  b202  office, Tokyo      ████████                          ██
 ```
 
-Three holders that each run eight hours on weekdays cover 24% of the week if they keep the same hours, and 71% if their hours follow each other. The same storage reaches three times as far. Here the algorithm takes a120, passes over j990, and takes c771 and b202.
+a120 is first in the ranking, so it is a holder. Of the next three, c771 and b202 each cover hours that nobody covers yet, so they are taken. j990 keeps the same hours as a120 and is passed over.
 
-- A peer is passed over if it adds almost nothing to the hours already covered.
-- The walk stops when the target is met, or when no peer would add anything. A network of office computers is not asked for more and more holders that all sleep at night.
-- There are at least two holders whenever there are two peers. Covering the hours is about reaching a capture now. Two holders also protect against losing a disk for good.
-- A peer in a fleet already chosen does not count again. Peers of one owner tend to stop together.
-- With fewer peers than the target needs, the algorithm takes what there is. One peer on the board means one holder.
-
-A fixed number of holders would be wrong both ways. Two peers that are always on already reach 99%. Three office computers with the same hours reach 24%.
+- The number of copies does not change with hours. Hours only decide which of a few neighbours in the ranking is taken.
+- Where every peer is always on, hours change nothing. The holders are the first three in the ranking.
+- Where peers keep different hours, the same three copies reach further. In a simulated network of mixed hours, a site could be reached for about 90% of the week with the first three in the ranking, and for 96% to 99% when hours picked among the next three to six.
+- A peer in a fleet already chosen is passed over. Peers of one owner tend to stop together.
+- With fewer than three peers, the algorithm takes what there is. One peer on the board means one holder.
 
 ### What this costs
 
-- We learn that a site is too big for a small peer when that peer fills, not before.
-- "Who holds this capture?" has no exact answer from the board alone. It depends on who had room when the capture arrived. The answer is near the top of the ranking, and a peer finds it by asking down the list.
-- A large site spreads by when its captures arrived, not by address. A page’s later versions can land on a different peer from its earlier ones.
-- The number of holders for a capture can change as peers’ usual hours drift. The algorithm reads the hours coarsely, adds a holder readily and drops one slowly.
+- A big site needs one number that is not on the board: how many pieces it is in.
+- Pieces move when a full peer lowers its weight, and when a site is cut.
+- Where hours matter, peers that are always on are picked more often. In the simulation they carried 1.3 to 1.4 times their share.
+- The holders of a piece can change as peers’ usual hours drift. The algorithm reads the hours coarsely.
 - A peer’s usual hours are its own claim, and a newcomer has none yet.
 - The board shows when each computer is usually on. That says something about its owner’s habits.
 
@@ -307,20 +325,23 @@ A fixed number of holders would be wrong both ways. Two peers that are always on
 
 They keep its captures, build its tables, answer questions about it and run its crawls. Fetching is shared with other peers, as section 7 sets out. Holders can be in any country.
 
-A site that is too busy for its holders needs more holders for the same captures. Fullness does not cover that. The holders notice it and ask for more.
+A site that is too busy for its holders needs more copies. Section 12 sets out how.
 
 ### A crawl is just a query
 
-Every capture says which crawl it belongs to, so "what did this crawl collect" is a question over captures. There is no separate record of a crawl to keep, copy or look up. Most crawls target one site anyway.
+Every capture says which crawl it belongs to, so "what did this crawl collect" is a question over captures. The only thing kept about a crawl is its request, as section 7 sets out. Most crawls target one site anyway.
 
 ### Still to decide
 
-- How coarsely a peer’s usual hours are read, and how slowly a holder is dropped.
-- How far down the ranking the algorithm looks for a peer with the right hours.
+- How big a piece may be before a site is cut.
+- What moves when a site is cut, and whether its first piece stays where the site was.
+- The size of a step, and when a peer raises its weight again.
+- How coarsely a peer’s usual hours are read.
+- How many peers down the ranking the algorithm looks for the right hours.
 
 ## 7. Collecting a site
 
-**Decided 17 December 2026.** Fetching is separate from keeping. A site’s holders run its crawls, and many more peers can fetch for them.
+**Decided 17 December 2026. Revised the same day.** Fetching is separate from keeping. A site’s holders run its crawls, and many more peers can fetch for them. A crawl is disposable. The only thing kept about it is its request.
 
 ```
  (Maya’s peer) ── "collect example.com, up to 10,000 pages" ──▶ holders: (a120) (j990) (c771)
@@ -333,19 +354,20 @@ Every capture says which crawl it belongs to, so "what did this crawl collect" i
         ── "fetch /docs"  ──▶ (k310)   next again
         ◀── signed captures ──
 
- (a120) ── the new captures ──▶ (j990) (c771)      b202 and k310 keep nothing
+ (j990) (c771) follow a120’s open file, capture by capture      b202 and k310 keep nothing
 ```
 
 A fetcher learns only the addresses it was given.
 
-- **The request goes to the site’s holders and stays with the site.** The peer that asked can stop straight away.
-- **One holder runs the crawl at a time.** It hands out addresses and takes back captures. If it stops, another holder carries on.
-- **The holder running a crawl says so about once a minute** to the site’s other holders. After five minutes of silence the next holder in the site’s ranking takes over, and the one after it at ten minutes, so two never jump in together. Five minutes is a starting figure.
+- **The request goes to the site’s holders and stays with the site.** It says what to collect and how much. The peer that asked can stop straight away.
+- **One holder runs the crawl.** It hands out addresses and takes back captures. It keeps the list of what to fetch next in memory, and nobody else needs that list. It writes the captures into an open file that the other holders follow, as section 9 sets out.
+- **The holder running a crawl says so about once a minute** to the site’s other holders. After five minutes of silence the next holder in the site’s ranking takes over, and the one after it at ten minutes. Five minutes is a starting figure.
 - **Silence means no word from the holder, not no new captures.** A site can ask a crawl to slow down, and the crawl then goes quiet for a good reason.
-- **A holder that comes back stands down** if it finds another holder running the crawl.
-- **What to fetch next is worked out from the captures.** It is the links found so far that match the request and have not been fetched. There is no list to hand over.
-- **A fetcher keeps nothing.** It gets an address, fetches it, signs the capture and hands it back. If it vanishes, the address is given out again. Fetching needs almost no memory of the past, so a peer that is rarely on, or whose disk is full, can still be a good fetcher.
-- **A crawl is as fast as the number of peers fetching for it, up to what the site can take.** The holder running the crawl adds fetchers while the site keeps answering as quickly as before, and pulls back when the site slows down or refuses.
+- **A holder that takes over starts from the request and the captures already kept.** What is left is the links found so far that match the request and have not been fetched.
+- **Two holders can run the same crawl for a while,** for instance when their boards differ for a moment. That costs some repeated fetching and nothing else. A holder stands down when it finds another holder, higher in the site’s ranking, running the crawl.
+- **Repeated work is fine.** Fetching a page twice wastes a little and harms nothing. Each fetch is a real capture with its own capture ID, and no capture is counted twice in an answer.
+- **A fetcher keeps nothing.** It gets an address, fetches it, signs the capture and hands it back. An address is lent for two minutes. If no capture comes back, it is given out again. Fetching needs almost no memory of the past, so a peer that is rarely on, or whose disk is full, can still be a good fetcher.
+- **One place sets the pace of a crawl: the holder running it.** A crawl is as fast as the number of peers fetching for it, up to what the site can take. The holder starts cautiously, adds fetchers while the site keeps answering as quickly as before, and pulls back when the site slows down or refuses. The rule is simple at first and improves with releases.
 - **The site’s holders are asked to fetch first,** because their captures need no extra step. Then come other peers, in the order of the site’s fetch ranking.
 - **Fetchers are weighed by what they can fetch:** bandwidth, CPU and memory, not storage offered. Rendering pages in a browser is coming, and it needs CPU and memory.
 - **A crawl can ask for fetchers in one IP country.** That restricts only the fetchers. Holders can be in any country.
@@ -357,7 +379,7 @@ A fetcher learns only the addresses it was given.
 ### What this costs
 
 - A capture travels one extra step, from the fetcher to a holder, unless the fetcher is a holder.
-- The crawl pauses for about five minutes when the holder running it stops, until another holder takes over.
+- The crawl pauses for about five minutes when the holder running it stops, until another holder takes over. That holder may fetch some pages again.
 
 ### Still to decide
 
@@ -365,7 +387,7 @@ A fetcher learns only the addresses it was given.
 
 ## 8. Asking a question
 
-**Decided 17 December 2026.** A question goes to the peers that keep what it asks about. The answer always says how many of those peers answered.
+**Decided 17 December 2026. Revised the same day.** A question goes to the peers that keep what it asks about. The asker decides which peer answers for what, and the answer always says how many of those peers answered.
 
 ```
  about one site
@@ -373,8 +395,8 @@ A fetcher learns only the addresses it was given.
                ◀── the answer, and what it covers ──
 
  about everything
- (Maya’s peer) ── "how many sites mention arbitration?" ──▶ every peer on the board
-               ◀── each peer answers for the sites it counts ──
+ (Maya’s peer) ── "how many sites mention arbitration?", and who it is asking ──▶ every peer on the board
+               ◀── each peer answers for the pieces that fall to it ──
 ```
 
 A holder learns what was asked. Nobody else does, unless the question goes to everyone.
@@ -383,34 +405,31 @@ A holder learns what was asked. Nobody else does, unless the question goes to ev
 
 | The question | Peers it should touch |
 |---|---|
-| Names one site | One holder of that site |
-| Names several sites | One holder of each |
+| Names one address | One holder of its piece |
+| Names one site | One holder of each of its pieces. For most sites that is one peer |
+| Names several sites | The same, for each site |
 | Names no site | Every peer on the board |
 
 Part of an address names its site. A crawl does too, if the crawl’s name carries its site. A date, a capture ID or words in the text do not, so those questions go to everyone.
 
-Asking for one page’s history is expected to be common, so an address narrows a question twice. It names the site, which picks the peers. It also goes along with the first "are you there?", so that only peers holding something for that address get the question. A holder keeps a site’s captures in order of address and then date, so it reads one page’s history without touching the rest.
+Asking for one page’s history is expected to be common. An address names its site and its piece, so that question goes to one peer. A holder keeps a piece’s captures in order of address and then date, so it reads one page’s history without touching the rest.
 
-A site that has spread over several peers is in pieces. The algorithm cannot say exactly which peers hold a piece, but it names every peer that could, straight from the board: everyone from the top of the site’s ranking down to its last current holder.
+### One question, one view
 
-```
- ranking for example.com:   a120 (full)   j990 (full)   c771   b202   k310   f400 …
-                            └──────── could hold a piece ────────┘
-                                             └ holders now, they have room ┘
-```
+The asker works out from its own board which peer answers for which piece, and sends that along with the question. A peer answers only for what the asker gave it. It does not use its own board to decide what to count.
 
-The asker asks them all at once. A peer that holds nothing of the site says so straight away.
+Boards can differ for a moment. If two holders of a piece each decided for themselves, both could count it, or neither. With one view, every piece is counted once or is named as missing.
 
 ### How it is answered
 
-- **First the asker asks the peers it should touch whether they are there,** and whether they hold anything for what the question names. The question then goes only to the ones that say yes.
+- **First the asker asks the peers it should touch whether they are there.** The question then goes only to the ones that say yes.
 - **The answer says "8 of 10 peers answered".** Ten is the number it should have touched.
 - **If a peer stops halfway, the question starts again without it.**
-- **For one site, one holder answers.** The asker picks the least busy from the replies. There is no second holder to check against.
-- **The holder says what its answer covers:** whether its tables include everything it holds, and when it last agreed with the site’s other holders. A holder that has just woken up says it cannot tell yet, and the asker picks another.
-- **For everything, each site is counted by the first of its holders that is answering.** No page is counted twice.
+- **For one piece, one holder answers.** The asker picks the least busy from the replies. There is no second holder to check against.
+- **The holder says what its answer covers:** whether its tables include everything it holds, and when it last agreed with the piece’s other holders. A holder that has just woken up says it cannot tell yet, and the asker picks another.
+- **For a question about everything, the asker sends the list of peers it is asking.** Each peer works out from that list, not from its own board, which pieces it counts. No page is counted twice.
 
-An answer is as fresh as the holders’ last agreement, a few minutes at most.
+Holders follow the open file of whoever is collecting, as section 9 sets out. So an answer from any holder is within seconds of the newest capture, even while a crawl runs.
 
 ### What a tool does
 
@@ -418,8 +437,8 @@ DataFusion gives the question’s conditions, so the site it names can be read f
 
 ### What this costs
 
-- Nobody has a list of every site. If all the holders of a site are off, a question about everything cannot know that site is missing. It can only say how many peers answered. The 99% target keeps that rare.
-- A spread site costs a few empty replies.
+- Nobody has a list of every site. If all the holders of a site are off, a question about everything cannot know that site is missing. It can only say how many peers answered. Three holders keep that rare.
+- A question about a big site goes to one holder of each piece.
 - A question that names no site asks every peer.
 
 ### Later
@@ -428,59 +447,84 @@ Text search is for later. However it is done, it needs its own index. Where that
 
 ### Still to decide
 
-- How the pieces of a spread site are each counted once.
+- How a peer works out, from the asker’s list alone, which pieces it counts in a question about everything.
 - How asking every peer holds up in a large network.
 - Whether a crawl’s name carries its site.
 - Whether the library can carry on past a peer that stops, so the question need not start again.
 
 ## 9. Keeping copies the same
 
-**Decided 17 December 2026.** A site’s holders that have room hold the same captures. They notice gaps by themselves and fill them.
+**Decided 17 December 2026. Revised the same day.** A piece’s holders hold the same files, byte for byte. One peer writes a file, and the holders copy it as it grows.
 
 ```
- holders of example.com:   (a120)   (j990)   (c771)
+ (k310) collects example.com and writes the open file
+    │   each capture as written, in the same order
+    ├──▶ (a120)   appends the same bytes, builds its tables
+    ├──▶ (j990)   appends the same bytes, builds its tables
+    └──▶ (c771)   appends the same bytes, builds its tables
 
- a new capture arrives     (a120) ── passes it on at once ──▶ (j990) (c771)
+ k310 seals: "the file ends here, its hash is X"
+    the holders seal at the same point and check the hash
 
- j990 was asleep and missed some
- (j990) ── "my fingerprint for example.com is X" ──▶ (a120)
-        ◀── "mine is Y, and here is a sketch of what differs" ──
-        ── "send me these three captures" ──▶
-        ◀── three signed captures ──
+ j990 was asleep and missed two sealed files
+ (j990) ── "which sealed files do you have for example.com?" ──▶ (a120)
+        ◀── their hashes ──
+ (j990) ◀── fetches the two it lacks ── (a120)
 ```
 
-j990 learns which captures it lacked. a120 learns that j990 was behind.
+The writer and the holders learn which captures were collected. Nobody else does.
 
-- **Holders compare with one capture fingerprint per site.** If the fingerprints match, they are done. That is the usual case.
-- **If they differ, a difference sketch finds exactly which captures differ.** Nobody sends a list of everything it holds.
-- **Whoever lacks a capture asks for it,** and checks its signature and content when it arrives.
+- **One peer writes an open file.** It is the peer collecting the site. That is one of the holders, or a peer that hands the piece to its holders.
+- **The holders follow the open file as it grows.** Each appends the same bytes in the same order and builds its own tables from them.
+- **A capture is on every holder within seconds.** It can be asked about on any of them, and it does not sit on one peer until a file is full.
+- **An open file is sealed when it reaches a set size or age.** The writer says where the file ends and what its hash is. The holders seal at the same point and check the hash. A sealed file never changes.
+- **Sealed files are the same on every holder, so comparing is comparing hashes.** Two holders agree on a piece when they have the same sealed files.
+- **A holder that lacks a sealed file fetches it** and checks it against its hash.
+- **A holder re-reads its own sealed files from time to time** and checks each against its hash. A file that went bad on disk is fetched again.
 - **Until a holder agrees with the others, it answers questions with "cannot tell",** as section 8 sets out.
-- **A full holder keeps what it has and takes nothing new.**
+- **A writer that is not a holder lets go** once the file is sealed and the holders have confirmed it, as section 10 sets out.
+
+### When the writer stops
+
+The holders’ copies of an open file can then be of different lengths. Each is the beginning of the same file, so the longest is right.
+
+- **When the file reaches its age, the first holder in the piece’s ranking that is running seals it** at the longest copy among the holders, and says so. The others match it.
+- **Captures the writer took in but never sent are still only on the writer.** When it comes back it finds its file sealed shorter, and writes what was left over into a new file.
+- **Two peers can each write an open file for one piece,** for instance two holders running one crawl for a while. Each file is followed and sealed by itself. A piece is a set of sealed files, in no order.
+- **A capture that ends up in two sealed files is counted once,** by its capture ID.
 
 ### When holders compare
 
-Three things trigger a comparison straight away:
+Two things trigger a comparison straight away:
 
-- A new capture arrives. It is passed on at once.
 - The peer itself wakes up. It compares before it answers questions.
-- A fellow holder comes back, or a new one appears. They compare the sites they share.
+- A fellow holder comes back, or a new one appears. They compare the pieces they share.
 
-Otherwise a peer goes round its sites one at a time, with a pause between each. That gives a steady trickle, never a burst, however much the peer holds.
+Otherwise a peer goes round its pieces one at a time, with a pause between each. That gives a steady trickle, never a burst, however much the peer holds.
 
-The more sites a peer holds, the longer a round takes. With ten seconds between checks, 1,000 sites take about three hours and 10,000 about a day. That is acceptable, because the round only has to catch what the three triggers miss, such as a file that went bad on disk.
+Two holders first compare one hash of their list of sealed files for the piece. Only if it differs do they send the lists.
 
-Ten seconds is a starting figure. By estimate it costs a peer about 150 MB a month.
+The more pieces a peer holds, the longer a round takes. With ten seconds between checks, 1,000 pieces take about three hours and 10,000 about a day. That is acceptable, because the round only has to catch what the two triggers miss. Ten seconds is a starting figure.
 
 ### What a tool does
 
-Capture fingerprints and difference sketches do the comparing. Both exist on `main` and were tested on recorded runs, where they found the right differences every time without sending full lists.
+iroh-blobs fetches a sealed file by its hash and checks it on arrival.
 
-One iroh-docs document per site would do the comparing, fetching and storing in one tool, as it does for the board. A network could have millions of sites, and how iroh-docs behaves with that many documents is not known. It would need trying before it is chosen.
+Following an open file is ours to write. iroh-blobs fetches content by its hash, and an open file has none yet. It is one request: "send me this file from this point on".
+
+Capture fingerprints and difference sketches are not used between holders, because their files are identical. They wait until something needs them.
+
+### What this costs
+
+- One request of our own, for following an open file.
+- Every holder parses every capture, so the parsing is done three times.
+- A rule for a writer that stops, set out above.
 
 ### Still to decide
 
+- How often a holder re-reads its own files.
+- The size and age at which an open file is sealed. Fifteen minutes is the starting figure for age.
 - Whether the pause should shrink with the storage a peer offers.
-- Whether one iroh-docs document per site is workable.
 
 ## 10. Computers coming and going
 
@@ -500,8 +544,8 @@ One iroh-docs document per site would do the comparing, fetching and storing in 
 ```
 
 - **A peer is here while its report is up.** That is the only clock. There is no separate wait before giving up on a peer.
-- **Being asleep costs nothing.** The number of holders was chosen knowing that each one is off part of the time.
-- **When a holder’s report goes off the board, the remaining holders bring in the next peer.** It is the next one in the site’s ranking with room, and it pulls the site from them.
+- **Being asleep costs nothing.** Three holders are kept so that one of them being off is no reason to copy anything.
+- **When a holder’s report goes off the board, the ranking names another peer in its place.** The remaining holders tell it, and it pulls the piece from them.
 - **Never knowingly down to one copy.** If only one holder of a site is still answering, the next peer is brought in at once, without waiting for the report to go.
 - **A peer that comes back keeps what it had.** It catches up on what it missed and is a holder again.
 - **A peer lets go of a site only when two things are true.** It is no longer one of the site’s holders, and the holders have confirmed that they hold everything it holds. Nobody ever drops the last copy.
@@ -537,6 +581,7 @@ A long time is safe because of the rule above. The slow clock applies only while
 
 - **An invitation carries three things:** where the board is, one peer to contact, and the network’s settings.
 - **The owner chooses one thing: storage offered.** The program caps it at what the computer can serve, by a rule for how much CPU and memory a given amount of storage needs. The figures are not known yet. Rough guesses range from 512 MiB of memory for every 100 GiB to 512 MiB for every 10 GiB, and measuring will settle it.
+- **Joining is the consent.** A peer that joins fetches, keeps captures, builds tables and answers as the algorithm decides. There is no switch for any of these. The program says so before a person joins, and someone who does not want that does not join.
 - **The peer does nothing until it has the whole board.** Then it posts its report, and from that moment it is in every ranking.
 - **It fetches from day one.** Fetching needs no history, so a newcomer is useful straight away.
 - **It starts holding at once, as an extra.** Holders of the sites where it ranks high hand them over at a gentle pace.
@@ -559,25 +604,25 @@ iroh-docs hands a newcomer the board and tells it when it has caught up. Its tic
 
 ## 12. A site becoming popular
 
-**Decided 17 December 2026.** When many people ask about one site, more peers hold it.
+**Decided 17 December 2026. Revised the same day. Not in the first build.** When many people ask about one site, more peers hold it. How many is a number every peer can learn, so the extra holders come from the ranking like any others.
 
 ```
  many peers ask about example.com
  (askers) ── questions ──▶ (a120) (j990) (c771)          all three keep answering "busy"
 
- a120 has been turning askers away for an hour
- (a120) ── "example.com is busy, hold it too" ──▶ (b202)  next in its ranking with room
+ its holders raise copies wanted from 3 to 4
+ the ranking now names four holders:     a120   j990   c771   b202
  (b202) ◀── pulls the captures ── (a120)
 
- the next asker finds the three busy
- (asker) ── walks on down the ranking ──▶ (b202), which answers
+ the next asker picks the least busy of the four
 ```
 
 - **The first defence is already there.** An asker picks the least busy holder, so the load spreads over all of a site’s holders.
 - **A holder counts, for each site, how often it has to say "busy".** The board cannot do this. It shows how busy a peer is, not which site is the cause.
-- **When a site has been too busy for long enough, a holder invites more holders.** They are the next peers in the site’s ranking with room, and they pull the site as any new holder does.
-- **Askers need nothing new.** If every holder is busy, they walk on down the ranking. Extra holders are always the next peers there.
-- **When the site has been quiet for long enough, the extra holders let go,** last one first. As in section 10, a peer lets go only once the others confirm they hold everything.
+- **When a site has been too busy for long enough, its holders raise its copies wanted.** They keep that number next to the number of pieces, as section 6 sets out.
+- **The holders are then that many peers from the ranking,** by the same rule as always. Askers find the extra holders the way they find any holder, and a restart forgets nothing.
+- **When the site has been quiet for long enough, its holders lower the number.** The peer that is no longer a holder lets go as section 10 sets out.
+- **It is built once a measurement shows that three holders are not enough,** not before.
 
 Popular sites end up with more copies, which also makes them safer.
 
@@ -607,6 +652,10 @@ The desktop app can hide the last four behind three levels:
 
 "Too busy" is measured in askers turned away because that is per site and easy to picture. How hard a computer is working is not per site.
 
+### Still to decide
+
+- How a site’s holders agree on copies wanted, given that it can go down as well as up.
+
 ## 13. Network settings
 
 A network’s settings are stored as plain numbers, for those who want control. The desktop app can offer simpler choices that set several numbers at once. Everything else is decided by the algorithm and is the same in every network.
@@ -615,7 +664,7 @@ Changing which settings exist, or what one of them means, is a change to the pro
 
 | Setting | Default | Section |
 |---|---|---|
-| How sure the network wants to be of reaching a capture | 99% of the week | 6 |
+| Holders of each piece | 3 | 6 |
 | How long a peer report stays up | 3 days | 10 |
 | How long a newcomer is measured before it counts as a holder | 1 week | 11 |
 | A site is too busy when its holders turn away more than this share of askers | 10% | 12 |
@@ -623,8 +672,6 @@ Changing which settings exist, or what one of them means, is a change to the pro
 | Holders added at a time | 1 | 12 |
 | An extra holder lets go after the site has been quiet for | 3 days | 12 |
 | Most extra holders per site | 5 | 12 |
-| The network switches to a new version this long after two thirds of the board have it | 1 day | 14 |
-| An out-of-date peer is treated as gone after | 2 weeks | 14 |
 
 ### Still to decide
 
@@ -632,37 +679,40 @@ Changing which settings exist, or what one of them means, is a change to the pro
 
 ## 14. Upgrading
 
-**Decided 17 December 2026.** When most peers have a new version, the network switches to it. Peers that have not upgraded are told to, and are given time.
+**Decided 17 December 2026. Revised the same day.** Peers upgrade themselves. A peer works only with peers on its own version and treats the rest as asleep.
 
 ```
- version 13 comes out. The network runs as 12.
+ version 13 comes out. Every peer is on 12.
 
- peers upgrade one by one       an upgraded peer still behaves as 12, so nothing changes yet
+ (a120) upgrades itself and restarts       it works only with peers on 13.
+                                           j990 and c771 look asleep to it: still holders, asked nothing.
 
- more than two thirds on 13     every peer sees this on the board.
-                                A day later, the network runs as 13.
+ (j990) (c771) upgrade a few hours later   all three are on 13 and work together again.
+                                           Nothing was copied in between.
 
- f400 is still on 12            it keeps what it holds and hands it over when asked,
-                                but takes no new captures, answers no questions, runs no crawls.
-                                Its owner is told to upgrade.
-
- two weeks later, still on 12   f400 is treated as gone, and others take over its sites
-
- f400 upgrades                  it catches up like any peer that comes back
+ (f400) never upgrades                     to the others it is a peer that went quiet.
+                                           After the stay-up time they take over its sites.
 ```
 
-- **An upgraded peer keeps behaving as the network’s version** until the network switches. Upgrading early never breaks anything.
-- **The switch comes a set time after two thirds is reached.** Every peer can see it coming on the board, so they all switch together. The time is a network setting, with a default of one day.
-- **An out-of-date peer is frozen, not dropped.** It keeps its captures and hands them to other holders, so nothing has to be copied in a hurry. It does nothing new.
-- **After a set time it is treated as gone.** Section 10 then applies. Others take over its sites, and when it upgrades it catches up without losing its disk. The time is a network setting, with a default of two weeks.
-- **Its owner can still ask questions.** The peer passes them to an up-to-date peer.
+- **A peer upgrades itself.** It looks for a new release, checks the signature, installs it and restarts. Its owner does nothing.
+- **A peer works only with peers on its own version.** Same version means same behaviour, so nothing has to be translated between versions.
+- **A peer on another version is treated as asleep.** It still counts as a holder, so nothing is copied because of it. It is not asked to fetch, keep or answer.
+- **An upgrade moves no captures.** A peer report stays up for three days by default, and a release reaches every peer in hours.
+- **A peer that never upgrades is treated like any peer that went quiet.** After the stay-up time, section 10 applies and others take over its sites. When it does upgrade, it catches up without losing its disk.
+- **While a release spreads, a question may reach fewer peers.** It says so, as section 8 sets out.
+
+### What a tool does
+
+The desktop app is built with Tauri, which has an updater that installs signed releases. It is not set up yet. A peer that runs without the desktop app needs its own way to upgrade.
 
 ### What this costs
 
-- Each release carries the previous version’s behaviour, including its parser. Otherwise an upgraded peer could not keep behaving as the network’s version while it waits.
-- If the parser changed, every holder rebuilds its tables at the switch. That is computing, not traffic. Upgraded peers can prepare the new tables beforehand, so the switch itself is quick.
-- A network takes versions in order. A peer two versions ahead of its network has to wait.
+- Whoever signs releases can change what every peer does.
+- For a few hours the network is in two halves that do not work together.
+- If the parser changed, every holder rebuilds its tables after it upgrades. That is computing, not traffic.
 
 ### Still to decide
 
-- Whether a peer may upgrade itself, or only tell its owner.
+- From which moment the stay-up time runs for a peer on an older version. It keeps posting its report, so the report’s own date does not say. One candidate is the release date carried inside the newer version, which is the same on every upgraded peer.
+- How a peer that runs without the desktop app upgrades itself.
+- Who holds the key that signs releases.

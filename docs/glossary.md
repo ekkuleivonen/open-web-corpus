@@ -14,7 +14,11 @@
 
 **Board** — The latest peer report from every known peer in one network. Each peer keeps a copy, and connected peers bring their copies into line. A report stays up for a set time after it was posted. Unless the peer renews it, it is then off the board. Different peers can briefly see different boards. Not built yet.
 
-**Ranking** — An ordering of the peers on the board for one piece of work, such as keeping a file or fetching a site. Every peer computes it the same way, so peers with the same board get the same ranking without asking each other. Not built yet.
+**Ranking** — An ordering of the peers on the board for one job, such as keeping a site’s captures or fetching a site. Every peer computes it the same way, so peers with the same board get the same ranking without asking each other. Not built yet.
+
+**Piece** — A fixed part of one site’s captures that is kept, copied and compared as a whole. A small site is one piece. A bigger site is cut into 2, 4, 8 or more pieces by a hash of the address, so any peer can work out a capture’s piece and one address’s captures stay together. Not built yet.
+
+**Holder** — A peer that the ranking names to keep a piece. A holder keeps the piece’s captures, builds its tables and answers questions about it. Not built yet.
 
 **Fleet** — One or more peers you manage within a single network. You have a separate fleet in each network. Every peer belongs to one fleet and shares its fleet secret.
 
