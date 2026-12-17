@@ -1102,3 +1102,49 @@ async fn a_redirect_target_answers_the_same_site_question_on_writer_and_holder()
     assert_eq!(answers[1].len(), 1);
     assert_eq!(answers[0], answers[1]);
 }
+
+#[tokio::test]
+async fn a_site_collected_again_has_the_same_rows_in_either_arrival_order() -> std::io::Result<()> {
+    for same_writer in [true, false] {
+        let mut files = Vec::new();
+        let mut writers = Vec::new();
+        for n in 0..2 {
+            let dir = tempfile::tempdir()?;
+            let mut writer = if n == 1 && !same_writer {
+                owc_keys::create(dir.path(), &fixture::fleet())?;
+                Store::open(dir.path())?
+            } else {
+                open_store(dir.path())
+            };
+            writers.push(writer.peer());
+            keep(&mut writer, n, PAGES[n]);
+            assert_eq!(writer.captures(&part())?[0].sequence, 1);
+            let path = writer.seal()?.unwrap();
+            files.push((
+                writer.sealed_archives("example.com")?[0],
+                path.file_name().unwrap().to_owned(),
+                fs::read(path)?,
+            ));
+        }
+        assert_eq!(writers[0] == writers[1], same_writer);
+        let mut results = Vec::new();
+        for order in [[0, 1], [1, 0]] {
+            let dir = tempfile::tempdir()?;
+            owc_keys::create(dir.path(), &fixture::fleet())?;
+            for i in order {
+                let mut holder = Store::open(dir.path())?;
+                let (file, name, bytes) = &files[i];
+                holder.follow("example.com", *file, 0, bytes)?;
+                let path = holder.seal_followed("example.com", *file)?;
+                assert_eq!(path.file_name().unwrap(), name);
+                assert_eq!(&fs::read(path)?, bytes);
+            }
+            let holder = Store::open(dir.path())?;
+            assert_eq!(holder.verify()?, 2);
+            build_missing_rows(dir.path(), &program(), &AtomicBool::new(false))?;
+            results.push(answers(dir.path(), &Readers::new()).await);
+        }
+        assert_eq!(results[0], results[1]);
+    }
+    Ok(())
+}

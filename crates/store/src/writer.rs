@@ -46,12 +46,21 @@ pub(crate) struct Location {
 pub(crate) enum Input {
     Original(Location),
     Reference(Location, u64),
+    Followed(Location, u64),
     Rows,
 }
 
 impl Location {
     pub const ROWS: u64 = u64::MAX;
     const REFERENCE: u64 = u64::MAX - 1;
+
+    const FOLLOWED: u64 = u64::MAX - 2;
+
+    pub fn followed(&self, out: &mut File, sequence: u64) -> io::Result<()> {
+        out.write_all(&Self::FOLLOWED.to_le_bytes())?;
+        out.write_all(&sequence.to_le_bytes())?;
+        self.write(out)
+    }
 
     pub fn reference(&self, out: &mut File, sequence: u64) -> io::Result<()> {
         out.write_all(&Self::REFERENCE.to_le_bytes())?;
@@ -72,9 +81,10 @@ impl Location {
             input.read_exact(&mut bytes)?;
             Ok::<_, io::Error>(u64::from_le_bytes(bytes))
         };
-        let (sequence, id) = match next()? {
+        let kind = next()?;
+        let (sequence, id) = match kind {
             Self::ROWS => return Ok(Input::Rows),
-            Self::REFERENCE => (Some(next()?), next()?),
+            Self::REFERENCE | Self::FOLLOWED => (Some(next()?), next()?),
             id => (None, id),
         };
         let position = Self {
@@ -86,6 +96,7 @@ impl Location {
             return Err(corrupt("invalid WARC offset".into()));
         }
         Ok(match sequence {
+            Some(sequence) if kind == Self::FOLLOWED => Input::Followed(position, sequence),
             Some(sequence) => Input::Reference(position, sequence),
             None => Input::Original(position),
         })

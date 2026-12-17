@@ -218,7 +218,7 @@ struct Group {
 enum Write<'a> {
     Original,
     Rows(&'a [u8]),
-    Follow(u64, &'a [u8]),
+    Follow(u64, &'a [u8], u64),
 }
 
 pub struct Store {
@@ -838,7 +838,7 @@ impl Store {
                 .as_ref()
                 .ok_or_else(|| corrupt("capture has no site".into()))?;
             let followed = match write {
-                Write::Follow(id, bytes) => Some((id, bytes)),
+                Write::Follow(id, bytes, _) => Some((id, bytes)),
                 _ => None,
             };
             let id = if let Some(&id) = self.pieces.get(piece) {
@@ -874,7 +874,11 @@ impl Store {
             )?;
             state.latest = Some(writer.commit());
             appended = Some((position, warc));
-            position.write(&mut file)?;
+            if let Write::Follow(_, _, sequence) = write {
+                position.followed(&mut file, sequence)?;
+            } else {
+                position.write(&mut file)?;
+            }
             position.end - position.start
         };
         let finish = state.next + 1 - open.first >= 1024;
@@ -1023,14 +1027,14 @@ impl Store {
             return Err(corrupt("wrong archive hash".into()));
         }
         let part = Part::whole_site(site);
-        let mut next = self.parts.get(&part).map_or(1, |state| state.next);
+
         let mut cursor = io::Cursor::new(bytes);
         let mut captures = Vec::new();
         while cursor.position() < bytes.len() as u64 {
             let start = cursor.position() as usize;
             let stored = crate::archive::read_capture(
                 &mut cursor,
-                Some((&part, next)),
+                Some((&part, None)),
                 Bodies::All,
                 bytes.len() as u64,
             )?;
@@ -1044,15 +1048,18 @@ impl Store {
             if *signed.record.network_id != self.fleet.network_id || signed.part()? != part {
                 return Err(corrupt("wrong network or piece".into()));
             }
-            captures.push((signed, &bytes[start..cursor.position() as usize]));
-            next += 1;
+            captures.push((
+                signed,
+                &bytes[start..cursor.position() as usize],
+                stored.sequence,
+            ));
         }
         let mut group = Group::default();
-        for (i, (capture, raw)) in captures.iter().enumerate() {
+        for (i, (capture, raw, sequence)) in captures.iter().enumerate() {
             self.commit(
                 &part,
                 capture,
-                Write::Follow(id, raw),
+                Write::Follow(id, raw, *sequence),
                 &mut group,
                 i + 1 == captures.len(),
             )?;
