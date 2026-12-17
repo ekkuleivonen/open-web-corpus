@@ -1290,3 +1290,30 @@ async fn frontier_shares_a_site_between_wants_and_spaces_ten_fetchers() -> Resul
     };
     tokio::select! {_=keeper.run(Default::default)=>unreachable!(),result=timeout(Duration::from_secs(20),work)=>result?}
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_frontier_change_waits_out_the_previous_loan_without_delaying_unchanged_sites()
+-> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let old = SecretKey::generate().public();
+    let new = SecretKey::generate().public();
+    let view = |first| {
+        fs::write(
+            dir.path().join("holders.json"),
+            serde_json::json!({"moving.test":[first],"stable.test":[new]}).to_string(),
+        )
+    };
+    view(old)?;
+    let keep = keep::Keep::read(dir.path())?.unwrap();
+    assert!(keep.pause("moving.test").is_none());
+    view(new)?;
+    keep.refresh(dir.path());
+    let deadline = tokio::time::Instant::now() + owc_crawl::work::SILENCE;
+    assert_eq!(keep.keeper("moving.test")?, new);
+    assert_eq!(keep.pause("moving.test"), Some(deadline));
+    tokio::time::advance(Duration::from_secs(1)).await;
+    keep.refresh(dir.path());
+    assert_eq!(keep.pause("moving.test"), Some(deadline));
+    assert!(keep.pause("stable.test").is_none());
+    Ok(())
+}
