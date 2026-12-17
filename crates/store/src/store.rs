@@ -206,6 +206,8 @@ struct PartState {
     writable: bool,
 }
 
+type ArchiveDeadline = Box<dyn Fn(Option<SystemTime>, u64) + Send>;
+
 pub struct Store {
     dir: PathBuf,
     key: SecretKey,
@@ -214,7 +216,7 @@ pub struct Store {
     policy: ArchivePolicy,
     writers: BTreeMap<u64, Writer>,
     pieces: BTreeMap<String, u64>,
-    deadline: Option<Box<dyn Fn(Option<SystemTime>, u64) + Send>>,
+    deadline: Option<ArchiveDeadline>,
     changed: Option<Sender<()>>,
     publications: Option<Arc<crate::Readers>>,
     parts: BTreeMap<Part, PartState>,
