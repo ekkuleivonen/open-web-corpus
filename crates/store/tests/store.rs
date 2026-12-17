@@ -188,7 +188,12 @@ fn copy_index(dir: &Path, dest: &Path) -> PathBuf {
     for path in [
         dir.join("peer.key"),
         dir.join("fleet.key"),
-        dir.join("archive/writer"),
+        fs::read_dir(dir.join("archive"))
+            .unwrap()
+            .flatten()
+            .find(|entry| entry.file_name().to_string_lossy().starts_with("writer-"))
+            .unwrap()
+            .path(),
         part_dir(dir).join("head"),
         files(dir, "open-").pop().unwrap(),
     ] {
@@ -199,7 +204,7 @@ fn copy_index(dir: &Path, dest: &Path) -> PathBuf {
 }
 
 #[test]
-fn one_deadline_survives_a_second_site_finishing_its_crawl_and_a_restart() {
+fn redirects_in_one_part_keep_separate_files_and_deadlines_across_restart() {
     let now = Arc::new(AtomicU64::new(0));
     let open = |path: &Path| {
         let clock = now.clone();
@@ -222,11 +227,10 @@ fn one_deadline_survives_a_second_site_finishing_its_crawl_and_a_restart() {
         store.finish_index(&part()).unwrap();
         let path = open_warc(dir.path()).unwrap();
         now.store(deadline - 60.min(deadline - start), Ordering::Relaxed);
-        let other = Part::whole_site("another.test");
         let record = CaptureRecord::new("https://another.test/", 2, "r2");
-        let capture = store.record_response(&other, record, None, None).unwrap();
-        assert_eq!(store.verify().unwrap(), 2);
-        assert_eq!(open_warc(dir.path()).as_ref(), Some(&path));
+        let capture = store.record_response(&part(), record, None, None).unwrap();
+        record_pages(&mut store, &[("/last", 1)]);
+        assert_eq!(store.verify().unwrap(), 3);
         let bytes = fs::read(&path).unwrap();
         drop(store);
         let mut store = open(dir.path());
@@ -238,9 +242,16 @@ fn one_deadline_survives_a_second_site_finishing_its_crawl_and_a_restart() {
             drop(store);
             store = open(dir.path());
         }
+        assert!(!path.exists());
+        assert_eq!(store.pending(capture.capture_id), Some(start == 36000));
+        if start == 36000 {
+            assert!(open_warc(dir.path()).is_some());
+            now.store(deadline + 840, Ordering::Relaxed);
+            store.seal_due().unwrap();
+        }
         assert!(open_warc(dir.path()).is_none());
         assert_eq!(store.pending(capture.capture_id), Some(false));
-        assert_eq!(store.verify().unwrap(), 2);
+        assert_eq!(store.verify().unwrap(), 3);
         let sealed = dir
             .path()
             .join("archive/1970-01-01")
@@ -258,8 +269,35 @@ fn one_deadline_survives_a_second_site_finishing_its_crawl_and_a_restart() {
             Ok(())
         })
         .unwrap();
-        assert_eq!(crawls, ["r1", "r2"]);
+        assert_eq!(crawls, ["r1", "r1"]);
     }
+}
+
+#[test]
+fn deleting_one_pieces_sealed_files_leaves_its_open_file_and_other_sites_alone() {
+    let dir = test_peer::folder().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    let mut expected = Vec::new();
+    for page in ["/first", "/second"] {
+        record_pages(&mut store, &[(page, 1)]);
+        expected.push(store.seal().unwrap().unwrap());
+    }
+    expected.sort();
+    let other = Part::whole_site("another.test");
+    let record = CaptureRecord::new("https://news.another.test/", 2, "other");
+    store.record_response(&other, record, None, None).unwrap();
+    let sealed = store.seal().unwrap().unwrap();
+    record_pages(&mut store, &[("/open", 1)]);
+    let open = open_warc(dir.path()).unwrap();
+    drop(store);
+    let mut store = Store::open(dir.path()).unwrap();
+    assert_eq!(store.sealed_files("example.com").unwrap(), expected);
+    store.delete_sealed_files("example.com").unwrap();
+    assert!(store.sealed_files("example.com").unwrap().is_empty());
+    assert!(expected.iter().all(|path| !path.exists()));
+    assert!(open.exists());
+    assert_eq!(store.sealed_files("another.test").unwrap(), [sealed]);
+    assert_eq!(store.captures(&other).unwrap().len(), 1);
 }
 
 #[test]
@@ -295,10 +333,9 @@ fn the_compressed_target_survives_restart_and_never_splits_a_capture() {
 }
 
 #[test]
-fn a_lost_site_index_must_not_truncate_the_shared_archive() {
+fn a_lost_site_index_must_not_truncate_its_archive() {
     let dir = test_peer::folder().unwrap();
     let mut store = Store::open(dir.path()).unwrap();
-    record_pages(&mut store, &[("/a", 1)]);
     let other = Part::whole_site("another.test");
     store
         .record_response(
@@ -704,17 +741,17 @@ fn receiving_many_sites_does_not_keep_a_file_open_for_each_site() {
         let capture = fetcher.prepare(record, None, None).unwrap();
         receiver.receive(&site, &capture).unwrap();
     }
-    let open_parts = || {
+    let open_files = || {
         fs::read_dir("/proc/self/fd")
             .unwrap()
             .filter_map(|entry| fs::read_link(entry.ok()?.path()).ok())
-            .filter(|path| path.starts_with(b.path().join("parts")))
+            .filter(|path| path.starts_with(b.path()))
             .count()
     };
-    assert!(open_parts() <= 1);
+    assert!(open_files() <= 1);
     drop(receiver);
     let receiver = Store::open(b.path()).unwrap();
-    assert!(open_parts() <= 1);
+    assert!(open_files() <= 1);
     assert_eq!(receiver.verify().unwrap(), 64);
 }
 

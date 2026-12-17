@@ -93,7 +93,9 @@ On `main` a peer announces eight of these in its contribution report: additional
 
 ## 2. How a peer report is posted and the board is kept
 
-**Decided 17 December 2026: each network keeps its board in one shared [iroh-docs](https://github.com/n0-computer/iroh-docs) document.** A peer posts its peer report by writing its own entry. iroh-docs spreads the entry, stores it and works out what another peer is missing.
+**Under study since 17 December 2026. Not decided.** Two libraries were tried and set aside. The board was then built on OWC’s own exchange of signed reports, the one `main` already uses for contribution reports. It works, but a change took 14 minutes to reach four peers and 29 minutes to reach ten. A study of the proper ways to distribute a board is under way, and the strongest candidates will be run side by side before one is chosen.
+
+The rest of this section describes the exchange as it was built. A peer signs its peer report, keeps the latest report from every known peer, and compares with one neighbour at a time.
 
 ### When a peer writes
 
@@ -105,79 +107,68 @@ Figures that drift, such as bytes stored, are refreshed only at the repeat.
 
 A peer report stays up for a set time after it was posted. After that it is off the board, unless the peer has renewed it. How long it stays up is a network setting, as section 10 sets out. The repeat comes four times within that time, and at least every six hours.
 
-A short timer is ruled out. The facts every peer must agree on move slowly, and at 250 bytes a peer report a ten-minute repeat alone would cost each peer about 10 GB a month in a network of 10,000.
+A short repeat is ruled out. The facts every peer must agree on move slowly, and at 250 bytes a peer report a ten-minute repeat alone would cost each peer about 10 GB a month in a network of 10,000.
 
 ### How a peer report reaches everyone
 
 ```
- a fact changes, or every 6 hours
- (a120) ── writes its entry in the shared document ──▶ gossip ──▶ (j990) (c771) …
-                                                       each stores it on disk
+ every five minutes, with the next neighbour in turn
+ (k310) ── "these are the peers I hold a report from, and when each was posted" ──▶ (j990)
+        ◀── the reports j990 holds that are newer or missing, up to 32 at a time ──
 
- (k310) wakes up or joins
- (k310) ◀─ "my fingerprint for entries A–M is X" ─▶ (j990)    same: skip that half
-        ◀─ "and for N–Z it is Y" ─────────────────▶           differs: split it and compare again
-        ◀── only the entries that differ ──
+ (k310) wakes up, joins or reconnects
+ the same exchange straight away, repeated until nothing is left
 ```
 
-Everyone learns a120’s facts. j990 learns which entries k310 lacked, and nothing else about it.
+j990 learns which peers k310 has heard from. k310 learns the reports it lacked.
 
-- **Live.** A write travels over the document’s gossip topic to the peers that are running.
-- **Catching up.** A peer that was away compares fingerprints of ranges of entries with a neighbour. They split the ranges that differ and compare again, until only the differing entries are left to send. This is [range-based set reconciliation](https://arxiv.org/abs/2212.13567).
-- **Kept.** Each peer stores the document on disk, so a restart does not forget the board.
+- **Only what differs is sent.** A peer lists the reports it holds, and the neighbour sends back only newer or missing ones.
+- **It spreads from neighbour to neighbour.** A change reaches the whole network over several rounds, not at once. The facts on the board move slowly, so that is enough.
+- **A peer knows when it has caught up with a neighbour:** that neighbour has nothing more to send. It does not mean every peer has the same board.
+- **Not kept on disk.** A peer that restarts posts its own report again and gets the rest from a neighbour.
 
-### What iroh-docs does
+### What the exchange already does
 
 | Job | How |
 |---|---|
-| Finding what differs | Range-based set reconciliation between two peers |
-| Telling OWC about changes | An event for each entry received, naming the peer that sent it, and one when a sync finishes |
-| Spreading a new entry | iroh-gossip |
-| Keeping entries across restarts | One database file |
-| Proving who wrote an entry | Each entry is signed with its author’s key |
-| Refusing dates from the future | Entries dated more than ten minutes ahead are rejected |
+| Proving who wrote a report | The peer’s signature, checked with its signed fleet binding |
+| Refusing peers it does not know | A report is kept only from a peer whose fleet binding checks out and that has no removal |
+| Refusing dates from the future | A report dated ahead of the reader’s clock is not accepted |
+| Surviving a clock that steps back | The peer notices and posts again. An older report never replaces a newer one |
+| Taking silent peers off the board | A report is dropped when it is older than the set time |
+| Letting only admitted peers take part | A peer exchanges reports only with direct neighbours, which have passed admission |
 
-### What OWC still does
+### What changes in it
 
-- **Takes old reports off the board.** Nothing in the document expires by itself. OWC leaves out a peer report that has been up longer than the set time. The timestamp is signed, so every peer makes the same cut.
-- **Accepts one entry per known peer.** A document has one write key, which every member must hold. OWC therefore takes only the entry whose author is a known peer without a removal.
-- **Defines what a peer report contains.** Section 3 sets out version 1.
+- It carries the peer report. Section 3 sets out version 1.
+- How long a report stays up becomes the network’s setting. Today it is fixed at six hours.
+- `owc board` prints what a peer holds, and whether it has caught up.
 
-### What this replaces on `main`
+The 180-second contributions that `main` sends to direct neighbours to choose peers are a separate matter. They are settled with the rankings.
 
-- The contribution report and its exchange: a pull from one neighbour every five minutes that lists peer IDs and times, holds at most 1,024 reports, keeps them in memory for six hours and loses them on restart. The peer report takes its place.
-- Probably the 180-second contributions sent to direct neighbours, which `main` uses to choose peers today. That is settled with the rankings, not here.
+### What this costs
 
-### Alternatives set aside
+- **A peer holds at most 1,024 reports.** A larger network needs that raised. The list a peer sends also grows with the network, by about 40 bytes for each peer.
+- **A change takes several rounds to reach everyone.** Measured, that was 14 minutes with 4 peers and 29 minutes with 10. By estimate it is about an hour in a network of 1,000. This is why the choice is under study.
+- **A newcomer in a large network fills its board slowly,** up to 128 reports in each exchange.
 
-| Alternative | Why not |
+### Libraries tried and set aside
+
+| Library | What running or reading it showed |
 |---|---|
-| [iroh-smol-kv](https://github.com/n0-computer/iroh-smol-kv) 0.5.0 | Simpler. It expires silent entries and lets only a key’s holder write under it. But it re-sends everything it holds instead of finding differences, and keeps nothing on disk. As far as we read, nothing in it rejects a date from the future. |
-| [iroh-willow](https://github.com/n0-computer/iroh-willow) | Would let each peer write only its own entries. The [published crate](https://crates.io/crates/iroh-willow) is an empty placeholder. |
-| Extending the contribution report exchange on `main` | Would need storage on disk, broadcast to the whole network and reconciliation written by us. |
-
-### Read, not yet run
-
-The choice rests on reading the documentation of iroh-docs 0.101.0 (released 15 June 2026), iroh-smol-kv 0.5.0 (19 November 2026) and [iroh-gossip](https://docs.rs/iroh-gossip/0.103.0/iroh_gossip/) 0.103.0. Nothing has been run. A five-peer experiment should confirm:
-
-- How many bytes a catch-up takes with 1,000 entries when none, one or ten differ.
-- That a peer report’s content follows its entry by itself. An entry holds only a hash, a size and a timestamp; the content is a separate blob.
-- That a peer can use its own key as the author key, so that author and peer ID are the same.
-- What one peer report costs in bytes with both signatures.
-
-### Versions
-
-iroh-docs 0.101.0 needs iroh-gossip 0.101 and iroh-blobs 0.103. `main` uses 0.103.0 and 0.105.0. One side has to move. The choice was made on what the technology does, not on which versions line up today.
+| [iroh-docs](https://github.com/n0-computer/iroh-docs) 0.101.0 | Built and run. It sends only what differs and keeps the board on disk: catching up on 1,000 entries took 11 to 27 KB. But it sends a report’s content separately from its signed entry, and the content did not always follow. In a ten-peer run, six peers had an entry and never got its content, so peers could not count on having the same board. It also never expires anything, cannot refuse peers it does not know, and needed an unreleased upstream commit to work with the libraries `main` uses. |
+| [iroh-smol-kv](https://github.com/n0-computer/iroh-smol-kv) 0.5.0 | Read in its source. It carries the report inside the signed message and expires silent ones. But it stamps each write with the system clock and stops working if a write is not newer than the stored one, so a clock stepping back can take the board down on that peer. It also re-sends everything it holds on a timer, does not refuse dates from the future and cannot refuse peers it does not know. |
+| [iroh-willow](https://github.com/n0-computer/iroh-willow) | The [published crate](https://crates.io/crates/iroh-willow) is an empty placeholder. |
 
 ## 3. Peer report, version 1
 
 **Decided 17 December 2026.** This is a first guess. It will change as we learn more.
 
-The peer ID and the time of posting come with the iroh-docs entry, so they are not fields of the report.
+The peer ID and the time of posting are signed along with the report, so they are not fields of it.
 
 | Field | What it is | Why it is included |
 |---|---|---|
-| Storage offered | The most storage the peer will use for OWC in this network. Its owner sets it | It is the one dial an owner turns. The compute a peer needs for keeping captures, building tables and answering follows from this figure |
+| Storage offered | The most storage the peer will use for OWC in this network | One of the three things an owner offers. The program suggests it from the hardware and the owner can change it |
 | Bytes stored | How much OWC has stored on the peer | With storage offered, it shows how full a peer is and whether files are spread fairly |
 | Storage counted | The share of its storage offered that the ranking counts. The peer lowers it a step when it passes 90% full | Every peer then computes the same ranking for a peer that is filling up. See section 6 |
 | Fleet ID | The peer’s fleet | Peers in one fleet tend to fail together |
@@ -187,13 +178,13 @@ The peer ID and the time of posting come with the iroh-docs entry, so they are n
 | CPU busy over the last 24 hours | The share of its CPU that OWC used | Whether a peer is carrying more than it comfortably can |
 | Work done in the last 24 hours | Captures fetched and queries answered | Whether work is spread evenly |
 | Download and upload speed | Measured from real transfers | What a peer can fetch and hand over. Fetchers are chosen by this, not by storage |
-| CPU and memory | What OWC may use on the peer | How much a peer can fetch at once. Rendering pages in a browser needs both |
+| CPU and memory offered | What OWC may use on the peer. The program suggests both from the hardware and the owner can change them | How much table data a peer can serve, and how much it can fetch at once. Rendering pages in a browser needs both |
 
 Everything else in section 1 waits until we have a reason to add it.
 
 ### Still to decide
 
-- How much compute a peer must have for the storage it offers.
+- How much table data a core and a gigabyte of memory can serve.
 - How CPU busy is measured, and against what.
 
 ## 4. One version
@@ -207,7 +198,7 @@ Everything else in section 1 waits until we have a reason to add it.
 
 An older peer cannot tell a harmless release from a breaking one, so it treats every newer version as breaking. That is deliberate. It keeps versioning to one number, and it encourages people to upgrade.
 
-An older peer must still be able to read a newer report. So the report only gains fields, and readers skip the ones they don’t know.
+An older peer must still be able to read a newer report. So the report only gains fields. A reader keeps the ones it doesn’t know and passes them on unchanged, so the signature still checks for the next peer.
 
 
 ## 5. One ranking
@@ -236,9 +227,9 @@ choose(ranking, enough, fits = any) -> [peer ID]
 
 A ranking does not say whether a peer really has something or is running right now. For that you ask the peers it names.
 
-What a peer does is decided by the algorithm, not by its owner. An owner sets the storage offered and nothing else. There are no limits or switches for fetching, building tables or answering. If peers turn out to be overloaded, the ranking is adjusted.
+What a peer does is decided by the algorithm, not by its owner. An owner sets what the peer offers: storage, CPU and memory. The program suggests all three from the computer’s hardware, and most owners never change them. Someone who knows what they want can, for example by offering a big disk and little CPU to help with the archive. There are no roles, and no switches for fetching, coordinating, keeping or answering. If peers turn out to be overloaded, the ranking is adjusted.
 
-Holders are weighed by storage offered. A peer that offers twice the storage has twice the compute for keeping captures, building tables and answering. Fetchers are weighed by what they can fetch, which has little to do with disk. Beyond the key and the weight, a second way of ranking is added only when a measurement shows a purpose needs it.
+In the first build, holders are weighed by storage offered. Fetchers are weighed by what they can fetch, which has little to do with disk. Beyond the key and the weight, a second way of ranking is added only when a measurement shows a purpose needs it. Section 15 sets out four jobs that follow the first build, each with its own weight.
 
 ### Still to decide
 
@@ -329,6 +320,8 @@ After the fewest, the algorithm keeps adding holders the same way while the hold
 
 They keep its captures, build its tables, answer questions about it and run its crawls. Fetching is shared with other peers, as section 7 sets out. Holders can be in any country.
 
+That is the first build. Section 15 sets out the split that follows: some holders keep the files, others build the tables, and a coordinator runs the crawl.
+
 A site that is too busy for its holders needs more copies. Section 12 sets out how.
 
 ### A crawl is just a query
@@ -347,6 +340,8 @@ Every capture says which crawl it belongs to, so "what did this crawl collect" i
 ## 7. Collecting a site
 
 **Decided 17 December 2026. Revised the same day.** Fetching is separate from keeping. A site’s holders run its crawls, and many more peers can fetch for them. A crawl is disposable. The only thing kept about it is its request.
+
+In the first build a holder runs the crawl. Section 15 sets out the coordinator that takes over that job.
 
 ```
  (Maya’s peer) ── "collect example.com, up to 10,000 pages" ──▶ holders: (a120) (j990) (c771)
@@ -461,6 +456,8 @@ Text search is for later. However it is done, it needs its own index. Where that
 
 **Decided 17 December 2026. Revised the same day.** A piece’s holders hold the same files, byte for byte. One peer writes a file, and the holders copy it as it grows.
 
+Section 15 adds index holders, which read the same files to build tables and do not keep them.
+
 ```
  (k310) collects example.com and writes the open file
     │   each capture as written, in the same order
@@ -572,7 +569,7 @@ A long time is safe because of the rule above. The slow clock applies only while
 
 ## 11. Joining
 
-**Decided 17 December 2026.** A person installs OWC, says how much storage they offer, and the peer starts helping by itself.
+**Decided 17 December 2026.** A person installs OWC, accepts or changes what it offers, and the peer starts helping by itself.
 
 ```
  (k310, new) ── opens its invitation: where the board is, and one peer to contact ──▶ (a120)
@@ -585,7 +582,8 @@ A long time is safe because of the rule above. The slow clock applies only while
 ```
 
 - **An invitation carries three things:** where the board is, one peer to contact, and the network’s settings.
-- **The owner chooses one thing: storage offered.** The program caps it at what the computer can serve, by a rule for how much CPU and memory a given amount of storage needs. The figures are not known yet. Rough guesses range from 512 MiB of memory for every 100 GiB to 512 MiB for every 10 GiB, and measuring will settle it.
+- **The owner chooses what to offer: storage, CPU and memory.** The program suggests all three from the computer’s hardware. An owner who knows what they want can change them.
+- **Storage for tables is capped by the CPU and memory offered.** Building tables and answering questions need both. The ratio is not known yet. Rough guesses range from 512 MiB of memory for every 100 GiB to 512 MiB for every 10 GiB, and measuring will settle it. In the first build a holder does everything, so the cap applies to all the storage it offers. Once the jobs are split as section 15 sets out, the rest of a peer’s storage counts for the archive with no cap.
 - **Joining is the consent.** A peer that joins fetches, keeps captures, builds tables and answers as the algorithm decides. There is no switch for any of these. The program says so before a person joins, and someone who does not want that does not join.
 - **The peer does nothing until it has the whole board.** Then it posts its report, and from that moment it is in every ranking.
 - **It fetches from day one.** Fetching needs no history, so a newcomer is useful straight away.
@@ -595,7 +593,7 @@ A long time is safe because of the rule above. The slow clock applies only while
 
 ### What a tool does
 
-iroh-docs hands a newcomer the board and tells it when it has caught up. Its ticket already holds what an invitation needs: the key to a document and a list of peers to contact. OWC adds the network’s settings.
+A newcomer compares with its first neighbour straight away and keeps asking until nothing is left. It then knows it has caught up. This is the exchange section 2 sets out.
 
 ### What this costs
 
@@ -720,3 +718,78 @@ The desktop app is built with Tauri, which has an updater that installs signed r
 - From which moment the stay-up time runs for a peer on an older version. It keeps posting its report, so the report’s own date does not say. One candidate is the release date carried inside the newer version, which is the same on every upgraded peer.
 - How a peer that runs without the desktop app upgrades itself.
 - Who holds the key that signs releases.
+
+## 15. Four jobs
+
+**Decided 17 December 2026 as the direction. Not in the first build, where a holder does everything.** The work is split by what a computer is good at. Each job is the same ranking with its own weight.
+
+| Job | Weighed by | Keeps |
+|---|---|---|
+| Fetching | Bandwidth, CPU and memory | Nothing |
+| Coordinating a crawl | Bandwidth and CPU | Nothing lasting |
+| Keeping the archive | Storage offered, beyond what is counted for tables | The files |
+| Building tables and answering | Storage offered, as far as the CPU and memory offered can serve it | The tables |
+
+```
+ (fetchers) ── captures ──▶ (k310) coordinator       fast link, good CPU, no disk
+                               │  hands out addresses, sets the pace, finds the links,
+                               │  passes each capture on in one order
+            ┌──────────────────┴──────────────────┐
+            ▼                                     ▼
+ (a120) (n400) (r880)                      (j990) (c771)
+ archive holders                           index holders
+ keep the files                            parse, keep the tables, answer questions
+                                           drop the bytes once parsed
+
+ (asker) ── a question ──▶ an index holder
+ someone wanting the original page ──▶ an archive holder
+```
+
+Nobody is given a job by its owner. A computer with a huge disk and a small CPU ranks high for keeping the archive. A strong laptop ranks high for building tables, coordinating and fetching. A big server ranks high for all four. An owner who offers a big disk and little CPU gets an archive machine the same way, on any computer.
+
+### Why
+
+Measured on 17 December 2026, on one twelve-core computer:
+
+- One writer doing everything kept about 50 captures a second across 10 sites. The aim is 1,000.
+- Archiving alone ran at about 11,500 captures a second on one core, once it did not wait for the disk. That was with a 2 KB test page.
+- Parsing alone ran at about 60 pages a second on one core, on saved pages with a median of 32 KB and a few very large ones.
+
+The last two used pages of different sizes, so they do not give an exact ratio. They do show that parsing costs many times more CPU than archiving. A computer with a huge disk and a small CPU can keep far more than it can parse, and the one place every capture passes through should do only cheap work.
+
+### The coordinator
+
+- **It runs the crawl.** It hands out addresses, takes captures back, finds the links, sets the pace and passes each capture on to the holders in one order.
+- **It keeps nothing lasting.** A crawl is disposable, and so is everything a coordinator holds.
+- **Coordinators watch each other.** The one running a crawl repeats the request and how far it has got to the next two in the site’s coordinator ranking, about once a minute. After five minutes of silence the next one takes over.
+- **A running coordinator keeps its crawl** even if a new peer now ranks above it. It hands over only by going quiet.
+- **If all three stop at the same moment, the crawl is forgotten** and has to be asked for again. The captures already collected are safe with the archive holders.
+- **It slows the crawl** when the archive holders cannot keep up.
+
+### Archive holders and index holders
+
+- **Archive holders keep a piece’s files.** Sections 6 and 9 describe them.
+- **Index holders build the piece’s tables and answer questions about it.** They read the same files as they grow, parse them and drop the bytes.
+- **The archive is the truth and the tables are derived.** Tables can be rebuilt from the archive, so losing them costs time, not captures.
+- **An index holder that was away** fetches the sealed files it missed from an archive holder, parses them and drops them. What it has parsed is a list of file hashes.
+- **If every index holder of a piece is gone,** questions about it wait until new ones have rebuilt the tables.
+
+### What this changes elsewhere
+
+- **Section 6.** The fewest holders is about archive holders, because it is about not losing captures. Reaching a piece at all hours is about index holders, because they answer.
+- **Section 7.** The coordinator takes the place of the holder running the crawl.
+- **Section 8.** A question goes to index holders. A request for an original page goes to archive holders.
+- **Section 12.** A busy site gets more index holders, not more copies of the archive.
+
+### What this costs
+
+- Each capture travels to more peers.
+- Rebuilding lost tables takes computing and a copy of the files.
+- There are four jobs to reason about where there were two.
+
+### Still to decide
+
+- How many index holders a piece has.
+- Which tables an index holder keeps. On 125 saved pages the tables took 4.2 times the bytes of the archive, and 3.3 times without the one largest page. The table of page elements was 88% of that. So an index holder needs more storage than an archive holder, not less, unless that table is built some other way.
+- Whether the coordinator sends each capture to every holder, or holders pass it along.
+- How bandwidth and CPU become one weight.
