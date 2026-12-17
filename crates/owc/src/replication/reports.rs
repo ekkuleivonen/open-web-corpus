@@ -518,7 +518,7 @@ impl Discovery {
                     .get(&replication.endpoint.id())
                     .map(|r| r.published);
                 let due = published.is_none_or(|time| {
-                    at < time || at >= next(time, offset, period) || reports.revised && at > time
+                    at < time || at >= next(time, offset, period) || reports.revised
                 }) && !replication.fleets.removed(replication.endpoint.id());
                 if due {
                     reports.revised = false;

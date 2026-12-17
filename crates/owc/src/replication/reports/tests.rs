@@ -554,26 +554,16 @@ async fn edits_and_a_late_ip_country_replace_the_startup_report_before_the_next_
     )?;
     service.limits_changed.notify_one();
     wait(|| local.contribution().roles == ["compute:sql"]).await;
-    service.contribution_reports.lock().unwrap().time = Some(start + 1);
-    service.report_changed.notify_one();
-    wait(|| service.network_view().reports[0].published == start + 1).await;
-    assert_eq!(
-        service.network_view().reports[0].contribution,
-        local.contribution()
-    );
+    wait(|| service.network_view().reports[0].contribution == local.contribution()).await;
+    assert_eq!(service.network_view().reports[0].published, start);
     assert!(local.country().is_none());
     service
         .endpoint
         .add_external_addr("8.8.8.8:1234".parse()?)
         .await;
     wait(|| local.country().is_some()).await;
-    service.contribution_reports.lock().unwrap().time = Some(start + 2);
-    service.report_changed.notify_one();
-    wait(|| service.network_view().reports[0].published == start + 2).await;
-    assert_eq!(
-        service.network_view().reports[0].contribution,
-        local.contribution()
-    );
+    wait(|| service.network_view().reports[0].contribution == local.contribution()).await;
+    assert_eq!(service.network_view().reports[0].published, start);
     assert!(service.traffic.lock().unwrap().is_empty());
     task.abort();
     Ok(())
