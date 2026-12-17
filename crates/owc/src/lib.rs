@@ -1,22 +1,15 @@
 mod contribution;
 pub use contribution::Limits;
 pub mod daemon;
-mod discovery;
 mod doctor;
+mod fleet;
 pub mod format;
+pub mod mesh;
 pub mod network;
-mod replication;
 
 #[cfg(test)]
 #[path = "../../parse_program.rs"]
 mod parse_program;
-#[cfg(test)]
-#[path = "../../query_cases.rs"]
-mod query_cases;
-#[cfg(test)]
-#[allow(dead_code)]
-#[path = "../../saved_responses.rs"]
-mod saved_responses;
 #[cfg(test)]
 #[allow(dead_code)]
 #[path = "../../test_server.rs"]

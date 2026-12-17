@@ -8,8 +8,8 @@ use iroh::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::fleet::Fleets;
 use crate::network::Network;
-use crate::replication::fleet::Fleets;
 
 const FILE: &str = "iroh-contacts.json";
 const LIMIT: usize = 4;

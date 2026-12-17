@@ -22,7 +22,6 @@ const ROLES: [&str; 5] = [
     "storage:archive",
     "storage:index",
 ];
-const VERSION: u8 = 1;
 
 #[derive(Clone, Default, Deserialize, Serialize, PartialEq, clap::Args)]
 #[serde(deny_unknown_fields)]
@@ -172,15 +171,6 @@ pub(crate) struct Capacity {
 }
 
 impl Capacity {
-    #[cfg(test)]
-    pub fn controlled(cpu: u64, memory: u64) -> Self {
-        Self {
-            cpu: Some(cpu),
-            memory: Some(memory),
-            disk: Some(4 << 30),
-        }
-    }
-
     pub fn measure(dir: &Path) -> Self {
         Self {
             cpu: available_parallelism().ok().map(|n| n.get() as u64 * 1000),
@@ -259,26 +249,6 @@ fn agreed_country(
     found
 }
 
-pub(crate) fn encode(contribution: &Contribution) -> Vec<u8> {
-    minicbor::to_vec((VERSION, contribution)).unwrap()
-}
-
-pub(crate) fn decode(bytes: &[u8]) -> Option<Contribution> {
-    if bytes.len() > 256 {
-        return None;
-    }
-    let (VERSION, contribution): (u8, Contribution) = minicbor::decode(bytes).ok()? else {
-        return None;
-    };
-    (valid_roles(&contribution.roles)
-        && contribution
-            .ip_country
-            .as_ref()
-            .is_none_or(|c| CountryCode::for_alpha2(c).is_ok())
-        && bytes == encode(&contribution))
-    .then_some(contribution)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -307,49 +277,6 @@ mod tests {
         assert_eq!(actual.disk_bytes, Some(10 * gib));
         assert!(edit(&mut limits, Limit::At(3 * gib), Limit::Keep).is_err());
         assert!(edit(&mut limits, Limit::Keep, Limit::At(70 * gib + 1)).is_err());
-    }
-
-    #[test]
-    fn only_the_limited_share_and_known_country_go_on_the_wire() {
-        let capacity = Capacity {
-            cpu: Some(8000),
-            memory: Some(16 << 30),
-            disk: Some(640 << 30),
-        };
-        let default = capacity.contribution(&Limits::default(), Some("FI".into()));
-        assert_eq!(default.roles, ROLES);
-        assert_eq!(default.cpu_millicores, Some(4000));
-        assert_eq!(default.memory_bytes, Some(8 << 30));
-        assert_eq!(default.disk_bytes, Some(320 << 30));
-        let bytes = encode(&default);
-        println!(
-            "five roles, 4000 millicores, 8 GiB, 320 GiB, FI: {} bytes",
-            bytes.len()
-        );
-        assert_eq!(decode(&bytes), Some(default));
-        let limits = serde_json::from_str(r#"{"roles":["compute:sql"],"cpu_millicores":500,"memory_bytes":0,"disk_bytes":999999999999}"#).unwrap();
-        let mut contribution = capacity.contribution(&limits, None);
-        assert_eq!(
-            decode(&encode(&contribution)),
-            Some(Contribution {
-                roles: vec!["compute:sql".into()],
-                cpu_millicores: Some(500),
-                memory_bytes: Some(0),
-                disk_bytes: Some(320 << 30),
-                ..Default::default()
-            })
-        );
-        for invalid in ["fi", "XX", "1.2.3.4"] {
-            contribution.ip_country = Some(invalid.into());
-            assert!(decode(&encode(&contribution)).is_none());
-        }
-        contribution.ip_country = None;
-        contribution.roles.push("compute:sql".into());
-        assert!(decode(&encode(&contribution)).is_none());
-        contribution.roles = vec!["routing".into()];
-        assert!(decode(&encode(&contribution)).is_none());
-        assert!(decode(&minicbor::to_vec((2, Contribution::default())).unwrap()).is_none());
-        assert!(decode(&[bytes, vec![1]].concat()).is_none());
     }
 
     #[test]

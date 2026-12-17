@@ -132,10 +132,11 @@ async fn collect(client: Client, sql: String) -> Result<Answer, ClientError> {
         })
         .await?;
     answer.incomplete_summaries = matches!(status, owc_control::QueryStatus::Summaries(true));
-    answer.indexing_uncertain = match status {
-        owc_control::QueryStatus::Local(pending) => pending != Some(false),
+    answer.indexing_uncertain = match &status {
+        owc_control::QueryStatus::Local(pending) => *pending != Some(false),
         owc_control::QueryStatus::Shared(c) => c.ready < c.archived || c.pending_outside > 0,
         owc_control::QueryStatus::Summaries(_) => false,
+        owc_control::QueryStatus::Packs { incomplete, .. } => *incomplete,
     };
     answer.coverage = status.to_string();
     Ok(answer)

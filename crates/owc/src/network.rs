@@ -7,7 +7,6 @@ use iroh::{Endpoint, EndpointId, SecretKey, Signature};
 use iroh_tickets::{ParseError, Ticket, endpoint::EndpointTicket};
 use owc_control::{MAX_INVITATION, check_network_name};
 use owc_keys::{FleetSecret, save_private};
-use owc_store::{ArchivePolicy, Store};
 use serde::{Deserialize, Serialize};
 
 const FILE: &str = "network.json";
@@ -88,24 +87,6 @@ impl Membership {
             return Err("fleet.key does not match the saved network and fleet".into());
         }
         Ok(fleet)
-    }
-
-    pub fn open_store(dir: &Path) -> Result<(Self, SecretKey, Store), String> {
-        let (saved, key) = Self::load(dir)?;
-        let policy = ArchivePolicy {
-            max_age: saved.network.protection.max_age(),
-            ..Default::default()
-        };
-        let store =
-            Store::open_with(dir, policy).map_err(|error| format!("{}: {error}", dir.display()))?;
-        if saved.peer != store.peer() {
-            return Err("the peer key changed while opening the store".into());
-        }
-        let fleet = store.fleet_binding();
-        if saved.fleet_id != fleet.fleet_id || saved.network.network_id() != fleet.network_id {
-            return Err("the fleet secret changed while opening the store".into());
-        }
-        Ok((saved, key, store))
     }
 }
 

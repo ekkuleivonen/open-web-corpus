@@ -427,7 +427,7 @@ impl fmt::Display for CaptureCoverage {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
 pub enum QueryStatus {
     #[n(0)]
     Local(#[n(0)] Option<bool>),
@@ -435,6 +435,13 @@ pub enum QueryStatus {
     Shared(#[n(0)] CaptureCoverage),
     #[n(2)]
     Summaries(#[n(0)] bool),
+    #[n(3)]
+    Packs {
+        #[n(0)]
+        footer: String,
+        #[n(1)]
+        incomplete: bool,
+    },
 }
 
 impl fmt::Display for QueryStatus {
@@ -448,6 +455,7 @@ impl fmt::Display for QueryStatus {
             Self::Local(Some(true)) => f.write_str("indexing pending; results may be incomplete"),
             Self::Local(Some(false)) => f.write_str("no known local indexing backlog"),
             Self::Local(None) => f.write_str("local indexing status unknown"),
+            Self::Packs { footer, .. } => f.write_str(footer),
         }
     }
 }

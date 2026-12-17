@@ -1,7 +1,4 @@
 mod admission;
-#[cfg(test)]
-mod network_tests;
-mod updates;
 
 pub(crate) use admission::Admission;
 
@@ -16,13 +13,14 @@ use iroh::{
 };
 use owc_keys::{FleetBinding, FleetSecret};
 use serde::{Deserialize, Serialize};
-use tokio::sync::{Notify, watch};
+use tokio::sync::Notify;
 
 pub(crate) const GOSSIP_ALPN: &[u8] = b"owc/discovery/2";
-const BATCH: usize = 32;
+const MAX_BATCH: usize = 256;
 const RELAYED_BINDINGS: usize = 1024;
+const FLEET_SUMMARY_DOMAIN: &[u8] = b"owc:fleet-summary:v1";
 
-#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct SignedFleetBinding {
     pub peer: EndpointId,
     pub binding: FleetBinding,
@@ -34,7 +32,7 @@ fn message(label: &str, peer: EndpointId, binding: &FleetBinding) -> Vec<u8> {
 }
 
 impl SignedFleetBinding {
-    pub(super) fn new(key: &SecretKey, fleet: &FleetSecret) -> Self {
+    pub(crate) fn new(key: &SecretKey, fleet: &FleetSecret) -> Self {
         let peer = key.public();
         let binding = fleet.bind(peer);
         let signature = key.sign(&message("owc:peer", peer, &binding));
@@ -45,7 +43,7 @@ impl SignedFleetBinding {
         }
     }
 
-    pub(super) fn verify(&self, network: [u8; 32]) -> Result<()> {
+    pub(crate) fn verify(&self, network: [u8; 32]) -> Result<()> {
         ensure!(self.binding.network_id == network, "wrong network");
         self.binding.verify(self.peer)?;
         self.peer.verify(
@@ -60,10 +58,10 @@ impl SignedFleetBinding {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct FleetUpdate {
     pub signed: SignedFleetBinding,
-    removal: Option<Signature>,
+    pub removal: Option<Signature>,
 }
 
 impl From<SignedFleetBinding> for FleetUpdate {
@@ -76,15 +74,7 @@ impl From<SignedFleetBinding> for FleetUpdate {
 }
 
 impl FleetUpdate {
-    fn summary(&self) -> (EndpointId, EndpointId, bool) {
-        (
-            self.signed.peer,
-            self.signed.binding.fleet_id,
-            self.removal.is_some(),
-        )
-    }
-
-    fn verify(&self, network: [u8; 32]) -> Result<()> {
+    pub(crate) fn verify(&self, network: [u8; 32]) -> Result<()> {
         self.signed.verify(network)?;
         if let Some(signature) = self.removal {
             self.signed
@@ -94,55 +84,59 @@ impl FleetUpdate {
         }
         Ok(())
     }
+
+    pub(crate) fn encode(&self) -> Vec<u8> {
+        let removal = self
+            .removal
+            .map(|sig| minicbor::bytes::ByteArray::from(sig.to_bytes()));
+        minicbor::to_vec((
+            minicbor::bytes::ByteArray::from(*self.signed.peer.as_bytes()),
+            minicbor::bytes::ByteArray::from(self.signed.binding.network_id),
+            minicbor::bytes::ByteArray::from(*self.signed.binding.fleet_id.as_bytes()),
+            minicbor::bytes::ByteArray::from(self.signed.binding.signature.to_bytes()),
+            minicbor::bytes::ByteArray::from(self.signed.signature.to_bytes()),
+            removal,
+        ))
+        .expect("encoding fleet update cannot fail")
+    }
+
+    pub(crate) fn decode(bytes: &[u8]) -> Result<Self> {
+        ensure!(bytes.len() <= 384, "oversized fleet update");
+        type Wire = (
+            minicbor::bytes::ByteArray<32>,
+            minicbor::bytes::ByteArray<32>,
+            minicbor::bytes::ByteArray<32>,
+            minicbor::bytes::ByteArray<64>,
+            minicbor::bytes::ByteArray<64>,
+            Option<minicbor::bytes::ByteArray<64>>,
+        );
+        let (peer, network_id, fleet_id, binding_sig, peer_sig, removal): Wire =
+            minicbor::decode(bytes)?;
+        Ok(Self {
+            signed: SignedFleetBinding {
+                peer: EndpointId::from_bytes(&peer)?,
+                binding: FleetBinding {
+                    network_id: *network_id,
+                    fleet_id: EndpointId::from_bytes(&fleet_id)?,
+                    signature: Signature::from_bytes(&binding_sig),
+                },
+                signature: Signature::from_bytes(&peer_sig),
+            },
+            removal: removal.map(|s| Signature::from_bytes(&s)),
+        })
+    }
 }
 
 #[derive(Default)]
 struct State {
     known: BTreeMap<EndpointId, FleetUpdate>,
     unsaved: BTreeSet<EndpointId>,
-    bindings: Vec<EndpointId>,
-    removals: Vec<EndpointId>,
-    received: BTreeMap<EndpointId, tokio::time::Instant>,
     connections: Vec<WeakConnectionHandle>,
-    approvals: admission::Approvals,
 }
 
 impl State {
-    fn missing(
-        &self,
-        entries: impl Iterator<Item = (EndpointId, EndpointId, bool)>,
-        own: EndpointId,
-        direct: bool,
-    ) -> Result<Vec<EndpointId>> {
-        let mut active = self.known.len() - self.removals.len();
-        let mut seen = BTreeSet::new();
-        let mut missing = Vec::new();
-        for (peer, fleet, removed) in entries {
-            ensure!(seen.insert(peer), "duplicate peer ID");
-            if let Some(known) = self.known.get(&peer) {
-                if !removed || known.removal.is_some() || known.signed.binding.fleet_id != fleet {
-                    continue;
-                }
-                active -= 1;
-            } else if !removed {
-                if !direct && fleet != own && active >= RELAYED_BINDINGS {
-                    continue;
-                }
-                active += 1;
-            }
-            missing.push(peer);
-        }
-        Ok(missing)
-    }
-
-    fn record(&mut self, entry: FleetUpdate) {
-        let peer = entry.signed.peer;
-        self.known.insert(peer, entry);
-        if entry.removal.is_some() {
-            self.removals.push(peer);
-        } else {
-            self.bindings.push(peer);
-        }
+    fn active_count(&self) -> usize {
+        self.known.values().filter(|u| u.removal.is_none()).count()
     }
 }
 
@@ -151,7 +145,6 @@ pub(crate) struct Fleets {
     secret: FleetSecret,
     disk: Mutex<rusqlite::Connection>,
     state: Mutex<State>,
-    updates: watch::Sender<()>,
     pub changed: Notify,
 }
 
@@ -173,18 +166,6 @@ fn save(db: &mut rusqlite::Connection, updates: &[FleetUpdate]) -> Result<()> {
 }
 
 impl Fleets {
-    #[cfg(test)]
-    pub fn fixture(dir: &Path, network: &crate::network::Network, key: &SecretKey) -> Arc<Self> {
-        if !dir.join("peer.key").exists() {
-            owc_keys::save_private(&dir.join("peer.key"), &key.to_bytes()).unwrap();
-            FleetSecret::generate(network.network_id())
-                .save(&dir.join(owc_keys::FLEET_KEY))
-                .unwrap();
-        }
-        assert_eq!(owc_keys::load(dir).unwrap().public(), key.public());
-        Self::open(dir, network.network_id(), key).unwrap()
-    }
-
     pub fn open(dir: &Path, network: [u8; 32], key: &SecretKey) -> Result<Arc<Self>> {
         let secret = FleetSecret::load(dir)?;
         ensure!(
@@ -193,7 +174,9 @@ impl Fleets {
         );
         let own = SignedFleetBinding::new(key, &secret);
         let db = rusqlite::Connection::open(dir.join("fleets.sqlite"))?;
-        db.execute_batch("CREATE TABLE IF NOT EXISTS fleets(peer BLOB PRIMARY KEY, data BLOB NOT NULL) WITHOUT ROWID")?;
+        db.execute_batch(
+            "CREATE TABLE IF NOT EXISTS fleets(peer BLOB PRIMARY KEY, data BLOB NOT NULL) WITHOUT ROWID",
+        )?;
         let mut state = State::default();
         {
             let mut query = db.prepare("SELECT peer, data FROM fleets")?;
@@ -203,7 +186,7 @@ impl Fleets {
                 let peer = update.signed.peer;
                 ensure!(peer.as_bytes() == row.get_ref(0)?.as_blob()?);
                 update.verify(network)?;
-                state.record(update);
+                state.known.insert(peer, update);
             }
         }
         let local = state.known.entry(own.peer).or_insert_with(|| own.into());
@@ -213,12 +196,11 @@ impl Fleets {
             secret,
             disk: Mutex::new(db),
             state: Mutex::new(state),
-            updates: watch::Sender::new(()),
             changed: Notify::new(),
         }))
     }
 
-    pub(super) async fn authenticate(
+    pub(crate) async fn authenticate(
         self: &Arc<Self>,
         conn: &Connection,
         out: &mut SendStream,
@@ -261,13 +243,13 @@ impl Fleets {
         tokio::task::spawn_blocking(move || fleets.admit(peer, signed)).await?
     }
 
-    pub(super) fn accepts_report(&self, signed: &SignedFleetBinding) -> bool {
+    pub fn is_admitted(&self, peer: EndpointId) -> bool {
         self.state
             .lock()
             .unwrap()
             .known
-            .get(&signed.peer)
-            .is_some_and(|known| known.removal.is_none() && known.signed == *signed)
+            .get(&peer)
+            .is_some_and(|e| e.removal.is_none())
     }
 
     pub fn fleet_id(&self, peer: EndpointId) -> Option<EndpointId> {
@@ -277,27 +259,6 @@ impl Fleets {
             .known
             .get(&peer)
             .map(|entry| entry.signed.binding.fleet_id)
-    }
-
-    pub(super) fn in_my_fleet(&self, peer: EndpointId) -> bool {
-        let state = self.state.lock().unwrap();
-        [self.own.peer, peer].iter().all(|id| {
-            state.known.get(id).is_some_and(|e| {
-                e.removal.is_none() && e.signed.binding.fleet_id == self.own.binding.fleet_id
-            })
-        })
-    }
-
-    pub(super) fn while_member<T>(
-        &self,
-        peer: EndpointId,
-        f: impl FnOnce() -> Result<T, String>,
-    ) -> Result<T, String> {
-        let _guard = self.disk.lock().unwrap();
-        if !self.in_my_fleet(peer) {
-            return Err("Not in this fleet.".into());
-        }
-        f()
     }
 
     pub fn removed(&self, peer: EndpointId) -> bool {
@@ -316,53 +277,56 @@ impl Fleets {
         Ok(())
     }
 
-    pub(super) fn learn(&self, entries: &[FleetUpdate], direct: bool) -> Result<()> {
-        ensure!(entries.len() <= BATCH, "too many fleet updates");
+    pub fn learn(&self, entries: &[FleetUpdate], direct: bool) -> Result<bool> {
+        ensure!(entries.len() <= MAX_BATCH, "too many fleet updates");
         let mut db = self.disk.lock().unwrap();
-        let missing = {
-            let state = self.state.lock().unwrap();
-            for entry in entries {
-                if let Some(known) = state.known.get(&entry.signed.peer) {
-                    ensure!(entry.signed == known.signed, "conflicting fleet binding");
-                }
-            }
-            state.missing(
-                entries.iter().map(FleetUpdate::summary),
-                self.own.binding.fleet_id,
-                direct,
-            )?
-        };
         let mut updates = Vec::new();
         let mut immediate = Vec::new();
-        for &entry in entries {
-            if !missing.contains(&entry.signed.peer) {
-                continue;
+        {
+            let state = self.state.lock().unwrap();
+            let mut active = state.active_count();
+            let mut seen = BTreeSet::new();
+            for &entry in entries {
+                let peer = entry.signed.peer;
+                ensure!(seen.insert(peer), "duplicate peer ID");
+                if let Some(known) = state.known.get(&peer) {
+                    ensure!(entry.signed == known.signed, "conflicting fleet binding");
+                    if entry.removal.is_none() || known.removal.is_some() {
+                        continue;
+                    }
+                    active = active.saturating_sub(1);
+                } else if entry.removal.is_none() {
+                    if !direct
+                        && entry.signed.binding.fleet_id != self.own.binding.fleet_id
+                        && active >= RELAYED_BINDINGS
+                    {
+                        continue;
+                    }
+                    active += 1;
+                }
+                entry.verify(self.secret.network_id)?;
+                let own = entry.signed.binding.fleet_id == self.own.binding.fleet_id;
+                if own || entry.removal.is_some() {
+                    immediate.push(entry);
+                }
+                updates.push(entry);
             }
-            let own = entry.signed.binding.fleet_id == self.own.binding.fleet_id;
-            entry.verify(self.secret.network_id)?;
-            if own || entry.removal.is_some() {
-                immediate.push(entry);
-            }
-            updates.push(entry);
         }
         if updates.is_empty() {
-            return Ok(());
+            return Ok(false);
         }
         save(&mut db, &immediate)?;
         let mut state = self.state.lock().unwrap();
         for entry in updates {
             let peer = entry.signed.peer;
-            state.record(entry);
+            state.known.insert(peer, entry);
             if entry.removal.is_some() {
-                state.approvals.clear(peer);
                 state.unsaved.remove(&peer);
                 state.connections.retain(|handle| {
                     let Some(conn) = handle.upgrade() else {
                         return false;
                     };
-                    if conn.remote_id() != peer
-                        && (peer != self.own.peer || conn.alpn() != super::management::ALPN)
-                    {
+                    if conn.remote_id() != peer {
                         return true;
                     }
                     conn.close(1u8.into(), b"removed peer ID");
@@ -373,8 +337,7 @@ impl Fleets {
                 state.unsaved.insert(peer);
             }
         }
-        self.updates.send_replace(());
-        Ok(())
+        Ok(true)
     }
 
     pub fn flush(&self) -> Result<()> {
@@ -388,7 +351,7 @@ impl Fleets {
         Ok(())
     }
 
-    pub fn remove(&self, peer: EndpointId) -> Result<()> {
+    pub fn remove(&self, peer: EndpointId) -> Result<FleetUpdate> {
         let mut entry = *self
             .state
             .lock()
@@ -401,19 +364,68 @@ impl Fleets {
             "peer belongs to another fleet"
         );
         entry.removal = Some(self.secret.key.sign(&entry.signed.removal()));
-        self.learn(&[entry], false)
+        self.learn(&[entry], false)?;
+        Ok(entry)
     }
 
-    #[cfg(test)]
-    pub fn removals(&self) -> Vec<FleetUpdate> {
+    pub fn summary_hash(&self) -> [u8; 32] {
+        let state = self.state.lock().unwrap();
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(FLEET_SUMMARY_DOMAIN);
+        hasher.update(&(state.known.len() as u64).to_le_bytes());
+        for (&id, entry) in &state.known {
+            hasher.update(id.as_bytes());
+            hasher.update(&[u8::from(entry.removal.is_some())]);
+        }
+        *hasher.finalize().as_bytes()
+    }
+
+    pub fn summary_entries(&self) -> Vec<([u8; 32], bool)> {
         self.state
             .lock()
             .unwrap()
             .known
-            .values()
-            .filter(|e| e.removal.is_some())
-            .copied()
+            .iter()
+            .map(|(&id, entry)| (*id.as_bytes(), entry.removal.is_some()))
             .collect()
+    }
+
+    pub fn updates_for(&self, peers: &[[u8; 32]]) -> Vec<FleetUpdate> {
+        let state = self.state.lock().unwrap();
+        peers
+            .iter()
+            .filter_map(|raw| EndpointId::from_bytes(raw).ok())
+            .filter_map(|id| state.known.get(&id).copied())
+            .collect()
+    }
+
+    pub fn missing_from(&self, remote: &[([u8; 32], bool)]) -> (Vec<[u8; 32]>, Vec<FleetUpdate>) {
+        let state = self.state.lock().unwrap();
+        let mut remote_map = BTreeMap::new();
+        for &(raw, removed) in remote {
+            if let Ok(id) = EndpointId::from_bytes(&raw) {
+                remote_map.insert(id, removed);
+            }
+        }
+        let mut want = Vec::new();
+        for (&id, &remote_removed) in &remote_map {
+            match state.known.get(&id) {
+                None => want.push(*id.as_bytes()),
+                Some(local) if remote_removed && local.removal.is_none() => {
+                    want.push(*id.as_bytes());
+                }
+                _ => {}
+            }
+        }
+        let mut send = Vec::new();
+        for (&id, &local) in &state.known {
+            match remote_map.get(&id) {
+                None => send.push(local),
+                Some(&false) if local.removal.is_some() => send.push(local),
+                _ => {}
+            }
+        }
+        (want, send)
     }
 
     pub fn known_peers(&self) -> Vec<(EndpointId, EndpointId, bool)> {
@@ -424,6 +436,20 @@ impl Fleets {
             .iter()
             .map(|(&id, entry)| (id, entry.signed.binding.fleet_id, entry.removal.is_some()))
             .collect()
+    }
+
+    pub fn track_connection(&self, conn: &Connection) -> bool {
+        let mut state = self.state.lock().unwrap();
+        if state
+            .known
+            .get(&conn.remote_id())
+            .is_some_and(|e| e.removal.is_some())
+        {
+            return false;
+        }
+        state.connections.retain(|c| c.upgrade().is_some());
+        state.connections.push(conn.weak_handle());
+        true
     }
 }
 
@@ -481,69 +507,6 @@ mod tests {
         fleets.flush()?;
         let restarted = Fleets::open(dir.path(), observer.network_id, &key)?;
         assert_eq!(restarted.fleet_id(peer.public()), Some(other.key.public()));
-        Ok(())
-    }
-
-    #[test]
-    fn relayed_bindings_are_bounded_without_losing_removals_or_direct_contacts() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let observer = FleetSecret::generate([1; 32]);
-        let key = owc_keys::create(dir.path(), &observer)?;
-        let fleets = Fleets::open(dir.path(), observer.network_id, &key)?;
-        let other = FleetSecret::generate([1; 32]);
-        let updates = (0..RELAYED_BINDINGS + BATCH)
-            .map(|_| FleetUpdate::from(SignedFleetBinding::new(&SecretKey::generate(), &other)))
-            .collect::<Vec<_>>();
-        assert!(fleets.learn(&updates[..BATCH + 1], false).is_err());
-        assert_eq!(fleets.known_peers().len(), 1);
-        let mut cursor = updates::Cursor::default();
-        for batch in updates.chunks(BATCH) {
-            fleets.learn(batch, false)?;
-            assert!(fleets.next_batch(fleets.own.peer, &mut cursor).len() <= BATCH);
-            fleets.learn(batch, false)?;
-            assert!(fleets.next_batch(fleets.own.peer, &mut cursor).is_empty());
-        }
-        assert_eq!(fleets.known_peers().len(), RELAYED_BINDINGS);
-        let removed = updates[0].signed;
-        let replacement = updates[RELAYED_BINDINGS - 1];
-        let batch = [
-            FleetUpdate {
-                signed: removed,
-                removal: Some(other.key.sign(&removed.removal())),
-            },
-            replacement,
-        ];
-        let entries = batch.iter().map(FleetUpdate::summary).collect();
-        assert_eq!(
-            fleets.missing(entries)?,
-            [removed.peer, replacement.signed.peer]
-        );
-        fleets.learn(&batch, false)?;
-        assert!(fleets.removed(removed.peer));
-        assert_eq!(
-            fleets.fleet_id(replacement.signed.peer),
-            Some(other.key.public())
-        );
-        assert!(fleets.next_batch(fleets.own.peer, &mut cursor) == batch);
-        let signed = updates[RELAYED_BINDINGS].signed;
-        assert_eq!(fleets.fleet_id(signed.peer), None);
-        fleets.admit(signed.peer, signed)?;
-        assert_eq!(fleets.fleet_id(signed.peer), Some(other.key.public()));
-        assert_eq!(fleets.next_batch(fleets.own.peer, &mut cursor).len(), 1);
-        let removals = updates[RELAYED_BINDINGS..]
-            .iter()
-            .map(|update| FleetUpdate {
-                removal: Some(other.key.sign(&update.signed.removal())),
-                ..*update
-            })
-            .collect::<Vec<_>>();
-        fleets.learn(&removals, false)?;
-        assert_eq!(fleets.next_batch(fleets.own.peer, &mut cursor).len(), BATCH);
-        fleets.learn(&removals, false)?;
-        assert!(fleets.next_batch(fleets.own.peer, &mut cursor).is_empty());
-        let restarted = Fleets::open(dir.path(), observer.network_id, &key)?;
-        assert_eq!(restarted.removals().len(), BATCH + 1);
-        assert!(restarted.admit(signed.peer, signed).is_err());
         Ok(())
     }
 }

@@ -307,10 +307,18 @@ pub fn answer_table(
     );
     let count = answer.rows.len();
     let noun = if count == 1 { "row" } else { "rows" };
-    lines.push(format!(
-        "({count} {noun}, {:.1} s, {status})",
-        took.as_secs_f64()
-    ));
+    match status {
+        owc_control::QueryStatus::Packs { footer, .. } => {
+            lines.push(format!("({count} {noun}, {:.1} s)", took.as_secs_f64()));
+            lines.push(footer);
+        }
+        other => {
+            lines.push(format!(
+                "({count} {noun}, {:.1} s, {other})",
+                took.as_secs_f64()
+            ));
+        }
+    }
     lines.join("\n")
 }
 
