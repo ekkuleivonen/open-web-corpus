@@ -2,14 +2,14 @@ PYTHON ?= python3
 
 WORLD_COMMANDS = world-up world-down world-status world-owc world-logs world-requests world-events world-kill world-start world-cut world-mend world-test
 
-.PHONY: run-test-server test lint version-check slow-test fingerprint-test fingerprints flags query-answers desktop-sidecar-dev desktop-sidecar-release desktop-dev desktop-build desktop-lint $(WORLD_COMMANDS)
+.PHONY: run-test-server test lint version-check slow-test simulate fingerprint-test fingerprints flags query-answers desktop-sidecar-dev desktop-sidecar-release desktop-dev desktop-build desktop-lint $(WORLD_COMMANDS)
 
 DESKTOP_CARGO = --manifest-path desktop/src-tauri/Cargo.toml
 HOST_TRIPLE := $(shell rustc -vV | sed -n 's/^host: //p')
 EXE := $(if $(findstring windows,$(HOST_TRIPLE)),.exe,)
 SIDECAR_DEST := desktop/src-tauri/binaries/owc-$(HOST_TRIPLE)$(EXE)
 
-export PYTHON WORLD PEERS OPEN_PEERS ROUTER PEER ARGS SIDE OTHER_SIDE WITHOUT_SERVER TEST KEEP BUILD
+export PYTHON WORLD PEERS OPEN_PEERS ROUTER PEER ARGS SIDE OTHER_SIDE WITHOUT_SERVER TEST KEEP BUILD SITES
 
 run-test-server:
 	$(PYTHON) -m testserver
@@ -28,6 +28,10 @@ lint: version-check
 
 slow-test:
 	OWC_DIRECT_ONLY=1 CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 cargo test --release --workspace -- --ignored --nocapture
+
+simulate:
+	cargo build --release -p owc-ranking
+	$(PYTHON) -m scripts.simulate $(if $(PEERS),--peers $(PEERS)) $(if $(SITES),--sites $(SITES))
 
 fingerprint-test:
 	cargo test -p owc-parse --test fingerprints --test process --test misbehaving

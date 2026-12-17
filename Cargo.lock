@@ -4239,6 +4239,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "owc-ranking"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+]
+
+[[package]]
 name = "owc-store"
 version = "0.1.0"
 dependencies = [
