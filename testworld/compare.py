@@ -11,7 +11,7 @@ from dataclasses import asdict
 from datetime import datetime, timezone
 
 from .comparison import ComparisonWorld, SCENARIOS, unavailable
-from .world import FOLDER, checked, prepare, run
+from .world import FOLDER, IMAGE, checked, prepare, run
 
 COUNT = "SELECT count(*) FROM captures WHERE site='sample.test'"
 QUESTIONS = {
@@ -114,6 +114,38 @@ def sample(world, result, pages, holders):
     return records
 
 
+def movement(world, result, phase, before, traffic):
+    after = world.copies()
+    result[phase] = after
+    final = world.each(world.traffic)
+    metrics = result['metrics']
+    metrics[phase + '_interface_tx_bytes'] = sum(final[p][0] - traffic[p][0] for p in world.peers)
+
+    def locations(records):
+        return {(key, peer) for key, record in records.items() for peer in record['peers']}
+
+    old, new = locations(before), locations(after)
+    metrics[phase + '_copies_added'] = len(new - old)
+    metrics[phase + '_copies_removed'] = len(old - new)
+    return after, final
+
+
+def join(world, result, records, traffic):
+    peer = world.newcomer
+    started = time.monotonic()
+    world.owc(peer, 'peer', 'start')
+    world.wait_for_neighbours([peer])
+    pending = set(world.peers) - {peer}
+    while pending:
+        pending = {p for p in pending if result['peers'][peer] not in world.status_of(p)['fleetIds']}
+        if time.monotonic() - started > 90:
+            raise TimeoutError(f'New peer still unknown to {sorted(pending)}')
+        if pending:
+            time.sleep(0.5)
+    result['metrics']['join_known_seconds'] = time.monotonic() - started
+    movement(world, result, 'join', records, traffic)
+
+
 def trial(world, way, result):
     pages = json.loads(run('docker', 'exec', world.container('server'), 'cat', '/tmp/pages.json'))
     if world.scenario.load == 'history':
@@ -135,18 +167,19 @@ def trial(world, way, result):
     records = sample(world, result, pages, holders)
     end = world.each(world.traffic)
     metrics['collection_interface_tx_bytes'] = sum(end[p][0] - after[p][0] for p in world.peers)
-    if world.scenario.network == 'restart':
+    if world.newcomer:
+        join(world, result, records, end)
+    elif world.scenario.network == 'restart':
         peer = next(p for p in next(iter(records.values()))['peers'] if p != world.others[-1])
         result['stopped'] = peer
         world.kill_peer(peer)
         try:
             ask(world, result)
         finally:
+            stopped, traffic = movement(world, result, 'leave', records, end)
             world.owc(peer, 'peer', 'start')
             world.wait_for_neighbours([peer])
-            result['after_restart'] = world.copies()
-            final = world.each(world.traffic)
-            metrics['restart_interface_tx_bytes'] = sum(final[p][0] - end[p][0] for p in world.peers)
+            movement(world, result, 'restart', stopped, traffic)
     elif world.scenario.question and world.scenario.question != 'live':
         ask(world, result)
 
@@ -174,7 +207,11 @@ def main():
     folder = FOLDER / '_results' / tag
     folder.mkdir(parents=True)
     output = folder / 'result.json'
-    report = {'scenario': name, **asdict(scenario), 'way': way, 'runs': []}
+    report = {'scenario': name, **asdict(scenario), 'way': way, 'runs': [],
+              'limits': {'copies': 3, 'seal_age_seconds': 8, 'per_fetcher_requests_per_site_per_second': 1},
+              'calculated': ['rates', 'mean_body_bytes', 'median', 'worst'],
+              'copy_time': 'from crawl start until observed in WARCs, not disk confirmation',
+              'traffic': 'eth0 counters include background traffic; SQL bytes exclude lookups and transport'}
     print(tag, scenario, output, flush=True)
     reason = unavailable(scenario, way)
     if reason:
@@ -186,7 +223,9 @@ def main():
     print('Site limit: at most one request per second per fetcher. Requested captures:', scenario.pages)
     if scenario.question:
         print('Connections per question unavailable. Interface bytes include other traffic.')
-    prepare(True)
+    target = prepare(True)
+    report['release_sha256'] = run('docker', 'run', '--rm', '--volume', f'{target}:/target:ro',
+                                   IMAGE, 'sha256sum', '/target/release/owc').split()[0]
     for i in range(1, 6):
         result = {'started': datetime.now(timezone.utc).isoformat(), 'load_average': os.getloadavg(), 'metrics': {}}
         report['runs'].append(result)

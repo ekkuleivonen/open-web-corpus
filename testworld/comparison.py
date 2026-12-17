@@ -32,6 +32,7 @@ SCENARIOS = {
     'fetch': Scenario(50, 'open', 'fetch', 200),
     'join': Scenario(10, 'unequal', 'site', 100, 'join'),
     'live': Scenario(4, 'slow', 'site', 40, 'live'),
+    'change': Scenario(5, 'join', 'site', 6),
     'down': Scenario(4, 'restart', 'site', 6, 'down'),
 }
 
@@ -42,8 +43,8 @@ def unavailable(scenario, way):
             return 'Asking a holder is not built yet.'
         if scenario.load == 'fetch':
             return 'Other peers fetching for the writer is not built yet.'
-        if scenario.network == 'restart':
-            return 'The ranking cannot yet reassign a site when a peer leaves.'
+        if scenario.network in ('join', 'restart'):
+            return 'The ranking cannot yet reassign a site when a peer joins or leaves.'
 
 
 class ComparisonWorld(World):
@@ -56,7 +57,7 @@ class ComparisonWorld(World):
                          routers=['closed'] * max(1, min(home, 4)), auto_start=False)
         self.writer = self.open_peers[0]
         self.others = [p for p in self.peers if p != self.writer]
-
+        self.newcomer = self.others[-1] if scenario.network == 'join' else None
         self.fixture = FOLDER / '_members' / checked(group) / f'{home}-{len(self.open_peers)}'
 
     def up(self, name):
@@ -139,8 +140,9 @@ class ComparisonWorld(World):
                 self.write(peer, f'{DATA}/contribution.json', json.dumps(limits))
         self.owc(self.writer, 'peer', 'start')
         for peer in self.others:
-            self.owc(peer, 'peer', 'start')
-        self.wait_for_neighbours(self.peers)
+            if peer != self.newcomer:
+                self.owc(peer, 'peer', 'start')
+        self.wait_for_neighbours(p for p in self.peers if p != self.newcomer)
 
     def wait_for_neighbours(self, peers):
         deadline = time.monotonic() + 90

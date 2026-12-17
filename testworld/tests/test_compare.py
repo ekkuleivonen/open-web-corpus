@@ -33,7 +33,7 @@ class Comparison(unittest.TestCase):
     def test_unbuilt_work_cannot_fall_through_to_main_or_local_sql(self):
         from testworld.comparison import SCENARIOS, unavailable
 
-        for name in ('count', 'fetch', 'down', 'live', 'join'):
+        for name in ('count', 'fetch', 'down', 'live', 'join', 'change'):
             self.assertTrue(unavailable(SCENARIOS[name], 'holders'))
             self.assertIsNone(unavailable(SCENARIOS[name], 'main'))
         self.assertIsNone(unavailable(SCENARIOS['keep'], 'holders'))
