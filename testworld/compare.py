@@ -7,7 +7,7 @@ import time
 import uuid
 from collections import Counter, defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import datetime, timedelta, timezone
 
 from .comparison import ComparisonWorld, SCENARIOS, mount, release, unavailable
@@ -238,11 +238,23 @@ def summary(runs):
     return stats
 
 
-def column(name, way, group, folder):
-    scenario = SCENARIOS[name]
+def builds(ways):
+    releases = {}
+    for way in ways:
+        source = 'origin-main' if way == 'origin-main' else 'integration'
+        if source not in releases:
+            info = {}
+            target = release(way, info)
+            info['release_sha256'] = run('docker', 'run', '--rm', '--volume', mount(target),
+                                         IMAGE, 'sha256sum', '/target/release/owc').split()[0]
+            releases[source] = target, info
+        yield way, releases[source]
+
+
+def column(name, scenario, way, folder, dry):
     tag = folder.name
     output = folder / f'{way}.json'
-    report = {'scenario': name, **asdict(scenario), 'way': way, 'runs': [],
+    report = {'scenario': name, **asdict(scenario), 'way': way, 'dry': dry, 'runs': [],
               'limits': {'copies': 3, 'seal_age_seconds': 8, 'pace': 'shipped settings; no harness throttle'},
               'calculated': ['rates', 'mean_body_bytes', 'median', 'worst'],
               'copy_time': 'from crawl start until observed in WARCs, not disk confirmation',
@@ -261,33 +273,36 @@ def column(name, way, group, folder):
         print('Site limit: each fetcher waits at least a second between requests to a site.')
     if scenario.question:
         print('Connections per question unavailable. Interface bytes include other traffic.')
-    target = release(way, report)
-    report['release_sha256'] = run('docker', 'run', '--rm', '--volume', mount(target),
-                                   IMAGE, 'sha256sum', '/target/release/owc').split()[0]
-    for i in range(1, 6):
-        result = {'started': datetime.now(timezone.utc).isoformat(), 'load_average': os.getloadavg(), 'metrics': {}}
-        report['runs'].append(result)
-        world = ComparisonWorld(scenario, group, target)
-        report['command_deadlines_seconds'] = world.command_seconds
-        with (folder / f'{way}-{i}.log').open('w') as log, contextlib.redirect_stdout(log), contextlib.redirect_stderr(log):
-            try:
-                world.up(tag)
-                try:
-                    trial(world, way, result)
-                finally:
-                    world.down()
-            except Exception as error:
-                result['failure'] = f'{type(error).__name__}: {error}'
-        print(i, 'load', result['load_average'], result.get('failure', 'OK'),
-              result.get('answer', {}).get('outcome', ''), flush=True)
-        if result.get('crawls_at_capture_limit'):
-            print('  Crawls reaching the requested capture limit:', result['crawls_at_capture_limit'])
-        if 'mean_body_bytes' in result:
-            print(f"  Mean body {result['mean_body_bytes']:.1f} bytes. Page list in {output.name}.")
-        output.write_text(json.dumps(report, indent=2))
-    report['summary'] = summary(report['runs'])
-    output.write_text(json.dumps(report, indent=2))
     return report
+
+
+def attempt(scenario, report, group, folder, target, i, dry):
+    way = report['way']
+    output = folder / f'{way}.json'
+    start = time.monotonic()
+    result = {'started': datetime.now(timezone.utc).isoformat(), 'load_average': os.getloadavg(), 'metrics': {}}
+    report['runs'].append(result)
+    world = ComparisonWorld(scenario, group, target)
+    report['command_deadlines_seconds'] = world.command_seconds
+    with (folder / f'{way}-{i}.log').open('w') as log, contextlib.redirect_stdout(log), contextlib.redirect_stderr(log):
+        try:
+            world.up(folder.name)
+            try:
+                trial(world, way, result)
+                if dry:
+                    result['peer_peak_bytes'] = world.each(world.memory_peak)
+            finally:
+                world.down()
+        except Exception as error:
+            result['failure'] = f'{type(error).__name__}: {error}'
+    result['wall_seconds'] = time.monotonic() - start
+    print(way, i, round(result['wall_seconds'], 1), 's, load', result['load_average'], result.get('failure', 'OK'),
+          result.get('answer', {}).get('outcome', ''), flush=True)
+    if result.get('crawls_at_capture_limit'):
+        print('  Crawls reaching the requested capture limit:', result['crawls_at_capture_limit'])
+    if 'mean_body_bytes' in result:
+        print(f"  Mean body {result['mean_body_bytes']:.1f} bytes. Page list in {output.name}.")
+    output.write_text(json.dumps(report, indent=2))
 
 
 def table(reports):
@@ -295,8 +310,9 @@ def table(reports):
     outcomes = []
     for report in reports:
         failures = sum('failure' in run for run in report['runs'])
-        outcomes.append('skipped' if 'skipped' in report else f'{failures} failed of 5')
+        outcomes.append('skipped' if 'skipped' in report else f"{failures} failed of {len(report['runs'])}")
     lines.append(f"{'runs':40}" + ''.join(f'  {outcome:>23}' for outcome in outcomes))
+    lines.extend(f"{r['way']}: {r.get('revision', 'supplied binary')} {r['release_sha256']}" for r in reports if 'release_sha256' in r)
     keys = sorted({key for r in reports for key in r.get('summary', {})})
     for key in keys:
         row = f'{key:40}'
@@ -311,16 +327,30 @@ def table(reports):
     return '\n'.join(lines)
 
 
-def main():
-    name = os.getenv('SCENARIO') or 'count'
-    way = os.getenv('WAY') or 'main'
-    ways = ('origin-main', 'main', 'holders')
-    if name not in SCENARIOS or way not in (*ways, 'all'):
-        sys.exit('Choose WAY=all, origin-main, main or holders and SCENARIO=' + ', '.join(SCENARIOS))
-    group = checked(os.getenv('WORLD') or 'compare')
-    folder = FOLDER / '_results' / f'{group}-{name}-{way}-{uuid.uuid4().hex[:8]}'
+def reduced(name):
+    scenario = SCENARIOS[name]
+    peers = 5 if scenario.network == 'join' else min(4, scenario.peers)
+    pages = {'big': 12, 'small': 10, 'fetch': 12, 'join': 8, 'live': 10}.get(name, scenario.pages)
+    return replace(scenario, peers=peers, pages=pages)
+
+
+def compare(name, ways, group, folder, releases, dry):
+    scenario = reduced(name) if dry else SCENARIOS[name]
     folder.mkdir(parents=True)
-    reports = [column(name, w, group, folder) for w in (ways if way == 'all' else [way])]
+    reports = [column(name, scenario, way, folder, dry) for way in ways]
+    for report in reports:
+        if 'skipped' not in report:
+            report.update(releases[report['way']][1])
+    for i in range(1, 2 if dry else 6):
+        for report in reports:
+            if 'skipped' in report:
+                continue
+            target = releases[report['way']][0]
+            attempt(scenario, report, group, folder, target, i, dry)
+    for report in reports:
+        if 'skipped' not in report:
+            report['summary'] = summary(report['runs'])
+            (folder / (report['way'] + '.json')).write_text(json.dumps(report, indent=2))
     runs = [run for r in reports for run in r['runs']]
     completed = [r for r in runs if 'failure' not in r]
     for run in completed:
@@ -331,7 +361,26 @@ def main():
     text = table(reports)
     (folder / 'summary.txt').write_text(text + '\n')
     print(text)
-    sys.exit(int(any('failure' in r for r in runs)))
+    return any('failure' in r for r in runs)
+
+
+def main():
+    name = os.getenv('SCENARIO') or 'count'
+    way = os.getenv('WAY') or 'main'
+    dry = os.getenv('DRY') == '1'
+    ways = ('origin-main', 'main', 'holders')
+    if name not in (*SCENARIOS, 'all') or way not in (*ways, 'all'):
+        sys.exit('Choose WAY=all, origin-main, main or holders and SCENARIO=all, ' + ', '.join(SCENARIOS))
+    group = checked(os.getenv('WORLD') or 'compare')
+    names = list(SCENARIOS) if name == 'all' else [name]
+    ways = ways[:2] if dry else ways if way == 'all' else (way,)
+    folder = FOLDER / '_results' / f'{group}-{name}-{"dry" if dry else way}-{uuid.uuid4().hex[:8]}'
+    print(folder, flush=True)
+    releases = dict(builds(w for w in ways if any(not unavailable(SCENARIOS[n], w) for n in names)))
+    failed = False
+    for n in names:
+        failed |= compare(n, ways, group, folder / f'{folder.name}-{n}' if name == 'all' else folder, releases, dry)
+    sys.exit(int(failed))
 
 
 if __name__ == '__main__':

@@ -195,6 +195,11 @@ class ComparisonWorld(World):
                     raise TimeoutError(f'{peer} has no neighbour with a contribution')
                 time.sleep(0.5)
 
+    def memory_peak(self, peer):
+        value = run('docker', 'exec', self.container(peer), 'sh', '-c',
+                    'if test -r /sys/fs/cgroup/memory.peak; then cat /sys/fs/cgroup/memory.peak; fi')
+        return int(value) if value.strip() else None
+
     def traffic(self, peer):
         base = '/sys/class/net/eth0/statistics'
         tx, rx = run('docker', 'exec', self.container(peer), 'cat', f'{base}/tx_bytes', f'{base}/rx_bytes').split()

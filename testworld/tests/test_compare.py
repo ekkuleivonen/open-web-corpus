@@ -113,3 +113,18 @@ class Comparison(unittest.TestCase):
         reports = [{'way': name, 'runs': [], 'question': '', 'summary': {'tx_bytes': stats}}
                    for name in ('origin-main', 'main', 'holders')]
         self.assertEqual(len(table(reports).splitlines()[-1].split()), 10)
+
+    def test_one_build_for_both_integration_columns_and_one_trial_in_each_before_the_next_round(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from testworld.compare import builds, compare
+
+        ways = ('origin-main', 'main', 'holders')
+        with patch('testworld.compare.release', return_value='/bin/owc') as release, patch('testworld.compare.run', return_value='digest'):
+            releases = dict(builds(ways))
+        self.assertEqual(release.call_count, 2)
+        with TemporaryDirectory() as path, patch('testworld.compare.attempt') as attempt:
+            compare('keep', ways, 'test', Path(path) / 'keep', releases, False)
+            self.assertEqual([(c.args[1]['way'], c.args[5]) for c in attempt.call_args_list],
+                             [(way, i) for i in range(1, 6) for way in ways])
