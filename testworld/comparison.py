@@ -30,13 +30,13 @@ SCENARIOS = {
     'count': Scenario(5, 'open', 'site', 6, 'count'),
     'history': Scenario(5, 'home', 'history', 3, 'history'),
     'cross': Scenario(10, 'open', 'cross', 2),
-    'big': Scenario(10, 'open', 'site', 1000),
-    'small': Scenario(10, 'open', 'small', 1000),
-    'fetch': Scenario(50, 'open', 'fetch', 200),
     'join': Scenario(10, 'unequal', 'site', 100, 'join'),
     'live': Scenario(5, 'slow', 'site', 40, 'live'),
     'change': Scenario(5, 'join', 'site', 6),
     'down': Scenario(5, 'restart', 'site', 6, 'down'),
+    'fetch': Scenario(50, 'open', 'fetch', 200),
+    'small': Scenario(10, 'open', 'small', 1000),
+    'big': Scenario(10, 'open', 'site', 1000),
 }
 
 

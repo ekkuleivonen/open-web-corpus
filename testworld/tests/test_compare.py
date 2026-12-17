@@ -69,7 +69,7 @@ class Comparison(unittest.TestCase):
         from testworld.compare import site_load
 
         result = {'metrics': {'crawl_seconds': 2}}
-        requests = [{'host': host, 'client': 'a:80', 'bytes_sent': 3, 'time': f'2026-12-17T00:00:0{second}Z'}
+        requests = [{'host': host, 'client': 'a:80', 'bytes_sent': 3, 'duration_ms': 1, 'time': f'2026-12-17T00:00:0{second}Z'}
                     for host, second in [('a', 1), ('b', 0), ('a', 0)]]
         site_load(requests, result)
         self.assertEqual(result['metrics']['requests_per_second'], 1.5)
@@ -78,6 +78,10 @@ class Comparison(unittest.TestCase):
         self.assertEqual(result['metrics']['peak_site_requests_in_one_second'], 1)
         self.assertEqual(result['metrics']['minimum_site_gap_seconds'], 1)
         site_load(requests + [requests[-1]], result)
+        self.assertEqual(result['metrics']['peak_site_requests_in_one_second'], 2)
+        self.assertEqual(result['metrics']['peak_site_overlap'], 2)
+        site_load(requests + [dict(requests[-1], time='2026-12-17T00:00:00.001Z')], result)
+        self.assertEqual(result['metrics']['peak_site_overlap'], 1)
         self.assertEqual(result['metrics']['peak_site_requests_in_one_second'], 2)
 
     def test_a_supplied_main_binary_cannot_pass_for_a_build_using_holders(self):
@@ -180,7 +184,7 @@ class Comparison(unittest.TestCase):
         world.crawl.side_effect = lambda pages: asked.wait(5)
         world.status_of.return_value = {'activeCrawls': 1}
         request = {'host': 'sample.test', 'target': '/', 'status': 200, 'client_closed_early': False,
-                   'time': '2026-12-17T00:00:00Z', 'bytes_sent': 12, 'client': 'a:80'}
+                   'time': '2026-12-17T00:00:00Z', 'bytes_sent': 12, 'duration_ms': 1, 'client': 'a:80'}
         world.requests.return_value = [request] * 3
         world.copies.return_value = {'id': {'url': 'http://sample.test/', 'peers': ['writer']}}
         result = {'metrics': {}}
