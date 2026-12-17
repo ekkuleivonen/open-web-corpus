@@ -1054,3 +1054,51 @@ async fn failed_append_publication_withholds_all_tables_and_retries_once() {
         [vec![Value::Integer(1)]]
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_redirect_target_answers_the_same_site_question_on_writer_and_holder() {
+    let pattern = owc_crawl::Pattern::parse("*.test/*").unwrap();
+    let source = "https://first.test/";
+    let target = "https://second.test/page";
+    for address in [source, target] {
+        assert!(pattern.matches(&url::Url::parse(address).unwrap()));
+    }
+    let start = Part::of(&url::Url::parse(source).unwrap()).unwrap();
+    let destination = Part::of(&url::Url::parse(target).unwrap()).unwrap();
+    let piece = Part::whole_site("second.test");
+    let a = tempfile::tempdir().unwrap();
+    let b = tempfile::tempdir().unwrap();
+    let mut writer = open_store(a.path());
+    owc_keys::create(b.path(), &fixture::fleet()).unwrap();
+    let mut holder = Store::open(b.path()).unwrap();
+    let mut first = CaptureRecord::new(source, 1, "crawl-1");
+    first.http_status = Some(302);
+    first.redirect_url = Some(target.into());
+    let mut redirect = writer.prepare(first, None, None).unwrap();
+    writer.original(&start, &mut redirect).unwrap();
+    writer.keep_rows(&start, &redirect).unwrap();
+    let mut second = CaptureRecord::new(target, 2, "crawl-1");
+    second.http_status = Some(200);
+    second.format = Some("html".into());
+    second.follows = Some(redirect.id().into());
+    let body = Some(b"<p>Target</p>".as_slice());
+    let mut capture = writer.prepare(second, body, body).unwrap();
+    writer.original(&destination, &mut capture).unwrap();
+    writer.keep_rows(&destination, &capture).unwrap();
+    writer.seal().unwrap().unwrap();
+    let bytes = fs::read(writer.seal().unwrap().unwrap()).unwrap();
+    let followed = owc_store::signed_capture(&bytes, capture.id()).unwrap();
+    holder.keep_rows(&piece, &followed).unwrap();
+    let mut answers = Vec::new();
+    for (store, part, dir) in [
+        (&mut writer, &destination, a.path()),
+        (&mut holder, &piece, b.path()),
+    ] {
+        store.finish_index(part).unwrap();
+        build_missing_rows(dir, &program(), &AtomicBool::new(false)).unwrap();
+        let sql = "SELECT url, capture_id FROM captures WHERE site = 'second.test'";
+        answers.push(rows_of(ask(dir, sql, limits(), &Readers::new()).await.unwrap()).await);
+    }
+    assert_eq!(answers[1].len(), 1);
+    assert_eq!(answers[0], answers[1]);
+}
