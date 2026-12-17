@@ -184,9 +184,10 @@ impl Replication {
         let mut captured = 0;
         let mut changes = want.changes();
         let mut pending = FuturesUnordered::new();
+        let mut links = Vec::new();
         loop {
             changes.borrow_and_update();
-            while pending.len() < super::routes::CONTACTS {
+            while links.is_empty() && pending.len() < super::routes::CONTACTS {
                 let Some(address) = want.next_address()? else {
                     break;
                 };
@@ -200,10 +201,13 @@ impl Replication {
                 continue;
             };
             let page = page?;
-            let links = want.accept(request, &page)?;
+            links.extend(want.accept(request, &page)?);
             captured += 1;
             progress.page(page.capture).await?;
-            for link in links {
+            if !pending.is_empty() {
+                continue;
+            }
+            for link in links.drain(..) {
                 let destination = site(&link.linked).context("link has no site")?;
                 let child = CrawlRequest {
                     pattern: request.pattern.clone(),
