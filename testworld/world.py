@@ -702,11 +702,17 @@ class WorldTest(unittest.TestCase):
     def wait_for_count(self, peer, query, expected):
         deadline = time.monotonic() + 5
         while True:
-            answer = self.world.owc(peer, "sql", query)
-            count = int(answer.splitlines()[1])
-            if count >= expected or time.monotonic() >= deadline:
-                self.assertEqual(count, expected, answer)
-                return
+            try:
+                answer = self.world.owc(peer, "sql", query)
+            except CommandFailed as error:
+                missing = re.fullmatch(r"owc: 0 of 1 peers answered; no ready holder for ([^,\s]+)\n?", error.output)
+                if not missing or f"site='{missing[1]}'" not in query or time.monotonic() >= deadline:
+                    raise
+            else:
+                count = int(answer.splitlines()[1])
+                if count >= expected or time.monotonic() >= deadline:
+                    self.assertEqual(count, expected, answer)
+                    return
             time.sleep(0.1)
 
     def run(self, result=None):
