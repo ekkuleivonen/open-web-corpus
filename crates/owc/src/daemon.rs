@@ -11,7 +11,7 @@ use owc_control::{
     MAX_FRAME_BYTES, MAX_LOG_ENTRIES, MAX_REQUEST_FRAME_BYTES, PROTOCOL_VERSION, QueryAnswer,
     RecentLogs, Request, Response, Value, read_frame_with_limit, write_frame,
 };
-use owc_crawl::{CrawlOutcome, CrawlRequest, CrawlStore, Ending, crawl_shared};
+use owc_crawl::{CrawlOutcome, CrawlRequest, CrawlStore, Ending, archival::Archival, crawl_shared};
 use owc_fetcher::{AddressCheck, Fetcher, Lookup};
 use owc_logs::{Line, Logs};
 use owc_parse::ParseProgram;
@@ -151,7 +151,9 @@ where
     let replication = Arc::clone(&discovery.replication);
     store.measure_resources(move || replication.resources());
     let replication = Arc::clone(&discovery.replication);
-    store.on_deadline(move |when, open, sealed| {
+    let following = discovery.follows_pieces();
+    store.on_deadline(move |when, followed, open, sealed| {
+        let when = when.into_iter().chain(followed.filter(|_| following)).min();
         deadline.send_replace(when);
         if replication.open.swap(open, Ordering::Relaxed) > open {
             replication.archive_sealed(sealed);
@@ -200,7 +202,11 @@ where
     let mut replicate = Box::pin(discovery.replicate());
     let mut reporting = Box::pin(discovery.reporting());
     let mut catch_up = Box::pin(discovery.replication.check_sealed_warcs(logs.clone()));
-    let mut sealing = Box::pin(seal_when_due(Arc::clone(&crawl_store), due.clone()));
+    let mut sealing = Box::pin(seal_when_due(
+        Arc::clone(&crawl_store),
+        due.clone(),
+        &discovery.replication,
+    ));
     tokio::pin!(exchange, shutdown);
 
     loop {
@@ -329,6 +335,7 @@ where
 async fn seal_when_due(
     store: Arc<CrawlStore>,
     mut due: watch::Receiver<Option<SystemTime>>,
+    peer: &crate::replication::Replication,
 ) -> std::io::Error {
     loop {
         let next = *due.borrow_and_update();
@@ -340,7 +347,11 @@ async fn seal_when_due(
             }
             let store = Arc::clone(&store);
             match tokio::task::spawn_blocking(move || store.seal_due()).await {
-                Ok(Ok(())) => (),
+                Ok(Ok(())) => {
+                    if let Err(error) = peer.seal_followed_due().await {
+                        return error;
+                    }
+                }
                 Ok(Err(error)) => return error,
                 Err(error) => return std::io::Error::other(error),
             }

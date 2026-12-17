@@ -206,7 +206,8 @@ struct PartState {
     writable: bool,
 }
 
-type ArchiveDeadline = Box<dyn Fn(Option<SystemTime>, u64, Option<&str>) + Send>;
+type ArchiveDeadline =
+    Box<dyn Fn(Option<SystemTime>, Option<SystemTime>, u64, Option<&str>) + Send>;
 
 #[derive(Default)]
 struct Group {
@@ -452,7 +453,7 @@ impl Store {
 
     pub fn on_deadline(
         &mut self,
-        tell: impl Fn(Option<SystemTime>, u64, Option<&str>) + Send + 'static,
+        tell: impl Fn(Option<SystemTime>, Option<SystemTime>, u64, Option<&str>) + Send + 'static,
     ) {
         self.deadline = Some(Box::new(tell));
         self.notify_deadline(None);
@@ -464,6 +465,10 @@ impl Store {
                 self.writers
                     .values()
                     .find(|w| !w.following())
+                    .map(|w| w.deadline),
+                self.writers
+                    .values()
+                    .find(|w| w.following())
                     .map(|w| w.deadline),
                 self.writers.len() as u64,
                 sealed,
@@ -1284,6 +1289,16 @@ impl Store {
             readers.changed(&part);
         }
         Ok(confirmed.iter().map(|f| f.end).sum())
+    }
+
+    pub fn followed_due(&self) -> Vec<(String, crate::ArchiveFile)> {
+        let now = (self.policy.now)();
+        self.writers
+            .values()
+            .take_while(|w| w.deadline <= now)
+            .filter(|w| w.following())
+            .filter_map(|w| Some((w.piece().to_owned(), self.open_archive(w.piece())?)))
+            .collect()
     }
 
     pub fn seal_due(&mut self) -> io::Result<()> {

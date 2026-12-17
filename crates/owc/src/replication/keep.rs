@@ -1,3 +1,4 @@
+mod end;
 use super::{
     ARCHIVE, INDEX, Replication, Reservation, Segment, Session,
     protocol::{HANDSHAKE, TRANSFER, blocking},
@@ -687,6 +688,7 @@ impl Replication {
                 }
                 tx.write_all(&end).await?;
                 tx.finish()?;
+                timeout(HANDSHAKE, tx.stopped()).await??;
                 keep.confirm(self, &site, conn.remote_id(), files).await?;
                 return Ok(());
             }
@@ -694,7 +696,7 @@ impl Replication {
         }
     }
 
-    async fn follow(
+    pub(super) async fn follow(
         &self,
         site: &str,
         writer: EndpointId,
