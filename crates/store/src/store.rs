@@ -489,6 +489,10 @@ impl Store {
         }
     }
 
+    pub fn has_site(&self, site: &str) -> bool {
+        self.parts.contains_key(&Part::whole_site(site))
+    }
+
     pub fn parts(&self) -> Vec<Part> {
         self.parts.keys().cloned().collect()
     }

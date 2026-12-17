@@ -83,8 +83,12 @@ impl Keep {
                 if *old == view {
                     return false;
                 }
+                for (site, piece) in self.pieces.lock().unwrap().iter_mut() {
+                    if old.get(site) != view.get(site) {
+                        piece.confirmed.clear();
+                    }
+                }
                 *old = view;
-                self.pieces.lock().unwrap().clear();
                 true
             });
         }
@@ -285,24 +289,23 @@ impl Keep {
                 let Ok(writer) = peer.archive_writer() else {
                     return;
                 };
-                let (open, following, has_files) = writer.with_store(|s| {
-                    (
-                        s.open_archive(&site),
-                        s.following(&site),
-                        s.parts().iter().any(|p| p.site == site),
-                    )
-                });
+                let (open, following, has_files) = writer
+                    .with_store(|s| (s.open_archive(&site), s.following(&site), s.has_site(&site)));
                 drop(writer);
                 if !following
                     && has_files
-                    && (!compare || open.is_some() || !holders.contains(&own))
+                    && (if compare {
+                        open.is_some() || !holders.contains(&own)
+                    } else {
+                        open.is_none()
+                    })
                 {
                     let _ = self.tell(peer, &site, open.map(|f| f.id), only).await;
                 }
                 if compare && holders.contains(&own) {
                     for other in holders {
                         if other != own && only.is_none_or(|id| id == other) {
-                            let _ = peer.follow(&site, other, false).await;
+                            let _ = peer.follow(&site, other, None).await;
                         }
                     }
                 }
@@ -359,6 +362,7 @@ impl Keep {
             {
                 return Ok(());
             }
+            piece.confirmed.clear();
         }
         let writer = peer.archive_writer()?;
         let site = site.to_owned();
@@ -375,7 +379,9 @@ impl Keep {
                     Err(e) if e.kind() == io::ErrorKind::WouldBlock => continue,
                     result => {
                         let n = result?;
-                        used.fetch_sub(n, super::Ordering::Relaxed);
+                        used.update(super::Ordering::Relaxed, super::Ordering::Relaxed, |v| {
+                            v.saturating_sub(n)
+                        });
                         return Ok(());
                     }
                 }
@@ -449,7 +455,7 @@ impl Replication {
             let _ = timeout(HANDSHAKE, tx.stopped()).await;
             return Ok(());
         };
-        self.follow(&site, writer, true).await
+        self.follow(&site, writer, file).await
     }
 
     pub(super) async fn serve_follow(
@@ -457,16 +463,13 @@ impl Replication {
         conn: Connection,
         mut tx: SendStream,
         site: String,
-        offered: bool,
+        offered: Option<u64>,
         inventory_hash: Hash,
         mut offset: Option<(u64, u64)>,
     ) -> Result<()> {
         let keep = self.keep.as_ref().context("not following")?;
         let holders = keep.holders(&site);
-        ensure!(
-            holders.contains(&conn.remote_id())
-                && (offered || holders.contains(&self.endpoint.id()))
-        );
+        ensure!(holders.contains(&conn.remote_id()));
         let mut changes = keep.changed.subscribe();
         let mut known = BTreeSet::new();
         let mut replies = None;
@@ -482,7 +485,10 @@ impl Replication {
             let first = replies.is_none();
             let (mut sealed, open) = blocking(move || {
                 writer.with_store(|s| {
-                    let open = if offered && !s.following(&name) {
+                    let open = if offered.is_some()
+                        && !s.following(&name)
+                        && s.open_archive(&name).map(|f| f.id) == offered
+                    {
                         s.open_bytes(&name)?
                     } else {
                         None
@@ -589,16 +595,14 @@ impl Replication {
             if let Some(files) = complete {
                 tx.write_all(&[3; 49]).await?;
                 tx.finish()?;
-                if offered {
-                    keep.confirm(self, &site, conn.remote_id(), files).await?;
-                }
+                keep.confirm(self, &site, conn.remote_id(), files).await?;
                 return Ok(());
             }
             tokio::select! { _=conn.closed()=>return Ok(()), result=changes.changed()=>result? }
         }
     }
 
-    async fn follow(&self, site: &str, writer: EndpointId, offered: bool) -> Result<()> {
+    async fn follow(&self, site: &str, writer: EndpointId, offered: Option<u64>) -> Result<()> {
         let keep = self.keep.as_ref().context("not following")?;
         let (sealed, mut open) = self
             .archive_writer()?
@@ -637,7 +641,7 @@ impl Replication {
             ensure!(
                 header[0] <= 2
                     && file.id <= i64::MAX as u64
-                    && (offered || header[0] != 0)
+                    && (offered == Some(file.id) || header[0] != 0)
                     && (1..=MAX_FILE).contains(&file.end)
                     && start <= file.end
             );

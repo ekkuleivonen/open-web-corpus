@@ -1093,3 +1093,49 @@ async fn two_named_holders_start_together_stop_and_share_both_sealed_files() -> 
     };
     tokio::select! { _=a.service.run(Default::default)=>unreachable!(),_=b.service.run(Default::default)=>unreachable!(), result=check=>result }
 }
+
+#[tokio::test]
+async fn a_named_holder_recovers_from_a_fellow_holder_after_the_writer_is_gone() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    let c = Peer::new(&net, &lookup).await;
+    let holders = [b.id(), c.id()];
+    let a = with_holders(a, &holders, &net, &lookup).await?;
+    let b = with_holders(b, &holders, &net, &lookup).await?;
+    let c = with_holders(c, &holders, &net, &lookup).await?;
+    let source = a.attach()?;
+    let first = b.attach()?;
+    let late = c.attach()?;
+    let site = "example.com";
+    let capture = prepare_capture(&source, "https://example.com/terms", 1);
+    source.with_store(|s| s.archive_group(&[capture]))?;
+    source.with_store(|s| s.seal())?;
+    let expected = source.with_store(|s| s.sealed_archives(site))?;
+    assert_eq!(expected.len(), 1);
+    let caught_up = |store: Arc<CrawlStore>| {
+        let files = expected.clone();
+        async move {
+            timeout(Duration::from_secs(10), async {
+                while store.with_store(|s| s.sealed_archives(site)).unwrap() != files {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await?;
+            assert_eq!(store.with_store(|s| s.verify())?, 1);
+            Ok::<_, anyhow::Error>(())
+        }
+    };
+    let (conn, mut rx) = a
+        .service
+        .begin(b.id().into(), &Session::Offer(site.into(), None))
+        .await?;
+    assert_eq!(rx.read_to_end(1).await?, [1]);
+    caught_up(first.clone()).await?;
+    drop(conn);
+    a.router.shutdown().await?;
+    drop((a, source));
+    assert!(late.with_store(|s| s.sealed_archives(site))?.is_empty());
+    tokio::select! { _=c.service.run(Default::default)=>unreachable!(), result=caught_up(late.clone())=>result }
+}
