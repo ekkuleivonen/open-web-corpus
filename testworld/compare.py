@@ -42,7 +42,7 @@ def ask(world, result):
     result['answer'] = {'peer': peer, 'sql': QUESTIONS[question], 'exit': code, 'output': output,
                         'connections': None, 'connections_reason': 'Not exposed by the peer'}
     metrics = result['metrics']
-    metrics.update(question_seconds=elapsed, question_interface_tx_bytes=sent-tx, question_interface_rx_bytes=received-rx)
+    metrics.update(question_seconds=elapsed, question_interface_tx_bytes=sent - tx, question_interface_rx_bytes=received - rx)
     if after['calls'] > before['calls']:
         for key in ('workers', 'sent_bytes', 'received_bytes'):
             metrics['sql_' + key] = after[key] - before[key]
@@ -56,8 +56,11 @@ def ask(world, result):
         correct = len(rows) == 1 and 0 < int(rows[0]) <= len(world.requests())
     else:
         correct = len(rows) == 1 and int(rows[0]) == world.scenario.pages
-    result['answer']['outcome'] = ('live count within observed requests' if question == 'live' else 'correct') if correct else 'wrong answer without error'
+    result['answer']['outcome'] = 'live count within observed requests' if question == 'live' else 'correct'
     if not correct:
+        warnings = ('awaiting indexing', 'incomplete', 'coverage unknown', 'No archived captures confirmed')
+        warned = any(warning in output for warning in warnings)
+        result['answer']['outcome'] = 'reported incomplete' if warned else 'wrong answer without error'
         raise ValueError(result['answer']['outcome'] + ': ' + output)
 
 
@@ -65,16 +68,32 @@ def sample(world, result, pages, holders):
     metrics = result['metrics']
     expected = Counter([next(iter(pages))] * world.scenario.pages) if world.scenario.load == 'history' else Counter(pages.keys())
     started = time.monotonic()
+
+    def collect():
+        world.crawl(pages)
+        return time.monotonic() - started
+
+    def observe():
+        records = world.copies()
+        ready = [r for r in records.values() if (set(holders) <= set(r['peers']) if holders
+                                               else len(r['peers']) >= min(3, len(world.peers)))]
+        if ready and len(world.peers) >= 3:
+            metrics.setdefault('first_three_observed_seconds', time.monotonic() - started)
+        return records, ready
+
     with ThreadPoolExecutor(1) as pool:
-        crawl = pool.submit(world.crawl, pages)
+        crawl = pool.submit(collect)
         if world.scenario.question == 'live':
             while not crawl.done() and len(world.requests()) < 3:
                 time.sleep(0.2)
             if not world.status_of(world.writer)['activeCrawls']:
                 raise ValueError('Crawl ended before the question')
             ask(world, result)
-        crawl.result()
-    metrics['crawl_seconds'] = time.monotonic() - started
+        while not crawl.done() and world.others:
+            if observe()[1]:
+                break
+            time.sleep(0.5)
+        metrics['crawl_seconds'] = crawl.result()
     metrics['captures_per_second'] = world.scenario.pages / metrics['crawl_seconds']
     requests = world.requests()
     result['mean_body_bytes'] = statistics.mean(r['bytes_sent'] for r in requests)
@@ -83,11 +102,7 @@ def sample(world, result, pages, holders):
         raise ValueError('Only one fetcher reached the site')
     deadline = time.monotonic() + 120
     while True:
-        records = world.copies()
-        ready = [r for r in records.values() if (set(holders) <= set(r['peers']) if holders
-                                               else len(r['peers']) >= min(3, len(world.peers)))]
-        if ready and len(world.peers) >= 3:
-            metrics.setdefault('first_three_observed_seconds', time.monotonic() - started)
+        records, ready = observe()
         if Counter(r['url'] for r in ready) == expected and len(records) == world.scenario.pages:
             break
         if time.monotonic() >= deadline:
@@ -128,7 +143,7 @@ def trial(world, way, group, result):
             ask(world, result)
         finally:
             world.owc(peer, 'peer', 'start')
-            world.start_after_restart(peer)
+            world.wait_for_neighbours([peer])
             result['after_restart'] = world.copies()
             final = world.each(world.traffic)
             metrics['restart_interface_tx_bytes'] = sum(final[p][0] - end[p][0] for p in world.peers)
@@ -140,10 +155,12 @@ def summary(runs):
     complete = [r['metrics'] for r in runs if 'failure' not in r]
     if not complete:
         return {}
-    return {key: {'median': statistics.median(values), 'worst': worst(values)}
-            for key in sorted(set.intersection(*(set(r) for r in complete)))
-            for values in [[r[key] for r in complete]]
-            for worst in [min if key in ('captures_per_second', 'kept_per_second') else max]}
+    stats = {}
+    for key in sorted(set.intersection(*(set(run) for run in complete))):
+        values = [run[key] for run in complete]
+        worst = min if key in ('captures_per_second', 'kept_per_second') else max
+        stats[key] = {'median': statistics.median(values), 'worst': worst(values)}
+    return stats
 
 
 def main():
@@ -165,6 +182,10 @@ def main():
         output.write_text(json.dumps(report, indent=2))
         print('SKIPPED:', reason)
         return
+    print('Calculated rates; copy times from crawl start until observed, not disk confirmations.')
+    print('Site limit: at most one request per second per fetcher. Requested captures:', scenario.pages)
+    if scenario.question:
+        print('Connections per question unavailable. Interface bytes include other traffic.')
     prepare(True)
     for i in range(1, 6):
         result = {'started': datetime.now(timezone.utc).isoformat(), 'load_average': os.getloadavg(), 'metrics': {}}
@@ -179,7 +200,10 @@ def main():
                     world.down()
             except Exception as error:
                 result['failure'] = f'{type(error).__name__}: {error}'
-        print(i, 'load', result['load_average'], result.get('failure', result['metrics']), flush=True)
+        print(i, 'load', result['load_average'], result.get('failure', 'OK'),
+              result.get('answer', {}).get('outcome', ''), flush=True)
+        if 'mean_body_bytes' in result:
+            print(f"  Mean body {result['mean_body_bytes']:.1f} bytes. Page list in result.json.")
         output.write_text(json.dumps(report, indent=2))
     report['summary'] = summary(report['runs'])
     failures = sum('failure' in r for r in report['runs'])
