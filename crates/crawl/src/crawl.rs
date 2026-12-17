@@ -454,6 +454,21 @@ impl<L: Lookup, C: AddressCheck, S: StoreLock> Worker<'_, L, C, S> {
         };
         match local {
             Ok(true) => Ok(Archive::Confirmed(own)),
+            Err(error)
+                if error.kind() == io::ErrorKind::AlreadyExists
+                    && network.as_ref().is_some_and(|n| n.follows_pieces()) =>
+            {
+                page.capture.archive = Archive::Confirmed(own);
+                log_archive(self.logs, own, &page.capture);
+                if let Some(queue) = self.queue {
+                    ensure!(queue.lock().unwrap().accept(own, page)?);
+                }
+                Err(ArchiveError {
+                    retire: true,
+                    message: error.to_string(),
+                }
+                .into())
+            }
             Err(error) if self.store.with_state(|s, _, _| s.unconfirmed()) => {
                 self.logs
                     .write(Line::new("archive_error").text("problem", error));

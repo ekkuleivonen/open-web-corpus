@@ -166,7 +166,6 @@ impl Keep {
                 Ok::<_, anyhow::Error>(answer[0])
             })
             .buffer_unordered(8);
-        let mut refused = false;
         while let Some(result) = replies.next().await {
             if let (Some(id), Ok(2)) = (open, result) {
                 self.pieces
@@ -175,11 +174,8 @@ impl Keep {
                     .entry(site.into())
                     .or_default()
                     .stopped = Some(id);
-                refused = true;
+                return Err(conflict(site));
             }
-        }
-        if refused {
-            return Err(conflict(site));
         }
         Ok(())
     }
