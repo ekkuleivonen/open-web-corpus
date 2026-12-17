@@ -37,3 +37,11 @@ class Comparison(unittest.TestCase):
             self.assertTrue(unavailable(SCENARIOS[name], 'holders'))
             self.assertIsNone(unavailable(SCENARIOS[name], 'main'))
         self.assertIsNone(unavailable(SCENARIOS['keep'], 'holders'))
+
+    def test_worst_is_lowest_rate_but_longest_wait_and_failure_is_not_zero(self):
+        from testworld.compare import summary
+
+        runs = [{'metrics': {'kept_per_second': n, 'question_seconds': n}} for n in (1, 3, 4, 6)]
+        runs.append({'failure': 'missing copy', 'metrics': {'kept_per_second': 0}})
+        self.assertEqual(summary(runs), {'kept_per_second': {'median': 3.5, 'worst': 1},
+                                         'question_seconds': {'median': 3.5, 'worst': 6}})

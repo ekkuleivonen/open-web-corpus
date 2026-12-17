@@ -15,7 +15,7 @@ for area in ('archive', 'replicas'):
                         headers = record.rec_headers
                         body = record.raw_stream.read()
                         if len(body) == int(record.http_headers.get_header('Content-Length', len(body))):
-                            records[headers['WARC-Record-ID']] = headers['WARC-Target-URI']
+                            records[headers.get_header('WARC-Record-ID')] = headers.get_header('WARC-Target-URI')
         except FileNotFoundError:
             continue
 print(json.dumps(records))

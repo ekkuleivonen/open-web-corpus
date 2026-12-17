@@ -2,7 +2,7 @@ PYTHON ?= python3
 
 WORLD_COMMANDS = world-up world-down world-status world-owc world-logs world-requests world-events world-kill world-start world-cut world-mend world-test
 
-.PHONY: run-test-server test lint version-check slow-test simulate fingerprint-test fingerprints flags query-answers desktop-sidecar-dev desktop-sidecar-release desktop-dev desktop-build desktop-lint $(WORLD_COMMANDS)
+.PHONY: world-compare run-test-server test lint version-check slow-test simulate fingerprint-test fingerprints flags query-answers desktop-sidecar-dev desktop-sidecar-release desktop-dev desktop-build desktop-lint $(WORLD_COMMANDS)
 
 DESKTOP_CARGO = --manifest-path desktop/src-tauri/Cargo.toml
 HOST_TRIPLE := $(shell rustc -vV | sed -n 's/^host: //p')
@@ -45,6 +45,9 @@ flags:
 query-answers:
 	cargo build -p owc-parse
 	OWC_WRITE_ANSWERS=1 cargo test --workspace --test answers
+
+world-compare:
+	$(PYTHON) -m testworld.compare
 
 $(WORLD_COMMANDS):
 	$(PYTHON) -m testworld $(@:world-%=%)

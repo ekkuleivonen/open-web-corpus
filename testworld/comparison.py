@@ -133,8 +133,11 @@ class ComparisonWorld(World):
         self.owc(self.writer, 'peer', 'start')
         for peer in self.others:
             self.owc(peer, 'peer', 'start')
+        self.wait_for_neighbours(self.peers)
+
+    def wait_for_neighbours(self, peers):
         deadline = time.monotonic() + 90
-        for peer in self.peers:
+        for peer in peers:
             while self.others and not any(self.status_of(peer)['neighbours'].values()):
                 if time.monotonic() > deadline:
                     raise TimeoutError(f'{peer} has no neighbour with a contribution')
