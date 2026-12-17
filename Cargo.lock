@@ -4193,6 +4193,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "owc-pack"
+version = "0.1.0"
+dependencies = [
+ "arrow-array",
+ "arrow-schema",
+ "blake3",
+ "bytes",
+ "chrono",
+ "flate2",
+ "http",
+ "iroh-base",
+ "iroh-blobs",
+ "minicbor",
+ "owc-address",
+ "owc-flagger",
+ "owc-keys",
+ "owc-parse",
+ "owc-store",
+ "parquet",
+ "rusqlite",
+ "sha2",
+ "tempfile",
+ "tokio",
+ "url",
+ "uuid 1.29.3",
+ "warc",
+]
+
+[[package]]
 name = "owc-parse"
 version = "0.1.0"
 dependencies = [
