@@ -1613,3 +1613,76 @@ async fn quiet_open_files(ranking: bool) -> Result<()> {
     };
     tokio::select! { _ = run => unreachable!(), result = check => result }
 }
+
+#[tokio::test]
+async fn frontier_wants_share_one_session_while_another_keeper_is_silent() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let server = TestServer::start().await;
+    let b = Peer::new(&net, &lookup).await;
+    let holders = [b.id()];
+    let b = with_board(b, &holders, &net, &lookup).await?;
+    let a = with_board(Peer::new(&net, &lookup).await, &holders, &net, &lookup).await?;
+    let (_store, _rows) = writer(&b.service, None)?;
+    b.service
+        .enable_crawling(Arc::new(server.fetcher()), Default::default());
+    let silent = SecretKey::generate().public();
+    let socket = std::net::UdpSocket::bind("127.0.0.1:0")?;
+    lookup.add_endpoint_info(EndpointAddr::new(silent).with_ip_addr(socket.local_addr()?));
+    let mut board = offers(&[b.id(), silent]);
+    board[0].weight = 1;
+    let keep = a.service.keep.as_ref().unwrap();
+    keep.refresh(board);
+    tokio::time::pause();
+    tokio::time::advance(owc_crawl::work::SILENCE).await;
+    tokio::time::resume();
+    let (tx, mut rx) = tokio::sync::mpsc::channel(32);
+    let submit = |id, count| {
+        let names = (0..)
+            .map(|i| format!("site-{i}.test"))
+            .filter(move |name| keep.keeper(name).unwrap() == id)
+            .take(count);
+        futures::future::join_all(names.map(|site| {
+            let service = &a.service;
+            let tx = tx.clone();
+            let pattern = Pattern::parse(&format!("http://{site}:{}/", server.main)).unwrap();
+            async move {
+                service
+                    .register(
+                        &CrawlRequest {
+                            pattern,
+                            from: None,
+                            limit: 1,
+                        },
+                        tx,
+                    )
+                    .await
+            }
+        }))
+    };
+    let work = async {
+        let silent = submit(silent, 16);
+        tokio::pin!(silent);
+        assert!(futures::poll!(&mut silent).is_pending());
+        let reports = tokio::select! {
+            _=&mut silent=>panic!("silent keeper finished first"),
+            reports=timeout(protocol::HANDSHAKE,submit(b.id(),24))=>reports?,
+        };
+        for report in reports {
+            assert_eq!(report?.captured, 1);
+        }
+        assert_eq!(rx.len(), 24);
+        assert_eq!(server.log().await.len(), 24);
+        assert_eq!(
+            b.service.requests.sessions.available_permits(),
+            routes::MAX_ROOTS - 1
+        );
+        assert_eq!(
+            a.service.requests.openings.available_permits(),
+            routes::FANOUT - 1
+        );
+        rx.close();
+        Ok::<_, anyhow::Error>(())
+    };
+    tokio::select! {_=b.service.run(Default::default)=>unreachable!(),result=work=>result}
+}
