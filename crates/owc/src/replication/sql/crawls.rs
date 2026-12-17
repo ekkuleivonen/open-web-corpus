@@ -117,7 +117,7 @@ pub(super) async fn ready(
     rx: impl AsyncRead + Unpin,
     budget: &Budget,
     known: Option<&BTreeSet<&str>>,
-) -> Result<()> {
+) -> Result<Option<super::Progress>> {
     let max = if known.is_some() { MAX_METADATA } else { 128 };
     let mut input = BufReader::new(budget.reader(rx));
     let mut bytes = Vec::new();
@@ -138,7 +138,8 @@ pub(super) async fn ready(
         }
         let more = bytes.ends_with(b"\n");
         match serde_json::from_slice(&bytes)? {
-            Reply::Ready if checked && !more => return Ok(()),
+            Reply::Ready if checked && !more => return Ok(None),
+            Reply::Answering(progress) if known.is_none() && !more => return Ok(Some(progress)),
             Reply::SqlCrawls(required) if more && let Some(known) = known => {
                 ensure!(
                     !required.is_empty() && required.len() <= PAGE,

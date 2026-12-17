@@ -1,5 +1,7 @@
 mod crawls;
 mod grpc;
+mod sites;
+pub(super) use sites::Progress;
 mod stats;
 mod wire;
 
@@ -16,7 +18,7 @@ use owc_query::{
 };
 use owc_store::Readers;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use tokio::time::{Instant, timeout, timeout_at};
 use url::Url;
@@ -37,8 +39,24 @@ const MAX_TASKS: usize = CONTACTS + 1;
 const SHARED: &str = "network-shared";
 
 #[derive(Serialize, Deserialize, Clone)]
+#[serde(untagged)]
+pub(super) enum Work {
+    Published(Vec<Assignment>),
+    Sites { sites: BTreeSet<String> },
+}
+
+struct Tasks<'a> {
+    plan: distributed::Distributed,
+    parts: Vec<owc_store::PartFiles>,
+    guard: Arc<owc_store::ReaderGuard>,
+    work: BTreeMap<EndpointId, (EndpointAddr, Work)>,
+    keys: Option<BTreeSet<&'a str>>,
+    status: QueryStatus,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
 pub(super) struct Job {
-    pub work: Vec<Assignment>,
+    pub work: Work,
     pub fragments: Vec<Fragment>,
     pub check_crawls: bool,
     pub message_bytes: usize,
@@ -92,6 +110,7 @@ struct Remote {
     conn: Connection,
     channel: Option<BoxCloneSyncChannel>,
     completed: bool,
+    progress: Option<Progress>,
 }
 fn worker_error(reason: ConnectionError) -> &'static str {
     match reason {
@@ -230,10 +249,7 @@ impl Replication {
         report: &mut Report,
     ) -> Result<(Answer, Vec<Remote>, QueryStatus)> {
         if self.keep.is_some() {
-            let answer = owc_query::ask(&self.dir, sql, limits, readers)
-                .await
-                .map_err(anyhow::Error::msg)?;
-            return Ok((answer, vec![], QueryStatus::Local(Some(false))));
+            return self.ask_sites(sql, readers, limits, deadline, report).await;
         }
         let own = self.endpoint.id();
         let contributions = self.neighbours.lock().unwrap().contributions();
@@ -359,6 +375,47 @@ impl Replication {
         }
         ensure!(work.len() <= CONTACTS, "SQL worker limit exceeded");
         let plan = question.distribute(summaries).map_err(anyhow::Error::msg)?;
+        let work = work
+            .into_iter()
+            .map(|(id, assignments)| {
+                (
+                    id,
+                    (coverage.servers[&id].clone(), Work::Published(assignments)),
+                )
+            })
+            .collect();
+        self.execute_tasks(
+            Tasks {
+                plan,
+                parts,
+                guard,
+                work,
+                keys,
+                status,
+            },
+            limits,
+            deadline,
+            report,
+        )
+        .await
+    }
+
+    async fn execute_tasks(
+        &self,
+        tasks: Tasks<'_>,
+        limits: QueryLimits,
+        deadline: Instant,
+        report: &mut Report,
+    ) -> Result<(Answer, Vec<Remote>, QueryStatus)> {
+        let Tasks {
+            plan,
+            parts,
+            guard,
+            work,
+            keys,
+            mut status,
+        } = tasks;
+        let own = self.endpoint.id();
         report.pattern = pattern(&plan.fragments);
         report.operations = plan.operations.clone();
         report.workers = work.len();
@@ -375,18 +432,18 @@ impl Replication {
         let buffer = (limits.memory / 4 / work.len() / plan.fragments.len().max(1))
             .min(distributed::MAX_MESSAGE);
         let mut jobs = Vec::new();
-        for (id, work) in work {
+        for (_, (address, work)) in work {
             let request = Session::SqlV2(Job {
                 work,
                 fragments: plan.fragments.clone(),
-                check_crawls: mixed,
+                check_crawls: keys.is_some(),
                 message_bytes: buffer,
             });
             let bytes = serde_json::to_vec(&request)?.len();
             ensure!(bytes <= MAX_METADATA, "SQL request limit exceeded");
             report.budget.charge(bytes, true)?;
             jobs.push(self.connect_sql(
-                coverage.servers[&id].clone(),
+                address,
                 request,
                 report.budget.clone(),
                 buffer,
@@ -394,6 +451,11 @@ impl Replication {
             ));
         }
         let remotes = try_join_all(jobs).await?;
+        for remote in &remotes {
+            if let Some(progress) = &remote.progress {
+                progress.add_to(&mut status)?;
+            }
+        }
         let channels = remotes
             .iter()
             .filter_map(|remote| {
@@ -427,14 +489,28 @@ impl Replication {
             conn,
             channel: None,
             completed: false,
+            progress: None,
         };
-        if let Err(error) = crawls::ready(reply, &budget, keys).await {
-            if error.is::<std::io::Error>()
-                && let Some(reason) = remote.conn.close_reason()
-            {
-                anyhow::bail!(worker_error(reason));
+        let sites = matches!(
+            &request,
+            Session::SqlV2(Job {
+                work: Work::Sites { .. },
+                ..
+            })
+        );
+        match crawls::ready(reply, &budget, keys).await {
+            Ok(progress) => {
+                ensure!(progress.is_some() == sites, "wrong SQL coverage reply");
+                remote.progress = progress;
             }
-            return Err(error);
+            Err(error) => {
+                if error.is::<std::io::Error>()
+                    && let Some(reason) = remote.conn.close_reason()
+                {
+                    anyhow::bail!(worker_error(reason));
+                }
+                return Err(error);
+            }
         }
         if coverage_only {
             return Ok(remote);
@@ -497,15 +573,28 @@ impl Replication {
                 if !job.check_crawls && job.fragments.is_empty() {
                     return Err(Reply::Refused);
                 }
-                let version = job
-                    .check_crawls
-                    .then(|| crawls::version(&job.work))
-                    .transpose()
-                    .map_err(|_| Reply::Refused)?;
-                let parts = self
-                    .open_assigned(job.work, None, &guard, deadline.into_std())
-                    .await
-                    .map_err(|_| Reply::Stale)?;
+                let (parts, version, progress) = match job.work {
+                    Work::Published(work) if self.keep.is_none() => {
+                        let version = job
+                            .check_crawls
+                            .then(|| crawls::version(&work))
+                            .transpose()
+                            .map_err(|_| Reply::Refused)?;
+                        let parts = self
+                            .open_assigned(work, None, &guard, deadline.into_std())
+                            .await
+                            .map_err(|_| Reply::Stale)?;
+                        (parts, version, None)
+                    }
+                    Work::Sites { sites } if !job.check_crawls && self.keep.is_some() => {
+                        let (parts, progress) = self
+                            .site_inputs(sites, &guard, deadline)
+                            .await
+                            .map_err(|_| Reply::Stale)?;
+                        (parts, None, Some(progress))
+                    }
+                    _ => return Err(Reply::Refused),
+                };
                 let (parts, required) = if let Some(version) = version {
                     let (parts, required) = self
                         .sql
@@ -532,9 +621,9 @@ impl Replication {
                         .map_err(preparation_error)?,
                     )
                 };
-                Ok::<_, Reply>((holder, required))
+                Ok::<_, Reply>((holder, required, progress))
             };
-            let (holder, required) = match prepare.await {
+            let (holder, required, progress) = match prepare.await {
                 Ok(prepared) => prepared,
                 Err(reply) => {
                     if let Reply::SqlError(failure) = reply {
@@ -551,10 +640,11 @@ impl Replication {
             if let Some(required) = required {
                 crawls::send(&mut tx, &report.budget, &required).await?;
             }
+            let reply = progress.map_or(Reply::Ready, Reply::Answering);
             report
                 .budget
-                .charge(serde_json::to_vec(&Reply::Ready)?.len(), true)?;
-            send(&mut tx, &Reply::Ready).await?;
+                .charge(serde_json::to_vec(&reply)?.len(), true)?;
+            send(&mut tx, &reply).await?;
             if let Some(holder) = holder {
                 #[cfg(test)]
                 self.sql
