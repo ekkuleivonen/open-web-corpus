@@ -60,11 +60,15 @@ class Comparison(unittest.TestCase):
         from testworld.compare import site_load
 
         result = {'metrics': {'crawl_seconds': 2}}
-        requests = [{'host': host, 'client': 'a:80', 'bytes_sent': 3} for host in ['a', 'b', 'a']]
+        requests = [{'host': host, 'client': 'a:80', 'bytes_sent': 3, 'time': f'2026-12-17T00:00:0{second}Z'}
+                    for host, second in [('a', 1), ('b', 0), ('a', 0)]]
         site_load(requests, result)
         self.assertEqual(result['metrics']['requests_per_second'], 1.5)
         self.assertEqual(result['metrics']['busiest_site_requests_per_second'], 1)
         self.assertEqual(result['sites']['b']['requests_per_second'], 0.5)
+        self.assertEqual(result['metrics']['peak_site_requests_in_one_second'], 1)
+        site_load(requests + [requests[-1]], result)
+        self.assertEqual(result['metrics']['peak_site_requests_in_one_second'], 2)
 
     def test_a_supplied_main_binary_cannot_pass_for_a_build_using_holders(self):
         from unittest.mock import patch

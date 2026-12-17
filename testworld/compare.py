@@ -5,10 +5,10 @@ import statistics
 import sys
 import time
 import uuid
-from collections import Counter
+from collections import Counter, defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from .comparison import ComparisonWorld, SCENARIOS, mount, release, unavailable
 from .world import FOLDER, IMAGE, checked, run
@@ -67,10 +67,23 @@ def ask(world, result):
 def site_load(requests, result):
     metrics = result['metrics']
     seconds = metrics['crawl_seconds']
-    counts = Counter(r['host'] for r in requests)
-    result['sites'] = {host: {'requests': n, 'requests_per_second': n / seconds} for host, n in counts.items()}
+    times = defaultdict(list)
+    for request in requests:
+        times[request['host']].append(datetime.fromisoformat(request['time'].replace('Z', '+00:00')))
+    sites = result['sites'] = {}
+    for host, arrivals in times.items():
+        window = deque()
+        peak = 0
+        for arrival in sorted(arrivals):
+            while window and arrival - window[0] >= timedelta(seconds=1):
+                window.popleft()
+            window.append(arrival)
+            peak = max(peak, len(window))
+        sites[host] = {'requests': len(arrivals), 'requests_per_second': len(arrivals) / seconds,
+                       'peak_in_one_second': peak}
     metrics['requests_per_second'] = len(requests) / seconds
-    metrics['busiest_site_requests_per_second'] = max(counts.values(), default=0) / seconds
+    metrics['busiest_site_requests_per_second'] = max((s['requests_per_second'] for s in sites.values()), default=0)
+    metrics['peak_site_requests_in_one_second'] = max((s['peak_in_one_second'] for s in sites.values()), default=0)
     if requests:
         result['mean_body_bytes'] = statistics.mean(r['bytes_sent'] for r in requests)
     result['fetch_addresses'] = sorted({r['client'].rsplit(':', 1)[0] for r in requests})
@@ -78,7 +91,9 @@ def site_load(requests, result):
 
 def sample(world, result, pages, holders):
     metrics = result['metrics']
-    expected = Counter([next(iter(pages))] * world.scenario.pages) if world.scenario.load == 'history' else Counter(pages.keys())
+    expected = Counter(pages.keys())
+    if world.scenario.load == 'history':
+        expected[next(iter(pages))] = world.scenario.pages
     started = time.monotonic()
 
     def collect():
@@ -112,7 +127,12 @@ def sample(world, result, pages, holders):
             site_load(world.requests(), result)
             raise
     metrics['captures_per_second'] = world.scenario.pages / metrics['crawl_seconds']
-    site_load(world.requests(), result)
+    requests = world.requests()
+    site_load(requests, result)
+    for request in requests:
+        expected_status = 302 if request['host'] == 'status.test' else 200
+        if request['status'] != expected_status or request['client_closed_early']:
+            raise ValueError(f"Unexpected response from {request['host']}{request['target']}: {request['status']}")
     if world.scenario.load == 'fetch' and len(result['fetch_addresses']) < 2:
         raise ValueError('Only one fetcher reached the site')
     deadline = time.monotonic() + 120
@@ -228,7 +248,7 @@ def column(name, way, group, folder):
         return report
     print('Requests and captures per second use the same crawl interval. One host per site.')
     print('Calculated rates; copy times from crawl start until observed, not disk confirmations.')
-    print('Shipped pace (currently at most one request per second per fetcher per site). Crawl limit:', scenario.pages)
+    print('Shipped pace; no harness throttle. Requested captures:', scenario.pages)
     if scenario.question:
         print('Connections per question unavailable. Interface bytes include other traffic.')
     target = release(way, report)
@@ -258,7 +278,7 @@ def column(name, way, group, folder):
 
 
 def table(reports):
-    lines = ['Successful runs only: median / worst', f"{'':40}" + ''.join(f"{r['way']:>23}" for r in reports)]
+    lines = ['Calculated rates. Successful runs only: median / worst', f"{'':40}" + ''.join(f"{r['way']:>23}" for r in reports)]
     outcomes = []
     for report in reports:
         failures = sum('failure' in run for run in report['runs'])
@@ -272,6 +292,9 @@ def table(reports):
             value = f"{stats['median']:.5g} / {stats['worst']:.5g}" if stats else '—'
             row += f'{value:>23}'
         lines.append(row)
+    lines.extend(f"{r['way']}: {r['skipped']}" for r in reports if 'skipped' in r)
+    if reports[0]['question']:
+        lines.append('Connections per question unavailable. SQL workers are not connections.')
     return '\n'.join(lines)
 
 
