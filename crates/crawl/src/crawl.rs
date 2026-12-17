@@ -524,7 +524,36 @@ impl<L: Lookup, C: AddressCheck, S: StoreLock> Worker<'_, L, C, S> {
         } else {
             None
         };
-        let fetched = self.fetcher.fetch(&job.address).await;
+        let (mut page, signed, _) = self.visit(job, &site, Some(&pattern), keep).await?;
+        if let Some(mut signed) = signed {
+            let outcome = self
+                .archive(&Part::of(&page.capture.address)?, &mut signed, &mut page)
+                .await;
+            if let Some(indexing) = self.indexing {
+                indexing.submit(signed, self.logs);
+            }
+            page.capture.archive = outcome?;
+            log_archive(
+                self.logs,
+                self.store.with_state(|s, _, _| s.peer()),
+                &page.capture,
+            );
+        }
+        Ok(page)
+    }
+
+    async fn visit(
+        &mut self,
+        job: Job,
+        site: &str,
+        pattern: Option<&Pattern>,
+        keep: bool,
+    ) -> Result<(
+        ResultPage,
+        Option<SignedCapture>,
+        owc_fetcher::rate::Outcome,
+    )> {
+        let (fetched, feedback) = self.fetcher.measured(&job.address).await;
         let mut record = record_of(&fetched, &job);
         let parse_started = Instant::now();
         let Parsed::Rows(rows) = parse_page(
@@ -539,7 +568,7 @@ impl<L: Lookup, C: AddressCheck, S: StoreLock> Worker<'_, L, C, S> {
             unreachable!()
         };
         let mut line =
-            fetch_line(&job.crawl, &site, &fetched).millis("parse_ms", parse_started.elapsed());
+            fetch_line(&job.crawl, site, &fetched).millis("parse_ms", parse_started.elapsed());
         if rows.is_none() && page_readable(&record, fetched.document.as_deref()).is_some() {
             line = line.text("parse_error", "no links from document parser");
         }
@@ -558,32 +587,50 @@ impl<L: Lookup, C: AddressCheck, S: StoreLock> Worker<'_, L, C, S> {
             truncated: false,
             permission: None,
         };
-        let mut page = ResultPage::new(capture, &pattern, links.candidates())?;
-        if keep {
-            record.fetch_country = self.store.network().and_then(|network| network.country());
-            let mut signed = self
-                .store
-                .with_state(|s, _, _| s.prepare_bytes(record, fetched.body, fetched.document))?;
-            let outcome = self
-                .archive(&Part::of(&page.capture.address)?, &mut signed, &mut page)
-                .await;
-            if let Some(indexing) = self.indexing {
-                indexing.submit(signed, self.logs);
-            }
-            page.capture.archive = outcome?;
-            log_archive(
-                self.logs,
-                self.store.with_state(|s, _, _| s.peer()),
-                &page.capture,
-            );
-        }
-        Ok(page)
+        let page = ResultPage::filtered(capture, pattern, links.candidates())?;
+        let signed =
+            if keep {
+                record.fetch_country = self.store.network().and_then(|network| network.country());
+                Some(self.store.with_state(|s, _, _| {
+                    s.prepare_bytes(record, fetched.body, fetched.document)
+                })?)
+            } else {
+                None
+            };
+        Ok((page, signed, feedback))
     }
 }
 
 impl CrawlStore {
     pub fn indexing(&self) -> Option<Box<dyn Indexing>> {
         self.network.clone().map(|network| network.indexing())
+    }
+
+    pub async fn borrow<L: Lookup, C: AddressCheck>(
+        &self,
+        fetcher: &Fetcher<L, C>,
+        job: Job,
+        logs: &Logs,
+    ) -> Result<(ResultPage, SignedCapture, owc_fetcher::rate::Outcome)> {
+        ensure!(normal_form(&job.linked) == job.address);
+        let site = site(&job.address).context("no site")?;
+        let mut lock = SharedLock {
+            store: self,
+            active_id: None,
+        };
+        let (mut page, signed, feedback) = Worker {
+            fetcher,
+            store: &mut lock,
+            program: &self.program,
+            queue: None,
+            logs,
+            indexing: None,
+        }
+        .visit(job, &site, None, true)
+        .await?;
+        let signed = signed.context("missing signed capture")?;
+        page.capture.id = Some(signed.id());
+        Ok((page, signed, feedback))
     }
 
     pub async fn help<L: Lookup, C: AddressCheck>(
