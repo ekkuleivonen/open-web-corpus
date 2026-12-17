@@ -1082,6 +1082,15 @@ async fn two_named_holders_start_together_stop_and_share_both_sealed_files() -> 
 
 #[tokio::test]
 async fn a_named_holder_recovers_from_a_fellow_holder_after_the_writer_is_gone() -> Result<()> {
+    recover_from_holder(false).await
+}
+
+#[tokio::test]
+async fn a_running_holder_tells_the_others_about_a_newly_received_sealed_file() -> Result<()> {
+    recover_from_holder(true).await
+}
+
+async fn recover_from_holder(running: bool) -> Result<()> {
     let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
     let a = Peer::new(&net, &lookup).await;
@@ -1113,12 +1122,27 @@ async fn a_named_holder_recovers_from_a_fellow_holder_after_the_writer_is_gone()
             Ok::<_, anyhow::Error>(())
         }
     };
-    let (conn, mut rx) = a
-        .service
-        .begin(b.id().into(), &Session::Offer(site.into(), None))
-        .await?;
-    assert_eq!(rx.read_to_end(1).await?, [1]);
-    caught_up(first.clone()).await?;
+    let offer = async {
+        let (conn, mut rx) = a
+            .service
+            .begin(b.id().into(), &Session::Offer(site.into(), None))
+            .await?;
+        assert_eq!(rx.read_to_end(1).await?, [1]);
+        caught_up(first.clone()).await?;
+        Ok::<_, anyhow::Error>(conn)
+    };
+    if running {
+        let check = async {
+            let _conn = offer.await?;
+            caught_up(late.clone()).await
+        };
+        tokio::select! {
+            biased;
+            _ = b.service.keep.as_ref().unwrap().run(&b.service) => unreachable!(),
+            result = check => return result,
+        }
+    }
+    let conn = offer.await?;
     drop(conn);
     a.router.shutdown().await?;
     drop((a, source));

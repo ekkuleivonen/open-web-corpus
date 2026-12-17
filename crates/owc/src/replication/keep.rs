@@ -716,7 +716,7 @@ impl Replication {
             let name = site.to_owned();
             let holder = self.archive_writer()?;
             let sealed = header[0] != 0;
-            blocking(move || {
+            let kept = blocking(move || {
                 holder.with_store(|s| -> Result<bool> {
                     if sealed
                         && s.sealed_archives(&name)?
@@ -734,10 +734,12 @@ impl Replication {
                     Ok(true)
                 })
             })
-            .await??
-            .then(|| reservation.commit(length));
-            if sealed {
-                keep.changed.send_replace(());
+            .await??;
+            if kept {
+                reservation.commit(length);
+                if sealed {
+                    keep.changed(site);
+                }
             }
             open = (!sealed).then_some(file);
             ack.write_all(&header[1..]).await?;
