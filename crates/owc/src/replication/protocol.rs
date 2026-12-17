@@ -340,6 +340,9 @@ impl Replication {
     ) -> Result<Reply> {
         let id = peer.id;
         ensure!(!self.fleets.removed(id), "removed peer ID");
+        if matches!(request, Request::CanAnswer(_) | Request::Length(..)) {
+            ensure!(self.same_version(id), "peer on another version");
+        }
         let fleet = matches!(
             request,
             Request::CheckFleetUpdates(..) | Request::FleetUpdates(..)
@@ -436,6 +439,7 @@ impl Replication {
         timeout(HANDSHAKE, async {
             ensure!(!self.fleets.removed(peer.id), "removed peer ID");
             let id = peer.id;
+            ensure!(self.same_version(id), "peer on another version");
             let conn = match self.endpoint.connect(peer, ALPN).await {
                 Err(
                     error @ ConnectError::Connect {
@@ -583,6 +587,11 @@ impl Replication {
     }
 
     async fn reply(&self, peer: EndpointId, request: Request) -> Result<Reply> {
+        if matches!(request, Request::CanAnswer(_) | Request::Length(..))
+            && !self.same_version(peer)
+        {
+            return Ok(Reply::Refused);
+        }
         if self.keep.is_some()
             && !matches!(
                 request,
@@ -723,6 +732,10 @@ impl Replication {
         .await??;
         ensure!(!self.fleets.removed(conn.remote_id()), "removed peer ID");
         if self.keep.is_some() {
+            ensure!(
+                matches!(request, Session::Requests) || self.same_version(conn.remote_id()),
+                "peer on another version"
+            );
             ensure!(
                 matches!(
                     request,

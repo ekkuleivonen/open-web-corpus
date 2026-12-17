@@ -187,6 +187,10 @@ impl Keep {
         });
     }
 
+    pub(super) fn reconnected(&self) {
+        self.view.send_modify(|_| ());
+    }
+
     pub(super) fn changed(&self, site: &str) {
         self.changed.send_replace(());
         let _ = self.sealed.send(site.into());
@@ -247,7 +251,9 @@ impl Keep {
         let mut replies = stream::iter(self.holders(site))
             .filter(|id| {
                 futures::future::ready(
-                    *id != peer.endpoint.id() && only.is_none_or(|other| other == *id),
+                    *id != peer.endpoint.id()
+                        && peer.same_version(*id)
+                        && only.is_none_or(|other| other == *id),
                 )
             })
             .map(|id| async move {

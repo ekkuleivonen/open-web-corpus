@@ -968,11 +968,41 @@ async fn the_ranking_changes_on_arrival_expiry_and_return_but_not_before_expiry(
     let after = sites();
     assert!(before.iter().zip(&after).any(|(a, b)| a == b));
     assert!(before.iter().zip(&after).any(|(a, b)| a != b));
-    drop(service.current_reports(119));
+    let key = SecretKey::from_bytes(&[4; 32]);
+    let mut other = make(
+        &key,
+        &fleet,
+        106,
+        Contribution {
+            disk_bytes: Some(1),
+            ..Default::default()
+        },
+    );
+    other
+        .fields
+        .insert("software_version".into(), "other".into());
+    other.signature = key.sign(&message(
+        &other.author,
+        other.counter,
+        other.published,
+        &other.contribution,
+        &other.usage,
+        &other.fields,
+    ));
+    service.receive_reports(key.public(), vec![other], false, 106)?;
     assert_eq!(sites(), after);
-    drop(service.current_reports(120));
+    assert!(!service.same_version(key.public()));
+    report(4, 107, 107)?;
+    assert!(service.same_version(key.public()));
+    assert_eq!(sites(), after);
+    for n in 1..=3 {
+        report(n, 110, 110)?;
+    }
+    drop(service.current_reports(126));
+    assert_eq!(sites(), after);
+    drop(service.current_reports(127));
     assert_eq!(sites(), before);
-    report(4, 121, 121)?;
+    report(4, 128, 128)?;
     assert_eq!(sites(), after);
     Ok(())
 }

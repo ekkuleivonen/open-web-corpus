@@ -98,6 +98,12 @@ impl Signed {
         }
     }
 
+    fn same_version(&self) -> bool {
+        self.fields
+            .get("software_version")
+            .is_some_and(|v| v == env!("CARGO_PKG_VERSION"))
+    }
+
     fn fresh(&self, at: u64, stay_up: u64) -> bool {
         at.checked_sub(self.published)
             .is_some_and(|age| age < stay_up)
@@ -195,18 +201,23 @@ impl Replication {
         reports
     }
 
+    pub(super) fn same_version(&self, peer: EndpointId) -> bool {
+        self.keep.is_none()
+            || self
+                .contribution_reports
+                .lock()
+                .unwrap()
+                .latest
+                .get(&peer)
+                .is_none_or(Signed::same_version)
+    }
+
     fn refresh_holders(&self, reports: &Reports) {
         if let Some(keep) = &self.keep {
             keep.refresh(
                 reports
                     .latest
                     .iter()
-                    .filter(|(_, report)| {
-                        report
-                            .fields
-                            .get("software_version")
-                            .is_some_and(|v| v == env!("CARGO_PKG_VERSION"))
-                    })
                     .filter_map(|(id, report)| {
                         let weight = report.contribution.disk_bytes?;
                         (weight > 0).then(|| owc_ranking::Peer {
@@ -398,6 +409,7 @@ impl Replication {
         }
         ensure!(self.report_neighbour(peer));
         let mut progress = false;
+        let mut upgraded = false;
         let mut reports = self.current_reports(at);
         for report in verified {
             let id = report.author.peer;
@@ -408,6 +420,7 @@ impl Replication {
                 if old.counter >= report.counter || old.author != report.author {
                     continue;
                 }
+                upgraded |= !old.same_version() && report.same_version();
             } else if reports.latest.len()
                 >= LIMIT - usize::from(!reports.latest.contains_key(&self.endpoint.id()))
             {
@@ -431,6 +444,9 @@ impl Replication {
         }
         if progress {
             self.refresh_holders(&reports);
+            if upgraded && let Some(keep) = &self.keep {
+                keep.reconnected();
+            }
             self.board_changed.notify_one();
         }
         Ok(more && progress && reports.latest.len() < LIMIT)
