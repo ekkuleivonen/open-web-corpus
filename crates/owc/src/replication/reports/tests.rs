@@ -623,15 +623,12 @@ async fn a_peer_report_reaches_a_neighbour_without_an_exchange_or_a_claim_of_agr
     let run = |peer: Arc<Discovery>| {
         tokio::spawn(async move { peer.exchange(peer.replication.dir()).await.unwrap() })
     };
-    let tasks = [run(a.clone()), run(b.clone())];
     let sender = &a.replication;
     let reader = &b.replication;
-    wait(|| {
-        sender.report_neighbour(reader.endpoint.id())
-            && reader.report_neighbour(sender.endpoint.id())
-    })
-    .await;
+    let first_task = run(a.clone());
     sender.publish(now(), Contribution::default(), Usage::default());
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let tasks = [first_task, run(b.clone())];
     wait(|| reader.network_view().reports.len() == 1).await;
     assert!(reader.network_view().catching_up);
     assert_eq!(

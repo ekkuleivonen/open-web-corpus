@@ -191,6 +191,12 @@ impl Replication {
         reports
     }
 
+    fn matches_neighbour(&self, reports: &Reports) -> bool {
+        reports.last_match.is_some_and(|(peer, _, digest)| {
+            self.report_neighbour(peer) && reports.digest() == digest
+        })
+    }
+
     pub(crate) fn network_view(&self) -> NetworkView {
         let neighbours = !self.fleets.removed(self.endpoint.id())
             && self
@@ -205,10 +211,7 @@ impl Replication {
             neighbours,
             last_board_match: reports.last_match.map(|(_, at, _)| at),
             catching_up: reports.latest.len() == LIMIT
-                || neighbours
-                    && !reports.last_match.is_some_and(|(peer, _, digest)| {
-                        self.report_neighbour(peer) && reports.digest() == digest
-                    }),
+                || neighbours && !self.matches_neighbour(&reports),
             reports: reports
                 .latest
                 .values()
@@ -277,6 +280,7 @@ impl Replication {
             reports.counter = counter;
             reports.latest.insert(self.endpoint.id(), signed);
             self.peer_report_posted.notify_one();
+            self.board_changed.notify_one();
         }
     }
 
@@ -391,6 +395,9 @@ impl Replication {
             reports.latest.insert(id, report);
             progress = true;
         }
+        if progress {
+            self.board_changed.notify_one();
+        }
         Ok(more && progress && reports.latest.len() < LIMIT)
     }
 
@@ -456,6 +463,17 @@ impl Replication {
         Ok(more)
     }
 
+    async fn confirm_board(&self) {
+        loop {
+            self.board_changed.notified().await;
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            let reports = self.current_reports(self.report_time());
+            if !self.matches_neighbour(&reports) {
+                self.compare_board_now.notify_one();
+            }
+        }
+    }
+
     async fn compare_boards(self: &Arc<Self>) {
         let mut interval = tokio::time::interval(COMPARISON);
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -469,8 +487,7 @@ impl Replication {
                 _ = updates.changed() => None,
                 Some((peer, more)) = requests.next() => {
                     let pending = comparing.remove(&peer).unwrap_or(false);
-                    let more: bool = more;
-                    if !pending && !more {
+                    if !(pending || more) {
                         continue;
                     }
                     Some(peer)
@@ -506,7 +523,11 @@ impl Discovery {
         self.replication
             .publish(self.replication.report_time(), self.contribution(), usage);
         async {
-            tokio::join!(self.renew_reports(), self.replication.compare_boards());
+            tokio::join!(
+                self.renew_reports(),
+                self.replication.compare_boards(),
+                self.replication.confirm_board()
+            );
         }
     }
 

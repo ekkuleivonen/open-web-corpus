@@ -431,7 +431,7 @@ impl Discovery {
                     }
                     continue;
                 }
-                _ = self.replication.peer_report_posted.notified() => {
+                _ = self.replication.peer_report_posted.notified(), if events.is_joined() => {
                     if let Some(report) = self.replication.own_peer_report() {
                         events.broadcast(report.into()).await?;
                     }
@@ -457,6 +457,7 @@ impl Discovery {
                                 task.abort();
                             }
                             self.neighbours().direct.remove(&id);
+                            self.replication.board_changed.notify_one();
                             self.replication.changed.notify_one();
                             self.refresh_contacts(dir).await;
                             continue;
