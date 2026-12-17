@@ -43,7 +43,26 @@ fn condition(expr: &Expr) -> Option<Sites> {
     }
 }
 
-pub(super) fn sites(plan: &LogicalPlan, views: &[LogicalPlan]) -> Option<Sites> {
+impl super::Question {
+    pub async fn sites(&self) -> Option<Sites> {
+        if super::has_subquery(&self.original) {
+            return None;
+        }
+        if let Some(names) = sites(&self.original, &[]) {
+            return Some(names);
+        }
+        let mut views = Vec::new();
+        for (name, _) in crate::VIEWS {
+            let table = self.context.table_provider(*name).await.ok()?;
+            if let Some(view) = table.get_logical_plan() {
+                views.push(view.into_owned());
+            }
+        }
+        sites(&self.original, &views).or_else(|| sites(&self.plan, &[]))
+    }
+}
+
+fn sites(plan: &LogicalPlan, views: &[LogicalPlan]) -> Option<Sites> {
     if let LogicalPlan::Filter(f) = plan
         && (fragment::same_site(&f.input)
             || matches!(&*f.input, LogicalPlan::SubqueryAlias(a) if views.contains(&a.input)))
@@ -108,7 +127,7 @@ async fn names_the_sites_needed_by_every_input_or_declines_the_question() {
             .await
             .unwrap();
         assert_eq!(
-            q.sites().cloned().unwrap_or_default(),
+            q.sites().await.unwrap_or_default(),
             expected.into_iter().map(String::from).collect::<Sites>(),
             "{sql}"
         );

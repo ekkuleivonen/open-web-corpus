@@ -29,8 +29,7 @@ pub const MAX_INPUTS: usize = 32;
 
 pub struct Question {
     pub reads_collection: bool,
-    site: Option<String>,
-    sites: Option<std::collections::BTreeSet<String>>,
+    original: LogicalPlan,
     plan: LogicalPlan,
     context: SessionContext,
 }
@@ -49,32 +48,9 @@ pub async fn question(sql: &str, limits: QueryLimits) -> Result<Question, String
         .state()
         .optimize(frame.logical_plan())
         .map_err(|e| limits.said(&e))?;
-    let site = if reads_collection && !scans_collection(&plan) {
-        site(frame.logical_plan())
-    } else {
-        site(&plan)
-    };
-    let sites = if has_subquery(frame.logical_plan()) {
-        None
-    } else if let Some(sites) = sites::sites(frame.logical_plan(), &[]) {
-        Some(sites)
-    } else {
-        let mut views = Vec::new();
-        for (name, _) in super::VIEWS {
-            let table = context
-                .table_provider(*name)
-                .await
-                .map_err(|e| limits.said(&e))?;
-            if let Some(view) = table.get_logical_plan() {
-                views.push(view.into_owned());
-            }
-        }
-        sites::sites(frame.logical_plan(), &views).or_else(|| sites::sites(&plan, &[]))
-    };
     Ok(Question {
         reads_collection,
-        sites,
-        site,
+        original: frame.into_unoptimized_plan(),
         plan,
         context,
     })
@@ -247,20 +223,18 @@ fn has_subquery(plan: &LogicalPlan) -> bool {
     .unwrap_or(true)
 }
 
-fn site(plan: &LogicalPlan) -> Option<String> {
-    if has_subquery(plan) {
-        None
-    } else {
-        restriction(plan)
-    }
-}
-
 impl Question {
-    pub fn sites(&self) -> Option<&std::collections::BTreeSet<String>> {
-        self.sites.as_ref()
-    }
     pub fn site(&self) -> Option<String> {
-        self.site.clone()
+        let plan = if self.reads_collection && !self.needs_rows() {
+            &self.original
+        } else {
+            &self.plan
+        };
+        if has_subquery(plan) {
+            None
+        } else {
+            restriction(plan)
+        }
     }
 
     pub fn needs_rows(&self) -> bool {

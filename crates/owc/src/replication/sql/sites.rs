@@ -94,6 +94,7 @@ impl Replication {
             .map_err(anyhow::Error::msg)?;
         let sites = question
             .sites()
+            .await
             .filter(|s| !s.is_empty())
             .context("this build only answers questions that name a site or an address")?;
         ensure!(
@@ -103,7 +104,7 @@ impl Replication {
         let own = self.endpoint.id();
         let keep = self.keep.as_ref().unwrap();
         let mut candidates = BTreeMap::<_, Vec<_>>::new();
-        for site in sites {
+        for site in &sites {
             for id in keep.holders(site).difference(&report.unavailable).copied() {
                 candidates.entry(id).or_default().push(site.clone());
             }
