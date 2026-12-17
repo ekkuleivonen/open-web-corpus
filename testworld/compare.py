@@ -199,6 +199,7 @@ def join(world, result, records, traffic):
         if pending:
             time.sleep(0.5)
     result['metrics']['join_known_seconds'] = time.monotonic() - started
+    movement(world, result, 'join', records, traffic)
     if result['holders']:
         holders = world.predict(result['peers'], result['holders'])
         result['holders_after_join'] = holders
@@ -209,11 +210,11 @@ def join(world, result, records, traffic):
             if records.keys() == copies.keys() and all(world.kept(r, holders) for r in copies.values()):
                 break
             if time.monotonic() >= deadline:
-                movement(world, result, 'join', records, traffic)
+                movement(world, result, 'join_holders', records, traffic)
                 raise TimeoutError('Not all captures reached the predicted holders after the join')
             time.sleep(0.5)
         result['metrics']['join_holders_observed_seconds'] = time.monotonic() - started
-    movement(world, result, 'join', records, traffic)
+        movement(world, result, 'join_holders', records, traffic)
 
 
 def trial(world, way, result):
@@ -299,7 +300,9 @@ def column(name, scenario, way, folder, dry):
     print('Requests and captures per second use the same crawl interval. One host per site.')
     print('Calculated rates; copy times from crawl start until observed, not disk confirmations.')
     print('No harness throttle. Requested captures:', scenario.pages)
-    if way != 'holders':
+    if way == 'holders':
+        print('Site limit: the keeper paces requests across fetchers, at least one second apart.')
+    else:
         print('Site limit: each fetcher waits at least a second between requests to a site.')
     if scenario.question:
         print('Connections per question unavailable. Interface bytes include other traffic.')

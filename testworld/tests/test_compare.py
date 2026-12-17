@@ -235,3 +235,18 @@ class Comparison(unittest.TestCase):
         with patch.object(world, 'owc', return_value='crawl 1 of http://*.test/*: capped, 2 pages captured\n'):
             with self.assertRaisesRegex(ValueError, 'Expected wants'):
                 world.collect([], 2)
+
+    def test_join_has_the_same_first_checkpoint_before_waiting_for_new_holders(self):
+        from unittest.mock import Mock, patch
+        from testworld.compare import join
+
+        world = Mock(peers=['a', 'b'], newcomer='b', weights={'a': 1, 'b': 2})
+        world.status_of.return_value = {'fleetIds': {'key'}}
+        world.predict.return_value = {'site': ['b', 'a']}
+        world.copies.return_value = {'capture': {'peers': ['a', 'b']}}
+        result = {'metrics': {}, 'peers': {'a': 'other', 'b': 'key'}, 'holders': {'site': ['a']}}
+        with patch('testworld.compare.movement') as movement:
+            join(world, result, {'capture': {'peers': ['a']}}, {})
+            self.assertEqual([c.args[2] for c in movement.call_args_list], ['join', 'join_holders'])
+        self.assertEqual(result['holders_after_join'], {'site': ['b', 'a']})
+        self.assertLessEqual(result['metrics']['join_known_seconds'], result['metrics']['join_holders_observed_seconds'])
