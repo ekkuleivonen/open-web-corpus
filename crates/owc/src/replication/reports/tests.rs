@@ -626,3 +626,37 @@ async fn one_exchange_fills_several_batches_from_the_same_neighbour() -> Result<
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn a_peer_report_reaches_a_neighbour_without_an_exchange_or_a_claim_of_agreement()
+-> Result<()> {
+    let first = tempfile::tempdir()?;
+    let second = tempfile::tempdir()?;
+    let a = peer(first.path(), Network::new(None).unwrap()).await;
+    let b = peer(second.path(), Network::join(&a.invite()).unwrap().network).await;
+    let run = |peer: Arc<Discovery>| {
+        tokio::spawn(async move { peer.exchange(peer.replication.dir()).await.unwrap() })
+    };
+    let tasks = [run(a.clone()), run(b.clone())];
+    let sender = &a.replication;
+    let reader = &b.replication;
+    wait(|| {
+        sender.report_neighbour(reader.endpoint.id())
+            && reader.report_neighbour(sender.endpoint.id())
+    })
+    .await;
+    sender.publish(now(), Contribution::default(), Usage::default());
+    wait(|| reader.network_view().reports.len() == 1).await;
+    assert!(reader.network_view().catching_up);
+    assert_eq!(
+        reader
+            .requests
+            .report_bytes
+            .load(super::super::Ordering::Relaxed),
+        0
+    );
+    for task in tasks {
+        task.abort();
+    }
+    Ok(())
+}

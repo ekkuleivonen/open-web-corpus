@@ -409,6 +409,7 @@ impl Discovery {
             self.gossip.subscribe(topic, bootstrap.clone()).await
         };
         let mut events = subscribe().await?;
+        anyhow::ensure!(events.max_content_size() >= replication::reports::MAX_REPORT);
         let mut deliveries = tokio::task::JoinSet::new();
         let mut sharing = BTreeMap::<_, tokio::task::AbortHandle>::new();
         let countries = endpoint.watch_addr().stream().then(|addr| async move {
@@ -434,6 +435,12 @@ impl Discovery {
                             tokio::time::sleep(Duration::from_secs(1)).await;
                             replication.share_fleets(id).await;
                         });
+                    }
+                    continue;
+                }
+                _ = self.replication.peer_report_posted.notified() => {
+                    if let Some(report) = self.replication.own_peer_report() {
+                        events.broadcast(report.into()).await?;
                     }
                     continue;
                 }
@@ -466,6 +473,10 @@ impl Discovery {
                         Event::Received(msg) => {
                             let id = msg.delivered_from;
                             if fleets.removed(id) {
+                                continue;
+                            }
+                            if matches!(msg.scope, DeliveryScope::Swarm(_)) {
+                                let _ = self.replication.receive_peer_report(id, &msg.content);
                                 continue;
                             }
                             let first = self.neighbours().receive(id, msg.scope, &msg.content, Instant::now());

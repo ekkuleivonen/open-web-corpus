@@ -23,7 +23,7 @@ const EXCHANGE: u64 = 5 * 60;
 const LIMIT: usize = 1024;
 const BATCH: usize = 32;
 const MAX_BATCHES: usize = 4;
-const MAX_REPORT: usize = 2048;
+pub(crate) const MAX_REPORT: usize = 2048;
 const MAX_BYTES: u64 = (1 << 53) - 1;
 const MAX_CORES: u64 = 8192;
 
@@ -212,7 +212,21 @@ impl Replication {
             self.current_reports(at)
                 .latest
                 .insert(self.endpoint.id(), signed);
+            self.peer_report_posted.notify_one();
         }
+    }
+
+    pub(crate) fn own_peer_report(&self) -> Option<Vec<u8>> {
+        let reports = self.current_reports(self.report_time());
+        serde_json::to_vec(reports.latest.get(&self.endpoint.id())?).ok()
+    }
+
+    pub(crate) fn receive_peer_report(&self, peer: EndpointId, bytes: &[u8]) -> Result<()> {
+        ensure!(bytes.len() <= MAX_REPORT);
+        let report: Signed = serde_json::from_slice(bytes)?;
+        ensure!(serde_json::to_vec(&report)? == bytes);
+        self.keep_reports(peer, vec![report], None, self.report_time())?;
+        Ok(())
     }
 
     pub(super) fn report_neighbour(&self, peer: EndpointId) -> bool {
@@ -258,6 +272,17 @@ impl Replication {
         more: bool,
         at: u64,
     ) -> Result<bool> {
+        self.keep_reports(peer, batch, Some(more), at)
+    }
+
+    fn keep_reports(
+        &self,
+        peer: EndpointId,
+        batch: Vec<Signed>,
+        exchange: Option<bool>,
+        at: u64,
+    ) -> Result<bool> {
+        let more = exchange.unwrap_or(false);
         ensure!(batch.len() <= BATCH && self.report_neighbour(peer));
         let mut complete = !more;
         let network = self.fleets.own.binding.network_id;
@@ -306,7 +331,9 @@ impl Replication {
             reports.latest.insert(id, report);
             progress = true;
         }
-        reports.caught_up = complete;
+        if exchange.is_some() {
+            reports.caught_up = complete;
+        }
         Ok(more && progress && reports.latest.len() < LIMIT)
     }
 

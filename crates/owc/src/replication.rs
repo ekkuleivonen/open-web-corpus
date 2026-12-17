@@ -89,6 +89,7 @@ pub(crate) struct Replication {
     requests: protocol::Requests,
     contribution_reports: Mutex<reports::Reports>,
     pub(crate) reconnected: Notify,
+    pub(crate) peer_report_posted: Notify,
     pub active_crawls: management::ActiveCrawls,
     pub limits_changed: Notify,
     inspections: Arc<Semaphore>,
@@ -175,6 +176,7 @@ impl Replication {
             dir: dir.to_owned(),
             contribution_reports: Mutex::default(),
             reconnected: Notify::new(),
+            peer_report_posted: Notify::new(),
             requests: protocol::Requests::new(
                 &endpoint,
                 fleets.clone(),
