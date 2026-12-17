@@ -30,19 +30,22 @@ class Comparison(unittest.TestCase):
         records = by_capture({'a': {'1': 'url'}, 'b': {'2': 'url'}, 'c': {'3': 'url'}})
         self.assertEqual([len(r['peers']) for r in records.values()], [1, 1, 1])
 
-    def test_unbuilt_work_cannot_fall_through_to_main_or_local_sql(self):
-        from testworld.comparison import SCENARIOS, unavailable
-
+    def test_predict_uses_the_agreed_storage_weights_and_preserves_keeper_order(self):
+        import json
         from unittest.mock import patch
+        from testworld.comparison import ComparisonWorld, SCENARIOS
 
-        with patch('testworld.comparison.frontier', return_value=False):
-            for name in ('fetch', 'change', 'cross'):
-                self.assertTrue(unavailable(SCENARIOS[name], 'holders'))
-                self.assertIsNone(unavailable(SCENARIOS[name], 'main'))
-        with patch('testworld.comparison.frontier', return_value=True):
-            for name in ('fetch', 'cross'):
-                self.assertIsNone(unavailable(SCENARIOS[name], 'holders'))
-        self.assertIsNone(unavailable(SCENARIOS['keep'], 'holders'))
+        world = ComparisonWorld(SCENARIOS['keep'], 'test', '/tmp/owc')
+        world.name = 'test'
+        ids = dict(zip(world.peers, 'abcd'))
+        rows = [{'peerId': key, 'storageOffered': weight} for key, weight in zip('abcd', [1, 2, 3, 4])]
+        with patch.object(world, 'owc', return_value=json.dumps({'board': rows})), patch(
+                'testworld.comparison.run', return_value='nanoseconds 3\nsample.test d b a\n') as ranking:
+            self.assertEqual(world.predict(ids, ['sample.test']), {'sample.test': [world.peers[i] for i in (3, 1, 0)]})
+            self.assertEqual(ranking.call_args.kwargs['input'], 'peer a 1\npeer b 2\npeer c 3\npeer d 4\nkey sample.test\ntake 3\n')
+            ranking.return_value = 'nanoseconds 3\nsample.test d b b\n'
+            with self.assertRaisesRegex(ValueError, 'ranking'):
+                world.predict(ids, ['sample.test'])
 
     def test_worst_is_lowest_rate_but_longest_wait_and_failure_is_not_zero(self):
         from testworld.compare import summary
@@ -192,18 +195,18 @@ class Comparison(unittest.TestCase):
         self.assertGreater(result['metrics']['captures_per_second'], 0)
 
     def test_remote_questions_use_neither_the_writer_nor_a_holder(self):
-        from testworld.comparison import ComparisonWorld, unavailable
+        from testworld.comparison import ComparisonWorld
         from testworld.compare import reduced
 
         for name in ('count', 'history', 'live', 'join', 'down'):
             scenario = reduced(name)
-            self.assertIsNone(unavailable(scenario, 'holders'))
             world = ComparisonWorld(scenario, 'test', '/tmp/owc')
             holders = world.others[:3]
             self.assertEqual(len(holders), 3)
             self.assertNotIn(world.reader({'sample.test': holders}), [world.writer, *holders])
+            self.assertEqual(world.reader({'sample.test': world.others[-3:]}), world.others[0])
             with self.assertRaisesRegex(ValueError, 'asking peer'):
-                world.reader({'sample.test': world.others[-3:]})
+                world.reader({'sample.test': world.others})
 
     def test_an_ordinary_local_count_cannot_pass_as_a_holder_answer(self):
         from unittest.mock import Mock
@@ -232,3 +235,18 @@ class Comparison(unittest.TestCase):
         with patch.object(world, 'owc', return_value='crawl 1 of http://*.test/*: capped, 2 pages captured\n'):
             with self.assertRaisesRegex(ValueError, 'Expected wants'):
                 world.collect([], 2)
+
+    def test_join_has_the_same_first_checkpoint_before_waiting_for_new_holders(self):
+        from unittest.mock import Mock, patch
+        from testworld.compare import join
+
+        world = Mock(peers=['a', 'b'], newcomer='b', weights={'a': 1, 'b': 2})
+        world.status_of.return_value = {'fleetIds': {'key'}}
+        world.predict.return_value = {'site': ['b', 'a']}
+        world.copies.return_value = {'capture': {'peers': ['a', 'b']}}
+        result = {'metrics': {}, 'peers': {'a': 'other', 'b': 'key'}, 'holders': {'site': ['a']}}
+        with patch('testworld.compare.movement') as movement:
+            join(world, result, {'capture': {'peers': ['a']}}, {})
+            self.assertEqual([c.args[2] for c in movement.call_args_list], ['join', 'join_holders'])
+        self.assertEqual(result['holders_after_join'], {'site': ['b', 'a']})
+        self.assertLessEqual(result['metrics']['join_known_seconds'], result['metrics']['join_holders_observed_seconds'])

@@ -40,24 +40,6 @@ SCENARIOS = {
 }
 
 
-def frontier():
-    path = 'crates/crawl/src/frontier.rs'
-    ref = os.getenv('OWC_REF')
-    if ref:
-        return bool(run('git', 'ls-tree', '--name-only', ref, '--', path).strip())
-    return (ROOT / path).is_file()
-
-
-def unavailable(scenario, way):
-    if way == 'holders':
-        if scenario.load == 'cross' and not frontier():
-            return 'The frontier cannot yet pass a link to another site’s keeper.'
-        if scenario.load == 'fetch' and not frontier():
-            return 'Other peers fetching for the writer is not built yet.'
-        if scenario.network == 'join':
-            return 'The ranking cannot yet reassign a site when a peer joins or leaves.'
-
-
 def release(way, report):
     check_docker()
     build_image()
@@ -73,11 +55,14 @@ def release(way, report):
             archive = Path(source) / 'source.tar'
             run('git', 'archive', '-o', archive, revision)
             run('tar', '-xf', archive, '-C', source)
-            run('cargo', 'build', '--release', '--locked', '--bin', 'owc', '--target-dir', target,
+            ranking = [] if way == 'origin-main' else ['--bin', 'owc-ranking']
+            run('cargo', 'build', '--release', '--locked', '--bin', 'owc', *ranking, '--target-dir', target,
                 cwd=source, shown=True)
         binary = target / revision / 'owc'
         binary.parent.mkdir(exist_ok=True)
         shutil.copy2(target / 'release' / 'owc', binary)
+        if ranking:
+            shutil.copy2(target / 'release' / 'owc-ranking', binary.with_name('owc-ranking'))
     elif binary:
         binary = Path(binary).resolve(strict=True)
         if not binary.is_file() or 'debug' in binary.parts:
@@ -129,6 +114,10 @@ class ComparisonWorld(World):
             service = services[peer]
             service['environment'] = {'PATH': '/target/release:/usr/bin:/bin'}
             service['volumes'] = [mount(target)]
+            if peer == self.writer and target != TARGET_VOLUME:
+                ranking = Path(target).with_name('owc-ranking')
+                if ranking.is_file():
+                    service['volumes'].append(f'{ranking}:/target/release/owc-ranking:ro')
             service['volumes'].append(f'{ROOT}/testworld/copies.py:/opt/copies.py:ro')
             service['mem_limit'] = '3g'
             if self.scenario.network == 'unequal':
@@ -173,31 +162,53 @@ class ComparisonWorld(World):
                                                   f'{DATA}/network.json'))['peer'])
 
     def placement(self, way, ids, pages):
-        holders = {}
-        self.wants = way == 'holders' and frontier()
-        if way == 'holders':
-            peers = self.others or [self.writer]
-            sites = sorted({urlsplit(url).hostname for url in pages})
-            for i, site in enumerate(sites):
-                start = i % len(peers)
-                holders[site] = (peers[start:] + peers[:start])[:3]
-            pieces = {site: [ids[p] for p in peers] for site, peers in holders.items()}
-            self.each(lambda p: self.write(p, f'{DATA}/holders.json', json.dumps(pieces)))
+        self.wants = way == 'holders'
+        if self.wants:
+            self.each(lambda p: self.write(p, f'{DATA}/ranking', ''))
         self.start()
         status = self.status_of(self.writer)
         if status['protection']['copies'] != 3 or status['protection']['max_age_seconds'] != 8:
             raise ValueError('Expected three copies and an eight-second sealing age')
-        if (status['archives'] is None) != bool(holders):
+        if (status['archives'] is None) != self.wants:
             raise ValueError('The peer did not start with the requested placement')
+        if not self.wants:
+            return {}
+        active = {p: key for p, key in ids.items() if p != self.newcomer}
+        return self.predict(active, {urlsplit(url).hostname for url in pages})
+
+    def predict(self, ids, sites):
+        def weights(peer):
+            rows = json.loads(self.owc(peer, 'board', '--json'))['board']
+            return {r['peerId']: r['storageOffered'] for r in rows}
+
+        names = {key: peer for peer, key in ids.items()}
+        deadline = time.monotonic() + 90
+        with ThreadPoolExecutor(6) as pool:
+            while True:
+                boards = list(pool.map(weights, ids))
+                board = boards[0]
+                if board.keys() == names.keys() and all(b == board for b in boards):
+                    break
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(f'Expected matching weights for {len(ids)} peers, board sizes: {[len(b) for b in boards]}')
+                time.sleep(0.5)
+        self.weights = {names[key]: weight for key, weight in board.items()}
+        lines = [f'peer {key} {weight}' for key, weight in board.items()]
+        lines.extend(f'key {site}' for site in sorted(sites))
+        output = run('docker', 'exec', '-i', self.container(self.writer), '/target/release/owc-ranking',
+                     input='\n'.join(lines) + '\ntake 3\n')
+        holders = {site: [names[key] for key in keys] for site, *keys in (line.split() for line in output.splitlines()[1:])}
+        if holders.keys() != set(sites) or any(len(set(group)) != min(3, len(ids)) for group in holders.values()):
+            raise ValueError('The ranking did not name the expected number of holders for each site')
         return holders
 
     def reader(self, holders):
         if not self.others:
             return self.writer
-        peer = self.others[-1]
-        if any(peer in peers for peers in holders.values()):
-            raise ValueError('The asking peer is a holder')
-        return peer
+        for peer in reversed(self.others):
+            if not any(peer in group for group in holders.values()):
+                return peer
+        raise ValueError('No asking peer outside the holders and crawl starter')
 
     def kept(self, record, holders):
         if not holders:
