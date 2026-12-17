@@ -7,7 +7,7 @@ use url::Url;
 
 pub struct Frontier {
     db: Mutex<Connection>,
-    pub turn: tokio::sync::Mutex<()>,
+    changed: tokio::sync::watch::Sender<()>,
 }
 
 pub struct Want {
@@ -39,7 +39,7 @@ impl Frontier {
             CREATE INDEX wanted ON interests(address);")?;
         Ok(Arc::new(Self {
             db: Mutex::new(db),
-            turn: Default::default(),
+            changed: tokio::sync::watch::Sender::new(()),
         }))
     }
 
@@ -78,12 +78,26 @@ fn add(db: &Connection, id: i64, linked: &Url, follows: Option<[u8; 32]>) -> Res
 }
 
 impl Want {
+    pub fn changes(&self) -> tokio::sync::watch::Receiver<()> {
+        self.frontier.changed.subscribe()
+    }
+
+    pub fn waiting(&self) -> Result<bool> {
+        Ok(self.frontier.db.lock().unwrap().query_row(
+            "SELECT EXISTS(SELECT 1 FROM interests WHERE want=? AND done=0)",
+            [self.id],
+            |row| row.get(0),
+        )?)
+    }
+
     pub fn next_address(&self) -> Result<Option<Address>> {
         let db = self.frontier.db.lock().unwrap();
         let row = db
             .query_row(
                 "SELECT address,linked,follows,result FROM interests JOIN pages USING(address)
-            WHERE want=? AND done=0 ORDER BY interests.rowid LIMIT 1",
+            WHERE want=? AND done=0 AND NOT EXISTS (
+                SELECT 1 FROM interests busy WHERE busy.address=pages.address AND busy.done IS NULL
+            ) ORDER BY interests.rowid LIMIT 1",
                 [self.id],
                 |row| {
                     Ok((
@@ -96,6 +110,10 @@ impl Want {
             )
             .optional()?;
         row.map(|(url, linked, follows, result)| {
+            db.execute(
+                "UPDATE interests SET done=NULL WHERE want=? AND address=?",
+                params![self.id, url],
+            )?;
             Ok(Address {
                 url: url.parse()?,
                 linked: linked.parse()?,
@@ -112,7 +130,7 @@ impl Want {
         let url = &page.capture.address;
         ensure!(
             tx.execute(
-                "UPDATE interests SET done=1 WHERE want=? AND address=? AND done=0",
+                "UPDATE interests SET done=1 WHERE want=? AND address=? AND done IS NULL",
                 params![self.id, url.as_str()]
             )? == 1
         );
@@ -162,6 +180,7 @@ impl Want {
         })?;
         drop(known);
         tx.commit()?;
+        self.frontier.changed.send_replace(());
         Ok(handoffs)
     }
 }
@@ -170,6 +189,7 @@ impl Drop for Want {
     fn drop(&mut self) {
         let db = self.frontier.db.lock().unwrap();
         let _ = db.execute("DELETE FROM interests WHERE want=?", [self.id]);
+        self.frontier.changed.send_replace(());
         let _ = db.execute(
             "DELETE FROM pages WHERE NOT EXISTS(
                 SELECT 1 FROM interests WHERE interests.address=pages.address)",
@@ -197,6 +217,8 @@ mod tests {
         let mut first = frontier.register(&request)?;
         let mut other = frontier.register(&request)?;
         let start = first.next_address()?.unwrap().url;
+        assert!(other.next_address()?.is_none());
+        assert!(other.waiting()?);
         let report = report(start);
         let page = ResultPage::new(
             report,
