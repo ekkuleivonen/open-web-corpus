@@ -98,7 +98,7 @@ make world-compare SCENARIO=count WAY=main WORLD=evening OWC_BIN=/absolute/path/
 
 For the last two columns you can supply a **trusted Linux release executable** with `OWC_BIN`. The report records its SHA-256; it cannot tell how an arbitrary binary was compiled. In `all`, the two integration columns must have the same digest. Use the same Cargo release settings for the baseline and the integration build.
 
-Use `make world-compare SCENARIO=all DRY=1 WORLD=evening` to check every scenario without starting a large world. `DRY=1` always runs `origin-main` and `main` once each, overriding `WAY`. It uses at most four peers (five for `change`), 12 pages for `big` and `fetch`, 10 for `small` and `live`, and eight for `join`. These are checks of the setup, not comparison results. Dry trials record each peer container’s peak memory in bytes where cgroup v2 exposes it. This includes the tools running inside that container.
+Use `make world-compare SCENARIO=all DRY=1 WORLD=evening` to check every scenario without starting a large world. By default `DRY=1` runs `origin-main` and `main` once each. Set `WAY` explicitly to select another column or all three. `make world-compare SCENARIO=questions DRY=1 WAY=all WORLD=evening` checks just the five questions from a separate reader. Reduced runs use at most four peers (five for `change` and remote questions), 12 pages for `big` and `fetch`, 10 for `small` and `live`, and eight for `join`. These are checks of the setup, not comparison results. Dry trials record each peer container’s peak memory in bytes where cgroup v2 exposes it. This includes the tools running inside that container.
 
 `SCENARIO=all` without `DRY=1` runs full sizes, **including 50 peers**. Check available memory first. Failed trials stay in the report, and the command finishes the remaining scenarios before returning a failure. Trial wall time includes starting and removing the world, unlike the crawl and question times.
 
@@ -109,18 +109,19 @@ Docker containers do not inherit the build’s memory limit. On a systemd Docker
 | `SCENARIO` | Peers | Work |
 |---|---:|---|
 | `alone` | 1 | Collect six pages and count locally. No three-copy time. |
-| `keep`, `count` | 4 | Collect six pages. `count` also asks for the site’s count from another peer. |
-| `history` | 4 | Three visits to one saved page. Ask for its history from behind a home router. Three peers have separate closed routers. |
+| `keep` | 4 | Collect six pages. |
+| `count` | 5 | Collect six pages and ask for the site’s count from another peer. |
+| `history` | 5 | Three visits to one saved page. Ask for its history from behind a home router. Four peers have separate closed routers. |
 | `cross` | 10 | Follow the test server’s redirect from `status.test` to `other.test`. |
 | `big` | 10 | Collect 1,000 pages from one site at the program’s pace. |
 | `small` | 10 | One file of 1,000 requests for one page each on 1,000 distinct sites. |
 | `fetch` | 50 | Collect 200 pages from one site. Fail if the server sees fewer than two fetching addresses. |
 | `join` | 10 | Join captures, DOM rows and documents for 100 pages. Alternate 0.5 CPU and 4 GiB offered disk with 2 CPUs and 256 MiB. CPU is capped by Docker; disk is a contribution limit, not a separate physical device. |
-| `live` | 4 | Ask during a 40-page crawl. Linux `tc netem` limits each peer’s outgoing traffic to 10 Mbit/s, adding 40 ms delay and 0.5% loss. Requires host support for netem. |
+| `live` | 5 | Ask during a 40-page crawl. Linux `tc netem` limits each peer’s outgoing traffic to 10 Mbit/s, adding 40 ms delay and 0.5% loss. Requires host support for netem. |
 | `change` | 4 → 5 | Start the fifth peer after collection. Measure until all four know its fleet binding. |
-| `down` | 4 | Kill a peer with an observed WARC copy, ask for the count, then restart it. |
+| `down` | 5 | Kill a peer with an observed WARC copy, ask for the count, then restart it. |
 
-`holders` skips questions, the multi-fetcher and cross-site frontier cases, and changes needing the ranking. Skips give a reason and no numbers. Add a row to `SCENARIOS` in [comparison.py](comparison.py) to combine a size, network, load, page count and optional question. The world already provides routers, process failure and restart. The comparison adds link shaping, unequal limits and enough non-overlapping addresses for 50 open peers.
+For remote questions `holders` uses a writer, three named holders and a separate reader. The reader must not be a holder or have a WARC copy. A successful answer must report one of one peers answering. `down` stops a named holder, not the writer. `holders` skips the multi-fetcher and cross-site frontier cases and the arrival needing the ranking. Skips give a reason and no numbers. Add a row to `SCENARIOS` in [comparison.py](comparison.py) to combine a size, network, load, page count and optional question. The world already provides routers, process failure and restart. The comparison adds link shaping, unequal limits and enough non-overlapping addresses for 50 open peers.
 
 ### Reading the numbers
 
