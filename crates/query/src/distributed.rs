@@ -1,4 +1,5 @@
 mod fragment;
+mod sites;
 mod task;
 
 use std::sync::Arc;
@@ -29,6 +30,7 @@ pub const MAX_INPUTS: usize = 32;
 pub struct Question {
     pub reads_collection: bool,
     site: Option<String>,
+    sites: Option<std::collections::BTreeSet<String>>,
     plan: LogicalPlan,
     context: SessionContext,
 }
@@ -52,8 +54,26 @@ pub async fn question(sql: &str, limits: QueryLimits) -> Result<Question, String
     } else {
         site(&plan)
     };
+    let sites = if has_subquery(frame.logical_plan()) {
+        None
+    } else if let Some(sites) = sites::sites(frame.logical_plan(), &[]) {
+        Some(sites)
+    } else {
+        let mut views = Vec::new();
+        for (name, _) in super::VIEWS {
+            let table = context
+                .table_provider(*name)
+                .await
+                .map_err(|e| limits.said(&e))?;
+            if let Some(view) = table.get_logical_plan() {
+                views.push(view.into_owned());
+            }
+        }
+        sites::sites(frame.logical_plan(), &views).or_else(|| sites::sites(&plan, &[]))
+    };
     Ok(Question {
         reads_collection,
+        sites,
         site,
         plan,
         context,
@@ -212,24 +232,33 @@ fn assign(
     Ok(Transformed::new(result, true, TreeNodeRecursion::Jump))
 }
 
+fn has_subquery(plan: &LogicalPlan) -> bool {
+    plan.exists(|n| {
+        Ok(n.expressions().iter().any(|e| {
+            e.exists(|x| {
+                Ok(matches!(
+                    x,
+                    Expr::ScalarSubquery(_) | Expr::InSubquery(_) | Expr::Exists(_)
+                ))
+            })
+            .unwrap_or(true)
+        }))
+    })
+    .unwrap_or(true)
+}
+
 fn site(plan: &LogicalPlan) -> Option<String> {
-    let subquery = plan
-        .exists(|n| {
-            Ok(n.expressions().iter().any(|e| {
-                e.exists(|x| {
-                    Ok(matches!(
-                        x,
-                        Expr::ScalarSubquery(_) | Expr::InSubquery(_) | Expr::Exists(_)
-                    ))
-                })
-                .unwrap_or(true)
-            }))
-        })
-        .unwrap_or(true);
-    if subquery { None } else { restriction(plan) }
+    if has_subquery(plan) {
+        None
+    } else {
+        restriction(plan)
+    }
 }
 
 impl Question {
+    pub fn sites(&self) -> Option<&std::collections::BTreeSet<String>> {
+        self.sites.as_ref()
+    }
     pub fn site(&self) -> Option<String> {
         self.site.clone()
     }
