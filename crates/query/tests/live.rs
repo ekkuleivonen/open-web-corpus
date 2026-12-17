@@ -1108,14 +1108,15 @@ async fn a_site_collected_again_has_the_same_rows_in_either_arrival_order() -> s
     for same_writer in [true, false] {
         let mut files = Vec::new();
         let mut writers = Vec::new();
-        for n in 0..2 {
-            let dir = tempfile::tempdir()?;
-            let mut writer = if n == 1 && !same_writer {
-                owc_keys::create(dir.path(), &fixture::fleet())?;
-                Store::open(dir.path())?
-            } else {
-                open_store(dir.path())
-            };
+        let first = tempfile::tempdir()?;
+        let second = tempfile::tempdir()?;
+        fixture::keys(first.path());
+        owc_keys::create(second.path(), &fixture::fleet())?;
+        for (n, dir) in [&first, if same_writer { &first } else { &second }]
+            .into_iter()
+            .enumerate()
+        {
+            let mut writer = Store::open(dir.path())?;
             writers.push(writer.peer());
             keep(&mut writer, n, PAGES[n]);
             assert_eq!(writer.captures(&part())?[0].sequence, 1);
@@ -1125,6 +1126,10 @@ async fn a_site_collected_again_has_the_same_rows_in_either_arrival_order() -> s
                 path.file_name().unwrap().to_owned(),
                 fs::read(path)?,
             ));
+            build_missing_rows(dir.path(), &program(), &AtomicBool::new(false))?;
+            assert!(writer.let_go("example.com", &[files[n].0])? > 0);
+            assert!(snapshot(dir.path())?.is_empty());
+            assert_eq!(writer.verify()?, 0);
         }
         assert_eq!(writers[0] == writers[1], same_writer);
         let mut results = Vec::new();

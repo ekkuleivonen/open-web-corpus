@@ -491,6 +491,7 @@ impl Builder {
     fn pass(&mut self, stop: &AtomicBool, report: &mut dyn FnMut(io::Error)) -> io::Result<bool> {
         self.deadline = None;
         let mut worked = false;
+        let guard = self.readers.enter();
         for part in parts_on_disk(&self.dir)? {
             let root = self.dir.join("parts").join(part.dir());
             if self.failed.contains(&root) {
@@ -507,6 +508,7 @@ impl Builder {
                 }
             }
         }
+        drop(guard);
         self.collect(report);
         Ok(worked | self.readers.wait_for(&self.superseded))
     }

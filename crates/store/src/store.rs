@@ -352,6 +352,37 @@ fn parts_in(root: &Path) -> io::Result<Vec<Part>> {
     Ok(parts)
 }
 
+fn finish_retirement(dir: &Path) -> io::Result<()> {
+    let marker = dir.join("retiring");
+    if !marker.try_exists()? {
+        return Ok(());
+    }
+    let site: String =
+        minicbor::decode(&crate::parsed::checked(&marker)?).map_err(io::Error::other)?;
+    let part = Part::whole_site(&site);
+    for root in ["index/parsed", "parts"] {
+        let path = dir.join(root).join(part.dir());
+        if path.try_exists()? {
+            fs::remove_dir_all(&path)?;
+            sync_dir(path.parent().unwrap())?;
+        }
+    }
+    for file in crate::writer::piece_files(dir, &site)? {
+        for path in [
+            file.path,
+            crate::writer::manifest(dir, file.id),
+            file.location,
+        ] {
+            if path.try_exists()? {
+                fs::remove_file(&path)?;
+                sync_dir(path.parent().unwrap())?;
+            }
+        }
+    }
+    fs::remove_file(marker)?;
+    sync_dir(dir)
+}
+
 impl Store {
     pub fn open(dir: &Path) -> io::Result<Store> {
         Store::open_with(dir, ArchivePolicy::default())
@@ -372,6 +403,7 @@ impl Store {
                 "another program is using this store",
             )
         })?;
+        finish_retirement(dir)?;
         let parts = parts_in(&dir.join("parts"))?;
         let mut store = Store {
             dir: dir.to_owned(),
@@ -1180,6 +1212,45 @@ impl Store {
             sync_dir(location.parent().unwrap())?;
         }
         Ok(())
+    }
+
+    pub fn following(&self, site: &str) -> bool {
+        self.pieces
+            .get(site)
+            .is_some_and(|id| self.writers[id].following())
+    }
+
+    pub fn let_go(&mut self, site: &str, confirmed: &[crate::ArchiveFile]) -> io::Result<u64> {
+        if self.broken {
+            return Err(io::Error::other("the store must be opened again"));
+        }
+        if confirmed.is_empty()
+            || self.open_archive(site).is_some()
+            || self.sealed_archives(site)? != confirmed
+        {
+            return Ok(0);
+        }
+        let part = Part::whole_site(site);
+        let work = || {
+            let tmp = self.dir.join("retiring.tmp");
+            crate::parsed::write(&tmp, site)?;
+            fs::rename(tmp, self.dir.join("retiring"))?;
+            sync_dir(&self.dir)?;
+            finish_retirement(&self.dir)
+        };
+        let result = match &self.publications {
+            Some(readers) => readers.while_free(work).ok_or(io::ErrorKind::WouldBlock)?,
+            None => work(),
+        };
+        self.broken |= result.is_err();
+        result?;
+        self.parts.remove(&part);
+        self.broken_rows.remove(&part);
+        self.replay_filter = None;
+        if let Some(readers) = &self.publications {
+            readers.changed(&part);
+        }
+        Ok(confirmed.iter().map(|f| f.end).sum())
     }
 
     pub fn seal_due(&mut self) -> io::Result<()> {

@@ -107,7 +107,7 @@ pub(crate) fn opened(root: &Path, id: u64) -> PathBuf {
     root.join("archive").join(format!("open-{id}.warc.gz"))
 }
 
-fn manifest(root: &Path, id: u64) -> PathBuf {
+pub(crate) fn manifest(root: &Path, id: u64) -> PathBuf {
     root.join("locations").join(id.to_string())
 }
 
