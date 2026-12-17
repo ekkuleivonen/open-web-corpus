@@ -1,7 +1,6 @@
 import json
 import os
 import re
-import shutil
 from pathlib import Path
 import subprocess
 import tempfile
@@ -50,7 +49,7 @@ def release(way, report):
     if ref:
         revision = run('git', 'rev-parse', '--verify', '--end-of-options', ref + '^{commit}').strip()
         report['revision'] = revision
-        target = FOLDER / '_main'
+        target = FOLDER / '_releases' / revision
         with tempfile.TemporaryDirectory() as source:
             archive = Path(source) / 'source.tar'
             run('git', 'archive', '-o', archive, revision)
@@ -58,11 +57,7 @@ def release(way, report):
             ranking = [] if way == 'origin-main' else ['--bin', 'owc-ranking']
             run('cargo', 'build', '--release', '--locked', '--bin', 'owc', *ranking, '--target-dir', target,
                 cwd=source, shown=True)
-        binary = target / revision / 'owc'
-        binary.parent.mkdir(exist_ok=True)
-        shutil.copy2(target / 'release' / 'owc', binary)
-        if ranking:
-            shutil.copy2(target / 'release' / 'owc-ranking', binary.with_name('owc-ranking'))
+        binary = target / 'release' / 'owc'
     elif binary:
         binary = Path(binary).resolve(strict=True)
         if not binary.is_file() or 'debug' in binary.parts:
