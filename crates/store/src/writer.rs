@@ -387,20 +387,22 @@ impl Writer {
         meta: &mut Metadata,
         record: &CaptureRecord,
         body: Option<&[u8]>,
-    ) -> io::Result<Location> {
+    ) -> io::Result<(Location, File)> {
         let mut file = OpenOptions::new()
             .append(true)
             .open(opened(root, self.id))?;
         let start = self.length;
         meta.write(&mut file, &mut self.hash, record, body)?;
-        file.sync_data()?;
         self.length = file.stream_position()?;
         self.pending.insert(meta.capture_id);
-        Ok(Location {
-            id: self.id,
-            start,
-            end: self.length,
-        })
+        Ok((
+            Location {
+                id: self.id,
+                start,
+                end: self.length,
+            },
+            file,
+        ))
     }
 
     pub fn due(&self, now: SystemTime) -> bool {

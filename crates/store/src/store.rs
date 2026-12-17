@@ -579,7 +579,27 @@ impl Store {
     }
 
     pub fn archive(&mut self, part: &Part, signed: &SignedCapture) -> io::Result<Kept> {
-        self.commit(part, signed, None)
+        self.seal_due()?;
+        self.commit(part, signed, None, true)
+    }
+
+    pub fn archive_group(&mut self, captures: &[SignedCapture]) -> io::Result<Vec<Kept>> {
+        let Some(first) = captures.first() else {
+            return Ok(Vec::new());
+        };
+        let part = first.part()?;
+        if captures
+            .iter()
+            .any(|capture| capture.part().as_ref().ok() != Some(&part))
+        {
+            return Err(corrupt("a group must belong to one piece".into()));
+        }
+        self.seal_due()?;
+        captures
+            .iter()
+            .enumerate()
+            .map(|(i, capture)| self.commit(&part, capture, None, i + 1 == captures.len()))
+            .collect()
     }
 
     pub fn plan_rows<'a>(&self, part: &Part, signed: &'a SignedCapture) -> RowPlan<'a> {
@@ -621,7 +641,7 @@ impl Store {
         if let Some(existing) = rows.existing {
             return Ok(existing);
         }
-        self.commit(&plan.part, plan.signed, Some(&rows.text))
+        self.commit(&plan.part, plan.signed, Some(&rows.text), true)
     }
 
     pub fn keep_rows(&mut self, part: &Part, signed: &SignedCapture) -> io::Result<Kept> {
@@ -675,6 +695,7 @@ impl Store {
         part: &Part,
         signed: &SignedCapture,
         text: Option<&[u8]>,
+        last: bool,
     ) -> io::Result<Kept> {
         if part
             .dir()
@@ -694,7 +715,7 @@ impl Store {
                 "reopen the store before indexing more captures here",
             ));
         }
-        let kept = self.append(part, signed, text);
+        let kept = self.append(part, signed, text, last);
         if kept.is_err() {
             if text.is_some() && parsed(part) {
                 self.broken_rows.insert(part.clone());
@@ -710,6 +731,7 @@ impl Store {
         part: &Part,
         signed: &SignedCapture,
         text: Option<&[u8]>,
+        last: bool,
     ) -> io::Result<Kept> {
         let dir = self.part_dir(part);
         if !self.parts.contains_key(part) {
@@ -730,9 +752,7 @@ impl Store {
         let piece = url::Url::parse(&signed.record.url)
             .ok()
             .and_then(|url| url.host_str().and_then(owc_address::site));
-        if text.is_none() {
-            self.seal_due()?;
-        }
+
         let state = self.parts.get_mut(part).unwrap();
         let mut file = if let Some(index) = &state.open {
             OpenOptions::new()
@@ -799,21 +819,30 @@ impl Store {
             }
             let writer = self.writers.get_mut(&id).unwrap();
             writer.select(&self.dir, part)?;
-            let position =
+            let (position, warc) =
                 writer.append(&self.dir, &mut meta, &signed.record, signed.body.as_deref())?;
             state.latest = Some(writer.commit());
-            appended = Some(position);
+            appended = Some((position, warc));
             position.write(&mut file)?;
             position.end - position.start
         };
-        file.sync_data()?;
+        let finish = state.next + 1 - open.first >= 1024;
+        let seal = appended
+            .as_ref()
+            .is_some_and(|(position, _)| self.writers[&position.id].due((self.policy.now)()));
+        let confirm = last || finish || seal;
+        if confirm {
+            if let Some((_, warc)) = &appended {
+                warc.sync_data()?;
+            }
+            file.sync_data()?;
+        }
         open.hash.update(meta.capture_id);
         let name = SegmentName {
             first: open.first,
             last: state.next,
             id: open.hash.clone().finalize().into(),
         };
-        self.unconfirmed = true;
         if parsed(part)
             && let Some(sites) = &mut state.sites
             && let Some(site) = piece
@@ -833,14 +862,17 @@ impl Store {
             inputs.record(part, &signed.record, meta.capture_id);
             state.inputs = Some(inputs.finish());
         }
-        Checkpoint {
-            inputs: state.inputs.clone(),
-            name,
-            sites: state.sites.clone(),
-            latest: state.latest,
-            length: file.stream_position()?,
+        if confirm {
+            self.unconfirmed = true;
+            Checkpoint {
+                inputs: state.inputs.clone(),
+                name,
+                sites: state.sites.clone(),
+                latest: state.latest,
+                length: file.stream_position()?,
+            }
+            .publish(&dir)?;
         }
-        .publish(&dir)?;
         if state.next == 1 || state.newest.is_some() {
             state.newest = state.newest.max(Some(signed.record.observed_at));
         }
@@ -850,25 +882,28 @@ impl Store {
         {
             filter.insert(signed.id().as_slice());
         }
-        if state.next - open.first >= 1024 {
+        if finish {
             self.try_finish_index(part)?;
         }
-        if let Some(position) = appended {
+        if let Some((position, _)) = appended {
             if position.start == 0 {
                 self.notify_deadline();
             }
-            if self.writers[&position.id].due((self.policy.now)()) {
+            if seal {
                 self.seal_writer(position.id)?;
             }
-            self.seal_due()?;
+            if last {
+                self.seal_due()?;
+            }
         }
         self.unconfirmed = false;
-        if parsed(part)
+        if confirm
+            && parsed(part)
             && let Some(readers) = &self.publications
         {
             readers.changed(part);
         }
-        if parsed(part) {
+        if confirm && parsed(part) {
             self.tell();
         }
         Ok(Kept {

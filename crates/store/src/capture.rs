@@ -144,6 +144,10 @@ impl SignedCapture {
         self.meta.capture_id
     }
 
+    pub fn part(&self) -> io::Result<crate::Part> {
+        crate::Part::of(&Url::parse(&self.record.url).map_err(io::Error::other)?)
+    }
+
     pub fn record(&self) -> &CaptureRecord {
         &self.record
     }
