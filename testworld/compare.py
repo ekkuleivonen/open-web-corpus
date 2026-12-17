@@ -253,7 +253,7 @@ def builds(ways):
 def column(name, scenario, way, folder, dry):
     tag = folder.name
     output = folder / f'{way}.json'
-    report = {'scenario': name, **asdict(scenario), 'way': way, 'dry': dry, 'runs': [],
+    report = {'scenario': name, **asdict(scenario), 'way': way, 'dry': bool(dry), 'runs': [],
               'limits': {'copies': 3, 'seal_age_seconds': 8, 'peer_memory_bytes': 3 << 30, 'pace': 'shipped settings; no harness throttle'},
               'calculated': ['rates', 'mean_body_bytes', 'median', 'worst'],
               'copy_time': 'from crawl start until observed in WARCs, not disk confirmation',
@@ -332,15 +332,15 @@ def table(reports):
     return '\n'.join(lines)
 
 
-def reduced(name):
+def reduced(name, full_peers=False):
     scenario = SCENARIOS[name]
     peers = 5 if scenario.network == 'join' else min(4, scenario.peers)
     pages = {'big': 12, 'small': 10, 'fetch': 12, 'join': 8, 'live': 10}.get(name, scenario.pages)
-    return replace(scenario, peers=peers, pages=pages)
+    return replace(scenario, peers=scenario.peers if full_peers else peers, pages=pages)
 
 
 def compare(name, ways, group, folder, releases, dry):
-    scenario = reduced(name) if dry else SCENARIOS[name]
+    scenario = reduced(name, full_peers=dry == 'pages') if dry else SCENARIOS[name]
     folder.mkdir(parents=True)
     reports = [column(name, scenario, way, folder, dry) for way in ways]
     for report in reports:
@@ -372,9 +372,11 @@ def compare(name, ways, group, folder, releases, dry):
 def main():
     name = os.getenv('SCENARIO') or 'count'
     way = os.getenv('WAY') or 'main'
-    if os.getenv('DRY', '0') not in ('0', '1'):
-        sys.exit('Use DRY=1 for a reduced run or DRY=0 for full sizes.')
-    dry = os.getenv('DRY') == '1'
+    dry = os.getenv('DRY', '0')
+    if dry not in ('0', '1', 'pages'):
+        sys.exit('Use DRY=1 to reduce peers and pages, DRY=pages to reduce only pages or DRY=0 for full sizes.')
+    if dry == '0':
+        dry = False
     ways = ('origin-main', 'main', 'holders')
     if name not in (*SCENARIOS, 'all') or way not in (*ways, 'all'):
         sys.exit('Choose WAY=all, origin-main, main or holders and SCENARIO=all, ' + ', '.join(SCENARIOS))

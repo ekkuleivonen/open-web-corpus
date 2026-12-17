@@ -151,3 +151,10 @@ class Comparison(unittest.TestCase):
         services = world.compose(world.target)['services']
         self.assertTrue(all(s['cgroup_parent'] == 'comparison.slice' for s in services.values()))
         self.assertTrue(all(services[p]['mem_limit'] == '3g' for p in world.peers))
+
+    def test_reducing_only_pages_keeps_the_full_number_of_fetchers(self):
+        from testworld.compare import reduced
+
+        self.assertEqual(reduced('fetch').peers, 4)
+        self.assertEqual(reduced('fetch', full_peers=True).peers, 50)
+        self.assertEqual(reduced('fetch', full_peers=True).pages, 12)
