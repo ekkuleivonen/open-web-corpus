@@ -32,6 +32,7 @@ type Pieces = BTreeMap<String, Holders>;
 struct Piece {
     writer: Weak<EndpointId>,
     stopped: Option<u64>,
+    agreed: Option<Instant>,
     confirmed: BTreeMap<EndpointId, BTreeSet<Hash>>,
 }
 
@@ -73,8 +74,35 @@ impl Keep {
         }))
     }
 
-    fn holders(&self, site: &str) -> Holders {
+    pub(super) fn holders(&self, site: &str) -> Holders {
         self.view.borrow().get(site).cloned().unwrap_or_default()
+    }
+
+    fn compared(&self, site: &str, other: EndpointId) {
+        if self.holders(site).contains(&other) {
+            self.pieces
+                .lock()
+                .unwrap()
+                .entry(site.into())
+                .or_default()
+                .agreed = Some(Instant::now());
+        }
+    }
+
+    pub(super) fn agreement(&self, site: &str, own: EndpointId) -> Result<Option<u64>> {
+        let holders = self.holders(site);
+        ensure!(holders.contains(&own), "not a holder of {site}");
+        if holders.len() == 1 {
+            return Ok(None);
+        }
+        let agreed = self
+            .pieces
+            .lock()
+            .unwrap()
+            .get(site)
+            .and_then(|piece| piece.agreed)
+            .context("cannot tell yet: holder has not compared sealed files")?;
+        Ok(Some(agreed.elapsed().as_secs()))
     }
 
     pub(super) fn refresh(&self, dir: &Path) {
@@ -89,6 +117,7 @@ impl Keep {
                 for (site, piece) in self.pieces.lock().unwrap().iter_mut() {
                     if old.get(site) != view.get(site) {
                         piece.confirmed.clear();
+                        piece.agreed = None;
                     }
                 }
                 *old = view;
@@ -611,7 +640,12 @@ impl Replication {
                 }
             }
             if let Some(files) = complete {
-                tx.write_all(&[3; 49]).await?;
+                let mut end = [3; 49];
+                end[17..].copy_from_slice(inventory(&files).as_bytes());
+                if holders.contains(&self.endpoint.id()) && known.len() == files.len() {
+                    keep.compared(&site, conn.remote_id());
+                }
+                tx.write_all(&end).await?;
                 tx.finish()?;
                 keep.confirm(self, &site, conn.remote_id(), files).await?;
                 return Ok(());
@@ -641,6 +675,9 @@ impl Replication {
         let mut ready = [0];
         timeout(HANDSHAKE, rx.read_exact(&mut ready)).await??;
         ensure!(ready[0] <= 1);
+        if offered.is_none() && !finish_previous && ready == [1] {
+            keep.compared(site, writer);
+        }
         let mut ack = conn.open_uni().await?;
         let missing = if ready == [0] { sealed.as_slice() } else { &[] };
         ack.write_all(&(missing.len() as u64).to_le_bytes()).await?;
@@ -651,6 +688,14 @@ impl Replication {
             let mut header = [0; 49];
             rx.read_exact(&mut header).await?;
             if header[0] == 3 {
+                if keep.holders(site).contains(&writer) {
+                    let files = self
+                        .archive_writer()?
+                        .with_store(|s| s.sealed_archives(site))?;
+                    if inventory(&files).as_bytes() == &header[17..] {
+                        keep.compared(site, writer);
+                    }
+                }
                 return Ok(());
             }
             ensure!(
