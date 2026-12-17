@@ -1015,7 +1015,14 @@ async fn a_named_holder_must_confirm_every_file_before_the_writer_lets_go() -> R
     keep.confirm(&a.service, site, c.id(), files[..1].to_vec())
         .await?;
     assert_eq!(store.with_store(|s| s.verify())?, 2);
-    keep.confirm(&a.service, site, c.id(), files).await?;
+    let newcomer = SecretKey::generate().public();
+    keep.refresh(offers(&[newcomer, b.id(), c.id()]));
+    keep.confirm(&a.service, site, c.id(), files.clone())
+        .await?;
+    keep.confirm(&a.service, site, newcomer, files.clone())
+        .await?;
+    assert_eq!(store.with_store(|s| s.verify())?, 2);
+    keep.confirm(&a.service, site, b.id(), files).await?;
     assert_eq!(store.with_store(|s| s.verify())?, 0);
     assert!(store.with_store(|s| s.sealed_archives(site))?.is_empty());
     Ok(())

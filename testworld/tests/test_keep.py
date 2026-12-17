@@ -200,25 +200,47 @@ class FourPeers(RankedWorld):
     world = World(peers=0, open_peers=4, auto_start=False)
 
     def test_only_the_three_predicted_holders_keep_the_same_files(self):
-        ids, pieces = self.predict(['big.test'], age=3)
+        ids, pieces = self.predict(['big.test'], age=3, stay_up=32)
         writer, = [p for p in ids if ids[p] not in pieces['big.test']]
 
-        def settled(outside, count):
+        def settled(outside, count, absent=False, retiring=None):
             deadline = time.monotonic() + 45
             while True:
                 files = {p: self.files(p) for p in ids}
                 names = [files[p] for p in ids if p != outside]
-                if (not files[outside] and len(names[0]) == count and names.count(names[0]) == 3
+                if retiring and not files[outside]:
+                    self.assertTrue(all(set(retiring) <= set(self.files(p)) for p in ids if p != outside))
+                if ((absent or not files[outside]) and len(names[0]) == count and names.count(names[0]) == 3
                         and not any('open-' in name for name in names[0])):
                     return names[0]
                 self.assertLess(time.monotonic(), deadline, files)
                 time.sleep(0.5)
 
-        self.world.owc(writer, 'crawl', 'http://big.test/', '--limit', '1')
+        keeper, second, returning = [next(p for p in ids if ids[p] == id) for id in pieces['big.test']]
+        self.world.owc(keeper, 'crawl', 'http://big.test/', '--limit', '1')
         first = settled(writer, 1)
-        self.world.owc(writer, 'crawl', 'http://big.test/about/7', '--limit', '1')
-        before = settled(writer, 2)
+        query = "SELECT count(*) FROM captures WHERE site='big.test'"
+        self.world.owc(returning, 'peer', 'stop')
+        self.world.owc(keeper, 'crawl', 'http://big.test/about/7', '--limit', '1')
+        deadline = time.monotonic() + 60
+        while True:
+            standby = self.files(writer)
+            board = json.loads(self.world.owc(writer, 'board', '--json'))['board']
+            if ids[returning] not in {row['peerId'] for row in board}:
+                break
+            self.assertLess(time.monotonic(), deadline, board)
+            self.assertEqual(standby, [])
+            self.assertEqual(self.files(returning), first)
+            self.assertTrue(all(set(first) <= set(self.files(p)) for p in [keeper, second]))
+            self.wait_for_count(keeper, query, 2)
+            time.sleep(0.5)
+        replacement = settled(returning, 2, absent=True)
+        self.assertEqual(self.files(returning), first)
+        self.world.owc(returning, 'peer', 'start')
+        before = settled(writer, 2, retiring=replacement)
+        self.assertEqual(before, replacement)
         self.assertIn(first[0], before)
+        self.wait_for_count(returning, query, 2)
         displaced = next(p for p in ids if p != writer)
         run('docker', 'exec', '-i', self.world.container(displaced), 'tee', f'{self.root}/contribution.json',
             input=json.dumps({'disk_bytes': 0}))
