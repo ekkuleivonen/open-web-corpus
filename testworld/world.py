@@ -18,7 +18,7 @@ from urllib.parse import quote
 
 ROOT = Path(__file__).resolve().parent.parent
 FOLDER = ROOT / "target" / "test-world"
-IMAGE = "owc-world"
+IMAGE = os.environ.get("WORLD_IMAGE", "owc-world")
 TARGET_VOLUME = "owc-world-target"
 CARGO_VOLUME = "owc-world-cargo"
 CANARY_PORT = 8082
@@ -91,24 +91,26 @@ def build_image():
     run("docker", "build", "--quiet", "--tag", IMAGE, ROOT / "testworld" / "image")
 
 
-def build_owc():
+def build_owc(release=False):
+    flags = ["--release"] if release else []
     how = os.environ.get("BUILD") or ("host" if platform.system() == "Linux" else "container")
     if how == "host":
         if not shutil.which("cargo"):
             raise Missing("cargo is not installed, so owc cannot be built on this machine. Install Rust, or build in a container: BUILD=container")
-        run("cargo", "build", "--bin", "owc", "--bin", "owc-ranking", shown=True, cwd=ROOT)
+        run("cargo", "build", *flags, "--bin", "owc", "--bin", "owc-ranking", shown=True, cwd=ROOT)
         target = Path(os.environ.get("CARGO_TARGET_DIR") or ROOT / "target").resolve()
     elif how == "container":
         version = re.search(r'channel\s*=\s*"([^"]+)"', (ROOT / "rust-toolchain.toml").read_text()).group(1)
         say("Building owc for Linux in a container. The first time takes a few minutes.")
         run("docker", "run", "--rm", "--volume", f"{ROOT}:/repo:ro", "--volume", f"{CARGO_VOLUME}:/usr/local/cargo/registry",
             "--volume", f"{TARGET_VOLUME}:/target", "--env", "CARGO_TARGET_DIR=/target", "--env", f"RUSTUP_TOOLCHAIN={version}",
-            "--workdir", "/repo", f"rust:{version}-slim-trixie", "cargo", "build", "--locked", "--bin", "owc", "--bin", "owc-ranking", shown=True)
+            "--workdir", "/repo", f"rust:{version}-slim-trixie", "cargo", "build", *flags, "--locked", "--bin", "owc", "--bin", "owc-ranking", shown=True)
         target = TARGET_VOLUME
     else:
         raise Missing(f"BUILD is {how!r}. It can be host or container.")
     try:
-        run("docker", "run", "--rm", "--volume", f"{target}:/target:ro", IMAGE, "owc", "--version")
+        run("docker", "run", "--rm", "--volume", f"{target}:/target:ro", IMAGE,
+            "/target/release/owc" if release else "owc", "--version")
     except CommandFailed as failed:
         raise Missing(f"The owc built here does not run in the peers' image:\n{failed.output}\nBuild it in a container instead: BUILD=container")
     return str(target)
@@ -146,19 +148,24 @@ def cgnat(number):
     return f"100.64.{number}"
 
 
-def free_number(router_count=1):
+def free_number(router_count=1, numbers=range(60)):
     networks = run("docker", "network", "ls", "--quiet").split()
     listed = run("docker", "network", "inspect", "--format", "{{range .IPAM.Config}}{{.Subnet}} {{end}}", *networks)
     taken = [ipaddress.ip_network(text) for text in listed.split()]
-    for number in range(60):
+    for number in numbers:
         prefixes = [internet(number), cgnat(number), *(home(number, idx) for idx in range(router_count))]
         wanted = [ipaddress.ip_network(f"{prefix}.0/24") for prefix in prefixes]
         if not any(one.version == 4 and one.overlaps(other) for one in taken for other in wanted):
             return number
+    if len(numbers) == 1:
+        raise Missing(f"The subnet {internet(numbers[0])}.0/24 used by the saved peers is busy.")
     raise Missing("Docker has no address range left for another world. Take one down: make world-down WORLD=<name>")
 
 
 class World:
+    target = None
+    command_seconds = {}
+
     def __init__(self, peers=1, open_peers=0, router="closed", routers=None, auto_start=True):
         modes = [router] if routers is None else list(routers)
         if not modes or len(modes) > MAX_ROUTERS:
@@ -334,11 +341,11 @@ class World:
             described["volumes"] = {TARGET_VOLUME: {"external": True}}
         return described
 
-    def up(self, name="default"):
+    def up(self, name="default", numbers=range(60)):
         self.name = checked(name)
-        target = prepare()
+        target = self.target or prepare()
         self.down()
-        self.number = free_number(len(self.routers))
+        self.number = free_number(len(self.routers), numbers)
         self.folder.mkdir(parents=True)
         (self.folder / "compose.yaml").write_text(json.dumps(self.compose(target), indent=2) + "\n")
         try:
@@ -503,7 +510,10 @@ class World:
 
     def run_owc(self, peer, arguments, show_invitation=False, ticket=None):
         self.known(peer)
-        prefix = ["docker", "exec", self.container(peer), "owc"]
+        prefix = ["docker", "exec", self.container(peer)]
+        if arguments and arguments[0] in self.command_seconds:
+            prefix.extend(["timeout", "--kill-after=5", str(self.command_seconds[arguments[0]])])
+        prefix.append("owc")
         if ticket is not None:
             prefix.insert(2, "-i")
         command = [*prefix, *arguments]
@@ -685,7 +695,9 @@ class WorldTest(unittest.TestCase):
     maxDiff = None
 
     def setUp(self):
-        self.world.up(re.sub(r"(?<!^)(?=[A-Z])", "-", type(self).__name__).lower())
+        name = re.sub(r"(?<!^)(?=[A-Z])", "-", type(self).__name__).lower()
+        prefix = os.environ.get("WORLD_PREFIX", "")
+        self.world.up(prefix + name, range(59, -1, -1) if prefix else range(60))
 
     def wait_for_count(self, peer, query, expected):
         deadline = time.monotonic() + 5

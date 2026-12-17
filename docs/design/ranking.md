@@ -199,6 +199,7 @@ In the test world, with real admission and five runs at each size. Seconds, medi
 - **The board is only as fast as the fleet bindings under it.** A report from a peer whose binding has not arrived yet is refused. On an overloaded machine, two runs left a newcomer short of a few bindings after 90 seconds.
 - **After a quick restart, the other peers keep the peer’s previous report for about half a minute** in small networks, until their old connections to it time out. The peer stays on the board meanwhile.
 - **A peer holds at most 1,024 reports.** A larger network needs that raised.
+- **The broadcasts disturb `main`’s own messages to neighbours, and a repair of ours covers for it.** iroh-gossip stops sending neighbour-only messages to a neighbour that has sent it a repeated broadcast. So the comparison between neighbours also carries a short summary of those messages and repairs what was missed. That costs up to 3 MB an hour more for a peer at rest in a network of 50. An open change upstream fixes the cause, and the repair goes when that is released. Giving the board its own topic was tried: newcomers then took over 35 seconds, because admission timed out before a first neighbour appeared.
 - **One signed report is about 1.4 KB.**
 
 The 180-second contributions that `main` sends to direct neighbours to choose peers are a separate matter. They are settled with the rankings.
@@ -283,11 +284,13 @@ A ranking does not say whether a peer really has something or is running right n
 
 What a peer does is decided by the algorithm, not by its owner. An owner sets what the peer offers: storage, CPU and memory. The program suggests all three from the computer’s hardware, and most owners never change them. Someone who knows what they want can, for example by offering a big disk and little CPU to help with the archive. There are no roles, and no switches for fetching, coordinating, keeping or answering. If peers turn out to be overloaded, the ranking is adjusted.
 
-In the first build, holders are weighed by storage offered. Fetchers are weighed by what they can fetch, which has little to do with disk. Beyond the key and the weight, a second way of ranking is added only when a measurement shows a purpose needs it. Section 15 sets out four jobs that follow the first build, each with its own weight.
+In the first build, holders are weighed by storage offered. That is read as half the size of the peer’s disk, or less if the owner has set a lower limit. It is a figure that does not fall as the peer fills, so filling up moves no site. Systems that place data by weight, such as Ceph and Swift, take the weight from capacity for the same reason. Whether a peer has room for a capture is still checked against the space it really has.
+
+In a simulation of 10 peers and 15,000 copies, weighing by the space a peer has left moved 2,423 copies as peers filled. Weighing by capacity moved none. A peer halving its offer moved 717, and a peer joining moved 2,685, which is about its share. Fetchers are weighed by what they can fetch, which has little to do with disk. Beyond the key and the weight, a second way of ranking is added only when a measurement shows a purpose needs it. Section 15 sets out four jobs that follow the first build, each with its own weight.
 
 ### Still to decide
 
-- How coarsely the ranking reads storage offered, so that small changes don’t move captures.
+- What happens to a peer whose disk is mostly taken by other things. Its weight says it has room that it does not have. The fullness step in section 6 is meant for that and is not built.
 
 ## 6. A site’s captures are kept together
 
@@ -546,8 +549,9 @@ The writer and the holders learn which captures were collected. Nobody else does
 
 The holders’ copies of an open file can then be of different lengths. Each is the beginning of the same file, so the longest is right.
 
-- **When the file reaches its age, the first holder in the piece’s ranking that is running seals it** at the longest copy among the holders, and says so. The others match it.
-- **Captures the writer took in but never sent are still only on the writer.** When it comes back it finds its file sealed shorter, and writes what was left over into a new file.
+- **When the file reaches its age, the first holder in the piece’s ranking that is running seals it** at the longest copy among the holders it can reach, and says so. Those holders match it.
+- **A holder that was out of reach seals its own copy.** One open file can then end as two sealed files, one the beginning of the other. That is allowed. Holders exchange sealed files, so every holder ends with both, and a capture is counted once. Nothing waits for a holder that may never come back, and nothing is voted on.
+- **Captures the writer took in but never sent are still only on the writer.** If it comes back it seals its own copy, and the holders take that file too.
 - **One peer writes for a site at a time.** A holder that is following an open file for a site refuses a second writer for it, as section 7 sets out.
 - **A piece is a set of sealed files, in no order.** They can come from different writers over time.
 - **Each peer numbers captures for itself.** A holder keeps the writer’s bytes exactly as they are and gives each capture its own local number, so files from different writers never clash. The number shows in no answer.
@@ -579,7 +583,7 @@ Capture fingerprints and difference sketches are not used between holders, becau
 - One request of our own, for following an open file.
 - Every holder parses every capture, so the parsing is done once for each holder.
 - During a fast crawl, questions about the newest captures wait for the tables. At full speed, holders had tables for 77 of 4,000 captures when the archive finished, and needed two and a half minutes more. The maintainer accepted this. If it comes to matter, the parser can be made faster, or the ranking can spread the building of tables over more index holders, as section 15 sets out.
-- A rule for a writer that stops, set out above.
+- A rule for a writer that stops, set out above. After a split, the same captures can sit in two sealed files until the shorter one is cleaned up. Cleaning up is for later.
 
 ### Still to decide
 
@@ -904,7 +908,7 @@ Settled on 17 December 2026 from a study of how established crawlers split and p
 - **A fetcher borrows one address at a time,** and returns the signed capture and the links it found. An address is lent for two minutes, as on `main`.
 - **One request to a site at a time, at least a second apart,** with the backing off that `main` already does when a site slows down or says to wait. On `main` every fetching peer keeps that gap by itself, so ten peers put ten times the load on a site.
 - **A link to another site is handed over with one credit from the want’s budget, and goes one step.** Budget is taken off before it is handed over, so it is never spent twice.
-- **A keeper that takes over starts with a pause,** long enough for anything the last keeper lent out to come back.
+- **A peer lends addresses for a site only if it has been that site’s keeper, by its own board, for the whole of the last two minutes.** Two minutes is how long an address is lent, so anything the last keeper lent out has come back or run out by then. A keeper that stays keeper is not delayed when other peers join or leave. A peer that has just started waits two minutes before lending for any site.
 
 Left for later: freshness, a standby that follows the keeper’s queue, a log of wants, a pace for each host inside a site, and robots rules. `main` does not read robots rules today, so the first build is run against test sites only.
 
