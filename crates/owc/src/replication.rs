@@ -6,6 +6,7 @@ pub(crate) mod fleet;
 pub(crate) mod health;
 mod index;
 mod keep;
+mod keeper;
 mod live;
 mod maintain;
 pub(crate) mod management;

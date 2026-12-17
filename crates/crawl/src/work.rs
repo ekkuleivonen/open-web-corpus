@@ -115,15 +115,23 @@ impl ResultPage {
     }
 
     pub(crate) fn new(
-        mut capture: CaptureReport,
+        capture: CaptureReport,
         pattern: &Pattern,
+        links: impl Iterator<Item = (Url, bool)>,
+    ) -> Result<Self> {
+        Self::filtered(capture, Some(pattern), links)
+    }
+
+    pub(crate) fn filtered(
+        mut capture: CaptureReport,
+        pattern: Option<&Pattern>,
         links: impl Iterator<Item = (Url, bool)>,
     ) -> Result<Self> {
         let mut seen = HashSet::new();
         let mut lines = Vec::new();
         for (linked, jump) in links {
             let address = normal_form(&linked);
-            if !pattern.matches(&address) {
+            if pattern.is_some_and(|p| !p.matches(&address)) {
                 continue;
             }
             if linked.as_str().len() > MAX_URL {

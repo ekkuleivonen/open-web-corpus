@@ -34,6 +34,11 @@ const FETCH_MEMORY: u64 = (1 << 30) + (128 << 20);
 
 pub(super) trait Helper: Send + Sync {
     fn ready(&self, site: &str) -> bool;
+    fn borrow<'a>(
+        &'a self,
+        store: &'a CrawlStore,
+        job: Job,
+    ) -> Pending<'a, Result<super::keeper::Visit>>;
     fn fetch<'a>(
         &'a self,
         store: &'a CrawlStore,
@@ -50,6 +55,13 @@ struct Local<L, C> {
 impl<L: Lookup, C: AddressCheck> Helper for Local<L, C> {
     fn ready(&self, site: &str) -> bool {
         self.fetcher.ready(site)
+    }
+    fn borrow<'a>(
+        &'a self,
+        store: &'a CrawlStore,
+        job: Job,
+    ) -> Pending<'a, Result<super::keeper::Visit>> {
+        Box::pin(store.borrow(&self.fetcher, job, &self.logs))
     }
     fn fetch<'a>(
         &'a self,
@@ -319,7 +331,7 @@ impl Replication {
         })
     }
 
-    fn capacity(&self) -> Contribution {
+    pub(super) fn capacity(&self) -> Contribution {
         self.local_contribution(&Limits::read(&self.dir), None)
     }
 

@@ -63,6 +63,13 @@ impl Live {
 }
 
 impl Archival for Discovery {
+    fn register<'a>(
+        &'a self,
+        request: &'a owc_crawl::CrawlRequest,
+        progress: tokio::sync::mpsc::Sender<owc_crawl::work::CaptureReport>,
+    ) -> Pending<'a, Result<owc_crawl::Report>> {
+        Box::pin(self.replication.register(request, progress))
+    }
     fn collecting(&self, site: &str) -> io::Result<Option<Arc<EndpointId>>> {
         let peer = &self.replication;
         peer.keep

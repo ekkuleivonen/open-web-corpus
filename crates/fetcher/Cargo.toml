@@ -11,6 +11,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+serde = { version = "1", features = ["derive"] }
 bytes = "1.12.2"
 httpdate = "1.0.3"
 owc-address = { path = "../address" }
