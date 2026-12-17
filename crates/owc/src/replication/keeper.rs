@@ -245,6 +245,10 @@ impl Replication {
     async fn visit(&self, mut job: Job, slot: &mut owc_fetcher::rate::Slot) -> Result<Visit> {
         let helper = self.helper.get().context("fetcher not running")?;
         let store = self.archive_writer()?;
+        let keep = self.keep.as_ref().context("no frontier")?;
+        let name = site(&job.address).context("no site")?;
+        let still_keeper =
+            || keep.keeper(&name).ok() == Some(self.endpoint.id()) && keep.pause(&name).is_none();
         let mut candidates: Vec<_> = self
             .neighbours
             .lock()
@@ -258,6 +262,7 @@ impl Replication {
             let _place = self.requests.place(id, Place::Borrow).await;
             if let Ok((_conn, mut tx, mut rx)) = self.frontier_stream(self.address(id).await).await
             {
+                ensure!(still_keeper(), "keeper changed for {name}");
                 let until = Instant::now() + SILENCE;
                 slot.lent(until);
                 let request = Request::Frontier(Box::new(FrontierRequest::Borrow(Box::new(job))));
@@ -266,6 +271,7 @@ impl Replication {
                     Self::loan_reply(&mut rx, id).await
                 })
                 .await;
+                drop(_place);
                 let Request::Frontier(inner) = request else {
                     unreachable!()
                 };
@@ -290,13 +296,7 @@ impl Replication {
                 }
             }
         }
-        ensure!(
-            self.keep
-                .as_ref()
-                .context("no frontier")?
-                .keeper(&site(&job.address).context("no site")?)?
-                == self.endpoint.id()
-        );
+        ensure!(still_keeper(), "keeper changed for {name}");
         helper.borrow(&store, job).await
     }
 
