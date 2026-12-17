@@ -61,7 +61,7 @@ impl Replication {
     pub fn status(&self, now: Instant) -> Option<ArchiveStatus> {
         let progress = self.progress.lock().unwrap();
         let mut status = ArchiveStatus {
-            open: u64::from(self.open.load(Ordering::Relaxed)),
+            open: self.open.load(Ordering::Relaxed),
             unknown: progress.count?,
             ..Default::default()
         };

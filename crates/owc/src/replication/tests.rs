@@ -560,14 +560,14 @@ async fn a_new_check_keeps_recent_results_visible_while_waiting_for_a_peer() -> 
     ]
     .into();
     a.original(b"first");
-    a.service.open.store(true, Ordering::Relaxed);
+    a.service.open.store(1, Ordering::Relaxed);
     let mut first = std::pin::pin!(a.service.maintain(&contributions, 0));
     assert!(futures::poll!(&mut first).is_pending());
     let status = a.service.status(tokio::time::Instant::now()).unwrap();
     assert_eq!(status.unknown, 1);
     assert_eq!(status.open, 1);
     assert_eq!(first.await?.protected, 1);
-    a.service.open.store(false, Ordering::Relaxed);
+    a.service.open.store(0, Ordering::Relaxed);
     a.original(b"second");
     a.service.new_segment();
     let mut next = std::pin::pin!(a.service.maintain(&contributions, 1));

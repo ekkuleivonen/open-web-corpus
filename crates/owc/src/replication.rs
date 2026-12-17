@@ -20,9 +20,11 @@ mod transfer;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
+#[cfg(test)]
+use std::sync::atomic::AtomicBool;
 use std::sync::{
     Arc, Mutex, OnceLock, Weak,
-    atomic::{AtomicBool, AtomicU64, Ordering},
+    atomic::{AtomicU64, Ordering},
 };
 
 use anyhow::{Result, ensure};
@@ -124,7 +126,7 @@ pub(crate) struct Replication {
     used: Arc<AtomicU64>,
     uploaded: AtomicU64,
     generation: AtomicU64,
-    pub open: AtomicBool,
+    pub open: AtomicU64,
     pub changed: Notify,
     progress: Mutex<maintain::Progress>,
     records_changed: Notify,
@@ -220,7 +222,7 @@ impl Replication {
             used: Arc::new(AtomicU64::new(disk::stored(dir)?)),
             uploaded: AtomicU64::default(),
             generation: AtomicU64::default(),
-            open: AtomicBool::default(),
+            open: AtomicU64::default(),
             changed: Notify::new(),
             progress: Mutex::default(),
             records_changed: Notify::new(),
