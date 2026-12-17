@@ -696,7 +696,8 @@ class WorldTest(unittest.TestCase):
 
     def setUp(self):
         name = re.sub(r"(?<!^)(?=[A-Z])", "-", type(self).__name__).lower()
-        self.world.up(os.environ.get("WORLD_PREFIX", "") + name)
+        prefix = os.environ.get("WORLD_PREFIX", "")
+        self.world.up(prefix + name, range(59, -1, -1) if prefix else range(60))
 
     def wait_for_count(self, peer, query, expected):
         deadline = time.monotonic() + 5
