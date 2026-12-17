@@ -1074,18 +1074,11 @@ impl Store {
 
     pub fn sealed_archives(&self, site: &str) -> io::Result<Vec<crate::ArchiveFile>> {
         let mut files = Vec::new();
-        for (path, marker) in crate::writer::piece_files(&self.dir, site)? {
-            let (id, hash) = marker
-                .file_name()
-                .and_then(|s| s.to_str())
-                .and_then(|s| s.split_once('-'))
-                .ok_or_else(|| corrupt("invalid archive location".into()))?;
+        for file in crate::writer::piece_files(&self.dir, site)? {
             files.push(crate::ArchiveFile {
-                id: id.parse().map_err(io::Error::other)?,
-                end: path.metadata()?.len(),
-                hash: *blake3::Hash::from_hex(hash)
-                    .map_err(io::Error::other)?
-                    .as_bytes(),
+                id: file.id,
+                end: file.path.metadata()?.len(),
+                hash: *file.hash.as_bytes(),
             });
         }
         files.sort_by_key(|file| file.id);
@@ -1095,7 +1088,7 @@ impl Store {
     pub fn sealed_files(&self, piece: &str) -> io::Result<Vec<PathBuf>> {
         Ok(crate::writer::piece_files(&self.dir, piece)?
             .into_iter()
-            .map(|(path, _)| path)
+            .map(|file| file.path)
             .collect())
     }
 
@@ -1103,7 +1096,9 @@ impl Store {
         if self.broken {
             return Err(io::Error::other("the store must be opened again"));
         }
-        for (path, location) in crate::writer::piece_files(&self.dir, piece)? {
+        for crate::writer::PieceFile { path, location, .. } in
+            crate::writer::piece_files(&self.dir, piece)?
+        {
             match fs::remove_file(&path) {
                 Ok(()) => sync_dir(path.parent().unwrap())?,
                 Err(error) if error.kind() == io::ErrorKind::NotFound => (),

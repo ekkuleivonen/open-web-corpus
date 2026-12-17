@@ -112,7 +112,14 @@ fn piece_dir(root: &Path, piece: &str) -> PathBuf {
         .join(blake3::hash(piece.as_bytes()).to_hex().as_str())
 }
 
-pub(crate) fn piece_files(root: &Path, piece: &str) -> io::Result<Vec<(PathBuf, PathBuf)>> {
+pub(crate) struct PieceFile {
+    pub path: PathBuf,
+    pub location: PathBuf,
+    pub id: u64,
+    pub hash: blake3::Hash,
+}
+
+pub(crate) fn piece_files(root: &Path, piece: &str) -> io::Result<Vec<PieceFile>> {
     let dir = piece_dir(root, piece);
     let mut files = Vec::new();
     if dir.try_exists()? {
@@ -126,10 +133,15 @@ pub(crate) fn piece_files(root: &Path, piece: &str) -> io::Result<Vec<(PathBuf, 
                     Some((id.parse::<u64>().ok()?, blake3::Hash::from_hex(hash).ok()?))
                 })
                 .ok_or_else(|| corrupt("invalid piece file location".into()))?;
-            files.push((sealed(root, id, hash), entry.path()));
+            files.push(PieceFile {
+                path: sealed(root, id, hash),
+                location: entry.path(),
+                id,
+                hash,
+            });
         }
     }
-    files.sort();
+    files.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(files)
 }
 
