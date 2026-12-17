@@ -55,8 +55,6 @@ def release(way, report):
     build_image()
     binary = os.getenv('OWC_BIN')
     if way == 'origin-main':
-        if binary:
-            raise ValueError('WAY=origin-main always builds origin/main. Use WAY=main for a supplied binary.')
         revision = run('git', 'rev-parse', '--verify', 'origin/main^{commit}').strip()
         report['revision'] = revision
         target = FOLDER / '_main'
@@ -157,11 +155,17 @@ class ComparisonWorld(World):
                                                   f'{DATA}/network.json'))['peer'])
 
     def placement(self, way, ids, pages):
-        if way != 'holders':
-            return []
-        holders = self.others[:3] or [self.writer]
-        pieces = {urlsplit(url).hostname: [ids[p] for p in holders] for url in pages}
-        self.each(lambda p: self.write(p, f'{DATA}/holders.json', json.dumps(pieces)))
+        holders = []
+        if way == 'holders':
+            holders = self.others[:3] or [self.writer]
+            pieces = {urlsplit(url).hostname: [ids[p] for p in holders] for url in pages}
+            self.each(lambda p: self.write(p, f'{DATA}/holders.json', json.dumps(pieces)))
+        self.start()
+        status = self.status_of(self.writer)
+        if status['protection']['copies'] != 3 or status['protection']['max_age_seconds'] != 8:
+            raise ValueError('Expected three copies and an eight-second sealing age')
+        if (status['archives'] is None) != bool(holders):
+            raise ValueError('The peer did not start with the requested placement')
         return holders
 
     def status_of(self, peer):

@@ -170,7 +170,6 @@ def trial(world, way, result):
     result['peers'] = ids
     holders = world.placement(way, ids, pages)
     result['holders'] = holders
-    world.start()
     before = world.each(world.traffic)
     start = time.monotonic()
     time.sleep(5)
@@ -211,17 +210,10 @@ def summary(runs):
     return stats
 
 
-def main():
-    name = os.getenv('SCENARIO') or 'count'
-    way = os.getenv('WAY') or 'main'
-    if name not in SCENARIOS or way not in ('origin-main', 'main', 'holders'):
-        sys.exit('Choose WAY=origin-main, main or holders and SCENARIO=' + ', '.join(SCENARIOS))
+def column(name, way, group, folder):
     scenario = SCENARIOS[name]
-    group = checked(os.getenv('WORLD') or 'compare')
-    tag = f'{group}-{name}-{way}-{uuid.uuid4().hex[:8]}'
-    folder = FOLDER / '_results' / tag
-    folder.mkdir(parents=True)
-    output = folder / 'result.json'
+    tag = folder.name
+    output = folder / f'{way}.json'
     report = {'scenario': name, **asdict(scenario), 'way': way, 'runs': [],
               'limits': {'copies': 3, 'seal_age_seconds': 8, 'pace': 'shipped settings; no harness throttle'},
               'calculated': ['rates', 'mean_body_bytes', 'median', 'worst'],
@@ -233,7 +225,7 @@ def main():
         report['skipped'] = reason
         output.write_text(json.dumps(report, indent=2))
         print('SKIPPED:', reason)
-        return
+        return report
     print('Requests and captures per second use the same crawl interval. One host per site.')
     print('Calculated rates; copy times from crawl start until observed, not disk confirmations.')
     print('Shipped pace (currently at most one request per second per fetcher per site). Crawl limit:', scenario.pages)
@@ -246,7 +238,7 @@ def main():
         result = {'started': datetime.now(timezone.utc).isoformat(), 'load_average': os.getloadavg(), 'metrics': {}}
         report['runs'].append(result)
         world = ComparisonWorld(scenario, group, target)
-        with (folder / f'{i}.log').open('w') as log, contextlib.redirect_stdout(log), contextlib.redirect_stderr(log):
+        with (folder / f'{way}-{i}.log').open('w') as log, contextlib.redirect_stdout(log), contextlib.redirect_stderr(log):
             try:
                 world.up(tag)
                 try:
@@ -258,15 +250,52 @@ def main():
         print(i, 'load', result['load_average'], result.get('failure', 'OK'),
               result.get('answer', {}).get('outcome', ''), flush=True)
         if 'mean_body_bytes' in result:
-            print(f"  Mean body {result['mean_body_bytes']:.1f} bytes. Page list in result.json.")
+            print(f"  Mean body {result['mean_body_bytes']:.1f} bytes. Page list in {output.name}.")
         output.write_text(json.dumps(report, indent=2))
     report['summary'] = summary(report['runs'])
-    failures = sum('failure' in r for r in report['runs'])
-    print(f'{failures} failures in 5 runs. Successful runs only:')
-    for key, stats in report['summary'].items():
-        print(f"{key:40} median {stats['median']:.5g}  worst {stats['worst']:.5g}")
     output.write_text(json.dumps(report, indent=2))
-    sys.exit(int(bool(failures)))
+    return report
+
+
+def table(reports):
+    lines = ['Successful runs only: median / worst', f"{'':40}" + ''.join(f"{r['way']:>23}" for r in reports)]
+    outcomes = []
+    for report in reports:
+        failures = sum('failure' in run for run in report['runs'])
+        outcomes.append('skipped' if 'skipped' in report else f'{failures} failed of 5')
+    lines.append(f"{'runs':40}" + ''.join(f'{outcome:>23}' for outcome in outcomes))
+    keys = sorted({key for r in reports for key in r.get('summary', {})})
+    for key in keys:
+        row = f'{key:40}'
+        for report in reports:
+            stats = report.get('summary', {}).get(key)
+            value = f"{stats['median']:.5g} / {stats['worst']:.5g}" if stats else '—'
+            row += f'{value:>23}'
+        lines.append(row)
+    return '\n'.join(lines)
+
+
+def main():
+    name = os.getenv('SCENARIO') or 'count'
+    way = os.getenv('WAY') or 'main'
+    ways = ('origin-main', 'main', 'holders')
+    if name not in SCENARIOS or way not in (*ways, 'all'):
+        sys.exit('Choose WAY=all, origin-main, main or holders and SCENARIO=' + ', '.join(SCENARIOS))
+    group = checked(os.getenv('WORLD') or 'compare')
+    folder = FOLDER / '_results' / f'{group}-{name}-{way}-{uuid.uuid4().hex[:8]}'
+    folder.mkdir(parents=True)
+    reports = [column(name, w, group, folder) for w in (ways if way == 'all' else [way])]
+    runs = [run for r in reports for run in r['runs']]
+    completed = [r for r in runs if 'failure' not in r]
+    for run in completed:
+        if any(run[k] != completed[0][k] for k in ('pages', 'peers')):
+            sys.exit('Different pages or peer identities. Results cannot be compared.')
+    if len({r['release_sha256'] for r in reports if r['way'] != 'origin-main' and 'skipped' not in r}) > 1:
+        sys.exit('Different integration builds. Results cannot be compared.')
+    text = table(reports)
+    (folder / 'summary.txt').write_text(text + '\n')
+    print(text)
+    sys.exit(int(any('failure' in r for r in runs)))
 
 
 if __name__ == '__main__':

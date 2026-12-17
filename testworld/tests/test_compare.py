@@ -65,3 +65,28 @@ class Comparison(unittest.TestCase):
         self.assertEqual(result['metrics']['requests_per_second'], 1.5)
         self.assertEqual(result['metrics']['busiest_site_requests_per_second'], 1)
         self.assertEqual(result['sites']['b']['requests_per_second'], 0.5)
+
+    def test_a_supplied_main_binary_cannot_pass_for_a_build_using_holders(self):
+        from unittest.mock import patch
+        from testworld.comparison import ComparisonWorld, SCENARIOS
+
+        world = ComparisonWorld(SCENARIOS['keep'], 'test', '/tmp/owc')
+        status = {'archives': {}, 'protection': {'copies': 3, 'max_age_seconds': 8}}
+        with patch.object(world, 'write'), patch.object(world, 'start'), patch.object(world, 'status_of', return_value=status):
+            with self.assertRaisesRegex(ValueError, 'placement'):
+                world.placement('holders', {p: p for p in world.peers}, ['http://sample.test/'])
+
+    def test_an_empty_success_is_not_an_honest_failure_when_a_holder_stops(self):
+        from unittest.mock import Mock
+        from testworld.comparison import SCENARIOS
+        from testworld.compare import ask
+
+        world = Mock(scenario=SCENARIOS['down'], others=['reader'])
+        world.status_of.return_value = {'sql': []}
+        world.traffic.return_value = (0, 0)
+        world.run_owc.return_value = (0, 'count(*)\n0\n(1 row)')
+        result = {'metrics': {}}
+        with self.assertRaisesRegex(ValueError, 'wrong answer without error'):
+            ask(world, result)
+        self.assertIsNone(result['answer']['connections'])
+        self.assertNotIn('sql_workers', result['metrics'])
