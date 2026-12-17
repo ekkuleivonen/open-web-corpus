@@ -46,6 +46,7 @@ pub(super) enum Session {
 
 #[derive(Serialize, Deserialize)]
 pub(super) enum Request {
+    CanAnswer(Vec<String>),
     AdmitGossip,
     ConfirmGossip([u8; 16], [u8; 32]),
     BoardDigest(Option<u64>),
@@ -75,6 +76,8 @@ pub(super) enum Request {
 
 #[derive(Serialize, Deserialize)]
 pub(super) enum Reply {
+    Available(usize, Vec<String>),
+    Answering(super::sql::Progress),
     GossipApproval([u8; 16]),
     BoardDigest(String, Option<Vec<u8>>),
     ContributionReports(Vec<super::reports::Signed>, bool),
@@ -345,7 +348,8 @@ impl Replication {
         let discovery = fleet
             || matches!(
                 request,
-                Request::AdmitGossip
+                Request::CanAnswer(_)
+                    | Request::AdmitGossip
                     | Request::ConfirmGossip(..)
                     | Request::BoardDigest(..)
                     | Request::ContributionReports(..)
@@ -556,7 +560,8 @@ impl Replication {
         if self.keep.is_some()
             && !matches!(
                 request,
-                Request::AdmitGossip
+                Request::CanAnswer(_)
+                    | Request::AdmitGossip
                     | Request::ConfirmGossip(..)
                     | Request::BoardDigest(..)
                     | Request::ContributionReports(..)
@@ -569,6 +574,7 @@ impl Replication {
         }
         Ok(match request {
             Request::BoardDigest(known) => self.board_digest(peer, known)?,
+            Request::CanAnswer(sites) => self.can_answer(sites),
             Request::ContributionReports(entries) => self.report_reply(peer, entries)?,
             Request::CheckFleetUpdates(entries) => {
                 ensure!(self.neighbours.lock().unwrap().direct(&peer));
@@ -691,7 +697,10 @@ impl Replication {
             ensure!(
                 matches!(
                     request,
-                    Session::Offer(..) | Session::Follow(..) | Session::Requests
+                    Session::Offer(..)
+                        | Session::Follow(..)
+                        | Session::Requests
+                        | Session::SqlV2(_)
                 ),
                 "old placement disabled"
             );

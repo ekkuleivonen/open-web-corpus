@@ -26,6 +26,12 @@
 
 **Coordinator** — The peer that runs a crawl. It hands out addresses to fetchers, sets the pace and passes captures on to the holders in one order. It keeps nothing lasting. Not built yet.
 
+**Frontier** — The addresses the network still means to fetch. It covers the whole network and is kept site by site, each site’s part by that site’s keeper. It is working memory, not a record. Not built yet.
+
+**Want** — A request to the frontier: addresses or a pattern, how deep, how fresh and how many. Any peer can register one. Not built yet.
+
+**Keeper** — The peer the ranking names to keep one site’s part of the frontier. It hands out addresses at the site’s pace and writes the captures for the site’s holders. Not built yet.
+
 **Fleet** — One or more peers you manage within a single network. You have a separate fleet in each network. Every peer belongs to one fleet and shares its fleet secret.
 
 **Connected peer** — The peer the desktop uses for SQL and new crawls. Selecting a peer in **My fleet** does not change this connection. **This computer** means the computer running the desktop.

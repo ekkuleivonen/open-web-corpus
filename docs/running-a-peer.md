@@ -106,6 +106,10 @@ Back up `peer/index/crawls-v1.sqlite` and `peer/index/crawl-directory-v1.sqlite`
 
 ## Ask from any peer
 
+**On a development network that follows pieces**, try `owc sql "SELECT count(*) FROM captures WHERE site = 'example.com'"` on any peer. It asks one available holder per site. Use `WHERE site IN ('example.com', 'example.org')` for several sites. One peer can answer for both. A peer that has just restarted waits for a match with a fellow holder’s list of sealed files before answering, unless it is the only holder.
+
+Read the line below the rows. **1 of 1 peers answered. Coverage: 97 of 100 archived captures. 3 awaiting indexing.** means the answering holder has 100 captures and the question used the 97 already in its tables. The time since a match refers to sealed files, not the newest capture. If a holder stops during the question, the asking peer tries again without it. **Missing sites** names sites left out of the result, including totals. If none can be answered, you get no rows, not a count of zero. This build needs a site, host or exact address it can identify in the question. It doesn’t answer questions about all sites or crawl summaries on these networks.
+
 In builds from `main`, Alice and Bob can index different captures of Wikipedia pages. Charlie needs only a running peer in the same network. From Charlie, run `owc sql --file headings.sql` with this question, or paste it into the desktop app:
 
 ```sql

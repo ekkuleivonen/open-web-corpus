@@ -4,6 +4,33 @@
 
 The aim is for every peer to compute the same ranking from the same board. A peer then knows which peers should fetch, keep or answer something without asking around, and without a record of who was chosen.
 
+## What we hold to
+
+These were settled with the maintainer. Nothing that goes against one of them is built without asking him first.
+
+- **One peer is a whole network.** Nothing is special for small networks.
+- **The algorithm decides what a peer does.** An owner sets what the peer offers: storage, CPU and memory. There are no roles and no switches.
+- **Joining is the consent.**
+- **Every peer computes the same answer from the same board.** Wherever it can be, a decision is worked out from the board and nothing else.
+- **There is one program version.** A peer works only with peers on its own version.
+- **Nobody uses this yet.** There is no migration and no path kept for older data, and hostile peers are not yet a concern.
+- **Captures are the truth.** Tables, crawls and the board can be rebuilt or asked for again.
+- **Repeated work is fine. Repeated results are not.**
+- **An answer says honestly what it covers.**
+- **A tool is judged on what it does,** not on which versions line up, and it is run before it is chosen. What `main` already has counts as a candidate.
+- **A fault found in `main` is fixed in place.**
+- **Fewer things that must agree, fewer timers, fewer states.**
+
+## When something does not fit
+
+**Decided 17 December 2026.**
+
+1. Stop and say what does not fit. Do not build around it.
+2. Look first for how others have solved the same problem, and for what the tools OWC already uses, their documentation and their examples say.
+3. A workaround of OWC’s own is the last resort.
+4. Every fix, borrowed or our own, is run and checked for elegance and for performance before it is taken.
+5. It is checked against what we hold to and against the direction in this document.
+
 ## 1. Facts a peer could announce
 
 These are candidates for the peer report. This is a list to choose from, not a proposal to collect everything. It covers anything that could give an algorithm a meaningful signal, whether or not OWC uses it today.
@@ -114,7 +141,7 @@ A short repeat is ruled out. The facts every peer must agree on move slowly, and
  (a120) ── its signed report ──▶ iroh-gossip ──▶ every running peer
                                                  each checks it, and keeps it if it is newer
 
- a link comes up, and every 30 seconds
+ a link comes up, and every 2 seconds
  (k310) ── "what does your board add up to?" ──▶ (j990)
         ◀── a short summary ──
  the same:    done
@@ -125,7 +152,7 @@ A short repeat is ruled out. The facts every peer must agree on move slowly, and
 Everyone learns a120’s facts. j990 learns which peers k310 has heard from.
 
 - **Live.** A new report is broadcast to the whole network at once. In the test world it reached the last of 50 peers in about two seconds.
-- **Repair.** Neighbours compare a short summary of their boards when a link comes up and every 30 seconds. Only if the summaries differ do they exchange anything more. Thirty seconds is a starting figure.
+- **Repair.** Neighbours compare a short summary of their boards when a link comes up and every two seconds. Only if the summaries differ do they exchange anything more. A peer also compares when it learns a new fleet binding and when it wakes.
 - **A newcomer** compares with its first neighbours straight away.
 - **Not kept on disk.** A peer that restarts posts its own report again and gets the rest from a neighbour.
 
@@ -167,7 +194,8 @@ In the test world, with real admission and five runs at each size. Seconds, medi
 ### What this costs
 
 - **A made-up report is passed on, though never kept.** iroh-gossip relays a message before OWC has checked it, so an admitted peer can make others carry junk. This is left open while hostile peers are not yet a concern.
-- **Comparing costs traffic at rest.** Every two seconds it was about 0.8 MB an hour each way for a peer, roughly 600 MB a month. Every 30 seconds should be about 40 MB a month. That figure is worked out, not measured.
+- **Comparing costs traffic at rest.** Every two seconds it is about 0.8 MB an hour each way for a peer, roughly 600 MB a month. Comparing less often was tried and cost more in all, as set out below.
+- **A peer at rest sends a lot, and little of it is the board.** In the test world a peer sent 7 to 13 MB an hour with the board comparing every two seconds, and 8 to 19 MB an hour on `main`. That is several GB a month for an idle peer. Nobody has looked into why yet.
 - **The board is only as fast as the fleet bindings under it.** A report from a peer whose binding has not arrived yet is refused. On an overloaded machine, two runs left a newcomer short of a few bindings after 90 seconds.
 - **After a quick restart, the other peers keep the peer’s previous report for about half a minute** in small networks, until their old connections to it time out. The peer stays on the board meanwhile.
 - **A peer holds at most 1,024 reports.** A larger network needs that raised.
@@ -180,6 +208,7 @@ The 180-second contributions that `main` sends to direct neighbours to choose pe
 | What | What running or reading it showed |
 |---|---|
 | Comparing with one neighbour every five minutes, as `main` does for contribution reports | Built and run. It was correct, but a change took 14 minutes to reach four peers and 29 minutes to reach ten. |
+| Comparing every 30 seconds | Built and run. The comparison messages fell from 0.8 MB an hour to 0.06. But all that a peer sent at rest rose, from 13 MB an hour to 29 with 50 peers. Comparing every two seconds had kept the connections between neighbours open. At 30 seconds they close in between, and opening one again costs far more than the message it carries. |
 | Checking a report before passing it on, without iroh-gossip’s broadcast | Run in a study with 50 peers. It was the fastest, at 0.1 seconds, and passed no made-up report on. It needs more code of OWC’s own and used about four times the traffic for a change. |
 | [iroh-docs](https://github.com/n0-computer/iroh-docs) 0.101.0 | Built and run. It sends a report’s content separately from its signed entry, and the content did not always follow. In a ten-peer run, six peers had an entry and never got its content. It also never expires anything, and needed an unreleased upstream commit to work with the libraries `main` uses. |
 | [iroh-smol-kv](https://github.com/n0-computer/iroh-smol-kv) 0.5.0 | Run. It stamps each write with the system clock and stopped working when the clock was stepped back five minutes. It also re-sends everything it holds on a timer. |
@@ -366,7 +395,7 @@ Every capture says which crawl it belongs to, so "what did this crawl collect" i
 
 **Decided 17 December 2026. Revised the same day.** Fetching is separate from keeping. A site’s holders run its crawls, and many more peers can fetch for them. A crawl is disposable. The only thing kept about it is its request.
 
-In the first build a holder runs the crawl. Section 15 sets out the coordinator that takes over that job.
+In the first build a holder runs the crawl. Section 15 sets out the coordinator that takes over that job, and section 16 the frontier, which makes a crawl a want and gives every site one keeper.
 
 ```
  (Maya’s peer) ── "collect example.com, up to 10,000 pages" ──▶ holders: (a120) (j990) (c771)
@@ -389,7 +418,7 @@ A fetcher learns only the addresses it was given.
 - **The holder running a crawl says so about once a minute** to the site’s other holders. After five minutes of silence the next holder in the site’s ranking takes over, and the one after it at ten minutes. Five minutes is a starting figure.
 - **Silence means no word from the holder, not no new captures.** A site can ask a crawl to slow down, and the crawl then goes quiet for a good reason.
 - **A holder that takes over starts from the request and the captures already kept.** What is left is the links found so far that match the request and have not been fetched.
-- **Two holders can run the same crawl for a while,** for instance when their boards differ for a moment. That costs some repeated fetching and nothing else. A holder stands down when it finds another holder, higher in the site’s ranking, running the crawl.
+- **One peer writes for a site at a time.** If two start at the same moment, for instance when their boards differ, the holders accept one file and refuse the other. The peer higher in the site’s ranking carries on and the other stops. What the other had captured still reaches the holders once its file seals. The cost is some repeated fetching and nothing else.
 - **Repeated work is fine.** Fetching a page twice wastes a little and harms nothing. Each fetch is a real capture with its own capture ID, and no capture is counted twice in an answer.
 - **A fetcher keeps nothing.** It gets an address, fetches it, signs the capture and hands it back. An address is lent for two minutes. If no capture comes back, it is given out again. Fetching needs almost no memory of the past, so a peer that is rarely on, or whose disk is full, can still be a good fetcher.
 - **One place sets the pace of a crawl: the holder running it.** A crawl is as fast as the number of peers fetching for it, up to what the site can take. The holder starts cautiously, adds fetchers while the site keeps answering as quickly as before, and pulls back when the site slows down or refuses. The rule is simple at first and improves with releases.
@@ -502,6 +531,7 @@ Section 15 adds index holders, which read the same files to build tables and do 
 The writer and the holders learn which captures were collected. Nobody else does.
 
 - **One peer writes an open file.** It is the peer collecting the site. That is one of the holders, or a peer that hands the piece to its holders.
+- **The writer tells the holders.** When it starts a file for a site, it works out the site’s holders from its own board and tells each one. A peer follows only if its own board also says it is a holder. If it refuses, the writer asks again after the next board comparison. Nothing about this is recorded, so after a restart the writer says it again.
 - **The holders follow the open file as it grows.** Each appends the same bytes in the same order and builds its own tables from them.
 - **A capture’s bytes are on every holder within seconds.** It does not sit on one peer until a file is full.
 - **Its tables follow as fast as a holder can build them.** In the first build that is about 27 captures a second. During a faster crawl a holder’s tables fall behind, and its answers say how far.
@@ -510,7 +540,7 @@ The writer and the holders learn which captures were collected. Nobody else does
 - **A holder that lacks a sealed file fetches it** and checks it against its hash.
 - **A holder re-reads its own sealed files from time to time** and checks each against its hash. A file that went bad on disk is fetched again.
 - **Until a holder agrees with the others, it answers questions with "cannot tell",** as section 8 sets out.
-- **A writer that is not a holder lets go** once the file is sealed and the holders have confirmed it, as section 10 sets out.
+- **A writer that is not a holder lets go of the site** once it has no open file for it and the holders have confirmed every sealed file, as section 10 sets out.
 
 ### When the writer stops
 
@@ -518,7 +548,9 @@ The holders’ copies of an open file can then be of different lengths. Each is 
 
 - **When the file reaches its age, the first holder in the piece’s ranking that is running seals it** at the longest copy among the holders, and says so. The others match it.
 - **Captures the writer took in but never sent are still only on the writer.** When it comes back it finds its file sealed shorter, and writes what was left over into a new file.
-- **Two peers can each write an open file for one piece,** for instance two holders running one crawl for a while. Each file is followed and sealed by itself. A piece is a set of sealed files, in no order.
+- **One peer writes for a site at a time.** A holder that is following an open file for a site refuses a second writer for it, as section 7 sets out.
+- **A piece is a set of sealed files, in no order.** They can come from different writers over time.
+- **Each peer numbers captures for itself.** A holder keeps the writer’s bytes exactly as they are and gives each capture its own local number, so files from different writers never clash. The number shows in no answer.
 - **A capture that ends up in two sealed files is counted once,** by its capture ID.
 
 ### When holders compare
@@ -578,6 +610,7 @@ Capture fingerprints and difference sketches are not used between holders, becau
 - **Never knowingly down to one copy.** If only one holder of a site is still answering, the next peer is brought in at once, without waiting for the report to go.
 - **A peer that comes back keeps what it had.** It catches up on what it missed and is a holder again.
 - **A peer lets go of a site only when two things are true.** It is no longer one of the site’s holders, and the holders have confirmed that they hold everything it holds. Nobody ever drops the last copy.
+- **A site is let go of as a whole,** never one file at a time. A peer that is still writing a site keeps it until it stops.
 - **A peer leaving on purpose says so first.** It hands its sites over, then lets go.
 
 ### How long a report stays up is a network setting
@@ -836,3 +869,64 @@ The first real build of following was then checked that way: a writer and three 
 - What a holder does after it stops in the middle of a group.
 - How a fetcher learns that its capture was not kept.
 - How bandwidth and CPU become one weight.
+
+## 16. The frontier
+
+**Decided 17 December 2026. Its smallest form is in the first build.** The network keeps one frontier: the addresses it still means to fetch. A crawl is a want registered with it.
+
+```
+ (Maya’s peer) ── "I want example.com/*, up to 10,000 pages" ──▶ (k310) keeper of example.com
+
+ (k310) keeps example.com’s part of the frontier
+    │  hands out addresses at the site’s pace ──▶ fetchers ──▶ example.com
+    │  takes the captures back and writes them for the site’s holders
+    │  finds a link to other.org/page
+    └── "other.org/page, for Maya’s want" ──▶ (m220) keeper of other.org
+```
+
+A fetcher learns only the addresses it was given. A keeper learns the wants for its site.
+
+- **The frontier covers the whole network and is kept site by site.** Each site’s part is kept by one peer, the site’s keeper. Any peer can work out who that is from the ranking.
+- **A crawl is a want:** addresses or a pattern, how deep, how fresh and how many. Any peer can register one. It goes to the keeper of the site it starts on.
+- **A link to another site is handed to that site’s keeper.** So a crawl can follow links across sites, and no peer fetches a site that is not its own to pace.
+- **It is working memory only.** A keeper holds the addresses still to fetch for open wants, and what it has handed out for them. When a want is done, its entries go. The lasting memory is the captures. If a keeper’s part is lost, the open wants are asked again.
+- **One place sets a site’s pace.** Every fetch of a site goes through its keeper, and a fetcher takes addresses for a site only from the peer its own board names as the keeper. That makes a limit on a site a limit for the whole network, which a site’s owner can be told plainly.
+- **A want can say how fresh it needs a page.** If a capture that recent already exists, the fetch is skipped.
+- **A capture does not belong to a crawl.** It says that this address was fetched on this date. "What did my want collect?" is the captures that match its pattern between its start and its end.
+- **The keeper is the coordinator of section 15, given a working memory.** It is also the one peer that writes for the site, which is the rule sections 7 and 9 keep room for.
+
+### The first build
+
+Settled on 17 December 2026 from a study of how established crawlers split and pace a frontier (Mercator, UbiCrawler, BUbiNG, Heritrix, StormCrawler and the URL Frontier work), and of what `main` already has.
+
+- **The keeper is the first holder in the site’s ranking.** It already writes for the site, so no capture travels an extra step. A keeper ranked by bandwidth and CPU, as section 15 has it, comes when a measurement asks for it.
+- **One queue for a site, shared by every want.** It is an SQLite file on the keeper, as `main` keeps one for each crawl today. An address wanted by two wants is fetched once.
+- **A fetcher borrows one address at a time,** and returns the signed capture and the links it found. An address is lent for two minutes, as on `main`.
+- **One request to a site at a time, at least a second apart,** with the backing off that `main` already does when a site slows down or says to wait. On `main` every fetching peer keeps that gap by itself, so ten peers put ten times the load on a site.
+- **A link to another site is handed over with one credit from the want’s budget, and goes one step.** Budget is taken off before it is handed over, so it is never spent twice.
+- **A keeper that takes over starts with a pause,** long enough for anything the last keeper lent out to come back.
+
+Left for later: freshness, a standby that follows the keeper’s queue, a log of wants, a pace for each host inside a site, and robots rules. `main` does not read robots rules today, so the first build is run against test sites only.
+
+### What this replaces
+
+- One crawl per site at a time. A site has one queue that serves many wants.
+- The question of whether a crawl’s name carries its site.
+- The peer that was asked doing the collecting itself.
+
+### What this costs
+
+- **A limit across sites is approximate.** Each site’s part is given a share of a want’s budget.
+- **Keepers of popular sites get the most work.**
+- **A want that goes deep across sites can queue a lot** before its budget ends.
+- **Once a want is done, nothing says who asked for a fetch.**
+- **A site’s pace can be exceeded for a few seconds.** While boards differ, two peers can both believe they are a site’s keeper, and the site then sees up to twice its pace. Fetchers take addresses only from the keeper their own board names, holders accept one writer, and a new keeper starts with a pause. Together those keep it short. Nothing makes it impossible.
+
+### Still to decide
+
+- Whether robots rules are read, and with which library.
+- How a want’s budget is shared between sites.
+- Where a site’s pace comes from: a cautious default, what the site itself says, and a ceiling as a network setting.
+- Whether the pace is for a site or for each host inside it.
+- Whether a small lasting log of wants is kept, so that "why did OWC fetch my site?" has an answer.
+- When the link between a capture and a crawl is removed from the tables.

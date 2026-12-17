@@ -1,5 +1,4 @@
 use super::Budget;
-#[cfg(test)]
 use iroh::EndpointId;
 use owc_control::protocol::SqlStats;
 use owc_query::{
@@ -88,6 +87,7 @@ pub(super) struct Report {
     pub(super) pattern: &'static str,
     pub(super) outcome: &'static str,
     pub(super) started: Instant,
+    pub(super) unavailable: std::collections::BTreeSet<EndpointId>,
     pub(super) budget: Arc<Budget>,
     pub(super) workers: usize,
     pub(super) rows: usize,
@@ -114,6 +114,7 @@ impl Service {
             pattern: "scan",
             outcome: "cancelled",
             started: Instant::now(),
+            unavailable: Default::default(),
             budget: Budget::new(limit),
             workers: 0,
             rows: 0,

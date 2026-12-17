@@ -427,7 +427,7 @@ impl fmt::Display for CaptureCoverage {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
 pub enum QueryStatus {
     #[n(0)]
     Local(#[n(0)] Option<bool>),
@@ -435,12 +435,44 @@ pub enum QueryStatus {
     Shared(#[n(0)] CaptureCoverage),
     #[n(2)]
     Summaries(#[n(0)] bool),
+    #[n(3)]
+    Holders {
+        #[n(0)]
+        answered: u64,
+        #[n(1)]
+        missing: Vec<String>,
+        #[n(2)]
+        captures: CaptureCoverage,
+        #[n(3)]
+        agreed_seconds_ago: Option<u64>,
+    },
 }
 
 impl fmt::Display for QueryStatus {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Shared(captures) => captures.fmt(f),
+            Self::Holders {
+                answered,
+                missing,
+                captures,
+                agreed_seconds_ago,
+            } => {
+                let expected = answered + missing.len() as u64;
+                write!(f, "{answered} of {expected} peers answered. ")?;
+                if !missing.is_empty() {
+                    write!(f, "Missing sites: {}. ", missing.join(", "))?;
+                }
+                if captures.archived == 0 {
+                    f.write_str("No captures on the answering holders.")?;
+                } else {
+                    captures.fmt(f)?;
+                }
+                if let Some(seconds) = agreed_seconds_ago {
+                    write!(f, " Last matched a fellow holder up to {seconds} s ago.")?;
+                }
+                Ok(())
+            }
             Self::Summaries(false) => f.write_str("last known crawl summaries"),
             Self::Summaries(true) => {
                 f.write_str("crawl lookup incomplete; showing last known summaries")

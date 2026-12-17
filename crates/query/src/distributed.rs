@@ -1,4 +1,5 @@
 mod fragment;
+mod sites;
 mod task;
 
 use std::sync::Arc;
@@ -28,7 +29,7 @@ pub const MAX_INPUTS: usize = 32;
 
 pub struct Question {
     pub reads_collection: bool,
-    site: Option<String>,
+    original: LogicalPlan,
     plan: LogicalPlan,
     context: SessionContext,
 }
@@ -47,14 +48,9 @@ pub async fn question(sql: &str, limits: QueryLimits) -> Result<Question, String
         .state()
         .optimize(frame.logical_plan())
         .map_err(|e| limits.said(&e))?;
-    let site = if reads_collection && !scans_collection(&plan) {
-        site(frame.logical_plan())
-    } else {
-        site(&plan)
-    };
     Ok(Question {
         reads_collection,
-        site,
+        original: frame.into_unoptimized_plan(),
         plan,
         context,
     })
@@ -212,26 +208,33 @@ fn assign(
     Ok(Transformed::new(result, true, TreeNodeRecursion::Jump))
 }
 
-fn site(plan: &LogicalPlan) -> Option<String> {
-    let subquery = plan
-        .exists(|n| {
-            Ok(n.expressions().iter().any(|e| {
-                e.exists(|x| {
-                    Ok(matches!(
-                        x,
-                        Expr::ScalarSubquery(_) | Expr::InSubquery(_) | Expr::Exists(_)
-                    ))
-                })
-                .unwrap_or(true)
-            }))
-        })
-        .unwrap_or(true);
-    if subquery { None } else { restriction(plan) }
+fn has_subquery(plan: &LogicalPlan) -> bool {
+    plan.exists(|n| {
+        Ok(n.expressions().iter().any(|e| {
+            e.exists(|x| {
+                Ok(matches!(
+                    x,
+                    Expr::ScalarSubquery(_) | Expr::InSubquery(_) | Expr::Exists(_)
+                ))
+            })
+            .unwrap_or(true)
+        }))
+    })
+    .unwrap_or(true)
 }
 
 impl Question {
     pub fn site(&self) -> Option<String> {
-        self.site.clone()
+        let plan = if self.reads_collection && !self.needs_rows() {
+            &self.original
+        } else {
+            &self.plan
+        };
+        if has_subquery(plan) {
+            None
+        } else {
+            restriction(plan)
+        }
     }
 
     pub fn needs_rows(&self) -> bool {
