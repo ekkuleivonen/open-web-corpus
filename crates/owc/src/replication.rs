@@ -46,6 +46,7 @@ use protocol::{Reply, Request, Session};
 
 pub(crate) const ARCHIVE: &str = "storage:archive";
 const INDEX: &str = "storage:index";
+const LIVE_BYTES: usize = 128 << 20;
 const INDEX_COPIES: usize = 2;
 
 type Servers = BTreeMap<EndpointId, EndpointAddr>;
@@ -219,7 +220,7 @@ impl Replication {
             write: Arc::default(),
             live_write: Arc::default(),
             repair_write: tokio::sync::Mutex::new(()),
-            live_bytes: Arc::new(Semaphore::new(128 << 20)),
+            live_bytes: Arc::new(Semaphore::new(LIVE_BYTES)),
             database: Arc::default(),
             receipts: Mutex::default(),
             used: Arc::new(AtomicU64::new(disk::stored(dir)?)),

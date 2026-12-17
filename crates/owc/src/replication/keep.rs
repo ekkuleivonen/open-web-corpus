@@ -1,6 +1,6 @@
 use super::{
     ARCHIVE, INDEX, Replication, Reservation, Segment, Session,
-    protocol::{TRANSFER, blocking},
+    protocol::{HANDSHAKE, TRANSFER, blocking},
     transfer::receive_blob,
 };
 use anyhow::{Context, Result, ensure};
@@ -32,19 +32,22 @@ struct Piece {
     writer: EndpointId,
     holders: BTreeSet<EndpointId>,
 }
+
 struct Pending {
     capture: SignedCapture,
     bytes: u64,
     site: String,
-    _permit: tokio::sync::OwnedSemaphorePermit,
+    permit: tokio::sync::OwnedSemaphorePermit,
     reply: oneshot::Sender<io::Result<()>>,
 }
+
 pub(super) struct Keep {
     pieces: BTreeMap<String, Piece>,
     send: mpsc::Sender<Pending>,
     receive: Mutex<Option<mpsc::Receiver<Pending>>>,
     changed: watch::Sender<()>,
 }
+
 impl Keep {
     pub(super) fn read(dir: &Path) -> Result<Option<Self>> {
         let path = dir.join("holders.json");
@@ -60,9 +63,11 @@ impl Keep {
             changed: watch::Sender::new(()),
         }))
     }
+
     pub(super) fn changed(&self) {
         self.changed.send_replace(());
     }
+
     pub(super) async fn write(
         &self,
         peer: &Replication,
@@ -77,7 +82,7 @@ impl Keep {
         {
             return Err(io::Error::other("not the writer for this piece"));
         }
-        let _permit = peer
+        let permit = peer
             .live_bytes
             .clone()
             .acquire_many_owned(u32::try_from(bytes).map_err(io::Error::other)?)
@@ -90,7 +95,7 @@ impl Keep {
                 capture: capture.clone(),
                 bytes,
                 site: part.site,
-                _permit,
+                permit,
                 reply,
             })
             .await
@@ -98,6 +103,7 @@ impl Keep {
         rx.await.map_err(io::Error::other)??;
         Ok(true)
     }
+
     async fn groups(&self, peer: &Replication) {
         let mut receive = self.receive.lock().unwrap().take().unwrap();
         while let Some(first) = receive.recv().await {
@@ -123,7 +129,7 @@ impl Keep {
                     let bytes = group.iter().map(|item| item.bytes).sum();
                     let (captures, replies): (Vec<_>, Vec<_>) = group
                         .into_iter()
-                        .map(|item| (item.capture, (item._permit, item.reply)))
+                        .map(|item| (item.capture, (item.permit, item.reply)))
                         .unzip();
                     let result = (|| -> Result<()> {
                         let space = Reservation::new(&used, &dir, bytes)?;
@@ -153,6 +159,7 @@ impl Keep {
             self.changed();
         }
     }
+
     pub(super) async fn run(&self, peer: &Replication) {
         let own = peer.endpoint.id();
         let following = self
@@ -174,6 +181,14 @@ impl Keep {
     }
 }
 
+fn inventory(files: &[ArchiveFile]) -> Hash {
+    let mut hash = blake3::Hasher::new();
+    for file in files {
+        hash.update(&file.hash);
+    }
+    Hash::from_bytes(*hash.finalize().as_bytes())
+}
+
 fn segment(file: ArchiveFile) -> Segment {
     Segment {
         day: chrono::DateTime::from_timestamp_nanos(file.id as i64).date_naive(),
@@ -188,38 +203,68 @@ impl Replication {
             .and_then(|w| w.upgrade())
             .context("writer stopped")
     }
+
     pub(super) async fn serve_follow(
         &self,
         conn: Connection,
         mut tx: SendStream,
         site: String,
-        mut known: BTreeSet<Hash>,
+        inventory_hash: Hash,
         mut offset: Option<(u64, u64)>,
     ) -> Result<()> {
         let keep = self.keep.as_ref().context("not following")?;
         let piece = keep.pieces.get(&site).context("unknown piece")?;
         ensure!(piece.writer == self.endpoint.id() && piece.holders.contains(&conn.remote_id()));
         let mut changes = keep.changed.subscribe();
-        tx.write_all(&[1]).await?;
-        let mut replies = timeout(super::protocol::HANDSHAKE, conn.accept_uni()).await??;
-        let mut ready = [0];
-        timeout(super::protocol::HANDSHAKE, replies.read_exact(&mut ready)).await??;
-        ensure!(ready == [1]);
+        let mut known = BTreeSet::new();
+        let mut replies = None;
         loop {
             changes.borrow_and_update();
             ensure!(!self.fleets.removed(conn.remote_id()) && self.allows(ARCHIVE, 0));
             let writer = self.archive_writer()?;
             let name = site.clone();
-            let (sealed, open) = blocking(move || {
+            let first = replies.is_none();
+            let (mut sealed, open) = blocking(move || {
                 writer.with_store(|s| {
-                    Ok::<_, io::Error>((s.sealed_archives(&name)?, s.open_bytes(&name)?))
+                    let open = s.open_bytes(&name)?;
+                    let same_file = offset
+                        .is_some_and(|(id, _)| open.as_ref().is_some_and(|(f, _)| f.id == id));
+                    let sealed = if first || !same_file {
+                        s.sealed_archives(&name)?
+                    } else {
+                        Vec::new()
+                    };
+                    Ok::<_, io::Error>((sealed, open))
                 })
             })
             .await??;
+            if first {
+                let same = inventory(&sealed) == inventory_hash;
+                tx.write_all(&[u8::from(same)]).await?;
+                let mut stream = timeout(HANDSHAKE, conn.accept_uni()).await??;
+                timeout(HANDSHAKE, async {
+                    let mut count = [0; 8];
+                    stream.read_exact(&mut count).await?;
+                    let count = u64::from_le_bytes(count);
+                    ensure!(count <= sealed.len() as u64);
+                    if same {
+                        ensure!(count == 0);
+                        known.extend(sealed.iter().map(|f| segment(*f).hash));
+                    } else {
+                        for _ in 0..count {
+                            let mut bytes = [0; 32];
+                            stream.read_exact(&mut bytes).await?;
+                            known.insert(Hash::from_bytes(bytes));
+                        }
+                    }
+                    Ok::<_, anyhow::Error>(())
+                })
+                .await??;
+                replies = Some(stream);
+            }
+            let replies = replies.as_mut().unwrap();
+            sealed.retain(|f| !known.contains(&segment(*f).hash));
             for (file, source) in sealed
-                .into_iter()
-                .filter(|f| !known.contains(&segment(*f).hash))
-                .collect::<Vec<_>>()
                 .into_iter()
                 .map(|f| (f, None))
                 .chain(open.map(|(f, s)| (f, Some(s))))
@@ -253,7 +298,17 @@ impl Replication {
                     };
                     input.seek(io::SeekFrom::Start(start)).await?;
                     ensure!(
-                        tokio::io::copy(&mut input.take(file.end - start), &mut tx).await?
+                        timeout(
+                            TRANSFER,
+                            tokio::io::copy_buf(
+                                &mut tokio::io::BufReader::with_capacity(
+                                    256 << 10,
+                                    input.take(file.end - start)
+                                ),
+                                &mut tx
+                            )
+                        )
+                        .await??
                             == file.end - start
                     );
                 }
@@ -270,21 +325,26 @@ impl Replication {
             tokio::select! { _=conn.closed()=>return Ok(()), result=changes.changed()=>result? }
         }
     }
+
     async fn follow(&self, site: &str, writer: EndpointId) -> Result<()> {
         let (sealed, mut open) = self
             .archive_writer()?
             .with_store(|s| Ok::<_, io::Error>((s.sealed_archives(site)?, s.open_archive(site))))?;
         let request = Session::Follow(
             site.to_owned(),
-            sealed.into_iter().map(|f| segment(f).hash).collect(),
+            inventory(&sealed),
             open.map(|f| (f.id, f.end)),
         );
         let (conn, mut rx) = self.begin(self.address(writer).await, &request).await?;
         let mut ready = [0];
-        timeout(super::protocol::HANDSHAKE, rx.read_exact(&mut ready)).await??;
-        ensure!(ready == [1]);
+        timeout(HANDSHAKE, rx.read_exact(&mut ready)).await??;
+        ensure!(ready[0] <= 1);
         let mut ack = conn.open_uni().await?;
-        ack.write_all(&[1]).await?;
+        let missing = if ready == [0] { sealed.as_slice() } else { &[] };
+        ack.write_all(&(missing.len() as u64).to_le_bytes()).await?;
+        for file in missing {
+            ack.write_all(&file.hash).await?;
+        }
         loop {
             let mut header = [0; 49];
             rx.read_exact(&mut header).await?;
@@ -308,7 +368,10 @@ impl Replication {
             let space = length * (if blob { 2 } else { 1 }) + owc_store::fingerprint::INPUT_BYTES;
             ensure!(self.admits(ARCHIVE, space) && self.admits(INDEX, space));
             let reservation = self.reserve(space)?;
-            let _permit = self.write.lock().await;
+            let _permit = self
+                .live_bytes
+                .acquire_many(length.min(super::LIVE_BYTES as u64) as u32)
+                .await?;
             let bytes = if blob {
                 let temp = tempfile::NamedTempFile::new_in(&self.dir)?;
                 receive_blob(conn.clone(), segment(file).hash, file.end, &temp).await?;

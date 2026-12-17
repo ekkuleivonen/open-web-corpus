@@ -29,11 +29,7 @@ pub(super) const TRANSFER: Duration = Duration::from_secs(3600);
 
 #[derive(Serialize, Deserialize)]
 pub(super) enum Session {
-    Follow(
-        String,
-        std::collections::BTreeSet<super::Hash>,
-        Option<(u64, u64)>,
-    ),
+    Follow(String, super::Hash, Option<(u64, u64)>),
     Requests,
     PinViews(Vec<(super::Hash, super::Hash)>),
     SqlV2(super::sql::Job),
