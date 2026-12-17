@@ -151,10 +151,10 @@ where
     let replication = Arc::clone(&discovery.replication);
     store.measure_resources(move || replication.resources());
     let replication = Arc::clone(&discovery.replication);
-    store.on_deadline(move |when, open| {
+    store.on_deadline(move |when, open, sealed| {
         deadline.send_replace(when);
         if replication.open.swap(open, Ordering::Relaxed) > open {
-            replication.new_segment();
+            replication.archive_sealed(sealed);
         }
     });
     let crawl_store = Arc::new(

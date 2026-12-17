@@ -33,6 +33,9 @@ pub trait Fetchers: Send {
 }
 
 pub trait Archival: Send + Sync {
+    fn collecting(&self, _site: &str) -> io::Result<Option<std::sync::Arc<EndpointId>>> {
+        Ok(None)
+    }
     fn follows_pieces(&self) -> bool {
         false
     }
