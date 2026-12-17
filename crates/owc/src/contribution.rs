@@ -141,6 +141,10 @@ impl Limits {
         self.memory_allowance() >= bytes
     }
 
+    pub(crate) fn storage_offered(&self, dir: &Path) -> Option<u64> {
+        disk_size(dir).map(|bytes| (bytes / 2).min(self.disk_bytes.unwrap_or(u64::MAX)))
+    }
+
     pub fn space(&self, dir: &Path) -> Option<u64> {
         disk(dir).map(|bytes| (bytes / 2).min(self.disk_bytes.unwrap_or(u64::MAX)))
     }
@@ -163,6 +167,11 @@ impl Limits {
         }
         Ok(limits)
     }
+}
+
+fn disk_size(dir: &Path) -> Option<u64> {
+    let v = rustix::fs::statvfs(dir).ok()?;
+    v.f_blocks.checked_mul(v.f_frsize)
 }
 
 pub(crate) struct Capacity {
@@ -191,9 +200,7 @@ impl Capacity {
 
     pub(crate) fn readings(&self, dir: &Path) -> (Amounts, Amounts) {
         let (cpu_millicores, idle, memory_bytes) = owc_query::resources::host();
-        let disk_bytes = rustix::fs::statvfs(dir)
-            .ok()
-            .and_then(|v| v.f_blocks.checked_mul(v.f_frsize));
+        let disk_bytes = disk_size(dir);
         (
             Amounts {
                 cpu_millicores,

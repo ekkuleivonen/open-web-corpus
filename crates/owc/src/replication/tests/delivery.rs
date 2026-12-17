@@ -929,12 +929,9 @@ async fn a_named_holder_catches_up_then_answers_before_the_next_seal() -> Result
     let lookup = MemoryLookup::new();
     let a = Peer::new(&network, &lookup).await;
     let b = Peer::new(&network, &lookup).await;
-    let pieces = serde_json::json!({"example.com": [a.id(),b.id()]});
-    for peer in [&a, &b] {
-        fs::write(peer.dir.path().join("holders.json"), pieces.to_string())?;
-    }
-    let a = a.restart(&network, &lookup).await;
-    let b = b.restart(&network, &lookup).await;
+    let board = [a.id(), b.id()];
+    let a = with_board(a, &board, &network, &lookup).await?;
+    let b = with_board(b, &board, &network, &lookup).await?;
     let (source, _a_rows) = writer(&a.service, None)?;
     let (copy, _b_rows) = writer(&b.service, None)?;
     let keep = a.service.keep.as_ref().unwrap();
@@ -976,17 +973,6 @@ async fn a_named_holder_catches_up_then_answers_before_the_next_seal() -> Result
     tokio::select! { _ = a.service.run(Default::default) => unreachable!(), result=check => result }
 }
 
-async fn with_holders(
-    peer: Peer,
-    holders: &[EndpointId],
-    network: &Network,
-    lookup: &MemoryLookup,
-) -> Result<Peer> {
-    let pieces = serde_json::json!({"example.com": holders});
-    fs::write(peer.dir.path().join("holders.json"), pieces.to_string())?;
-    Ok(peer.restart(network, lookup).await)
-}
-
 #[tokio::test]
 async fn a_named_holder_must_confirm_every_file_before_the_writer_lets_go() -> Result<()> {
     let net = Network::new(None).unwrap();
@@ -994,8 +980,8 @@ async fn a_named_holder_must_confirm_every_file_before_the_writer_lets_go() -> R
     let a = Peer::new(&net, &lookup).await;
     let b = Peer::new(&net, &lookup).await;
     let c = Peer::new(&net, &lookup).await;
-    let a = with_holders(a, &[b.id(), c.id()], &net, &lookup).await?;
-    let c = with_holders(c, &[b.id()], &net, &lookup).await?;
+    let a = with_board(a, &[b.id(), c.id()], &net, &lookup).await?;
+    let c = with_board(c, &[b.id()], &net, &lookup).await?;
     let store = a.attach()?;
     let _other = c.attach()?;
     let site = "example.com";
@@ -1034,9 +1020,9 @@ async fn two_named_holders_start_together_stop_and_share_both_sealed_files() -> 
     let b = Peer::new(&net, &lookup).await;
     let c = Peer::new(&net, &lookup).await;
     let holders = [a.id(), b.id(), c.id()];
-    let a = with_holders(a, &holders, &net, &lookup).await?;
-    let b = with_holders(b, &holders, &net, &lookup).await?;
-    let c = with_holders(c, &holders, &net, &lookup).await?;
+    let a = with_board(a, &holders, &net, &lookup).await?;
+    let b = with_board(b, &holders, &net, &lookup).await?;
+    let c = with_board(c, &holders, &net, &lookup).await?;
     let first = a.attach()?;
     let second = b.attach()?;
     let third = c.attach()?;
@@ -1102,9 +1088,9 @@ async fn a_named_holder_recovers_from_a_fellow_holder_after_the_writer_is_gone()
     let b = Peer::new(&net, &lookup).await;
     let c = Peer::new(&net, &lookup).await;
     let holders = [b.id(), c.id()];
-    let a = with_holders(a, &holders, &net, &lookup).await?;
-    let b = with_holders(b, &holders, &net, &lookup).await?;
-    let c = with_holders(c, &holders, &net, &lookup).await?;
+    let a = with_board(a, &holders, &net, &lookup).await?;
+    let b = with_board(b, &holders, &net, &lookup).await?;
+    let c = with_board(c, &holders, &net, &lookup).await?;
     let source = a.attach()?;
     let first = b.attach()?;
     let late = c.attach()?;
@@ -1137,7 +1123,7 @@ async fn a_named_holder_recovers_from_a_fellow_holder_after_the_writer_is_gone()
     a.router.shutdown().await?;
     drop((a, source));
     assert!(late.with_store(|s| s.sealed_archives(site))?.is_empty());
-    tokio::select! { _=c.service.run(Default::default)=>unreachable!(), result=caught_up(late.clone())=>result }
+    tokio::select! { _=b.service.run(Default::default)=>unreachable!(), _=c.service.run(Default::default)=>unreachable!(), result=caught_up(late.clone())=>result }
 }
 
 #[tokio::test]
@@ -1147,8 +1133,8 @@ async fn a_named_holder_returns_after_the_writer_has_started_the_next_file() -> 
     let a = Peer::new(&net, &lookup).await;
     let b = Peer::new(&net, &lookup).await;
     let holders = [b.id()];
-    let a = with_holders(a, &holders, &net, &lookup).await?;
-    let b = with_holders(b, &holders, &net, &lookup).await?;
+    let a = with_board(a, &holders, &net, &lookup).await?;
+    let b = with_board(b, &holders, &net, &lookup).await?;
     let source = a.attach()?;
     let copy = b.attach()?;
     let site = "example.com";
@@ -1165,7 +1151,7 @@ async fn a_named_holder_returns_after_the_writer_has_started_the_next_file() -> 
     write(2)?;
     source.with_store(|s| s.seal())?;
     write(3)?;
-    let b = b.restart(&net, &lookup).await;
+    let b = with_board(b, &holders, &net, &lookup).await?;
     let copy = b.attach()?;
     let open = source.with_store(|s| s.open_archive(site)).unwrap();
     let (_conn, mut rx) = a

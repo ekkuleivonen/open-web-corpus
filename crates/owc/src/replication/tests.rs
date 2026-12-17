@@ -19,6 +19,26 @@ struct Peer {
     dir: TempDir,
 }
 
+async fn with_board(
+    peer: Peer,
+    board: &[EndpointId],
+    network: &Network,
+    lookup: &MemoryLookup,
+) -> Result<Peer> {
+    fs::write(peer.dir.path().join("ranking"), [])?;
+    let peer = peer.restart(network, lookup).await;
+    peer.service.keep.as_ref().unwrap().refresh(
+        board
+            .iter()
+            .map(|id| owc_ranking::Peer {
+                id: id.to_string(),
+                weight: 1,
+            })
+            .collect(),
+    );
+    Ok(peer)
+}
+
 impl Peer {
     async fn new(network: &Network, lookup: &MemoryLookup) -> Self {
         Self::open(

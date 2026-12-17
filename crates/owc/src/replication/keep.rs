@@ -25,8 +25,29 @@ use tokio::{
 
 const WINDOW: Duration = Duration::from_millis(50);
 const MAX_FILE: u64 = (256 << 20) + owc_store::MAX_CAPTURE;
-type Holders = BTreeSet<EndpointId>;
-type Pieces = BTreeMap<String, Holders>;
+type Board = Vec<owc_ranking::Peer<String>>;
+
+fn holders(board: &[owc_ranking::Peer<String>], site: &str) -> Vec<EndpointId> {
+    let order = owc_ranking::ranking(board, site.as_bytes());
+    owc_ranking::choose(&order, |taken| taken.len() >= 3, |_| true)
+        .into_iter()
+        .map(|id| id.parse().unwrap())
+        .collect()
+}
+
+#[test]
+fn the_same_board_in_any_order_names_the_same_holders_in_order() {
+    let mut board: Board = (1..=6)
+        .map(|i| owc_ranking::Peer {
+            id: iroh::SecretKey::from_bytes(&[i; 32]).public().to_string(),
+            weight: u64::from(i),
+        })
+        .collect();
+    let first = holders(&board, "example.com");
+    board.reverse();
+    assert_eq!(first, holders(&board, "example.com"));
+    assert_eq!(first.len(), 3);
+}
 
 #[derive(Default)]
 struct Piece {
@@ -44,7 +65,7 @@ struct Pending {
 }
 
 pub(super) struct Keep {
-    view: watch::Sender<Pieces>,
+    view: watch::Sender<Board>,
     pieces: Mutex<BTreeMap<String, Piece>>,
     sealed: mpsc::UnboundedSender<String>,
     seals: Mutex<Option<mpsc::UnboundedReceiver<String>>>,
@@ -55,15 +76,14 @@ pub(super) struct Keep {
 
 impl Keep {
     pub(super) fn read(dir: &Path) -> Result<Option<Self>> {
-        let path = dir.join("holders.json");
+        let path = dir.join("ranking");
         if !path.try_exists()? {
             return Ok(None);
         }
-        let pieces = serde_json::from_slice(&std::fs::read(path)?)?;
         let (send, receive) = mpsc::channel(1024);
         let (sealed, seals) = mpsc::unbounded_channel();
         Ok(Some(Self {
-            view: watch::Sender::new(pieces),
+            view: watch::Sender::new(Vec::new()),
             pieces: Mutex::default(),
             sealed,
             seals: Mutex::new(Some(seals)),
@@ -73,28 +93,23 @@ impl Keep {
         }))
     }
 
-    fn holders(&self, site: &str) -> Holders {
-        self.view.borrow().get(site).cloned().unwrap_or_default()
+    pub(super) fn holders(&self, site: &str) -> Vec<EndpointId> {
+        holders(&self.view.borrow(), site)
     }
 
-    pub(super) fn refresh(&self, dir: &Path) {
-        let Ok(bytes) = std::fs::read(dir.join("holders.json")) else {
-            return;
-        };
-        if let Ok(view) = serde_json::from_slice::<Pieces>(&bytes) {
-            self.view.send_if_modified(|old| {
-                if *old == view {
-                    return false;
+    pub(super) fn refresh(&self, view: Board) {
+        self.view.send_if_modified(|old| {
+            if *old == view {
+                return false;
+            }
+            for (site, piece) in self.pieces.lock().unwrap().iter_mut() {
+                if holders(old, site) != holders(&view, site) {
+                    piece.confirmed.clear();
                 }
-                for (site, piece) in self.pieces.lock().unwrap().iter_mut() {
-                    if old.get(site) != view.get(site) {
-                        piece.confirmed.clear();
-                    }
-                }
-                *old = view;
-                true
-            });
-        }
+            }
+            *old = view;
+            true
+        });
     }
 
     pub(super) fn changed(&self, site: &str) {
@@ -280,10 +295,14 @@ impl Keep {
     }
 
     async fn reconcile(&self, peer: &Replication, only: Option<EndpointId>) {
-        let own = peer.endpoint.id();
-        let sites: Vec<_> = self.view.borrow().keys().cloned().collect();
+        let Ok(writer) = peer.archive_writer() else {
+            return;
+        };
+        let sites = writer.with_store(|s| s.parts());
+        drop(writer);
         stream::iter(sites)
-            .for_each_concurrent(8, |site| async move {
+            .for_each_concurrent(8, |part| async move {
+                let site = part.site;
                 let holders = self.holders(&site);
                 if holders.is_empty() || only.is_some_and(|p| !holders.contains(&p)) {
                     return;
@@ -294,15 +313,10 @@ impl Keep {
                 let (open, following, has_files) = writer
                     .with_store(|s| (s.open_archive(&site), s.following(&site), s.has_site(&site)));
                 drop(writer);
-                if !following && has_files && (open.is_some() || !holders.contains(&own)) {
-                    let _ = self.tell(peer, &site, open.map(|f| f.id), only).await;
-                }
-                if holders.contains(&own) {
-                    for other in holders {
-                        if other != own && only.is_none_or(|id| id == other) {
-                            let _ = peer.follow(&site, other, None, false).await;
-                        }
-                    }
+                if has_files {
+                    let _ = self
+                        .tell(peer, &site, open.filter(|_| !following).map(|f| f.id), only)
+                        .await;
                 }
             })
             .await;
@@ -375,7 +389,7 @@ impl Keep {
             loop {
                 writer.readers().wait_until_free();
                 let current = view.borrow();
-                if current.get(&site) != Some(&holders) {
+                if self::holders(&current, &site) != holders {
                     return Ok::<_, io::Error>(());
                 }
                 match writer.with_store(|s| s.let_go(&site, &files)) {
@@ -423,12 +437,6 @@ impl Replication {
             .get()
             .and_then(|w| w.upgrade())
             .context("writer stopped")
-    }
-
-    pub(crate) fn refresh_holders(&self) {
-        if let Some(keep) = &self.keep {
-            keep.refresh(&self.dir);
-        }
     }
 
     pub(super) async fn offer(

@@ -185,10 +185,38 @@ impl Replication {
 
     fn current_reports(&self, at: u64) -> MutexGuard<'_, Reports> {
         let mut reports = self.contribution_reports.lock().unwrap();
+        let count = reports.latest.len();
         reports.latest.retain(|_, report| {
             report.fresh(at, self.stay_up()) && self.fleets.accepts_report(&report.author)
         });
+        if count != reports.latest.len() {
+            self.refresh_holders(&reports);
+        }
         reports
+    }
+
+    fn refresh_holders(&self, reports: &Reports) {
+        if let Some(keep) = &self.keep {
+            keep.refresh(
+                reports
+                    .latest
+                    .iter()
+                    .filter(|(_, report)| {
+                        report
+                            .fields
+                            .get("software_version")
+                            .is_some_and(|v| v == env!("CARGO_PKG_VERSION"))
+                    })
+                    .filter_map(|(id, report)| {
+                        let weight = report.contribution.disk_bytes?;
+                        (weight > 0).then(|| owc_ranking::Peer {
+                            id: id.to_string(),
+                            weight,
+                        })
+                    })
+                    .collect(),
+            );
+        }
     }
 
     fn matches_neighbour(&self, reports: &Reports) -> bool {
@@ -250,6 +278,11 @@ impl Replication {
     }
 
     fn publish(&self, at: u64, mut contribution: Contribution, usage: Usage) {
+        if self.keep.is_some() {
+            contribution.disk_bytes = contribution::Limits::read(&self.dir)
+                .ok()
+                .and_then(|limits| limits.storage_offered(&self.dir));
+        }
         contribution.inbound_bytes_per_second = None;
         contribution.outbound_bytes_per_second = None;
         let counter = match self.next_counter() {
@@ -280,6 +313,7 @@ impl Replication {
             reports.counter = counter;
             reports.latest.insert(self.endpoint.id(), signed);
             self.peer_report_posted.notify_one();
+            self.refresh_holders(&reports);
             self.board_changed.notify_one();
         }
     }
@@ -396,6 +430,7 @@ impl Replication {
             progress = true;
         }
         if progress {
+            self.refresh_holders(&reports);
             self.board_changed.notify_one();
         }
         Ok(more && progress && reports.latest.len() < LIMIT)
@@ -513,6 +548,9 @@ impl Replication {
                     Some(peer)
                 }
             };
+            if self.keep.is_some() {
+                drop(self.current_reports(self.report_time()));
+            }
             for peer in self.neighbours.lock().unwrap().direct_ids() {
                 if repeat.is_some_and(|id| id != peer) {
                     continue;
