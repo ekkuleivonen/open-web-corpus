@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
-from .world import FOLDER, IMAGE, ROOT, World, checked, run
+from .world import FOLDER, IMAGE, ROOT, TARGET_VOLUME, World, checked, run
 
 DATA = '/root/.local/share/owc/peer'
 
@@ -49,13 +49,20 @@ def unavailable(scenario, way):
 class ComparisonWorld(World):
     release = True
 
-    def __init__(self, scenario):
+    def __init__(self, scenario, group):
         self.scenario = scenario
         home = scenario.peers - 1 if scenario.network == 'home' else 0
         super().__init__(peers=home, open_peers=scenario.peers - home,
                          routers=['closed'] * max(1, min(home, 4)), auto_start=False)
         self.writer = self.open_peers[0]
         self.others = [p for p in self.peers if p != self.writer]
+
+        self.fixture = FOLDER / '_members' / checked(group) / f'{home}-{len(self.open_peers)}'
+
+    def up(self, name):
+        address = self.fixture / 'address'
+        numbers = [int(address.read_text().split('.')[2])] if address.exists() else range(59, -1, -1)
+        super().up(name, numbers)
 
     def compose(self, target):
         spec = super().compose(target)
@@ -64,7 +71,9 @@ class ComparisonWorld(World):
                                          str(self.scenario.pages)]
         for i, peer in enumerate(self.peers):
             service = services[peer]
-            service['environment'] = {'PATH': '/target/release:/usr/local/bin:/usr/bin:/bin'}
+            service['environment'] = {'PATH': '/target/release:/usr/bin:/bin'}
+            if target != TARGET_VOLUME:
+                service['volumes'] = [f'{target}/release:/target/release:ro']
             service['volumes'].append(f'{ROOT}/testworld/copies.py:/opt/copies.py:ro')
             service['mem_limit'] = '768m'
             if self.scenario.network == 'unequal':
@@ -78,10 +87,10 @@ class ComparisonWorld(World):
     def write(self, peer, path, text):
         run('docker', 'exec', '-i', self.container(peer), 'tee', path, input=text)
 
-    def membership(self, group):
-        directory = FOLDER / '_members' / checked(group)
+    def membership(self):
+        fixture = self.fixture
+        directory = fixture.parent
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-        fixture = directory / f'{len(self.home_peers)}-{len(self.open_peers)}'
         if not fixture.exists():
             self.owc(self.writer, 'network', 'create', '--yes', '--copies', '3', '--max-age-seconds', '8')
             ticket = self.owc(self.writer, 'network', 'invite').strip()
@@ -100,8 +109,6 @@ class ComparisonWorld(World):
                     dest.write(self.peer_address(self.writer))
                 os.rename(tmp, fixture)
         else:
-            if (fixture / 'address').read_text() != self.peer_address(self.writer):
-                raise ValueError('The original subnet is busy. Free it before comparing the same peers.')
             for peer in self.peers:
                 run('docker', 'exec', self.container(peer), 'mkdir', '-p', DATA)
                 with (fixture / peer).open('rb') as source:

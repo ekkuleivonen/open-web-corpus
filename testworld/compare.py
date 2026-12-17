@@ -114,12 +114,12 @@ def sample(world, result, pages, holders):
     return records
 
 
-def trial(world, way, group, result):
+def trial(world, way, result):
     pages = json.loads(run('docker', 'exec', world.container('server'), 'cat', '/tmp/pages.json'))
     if world.scenario.load == 'history':
         pages = {'http://sample.test/set/0': pages['http://sample.test/set/0']}
     result['pages'] = pages
-    ids = world.membership(group)
+    ids = world.membership()
     result['peers'] = ids
     holders = world.placement(way, ids, pages)
     result['holders'] = holders
@@ -190,12 +190,12 @@ def main():
     for i in range(1, 6):
         result = {'started': datetime.now(timezone.utc).isoformat(), 'load_average': os.getloadavg(), 'metrics': {}}
         report['runs'].append(result)
-        world = ComparisonWorld(scenario)
+        world = ComparisonWorld(scenario, group)
         with (folder / f'{i}.log').open('w') as log, contextlib.redirect_stdout(log), contextlib.redirect_stderr(log):
             try:
                 world.up(tag)
                 try:
-                    trial(world, way, group, result)
+                    trial(world, way, result)
                 finally:
                     world.down()
             except Exception as error:

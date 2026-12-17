@@ -147,15 +147,17 @@ def cgnat(number):
     return f"100.64.{number}"
 
 
-def free_number(router_count=1):
+def free_number(router_count=1, numbers=range(60)):
     networks = run("docker", "network", "ls", "--quiet").split()
     listed = run("docker", "network", "inspect", "--format", "{{range .IPAM.Config}}{{.Subnet}} {{end}}", *networks)
     taken = [ipaddress.ip_network(text) for text in listed.split()]
-    for number in range(60):
+    for number in numbers:
         prefixes = [internet(number), cgnat(number), *(home(number, idx) for idx in range(router_count))]
         wanted = [ipaddress.ip_network(f"{prefix}.0/24") for prefix in prefixes]
         if not any(one.version == 4 and one.overlaps(other) for one in taken for other in wanted):
             return number
+    if len(numbers) == 1:
+        raise Missing(f"The subnet {internet(numbers[0])}.0/24 used by the saved peers is busy.")
     raise Missing("Docker has no address range left for another world. Take one down: make world-down WORLD=<name>")
 
 
@@ -337,11 +339,11 @@ class World:
             described["volumes"] = {TARGET_VOLUME: {"external": True}}
         return described
 
-    def up(self, name="default"):
+    def up(self, name="default", numbers=range(60)):
         self.name = checked(name)
         target = prepare(self.release)
         self.down()
-        self.number = free_number(len(self.routers))
+        self.number = free_number(len(self.routers), numbers)
         self.folder.mkdir(parents=True)
         (self.folder / "compose.yaml").write_text(json.dumps(self.compose(target), indent=2) + "\n")
         try:

@@ -45,3 +45,13 @@ class Comparison(unittest.TestCase):
         runs.append({'failure': 'missing copy', 'metrics': {'kept_per_second': 0}})
         self.assertEqual(summary(runs), {'kept_per_second': {'median': 3.5, 'worst': 1},
                                          'question_seconds': {'median': 3.5, 'worst': 6}})
+
+    def test_a_newly_free_subnet_cannot_change_the_saved_invitation_address(self):
+        from unittest.mock import patch
+        from testworld.world import Missing, free_number
+
+        with patch('testworld.world.run', side_effect=['net', '30.77.0.0/24']):
+            self.assertEqual(free_number(numbers=[2]), 2)
+        with patch('testworld.world.run', side_effect=['net', '30.77.2.0/24']):
+            with self.assertRaisesRegex(Missing, 'busy'):
+                free_number(numbers=[2])
