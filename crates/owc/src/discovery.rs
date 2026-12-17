@@ -396,17 +396,16 @@ impl Discovery {
         endpoint.address_lookup()?.add(lookup.clone());
         self.save_contacts(dir, Vec::new()).await;
         let mut bootstrap = Vec::new();
-        let mut seed = async || {
+        let mut subscribe = async || {
             self.contacts
                 .lock()
                 .await
                 .seed(&self.network, &lookup, &mut bootstrap, fleets);
-            bootstrap.clone()
+            self.gossip.subscribe(topic, bootstrap.clone()).await
         };
-        let contacts = seed().await;
-        let mut events = self.gossip.subscribe(topic, contacts.clone()).await?;
-        let mut board = self.gossip.subscribe(board_topic, contacts).await?;
-        anyhow::ensure!(board.max_content_size() >= replication::reports::MAX_REPORT);
+        let (mut posts, mut board) = self.gossip.subscribe(board_topic, vec![]).await?.split();
+        let mut events = subscribe().await?;
+        anyhow::ensure!(posts.max_content_size() >= replication::reports::MAX_REPORT);
         let mut deliveries = tokio::task::JoinSet::new();
         let mut sharing = BTreeMap::<_, tokio::task::AbortHandle>::new();
         let countries = endpoint.watch_addr().stream().then(|addr| async move {
@@ -437,7 +436,7 @@ impl Discovery {
                 }
                 _ = self.replication.peer_report_posted.notified(), if board.is_joined() => {
                     if let Some(report) = self.replication.own_peer_report() {
-                        board.broadcast(report.into()).await?;
+                        posts.broadcast(report.into()).await?;
                     }
                     continue;
                 }
@@ -448,7 +447,9 @@ impl Discovery {
                             && board.neighbors().any(|id| id == msg.delivered_from) => {
                             let _ = self.replication.receive_peer_report(msg.delivered_from, &msg.content);
                         }
-                        Event::Lagged => board = self.gossip.subscribe(board_topic, seed().await).await?,
+                        Event::Lagged => {
+                            (posts, board) = self.gossip.subscribe(board_topic, events.neighbors().collect()).await?.split();
+                        }
                         _ => {}
                     }
                     continue;
@@ -459,6 +460,9 @@ impl Discovery {
                         Event::NeighborUp(id) => {
                             if fleets.removed(id) || fleets.fleet_id(id).is_none() {
                                 continue;
+                            }
+                            if !board.is_joined() {
+                                posts.join_peers(vec![id]).await?;
                             }
                             let mut peers = self.neighbours();
                             peers.recommended.remove(&id);
@@ -495,7 +499,7 @@ impl Discovery {
                             sharing.clear();
                             self.neighbours().direct.clear();
                             self.replication.changed.notify_one();
-                            events = self.gossip.subscribe(topic, seed().await).await?;
+                            events = subscribe().await?;
                             continue;
                         }
                         _ => continue,
