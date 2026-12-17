@@ -1539,3 +1539,64 @@ async fn missed_seal(held: bool) -> Result<()> {
     };
     tokio::select! { _ = service.run(Default::default) => unreachable!(), result = check => result }
 }
+
+#[tokio::test]
+async fn the_slow_round_spaces_open_files_even_after_a_long_pause() -> Result<()> {
+    quiet_open_files(true).await
+}
+
+#[tokio::test]
+async fn without_the_ranking_the_slow_round_never_offers_open_files() -> Result<()> {
+    quiet_open_files(false).await
+}
+
+async fn quiet_open_files(ranking: bool) -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    let holders = [a.id(), b.id()];
+    let a = if ranking {
+        with_board(a, &holders, &net, &lookup).await?
+    } else {
+        a
+    };
+    let b = with_board(b, &holders, &net, &lookup).await?;
+    let source = a.attach()?;
+    let copy = b.attach()?;
+    let run = a.service.run(Default::default);
+    tokio::pin!(run);
+    assert!(futures::poll!(&mut run).is_pending());
+    for i in 0..12 {
+        let capture = prepare_capture(&source, &format!("https://site{i:02}.com/"), i);
+        source.with_store(|s| s.archive_group(&[capture]))?;
+    }
+    let check = async {
+        for (count, seconds) in [(1, 3600), (2, 10)] {
+            tokio::time::pause();
+            tokio::time::advance(Duration::from_secs(seconds)).await;
+            tokio::time::resume();
+            if !ranking {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                assert!(copy.with_store(|s| s.parts().is_empty()));
+                return Ok(());
+            }
+            timeout(Duration::from_secs(5), async {
+                while copy.with_store(|s| s.parts().len()) < count {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await?;
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            assert_eq!(copy.with_store(|s| s.parts().len()), count);
+            let site = format!("site{:02}.com", count - 1);
+            assert!(copy.with_store(|s| s.following(&site)));
+            assert_eq!(
+                copy.with_store(|s| s.open_archive(&site)),
+                source.with_store(|s| s.open_archive(&site))
+            );
+        }
+        Ok(())
+    };
+    tokio::select! { _ = run => unreachable!(), result = check => result }
+}

@@ -472,13 +472,8 @@ impl Keep {
                 let Some(index) = holders.iter().position(|id| *id == own) else {
                     continue;
                 };
-                let Some(other) = holders
-                    .iter()
-                    .cycle()
-                    .skip(index + 1)
-                    .take(holders.len() - 1)
-                    .find(|id| peer.same_version(**id))
-                else {
+                holders.rotate_left(index);
+                let Some(other) = holders[1..].iter().find(|id| peer.same_version(**id)) else {
                     continue;
                 };
                 let Ok(writer) = peer.archive_writer() else {
