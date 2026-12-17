@@ -34,7 +34,9 @@ struct Piece {
 }
 struct Pending {
     capture: SignedCapture,
-    space: Reservation,
+    bytes: u64,
+    site: String,
+    _permit: tokio::sync::OwnedSemaphorePermit,
     reply: oneshot::Sender<io::Result<()>>,
 }
 pub(super) struct Keep {
@@ -72,24 +74,23 @@ impl Keep {
             .pieces
             .get(&part.site)
             .is_some_and(|p| p.writer == peer.endpoint.id())
-            || !peer.admits(ARCHIVE, bytes)
-            || !peer.admits(INDEX, bytes)
         {
-            return Err(io::Error::other(
-                "not the writer or insufficient contribution",
-            ));
+            return Err(io::Error::other("not the writer for this piece"));
         }
         let _permit = peer
             .live_bytes
-            .acquire_many(u32::try_from(bytes).map_err(io::Error::other)?)
+            .clone()
+            .acquire_many_owned(u32::try_from(bytes).map_err(io::Error::other)?)
             .await
             .map_err(io::Error::other)?;
-        let space = peer.reserve(bytes).map_err(io::Error::other)?;
+
         let (reply, rx) = oneshot::channel();
         self.send
             .send(Pending {
                 capture: capture.clone(),
-                space,
+                bytes,
+                site: part.site,
+                _permit,
                 reply,
             })
             .await
@@ -112,41 +113,35 @@ impl Keep {
                 return;
             };
             let dir = peer.dir.clone();
-            let changed = self.changed.clone();
+            let used = peer.used.clone();
             if let Err(e) = blocking(move || {
                 let mut groups = BTreeMap::<_, Vec<_>>::new();
                 for item in pending {
-                    groups
-                        .entry(item.capture.part().unwrap())
-                        .or_default()
-                        .push(item);
+                    groups.entry(item.site.clone()).or_default().push(item);
                 }
                 for group in groups.into_values() {
+                    let bytes = group.iter().map(|item| item.bytes).sum();
                     let (captures, replies): (Vec<_>, Vec<_>) = group
                         .into_iter()
-                        .map(|item| (item.capture, (item.space, item.reply)))
+                        .map(|item| (item.capture, (item._permit, item.reply)))
                         .unzip();
-                    if !replies.iter().all(|(space, _)| {
-                        space.fits_capture(&dir, ARCHIVE) && space.fits_capture(&dir, INDEX)
-                    }) {
-                        for (_, reply) in replies {
-                            let _ = reply.send(Err(io::Error::other("insufficient contribution")));
-                        }
-                        continue;
-                    }
-                    match writer.with_store(|store| store.archive_group(&captures)) {
-                        Ok(kept) => {
-                            changed.send_replace(());
-                            for ((space, reply), entry) in replies.into_iter().zip(kept) {
-                                space.commit(entry.warc_bytes);
-                                let _ = reply.send(Ok(()));
-                            }
-                        }
-                        Err(e) => {
-                            for (_, reply) in replies {
-                                let _ = reply.send(Err(io::Error::new(e.kind(), e.to_string())));
-                            }
-                        }
+                    let result = (|| -> Result<()> {
+                        let space = Reservation::new(&used, &dir, bytes)?;
+                        ensure!(
+                            space.fits_capture(&dir, ARCHIVE) && space.fits_capture(&dir, INDEX),
+                            "insufficient contribution"
+                        );
+                        let kept = writer.with_store(|store| store.archive_group(&captures))?;
+                        space.commit(kept.iter().map(|k| k.warc_bytes).sum());
+                        Ok(())
+                    })();
+                    for (_, reply) in replies {
+                        let _ = reply.send(
+                            result
+                                .as_ref()
+                                .map(|_| ())
+                                .map_err(|e| io::Error::other(e.to_string())),
+                        );
                     }
                 }
             })
@@ -155,6 +150,7 @@ impl Keep {
                 eprintln!("owc: confirming captures: {e}");
                 return;
             }
+            self.changed();
         }
     }
     pub(super) async fn run(&self, peer: &Replication) {
@@ -275,8 +271,8 @@ impl Replication {
         }
     }
     async fn follow(&self, site: &str, writer: EndpointId) -> Result<()> {
-        let store = self.archive_writer()?;
-        let (sealed, mut open) = store
+        let (sealed, mut open) = self
+            .archive_writer()?
             .with_store(|s| Ok::<_, io::Error>((s.sealed_archives(site)?, s.open_archive(site))))?;
         let request = Session::Follow(
             site.to_owned(),
@@ -327,7 +323,7 @@ impl Replication {
                     && reservation.fits_capture(&self.dir, INDEX)
             );
             let name = site.to_owned();
-            let holder = store.clone();
+            let holder = self.archive_writer()?;
             let sealed = header[0] != 0;
             blocking(move || {
                 holder.with_store(|s| -> Result<()> {
