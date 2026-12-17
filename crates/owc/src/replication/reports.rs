@@ -293,7 +293,11 @@ impl Replication {
         ensure!(bytes.len() <= MAX_REPORT);
         let report: Signed = serde_json::from_slice(bytes)?;
         ensure!(serde_json::to_vec(&report)? == bytes);
-        self.receive_reports(peer, vec![report], false, self.report_time())?;
+        self.keep_reports(vec![report], false, self.report_time(), || {
+            self.fleets.fleet_id(peer).is_some()
+                && !self.fleets.removed(peer)
+                && !self.fleets.removed(self.endpoint.id())
+        })?;
         Ok(())
     }
 
@@ -339,7 +343,17 @@ impl Replication {
         more: bool,
         at: u64,
     ) -> Result<bool> {
-        ensure!(batch.len() <= BATCH && self.report_neighbour(peer));
+        self.keep_reports(batch, more, at, || self.report_neighbour(peer))
+    }
+
+    fn keep_reports(
+        &self,
+        batch: Vec<Signed>,
+        more: bool,
+        at: u64,
+        neighbour: impl Fn() -> bool,
+    ) -> Result<bool> {
+        ensure!(batch.len() <= BATCH && neighbour());
         let network = self.fleets.own.binding.network_id;
         let mut verified = Vec::new();
         for report in batch {
@@ -362,7 +376,7 @@ impl Replication {
                 verified.push(report);
             }
         }
-        ensure!(self.report_neighbour(peer));
+        ensure!(neighbour());
         let mut progress = false;
         let mut reports = self.current_reports(at);
         for report in verified {

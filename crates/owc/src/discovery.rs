@@ -389,20 +389,24 @@ impl Discovery {
     pub async fn exchange(&self, dir: &Path) -> anyhow::Result<()> {
         let fleets = &self.replication.fleets;
         let topic = TopicId::from_bytes(self.network.topic);
+        let board_topic =
+            TopicId::from_bytes(*blake3::keyed_hash(&self.network.topic, b"board").as_bytes());
         let endpoint = self.router.endpoint();
         let lookup = MemoryLookup::new();
         endpoint.address_lookup()?.add(lookup.clone());
         self.save_contacts(dir, Vec::new()).await;
         let mut bootstrap = Vec::new();
-        let mut subscribe = async || {
+        let mut seed = async || {
             self.contacts
                 .lock()
                 .await
                 .seed(&self.network, &lookup, &mut bootstrap, fleets);
-            self.gossip.subscribe(topic, bootstrap.clone()).await
+            bootstrap.clone()
         };
-        let mut events = subscribe().await?;
-        anyhow::ensure!(events.max_content_size() >= replication::reports::MAX_REPORT);
+        let contacts = seed().await;
+        let mut events = self.gossip.subscribe(topic, contacts.clone()).await?;
+        let mut board = self.gossip.subscribe(board_topic, contacts).await?;
+        anyhow::ensure!(board.max_content_size() >= replication::reports::MAX_REPORT);
         let mut deliveries = tokio::task::JoinSet::new();
         let mut sharing = BTreeMap::<_, tokio::task::AbortHandle>::new();
         let countries = endpoint.watch_addr().stream().then(|addr| async move {
@@ -431,9 +435,21 @@ impl Discovery {
                     }
                     continue;
                 }
-                _ = self.replication.peer_report_posted.notified(), if events.is_joined() => {
+                _ = self.replication.peer_report_posted.notified(), if board.is_joined() => {
                     if let Some(report) = self.replication.own_peer_report() {
-                        events.broadcast(report.into()).await?;
+                        board.broadcast(report.into()).await?;
+                    }
+                    continue;
+                }
+                event = board.next() => {
+                    let Some(event) = event else { return Ok(()) };
+                    match event? {
+                        Event::Received(msg) if matches!(msg.scope, DeliveryScope::Swarm(_))
+                            && board.neighbors().any(|id| id == msg.delivered_from) => {
+                            let _ = self.replication.receive_peer_report(msg.delivered_from, &msg.content);
+                        }
+                        Event::Lagged => board = self.gossip.subscribe(board_topic, seed().await).await?,
+                        _ => {}
                     }
                     continue;
                 }
@@ -464,11 +480,7 @@ impl Discovery {
                         }
                         Event::Received(msg) => {
                             let id = msg.delivered_from;
-                            if fleets.removed(id) {
-                                continue;
-                            }
-                            if matches!(msg.scope, DeliveryScope::Swarm(_)) {
-                                let _ = self.replication.receive_peer_report(id, &msg.content);
+                            if fleets.removed(id) || msg.scope != DeliveryScope::Neighbors {
                                 continue;
                             }
                             let first = self.neighbours().receive(id, msg.scope, &msg.content, Instant::now());
@@ -483,7 +495,7 @@ impl Discovery {
                             sharing.clear();
                             self.neighbours().direct.clear();
                             self.replication.changed.notify_one();
-                            events = subscribe().await?;
+                            events = self.gossip.subscribe(topic, seed().await).await?;
                             continue;
                         }
                         _ => continue,

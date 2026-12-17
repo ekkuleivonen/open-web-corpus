@@ -833,3 +833,54 @@ async fn learning_a_binding_recovers_a_report_refused_before_the_binding_arrived
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn broadcasting_peer_reports_keeps_contributions_reaching_every_neighbour() -> Result<()> {
+    let dirs = [
+        tempfile::tempdir()?,
+        tempfile::tempdir()?,
+        tempfile::tempdir()?,
+    ];
+    let first = peer(dirs[0].path(), Network::new(None).unwrap()).await;
+    let join = || Network::join(&first.invite()).unwrap().network;
+    let peers = [
+        first.clone(),
+        peer(dirs[1].path(), join()).await,
+        peer(dirs[2].path(), join()).await,
+    ];
+    let mut tasks = tokio::task::JoinSet::new();
+    for peer in peers.iter().cloned() {
+        tasks.spawn(async move { peer.exchange(peer.replication.dir()).await });
+    }
+    let contributions =
+        |p: &Arc<Discovery>| p.replication.neighbours.lock().unwrap().contributions();
+    wait(|| peers.iter().all(|p| contributions(p).len() == 2)).await;
+    for p in &peers {
+        p.replication
+            .publish(now(), p.contribution(), Usage::default());
+    }
+    wait(|| {
+        peers
+            .iter()
+            .all(|p| p.replication.network_view().reports.len() == 3)
+    })
+    .await;
+    for p in &peers {
+        std::fs::write(
+            p.replication.dir().join("contribution.json"),
+            r#"{"cpu_millicores":13}"#,
+        )?;
+        p.replication.limits_changed.notify_one();
+    }
+    timeout(
+        Duration::from_secs(4),
+        wait(|| {
+            peers.iter().all(|p| {
+                let current = contributions(p);
+                current.len() == 2 && current.values().all(|c| c.cpu_millicores == Some(13))
+            })
+        }),
+    )
+    .await?;
+    Ok(())
+}
