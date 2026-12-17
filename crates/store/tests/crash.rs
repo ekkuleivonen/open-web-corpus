@@ -135,7 +135,11 @@ fn kill_at_random_moments(dir: &Path) {
             );
         }
     }
-    let segments = std::fs::read_dir(dir.join("locations")).unwrap().count();
+    let segments = Store::open(dir)
+        .unwrap()
+        .sealed_files("crash.test")
+        .unwrap()
+        .len();
     println!(
         "crash test: {} captures recorded across {KILLS} kills, {segments} segments, none lost",
         acknowledged.len()

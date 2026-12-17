@@ -274,6 +274,33 @@ fn redirects_in_one_part_keep_separate_files_and_deadlines_across_restart() {
 }
 
 #[test]
+fn deleting_one_pieces_sealed_files_leaves_its_open_file_and_other_sites_alone() {
+    let dir = test_peer::folder().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    let mut expected = Vec::new();
+    for page in ["/first", "/second"] {
+        record_pages(&mut store, &[(page, 1)]);
+        expected.push(store.seal().unwrap().unwrap());
+    }
+    expected.sort();
+    let other = Part::whole_site("another.test");
+    let record = CaptureRecord::new("https://news.another.test/", 2, "other");
+    store.record_response(&other, record, None, None).unwrap();
+    let sealed = store.seal().unwrap().unwrap();
+    record_pages(&mut store, &[("/open", 1)]);
+    let open = open_warc(dir.path()).unwrap();
+    drop(store);
+    let mut store = Store::open(dir.path()).unwrap();
+    assert_eq!(store.sealed_files("example.com").unwrap(), expected);
+    store.delete_sealed_files("example.com").unwrap();
+    assert!(store.sealed_files("example.com").unwrap().is_empty());
+    assert!(expected.iter().all(|path| !path.exists()));
+    assert!(open.exists());
+    assert_eq!(store.sealed_files("another.test").unwrap(), [sealed]);
+    assert_eq!(store.captures(&other).unwrap().len(), 1);
+}
+
+#[test]
 fn the_compressed_target_survives_restart_and_never_splits_a_capture() {
     let dir = test_peer::folder().unwrap();
     let mut store = Store::open_with(

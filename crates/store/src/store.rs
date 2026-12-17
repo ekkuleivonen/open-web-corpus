@@ -877,6 +877,29 @@ impl Store {
         })
     }
 
+    pub fn sealed_files(&self, piece: &str) -> io::Result<Vec<PathBuf>> {
+        Ok(crate::writer::piece_files(&self.dir, piece)?
+            .into_iter()
+            .map(|(path, _)| path)
+            .collect())
+    }
+
+    pub fn delete_sealed_files(&mut self, piece: &str) -> io::Result<()> {
+        if self.broken {
+            return Err(io::Error::other("the store must be opened again"));
+        }
+        for (path, location) in crate::writer::piece_files(&self.dir, piece)? {
+            match fs::remove_file(&path) {
+                Ok(()) => sync_dir(path.parent().unwrap())?,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+                Err(error) => return Err(error),
+            }
+            fs::remove_file(&location)?;
+            sync_dir(location.parent().unwrap())?;
+        }
+        Ok(())
+    }
+
     pub fn seal_due(&mut self) -> io::Result<()> {
         let now = (self.policy.now)();
         while let Some((&id, writer)) = self.writers.first_key_value()

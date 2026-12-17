@@ -107,6 +107,32 @@ fn sealed(root: &Path, id: u64, hash: blake3::Hash) -> PathBuf {
         .join(format!("{hash}.warc.gz"))
 }
 
+fn piece_dir(root: &Path, piece: &str) -> PathBuf {
+    root.join("locations/pieces")
+        .join(blake3::hash(piece.as_bytes()).to_hex().as_str())
+}
+
+pub(crate) fn piece_files(root: &Path, piece: &str) -> io::Result<Vec<(PathBuf, PathBuf)>> {
+    let dir = piece_dir(root, piece);
+    let mut files = Vec::new();
+    if dir.try_exists()? {
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let (id, hash) = name
+                .to_str()
+                .and_then(|s| s.split_once('-'))
+                .and_then(|(id, hash)| {
+                    Some((id.parse::<u64>().ok()?, blake3::Hash::from_hex(hash).ok()?))
+                })
+                .ok_or_else(|| corrupt("invalid piece file location".into()))?;
+            files.push((sealed(root, id, hash), entry.path()));
+        }
+    }
+    files.sort();
+    Ok(files)
+}
+
 pub(crate) fn resolve(root: &Path, id: u64) -> io::Result<(PathBuf, File)> {
     let open = opened(root, id);
     match File::open(&open) {
@@ -395,6 +421,12 @@ impl Writer {
         map.write_all(hash.as_bytes())?;
         map.sync_all()?;
         sync_dir(location.parent().unwrap())?;
+        if let Some(piece) = &self.active.piece {
+            let dir = piece_dir(root, piece);
+            make_dirs(&dir)?;
+            File::create(dir.join(format!("{}-{hash}", self.id)))?;
+            sync_dir(&dir)?;
+        }
         fs::rename(opened(root, self.id), &path)?;
         sync_dir(day)?;
         self.remove_state(root)?;
