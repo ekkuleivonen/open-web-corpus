@@ -895,6 +895,19 @@ A fetcher learns only the addresses it was given. A keeper learns the wants for 
 - **A capture does not belong to a crawl.** It says that this address was fetched on this date. "What did my want collect?" is the captures that match its pattern between its start and its end.
 - **The keeper is the coordinator of section 15, given a working memory.** It is also the one peer that writes for the site, which is the rule sections 7 and 9 keep room for.
 
+### The first build
+
+Settled on 17 December 2026 from a study of how established crawlers split and pace a frontier (Mercator, UbiCrawler, BUbiNG, Heritrix, StormCrawler and the URL Frontier work), and of what `main` already has.
+
+- **The keeper is the first holder in the site’s ranking.** It already writes for the site, so no capture travels an extra step. A keeper ranked by bandwidth and CPU, as section 15 has it, comes when a measurement asks for it.
+- **One queue for a site, shared by every want.** It is an SQLite file on the keeper, as `main` keeps one for each crawl today. An address wanted by two wants is fetched once.
+- **A fetcher borrows one address at a time,** and returns the signed capture and the links it found. An address is lent for two minutes, as on `main`.
+- **One request to a site at a time, at least a second apart,** with the backing off that `main` already does when a site slows down or says to wait. On `main` every fetching peer keeps that gap by itself, so ten peers put ten times the load on a site.
+- **A link to another site is handed over with one credit from the want’s budget, and goes one step.** Budget is taken off before it is handed over, so it is never spent twice.
+- **A keeper that takes over starts with a pause,** long enough for anything the last keeper lent out to come back.
+
+Left for later: freshness, a standby that follows the keeper’s queue, a log of wants, a pace for each host inside a site, and robots rules. `main` does not read robots rules today, so the first build is run against test sites only.
+
 ### What this replaces
 
 - One crawl per site at a time. A site has one queue that serves many wants.
@@ -907,10 +920,11 @@ A fetcher learns only the addresses it was given. A keeper learns the wants for 
 - **Keepers of popular sites get the most work.**
 - **A want that goes deep across sites can queue a lot** before its budget ends.
 - **Once a want is done, nothing says who asked for a fetch.**
+- **A site’s pace can be exceeded for a few seconds.** While boards differ, two peers can both believe they are a site’s keeper, and the site then sees up to twice its pace. Fetchers take addresses only from the keeper their own board names, holders accept one writer, and a new keeper starts with a pause. Together those keep it short. Nothing makes it impossible.
 
 ### Still to decide
 
-- Who the keeper is in the first build, and who takes over when it stops.
+- Whether robots rules are read, and with which library.
 - How a want’s budget is shared between sites.
 - Where a site’s pace comes from: a cautious default, what the site itself says, and a ceiling as a network setting.
 - Whether the pace is for a site or for each host inside it.
