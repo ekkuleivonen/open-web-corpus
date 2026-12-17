@@ -4,6 +4,33 @@
 
 The aim is for every peer to compute the same ranking from the same board. A peer then knows which peers should fetch, keep or answer something without asking around, and without a record of who was chosen.
 
+## What we hold to
+
+These were settled with the maintainer. Nothing that goes against one of them is built without asking him first.
+
+- **One peer is a whole network.** Nothing is special for small networks.
+- **The algorithm decides what a peer does.** An owner sets what the peer offers: storage, CPU and memory. There are no roles and no switches.
+- **Joining is the consent.**
+- **Every peer computes the same answer from the same board.** Wherever it can be, a decision is worked out from the board and nothing else.
+- **There is one program version.** A peer works only with peers on its own version.
+- **Nobody uses this yet.** There is no migration and no path kept for older data, and hostile peers are not yet a concern.
+- **Captures are the truth.** Tables, crawls and the board can be rebuilt or asked for again.
+- **Repeated work is fine. Repeated results are not.**
+- **An answer says honestly what it covers.**
+- **A tool is judged on what it does,** not on which versions line up, and it is run before it is chosen. What `main` already has counts as a candidate.
+- **A fault found in `main` is fixed in place.**
+- **Fewer things that must agree, fewer timers, fewer states.**
+
+## When something does not fit
+
+**Decided 17 December 2026.**
+
+1. Stop and say what does not fit. Do not build around it.
+2. Look first for how others have solved the same problem, and for what the tools OWC already uses, their documentation and their examples say.
+3. A workaround of OWC’s own is the last resort.
+4. Every fix, borrowed or our own, is run and checked for elegance and for performance before it is taken.
+5. It is checked against what we hold to and against the direction in this document.
+
 ## 1. Facts a peer could announce
 
 These are candidates for the peer report. This is a list to choose from, not a proposal to collect everything. It covers anything that could give an algorithm a meaningful signal, whether or not OWC uses it today.
@@ -368,7 +395,7 @@ Every capture says which crawl it belongs to, so "what did this crawl collect" i
 
 **Decided 17 December 2026. Revised the same day.** Fetching is separate from keeping. A site’s holders run its crawls, and many more peers can fetch for them. A crawl is disposable. The only thing kept about it is its request.
 
-In the first build a holder runs the crawl. Section 15 sets out the coordinator that takes over that job.
+In the first build a holder runs the crawl. Section 15 sets out the coordinator that takes over that job, and section 16 the frontier, which makes a crawl a want and gives every site one keeper.
 
 ```
  (Maya’s peer) ── "collect example.com, up to 10,000 pages" ──▶ holders: (a120) (j990) (c771)
@@ -842,3 +869,50 @@ The first real build of following was then checked that way: a writer and three 
 - What a holder does after it stops in the middle of a group.
 - How a fetcher learns that its capture was not kept.
 - How bandwidth and CPU become one weight.
+
+## 16. The frontier
+
+**Decided 17 December 2026. Its smallest form is in the first build.** The network keeps one frontier: the addresses it still means to fetch. A crawl is a want registered with it.
+
+```
+ (Maya’s peer) ── "I want example.com/*, up to 10,000 pages" ──▶ (k310) keeper of example.com
+
+ (k310) keeps example.com’s part of the frontier
+    │  hands out addresses at the site’s pace ──▶ fetchers ──▶ example.com
+    │  takes the captures back and writes them for the site’s holders
+    │  finds a link to other.org/page
+    └── "other.org/page, for Maya’s want" ──▶ (m220) keeper of other.org
+```
+
+A fetcher learns only the addresses it was given. A keeper learns the wants for its site.
+
+- **The frontier covers the whole network and is kept site by site.** Each site’s part is kept by one peer, the site’s keeper. Any peer can work out who that is from the ranking.
+- **A crawl is a want:** addresses or a pattern, how deep, how fresh and how many. Any peer can register one. It goes to the keeper of the site it starts on.
+- **A link to another site is handed to that site’s keeper.** So a crawl can follow links across sites, and no peer fetches a site that is not its own to pace.
+- **It is working memory only.** A keeper holds the addresses still to fetch for open wants, and what it has handed out for them. When a want is done, its entries go. The lasting memory is the captures. If a keeper’s part is lost, the open wants are asked again.
+- **One place sets a site’s pace.** Every fetch of a site goes through its keeper, and a fetcher takes addresses for a site only from the peer its own board names as the keeper. That makes a limit on a site a limit for the whole network, which a site’s owner can be told plainly.
+- **A want can say how fresh it needs a page.** If a capture that recent already exists, the fetch is skipped.
+- **A capture does not belong to a crawl.** It says that this address was fetched on this date. "What did my want collect?" is the captures that match its pattern between its start and its end.
+- **The keeper is the coordinator of section 15, given a working memory.** It is also the one peer that writes for the site, which is the rule sections 7 and 9 keep room for.
+
+### What this replaces
+
+- One crawl per site at a time. A site has one queue that serves many wants.
+- The question of whether a crawl’s name carries its site.
+- The peer that was asked doing the collecting itself.
+
+### What this costs
+
+- **A limit across sites is approximate.** Each site’s part is given a share of a want’s budget.
+- **Keepers of popular sites get the most work.**
+- **A want that goes deep across sites can queue a lot** before its budget ends.
+- **Once a want is done, nothing says who asked for a fetch.**
+
+### Still to decide
+
+- Who the keeper is in the first build, and who takes over when it stops.
+- How a want’s budget is shared between sites.
+- Where a site’s pace comes from: a cautious default, what the site itself says, and a ceiling as a network setting.
+- Whether the pace is for a site or for each host inside it.
+- Whether a small lasting log of wants is kept, so that "why did OWC fetch my site?" has an answer.
+- When the link between a capture and a crawl is removed from the tables.
