@@ -91,39 +91,40 @@ def build_image():
     run("docker", "build", "--quiet", "--tag", IMAGE, ROOT / "testworld" / "image")
 
 
-def build_owc():
+def build_owc(release):
+    flags = ["--release"] if release else []
     how = os.environ.get("BUILD") or ("host" if platform.system() == "Linux" else "container")
     if how == "host":
         if not shutil.which("cargo"):
             raise Missing("cargo is not installed, so owc cannot be built on this machine. Install Rust, or build in a container: BUILD=container")
-        run("cargo", "build", "--bin", "owc", shown=True, cwd=ROOT)
+        run("cargo", "build", *flags, "--bin", "owc", shown=True, cwd=ROOT)
         target = Path(os.environ.get("CARGO_TARGET_DIR") or ROOT / "target").resolve()
     elif how == "container":
         version = re.search(r'channel\s*=\s*"([^"]+)"', (ROOT / "rust-toolchain.toml").read_text()).group(1)
         say("Building owc for Linux in a container. The first time takes a few minutes.")
         run("docker", "run", "--rm", "--volume", f"{ROOT}:/repo:ro", "--volume", f"{CARGO_VOLUME}:/usr/local/cargo/registry",
             "--volume", f"{TARGET_VOLUME}:/target", "--env", "CARGO_TARGET_DIR=/target", "--env", f"RUSTUP_TOOLCHAIN={version}",
-            "--workdir", "/repo", f"rust:{version}-slim-trixie", "cargo", "build", "--locked", "--bin", "owc", shown=True)
+            "--workdir", "/repo", f"rust:{version}-slim-trixie", "cargo", "build", *flags, "--locked", "--bin", "owc", shown=True)
         target = TARGET_VOLUME
     else:
         raise Missing(f"BUILD is {how!r}. It can be host or container.")
     try:
-        run("docker", "run", "--rm", "--volume", f"{target}:/target:ro", IMAGE, "owc", "--version")
+        run("docker", "run", "--rm", "--volume", f"{target}:/target:ro", IMAGE,
+            "/target/release/owc" if release else "owc", "--version")
     except CommandFailed as failed:
         raise Missing(f"The owc built here does not run in the peers' image:\n{failed.output}\nBuild it in a container instead: BUILD=container")
     return str(target)
 
 
-prepared_target = None
+prepared = {}
 
 
-def prepare():
-    global prepared_target
-    if prepared_target is None:
+def prepare(release=False):
+    if release not in prepared:
         check_docker()
         build_image()
-        prepared_target = build_owc()
-    return prepared_target
+        prepared[release] = build_owc(release)
+    return prepared[release]
 
 
 def checked(name):
@@ -159,6 +160,8 @@ def free_number(router_count=1):
 
 
 class World:
+    release = False
+
     def __init__(self, peers=1, open_peers=0, router="closed", routers=None, auto_start=True):
         modes = [router] if routers is None else list(routers)
         if not modes or len(modes) > MAX_ROUTERS:
@@ -336,7 +339,7 @@ class World:
 
     def up(self, name="default"):
         self.name = checked(name)
-        target = prepare()
+        target = prepare(self.release)
         self.down()
         self.number = free_number(len(self.routers))
         self.folder.mkdir(parents=True)

@@ -1,0 +1,179 @@
+import json
+import os
+import subprocess
+import tempfile
+import time
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from urllib.parse import urlsplit
+
+from .world import FOLDER, IMAGE, ROOT, World, checked, run
+
+DATA = '/root/.local/share/owc/peer'
+
+
+@dataclass(frozen=True)
+class Scenario:
+    peers: int
+    network: str
+    load: str
+    pages: int
+    question: str = ''
+
+
+SCENARIOS = {
+    'alone': Scenario(1, 'open', 'site', 6, 'count'),
+    'keep': Scenario(4, 'open', 'site', 6),
+    'count': Scenario(4, 'open', 'site', 6, 'count'),
+    'history': Scenario(4, 'home', 'history', 3, 'history'),
+    'cross': Scenario(10, 'open', 'cross', 2),
+    'big': Scenario(10, 'open', 'site', 1000),
+    'small': Scenario(10, 'open', 'small', 1000),
+    'fetch': Scenario(50, 'open', 'fetch', 200),
+    'join': Scenario(10, 'unequal', 'site', 100, 'join'),
+    'live': Scenario(4, 'slow', 'site', 40, 'live'),
+    'down': Scenario(4, 'restart', 'site', 6, 'down'),
+}
+
+
+def unavailable(scenario, way):
+    if way == 'holders':
+        if scenario.question:
+            return 'Asking a holder is not built yet.'
+        if scenario.load == 'fetch':
+            return 'Other peers fetching for the writer is not built yet.'
+        if scenario.network == 'restart':
+            return 'The ranking cannot yet reassign a site when a peer leaves.'
+
+
+class ComparisonWorld(World):
+    release = True
+
+    def __init__(self, scenario):
+        self.scenario = scenario
+        home = scenario.peers - 1 if scenario.network == 'home' else 0
+        super().__init__(peers=home, open_peers=scenario.peers - home,
+                         routers=['closed'] * max(1, min(home, 4)), auto_start=False)
+        self.writer = self.open_peers[0]
+        self.others = [p for p in self.peers if p != self.writer]
+
+    def compose(self, target):
+        spec = super().compose(target)
+        services = spec['services']
+        services['server']['command'] = ['python3', '-m', 'testworld.pages', self.scenario.load,
+                                         str(self.scenario.pages)]
+        for i, peer in enumerate(self.peers):
+            service = services[peer]
+            service['environment'] = {'PATH': '/target/release:/usr/local/bin:/usr/bin:/bin'}
+            service['volumes'].append(f'{ROOT}/testworld/copies.py:/opt/copies.py:ro')
+            service['mem_limit'] = '768m'
+            if self.scenario.network == 'unequal':
+                service['cpus'] = 2 if i % 2 else 0.5
+        return spec
+
+    def each(self, action):
+        with ThreadPoolExecutor(6) as pool:
+            return dict(zip(self.peers, pool.map(action, self.peers)))
+
+    def write(self, peer, path, text):
+        run('docker', 'exec', '-i', self.container(peer), 'tee', path, input=text)
+
+    def membership(self, group):
+        directory = FOLDER / '_members' / checked(group)
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        fixture = directory / f'{len(self.home_peers)}-{len(self.open_peers)}'
+        if not fixture.exists():
+            self.owc(self.writer, 'network', 'create', '--yes', '--copies', '3', '--max-age-seconds', '8')
+            ticket = self.owc(self.writer, 'network', 'invite').strip()
+            for peer in self.others:
+                self.join(peer, ticket, '--no-start')
+            self.owc(self.writer, 'peer', 'stop')
+            with tempfile.TemporaryDirectory(dir=directory) as tmp:
+                for peer in self.peers:
+                    files = ['peer.key', 'fleet.key', 'network.json']
+                    if peer == self.writer:
+                        files.append('iroh-ports.json')
+                    with open(f'{tmp}/{peer}', 'wb') as dest:
+                        subprocess.run(['docker', 'exec', self.container(peer), 'tar', 'cf', '-', '-C', DATA, *files],
+                                       stdout=dest, check=True)
+                with open(f'{tmp}/address', 'w') as dest:
+                    dest.write(self.peer_address(self.writer))
+                os.rename(tmp, fixture)
+        else:
+            if (fixture / 'address').read_text() != self.peer_address(self.writer):
+                raise ValueError('The original subnet is busy. Free it before comparing the same peers.')
+            for peer in self.peers:
+                run('docker', 'exec', self.container(peer), 'mkdir', '-p', DATA)
+                with (fixture / peer).open('rb') as source:
+                    subprocess.run(['docker', 'exec', '-i', self.container(peer), 'tar', 'xf', '-', '-C', DATA],
+                                   stdin=source, check=True)
+        return self.each(lambda p: json.loads(run('docker', 'exec', self.container(p), 'cat',
+                                                  f'{DATA}/network.json'))['peer'])
+
+    def placement(self, way, ids, pages):
+        if way == 'main':
+            return []
+        holders = self.others[:3] or [self.writer]
+        pieces = {urlsplit(url).hostname: [ids[p] for p in holders] for url in pages}
+        self.each(lambda p: self.write(p, f'{DATA}/holders.json', json.dumps(pieces)))
+        return holders
+
+    def status_of(self, peer):
+        return json.loads(self.owc(peer, 'status', '--json'))['peer']
+
+    def start(self):
+        for i, peer in enumerate(self.peers):
+            if self.scenario.network == 'slow':
+                run('docker', 'run', '--rm', '--network', f'container:{self.container(peer)}',
+                    '--cap-add', 'NET_ADMIN', IMAGE, 'tc', 'qdisc', 'add', 'dev', 'eth0', 'root',
+                    'netem', 'delay', '40ms', 'loss', '0.5%', 'rate', '10mbit')
+            if self.scenario.network == 'unequal':
+                limits = {'cpu_millicores': 2000 if i % 2 else 500, 'disk_bytes': (256 if i % 2 else 4096) << 20}
+                self.write(peer, f'{DATA}/contribution.json', json.dumps(limits))
+        self.owc(self.writer, 'peer', 'start')
+        for peer in self.others:
+            self.owc(peer, 'peer', 'start')
+        deadline = time.monotonic() + 90
+        for peer in self.peers:
+            while self.others and not any(self.status_of(peer)['neighbours'].values()):
+                if time.monotonic() > deadline:
+                    raise TimeoutError(f'{peer} has no neighbour with a contribution')
+                time.sleep(0.5)
+
+    def traffic(self, peer):
+        base = '/sys/class/net/eth0/statistics'
+        tx, rx = run('docker', 'exec', self.container(peer), 'cat', f'{base}/tx_bytes', f'{base}/rx_bytes').split()
+        return int(tx), int(rx)
+
+    def copies(self):
+        records = self.each(lambda p: json.loads(run('docker', 'exec', self.container(p), 'python3', '/opt/copies.py')))
+        return by_capture(records)
+
+    def crawl(self, pages):
+        load = self.scenario.load
+        if load == 'history':
+            url = 'http://sample.test/set/0'
+            for _ in range(self.scenario.pages):
+                if self.captured(self.owc(self.writer, 'crawl', url, '--limit', '1')) != {url}:
+                    raise ValueError('Missing visit to ' + url)
+            return
+        if load == 'small':
+            self.write(self.writer, '/tmp/sites', ''.join(f'{url} --limit 1\n' for url in pages))
+            args = ['--file', '/tmp/sites']
+        elif load == 'cross':
+            args = ['http://*.test/*', '--from', 'http://status.test/redirect/other-site', '--limit', '2']
+        else:
+            args = ['http://sample.test/set/*', '--from', 'http://sample.test/set/', '--limit', str(len(pages))]
+        output = self.owc(self.writer, 'crawl', *args)
+        captured = self.captured(output)
+        if captured != set(pages):
+            raise ValueError(f'Expected {len(pages)} pages, missing {len(set(pages) - captured)}, '
+                             f'unexpected {len(captured - set(pages))}: {output[-500:]}')
+
+
+def by_capture(records):
+    copies = {}
+    for peer, entries in records.items():
+        for record, url in entries.items():
+            copies.setdefault(record, {'url': url, 'peers': []})['peers'].append(peer)
+    return copies

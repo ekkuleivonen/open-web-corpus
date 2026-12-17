@@ -23,3 +23,17 @@ class Comparison(unittest.TestCase):
         for url, source in manifest.items():
             entry = app.replay.by_address[urlsplit(url).hostname, '/']
             self.assertEqual(source, f'{entry.batch}/{entry.id}')
+
+    def test_three_visits_to_one_url_are_not_three_copies(self):
+        from testworld.comparison import by_capture
+
+        records = by_capture({'a': {'1': 'url'}, 'b': {'2': 'url'}, 'c': {'3': 'url'}})
+        self.assertEqual([len(r['peers']) for r in records.values()], [1, 1, 1])
+
+    def test_unbuilt_work_cannot_fall_through_to_main_or_local_sql(self):
+        from testworld.comparison import SCENARIOS, unavailable
+
+        for name in ('count', 'fetch', 'down', 'live', 'join'):
+            self.assertTrue(unavailable(SCENARIOS[name], 'holders'))
+            self.assertIsNone(unavailable(SCENARIOS[name], 'main'))
+        self.assertIsNone(unavailable(SCENARIOS['keep'], 'holders'))
