@@ -1139,3 +1139,46 @@ async fn a_named_holder_recovers_from_a_fellow_holder_after_the_writer_is_gone()
     assert!(late.with_store(|s| s.sealed_archives(site))?.is_empty());
     tokio::select! { _=c.service.run(Default::default)=>unreachable!(), result=caught_up(late.clone())=>result }
 }
+
+#[tokio::test]
+async fn a_named_holder_returns_after_the_writer_has_started_the_next_file() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    let holders = [b.id()];
+    let a = with_holders(a, &holders, &net, &lookup).await?;
+    let b = with_holders(b, &holders, &net, &lookup).await?;
+    let source = a.attach()?;
+    let copy = b.attach()?;
+    let site = "example.com";
+    let write = |n| {
+        let capture = prepare_capture(&source, "https://example.com/terms", n);
+        source.with_store(|s| s.archive_group(&[capture]))
+    };
+    write(1)?;
+    let (file, mut input) = source.with_store(|s| s.open_bytes(site))?.unwrap();
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut input, &mut bytes)?;
+    copy.with_store(|s| s.follow(site, file, 0, &bytes))?;
+    drop(copy);
+    write(2)?;
+    source.with_store(|s| s.seal())?;
+    write(3)?;
+    let b = b.restart(&net, &lookup).await;
+    let copy = b.attach()?;
+    let open = source.with_store(|s| s.open_archive(site)).unwrap();
+    let (_conn, mut rx) = a
+        .service
+        .begin(b.id().into(), &Session::Offer(site.into(), Some(open.id)))
+        .await?;
+    assert_eq!(rx.read_to_end(1).await?, [1]);
+    timeout(Duration::from_secs(5), async {
+        while copy.with_store(|s| s.open_archive(site)) != Some(open) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await?;
+    assert_eq!(copy.with_store(|s| s.verify())?, 3);
+    Ok(())
+}

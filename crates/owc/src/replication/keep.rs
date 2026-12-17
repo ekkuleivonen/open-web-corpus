@@ -129,10 +129,13 @@ impl Keep {
             || if writer == own {
                 following || piece.stopped.is_some()
             } else {
-                open.is_some() && (!following || open != file)
+                open.is_some() && !following
             }
         {
             return Err(conflict(site));
+        }
+        if following && open != file {
+            return Err(io::ErrorKind::WouldBlock.into());
         }
         let permit = active.unwrap_or_else(|| Arc::new(writer));
         piece.writer = Arc::downgrade(&permit);
@@ -305,7 +308,7 @@ impl Keep {
                 if compare && holders.contains(&own) {
                     for other in holders {
                         if other != own && only.is_none_or(|id| id == other) {
-                            let _ = peer.follow(&site, other, None).await;
+                            let _ = peer.follow(&site, other, None, false).await;
                         }
                     }
                 }
@@ -440,13 +443,28 @@ impl Replication {
         let permit = if !keep.holders(&site).contains(&self.endpoint.id()) {
             Err(io::Error::other("not a holder"))
         } else if file.is_some() {
-            keep.may_write(self, &site, writer, file).map(Some)
+            let mut permission = keep.may_write(self, &site, writer, file);
+            if permission
+                .as_ref()
+                .is_err_and(|e| e.kind() == io::ErrorKind::WouldBlock)
+            {
+                let _ = self.follow(&site, writer, None, true).await;
+                permission = keep.may_write(self, &site, writer, file);
+            }
+            permission.map(Some)
         } else {
             Ok(None)
         };
         let reply = match &permit {
             Ok(_) => 1,
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => 2,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::AlreadyExists | io::ErrorKind::WouldBlock
+                ) =>
+            {
+                2
+            }
             Err(_) => 0,
         };
         tx.write_all(&[reply]).await?;
@@ -455,7 +473,7 @@ impl Replication {
             let _ = timeout(HANDSHAKE, tx.stopped()).await;
             return Ok(());
         };
-        self.follow(&site, writer, file).await
+        self.follow(&site, writer, file, false).await
     }
 
     pub(super) async fn serve_follow(
@@ -602,7 +620,13 @@ impl Replication {
         }
     }
 
-    async fn follow(&self, site: &str, writer: EndpointId, offered: Option<u64>) -> Result<()> {
+    async fn follow(
+        &self,
+        site: &str,
+        writer: EndpointId,
+        offered: Option<u64>,
+        finish_previous: bool,
+    ) -> Result<()> {
         let keep = self.keep.as_ref().context("not following")?;
         let (sealed, mut open) = self
             .archive_writer()?
@@ -637,6 +661,9 @@ impl Replication {
                 end: u64::from_le_bytes(header[9..17].try_into()?),
                 hash: header[17..].try_into()?,
             };
+            if finish_previous && open.is_none_or(|f| f.id != file.id) {
+                return Ok(());
+            }
             let start = open.filter(|f| f.id == file.id).map_or(0, |f| f.end);
             ensure!(
                 header[0] <= 2
@@ -703,6 +730,9 @@ impl Replication {
             }
             open = (!sealed).then_some(file);
             ack.write_all(&header[1..]).await?;
+            if finish_previous {
+                return Ok(());
+            }
         }
     }
 }
