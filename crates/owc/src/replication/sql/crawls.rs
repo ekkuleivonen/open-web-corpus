@@ -113,11 +113,20 @@ pub(super) async fn send(
     Ok(())
 }
 
+#[derive(Debug)]
+pub(super) struct Refusal(&'static str);
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
 pub(super) async fn ready(
     rx: impl AsyncRead + Unpin,
     budget: &Budget,
     known: Option<&BTreeSet<&str>>,
-) -> Result<()> {
+) -> Result<Option<super::Progress>> {
     let max = if known.is_some() { MAX_METADATA } else { 128 };
     let mut input = BufReader::new(budget.reader(rx));
     let mut bytes = Vec::new();
@@ -138,7 +147,8 @@ pub(super) async fn ready(
         }
         let more = bytes.ends_with(b"\n");
         match serde_json::from_slice(&bytes)? {
-            Reply::Ready if checked && !more => return Ok(()),
+            Reply::Ready if checked && !more => return Ok(None),
+            Reply::Answering(progress) if known.is_none() && !more => return Ok(Some(progress)),
             Reply::SqlCrawls(required) if more && let Some(known) = known => {
                 ensure!(
                     !required.is_empty() && required.len() <= PAGE,
@@ -148,7 +158,10 @@ pub(super) async fn ready(
                 checked = true;
             }
             Reply::SqlError(failure) => anyhow::bail!(failure.message()),
-            Reply::Stale => anyhow::bail!("SQL snapshot is stale or missing"),
+            Reply::Stale => anyhow::bail!(Refusal("SQL snapshot is stale or missing")),
+            Reply::Refused | Reply::Busy => anyhow::bail!(Refusal(
+                "worker refused SQL: check permission, capacity and supported operations"
+            )),
             _ => anyhow::bail!(
                 "worker refused SQL: check permission, capacity and supported operations"
             ),
