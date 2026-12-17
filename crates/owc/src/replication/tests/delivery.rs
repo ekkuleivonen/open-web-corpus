@@ -1246,6 +1246,9 @@ async fn frontier_shares_a_site_between_wants_and_spaces_ten_fetchers() -> Resul
         }
         peers.push(peer);
     }
+    tokio::time::pause();
+    tokio::time::advance(owc_crawl::work::SILENCE).await;
+    tokio::time::resume();
     let keeper = &peers[0].service;
     let url = format!("http://big.test:{}/", server.main);
     let refused = Session::Borrow(Box::new(owc_crawl::work::Job {
@@ -1318,13 +1321,14 @@ async fn a_frontier_change_waits_out_the_previous_loan_without_delaying_unchange
     let keep = keep::Keep::read(dir.path())?.unwrap();
     let mut board = offers(&[old, new]);
     board[0].weight = 1;
-    keep.refresh(board);
+    keep.refresh(board.clone());
     let moving = "status.test";
     let stable = "other.test";
     assert_eq!(keep.keeper(moving)?, old);
     assert_eq!(keep.keeper(stable)?, new);
-    keep.frontier(moving)?;
-    keep.frontier(stable)?;
+    let loan = owc_crawl::work::SILENCE;
+    assert_eq!(keep.pause(moving), Some(tokio::time::Instant::now() + loan));
+    tokio::time::advance(loan).await;
     assert!(keep.pause(moving).is_none());
     keep.refresh(offers(&[new]));
     let deadline = tokio::time::Instant::now() + owc_crawl::work::SILENCE;
@@ -1334,6 +1338,12 @@ async fn a_frontier_change_waits_out_the_previous_loan_without_delaying_unchange
     keep.refresh(offers(&[new]));
     assert_eq!(keep.pause(moving), Some(deadline));
     assert!(keep.pause(stable).is_none());
+    keep.refresh(board);
+    let last = tokio::time::Instant::now() + loan;
+    assert_eq!(keep.pause(moving), Some(last));
+    assert!(keep.pause(stable).is_none());
+    tokio::time::advance(loan).await;
+    assert!(keep.pause(moving).is_none());
     Ok(())
 }
 
@@ -1357,6 +1367,9 @@ async fn frontier_hands_a_redirect_to_the_other_keeper_and_reports_an_unreachabl
     for peer in [a, b] {
         peer.service.keep.as_ref().unwrap().refresh(board.clone());
     }
+    tokio::time::pause();
+    tokio::time::advance(owc_crawl::work::SILENCE).await;
+    tokio::time::resume();
     let (sa, _ra) = writer(&a.service, None)?;
     let (sb, _rb) = writer(&b.service, None)?;
     for peer in [&a, &b] {

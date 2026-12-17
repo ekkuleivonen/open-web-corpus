@@ -71,7 +71,7 @@ class FollowingAnArchive(RankedWorld):
         query = "SELECT count(*), count(DISTINCT capture_id) FROM captures WHERE site='big.test'"
         with ThreadPoolExecutor(1) as pool:
             crawl = pool.submit(self.world.run_owc, asker, ['crawl', 'http://big.test/*', '--limit', '40'])
-            deadline = time.monotonic() + 30
+            deadline = time.monotonic() + 150
             while len(self.world.requests()) < 3 or not all(
                     any('open-' in f for f in self.files(p)) for p in holders):
                 self.assertLess(time.monotonic(), deadline)
@@ -108,7 +108,7 @@ class FollowingAnArchive(RankedWorld):
                 "JOIN documents t USING(capture_id) WHERE c.site='big.test' AND d.name='h1'")
         with ThreadPoolExecutor(1) as pool:
             crawl = pool.submit(self.world.owc, asker, 'crawl', 'http://big.test/*', '--limit', '40')
-            deadline = time.monotonic() + 30
+            deadline = time.monotonic() + 150
             while not self.files(returning):
                 self.assertLess(time.monotonic(), deadline)
                 time.sleep(0.2)

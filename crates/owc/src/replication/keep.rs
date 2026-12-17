@@ -13,7 +13,7 @@ use iroh::{
 use iroh_blobs::Hash;
 use owc_store::{ArchiveFile, SignedCapture};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     io,
     path::Path,
     sync::{Arc, Mutex, Weak},
@@ -53,7 +53,6 @@ fn the_same_board_in_any_order_names_the_same_holders_in_order() {
 #[derive(Default)]
 struct Piece {
     frontier: Weak<owc_crawl::frontier::Frontier>,
-    pause: Option<Instant>,
     writer: Weak<EndpointId>,
     stopped: Option<u64>,
     agreed: Option<Instant>,
@@ -70,6 +69,7 @@ struct Pending {
 
 pub(super) struct Keep {
     view: watch::Sender<Board>,
+    history: Mutex<VecDeque<(Instant, Board)>>,
     pub(super) pace: owc_fetcher::rate::Sites,
     pieces: Mutex<BTreeMap<String, Piece>>,
     sealed: mpsc::UnboundedSender<String>,
@@ -89,6 +89,7 @@ impl Keep {
         let (sealed, seals) = mpsc::unbounded_channel();
         Ok(Some(Self {
             view: watch::Sender::new(Vec::new()),
+            history: Mutex::default(),
             pace: owc_fetcher::rate::Sites::new(Default::default()),
             pieces: Mutex::default(),
             sealed,
@@ -121,8 +122,21 @@ impl Keep {
         Ok(frontier)
     }
 
+    fn history(&self) -> std::sync::MutexGuard<'_, VecDeque<(Instant, Board)>> {
+        let mut history = self.history.lock().unwrap();
+        let now = Instant::now();
+        while history.front().is_some_and(|(until, _)| *until <= now) {
+            history.pop_front();
+        }
+        history
+    }
+
     pub(super) fn pause(&self, site: &str) -> Option<Instant> {
-        self.pieces.lock().unwrap().get(site).and_then(|p| p.pause)
+        let view = self.view.borrow();
+        let current = holders(&view, site);
+        self.history().iter().rev().find_map(|(until, board)| {
+            (holders(board, site).first() != current.first()).then_some(*until)
+        })
     }
 
     pub(super) fn compared(&self, site: &str, other: EndpointId) {
@@ -160,15 +174,15 @@ impl Keep {
             for (site, piece) in self.pieces.lock().unwrap().iter_mut() {
                 let before = holders(old, site);
                 let after = holders(&view, site);
-                if before.first() != after.first() {
-                    piece.pause = Some(Instant::now() + owc_crawl::work::SILENCE);
-                }
                 if before != after {
                     piece.agreed = None;
                     piece.confirmed.clear();
                 }
             }
-            *old = view;
+            self.history().push_back((
+                Instant::now() + owc_crawl::work::SILENCE,
+                std::mem::replace(old, view),
+            ));
             true
         });
     }
