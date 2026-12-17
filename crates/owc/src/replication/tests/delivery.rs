@@ -1200,3 +1200,93 @@ async fn a_named_holder_returns_after_the_writer_has_started_the_next_file() -> 
     assert_eq!(copy.with_store(|s| s.verify())?, 3);
     Ok(())
 }
+
+#[tokio::test]
+async fn frontier_shares_a_site_between_wants_and_spaces_ten_fetchers() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let server = TestServer::start().await;
+    let mut peers = Vec::new();
+    let mut stores = Vec::new();
+    for _ in 0..10 {
+        let peer = Peer::new(&net, &lookup).await;
+        let keeper = peers.first().map(Peer::id).unwrap_or(peer.id());
+        let pieces = serde_json::json!({"big.test":[keeper]});
+        fs::write(peer.dir.path().join("holders.json"), pieces.to_string())?;
+        let peer = peer.restart(&net, &lookup).await;
+        let (store, rows) = writer(&peer.service, None)?;
+        stores.push((store, rows));
+        assert!(
+            peer.service
+                .capacity
+                .set(Capacity::controlled(8000, 4 << 30))
+                .is_ok()
+        );
+        peer.service
+            .enable_crawling(Arc::new(server.fetcher()), Default::default());
+        if let Some(first) = peers.first() {
+            set_contribution(&first.service, peer.id(), "compute:crawl", 1 << 30);
+        }
+        peers.push(peer);
+    }
+    let keeper = &peers[0].service;
+    let url = format!("http://big.test:{}/", server.main);
+    let refused = Session::Borrow(Box::new(owc_crawl::work::Job {
+        address: url.parse()?,
+        linked: url.parse()?,
+        pattern: String::new(),
+        crawl: String::new(),
+        follows: None,
+        attempt: 1,
+    }));
+    let (_conn, mut rx) = peers[1]
+        .service
+        .begin(peers[2].id().into(), &refused)
+        .await?;
+    assert_eq!(rx.read_to_end(4).await?, [0; 4]);
+    assert!(server.log().await.is_empty());
+    let request = CrawlRequest {
+        pattern: Pattern::parse(&format!("{url}*"))?,
+        from: None,
+        limit: 4,
+    };
+    let short = CrawlRequest {
+        limit: 2,
+        ..request.clone()
+    };
+    let (one, _first) = tokio::sync::mpsc::channel(8);
+    let (two, _second) = tokio::sync::mpsc::channel(8);
+    let work = async {
+        let (a, b) = tokio::try_join!(
+            peers[1].service.register(&request, one),
+            peers[2].service.register(&short, two)
+        )?;
+        assert_eq!((a.captured, b.captured), (4, 2));
+        let log = server.log().await;
+        assert_eq!(log.len(), 4);
+        for pair in log.windows(2) {
+            let time = |i: usize| {
+                chrono::DateTime::parse_from_rfc3339(pair[i]["time"].as_str().unwrap()).unwrap()
+            };
+            let gap = (time(1) - time(0)).num_milliseconds();
+            assert!(
+                gap >= 1000 && gap as f64 >= pair[0]["duration_ms"].as_f64().unwrap(),
+                "site gap {gap} ms"
+            );
+        }
+        let originals = stores[0]
+            .0
+            .with_store(|s| s.captures(&Part::whole_site("big.test")))?;
+        assert_eq!(originals.len(), 4);
+        assert!(
+            originals
+                .iter()
+                .any(|r| *r.record.peer != *peers[0].id().as_bytes())
+        );
+        for (store, _) in &stores[1..] {
+            assert_eq!(store.with_store(|s| s.verify())?, 0);
+        }
+        Ok::<_, anyhow::Error>(())
+    };
+    tokio::select! {_=keeper.run(Default::default)=>unreachable!(),result=timeout(Duration::from_secs(20),work)=>result?}
+}

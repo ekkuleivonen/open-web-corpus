@@ -98,6 +98,9 @@ impl Sites {
 }
 
 impl Slot {
+    pub fn lent(&mut self, until: Instant) {
+        self.site.next = Some(until);
+    }
     pub fn finish(mut self, outcome: Outcome) {
         self.site.record(self.pace, Instant::now(), outcome);
         self.settled = true;
@@ -111,7 +114,12 @@ impl Slot {
 impl Drop for Slot {
     fn drop(&mut self) {
         if !self.settled {
-            self.site.next = Some(Instant::now() + self.site.interval);
+            self.site.next = Some(
+                self.site
+                    .next
+                    .unwrap_or_else(Instant::now)
+                    .max(Instant::now() + self.site.interval),
+            );
         }
     }
 }

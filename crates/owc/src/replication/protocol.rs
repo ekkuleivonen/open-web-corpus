@@ -29,6 +29,8 @@ pub(super) const TRANSFER: Duration = Duration::from_secs(3600);
 
 #[derive(Serialize, Deserialize)]
 pub(super) enum Session {
+    Want(super::keeper::Want),
+    Borrow(Box<owc_crawl::work::Job>),
     Offer(String, Option<u64>),
     Follow(String, Option<u64>, super::Hash, Option<(u64, u64)>),
     Requests,
@@ -680,12 +682,18 @@ impl Replication {
             ensure!(
                 matches!(
                     request,
-                    Session::Offer(..) | Session::Follow(..) | Session::Requests
+                    Session::Offer(..)
+                        | Session::Follow(..)
+                        | Session::Requests
+                        | Session::Want(_)
+                        | Session::Borrow(_)
                 ),
                 "old placement disabled"
             );
         }
         let reply = match request {
+            Session::Want(want) => return self.serve_want(tx, want).await,
+            Session::Borrow(job) => return self.borrow(conn, tx, *job).await,
             Session::Offer(site, file) => return self.offer(conn, tx, site, file).await,
             Session::Follow(site, offered, known, offset) => {
                 return self

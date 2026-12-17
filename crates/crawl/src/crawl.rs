@@ -35,13 +35,13 @@ pub struct CrawlRequest {
     pub limit: u64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Ending {
     Finished,
     Capped,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Report {
     pub crawl: String,
     pub captured: u64,
@@ -1259,6 +1259,22 @@ pub async fn crawl_shared<L: Lookup, C: AddressCheck>(
     logs: &Logs,
     log: impl FnMut(&CaptureReport),
 ) -> io::Result<CrawlOutcome> {
+    if let Some(network) = store.network.as_ref().filter(|n| n.follows_pieces()) {
+        let (tx, mut rx) = mpsc::channel(8);
+        let mut log = log;
+        let mut cancel = Some(cancel);
+        let mut result = network.register(request, tx);
+        loop {
+            tokio::select! {
+                report=&mut result=>{
+                    while let Ok(page)=rx.try_recv(){log(&page);}
+                    return report.map(CrawlOutcome::Finished).map_err(crawl_error);
+                }
+                Some(page)=rx.recv()=>log(&page),
+                _=wait_cancelled(&mut cancel)=>return Ok(CrawlOutcome::Cancelled),
+            }
+        }
+    }
     let mut lock = SharedLock {
         store,
         active_id: None,

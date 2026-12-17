@@ -30,6 +30,8 @@ type Pieces = BTreeMap<String, Holders>;
 
 #[derive(Default)]
 struct Piece {
+    frontier: Weak<owc_crawl::frontier::Frontier>,
+    pause: Option<Instant>,
     writer: Weak<EndpointId>,
     stopped: Option<u64>,
     confirmed: BTreeMap<EndpointId, BTreeSet<Hash>>,
@@ -44,6 +46,7 @@ struct Pending {
 }
 
 pub(super) struct Keep {
+    pub(super) pace: owc_fetcher::rate::Sites,
     view: watch::Sender<Pieces>,
     pieces: Mutex<BTreeMap<String, Piece>>,
     sealed: mpsc::UnboundedSender<String>,
@@ -64,6 +67,7 @@ impl Keep {
         let (sealed, seals) = mpsc::unbounded_channel();
         Ok(Some(Self {
             view: watch::Sender::new(pieces),
+            pace: owc_fetcher::rate::Sites::new(Default::default()),
             pieces: Mutex::default(),
             sealed,
             seals: Mutex::new(Some(seals)),
@@ -86,6 +90,21 @@ impl Keep {
             .ok_or_else(|| io::Error::other(format!("no keeper for {site}")))
     }
 
+    pub(super) fn frontier(&self, site: &str) -> Result<Arc<owc_crawl::frontier::Frontier>> {
+        let mut pieces = self.pieces.lock().unwrap();
+        let piece = pieces.entry(site.into()).or_default();
+        if let Some(frontier) = piece.frontier.upgrade() {
+            return Ok(frontier);
+        }
+        let frontier = owc_crawl::frontier::Frontier::open()?;
+        piece.frontier = Arc::downgrade(&frontier);
+        Ok(frontier)
+    }
+
+    pub(super) fn pause(&self, site: &str) -> Option<Instant> {
+        self.pieces.lock().unwrap().get(site).and_then(|p| p.pause)
+    }
+
     pub(super) fn refresh(&self, dir: &Path) {
         let Ok(bytes) = std::fs::read(dir.join("holders.json")) else {
             return;
@@ -95,7 +114,14 @@ impl Keep {
                 if *old == view {
                     return false;
                 }
-                for (site, piece) in self.pieces.lock().unwrap().iter_mut() {
+                let mut pieces = self.pieces.lock().unwrap();
+                for (site, ids) in &view {
+                    if old.get(site).and_then(|v| v.first()) != ids.first() {
+                        pieces.entry(site.clone()).or_default().pause =
+                            Some(Instant::now() + owc_crawl::work::SILENCE);
+                    }
+                }
+                for (site, piece) in pieces.iter_mut() {
                     if old.get(site) != view.get(site) {
                         piece.confirmed.clear();
                     }
@@ -430,7 +456,7 @@ fn segment(file: ArchiveFile) -> Segment {
 }
 
 impl Replication {
-    fn archive_writer(&self) -> Result<Arc<owc_crawl::CrawlStore>> {
+    pub(super) fn archive_writer(&self) -> Result<Arc<owc_crawl::CrawlStore>> {
         self.writer
             .get()
             .and_then(|w| w.upgrade())

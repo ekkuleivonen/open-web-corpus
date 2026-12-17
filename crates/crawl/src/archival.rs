@@ -33,6 +33,11 @@ pub trait Fetchers: Send {
 }
 
 pub trait Archival: Send + Sync {
+    fn register<'a>(
+        &'a self,
+        request: &'a crate::CrawlRequest,
+        progress: tokio::sync::mpsc::Sender<crate::work::CaptureReport>,
+    ) -> Pending<'a, anyhow::Result<crate::Report>>;
     fn collecting(&self, _site: &str) -> io::Result<Option<std::sync::Arc<EndpointId>>> {
         Ok(None)
     }
