@@ -18,8 +18,7 @@ use serde::{Deserialize, Serialize};
 use super::{Replication, Reply, Request, fleet::SignedFleetBinding};
 use crate::{contribution, discovery::Discovery};
 
-const PERIOD: u64 = 3 * 3600;
-const FRESH: u64 = 2 * PERIOD;
+const MAX_PERIOD: u64 = 6 * 3600;
 const EXCHANGE: u64 = 5 * 60;
 const LIMIT: usize = 1024;
 const BATCH: usize = 32;
@@ -88,13 +87,13 @@ impl Signed {
         }
     }
 
-    fn fresh(&self, at: u64) -> bool {
+    fn fresh(&self, at: u64, stay_up: u64) -> bool {
         at.checked_sub(self.published)
-            .is_some_and(|age| age < FRESH)
+            .is_some_and(|age| age < stay_up)
     }
 
-    fn verify(&self, network: [u8; 32], at: u64) -> Result<()> {
-        ensure!(self.fresh(at));
+    fn verify(&self, network: [u8; 32], at: u64, stay_up: u64) -> Result<()> {
+        ensure!(self.fresh(at, stay_up));
         ensure!(serde_json::to_vec(self)?.len() <= MAX_REPORT);
         let c = &self.contribution;
         ensure!(
@@ -106,12 +105,12 @@ impl Signed {
         ensure!(contribution::decode(&contribution::encode(c)).is_some());
         ensure!(self.usage.stored_bytes <= MAX_BYTES);
         if let Some(cpu) = &self.usage.cpu {
-            ensure!((1..=(PERIOD + 120) * 1000).contains(&cpu.elapsed_ms));
+            ensure!((1..=(MAX_PERIOD + 120) * 1000).contains(&cpu.elapsed_ms));
             ensure!(cpu.cpu_ms <= cpu.elapsed_ms * MAX_CORES);
             ensure!(cpu.contributed_millicore_ms <= cpu.elapsed_ms * MAX_CORES * 1000);
         }
         if let Some(memory) = &self.usage.memory {
-            ensure!((1..=(PERIOD + 120) * 1000).contains(&memory.elapsed_ms));
+            ensure!((1..=(MAX_PERIOD + 120) * 1000).contains(&memory.elapsed_ms));
             ensure!(memory.resident_bytes <= MAX_BYTES && memory.contributed_bytes <= MAX_BYTES);
         }
         self.author.verify(network)?;
@@ -133,6 +132,14 @@ pub(super) struct Reports {
 }
 
 impl Replication {
+    fn stay_up(&self) -> u64 {
+        self.policy.report_stay_up_seconds.get().into()
+    }
+
+    fn report_period(&self) -> u64 {
+        (self.stay_up() / 4).clamp(1, MAX_PERIOD)
+    }
+
     fn report_offset(&self) -> u64 {
         let own = self.fleets.own;
         let hash = blake3::keyed_hash(&own.binding.network_id, own.peer.as_bytes());
@@ -149,9 +156,9 @@ impl Replication {
 
     fn current_reports(&self, at: u64) -> MutexGuard<'_, Reports> {
         let mut reports = self.contribution_reports.lock().unwrap();
-        reports
-            .latest
-            .retain(|_, report| report.fresh(at) && self.fleets.accepts_report(&report.author));
+        reports.latest.retain(|_, report| {
+            report.fresh(at, self.stay_up()) && self.fleets.accepts_report(&report.author)
+        });
         reports
     }
 
@@ -197,7 +204,7 @@ impl Replication {
             usage,
         );
         if signed
-            .verify(self.fleets.own.binding.network_id, at)
+            .verify(self.fleets.own.binding.network_id, at, self.stay_up())
             .is_ok()
             && self.fleets.accepts_report(&signed.author)
         {
@@ -255,7 +262,9 @@ impl Replication {
         let network = self.fleets.own.binding.network_id;
         let mut verified = Vec::new();
         for report in batch {
-            if report.author.peer == self.endpoint.id() || report.verify(network, at).is_err() {
+            if report.author.peer == self.endpoint.id()
+                || report.verify(network, at, self.stay_up()).is_err()
+            {
                 complete = false;
             } else {
                 verified.push(report);
@@ -371,6 +380,7 @@ impl Discovery {
     async fn renew_reports(&self) {
         let replication = &self.replication;
         let offset = replication.report_offset();
+        let period = replication.report_period();
         let mut totals = usage::Totals::default();
         let mut last = None;
         let mut exchange = next(replication.report_time(), offset, EXCHANGE);
@@ -388,7 +398,7 @@ impl Discovery {
                     .get(&replication.endpoint.id())
                     .map(|r| r.published);
                 let due = published.is_none_or(|time| {
-                    at < time || at >= next(time, offset, PERIOD) || reports.revised && at > time
+                    at < time || at >= next(time, offset, period) || reports.revised && at > time
                 }) && !replication.fleets.removed(replication.endpoint.id());
                 if due {
                     reports.revised = false;
@@ -401,7 +411,7 @@ impl Discovery {
                     .await
                     .ok()
                     .flatten();
-                if published.is_some_and(|time| at < time || at - time > PERIOD + 120) {
+                if published.is_some_and(|time| at < time || at - time > period + 120) {
                     totals = usage::Totals::default();
                 } else if wake {
                     totals.interrupted();
@@ -419,7 +429,7 @@ impl Discovery {
             }
             let deadline = sample
                 .min(exchange)
-                .min(next(at, offset, PERIOD))
+                .min(next(at, offset, period))
                 .min(at + 5);
             tokio::select! {
                 _ = tokio::time::sleep(Duration::from_secs(deadline.saturating_sub(replication.report_time()))) => (),

@@ -1,5 +1,8 @@
 mod scale;
 
+const FRESH: u64 = 3 * 86400;
+const PERIOD: u64 = 6 * 3600;
+
 use super::*;
 use crate::network::Network;
 use iroh::{Endpoint, endpoint::presets};
@@ -47,7 +50,7 @@ fn peer_report_keeps_unknown_signed_fields_and_accepts_the_original_message() ->
         &report.contribution,
         &report.usage,
     ))?);
-    report.verify(network, at)?;
+    report.verify(network, at, FRESH)?;
     assert!(serde_json::to_value(&report)?.get("fields").is_none());
     report.fields.insert("future".into(), "kept".into());
     report.signature = key.sign(&message(
@@ -62,10 +65,10 @@ fn peer_report_keeps_unknown_signed_fields_and_accepts_the_original_message() ->
         unreachable!()
     };
     let mut forwarded = batch.pop().unwrap();
-    forwarded.verify(network, at)?;
+    forwarded.verify(network, at, FRESH)?;
     assert_eq!(forwarded.fields["future"], "kept");
     forwarded.fields.insert("future".into(), "changed".into());
-    assert!(forwarded.verify(network, at).is_err());
+    assert!(forwarded.verify(network, at, FRESH).is_err());
     Ok(())
 }
 
