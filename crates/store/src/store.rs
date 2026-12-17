@@ -975,8 +975,14 @@ impl Store {
 
     pub fn crawl_snapshot(&self, part: &Part, crawl: &str) -> io::Result<PartSnapshot> {
         let mut sources = Vec::new();
-        for source in [part.clone(), received(&part.site), progress(crawl)] {
-            if let Some(snapshot) = self.part_snapshot(&source)? {
+        let progress = progress(crawl);
+        let suffix = format!(".{}", part.site);
+        for source in self.parts.keys().filter(|p| {
+            **p == progress
+                || ((p.prefix == part.prefix || p.prefix == RECEIVED)
+                    && (p.site == part.site || p.site.ends_with(&suffix)))
+        }) {
+            if let Some(snapshot) = self.part_snapshot(source)? {
                 sources.extend(snapshot.sources);
             }
         }

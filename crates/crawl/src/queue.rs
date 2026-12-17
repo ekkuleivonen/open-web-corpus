@@ -188,6 +188,21 @@ impl Queue {
         Ok(())
     }
 
+    pub fn parts(&self) -> Result<std::collections::BTreeSet<owc_store::Part>> {
+        let pattern = &self.request.pattern;
+        if !pattern.any_subdomain() {
+            return Ok([owc_store::Part::of(&pattern.start())?].into());
+        }
+        let mut parts = std::collections::BTreeSet::new();
+        let mut statement = self
+            .db
+            .prepare("SELECT address FROM pages WHERE done AND keep")?;
+        for row in statement.query_map([], |row| row.get::<_, String>(0))? {
+            parts.insert(owc_store::Part::of(&Url::parse(&row?)?)?);
+        }
+        Ok(parts)
+    }
+
     pub fn ending(&self) -> Result<Option<Ending>> {
         if self.ready > 0
             || !self.due.is_empty()

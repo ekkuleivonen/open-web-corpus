@@ -1056,7 +1056,7 @@ async fn crawl_with<L: Lookup, C: AddressCheck, S: StoreLock>(
             queue: Some(&queue),
             indexing: indexing.as_deref(),
         };
-        drive(
+        let result = drive(
             &mut worker,
             &queue,
             own,
@@ -1065,20 +1065,23 @@ async fn crawl_with<L: Lookup, C: AddressCheck, S: StoreLock>(
             &mut ended,
             log,
         )
-        .await
+        .await?;
+        if result.is_some() {
+            for part in queue.into_inner().unwrap().parts()? {
+                store.with_state(|s, _, _| s.finish_index(&part))?;
+            }
+        }
+        Ok(result)
     }
     .await;
     let (phase, reason) = match &run {
-        Ok(Some(ending)) => {
-            store.with_state(|s, _, _| s.finish_index(&archive_part))?;
-            (
-                match ending {
-                    Ending::Finished => Phase::Finished,
-                    Ending::Capped => Phase::Capped,
-                },
-                None,
-            )
-        }
+        Ok(Some(ending)) => (
+            match ending {
+                Ending::Finished => Phase::Finished,
+                Ending::Capped => Phase::Capped,
+            },
+            None,
+        ),
         Ok(None)
             if cancel
                 .as_ref()

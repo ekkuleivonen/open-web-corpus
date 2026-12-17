@@ -557,3 +557,21 @@ async fn the_logs_give_both_the_status_and_the_problem_of_a_fetch() {
     assert_eq!(fetch["status"], 200);
     assert_eq!(fetch["problem"], "document_too_large");
 }
+
+#[tokio::test]
+async fn resuming_a_redirect_across_sites_finds_both_captures() -> anyhow::Result<()> {
+    let server = TestServer::start().await;
+    let mut peer = Peer::new();
+    let from = Some("status.test/redirect/other-site");
+    let first = server.crawl(&mut peer, "*.test/*", from, 2).await?;
+    assert_eq!(first.captured, 2);
+    for site in ["status.test", "other.test"] {
+        assert_eq!(peer.stored(site)[0].sequence, 1);
+    }
+    reopen_with_limit(peer.data.path(), 3);
+    let resumed = server.crawl(&mut peer, "*.test/*", from, 3).await?;
+    assert!(resumed.carried_on);
+    assert_eq!(resumed.captured, 2);
+    assert_eq!(requested(&server.log().await).len(), 2);
+    Ok(())
+}
