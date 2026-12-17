@@ -1,3 +1,5 @@
+mod frontier;
+pub use frontier::{FrontierPace, Place};
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
@@ -125,7 +127,7 @@ impl Drop for Slot {
 }
 
 impl Site {
-    fn record(&mut self, pace: Pace, now: Instant, outcome: Outcome) {
+    fn record(&mut self, pace: Pace, now: Instant, outcome: Outcome) -> bool {
         let (strained, asked) = match outcome {
             Outcome::Answered(took) => {
                 let slow = self.is_slow(took);
@@ -148,6 +150,7 @@ impl Site {
             self.interval
         };
         self.next = Some(now + wait);
+        strained
     }
 
     fn is_slow(&self, took: Duration) -> bool {
