@@ -292,8 +292,21 @@ impl Index {
         if !path.try_exists()? {
             return Ok(None);
         }
-        let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        Ok(db.table_exists(None, "records")?.then_some(Self(db)))
+        let read = || -> rusqlite::Result<_> {
+            let db = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            Ok(db.table_exists(None, "records")?.then_some(Self(db)))
+        };
+        match read() {
+            Err(error)
+                if error.sqlite_extended_error_code()
+                    == Some(rusqlite::ffi::SQLITE_READONLY_ROLLBACK) =>
+            {
+                Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_WRITE)?
+                    .table_exists(None, "records")?;
+                Ok(read()?)
+            }
+            result => Ok(result?),
+        }
     }
 
     pub fn snapshot(dir: &Path) -> Result<Self> {
@@ -859,6 +872,36 @@ pub fn install(
 mod tests {
     use super::*;
     use owc_store::Store;
+
+    #[test]
+    fn an_interrupted_crawl_index_write_is_rolled_back_before_reading() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let writer = Index::open(dir.path())?;
+        writer.0.execute_batch(
+            "PRAGMA journal_mode=DELETE;
+             INSERT INTO members VALUES(1,0,zeroblob(32),0);
+             BEGIN; DELETE FROM members;",
+        )?;
+        writer.0.cache_flush()?;
+        let interrupted = tempfile::tempdir()?;
+        let path = dir.path().join(DATABASE);
+        let copy = interrupted.path().join(DATABASE);
+        fs::create_dir_all(copy.parent().unwrap())?;
+        fs::copy(&path, &copy)?;
+        fs::copy(
+            path.with_extension("sqlite-journal"),
+            copy.with_extension("sqlite-journal"),
+        )?;
+        let index = Index::read(interrupted.path())?.context("missing index")?;
+        assert!(
+            index
+                .0
+                .prepare("SELECT 1 FROM members WHERE number=1")?
+                .exists([])?
+        );
+        assert!(index.0.is_readonly(rusqlite::MAIN_DB)?);
+        Ok(())
+    }
 
     #[test]
     fn a_wal_read_keeps_coverage_but_a_commit_in_reused_space_does_not() -> Result<()> {
