@@ -289,9 +289,12 @@ def attempt(scenario, report, group, folder, target, i, dry):
             world.up(folder.name)
             try:
                 trial(world, way, result)
-                if dry:
-                    result['peer_peak_bytes'] = world.each(world.memory_peak)
             finally:
+                if dry:
+                    try:
+                        result['peer_peak_bytes'] = world.each(world.memory_peak)
+                    except Exception as error:
+                        result['memory_unavailable'] = str(error)
                 world.down()
         except Exception as error:
             result['failure'] = f'{type(error).__name__}: {error}'

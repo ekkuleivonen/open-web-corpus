@@ -98,7 +98,7 @@ make world-compare SCENARIO=count WAY=main WORLD=evening OWC_BIN=/absolute/path/
 
 For the last two columns you can supply a **trusted Linux release executable** with `OWC_BIN`. The report records its SHA-256; it cannot tell how an arbitrary binary was compiled. In `all`, the two integration columns must have the same digest. Use the same Cargo release settings for the baseline and the integration build.
 
-Use `make world-compare SCENARIO=all DRY=1 WORLD=evening` to check every scenario without starting a large world. `DRY=1` always runs `origin-main` and `main` once each, overriding `WAY`. It uses at most four peers (five for `change`), 12 pages for `big` and `fetch`, 10 for `small` and `live`, and eight for `join`. These are checks of the setup, not comparison results. Successful dry trials record each peer container’s peak memory in bytes where cgroup v2 exposes it. This includes the tools running inside that container.
+Use `make world-compare SCENARIO=all DRY=1 WORLD=evening` to check every scenario without starting a large world. `DRY=1` always runs `origin-main` and `main` once each, overriding `WAY`. It uses at most four peers (five for `change`), 12 pages for `big` and `fetch`, 10 for `small` and `live`, and eight for `join`. These are checks of the setup, not comparison results. Dry trials record each peer container’s peak memory in bytes where cgroup v2 exposes it. This includes the tools running inside that container.
 
 `SCENARIO=all` without `DRY=1` runs full sizes, **including 50 peers**. Check available memory first. Failed trials stay in the report, and the command finishes the remaining scenarios before returning a failure. Trial wall time includes starting and removing the world, unlike the crawl and question times.
 
