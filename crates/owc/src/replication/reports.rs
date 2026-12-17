@@ -2,7 +2,8 @@
 mod tests;
 mod usage;
 
-use std::collections::BTreeMap;
+use futures::{StreamExt, stream::FuturesUnordered};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -19,7 +20,7 @@ use super::{Replication, Reply, Request, fleet::SignedFleetBinding};
 use crate::{contribution, discovery::Discovery};
 
 const MAX_PERIOD: u64 = 6 * 3600;
-const EXCHANGE: u64 = 5 * 60;
+const COMPARISON: Duration = Duration::from_secs(2);
 const LIMIT: usize = 1024;
 const BATCH: usize = 32;
 const MAX_BATCHES: usize = 4;
@@ -125,10 +126,20 @@ impl Signed {
 #[derive(Default)]
 pub(super) struct Reports {
     latest: BTreeMap<EndpointId, Signed>,
-    caught_up: bool,
+    last_match: Option<(EndpointId, u64, blake3::Hash)>,
     revised: bool,
     #[cfg(test)]
     time: Option<u64>,
+}
+
+impl Reports {
+    fn digest(&self) -> blake3::Hash {
+        let mut hash = blake3::Hasher::new();
+        for report in self.latest.values() {
+            hash.update(&report.signature.to_bytes());
+        }
+        hash.finalize()
+    }
 }
 
 impl Replication {
@@ -174,7 +185,12 @@ impl Replication {
         NetworkView {
             connected_peer: self.endpoint.id().to_string(),
             neighbours,
-            catching_up: !reports.caught_up && neighbours || reports.latest.len() == LIMIT,
+            last_board_match: reports.last_match.map(|(_, at, _)| at),
+            catching_up: reports.latest.len() == LIMIT
+                || neighbours
+                    && !reports.last_match.is_some_and(|(peer, _, digest)| {
+                        self.report_neighbour(peer) && reports.digest() == digest
+                    }),
             reports: reports
                 .latest
                 .values()
@@ -192,6 +208,7 @@ impl Replication {
 
     pub(crate) fn revise_report(&self) {
         self.contribution_reports.lock().unwrap().revised = true;
+        self.report_changed.notify_one();
     }
 
     fn publish(&self, at: u64, mut contribution: Contribution, usage: Usage) {
@@ -225,7 +242,7 @@ impl Replication {
         ensure!(bytes.len() <= MAX_REPORT);
         let report: Signed = serde_json::from_slice(bytes)?;
         ensure!(serde_json::to_vec(&report)? == bytes);
-        self.keep_reports(peer, vec![report], None, self.report_time())?;
+        self.receive_reports(peer, vec![report], false, self.report_time())?;
         Ok(())
     }
 
@@ -272,27 +289,13 @@ impl Replication {
         more: bool,
         at: u64,
     ) -> Result<bool> {
-        self.keep_reports(peer, batch, Some(more), at)
-    }
-
-    fn keep_reports(
-        &self,
-        peer: EndpointId,
-        batch: Vec<Signed>,
-        exchange: Option<bool>,
-        at: u64,
-    ) -> Result<bool> {
-        let more = exchange.unwrap_or(false);
         ensure!(batch.len() <= BATCH && self.report_neighbour(peer));
-        let mut complete = !more;
         let network = self.fleets.own.binding.network_id;
         let mut verified = Vec::new();
         for report in batch {
-            if report.author.peer == self.endpoint.id()
-                || report.verify(network, at, self.stay_up()).is_err()
+            if report.author.peer != self.endpoint.id()
+                && report.verify(network, at, self.stay_up()).is_ok()
             {
-                complete = false;
-            } else {
                 verified.push(report);
             }
         }
@@ -302,7 +305,6 @@ impl Replication {
         for report in verified {
             let id = report.author.peer;
             if !self.fleets.accepts_report(&report.author) {
-                complete = false;
                 continue;
             }
             if let Some(old) = reports.latest.get(&id) {
@@ -312,7 +314,6 @@ impl Replication {
             } else if reports.latest.len()
                 >= LIMIT - usize::from(!reports.latest.contains_key(&self.endpoint.id()))
             {
-                complete = false;
                 let neighbours = self.neighbours.lock().unwrap();
                 if !neighbours.direct(&id) {
                     continue;
@@ -330,9 +331,6 @@ impl Replication {
             }
             reports.latest.insert(id, report);
             progress = true;
-        }
-        if exchange.is_some() {
-            reports.caught_up = complete;
         }
         Ok(more && progress && reports.latest.len() < LIMIT)
     }
@@ -363,29 +361,64 @@ impl Replication {
         .await?
     }
 
-    async fn exchange_reports(self: &Arc<Self>, last: &mut Option<EndpointId>) {
-        let peer = {
-            let neighbours = self.neighbours.lock().unwrap();
-            let mut ids = neighbours
-                .direct_ids()
-                .filter(|id| !self.fleets.removed(*id));
-            let after = last.unwrap_or(self.endpoint.id());
-            ids.clone().find(|id| *id > after).or_else(|| ids.next())
+    pub(super) fn board_digest(&self, peer: EndpointId) -> Result<Reply> {
+        ensure!(self.report_neighbour(peer));
+        Ok(Reply::BoardDigest(
+            self.current_reports(self.report_time())
+                .digest()
+                .to_string(),
+        ))
+    }
+
+    async fn compare_board(self: &Arc<Self>, peer: EndpointId) -> Result<()> {
+        let Reply::BoardDigest(digest) = self
+            .ask_bounded(peer.into(), Request::BoardDigest, &mut 96)
+            .await?
+        else {
+            anyhow::bail!("board digest unavailable");
         };
-        let joining = last.is_none();
-        *last = peer;
-        let Some(peer) = peer else { return };
-        for round in 0..MAX_BATCHES {
-            match self.ask_reports(peer).await {
-                Ok(true) => continue,
-                Ok(false) if self.contribution_reports.lock().unwrap().caught_up => break,
-                Ok(false) => (),
-                Err(_) => self.contribution_reports.lock().unwrap().caught_up = false,
+        let digest = blake3::Hash::from_hex(digest)?;
+        let mut more = true;
+        for round in 0..=MAX_BATCHES {
+            ensure!(self.report_neighbour(peer));
+            let at = self.report_time();
+            {
+                let mut reports = self.current_reports(at);
+                if reports.digest() == digest {
+                    reports.last_match = Some((peer, at, digest));
+                    break;
+                }
             }
-            if !joining || round != 0 || !self.report_neighbour(peer) {
+            if !more || round == MAX_BATCHES {
                 break;
             }
-            tokio::time::sleep(Duration::from_secs(1)).await;
+            more = self.ask_reports(peer).await?;
+        }
+        Ok(())
+    }
+
+    async fn compare_boards(self: &Arc<Self>) {
+        let mut interval = tokio::time::interval(COMPARISON);
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut comparing = BTreeSet::new();
+        let mut requests = FuturesUnordered::new();
+        loop {
+            tokio::select! {
+                _ = interval.tick() => (),
+                _ = self.board_link.notified() => (),
+                Some(peer) = requests.next() => {
+                    comparing.remove(&peer);
+                    continue;
+                }
+            }
+            for peer in self.neighbours.lock().unwrap().direct_ids() {
+                if comparing.insert(peer) {
+                    requests.push(async move {
+                        let _ = self.compare_board(peer).await;
+                        peer
+                    });
+                }
+            }
         }
     }
 }
@@ -402,7 +435,9 @@ impl Discovery {
         };
         self.replication
             .publish(self.replication.report_time(), self.contribution(), usage);
-        self.renew_reports()
+        async {
+            tokio::join!(self.renew_reports(), self.replication.compare_boards());
+        }
     }
 
     async fn renew_reports(&self) {
@@ -410,8 +445,6 @@ impl Discovery {
         let offset = replication.report_offset();
         let period = replication.report_period();
         let mut totals = usage::Totals::default();
-        let mut last = None;
-        let mut exchange = next(replication.report_time(), offset, EXCHANGE);
         let mut sample = 0;
         let mut clock = (replication.report_time(), Instant::now());
         loop {
@@ -451,21 +484,10 @@ impl Discovery {
                     replication.publish(at, contribution, usage);
                 }
             }
-            if wake || at >= exchange {
-                replication.exchange_reports(&mut last).await;
-                exchange = next(replication.report_time(), offset, EXCHANGE);
-            }
-            let deadline = sample
-                .min(exchange)
-                .min(next(at, offset, period))
-                .min(at + 5);
+            let deadline = sample.min(next(at, offset, period)).min(at + 1);
             tokio::select! {
                 _ = tokio::time::sleep(Duration::from_secs(deadline.saturating_sub(replication.report_time()))) => (),
-                _ = replication.reconnected.notified() => {
-                    replication.contribution_reports.lock().unwrap().caught_up = false;
-                    last = None;
-                    exchange = 0;
-                }
+                _ = replication.report_changed.notified() => (),
             }
         }
     }

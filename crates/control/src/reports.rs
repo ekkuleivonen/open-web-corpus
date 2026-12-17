@@ -58,4 +58,7 @@ pub struct NetworkView {
     pub catching_up: bool,
     #[n(3)]
     pub reports: Vec<ContributionReport>,
+    #[n(4)]
+    #[serde(skip)]
+    pub last_board_match: Option<u64>,
 }

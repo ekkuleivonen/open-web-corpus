@@ -46,6 +46,7 @@ pub(super) enum Session {
 pub(super) enum Request {
     AdmitGossip,
     ConfirmGossip([u8; 16], [u8; 32]),
+    BoardDigest,
     ContributionReports(Vec<(EndpointId, u64)>),
     CheckFleetUpdates(Vec<(EndpointId, EndpointId, bool)>),
     FleetUpdates(Vec<super::fleet::FleetUpdate>),
@@ -73,6 +74,7 @@ pub(super) enum Request {
 #[derive(Serialize, Deserialize)]
 pub(super) enum Reply {
     GossipApproval([u8; 16]),
+    BoardDigest(String),
     ContributionReports(Vec<super::reports::Signed>, bool),
     MissingFleetUpdates(Vec<EndpointId>),
     FleetUpdated,
@@ -343,6 +345,7 @@ impl Replication {
                 request,
                 Request::AdmitGossip
                     | Request::ConfirmGossip(..)
+                    | Request::BoardDigest
                     | Request::ContributionReports(..)
             );
         ensure!(
@@ -362,7 +365,10 @@ impl Replication {
         let mut rx = timeout_at(deadline, async {
             let (mut tx, rx) = conn.open_bi().await?;
             ensure!(!self.fleets.removed(id), "removed peer ID");
-            if matches!(request, Request::ContributionReports(..)) {
+            if matches!(
+                request,
+                Request::BoardDigest | Request::ContributionReports(..)
+            ) {
                 ensure!(self.report_neighbour(id));
             }
             send(&mut tx, &request).await?;
@@ -380,7 +386,10 @@ impl Replication {
         .unwrap()
         .push((id, serde_json::to_vec(&request)?.len() + bytes.len()));
         #[cfg(test)]
-        if matches!(request, Request::ContributionReports(..)) {
+        if matches!(
+            request,
+            Request::BoardDigest | Request::ContributionReports(..)
+        ) {
             self.requests.report_bytes.fetch_add(
                 (serde_json::to_vec(&request)?.len() + bytes.len()) as u64,
                 super::Ordering::Relaxed,
@@ -543,6 +552,7 @@ impl Replication {
 
     async fn reply(&self, peer: EndpointId, request: Request) -> Result<Reply> {
         Ok(match request {
+            Request::BoardDigest => self.board_digest(peer)?,
             Request::ContributionReports(entries) => self.report_reply(peer, entries)?,
             Request::CheckFleetUpdates(entries) => {
                 ensure!(self.neighbours.lock().unwrap().direct(&peer));

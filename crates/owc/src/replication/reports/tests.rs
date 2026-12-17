@@ -266,7 +266,7 @@ async fn catch_up_continues_after_a_full_reply_but_does_not_displace_the_local_p
     service.receive_reports(other, batch(), true, at)?;
     assert!(service.network_view().catching_up);
     service.receive_reports(other, vec![known()], false, at)?;
-    assert!(!service.network_view().catching_up);
+    assert!(service.network_view().catching_up);
     let Reply::ContributionReports(first, true) = service.report_reply(other, vec![])? else {
         panic!()
     };
@@ -502,7 +502,7 @@ async fn an_unchanged_peer_renews_on_schedule_and_after_its_clock_steps_back() -
     let start = PERIOD + offset + 60;
     let advance = |at| {
         service.contribution_reports.lock().unwrap().time = Some(at);
-        service.reconnected.notify_one();
+        service.report_changed.notify_one();
     };
     advance(start);
     let peer = local.clone();
@@ -558,7 +558,7 @@ async fn edits_and_a_late_ip_country_replace_the_startup_report_before_the_next_
     service.limits_changed.notify_one();
     wait(|| local.contribution().roles == ["compute:sql"]).await;
     service.contribution_reports.lock().unwrap().time = Some(start + 1);
-    service.reconnected.notify_one();
+    service.report_changed.notify_one();
     wait(|| service.network_view().reports[0].published == start + 1).await;
     assert_eq!(
         service.network_view().reports[0].contribution,
@@ -571,7 +571,7 @@ async fn edits_and_a_late_ip_country_replace_the_startup_report_before_the_next_
         .await;
     wait(|| local.country().is_some()).await;
     service.contribution_reports.lock().unwrap().time = Some(start + 2);
-    service.reconnected.notify_one();
+    service.report_changed.notify_one();
     wait(|| service.network_view().reports[0].published == start + 2).await;
     assert_eq!(
         service.network_view().reports[0].contribution,
@@ -608,17 +608,16 @@ async fn one_exchange_fills_several_batches_from_the_same_neighbour() -> Result<
         }
         Ok(())
     };
-    let mut last = None;
     add(101)?;
-    client.exchange_reports(&mut last).await;
+    client.compare_board(id).await?;
     assert_eq!(client.network_view().reports.len(), 101);
     assert!(!client.network_view().catching_up);
     let limit = MAX_BATCHES * BATCH;
     add(limit + 1)?;
-    client.exchange_reports(&mut last).await;
+    client.compare_board(id).await?;
     assert_eq!(client.network_view().reports.len(), 101 + limit);
     assert!(client.network_view().catching_up);
-    client.exchange_reports(&mut last).await;
+    client.compare_board(id).await?;
     assert_eq!(client.network_view().reports.len(), 102 + limit);
     assert!(!client.network_view().catching_up);
     for task in tasks {
@@ -655,6 +654,52 @@ async fn a_peer_report_reaches_a_neighbour_without_an_exchange_or_a_claim_of_agr
             .load(super::super::Ordering::Relaxed),
         0
     );
+    for task in tasks {
+        task.abort();
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_missed_broadcast_is_repaired_and_matching_boards_exchange_only_digests() -> Result<()> {
+    let first = tempfile::tempdir()?;
+    let second = tempfile::tempdir()?;
+    let a = peer(first.path(), Network::new(None).unwrap()).await;
+    let b = peer(second.path(), Network::join(&a.invite()).unwrap().network).await;
+    let run = |peer: Arc<Discovery>| {
+        tokio::spawn(async move { peer.exchange(peer.replication.dir()).await.unwrap() })
+    };
+    let tasks = [run(a.clone()), run(b.clone())];
+    let sender = &a.replication;
+    let reader = &b.replication;
+    let id = sender.endpoint.id();
+    wait(|| sender.report_neighbour(reader.endpoint.id()) && reader.report_neighbour(id)).await;
+    let comparison = reader.compare_boards();
+    let check = async {
+        wait(|| reader.network_view().last_board_match.is_some()).await;
+        let at = now();
+        let report = make(
+            sender.endpoint.secret_key(),
+            &FleetSecret::load(first.path())?,
+            at,
+            Contribution::default(),
+        );
+        sender.current_reports(at).latest.insert(id, report);
+        assert!(reader.network_view().reports.is_empty());
+        timeout(
+            COMPARISON + Duration::from_secs(1),
+            wait(|| reader.network_view().reports.len() == 1),
+        )
+        .await?;
+        assert!(!reader.network_view().catching_up);
+        Ok::<_, anyhow::Error>(())
+    };
+    tokio::select! { _ = comparison => unreachable!(), result = check => result? }
+    reader.traffic.lock().unwrap().clear();
+    reader.compare_board(id).await?;
+    let bytes = serde_json::to_vec(&Request::BoardDigest)?.len()
+        + serde_json::to_vec(&sender.board_digest(reader.endpoint.id())?)?.len();
+    assert_eq!(*reader.traffic.lock().unwrap(), [(id, bytes)]);
     for task in tasks {
         task.abort();
     }

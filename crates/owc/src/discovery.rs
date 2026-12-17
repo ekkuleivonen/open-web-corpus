@@ -453,10 +453,8 @@ impl Discovery {
                             }
                             let mut peers = self.neighbours();
                             peers.recommended.remove(&id);
-                            if peers.direct.is_empty() {
-                                self.replication.reconnected.notify_one();
-                            }
                             peers.direct.entry(id).or_default();
+                            self.replication.board_link.notify_one();
                             sharing.entry(id).or_insert_with(|| {
                                 deliveries.spawn(self.replication.clone().share_fleets(id))
                             });

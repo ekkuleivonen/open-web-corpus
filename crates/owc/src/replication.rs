@@ -88,7 +88,8 @@ pub(crate) struct Replication {
     endpoint: Endpoint,
     requests: protocol::Requests,
     contribution_reports: Mutex<reports::Reports>,
-    pub(crate) reconnected: Notify,
+    pub(crate) board_link: Notify,
+    report_changed: Notify,
     pub(crate) peer_report_posted: Notify,
     pub active_crawls: management::ActiveCrawls,
     pub limits_changed: Notify,
@@ -175,7 +176,8 @@ impl Replication {
         Ok(Self {
             dir: dir.to_owned(),
             contribution_reports: Mutex::default(),
-            reconnected: Notify::new(),
+            board_link: Notify::new(),
+            report_changed: Notify::new(),
             peer_report_posted: Notify::new(),
             requests: protocol::Requests::new(
                 &endpoint,

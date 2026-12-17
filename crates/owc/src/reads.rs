@@ -25,7 +25,7 @@ pub fn board(view: owc_control::reports::NetworkView, json: bool) -> String {
                 })
             })
             .collect();
-        return json!({"version": 1, "caughtUpWithNeighbour": caught_up, "board": board})
+        return json!({"version": 1, "caughtUpWithNeighbour": caught_up, "lastMatchedNeighbourAtSeconds": view.last_board_match, "board": board})
             .to_string();
     }
     let mut lines = vec![
@@ -38,6 +38,12 @@ pub fn board(view: owc_control::reports::NetworkView, json: bool) -> String {
             } else {
                 "no neighbours"
             }
+        ),
+        format!(
+            "Last matched a neighbour: {}",
+            view.last_board_match
+                .and_then(|at| chrono::DateTime::from_timestamp(at as i64, 0))
+                .map_or_else(|| "never".into(), |at| at.to_rfc3339())
         ),
         "peer  posted (UTC)  offered (bytes)  stored (bytes)  version".to_owned(),
     ];
