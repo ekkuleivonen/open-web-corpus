@@ -545,7 +545,7 @@ impl<L: Lookup, C: AddressCheck, S: StoreLock> Worker<'_, L, C, S> {
                 .store
                 .with_state(|s, _, _| s.prepare_bytes(record, fetched.body, fetched.document))?;
             let outcome = self
-                .archive(&Part::whole_site(&site), &mut signed, &mut page)
+                .archive(&Part::of(&page.capture.address)?, &mut signed, &mut page)
                 .await;
             if let Some(indexing) = self.indexing {
                 indexing.submit(signed, self.logs);
@@ -590,39 +590,35 @@ impl CrawlStore {
     }
 }
 
-async fn recover_checks(
-    store: &mut impl StoreLock,
-    queue: &mut Queue,
-    part: &Part,
-    logs: &Logs,
-) -> Result<()> {
+async fn recover_checks(store: &mut impl StoreLock, queue: &mut Queue, logs: &Logs) -> Result<()> {
     let own = store.with_state(|s, _, _| s.peer());
     while let Some((fetcher, mut page)) = queue.checking()? {
         let (Some(id), Archive::Unconfirmed(peer)) = (page.capture.id, &page.capture.archive)
         else {
             anyhow::bail!("invalid pending capture");
         };
+        let part = Part::of(&page.capture.address)?;
         let result = if fetcher != own || peer.id != own {
-            let site =
-                site(&page.capture.address).ok_or_else(|| anyhow::anyhow!("missing site"))?;
             let permission = page
                 .capture
                 .permission
                 .map(|signature| (fetcher, signature));
             let result = match store.network() {
                 Some(network) if fetcher == own || permission.is_some() => {
-                    network.check(peer.clone(), &site, permission, id).await
+                    network
+                        .check(peer.clone(), &part.site, permission, id)
+                        .await
                 }
                 _ => WriteResult::Unconfirmed,
             };
             write_outcome(peer.clone(), result)
         } else {
-            let network = store.network().is_some();
+            let network = store.network().is_some_and(|peer| !peer.follows_pieces());
             let present = store.with_state(|s, _, _| {
                 if network {
                     s.has_received(&part.site, own, id)
                 } else {
-                    s.has_original(part, id)
+                    s.has_original(&part, id)
                 }
             })?;
             if !present {
@@ -1048,7 +1044,7 @@ async fn crawl_with<L: Lookup, C: AddressCheck, S: StoreLock>(
             Ok(())
         })?;
         ended.captured = queue.saved;
-        recover_checks(store, &mut queue, &archive_part, logs).await?;
+        recover_checks(store, &mut queue, logs).await?;
         ended.captured = queue.saved;
         let queue = Mutex::new(queue);
         let indexing = store.network().map(|network| network.indexing());
@@ -1060,7 +1056,7 @@ async fn crawl_with<L: Lookup, C: AddressCheck, S: StoreLock>(
             queue: Some(&queue),
             indexing: indexing.as_deref(),
         };
-        drive(
+        let result = drive(
             &mut worker,
             &queue,
             own,
@@ -1069,20 +1065,23 @@ async fn crawl_with<L: Lookup, C: AddressCheck, S: StoreLock>(
             &mut ended,
             log,
         )
-        .await
+        .await?;
+        if result.is_some() {
+            for part in queue.into_inner().unwrap().parts()? {
+                store.with_state(|s, _, _| s.finish_index(&part))?;
+            }
+        }
+        Ok(result)
     }
     .await;
     let (phase, reason) = match &run {
-        Ok(Some(ending)) => {
-            store.with_state(|s, _, _| s.finish_index(&archive_part))?;
-            (
-                match ending {
-                    Ending::Finished => Phase::Finished,
-                    Ending::Capped => Phase::Capped,
-                },
-                None,
-            )
-        }
+        Ok(Some(ending)) => (
+            match ending {
+                Ending::Finished => Phase::Finished,
+                Ending::Capped => Phase::Capped,
+            },
+            None,
+        ),
         Ok(None)
             if cancel
                 .as_ref()

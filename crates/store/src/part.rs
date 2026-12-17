@@ -14,6 +14,14 @@ pub struct Part {
 }
 
 impl Part {
+    pub fn of(address: &url::Url) -> std::io::Result<Self> {
+        let site = address
+            .host_str()
+            .and_then(owc_address::site)
+            .ok_or_else(|| std::io::Error::other("capture has no site"))?;
+        Ok(Self::whole_site(&site))
+    }
+
     pub fn whole_site(site: &str) -> Part {
         Self::for_parser(site, owc_parse::PARSER_VERSION)
     }

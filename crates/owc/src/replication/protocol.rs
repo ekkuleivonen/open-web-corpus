@@ -29,6 +29,7 @@ pub(super) const TRANSFER: Duration = Duration::from_secs(3600);
 
 #[derive(Serialize, Deserialize)]
 pub(super) enum Session {
+    Follow(String, super::Hash, Option<(u64, u64)>),
     Requests,
     PinViews(Vec<(super::Hash, super::Hash)>),
     SqlV2(super::sql::Job),
@@ -542,6 +543,19 @@ impl Replication {
     }
 
     async fn reply(&self, peer: EndpointId, request: Request) -> Result<Reply> {
+        if self.keep.is_some()
+            && !matches!(
+                request,
+                Request::AdmitGossip
+                    | Request::ConfirmGossip(..)
+                    | Request::ContributionReports(..)
+                    | Request::CheckFleetUpdates(..)
+                    | Request::FleetUpdates(..)
+                    | Request::Routes
+            )
+        {
+            return Ok(Reply::Refused);
+        }
         Ok(match request {
             Request::ContributionReports(entries) => self.report_reply(peer, entries)?,
             Request::CheckFleetUpdates(entries) => {
@@ -661,7 +675,16 @@ impl Replication {
         })
         .await??;
         ensure!(!self.fleets.removed(conn.remote_id()), "removed peer ID");
+        if self.keep.is_some() {
+            ensure!(
+                matches!(request, Session::Follow(..) | Session::Requests),
+                "old placement disabled"
+            );
+        }
         let reply = match request {
+            Session::Follow(site, known, offset) => {
+                return self.serve_follow(conn, tx, site, known, offset).await;
+            }
             Session::Requests => return self.serve_requests(conn, tx).await,
             Session::PinViews(views) => return self.hold_views(conn, tx, views, size).await,
             Session::SqlV2(job) => return self.serve_sql(conn, tx, job, size).await,

@@ -922,3 +922,56 @@ async fn overlapping_publications_during_discovery_still_lead_to_one_verified_de
     assert_eq!(rows.with_store(|s| s.records(&part))?.len(), 4);
     Ok(())
 }
+
+#[tokio::test]
+async fn a_named_holder_catches_up_then_answers_before_the_next_seal() -> Result<()> {
+    let network = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&network, &lookup).await;
+    let b = Peer::new(&network, &lookup).await;
+    let pieces = serde_json::json!({"example.com": {"writer": a.id(), "holders": [b.id()]}});
+    for peer in [&a, &b] {
+        fs::write(peer.dir.path().join("holders.json"), pieces.to_string())?;
+    }
+    let a = a.restart(&network, &lookup).await;
+    let b = b.restart(&network, &lookup).await;
+    let (source, _a_rows) = writer(&a.service, None)?;
+    let (copy, _b_rows) = writer(&b.service, None)?;
+    let keep = a.service.keep.as_ref().unwrap();
+    let write = |at| {
+        let capture = prepare_capture(&source, "https://example.com/terms", at);
+        let peer = &a.service;
+        async move {
+            keep.write(
+                peer,
+                &capture,
+                SignedCapture::space_for(capture.encoded().len(), capture.body().len())?,
+            )
+            .await
+        }
+    };
+    let check = async {
+        write(1).await?;
+        source.with_store(|s| s.seal())?;
+        write(2).await?;
+        tokio::select! {
+            _ = b.service.run(Default::default) => unreachable!(),
+            result = async {
+                ready(&b.service, 2).await?;
+                write(3).await?;
+                ready(&b.service, 3).await?;
+                ready(&a.service, 3).await?;
+                assert_eq!(headings(&a.service,&source,"terms").await, headings(&b.service,&copy,"terms").await);
+                assert_eq!(source.with_store(|s|s.open_archive("example.com")),copy.with_store(|s|s.open_archive("example.com")));
+                let path = source.with_store(|s|s.seal())?.unwrap();
+                keep.changed();
+                timeout(Duration::from_secs(5),async {
+                    while copy.with_store(|s|s.open_archive("example.com")).is_some(){ tokio::task::yield_now().await; }
+                }).await?;
+                assert_eq!(fs::read(&path)?,fs::read(b.dir.path().join(path.strip_prefix(a.dir.path())?))?);
+                Ok::<(),anyhow::Error>(())
+            } => result
+        }
+    };
+    tokio::select! { _ = a.service.run(Default::default) => unreachable!(), result=check => result }
+}

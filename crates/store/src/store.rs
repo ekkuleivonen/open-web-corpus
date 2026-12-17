@@ -208,6 +208,19 @@ struct PartState {
 
 type ArchiveDeadline = Box<dyn Fn(Option<SystemTime>, u64) + Send>;
 
+#[derive(Default)]
+struct Group {
+    offsets: Option<File>,
+    warc: Option<File>,
+}
+
+#[derive(Clone, Copy)]
+enum Write<'a> {
+    Original,
+    Rows(&'a [u8]),
+    Follow(u64, &'a [u8]),
+}
+
 pub struct Store {
     dir: PathBuf,
     key: SecretKey,
@@ -413,7 +426,10 @@ impl Store {
     fn notify_deadline(&self) {
         if let Some(tell) = &self.deadline {
             tell(
-                self.writers.first_key_value().map(|(_, w)| w.deadline),
+                self.writers
+                    .values()
+                    .find(|w| !w.following())
+                    .map(|w| w.deadline),
                 self.writers.len() as u64,
             );
         }
@@ -579,7 +595,36 @@ impl Store {
     }
 
     pub fn archive(&mut self, part: &Part, signed: &SignedCapture) -> io::Result<Kept> {
-        self.commit(part, signed, None)
+        self.seal_due()?;
+        self.commit(part, signed, Write::Original, &mut Group::default(), true)
+    }
+
+    pub fn archive_group(&mut self, captures: &[SignedCapture]) -> io::Result<Vec<Kept>> {
+        let Some(first) = captures.first() else {
+            return Ok(Vec::new());
+        };
+        let part = first.part()?;
+        if captures
+            .iter()
+            .any(|capture| capture.part().as_ref().ok() != Some(&part))
+        {
+            return Err(corrupt("a group must belong to one piece".into()));
+        }
+        self.seal_due()?;
+        let mut group = Group::default();
+        captures
+            .iter()
+            .enumerate()
+            .map(|(i, capture)| {
+                self.commit(
+                    &part,
+                    capture,
+                    Write::Original,
+                    &mut group,
+                    i + 1 == captures.len(),
+                )
+            })
+            .collect()
     }
 
     pub fn plan_rows<'a>(&self, part: &Part, signed: &'a SignedCapture) -> RowPlan<'a> {
@@ -621,7 +666,13 @@ impl Store {
         if let Some(existing) = rows.existing {
             return Ok(existing);
         }
-        self.commit(&plan.part, plan.signed, Some(&rows.text))
+        self.commit(
+            &plan.part,
+            plan.signed,
+            Write::Rows(&rows.text),
+            &mut Group::default(),
+            true,
+        )
     }
 
     pub fn keep_rows(&mut self, part: &Part, signed: &SignedCapture) -> io::Result<Kept> {
@@ -674,7 +725,9 @@ impl Store {
         &mut self,
         part: &Part,
         signed: &SignedCapture,
-        text: Option<&[u8]>,
+        write: Write<'_>,
+        group: &mut Group,
+        last: bool,
     ) -> io::Result<Kept> {
         if part
             .dir()
@@ -694,9 +747,9 @@ impl Store {
                 "reopen the store before indexing more captures here",
             ));
         }
-        let kept = self.append(part, signed, text);
+        let kept = self.append(part, signed, write, group, last);
         if kept.is_err() {
-            if text.is_some() && parsed(part) {
+            if matches!(write, Write::Rows(_)) && parsed(part) {
                 self.broken_rows.insert(part.clone());
             } else {
                 self.broken = true;
@@ -709,7 +762,9 @@ impl Store {
         &mut self,
         part: &Part,
         signed: &SignedCapture,
-        text: Option<&[u8]>,
+        write: Write<'_>,
+        group: &mut Group,
+        last: bool,
     ) -> io::Result<Kept> {
         let dir = self.part_dir(part);
         if !self.parts.contains_key(part) {
@@ -730,11 +785,11 @@ impl Store {
         let piece = url::Url::parse(&signed.record.url)
             .ok()
             .and_then(|url| url.host_str().and_then(owc_address::site));
-        if text.is_none() {
-            self.seal_due()?;
-        }
+
         let state = self.parts.get_mut(part).unwrap();
-        let mut file = if let Some(index) = &state.open {
+        let mut file = if let Some(file) = group.offsets.take() {
+            file
+        } else if let Some(index) = &state.open {
             OpenOptions::new()
                 .append(true)
                 .open(open_path(&dir, index.first))?
@@ -766,7 +821,7 @@ impl Store {
         let open = state.open.as_mut().unwrap();
         let mut input_bytes = 0;
         let mut appended = None;
-        let warc_bytes = if let Some(text) = text {
+        let warc_bytes = if let Write::Rows(text) = write {
             let before = file.metadata()?.len();
             if let Some((sequence, location)) = signed.reference(part, self.key.public()) {
                 location.reference(&mut file, sequence)?;
@@ -782,10 +837,20 @@ impl Store {
             let piece = piece
                 .as_ref()
                 .ok_or_else(|| corrupt("capture has no site".into()))?;
+            let followed = match write {
+                Write::Follow(id, bytes) => Some((id, bytes)),
+                _ => None,
+            };
             let id = if let Some(&id) = self.pieces.get(piece) {
+                if self.writers[&id].following() != followed.is_some()
+                    || followed.is_some_and(|(expected, _)| expected != id)
+                {
+                    return Err(corrupt("different open archive file".into()));
+                }
                 id
             } else {
-                let writer = Writer::start(&self.dir, &self.policy, part, piece)?;
+                let writer =
+                    Writer::start(&self.dir, &self.policy, part, piece, followed.map(|v| v.0))?;
                 let id = writer.id;
                 self.pieces.insert(piece.clone(), id);
                 self.writers.insert(id, writer);
@@ -799,21 +864,36 @@ impl Store {
             }
             let writer = self.writers.get_mut(&id).unwrap();
             writer.select(&self.dir, part)?;
-            let position =
-                writer.append(&self.dir, &mut meta, &signed.record, signed.body.as_deref())?;
+            let (position, warc) = writer.append(
+                &self.dir,
+                &mut meta,
+                &signed.record,
+                signed.body.as_deref(),
+                followed.map(|v| v.1),
+                group.warc.take(),
+            )?;
             state.latest = Some(writer.commit());
-            appended = Some(position);
+            appended = Some((position, warc));
             position.write(&mut file)?;
             position.end - position.start
         };
-        file.sync_data()?;
+        let finish = state.next + 1 - open.first >= 1024;
+        let seal = appended
+            .as_ref()
+            .is_some_and(|(position, _)| self.writers[&position.id].due((self.policy.now)()));
+        let confirm = last || finish || seal;
+        if confirm {
+            if let Some((_, warc)) = &appended {
+                warc.sync_data()?;
+            }
+            file.sync_data()?;
+        }
         open.hash.update(meta.capture_id);
         let name = SegmentName {
             first: open.first,
             last: state.next,
             id: open.hash.clone().finalize().into(),
         };
-        self.unconfirmed = true;
         if parsed(part)
             && let Some(sites) = &mut state.sites
             && let Some(site) = piece
@@ -833,14 +913,17 @@ impl Store {
             inputs.record(part, &signed.record, meta.capture_id);
             state.inputs = Some(inputs.finish());
         }
-        Checkpoint {
-            inputs: state.inputs.clone(),
-            name,
-            sites: state.sites.clone(),
-            latest: state.latest,
-            length: file.stream_position()?,
+        if confirm {
+            self.unconfirmed = true;
+            Checkpoint {
+                inputs: state.inputs.clone(),
+                name,
+                sites: state.sites.clone(),
+                latest: state.latest,
+                length: file.stream_position()?,
+            }
+            .publish(&dir)?;
         }
-        .publish(&dir)?;
         if state.next == 1 || state.newest.is_some() {
             state.newest = state.newest.max(Some(signed.record.observed_at));
         }
@@ -850,25 +933,32 @@ impl Store {
         {
             filter.insert(signed.id().as_slice());
         }
-        if state.next - open.first >= 1024 {
+        if finish {
             self.try_finish_index(part)?;
         }
-        if let Some(position) = appended {
+        if let Some((position, warc)) = appended {
+            if !confirm {
+                group.offsets = Some(file);
+                group.warc = Some(warc);
+            }
             if position.start == 0 {
                 self.notify_deadline();
             }
-            if self.writers[&position.id].due((self.policy.now)()) {
+            if seal {
                 self.seal_writer(position.id)?;
             }
-            self.seal_due()?;
+            if last {
+                self.seal_due()?;
+            }
         }
         self.unconfirmed = false;
-        if parsed(part)
+        if confirm
+            && parsed(part)
             && let Some(readers) = &self.publications
         {
             readers.changed(part);
         }
-        if parsed(part) {
+        if confirm && parsed(part) {
             self.tell();
         }
         Ok(Kept {
@@ -879,10 +969,126 @@ impl Store {
         })
     }
 
+    pub fn open_archive(&self, site: &str) -> Option<crate::ArchiveFile> {
+        let id = self.pieces.get(site)?;
+        let commit = self.writers[id].commit();
+        Some(crate::ArchiveFile {
+            id: *id,
+            end: commit.end,
+            hash: commit.hash,
+        })
+    }
+
+    pub fn open_bytes(&self, site: &str) -> io::Result<Option<(crate::ArchiveFile, File)>> {
+        if self.broken {
+            return Err(io::Error::other("the store must be opened again"));
+        }
+        self.open_archive(site)
+            .map(|archive| {
+                Ok((
+                    archive,
+                    File::open(crate::writer::opened(&self.dir, archive.id))?,
+                ))
+            })
+            .transpose()
+    }
+
+    pub fn follow(
+        &mut self,
+        site: &str,
+        file: crate::ArchiveFile,
+        offset: u64,
+        bytes: &[u8],
+    ) -> io::Result<()> {
+        let id = file.id;
+        if bytes.is_empty()
+            || offset.checked_add(bytes.len() as u64) != Some(file.end)
+            || id > i64::MAX as u64
+            || self
+                .open_archive(site)
+                .map(|file| (file.id, file.end))
+                .unwrap_or((id, 0))
+                != (id, offset)
+        {
+            return Err(corrupt("wrong archive file or offset".into()));
+        }
+        let hash = match self.writers.get(&id) {
+            Some(writer) if writer.following() && writer.piece() == site => {
+                writer.hash_after(bytes)
+            }
+            Some(_) => return Err(corrupt("different open archive file".into())),
+            None => blake3::hash(bytes),
+        };
+        if hash.as_bytes() != &file.hash {
+            return Err(corrupt("wrong archive hash".into()));
+        }
+        let part = Part::whole_site(site);
+        let mut next = self.parts.get(&part).map_or(1, |state| state.next);
+        let mut cursor = io::Cursor::new(bytes);
+        let mut captures = Vec::new();
+        while cursor.position() < bytes.len() as u64 {
+            let start = cursor.position() as usize;
+            let stored = crate::archive::read_capture(
+                &mut cursor,
+                Some((&part, next)),
+                Bodies::All,
+                bytes.len() as u64,
+            )?;
+            let signed = SignedCapture {
+                meta: crate::archive::Metadata::signed(stored.record.encode(), stored.signature),
+                record: stored.record,
+                original: None,
+                body: None,
+                document: None,
+            };
+            if *signed.record.network_id != self.fleet.network_id || signed.part()? != part {
+                return Err(corrupt("wrong network or piece".into()));
+            }
+            captures.push((signed, &bytes[start..cursor.position() as usize]));
+            next += 1;
+        }
+        let mut group = Group::default();
+        for (i, (capture, raw)) in captures.iter().enumerate() {
+            self.commit(
+                &part,
+                capture,
+                Write::Follow(id, raw),
+                &mut group,
+                i + 1 == captures.len(),
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn seal_followed(&mut self, site: &str, file: crate::ArchiveFile) -> io::Result<PathBuf> {
+        if self.open_archive(site) != Some(file) || !self.writers[&file.id].following() {
+            return Err(corrupt("wrong archive end or hash".into()));
+        }
+        let mut hash = blake3::Hasher::new();
+        hash.update_reader(File::open(crate::writer::opened(&self.dir, file.id))?)?;
+        if hash.finalize().as_bytes() != &file.hash {
+            return Err(corrupt("followed archive hash mismatch".into()));
+        }
+        self.seal_writer(file.id)
+    }
+
+    pub fn sealed_archives(&self, site: &str) -> io::Result<Vec<crate::ArchiveFile>> {
+        let mut files = Vec::new();
+        for file in crate::writer::piece_files(&self.dir, site)? {
+            files.push(crate::ArchiveFile {
+                id: file.id,
+                end: file.path.metadata()?.len(),
+                hash: *file.hash.as_bytes(),
+            });
+        }
+        files.sort_by_key(|file| file.id);
+        Ok(files)
+    }
+
     pub fn sealed_files(&self, piece: &str) -> io::Result<Vec<PathBuf>> {
         Ok(crate::writer::piece_files(&self.dir, piece)?
             .into_iter()
-            .map(|(path, _)| path)
+            .map(|file| file.path)
             .collect())
     }
 
@@ -890,7 +1096,9 @@ impl Store {
         if self.broken {
             return Err(io::Error::other("the store must be opened again"));
         }
-        for (path, location) in crate::writer::piece_files(&self.dir, piece)? {
+        for crate::writer::PieceFile { path, location, .. } in
+            crate::writer::piece_files(&self.dir, piece)?
+        {
             match fs::remove_file(&path) {
                 Ok(()) => sync_dir(path.parent().unwrap())?,
                 Err(error) if error.kind() == io::ErrorKind::NotFound => (),
@@ -904,7 +1112,7 @@ impl Store {
 
     pub fn seal_due(&mut self) -> io::Result<()> {
         let now = (self.policy.now)();
-        while let Some((&id, writer)) = self.writers.first_key_value()
+        while let Some((&id, writer)) = self.writers.iter().find(|(_, w)| !w.following())
             && writer.due(now)
         {
             self.seal_writer(id)?;
@@ -913,7 +1121,7 @@ impl Store {
     }
 
     pub fn seal(&mut self) -> io::Result<Option<PathBuf>> {
-        let Some((&id, _)) = self.writers.first_key_value() else {
+        let Some((&id, _)) = self.writers.iter().find(|(_, w)| !w.following()) else {
             return Ok(None);
         };
         self.seal_writer(id).map(Some)
@@ -975,8 +1183,14 @@ impl Store {
 
     pub fn crawl_snapshot(&self, part: &Part, crawl: &str) -> io::Result<PartSnapshot> {
         let mut sources = Vec::new();
-        for source in [part.clone(), received(&part.site), progress(crawl)] {
-            if let Some(snapshot) = self.part_snapshot(&source)? {
+        let progress = progress(crawl);
+        let suffix = format!(".{}", part.site);
+        for source in self.parts.keys().filter(|p| {
+            **p == progress
+                || ((p.prefix == part.prefix || p.prefix == RECEIVED)
+                    && (p.site == part.site || p.site.ends_with(&suffix)))
+        }) {
+            if let Some(snapshot) = self.part_snapshot(source)? {
                 sources.extend(snapshot.sources);
             }
         }

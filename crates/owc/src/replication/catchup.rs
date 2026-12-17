@@ -627,6 +627,9 @@ impl Replication {
     }
 
     pub(crate) async fn check_sealed_warcs(&self, logs: Logs) {
+        if self.keep.is_some() {
+            return std::future::pending().await;
+        }
         let mut retries = BTreeMap::<Segment, Retry>::new();
         let mut periodic = interval(PERIOD);
         periodic.set_missed_tick_behavior(MissedTickBehavior::Skip);
