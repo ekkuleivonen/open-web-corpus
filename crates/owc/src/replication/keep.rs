@@ -1,7 +1,7 @@
 mod end;
 use super::{
     ARCHIVE, INDEX, Replication, Reservation, Segment, Session,
-    protocol::{HANDSHAKE, TRANSFER, blocking},
+    protocol::{FrontierRequest, HANDSHAKE, Place, TRANSFER, blocking},
     transfer::receive_blob,
 };
 use anyhow::{Context, Result, ensure};
@@ -260,9 +260,10 @@ impl Keep {
                 )
             })
             .map(|id| async move {
-                let request = Session::Offer(site.to_owned(), open);
+                let _place = peer.requests.place(id, Place::Offer).await;
+                let request = FrontierRequest::Offer(site.to_owned(), open);
                 let (_conn, mut rx) = peer
-                    .begin(peer.address(id).await, &request)
+                    .frontier_request(peer.address(id).await, request)
                     .await
                     .inspect_err(|error| {
                         if !self.holders(site).contains(&peer.endpoint.id())

@@ -1003,9 +1003,9 @@ async fn a_named_holder_must_confirm_every_file_before_the_writer_lets_go() -> R
     let files = store.with_store(|s| s.sealed_archives(site))?;
     let (_conn, mut rx) = a
         .service
-        .begin(
+        .frontier_request(
             c.id().into(),
-            &Session::Offer(site.into(), Some(files[0].id)),
+            protocol::FrontierRequest::Offer(site.into(), Some(files[0].id)),
         )
         .await?;
     assert_eq!(rx.read_to_end(1).await?, [0]);
@@ -1159,7 +1159,10 @@ async fn recover_from_holder(running: bool) -> Result<()> {
     let offer = async {
         let (conn, mut rx) = a
             .service
-            .begin(b.id().into(), &Session::Offer(site.into(), None))
+            .frontier_request(
+                b.id().into(),
+                protocol::FrontierRequest::Offer(site.into(), None),
+            )
             .await?;
         assert_eq!(rx.read_to_end(1).await?, [1]);
         caught_up(first.clone()).await?;
@@ -1214,7 +1217,10 @@ async fn a_named_holder_returns_after_the_writer_has_started_the_next_file() -> 
     let open = source.with_store(|s| s.open_archive(site)).unwrap();
     let (_conn, mut rx) = a
         .service
-        .begin(b.id().into(), &Session::Offer(site.into(), Some(open.id)))
+        .frontier_request(
+            b.id().into(),
+            protocol::FrontierRequest::Offer(site.into(), Some(open.id)),
+        )
         .await?;
     assert_eq!(rx.read_to_end(1).await?, [1]);
     timeout(Duration::from_secs(5), async {
@@ -1258,7 +1264,7 @@ async fn frontier_shares_a_site_between_wants_and_spaces_ten_fetchers() -> Resul
     tokio::time::resume();
     let keeper = &peers[0].service;
     let url = format!("http://big.test:{}/", server.main);
-    let refused = Session::Borrow(Box::new(owc_crawl::work::Job {
+    let refused = protocol::FrontierRequest::Borrow(Box::new(owc_crawl::work::Job {
         address: url.parse()?,
         linked: url.parse()?,
         pattern: String::new(),
@@ -1268,7 +1274,7 @@ async fn frontier_shares_a_site_between_wants_and_spaces_ten_fetchers() -> Resul
     }));
     let (_conn, mut rx) = peers[1]
         .service
-        .begin(peers[2].id().into(), &refused)
+        .frontier_request(peers[2].id().into(), refused)
         .await?;
     assert_eq!(rx.read_to_end(4).await?, [0; 4]);
     assert!(server.log().await.is_empty());
@@ -1440,11 +1446,16 @@ async fn a_recommendation_reaches_only_the_ranked_holder_missing_from_address_lo
     let capture = prepare_capture(&source, TERMS, 1);
     source.with_store(|s| s.archive_group(&[capture]))?;
     source.with_store(|s| s.seal())?;
-    let offer = Session::Offer(site.into(), None);
+    let offer = || protocol::FrontierRequest::Offer(site.into(), None);
     let service = &displaced.service;
     set_contribution(service, neighbour.id(), ARCHIVE, 1 << 30);
     lookup.remove_endpoint_info(newcomer.id());
-    assert!(service.begin(newcomer.id().into(), &offer).await.is_err());
+    assert!(
+        service
+            .frontier_request(newcomer.id().into(), offer())
+            .await
+            .is_err()
+    );
     assert_eq!(source.with_store(|s| s.verify())?, 1);
     service.lookups.lock().unwrap().clear();
     neighbour
@@ -1452,7 +1463,9 @@ async fn a_recommendation_reaches_only_the_ranked_holder_missing_from_address_lo
         .ask(newcomer.service.endpoint.addr(), Request::Routes)
         .await?;
     set_contribution(&neighbour.service, newcomer.id(), ARCHIVE, 1 << 30);
-    let (conn, mut rx) = service.begin(newcomer.id().into(), &offer).await?;
+    let (conn, mut rx) = service
+        .frontier_request(newcomer.id().into(), offer())
+        .await?;
     assert_eq!(conn.remote_id(), newcomer.id());
     assert_eq!(rx.read_to_end(1).await?, [1]);
     let lookups = service.lookups.lock().unwrap().clone();
