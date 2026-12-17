@@ -30,11 +30,13 @@ class RankedWorld(WorldTest):
             self.world.owc(peer, 'peer', 'start')
         return ids, self.ranking(self.world.peers[0], self.board(ids), sites)
 
-    def board(self, ids):
+    def board(self, ids, offer=None):
         deadline = time.monotonic() + 90
         while True:
             boards = [json.loads(self.world.owc(p, 'board', '--json'))['board'] for p in ids]
-            if len(boards[0]) == len(ids) and all(b == boards[0] for b in boards):
+            offers = {r['peerId']: r['storageOffered'] for r in boards[0]}
+            if (len(offers) == len(ids) and all(b == boards[0] for b in boards)
+                    and (offer is None or offer in offers.items())):
                 break
             self.assertLess(time.monotonic(), deadline, [len(b) for b in boards])
             time.sleep(0.2)
@@ -161,6 +163,7 @@ class FollowingAnArchive(RankedWorld):
             prefix, = extra
             run('docker', 'exec', self.world.container(returning), 'python3', '-c', '''
 from pathlib import Path
+import sys
 root = Path(sys.argv[1])
 prefix = (root / sys.argv[2]).read_bytes()
 assert prefix and any((root / name).read_bytes().startswith(prefix) for name in sys.argv[3:])
@@ -347,13 +350,14 @@ for file in pathlib.Path(sys.argv[1]).rglob('*.warc.gz'):
                     self.assertEqual(int(answer.splitlines()[1]), 1, answer)
             self.check_sites(ids, after, names)
             self.assertFalse(crawl.done())
+            limit = 16 << 20
             changed = time.time()
             run('docker', 'exec', '-i', self.world.container(keeper), 'tee', f'{self.root}/contribution.json',
-                input=json.dumps({'disk_bytes': 0}))
+                input=json.dumps({'disk_bytes': limit}))
             code, answer = crawl.result(timeout=30)
             self.assertNotEqual(code, 0, answer)
         count = len(arrivals())
-        remaining = [r for r in self.board(ids) if r['storageOffered']]
+        remaining = self.board(ids, (ids[keeper], limit))
         current = self.ranking(first, remaining, ['big.test'])['big.test']
         self.assertEqual(current[0], order[1])
         result = self.world.owc(peers[current[0]], 'crawl', 'http://big.test/*', '--limit', '3')
