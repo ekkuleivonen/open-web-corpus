@@ -4,15 +4,15 @@
 
 **Contribution** — The work a peer is willing to do for its network and the resources it makes available for that work. OWC recommends a contribution based on the computer’s hardware. The amounts are estimates, not reservations.
 
-**Contribution report** — A peer’s signed account of its contribution, IP country and OWC usage in one network. A report is fresh for six hours from publication. It is not a promise that the peer is ready for work.
+**Contribution report** — The name used for the peer report on `main`, where it stays fresh for six hours. The ranking trial adds the software version and makes the stay-up time a network setting.
 
 **IP country** — A country estimated from the peer’s public direct IP addresses, when they agree. It need not be where a person lives or where a capture was made.
 
 **OWC usage** — CPU time and resident memory of the peer process over a measured period, and the bytes OWC has stored. CPU and memory exclude separate parser processes. **Additional storage** is how much more storage the peer contributes.
 
-**Peer report** — A peer’s signed account of itself in one network, posted on the board. It says how much storage the peer offers, its fleet, IP country and software version, with figures on how it has been running. A peer posts only its own report. It is not a promise that the peer is ready for work. Not built yet: today a peer publishes a contribution report.
+**Peer report** — A peer’s signed account of itself in one network, posted on the board. It says how much storage the peer offers, its fleet, IP country and software version, with figures on how it has been running. A peer posts only its own report. It is not a promise that the peer is ready for work.
 
-**Board** — The latest peer report from every known peer in one network. Each peer keeps a copy, and connected peers bring their copies into line. A report stays up for a set time after it was posted. Unless the peer renews it, it is then off the board. Different peers can briefly see different boards. Not built yet.
+**Board** — The latest peer report from every known peer in one network. Each peer keeps a copy, and connected peers bring their copies into line. A report stays up for a set time after it was posted. Unless the peer renews it, it is then off the board. Different peers can see different boards while reports spread. On the ranking trial each peer keeps up to 1,024 reports in memory, for three days by default.
 
 **Ranking** — An ordering of the peers on the board for one job, such as keeping a site’s captures or fetching a site. Every peer computes it the same way, so peers with the same board get the same ranking without asking each other. Not built yet.
 
