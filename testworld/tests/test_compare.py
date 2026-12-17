@@ -254,3 +254,34 @@ class Comparison(unittest.TestCase):
             self.assertEqual([c.args[2] for c in movement.call_args_list], ['join', 'join_holders'])
         self.assertEqual(result['holders_after_join'], {'site': ['b', 'a']})
         self.assertLessEqual(result['metrics']['join_known_seconds'], result['metrics']['join_holders_observed_seconds'])
+
+    def test_a_trial_deadline_records_one_failure_and_removes_only_its_world(self):
+        import json
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from testworld.compare import attempt
+        from testworld.comparison import ComparisonWorld, SCENARIOS
+
+        with TemporaryDirectory() as path, patch('testworld.compare.multiprocessing.Process') as process, \
+                patch.object(ComparisonWorld, 'down', autospec=True) as down:
+            process.return_value.exitcode = None
+            report = {'way': 'main', 'runs': []}
+            attempt(SCENARIOS['keep'], report, 'test', Path(path), '/bin/owc', 1, False)
+            process.return_value.kill.assert_called_once()
+            self.assertEqual(down.call_args.args[0].name, Path(path).name)
+            saved = json.loads((Path(path) / 'main.json').read_text())
+            self.assertEqual(len(saved['runs']), 1)
+            self.assertIn('Trial deadline', saved['runs'][0]['failure'])
+
+    def test_no_trial_starts_after_the_cutoff(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from testworld.compare import compare
+
+        with TemporaryDirectory() as path, patch.dict('os.environ', STOP_AT='2000-01-01T00:00:00+00:00'), \
+                patch('testworld.compare.attempt') as attempt:
+            with self.assertRaisesRegex(SystemExit, 'Stopped before keep main trial 1'):
+                compare('keep', ['main'], 'test', Path(path) / 'keep', {'main': ('/bin/owc', {})}, False)
+            attempt.assert_not_called()
