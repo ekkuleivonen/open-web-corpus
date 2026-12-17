@@ -1472,21 +1472,33 @@ async fn a_recommendation_reaches_only_the_ranked_holder_missing_from_address_lo
 }
 
 #[tokio::test]
-async fn a_missed_seal_waits_for_a_neighbour_when_nothing_else_changes() -> Result<()> {
+async fn the_slow_round_repairs_a_missed_seal_without_a_neighbour_change() -> Result<()> {
+    missed_seal(true).await
+}
+
+#[tokio::test]
+async fn the_slow_round_skips_a_displaced_peer() -> Result<()> {
+    missed_seal(false).await
+}
+
+async fn missed_seal(held: bool) -> Result<()> {
     let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
     let neighbour = Peer::new(&net, &lookup).await;
     let holder = Peer::new(&net, &lookup).await;
-    let displaced = Peer::new(&net, &lookup).await;
-    let holders = [holder.id()];
+    let sender = Peer::new(&net, &lookup).await;
+    let mut holders = vec![holder.id()];
+    if held {
+        holders.push(sender.id());
+    }
     let holder = with_board(holder, &holders, &net, &lookup).await?;
-    let displaced = with_board(displaced, &holders, &net, &lookup).await?;
-    let source = displaced.attach()?;
+    let sender = with_board(sender, &holders, &net, &lookup).await?;
+    let source = sender.attach()?;
     let target = holder.attach()?;
     let capture = prepare_capture(&source, TERMS, 1);
     source.with_store(|s| s.archive_group(&[capture]))?;
     source.with_store(|s| s.seal())?;
-    let service = &displaced.service;
+    let service = &sender.service;
     set_contribution(service, neighbour.id(), ARCHIVE, 1 << 30);
     lookup.remove_endpoint_info(holder.id());
     let check = async {
@@ -1498,8 +1510,20 @@ async fn a_missed_seal_waits_for_a_neighbour_when_nothing_else_changes() -> Resu
         .await?;
         lookup.add_endpoint_info(holder.service.endpoint.addr());
         tokio::time::pause();
-        tokio::time::advance(Duration::from_secs(3600)).await;
+        tokio::time::advance(Duration::from_secs(10)).await;
         tokio::time::resume();
+        if held {
+            timeout(Duration::from_secs(5), async {
+                while !target.with_store(|s| s.has_site("example.com")) {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await?;
+            assert_eq!(source.with_store(|s| s.verify())?, 1);
+            assert_eq!(target.with_store(|s| s.verify())?, 1);
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
         assert_eq!(source.with_store(|s| s.verify())?, 1);
         assert_eq!(target.with_store(|s| s.verify())?, 0);
         set_contribution(service, holder.id(), ARCHIVE, 1 << 30);

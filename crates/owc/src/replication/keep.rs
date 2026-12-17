@@ -202,7 +202,7 @@ impl Keep {
         site: &str,
         writer: EndpointId,
         file: Option<u64>,
-    ) -> io::Result<Arc<EndpointId>> {
+    ) -> io::Result<Option<Arc<EndpointId>>> {
         let own = peer.endpoint.id();
         let holders = self.holders(site);
         if self.keeper(site)? != writer {
@@ -236,9 +236,12 @@ impl Keep {
         if following && open != file {
             return Err(io::ErrorKind::WouldBlock.into());
         }
+        if following && active.is_some() {
+            return Ok(None);
+        }
         let permit = active.unwrap_or_else(|| Arc::new(writer));
         piece.writer = Arc::downgrade(&permit);
-        Ok(permit)
+        Ok(Some(permit))
     }
 
     async fn tell(
@@ -447,8 +450,66 @@ impl Keep {
         }
     }
 
+    async fn slow_round(&self, peer: &Replication) {
+        let own = peer.endpoint.id();
+        let mut reverse = true;
+        let mut parts = Vec::new().into_iter();
+        loop {
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            if parts.len() == 0 {
+                let Ok(writer) = peer.archive_writer() else {
+                    continue;
+                };
+                parts = writer.with_store(|s| s.parts()).into_iter();
+                reverse = !reverse;
+            }
+            for part in parts.by_ref() {
+                let site = part.site;
+                let mut holders = self.holders(&site);
+                if reverse {
+                    holders.reverse();
+                }
+                let Some(index) = holders.iter().position(|id| *id == own) else {
+                    continue;
+                };
+                let Some(other) = holders
+                    .iter()
+                    .cycle()
+                    .skip(index + 1)
+                    .take(holders.len() - 1)
+                    .find(|id| peer.same_version(**id))
+                else {
+                    continue;
+                };
+                let Ok(writer) = peer.archive_writer() else {
+                    break;
+                };
+                if !writer.with_store(|s| s.has_site(&site)) {
+                    continue;
+                }
+                drop(writer);
+                let result = timeout(TRANSFER, peer.follow(&site, *other, None, false)).await;
+                let Ok(writer) = peer.archive_writer() else {
+                    break;
+                };
+                let open =
+                    writer.with_store(|s| s.open_archive(&site).filter(|_| !s.following(&site)));
+                drop(writer);
+                if !self.holders(&site).contains(&own) {
+                    break;
+                }
+                if let Some(file) = open.filter(|_| self.keeper(&site).ok() == Some(own)) {
+                    let _ = self.tell(peer, &site, Some(file.id), None).await;
+                } else if matches!(result, Ok(Ok(false))) {
+                    let _ = self.tell(peer, &site, None, Some(*other)).await;
+                }
+                break;
+            }
+        }
+    }
+
     pub(super) async fn run(&self, peer: &Replication) {
-        tokio::join!(self.groups(peer), self.events(peer));
+        tokio::join!(self.groups(peer), self.events(peer), self.slow_round(peer));
     }
 
     pub(super) async fn confirm(
@@ -570,7 +631,7 @@ impl Replication {
                 let _ = self.follow(&site, writer, None, true).await;
                 permission = keep.may_write(self, &site, writer, file);
             }
-            permission.map(Some)
+            permission
         } else {
             Ok(None)
         };
@@ -588,14 +649,17 @@ impl Replication {
         };
         tx.write_all(&[reply]).await?;
         tx.finish()?;
-        let Ok(_permit) = permit else {
+        let Ok(permit) = permit else {
             let _ = timeout(HANDSHAKE, tx.stopped()).await;
             return Ok(());
         };
         if file.is_some() {
+            if permit.is_none() {
+                return Ok(());
+            }
             let _ = keep.sealed.send(site.clone());
         }
-        self.follow(&site, writer, file, false).await
+        self.follow(&site, writer, file, false).await.map(drop)
     }
 
     pub(super) async fn serve_follow(
@@ -754,7 +818,7 @@ impl Replication {
         writer: EndpointId,
         offered: Option<u64>,
         finish_previous: bool,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let keep = self.keep.as_ref().context("not following")?;
         let (sealed, mut open) = self
             .archive_writer()?
@@ -788,9 +852,10 @@ impl Replication {
                         .with_store(|s| s.sealed_archives(site))?;
                     if inventory(&files).as_bytes() == &header[17..] {
                         keep.compared(site, writer);
+                        return Ok(true);
                     }
                 }
-                return Ok(());
+                return Ok(false);
             }
             ensure!(
                 keep.holders(site).contains(&self.endpoint.id()) && !self.fleets.removed(writer)
@@ -801,7 +866,7 @@ impl Replication {
                 hash: header[17..].try_into()?,
             };
             if finish_previous && open.is_none_or(|f| f.id != file.id) {
-                return Ok(());
+                return Ok(false);
             }
             let start = open.filter(|f| f.id == file.id).map_or(0, |f| f.end);
             ensure!(
@@ -816,7 +881,7 @@ impl Replication {
                 .archive_writer()?
                 .with_store(|s| s.open_archive(site).is_some_and(|f| f.id != file.id))
             {
-                tokio::select! { _=conn.closed()=>return Ok(()), result=changes.changed()=>result? }
+                tokio::select! { _=conn.closed()=>return Ok(false), result=changes.changed()=>result? }
             }
             let length = file.end - start;
             let blob = header[0] == 2;
@@ -876,7 +941,7 @@ impl Replication {
             open = (!sealed).then_some(file);
             ack.write_all(&header[1..]).await?;
             if finish_previous {
-                return Ok(());
+                return Ok(false);
             }
         }
     }

@@ -72,10 +72,9 @@ impl Archival for Discovery {
     }
     fn collecting(&self, site: &str) -> io::Result<Option<Arc<EndpointId>>> {
         let peer = &self.replication;
-        peer.keep
-            .as_ref()
-            .map(|keep| keep.may_write(peer, site, peer.endpoint.id(), None))
-            .transpose()
+        peer.keep.as_ref().map_or(Ok(None), |keep| {
+            keep.may_write(peer, site, peer.endpoint.id(), None)
+        })
     }
 
     fn follows_pieces(&self) -> bool {
