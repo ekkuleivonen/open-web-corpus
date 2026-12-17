@@ -1175,6 +1175,28 @@ impl Store {
         Ok(())
     }
 
+    pub fn receive_sealed(
+        &mut self,
+        site: &str,
+        mut file: crate::ArchiveFile,
+        bytes: &[u8],
+    ) -> io::Result<()> {
+        const DAY: u64 = 86_400_000_000_000;
+        let day = file.id / DAY * DAY;
+        while crate::writer::manifest(&self.dir, file.id).try_exists()?
+            || self.writers.contains_key(&file.id)
+        {
+            file.id = if file.id == i64::MAX as u64 || file.id + 1 == day + DAY {
+                day
+            } else {
+                file.id + 1
+            };
+        }
+        self.follow(site, file, 0, bytes)?;
+        self.seal_followed(site, file)?;
+        Ok(())
+    }
+
     pub fn seal_followed(&mut self, site: &str, file: crate::ArchiveFile) -> io::Result<PathBuf> {
         if self.open_archive(site) != Some(file) || !self.writers[&file.id].following() {
             return Err(corrupt("wrong archive end or hash".into()));

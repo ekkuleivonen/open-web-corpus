@@ -471,8 +471,10 @@ fn conflict(site: &str) -> io::Error {
 
 fn inventory(files: &[ArchiveFile]) -> Hash {
     let mut hash = blake3::Hasher::new();
-    for file in files {
-        hash.update(&file.hash);
+    let mut hashes: Vec<_> = files.iter().map(|file| file.hash).collect();
+    hashes.sort_unstable();
+    for value in hashes {
+        hash.update(&value);
     }
     Hash::from_bytes(*hash.finalize().as_bytes())
 }
@@ -796,6 +798,10 @@ impl Replication {
                             .any(|f| f.hash == file.hash)
                     {
                         return Ok(false);
+                    }
+                    if sealed && start == 0 {
+                        s.receive_sealed(&name, file, &bytes)?;
+                        return Ok(true);
                     }
                     if !bytes.is_empty() {
                         s.follow(&name, file, start, &bytes)?;

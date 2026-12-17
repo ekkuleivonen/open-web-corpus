@@ -1000,3 +1000,30 @@ fn a_second_writer_cannot_displace_a_followed_file() -> std::io::Result<()> {
     assert_eq!(second.verify()?, 1);
     Ok(())
 }
+
+#[test]
+fn two_sealed_ends_of_one_file_keep_each_capture_once_in_either_order() -> std::io::Result<()> {
+    let source = test_peer::folder()?;
+    let mut writer = Store::open(source.path())?;
+    let site = "example.com";
+    record_pages(&mut writer, &[("/one", 1), ("/two", 1)]);
+    let short = writer.open_archive(site).unwrap();
+    record_pages(&mut writer, &[("/three", 1)]);
+    let long = writer.open_archive(site).unwrap();
+    let bytes = fs::read(writer.seal()?.unwrap())?;
+    for ends in [[short, long], [long, short]] {
+        let home = test_peer::folder()?;
+        for end in ends {
+            let mut holder = Store::open(home.path())?;
+            holder.receive_sealed(site, end, &bytes[..end.end as usize])?;
+        }
+        let holder = Store::open(home.path())?;
+        let files = holder.sealed_archives(site)?;
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[0].hash, ends[0].hash);
+        assert_eq!(files[1].hash, ends[1].hash);
+        assert_eq!(holder.verify()?, 3);
+        assert_eq!(urls(&holder).len(), 3);
+    }
+    Ok(())
+}
