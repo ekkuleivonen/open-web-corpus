@@ -63,7 +63,8 @@ struct ConnectionContext {
 struct CrawlSubmission {
     pattern: String,
     request: CrawlRequest,
-    progress: mpsc::Sender<CaptureEvent>,
+    progress: mpsc::Sender<Result<CaptureEvent, ControlError>>,
+    wants: bool,
     done: mpsc::UnboundedSender<Result<CrawlReport, ControlError>>,
     drop_subscriber: Arc<watch::Sender<bool>>,
     signal: watch::Sender<owc_crawl::Signal>,
@@ -404,7 +405,7 @@ async fn run_crawl_worker<L, C>(
             let Some(sender) = progress.as_ref() else {
                 return;
             };
-            if sender.try_send(capture_event(capture)).is_err() {
+            if sender.try_send(Ok(capture_event(capture))).is_err() {
                 progress = None;
                 done = None;
                 if let Some(notify) = drop_subscriber.take() {
@@ -427,7 +428,6 @@ async fn run_crawl_worker<L, C>(
             }
         }
     };
-    drop(progress);
 
     match result {
         Ok(CrawlOutcome::Finished(report)) => {
@@ -472,9 +472,31 @@ async fn run_crawl_worker<L, C>(
                 } else {
                     ErrorCode::Internal
                 };
-                let _ = done.send(Err(ControlError::new(code, message)));
+                report_failure(
+                    submission.wants,
+                    submission.pattern,
+                    progress,
+                    done,
+                    ControlError::new(code, message),
+                )
+                .await;
             }
         }
+    }
+}
+
+async fn report_failure(
+    wants: bool,
+    pattern: String,
+    progress: Option<mpsc::Sender<Result<CaptureEvent, ControlError>>>,
+    done: mpsc::UnboundedSender<Result<CrawlReport, ControlError>>,
+    mut error: ControlError,
+) {
+    if wants && let Some(progress) = progress {
+        error.message = format!("want for {pattern}: {}", error.message);
+        let _ = progress.send(Err(error)).await;
+    } else {
+        let _ = done.send(Err(error));
     }
 }
 
@@ -688,10 +710,12 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
             let (drop_tx, mut drop_rx) = watch::channel(false);
             let drop_tx = Arc::new(drop_tx);
             let (signal, _) = watch::channel(owc_crawl::Signal::Running);
+            let wants = crawls.len() > 1 && discovery.follows_pieces();
             for (pattern, crawl_request) in crawls {
                 let submitted = crawl_req_tx.send(CrawlSubmission {
                     pattern,
                     request: crawl_request,
+                    wants,
                     progress: progress_tx.clone(),
                     done: done_tx.clone(),
                     drop_subscriber: Arc::clone(&drop_tx),
@@ -734,7 +758,7 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
                 let Some(event) = next else {
                     break;
                 };
-                let response = Response::capture(event);
+                let response = event.map_or_else(Response::want_failed, Response::capture);
                 let written = tokio::select! {
                     biased;
                     dropped = wait_dropped(&mut drop_rx), if !drop_closed => {
@@ -1100,6 +1124,71 @@ mod tests {
         assert_eq!(framer.push(row), Err(limits.output_exceeded()));
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_want_reaches_the_client_before_another_sites_loan_expires() {
+        use owc_control::{Client, CrawlArgs};
+        let (mut peer, client) = UnixStream::pair().unwrap();
+        let (progress, mut events) = mpsc::channel(2);
+        let (done, _reports) = mpsc::unbounded_channel();
+        let start = tokio::time::Instant::now();
+        let server = async {
+            let _: Request = owc_control::read_frame(&mut peer).await.unwrap().unwrap();
+            let error = timeout(Duration::from_secs(5), std::future::pending::<()>())
+                .await
+                .unwrap_err();
+            report_failure(
+                true,
+                "other.test".into(),
+                Some(progress.clone()),
+                done,
+                ControlError::new(ErrorCode::Internal, error.to_string()),
+            )
+            .await;
+            let failure = events.recv().await.unwrap().unwrap_err();
+            write_frame(&mut peer, &Response::want_failed(failure))
+                .await
+                .unwrap();
+            tokio::time::sleep_until(start + owc_crawl::work::SILENCE).await;
+            drop(progress);
+            write_frame(
+                &mut peer,
+                &Response::crawl_done(CrawlReport {
+                    pattern: "status.test".into(),
+                    captured: 1,
+                    capped: false,
+                    carried_on: false,
+                    crawl: String::new(),
+                }),
+            )
+            .await
+            .unwrap();
+        };
+        let mut seen = Vec::new();
+        let mut finished = false;
+        let args = ["other.test", "status.test"].map(|name| CrawlArgs {
+            pattern: name.to_owned(),
+            from: None,
+            limit: Some(1),
+        });
+        let client = Client::from_stream(client).wants_until(
+            args.into(),
+            |_| {},
+            |report| finished = report.captured == 1,
+            |err| seen.push((start.elapsed().as_secs(), err.message.clone())),
+            std::future::pending(),
+        );
+        let (_, result) = timeout(Duration::from_secs(130), async {
+            tokio::join!(server, client)
+        })
+        .await
+        .unwrap();
+        assert!(result.is_err() && finished);
+        assert_eq!(
+            seen,
+            [(5, "want for other.test: deadline has elapsed".into())]
+        );
+    }
+
     #[tokio::test]
     async fn slow_subscriber_channel_overflow_drops_subscriber_and_finishes_crawl() {
         let dir = tempfile::Builder::new()
@@ -1145,6 +1234,7 @@ mod tests {
             CrawlSubmission {
                 pattern: "http://example.test/a/*".to_owned(),
                 request,
+                wants: false,
                 progress: progress_tx,
                 done: done_tx,
                 drop_subscriber: Arc::new(drop_tx),

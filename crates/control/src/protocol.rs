@@ -695,6 +695,12 @@ impl Response {
         resp
     }
 
+    pub fn want_failed(error: ControlError) -> Response {
+        let mut resp = Response::base(RESPONSE_CRAWL_DONE);
+        resp.error = Some(error);
+        resp
+    }
+
     pub fn crawl_done(report: CrawlReport) -> Response {
         let mut resp = Response::base(RESPONSE_CRAWL_DONE);
         resp.crawl_done = Some(report);
