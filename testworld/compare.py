@@ -118,14 +118,16 @@ def sample(world, result, pages, holders):
             metrics.setdefault('first_three_observed_seconds', time.monotonic() - started)
         return records, ready
 
-    with ThreadPoolExecutor(1) as pool:
+    def live_question(crawl):
+        while not crawl.done() and len(world.requests()) < 3:
+            time.sleep(0.2)
+        if crawl.done() or not world.status_of(world.writer)['activeCrawls']:
+            raise ValueError('Crawl ended before the question')
+        ask(world, result)
+
+    with ThreadPoolExecutor(2) as pool:
         crawl = pool.submit(collect)
-        if world.scenario.question == 'live':
-            while not crawl.done() and len(world.requests()) < 3:
-                time.sleep(0.2)
-            if not world.status_of(world.writer)['activeCrawls']:
-                raise ValueError('Crawl ended before the question')
-            ask(world, result)
+        question = pool.submit(live_question, crawl) if world.scenario.question == 'live' else None
         while not crawl.done() and world.others:
             if observe()[1]:
                 break
@@ -136,23 +138,25 @@ def sample(world, result, pages, holders):
             metrics['crawl_seconds'] = time.monotonic() - started
             site_load(world.requests(), result)
             raise
-    requests = world.requests()
-    site_load(requests, result)
-    check_requests(requests, expected)
-    if world.scenario.load == 'fetch' and len(result['fetch_addresses']) < 2:
-        raise ValueError('Only one fetcher reached the site')
-    deadline = time.monotonic() + 120
-    while True:
-        records, ready = observe()
-        if Counter(r['url'] for r in ready) == expected and len(records) == world.scenario.pages:
-            break
-        if time.monotonic() >= deadline:
-            raise TimeoutError(f'Only {len(ready)}/{world.scenario.pages} captures observed on the required peers')
-        time.sleep(0.5)
-    metrics['captures_per_second'] = len(records) / metrics['crawl_seconds']
-    result['copies'] = records
-    elapsed = time.monotonic() - started
-    metrics.update(all_observed_seconds=elapsed, kept_per_second=world.scenario.pages / elapsed)
+        requests = world.requests()
+        site_load(requests, result)
+        check_requests(requests, expected)
+        if world.scenario.load == 'fetch' and len(result['fetch_addresses']) < 2:
+            raise ValueError('Only one fetcher reached the site')
+        deadline = time.monotonic() + 120
+        while True:
+            records, ready = observe()
+            if Counter(r['url'] for r in ready) == expected and len(records) == world.scenario.pages:
+                break
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f'Only {len(ready)}/{world.scenario.pages} captures observed on the required peers')
+            time.sleep(0.5)
+        metrics['captures_per_second'] = len(records) / metrics['crawl_seconds']
+        result['copies'] = records
+        elapsed = time.monotonic() - started
+        metrics.update(all_observed_seconds=elapsed, kept_per_second=world.scenario.pages / elapsed)
+        if question:
+            question.result()
     return records
 
 

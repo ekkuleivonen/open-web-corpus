@@ -158,3 +158,28 @@ class Comparison(unittest.TestCase):
         self.assertEqual(reduced('fetch').peers, 4)
         self.assertEqual(reduced('fetch', full_peers=True).peers, 50)
         self.assertEqual(reduced('fetch', full_peers=True).pages, 12)
+
+    def test_an_incomplete_live_answer_does_not_erase_the_load_on_the_site(self):
+        from threading import Event
+        from unittest.mock import Mock, patch
+        from testworld.compare import sample
+        from testworld.comparison import Scenario
+
+        world = Mock(scenario=Scenario(1, 'open', 'site', 1, 'live'), others=[], peers=['writer'])
+        asked = Event()
+        world.crawl.side_effect = lambda pages: asked.wait(5)
+        world.status_of.return_value = {'activeCrawls': 1}
+        request = {'host': 'sample.test', 'target': '/', 'status': 200, 'client_closed_early': False,
+                   'time': '2026-12-17T00:00:00Z', 'bytes_sent': 12, 'client': 'a:80'}
+        world.requests.return_value = [request] * 3
+        world.copies.return_value = {'id': {'url': 'http://sample.test/', 'peers': ['writer']}}
+        result = {'metrics': {}}
+
+        def incomplete(world, result):
+            asked.set()
+            raise ValueError('incomplete')
+
+        with patch('testworld.compare.ask', incomplete), self.assertRaisesRegex(ValueError, 'incomplete'):
+            sample(world, result, {'http://sample.test/': 'test'}, {})
+        self.assertEqual(result['sites']['sample.test']['requests'], 3)
+        self.assertGreater(result['metrics']['captures_per_second'], 0)
