@@ -952,6 +952,9 @@ impl Store {
     }
 
     pub fn open_bytes(&self, site: &str) -> io::Result<Option<(crate::ArchiveFile, File)>> {
+        if self.broken {
+            return Err(io::Error::other("the store must be opened again"));
+        }
         self.open_archive(site)
             .map(|archive| {
                 Ok((
@@ -965,11 +968,13 @@ impl Store {
     pub fn follow(
         &mut self,
         site: &str,
-        id: u64,
+        file: crate::ArchiveFile,
         offset: u64,
         bytes: &[u8],
-    ) -> io::Result<crate::ArchiveFile> {
+    ) -> io::Result<()> {
+        let id = file.id;
         if bytes.is_empty()
+            || offset.checked_add(bytes.len() as u64) != Some(file.end)
             || id > i64::MAX as u64
             || self
                 .open_archive(site)
@@ -978,6 +983,16 @@ impl Store {
                 != (id, offset)
         {
             return Err(corrupt("wrong archive file or offset".into()));
+        }
+        let hash = match self.writers.get(&id) {
+            Some(writer) if writer.following() && writer.piece() == site => {
+                writer.hash_after(bytes)
+            }
+            Some(_) => return Err(corrupt("different open archive file".into())),
+            None => blake3::hash(bytes),
+        };
+        if hash.as_bytes() != &file.hash {
+            return Err(corrupt("wrong archive hash".into()));
         }
         let part = Part::whole_site(site);
         let mut next = self.parts.get(&part).map_or(1, |state| state.next);
@@ -1012,8 +1027,7 @@ impl Store {
                 i + 1 == captures.len(),
             )?;
         }
-        self.open_archive(site)
-            .ok_or_else(|| corrupt("missing followed archive".into()))
+        Ok(())
     }
 
     pub fn seal_followed(&mut self, site: &str, file: crate::ArchiveFile) -> io::Result<PathBuf> {

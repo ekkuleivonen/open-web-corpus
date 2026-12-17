@@ -422,6 +422,10 @@ impl Writer {
         ))
     }
 
+    pub fn hash_after(&self, bytes: &[u8]) -> blake3::Hash {
+        self.hash.clone().update(bytes).finalize()
+    }
+
     pub fn following(&self) -> bool {
         self.active.following == Some(true)
     }

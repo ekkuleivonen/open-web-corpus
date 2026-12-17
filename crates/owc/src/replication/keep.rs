@@ -332,10 +332,7 @@ impl Replication {
             blocking(move || {
                 holder.with_store(|s| -> Result<()> {
                     if !bytes.is_empty() {
-                        ensure!(
-                            s.follow(&name, file.id, start, &bytes)? == file,
-                            "wrong archive hash"
-                        );
+                        s.follow(&name, file, start, &bytes)?;
                     }
                     if sealed {
                         s.seal_followed(&name, file)?;

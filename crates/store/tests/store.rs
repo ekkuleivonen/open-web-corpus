@@ -877,7 +877,7 @@ fn a_holder_resumes_at_its_checkpoint_and_checks_the_file_before_sealing() {
     record_pages(&mut writer, &[("/one", 1), ("/two", 2)]);
     let first = writer.open_archive(site).unwrap();
     let bytes = fs::read(open_warc(a.path()).unwrap()).unwrap();
-    assert_eq!(holder.follow(site, first.id, 0, &bytes).unwrap(), first);
+    holder.follow(site, first, 0, &bytes).unwrap();
     let path = open_warc(b.path()).unwrap();
     drop(holder);
     use std::io::Write;
@@ -902,8 +902,12 @@ fn a_holder_resumes_at_its_checkpoint_and_checks_the_file_before_sealing() {
     let sealed = writer.seal().unwrap().unwrap();
     let bytes = fs::read(&sealed).unwrap();
     let tail = &bytes[first.end as usize..];
-    assert!(holder.follow(site, first.id, 0, tail).is_err());
-    assert_eq!(holder.follow(site, first.id, first.end, tail).unwrap(), end);
+    assert!(holder.follow(site, end, 0, tail).is_err());
+    let mut wrong = end;
+    wrong.hash[0] ^= 1;
+    assert!(holder.follow(site, wrong, first.end, tail).is_err());
+    assert_eq!(holder.open_archive(site), Some(first));
+    holder.follow(site, end, first.end, tail).unwrap();
     let mut damaged = bytes.clone();
     damaged[1] ^= 1;
     fs::write(&path, damaged).unwrap();
