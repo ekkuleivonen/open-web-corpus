@@ -79,7 +79,9 @@ impl Replication {
                 return Ok(());
             }
         }
-        self.finish_end(site, file, file, Vec::new()).await
+        self.finish_end(site, file, file, Vec::new())
+            .await
+            .map(|_| ())
     }
 
     async fn finish_end(
@@ -88,7 +90,7 @@ impl Replication {
         from: ArchiveFile,
         to: ArchiveFile,
         bytes: Vec<u8>,
-    ) -> io::Result<()> {
+    ) -> io::Result<bool> {
         let store = self.archive_writer().map_err(io::Error::other)?;
         let name = site.to_owned();
         let sealed = blocking(move || {
@@ -108,7 +110,7 @@ impl Replication {
         if sealed {
             self.keep.as_ref().unwrap().changed(site);
         }
-        Ok(())
+        Ok(sealed)
     }
 
     async fn take_end(
@@ -139,8 +141,9 @@ impl Replication {
             hash: header[8..].try_into()?,
         };
         ensure!(space.fits_capture(&self.dir, ARCHIVE) && space.fits_capture(&self.dir, INDEX));
-        self.finish_end(site, from, file, bytes).await?;
-        space.commit(n);
+        if self.finish_end(site, from, file, bytes).await? {
+            space.commit(n);
+        }
         Ok(())
     }
 
