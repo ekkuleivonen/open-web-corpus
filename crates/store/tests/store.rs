@@ -916,6 +916,12 @@ fn a_holder_resumes_at_its_checkpoint_and_checks_the_file_before_sealing() {
     let copy = holder.seal_followed(site, end).unwrap();
     assert_eq!(sealed.file_name(), copy.file_name());
     assert_eq!(fs::read(copy).unwrap(), bytes);
+    assert!(
+        holder
+            .follow(site, first, 0, &bytes[..first.end as usize])
+            .is_err()
+    );
+    assert!(!holder.is_broken());
     assert_eq!(holder.verify().unwrap(), 3);
 }
 

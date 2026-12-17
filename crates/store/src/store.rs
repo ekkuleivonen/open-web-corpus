@@ -1091,6 +1091,9 @@ impl Store {
                 writer.hash_after(bytes)
             }
             Some(_) => return Err(corrupt("different open archive file".into())),
+            None if crate::writer::manifest(&self.dir, id).try_exists()? => {
+                return Err(corrupt("archive file already sealed".into()));
+            }
             None => blake3::hash(bytes),
         };
         if hash.as_bytes() != &file.hash {
