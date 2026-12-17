@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader, Read, Seek, Write};
 use std::path::{Path, PathBuf};
@@ -107,6 +107,32 @@ fn sealed(root: &Path, id: u64, hash: blake3::Hash) -> PathBuf {
         .join(format!("{hash}.warc.gz"))
 }
 
+fn piece_dir(root: &Path, piece: &str) -> PathBuf {
+    root.join("locations/pieces")
+        .join(blake3::hash(piece.as_bytes()).to_hex().as_str())
+}
+
+pub(crate) fn piece_files(root: &Path, piece: &str) -> io::Result<Vec<(PathBuf, PathBuf)>> {
+    let dir = piece_dir(root, piece);
+    let mut files = Vec::new();
+    if dir.try_exists()? {
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let (id, hash) = name
+                .to_str()
+                .and_then(|s| s.split_once('-'))
+                .and_then(|(id, hash)| {
+                    Some((id.parse::<u64>().ok()?, blake3::Hash::from_hex(hash).ok()?))
+                })
+                .ok_or_else(|| corrupt("invalid piece file location".into()))?;
+            files.push((sealed(root, id, hash), entry.path()));
+        }
+    }
+    files.sort();
+    Ok(files)
+}
+
 pub(crate) fn resolve(root: &Path, id: u64) -> io::Result<(PathBuf, File)> {
     let open = opened(root, id);
     match File::open(&open) {
@@ -145,6 +171,10 @@ struct Active {
     prefix: String,
     #[n(4)]
     start: u64,
+    #[n(5)]
+    piece: Option<String>,
+    #[n(6)]
+    saved: Option<Commit>,
 }
 
 impl Active {
@@ -156,12 +186,17 @@ impl Active {
         file.write_all(&bytes)?;
         file.write_all(blake3::hash(&bytes).as_bytes())?;
         file.sync_all()?;
-        fs::rename(tmp, dir.join("writer"))?;
+        fs::rename(tmp, dir.join(format!("writer-{}", self.id)))?;
         sync_dir(&dir)
     }
 
     fn load(root: &Path, id: u64) -> io::Result<Self> {
-        let bytes = fs::read(root.join("archive/writer"))?;
+        let path = root.join(format!("archive/writer-{id}"));
+        let bytes = if path.try_exists()? {
+            fs::read(path)?
+        } else {
+            fs::read(root.join("archive/writer"))?
+        };
         let (bytes, digest) = bytes.split_at(bytes.len().saturating_sub(32));
         if blake3::hash(bytes).as_bytes() == digest
             && let Ok(active) = minicbor::decode::<Self>(bytes)
@@ -182,9 +217,8 @@ impl Active {
 }
 
 pub(crate) struct Writer {
-    pub file: File,
     pub id: u64,
-    pub length: u64,
+    length: u64,
     active: Active,
     pub deadline: SystemTime,
     pub pending: HashSet<[u8; 32]>,
@@ -192,12 +226,11 @@ pub(crate) struct Writer {
 }
 
 impl Writer {
-    fn new(file: File, active: Active, policy: &ArchivePolicy) -> Self {
+    fn new(active: Active, policy: &ArchivePolicy) -> Self {
         let id = active.id;
         let start = Duration::from_nanos(id);
         let midnight = Duration::from_secs((start.as_secs() / 86400 + 1) * 86400);
         Self {
-            file,
             id,
             active,
             length: 0,
@@ -207,7 +240,12 @@ impl Writer {
         }
     }
 
-    pub fn start(root: &Path, policy: &ArchivePolicy, part: &Part) -> io::Result<Self> {
+    pub fn start(
+        root: &Path,
+        policy: &ArchivePolicy,
+        part: &Part,
+        piece: &str,
+    ) -> io::Result<Self> {
         let dir = root.join("archive");
         make_dirs(&dir)?;
         make_dirs(&root.join("locations"))?;
@@ -215,7 +253,7 @@ impl Writer {
             .duration_since(UNIX_EPOCH)
             .map_err(io::Error::other)?
             .as_nanos() as u64;
-        while manifest(root, id).try_exists()? {
+        while manifest(root, id).try_exists()? || opened(root, id).try_exists()? {
             id += 1;
         }
         let active = Active {
@@ -224,11 +262,18 @@ impl Writer {
             site: part.site.clone(),
             prefix: part.prefix.clone(),
             start: 0,
+            piece: Some(piece.to_owned()),
+            saved: None,
         };
         active.save(root)?;
-        let file = File::create_new(opened(root, id))?;
+        File::create_new(opened(root, id))?;
         sync_dir(&dir)?;
-        Ok(Self::new(file, active, policy))
+        Ok(Self::new(active, policy))
+    }
+
+    pub fn save_commit(&mut self, root: &Path) -> io::Result<()> {
+        self.active.saved = Some(self.commit());
+        self.active.save(root)
     }
 
     pub fn select(&mut self, root: &Path, part: &Part) -> io::Result<()> {
@@ -249,9 +294,13 @@ impl Writer {
         }
     }
 
-    pub fn recover(root: &Path, policy: &ArchivePolicy) -> io::Result<Option<Self>> {
+    pub fn recover(
+        root: &Path,
+        policy: &ArchivePolicy,
+        commits: &BTreeMap<u64, Commit>,
+    ) -> io::Result<BTreeMap<u64, Self>> {
         let dir = root.join("archive");
-        let mut writer = None;
+        let mut writers = BTreeMap::new();
         if dir.try_exists()? {
             for entry in fs::read_dir(&dir)? {
                 let entry = entry?;
@@ -266,33 +315,64 @@ impl Writer {
                     .and_then(|s| s.parse::<u64>().ok())
                     .filter(|n| *n <= i64::MAX as u64 && opened(root, *n) == entry.path())
                     .ok_or_else(|| corrupt("invalid open WARC name".into()))?;
-                if !entry.file_type()?.is_file() || writer.is_some() {
-                    return Err(corrupt("multiple open WARC files".into()));
+                if !entry.file_type()?.is_file() {
+                    return Err(corrupt("invalid open WARC file".into()));
                 }
-                let file = OpenOptions::new()
-                    .append(true)
-                    .read(true)
-                    .open(entry.path())?;
-                writer = Some(Self::new(file, Active::load(root, id)?, policy));
+                let mut writer = Self::new(Active::load(root, id)?, policy);
+                let latest = commits
+                    .get(&id)
+                    .copied()
+                    .into_iter()
+                    .chain(writer.active.saved)
+                    .max_by_key(|c| c.end);
+                writer.resume(root, latest)?;
+                if writer.length == 0 {
+                    fs::remove_file(entry.path())?;
+                    writer.remove_state(root)?;
+                } else if writer.active.piece.is_none()
+                    || manifest(root, id).try_exists()?
+                    || writer.due((policy.now)())
+                {
+                    writer.seal(root)?;
+                } else {
+                    writers.insert(id, writer);
+                }
             }
         }
-        Ok(writer)
+        Ok(writers)
     }
 
-    pub fn resume(&mut self, latest: Option<Commit>) -> io::Result<()> {
+    pub fn piece(&self) -> &str {
+        self.active.piece.as_deref().unwrap()
+    }
+
+    fn remove_state(&self, root: &Path) -> io::Result<()> {
+        let name = if self.active.piece.is_some() {
+            format!("writer-{}", self.id)
+        } else {
+            "writer".to_owned()
+        };
+        fs::remove_file(root.join("archive").join(name))
+    }
+
+    fn resume(&mut self, root: &Path, latest: Option<Commit>) -> io::Result<()> {
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(opened(root, self.id))?;
         self.length = latest.map_or(0, |c| c.end);
-        if self.length < self.active.start || self.file.metadata()?.len() < self.length {
+        if self.length < self.active.start || file.metadata()?.len() < self.length {
             return Err(corrupt("truncated WARC".into()));
         }
-        self.hash.update_reader((&self.file).take(self.length))?;
+        self.hash.update_reader((&file).take(self.length))?;
         if latest.is_some_and(|last| last != self.commit()) {
             return Err(corrupt("open WARC does not match its checkpoint".into()));
         }
-        if self.file.metadata()?.len() > self.length {
-            self.file.set_len(self.length)?;
-            self.file.sync_all()?;
+        if file.metadata()?.len() > self.length {
+            file.set_len(self.length)?;
+            file.sync_all()?;
         }
-        let mut reader = BufReader::new(&self.file);
+        let mut reader = BufReader::new(&file);
         reader.rewind()?;
         while reader.stream_position()? < self.length {
             self.pending
@@ -303,14 +383,18 @@ impl Writer {
 
     pub fn append(
         &mut self,
+        root: &Path,
         meta: &mut Metadata,
         record: &CaptureRecord,
         body: Option<&[u8]>,
     ) -> io::Result<Location> {
+        let mut file = OpenOptions::new()
+            .append(true)
+            .open(opened(root, self.id))?;
         let start = self.length;
-        meta.write(&mut self.file, &mut self.hash, record, body)?;
-        self.file.sync_data()?;
-        self.length = self.file.stream_position()?;
+        meta.write(&mut file, &mut self.hash, record, body)?;
+        file.sync_data()?;
+        self.length = file.stream_position()?;
         self.pending.insert(meta.capture_id);
         Ok(Location {
             id: self.id,
@@ -337,8 +421,15 @@ impl Writer {
         map.write_all(hash.as_bytes())?;
         map.sync_all()?;
         sync_dir(location.parent().unwrap())?;
+        if let Some(piece) = &self.active.piece {
+            let dir = piece_dir(root, piece);
+            make_dirs(&dir)?;
+            File::create(dir.join(format!("{}-{hash}", self.id)))?;
+            sync_dir(&dir)?;
+        }
         fs::rename(opened(root, self.id), &path)?;
         sync_dir(day)?;
+        self.remove_state(root)?;
         sync_dir(&root.join("archive"))?;
         Ok(path)
     }

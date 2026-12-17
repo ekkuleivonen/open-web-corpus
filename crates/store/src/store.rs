@@ -206,14 +206,17 @@ struct PartState {
     writable: bool,
 }
 
+type ArchiveDeadline = Box<dyn Fn(Option<SystemTime>, u64) + Send>;
+
 pub struct Store {
     dir: PathBuf,
     key: SecretKey,
     fleet: owc_keys::FleetBinding,
     lock: File,
     policy: ArchivePolicy,
-    writer: Option<Writer>,
-    deadline: Option<Box<dyn Fn(Option<SystemTime>) + Send>>,
+    writers: BTreeMap<u64, Writer>,
+    pieces: BTreeMap<String, u64>,
+    deadline: Option<ArchiveDeadline>,
     changed: Option<Sender<()>>,
     publications: Option<Arc<crate::Readers>>,
     parts: BTreeMap<Part, PartState>,
@@ -362,7 +365,8 @@ impl Store {
             fleet,
             key,
             lock,
-            writer: Writer::recover(dir, &policy)?,
+            writers: BTreeMap::new(),
+            pieces: BTreeMap::new(),
             policy,
             deadline: None,
             changed: None,
@@ -373,29 +377,24 @@ impl Store {
             broken_rows: BTreeSet::new(),
             unconfirmed: false,
         };
-        let mut latest: Option<Commit> = None;
+        let mut latest = BTreeMap::new();
         for part in parts {
             let state = store.recover(&part)?;
-            if let Some(commit) = state.latest
-                && store.writer.as_ref().is_some_and(|w| w.id == commit.id)
-                && latest.is_none_or(|last| last.end < commit.end)
-            {
-                latest = Some(commit);
+            if let Some(commit) = state.latest {
+                let last = latest.entry(commit.id).or_insert(commit);
+                if last.end < commit.end {
+                    *last = commit;
+                }
             }
             store.parts.insert(part, state);
         }
-        if let Some(writer) = store.writer.as_mut() {
-            writer.resume(latest)?;
-            if writer.length == 0 {
-                fs::remove_file(
-                    dir.join("archive")
-                        .join(format!("open-{}.warc.gz", writer.id)),
-                )?;
-                store.writer = None;
-            } else {
-                store.seal_due()?;
+        store.writers = Writer::recover(dir, &store.policy, &latest)?;
+        for (&id, writer) in &store.writers {
+            if store.pieces.insert(writer.piece().to_owned(), id).is_some() {
+                return Err(corrupt("multiple open WARCs for one piece".into()));
             }
         }
+        store.seal_due()?;
         Ok(store)
     }
 
@@ -406,9 +405,18 @@ impl Store {
         self.policy.resources = Box::new(read);
     }
 
-    pub fn on_deadline(&mut self, tell: impl Fn(Option<SystemTime>) + Send + 'static) {
-        tell(self.writer.as_ref().map(|w| w.deadline));
+    pub fn on_deadline(&mut self, tell: impl Fn(Option<SystemTime>, u64) + Send + 'static) {
         self.deadline = Some(Box::new(tell));
+        self.notify_deadline();
+    }
+
+    fn notify_deadline(&self) {
+        if let Some(tell) = &self.deadline {
+            tell(
+                self.writers.first_key_value().map(|(_, w)| w.deadline),
+                self.writers.len() as u64,
+            );
+        }
     }
 
     pub fn peer(&self) -> EndpointId {
@@ -438,11 +446,7 @@ impl Store {
     }
 
     pub fn pending(&self, id: [u8; 32]) -> Option<bool> {
-        (!self.broken).then(|| {
-            self.writer
-                .as_ref()
-                .is_some_and(|w| w.pending.contains(&id))
-        })
+        (!self.broken).then(|| self.writers.values().any(|w| w.pending.contains(&id)))
     }
 
     pub fn unconfirmed(&self) -> bool {
@@ -723,6 +727,9 @@ impl Store {
                 },
             );
         }
+        let piece = url::Url::parse(&signed.record.url)
+            .ok()
+            .and_then(|url| url.host_str().and_then(owc_address::site));
         if text.is_none() {
             self.seal_due()?;
         }
@@ -758,6 +765,7 @@ impl Store {
         meta.sequence = state.next;
         let open = state.open.as_mut().unwrap();
         let mut input_bytes = 0;
+        let mut appended = None;
         let warc_bytes = if let Some(text) = text {
             let before = file.metadata()?.len();
             if let Some((sequence, location)) = signed.reference(part, self.key.public()) {
@@ -771,18 +779,31 @@ impl Store {
             }
             0
         } else {
-            if self.writer.is_none() {
-                let writer = Writer::start(&self.dir, &self.policy, part)?;
-                if let Some(tell) = &self.deadline {
-                    tell(Some(writer.deadline));
-                }
-                self.writer = Some(writer);
+            let piece = piece
+                .as_ref()
+                .ok_or_else(|| corrupt("capture has no site".into()))?;
+            let id = if let Some(&id) = self.pieces.get(piece) {
+                id
+            } else {
+                let writer = Writer::start(&self.dir, &self.policy, part, piece)?;
+                let id = writer.id;
+                self.pieces.insert(piece.clone(), id);
+                self.writers.insert(id, writer);
+                id
+            };
+            if let Some(previous) = state.latest
+                && previous.id != id
+                && let Some(writer) = self.writers.get_mut(&previous.id)
+            {
+                writer.save_commit(&self.dir)?;
             }
-            let writer = self.writer.as_mut().unwrap();
+            let writer = self.writers.get_mut(&id).unwrap();
             writer.select(&self.dir, part)?;
-            let position = writer.append(&mut meta, &signed.record, signed.body.as_deref())?;
-            position.write(&mut file)?;
+            let position =
+                writer.append(&self.dir, &mut meta, &signed.record, signed.body.as_deref())?;
             state.latest = Some(writer.commit());
+            appended = Some(position);
+            position.write(&mut file)?;
             position.end - position.start
         };
         file.sync_data()?;
@@ -795,8 +816,7 @@ impl Store {
         self.unconfirmed = true;
         if parsed(part)
             && let Some(sites) = &mut state.sites
-            && let Ok(url) = url::Url::parse(&signed.record.url)
-            && let Some(site) = url.host_str().and_then(owc_address::site)
+            && let Some(site) = piece
             && site != part.site
         {
             sites.insert(site);
@@ -833,7 +853,13 @@ impl Store {
         if state.next - open.first >= 1024 {
             self.try_finish_index(part)?;
         }
-        if text.is_none() {
+        if let Some(position) = appended {
+            if position.start == 0 {
+                self.notify_deadline();
+            }
+            if self.writers[&position.id].due((self.policy.now)()) {
+                self.seal_writer(position.id)?;
+            }
             self.seal_due()?;
         }
         self.unconfirmed = false;
@@ -853,31 +879,57 @@ impl Store {
         })
     }
 
+    pub fn sealed_files(&self, piece: &str) -> io::Result<Vec<PathBuf>> {
+        Ok(crate::writer::piece_files(&self.dir, piece)?
+            .into_iter()
+            .map(|(path, _)| path)
+            .collect())
+    }
+
+    pub fn delete_sealed_files(&mut self, piece: &str) -> io::Result<()> {
+        if self.broken {
+            return Err(io::Error::other("the store must be opened again"));
+        }
+        for (path, location) in crate::writer::piece_files(&self.dir, piece)? {
+            match fs::remove_file(&path) {
+                Ok(()) => sync_dir(path.parent().unwrap())?,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+                Err(error) => return Err(error),
+            }
+            fs::remove_file(&location)?;
+            sync_dir(location.parent().unwrap())?;
+        }
+        Ok(())
+    }
+
     pub fn seal_due(&mut self) -> io::Result<()> {
-        if self
-            .writer
-            .as_ref()
-            .is_some_and(|w| w.due((self.policy.now)()))
+        let now = (self.policy.now)();
+        while let Some((&id, writer)) = self.writers.first_key_value()
+            && writer.due(now)
         {
-            self.seal()?;
+            self.seal_writer(id)?;
         }
         Ok(())
     }
 
     pub fn seal(&mut self) -> io::Result<Option<PathBuf>> {
+        let Some((&id, _)) = self.writers.first_key_value() else {
+            return Ok(None);
+        };
+        self.seal_writer(id).map(Some)
+    }
+
+    fn seal_writer(&mut self, id: u64) -> io::Result<PathBuf> {
         if self.broken {
             return Err(io::Error::other("the store must be opened again"));
         }
-        let Some(writer) = self.writer.take() else {
-            return Ok(None);
-        };
+        let writer = self.writers.remove(&id).unwrap();
+        self.pieces.remove(writer.piece());
         let sealed = writer.seal(&self.dir);
         self.broken |= sealed.is_err();
         let path = sealed?;
-        if let Some(tell) = &self.deadline {
-            tell(None);
-        }
-        Ok(Some(path))
+        self.notify_deadline();
+        Ok(path)
     }
 
     pub fn finish_index(&mut self, part: &Part) -> io::Result<Option<String>> {
@@ -1100,13 +1152,18 @@ fn a_full_disk_stops_recording_before_the_next_capture_is_confirmed() {
     let first = store
         .record_response(&part, record(1), Some(b"saved"), Some(b"saved"))
         .unwrap();
-    store.writer.as_mut().unwrap().file = OpenOptions::new().write(true).open("/dev/full").unwrap();
+    let id = store.pieces["example.com"];
+    let path = dir.path().join(format!("archive/open-{id}.warc.gz"));
+    let saved = path.with_extension("saved");
+    fs::rename(&path, &saved).unwrap();
+    std::os::unix::fs::symlink("/dev/full", &path).unwrap();
     let sender = crate::test_peer::folder().unwrap();
     let fetcher = Store::open(sender.path()).unwrap();
     let lost = fetcher
         .prepare(record(2), Some(b"lost"), Some(b"lost"))
         .unwrap();
     let error = store.receive("example.com", &lost).unwrap_err();
+    fs::rename(saved, path).unwrap();
     assert_eq!(error.kind(), io::ErrorKind::StorageFull);
     assert!(!store.unconfirmed());
     assert!(store.record_response(&part, record(3), None, None).is_err());
