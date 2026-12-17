@@ -315,7 +315,7 @@ def column(name, scenario, way, folder, dry):
     print('Calculated rates; copy times from crawl start until observed, not disk confirmations.')
     print('No harness throttle. Requested captures:', scenario.pages)
     if way == 'holders':
-        print('Site limit: the keeper paces requests across fetchers, at least one second apart.')
+        print('Site limit: the keeper shares the network setting across fetchers (default 100 per second).')
     else:
         print('Site limit: each fetcher waits at least a second between requests to a site.')
     if scenario.question:
