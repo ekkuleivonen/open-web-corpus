@@ -52,6 +52,7 @@ fn the_same_board_in_any_order_names_the_same_holders_in_order() {
 
 #[derive(Default)]
 struct Piece {
+    pace: Option<Arc<owc_fetcher::rate::FrontierPace>>,
     frontier: Weak<owc_crawl::frontier::Frontier>,
     writer: Weak<EndpointId>,
     stopped: Option<u64>,
@@ -70,7 +71,6 @@ struct Pending {
 pub(super) struct Keep {
     view: watch::Sender<Board>,
     history: Mutex<VecDeque<(Instant, Board)>>,
-    pub(super) pace: owc_fetcher::rate::Sites,
     pieces: Mutex<BTreeMap<String, Piece>>,
     sealed: mpsc::UnboundedSender<String>,
     seals: Mutex<Option<mpsc::UnboundedReceiver<String>>>,
@@ -90,7 +90,6 @@ impl Keep {
         Ok(Some(Self {
             view: watch::Sender::new(Vec::new()),
             history: Mutex::default(),
-            pace: owc_fetcher::rate::Sites::new(Default::default()),
             pieces: Mutex::default(),
             sealed,
             seals: Mutex::new(Some(seals)),
@@ -109,6 +108,21 @@ impl Keep {
             .first()
             .copied()
             .ok_or_else(|| io::Error::other(format!("no keeper for {site}")))
+    }
+
+    pub(super) fn pace(
+        &self,
+        site: &str,
+        limit: std::num::NonZeroU32,
+    ) -> Arc<owc_fetcher::rate::FrontierPace> {
+        self.pieces
+            .lock()
+            .unwrap()
+            .entry(site.into())
+            .or_default()
+            .pace
+            .get_or_insert_with(|| Arc::new(owc_fetcher::rate::FrontierPace::new(limit)))
+            .clone()
     }
 
     pub(super) fn frontier(&self, site: &str) -> Result<Arc<owc_crawl::frontier::Frontier>> {

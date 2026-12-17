@@ -3,12 +3,14 @@ use super::{
     protocol::{self, FrontierRequest, HANDSHAKE, MAX_METADATA, Place},
 };
 use anyhow::{Context, Result, ensure};
+use futures::{StreamExt, stream::FuturesUnordered};
 use iroh::{
     EndpointId,
     endpoint::{Connection, SendStream},
 };
 use owc_crawl::{
     CrawlRequest, Ending, Pattern, Report,
+    frontier::Address,
     work::{Archive, CaptureReport, Job, MAX_REPORT, ResultPage, SILENCE},
 };
 use owc_fetcher::{rate::Outcome, site};
@@ -180,41 +182,25 @@ impl Replication {
         let frontier = keep.frontier(&name)?;
         let mut want = frontier.register(request)?;
         let mut captured = 0;
+        let mut changes = want.changes();
+        let mut pending = FuturesUnordered::new();
         loop {
-            let turn = frontier.turn.lock().await;
-            let Some(address) = want.next_address()? else {
-                break;
-            };
-            let page = if let Some(page) = address.previous {
-                page
-            } else {
-                ensure!(site(&address.url).as_ref() == Some(&name));
-                let mut slot = keep.pace.slot(&name).await;
-                while let Some(until) = keep.pause(&name) {
-                    ensure!(keep.keeper(&name)? == own, "not the keeper of {name}");
-                    sleep_until(until).await;
-                }
-                let _writer = keep.may_write(self, &name, own, None)?;
-                let job = Job {
-                    address: address.url,
-                    linked: address.linked,
-                    follows: match hop {
-                        Hop::Start => address.follows,
-                        Hop::Link(follows) => follows,
-                    },
-                    attempt: 1,
-                    crawl: String::new(),
-                    pattern: String::new(),
+            changes.borrow_and_update();
+            while pending.len() < super::routes::CONTACTS {
+                let Some(address) = want.next_address()? else {
+                    break;
                 };
-                let (mut page, signed, outcome) = self.visit(job, &mut slot).await?;
-                slot.finish(outcome);
-                let bytes = SignedCapture::space_for(signed.encoded().len(), signed.body().len())?;
-                keep.write(self, &signed, bytes).await?;
-                page.capture.archive = Archive::Confirmed(own);
-                page
+                pending.push(self.collect_address(&name, address, hop));
+            }
+            let Some(page) = pending.next().await else {
+                if !want.waiting()? {
+                    break;
+                }
+                changes.changed().await?;
+                continue;
             };
+            let page = page?;
             let links = want.accept(request, &page)?;
-            drop(turn);
             captured += 1;
             progress.page(page.capture).await?;
             for link in links {
@@ -243,11 +229,42 @@ impl Replication {
         })
     }
 
-    async fn visit(&self, mut job: Job, slot: &mut owc_fetcher::rate::Slot) -> Result<Visit> {
+    async fn collect_address(&self, name: &str, address: Address, hop: Hop) -> Result<ResultPage> {
+        if let Some(page) = address.previous {
+            return Ok(page);
+        }
+        ensure!(site(&address.url).as_deref() == Some(name));
+        let keep = self.keep.as_ref().context("no frontier")?;
+        let own = self.endpoint.id();
+        while let Some(until) = keep.pause(name) {
+            ensure!(keep.keeper(name)? == own, "not the keeper of {name}");
+            sleep_until(until).await;
+        }
+        let _writer = keep.may_write(self, name, own, None)?;
+        let job = Job {
+            address: address.url,
+            linked: address.linked,
+            follows: match hop {
+                Hop::Start => address.follows,
+                Hop::Link(follows) => follows,
+            },
+            attempt: 1,
+            crawl: String::new(),
+            pattern: String::new(),
+        };
+        let (mut page, signed, _) = self.visit(job).await?;
+        let bytes = SignedCapture::space_for(signed.encoded().len(), signed.body().len())?;
+        keep.write(self, &signed, bytes).await?;
+        page.capture.archive = Archive::Confirmed(own);
+        Ok(page)
+    }
+
+    async fn visit(&self, mut job: Job) -> Result<Visit> {
         let helper = self.helper.get().context("fetcher not running")?;
         let store = self.archive_writer()?;
         let keep = self.keep.as_ref().context("no frontier")?;
         let name = site(&job.address).context("no site")?;
+        let pace = keep.pace(&name, self.policy.site_requests_per_second);
         let still_keeper =
             || keep.keeper(&name).ok() == Some(self.endpoint.id()) && keep.pause(&name).is_none();
         let mut candidates: Vec<_> = self
@@ -258,6 +275,7 @@ impl Replication {
             .filter(|id| *id != self.endpoint.id())
             .collect();
         candidates.retain(|id| self.same_version(*id));
+        let mut slot = pace.start().await;
         if !candidates.is_empty() {
             let id = candidates[rand::random_range(0..candidates.len())];
             let _place = self.requests.place(id, Place::Borrow).await;
@@ -287,18 +305,23 @@ impl Replication {
                                 && visit.1.record().url == job.address.as_str()
                                 && visit.0.capture.id == Some(visit.1.id())
                         );
+                        slot.finish(visit.2);
                         return Ok(visit);
                     }
                     Ok(Ok(None)) => (),
                     _ => {
+                        drop(slot);
                         sleep_until(until).await;
+                        slot = pace.start().await;
                         job.attempt += 1;
                     }
                 }
             }
         }
         ensure!(still_keeper(), "keeper changed for {name}");
-        helper.borrow(&store, job).await
+        let visit = helper.borrow(&store, job).await?;
+        slot.finish(visit.2);
+        Ok(visit)
     }
 
     async fn loan_reply(
