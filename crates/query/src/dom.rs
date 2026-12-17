@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 use std::fmt;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -36,19 +37,42 @@ pub fn schema() -> SchemaRef {
     RowsTable::Dom.schema()
 }
 
+#[derive(Clone, Debug)]
+enum DomSource {
+    Rows(RowsFile),
+    Parquet(PathBuf),
+}
+
+impl DomSource {
+    fn path(&self) -> &Path {
+        match self {
+            DomSource::Rows(file) => &file.path,
+            DomSource::Parquet(path) => path,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct DomTable {
     schema: SchemaRef,
-    files: Vec<RowsFile>,
-    guard: Arc<ReaderGuard>,
+    files: Vec<DomSource>,
+    guard: Option<Arc<ReaderGuard>>,
 }
 
 impl DomTable {
     pub fn new(files: Vec<RowsFile>, guard: &Arc<ReaderGuard>) -> DomTable {
         DomTable {
             schema: schema(),
-            files,
-            guard: Arc::clone(guard),
+            files: files.into_iter().map(DomSource::Rows).collect(),
+            guard: Some(Arc::clone(guard)),
+        }
+    }
+
+    pub fn from_parquet_paths(paths: Vec<PathBuf>) -> DomTable {
+        DomTable {
+            schema: schema(),
+            files: paths.into_iter().map(DomSource::Parquet).collect(),
+            guard: None,
         }
     }
 }
@@ -145,7 +169,7 @@ impl TableProvider for DomTable {
         let output = Arc::new(self.schema.project(&output)?);
         let scan = Scan {
             files: self.files.clone(),
-            guard: Arc::clone(&self.guard),
+            guard: self.guard.clone(),
             text_at: read_schema.index_of("text").ok(),
             stored: read,
             read: read_schema,
@@ -169,8 +193,8 @@ impl TableProvider for DomTable {
 
 #[derive(Debug)]
 struct Scan {
-    files: Vec<RowsFile>,
-    guard: Arc<ReaderGuard>,
+    files: Vec<DomSource>,
+    guard: Option<Arc<ReaderGuard>>,
     stored: Vec<usize>,
     read: SchemaRef,
     output: SchemaRef,
@@ -246,12 +270,14 @@ impl ExecutionPlan for DomExec {
 
 fn segment(
     scan: Arc<Scan>,
-    file: RowsFile,
+    file: DomSource,
     batch_size: usize,
 ) -> BoxStream<'static, Result<RecordBatch>> {
     let (sender, receiver) = tokio::sync::mpsc::channel(BATCHES_WAITING);
     let reading = tokio::task::spawn_blocking(move || {
-        scan.guard.readers().wait_while_paused();
+        if let Some(guard) = &scan.guard {
+            guard.readers().wait_while_paused();
+        }
         let mut reading = Reading {
             scan: &scan,
             file: &file,
@@ -314,7 +340,7 @@ impl Page {
 
 struct Reading<'a> {
     scan: &'a Scan,
-    file: &'a RowsFile,
+    file: &'a DomSource,
     sender: &'a Sender<Result<RecordBatch>>,
     batch_size: usize,
     page: Option<Page>,
@@ -326,12 +352,24 @@ fn rows(count: usize) -> RecordBatchOptions {
 
 impl Reading<'_> {
     fn malformed(&self) -> DataFusionError {
-        DataFusionError::Execution(format!("{} is malformed", self.file.path.display()))
+        DataFusionError::Execution(format!("{} is malformed", self.file.path().display()))
     }
 
     fn all(&mut self) -> Result<()> {
-        let mut batches = read_rows_batches(self.file, Some(&self.scan.stored), self.batch_size)
-            .map_err(|error| DataFusionError::External(Box::new(error)))?;
+        let mut batches: Box<dyn Iterator<Item = std::io::Result<RecordBatch>> + Send> =
+            match self.file {
+                DomSource::Rows(file) => Box::new(
+                    read_rows_batches(file, Some(&self.scan.stored), self.batch_size)
+                        .map_err(|error| DataFusionError::External(Box::new(error)))?,
+                ),
+                DomSource::Parquet(path) => crate::pack::read_parquet_batches(
+                    path,
+                    &schema(),
+                    Some(&self.scan.stored),
+                    self.batch_size,
+                )
+                .map_err(|error| DataFusionError::External(Box::new(error)))?,
+            };
         loop {
             if self.sender.is_closed() {
                 break;

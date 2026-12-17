@@ -13,17 +13,15 @@ workspace = true
 [dependencies]
 async-trait = "0.1.92"
 datafusion = { version = "56.0.0", default-features = false, features = ["sql", "string_expressions", "datetime_expressions", "regex_expressions", "unicode_expressions", "nested_expressions"] }
-datafusion-distributed = { version = "=6.0.0", default-features = false, features = ["grpc", "sql"] }
-datafusion-proto = { version = "56.0.0", default-features = false }
-datafusion-proto-common = "56.0.0"
-uuid = { version = "1", features = ["v4"] }
-prost = "0.14"
-serde = { version = "1", features = ["derive"] }
 futures = "0.3"
+iroh = { version = "1.7.0", default-features = false, features = ["tls-aws-lc-rs"] }
+iroh-blobs = { version = "0.105.0", default-features = false, features = ["fs-store"] }
 owc-address = { path = "../address" }
 owc-crawl = { path = "../crawl" }
 owc-flagger = { path = "../flagger" }
+owc-pack = { path = "../pack" }
 owc-store = { path = "../store" }
+parquet = { version = "60.2", default-features = false, features = ["arrow", "zstd"] }
 rustix = { version = "1", features = ["fs", "process"] }
 serde_json = "1.0.156"
 sysinfo = { version = "0.40.5", default-features = false, features = ["system"] }
@@ -31,6 +29,7 @@ tokio = { version = "1.54.1", features = ["rt", "sync", "time"] }
 url = "2.5.9"
 
 [dev-dependencies]
+bytes = "1.12.2"
 owc-keys = { path = "../keys" }
 owc-parse = { path = "../parse" }
 rusqlite = { version = "0.44.0", default-features = false, features = ["bundled", "column_decltype"] }

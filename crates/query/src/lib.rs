@@ -2,9 +2,9 @@ mod captures;
 mod column;
 mod crawls;
 pub use crawls::{Tables, recent_limit, references};
-pub mod distributed;
 mod dom;
 mod hosts;
+pub mod pack;
 pub mod resources;
 mod rows;
 
@@ -87,7 +87,7 @@ impl QueryLimits {
         )
     }
 
-    fn said(&self, error: &DataFusionError) -> String {
+    pub(crate) fn said(&self, error: &DataFusionError) -> String {
         if error
             .to_string()
             .contains("datafusion.runtime.max_temp_directory_size")
@@ -120,14 +120,49 @@ fn size(bytes: u64) -> String {
 pub struct Answer {
     pub rows_pending: bool,
     pub columns: Vec<String>,
-    pub cost: distributed::Cost,
     batches: SendableRecordBatchStream,
     limits: QueryLimits,
     deadline: Instant,
-    _guard: Arc<ReaderGuard>,
+    _guard: Option<Arc<ReaderGuard>>,
 }
 
 impl Answer {
+    pub(crate) fn from_stream(
+        columns: Vec<String>,
+        batches: SendableRecordBatchStream,
+        limits: QueryLimits,
+        deadline: Instant,
+    ) -> Answer {
+        Answer {
+            rows_pending: false,
+            columns,
+            batches,
+            limits,
+            deadline,
+            _guard: None,
+        }
+    }
+
+    pub(crate) fn from_batches(
+        schema: SchemaRef,
+        batches: Vec<RecordBatch>,
+        limits: QueryLimits,
+        deadline: Instant,
+    ) -> Answer {
+        let columns = schema.fields().iter().map(|f| f.name().clone()).collect();
+        let stream = futures::stream::iter(batches.into_iter().map(Ok));
+        Self::from_stream(
+            columns,
+            Box::pin(RecordBatchStreamAdapter::new(schema, stream)),
+            limits,
+            deadline,
+        )
+    }
+
+    pub(crate) fn empty(schema: SchemaRef, limits: QueryLimits, deadline: Instant) -> Answer {
+        Self::from_batches(schema, Vec::new(), limits, deadline)
+    }
+
     pub async fn next_rows(&mut self) -> Option<Result<Vec<Vec<Value>>, String>> {
         let next = match timeout_at(self.deadline, self.batches.next()).await {
             Ok(next) => next?,
@@ -371,7 +406,7 @@ async fn over_parts(
     Ok((context_over(context, base).await?, pending))
 }
 
-fn session(limits: QueryLimits, parsed_bytes: u64) -> Result<SessionContext, String> {
+pub(crate) fn session(limits: QueryLimits, parsed_bytes: u64) -> Result<SessionContext, String> {
     let mut disk = DiskManagerBuilder::default()
         .with_max_temp_directory_size(limits.scratch)
         .with_max_spill_merge_fan_in(8);
@@ -407,7 +442,7 @@ fn config(limits: QueryLimits, parsed_bytes: u64) -> SessionConfig {
     config
 }
 
-async fn context_over(
+pub(crate) async fn context_over(
     context: SessionContext,
     base: Vec<(&str, Arc<dyn TableProvider>)>,
 ) -> Result<SessionContext, String> {
@@ -434,7 +469,7 @@ async fn context_over(
     Ok(context)
 }
 
-fn only_questions() -> SQLOptions {
+pub(crate) fn only_questions() -> SQLOptions {
     SQLOptions::new()
         .with_allow_ddl(false)
         .with_allow_dml(false)
@@ -546,13 +581,12 @@ pub async fn ask_with_crawls(
     let batches = datafusion::physical_plan::execute_stream(plan.clone(), task)
         .map_err(|error| limits.said(&error))?;
     Ok(Answer {
-        cost: distributed::Cost::new(plan, &context),
         rows_pending,
         columns,
         batches,
         limits,
         deadline,
-        _guard: guard,
+        _guard: Some(guard),
     })
 }
 
