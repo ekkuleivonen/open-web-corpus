@@ -813,27 +813,18 @@ async fn send_rows(
     let mut running = peer.sql(&sql, readers, limits).await?;
     loop {
         let holders = matches!(running.status, owc_control::QueryStatus::Holders { .. });
-        let mut buffered = Vec::new();
-        let result = tokio::time::timeout_at(deadline, async {
-            if holders {
-                frame_rows(&mut buffered, &mut running, limits).await?;
-                writer.write_all(&buffered).await.map_err(|_| None)
-            } else {
-                frame_rows(writer, &mut running, limits).await
-            }
-        })
-        .await
-        .unwrap_or_else(|_| Err(Some(limits.time_exceeded())))
-        .map_err(|error: Option<String>| {
-            error.map(|mut message| {
-                if !message.ends_with("discard partial rows") {
-                    message.push_str("; discard partial rows");
-                }
-                message
-            })
-        });
+        let result = tokio::time::timeout_at(deadline, frame_rows(writer, &mut running, limits))
+            .await
+            .unwrap_or_else(|_| Err(Some(limits.time_exceeded())))
+            .map_err(|error: Option<String>| {
+                error.map(|mut message| {
+                    if !message.ends_with("discard partial rows") {
+                        message.push_str("; discard partial rows");
+                    }
+                    message
+                })
+            });
         if holders && let Err(Some(error)) = result {
-            drop(buffered);
             running = running.restart(peer, &sql, readers, limits, error).await?;
             continue;
         }
@@ -847,13 +838,24 @@ async fn frame_rows(
     running: &mut crate::replication::Running,
     limits: QueryLimits,
 ) -> Result<(), Option<String>> {
+    let mut buffered = Vec::new();
     let mut framer = Framer::new(running.answer.columns.clone(), limits)?;
     while let Some(rows) = running.next_rows().await? {
         for row in rows {
             if let Some(frame) = framer.push(row.into_iter().map(value_of).collect())? {
-                write_frame(writer, &frame).await.map_err(|_| None)?;
+                if matches!(running.status, owc_control::QueryStatus::Holders { .. }) {
+                    write_frame(&mut buffered, &frame).await.map_err(|_| None)?;
+                    if buffered.len() > limits.output {
+                        return Err(Some(limits.output_exceeded()));
+                    }
+                } else {
+                    write_frame(writer, &frame).await.map_err(|_| None)?;
+                }
             }
         }
+    }
+    if !buffered.is_empty() {
+        writer.write_all(&buffered).await.map_err(|_| None)?;
     }
     if let Some(frame) = framer.finish() {
         write_frame(writer, &frame).await.map_err(|_| None)?;
