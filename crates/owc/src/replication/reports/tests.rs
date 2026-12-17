@@ -696,8 +696,11 @@ async fn a_missed_broadcast_is_repaired_and_matching_boards_exchange_only_digest
     tokio::select! { _ = comparison => unreachable!(), result = check => result? }
     reader.traffic.lock().unwrap().clear();
     reader.compare_board(id).await?;
-    let bytes = serde_json::to_vec(&Request::BoardDigest)?.len()
-        + serde_json::to_vec(&sender.board_digest(reader.endpoint.id())?)?.len();
+    let known = reader.neighbours.lock().unwrap().contribution_digest(id);
+    let reply = sender.board_digest(reader.endpoint.id(), known)?;
+    assert!(matches!(reply, Reply::BoardDigest(_, None)));
+    let bytes =
+        serde_json::to_vec(&Request::BoardDigest(known))?.len() + serde_json::to_vec(&reply)?.len();
     assert_eq!(*reader.traffic.lock().unwrap(), [(id, bytes)]);
     for task in tasks {
         task.abort();
@@ -866,6 +869,11 @@ async fn broadcasting_peer_reports_keeps_contributions_reaching_every_neighbour(
     })
     .await;
     for p in &peers {
+        let peer = p.clone();
+        tasks.spawn(async move {
+            peer.replication.compare_boards().await;
+            Ok(())
+        });
         std::fs::write(
             p.replication.dir().join("contribution.json"),
             r#"{"cpu_millicores":13}"#,

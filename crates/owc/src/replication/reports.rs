@@ -293,11 +293,7 @@ impl Replication {
         ensure!(bytes.len() <= MAX_REPORT);
         let report: Signed = serde_json::from_slice(bytes)?;
         ensure!(serde_json::to_vec(&report)? == bytes);
-        self.keep_reports(vec![report], false, self.report_time(), || {
-            self.fleets.fleet_id(peer).is_some()
-                && !self.fleets.removed(peer)
-                && !self.fleets.removed(self.endpoint.id())
-        })?;
+        self.receive_reports(peer, vec![report], false, self.report_time())?;
         Ok(())
     }
 
@@ -343,17 +339,7 @@ impl Replication {
         more: bool,
         at: u64,
     ) -> Result<bool> {
-        self.keep_reports(batch, more, at, || self.report_neighbour(peer))
-    }
-
-    fn keep_reports(
-        &self,
-        batch: Vec<Signed>,
-        more: bool,
-        at: u64,
-        neighbour: impl Fn() -> bool,
-    ) -> Result<bool> {
-        ensure!(batch.len() <= BATCH && neighbour());
+        ensure!(batch.len() <= BATCH && self.report_neighbour(peer));
         let network = self.fleets.own.binding.network_id;
         let mut verified = Vec::new();
         for report in batch {
@@ -376,7 +362,7 @@ impl Replication {
                 verified.push(report);
             }
         }
-        ensure!(neighbour());
+        ensure!(self.report_neighbour(peer));
         let mut progress = false;
         let mut reports = self.current_reports(at);
         for report in verified {
@@ -441,23 +427,43 @@ impl Replication {
         .await?
     }
 
-    pub(super) fn board_digest(&self, peer: EndpointId) -> Result<Reply> {
+    pub(super) fn board_digest(&self, peer: EndpointId, known: Option<u64>) -> Result<Reply> {
         ensure!(self.report_neighbour(peer));
+        let own = self.own_contribution.lock().unwrap();
+        let missing =
+            (known != Some(contribution::digest(&own))).then(|| contribution::encode(&own));
+        drop(own);
         Ok(Reply::BoardDigest(
             self.current_reports(self.report_time())
                 .digest()
                 .to_string(),
+            missing,
         ))
     }
 
     async fn compare_board(self: &Arc<Self>, peer: EndpointId) -> Result<bool> {
-        let Reply::BoardDigest(digest) = self
-            .ask_bounded(peer.into(), Request::BoardDigest, &mut 96)
+        let known = self.neighbours.lock().unwrap().contribution_digest(peer);
+        let Reply::BoardDigest(digest, missing) = self
+            .ask_bounded(
+                peer.into(),
+                Request::BoardDigest(known),
+                &mut (96 + 4 * 256),
+            )
             .await?
         else {
             anyhow::bail!("board digest unavailable");
         };
         let digest = blake3::Hash::from_hex(digest)?;
+        if let Some(bytes) = missing {
+            ensure!(self.report_neighbour(peer));
+            let mut neighbours = self.neighbours.lock().unwrap();
+            if neighbours.contribution_digest(peer) == known {
+                if neighbours.receive_contribution(peer, &bytes, tokio::time::Instant::now()) {
+                    self.contacts_changed.notify_one();
+                }
+                self.changed.notify_one();
+            }
+        }
         let mut more = true;
         for round in 0..=MAX_BATCHES {
             ensure!(self.report_neighbour(peer));

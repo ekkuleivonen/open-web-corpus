@@ -48,7 +48,7 @@ pub(super) enum Session {
 pub(super) enum Request {
     AdmitGossip,
     ConfirmGossip([u8; 16], [u8; 32]),
-    BoardDigest,
+    BoardDigest(Option<u64>),
     ContributionReports(Vec<(EndpointId, u64)>),
     CheckFleetUpdates(Vec<(EndpointId, EndpointId, bool)>),
     FleetUpdates(Vec<super::fleet::FleetUpdate>),
@@ -76,7 +76,7 @@ pub(super) enum Request {
 #[derive(Serialize, Deserialize)]
 pub(super) enum Reply {
     GossipApproval([u8; 16]),
-    BoardDigest(String),
+    BoardDigest(String, Option<Vec<u8>>),
     ContributionReports(Vec<super::reports::Signed>, bool),
     MissingFleetUpdates(Vec<EndpointId>),
     FleetUpdated,
@@ -347,7 +347,7 @@ impl Replication {
                 request,
                 Request::AdmitGossip
                     | Request::ConfirmGossip(..)
-                    | Request::BoardDigest
+                    | Request::BoardDigest(..)
                     | Request::ContributionReports(..)
             );
         ensure!(
@@ -369,7 +369,7 @@ impl Replication {
             ensure!(!self.fleets.removed(id), "removed peer ID");
             if matches!(
                 request,
-                Request::BoardDigest | Request::ContributionReports(..)
+                Request::BoardDigest(..) | Request::ContributionReports(..)
             ) {
                 ensure!(self.report_neighbour(id));
             }
@@ -390,7 +390,7 @@ impl Replication {
         #[cfg(test)]
         if matches!(
             request,
-            Request::BoardDigest | Request::ContributionReports(..)
+            Request::BoardDigest(..) | Request::ContributionReports(..)
         ) {
             self.requests.report_bytes.fetch_add(
                 (serde_json::to_vec(&request)?.len() + bytes.len()) as u64,
@@ -558,7 +558,7 @@ impl Replication {
                 request,
                 Request::AdmitGossip
                     | Request::ConfirmGossip(..)
-                    | Request::BoardDigest
+                    | Request::BoardDigest(..)
                     | Request::ContributionReports(..)
                     | Request::CheckFleetUpdates(..)
                     | Request::FleetUpdates(..)
@@ -568,7 +568,7 @@ impl Replication {
             return Ok(Reply::Refused);
         }
         Ok(match request {
-            Request::BoardDigest => self.board_digest(peer)?,
+            Request::BoardDigest(known) => self.board_digest(peer, known)?,
             Request::ContributionReports(entries) => self.report_reply(peer, entries)?,
             Request::CheckFleetUpdates(entries) => {
                 ensure!(self.neighbours.lock().unwrap().direct(&peer));

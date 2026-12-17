@@ -413,7 +413,7 @@ async fn a_suggested_receiver_can_confirm_a_lost_reply_after_the_fetcher_restart
             .await
             .unwrap(),
     );
-    a.own.lock().unwrap().ip_country = Some("FI".into());
+    a.replication.own_contribution.lock().unwrap().ip_country = Some("FI".into());
     let fetcher = attach(&a, Store::open(a_dir.path())?);
     let mut store = Store::open_with(
         b_dir.path(),

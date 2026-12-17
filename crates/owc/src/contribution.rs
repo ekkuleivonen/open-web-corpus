@@ -259,6 +259,14 @@ fn agreed_country(
     found
 }
 
+pub(crate) fn digest(contribution: &Contribution) -> u64 {
+    u64::from_le_bytes(
+        blake3::hash(&encode(contribution)).as_bytes()[..8]
+            .try_into()
+            .unwrap(),
+    )
+}
+
 pub(crate) fn encode(contribution: &Contribution) -> Vec<u8> {
     minicbor::to_vec((VERSION, contribution)).unwrap()
 }
