@@ -25,7 +25,7 @@ use tokio::{
 
 const WINDOW: Duration = Duration::from_millis(50);
 const MAX_FILE: u64 = (256 << 20) + owc_store::MAX_CAPTURE;
-type Holders = BTreeSet<EndpointId>;
+type Holders = Vec<EndpointId>;
 type Pieces = BTreeMap<String, Holders>;
 
 #[derive(Default)]
@@ -77,6 +77,15 @@ impl Keep {
         self.view.borrow().get(site).cloned().unwrap_or_default()
     }
 
+    pub(super) fn keeper(&self, site: &str) -> io::Result<EndpointId> {
+        self.view
+            .borrow()
+            .get(site)
+            .and_then(|ids| ids.first())
+            .copied()
+            .ok_or_else(|| io::Error::other(format!("no keeper for {site}")))
+    }
+
     pub(super) fn refresh(&self, dir: &Path) {
         let Ok(bytes) = std::fs::read(dir.join("holders.json")) else {
             return;
@@ -111,11 +120,13 @@ impl Keep {
     ) -> io::Result<Arc<EndpointId>> {
         let own = peer.endpoint.id();
         let holders = self.holders(site);
-        if holders.is_empty()
-            || (writer != own
-                && (!holders.contains(&own)
-                    || peer.fleets.fleet_id(writer).is_none()
-                    || peer.fleets.removed(writer)))
+        if self.keeper(site)? != writer {
+            return Err(conflict(site));
+        }
+        if writer != own
+            && (!holders.contains(&own)
+                || peer.fleets.fleet_id(writer).is_none()
+                || peer.fleets.removed(writer))
         {
             return Err(io::Error::other("not a holder of this site"));
         }
@@ -188,6 +199,7 @@ impl Keep {
     ) -> io::Result<bool> {
         let part = capture.part()?;
         let site = part.site.clone();
+        let _permit = self.may_write(peer, &site, peer.endpoint.id(), None)?;
         let permit = peer
             .live_bytes
             .clone()

@@ -1027,6 +1027,24 @@ async fn a_named_holder_must_confirm_every_file_before_the_writer_lets_go() -> R
 }
 
 #[tokio::test]
+async fn the_first_holder_alone_may_write_even_when_it_sorts_last() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    let (a, b) = if a.id() > b.id() { (a, b) } else { (b, a) };
+    let holders = [a.id(), b.id()];
+    let b = with_holders(b, &holders, &net, &lookup).await?;
+    let store = b.attach()?;
+    let keep = b.service.keep.as_ref().unwrap();
+    assert_eq!(keep.keeper("example.com")?, a.id());
+    let capture = prepare_capture(&store, TERMS, 1);
+    assert!(keep.write(&b.service, &capture, 4096).await.is_err());
+    assert_eq!(store.with_store(|s| s.verify())?, 0);
+    Ok(())
+}
+
+#[tokio::test]
 async fn two_named_holders_start_together_stop_and_share_both_sealed_files() -> Result<()> {
     let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
@@ -1035,7 +1053,7 @@ async fn two_named_holders_start_together_stop_and_share_both_sealed_files() -> 
     let c = Peer::new(&net, &lookup).await;
     let holders = [a.id(), b.id(), c.id()];
     let a = with_holders(a, &holders, &net, &lookup).await?;
-    let b = with_holders(b, &holders, &net, &lookup).await?;
+    let b = with_holders(b, &[holders[1], holders[0], holders[2]], &net, &lookup).await?;
     let c = with_holders(c, &holders, &net, &lookup).await?;
     let first = a.attach()?;
     let second = b.attach()?;
@@ -1146,7 +1164,7 @@ async fn a_named_holder_returns_after_the_writer_has_started_the_next_file() -> 
     let lookup = MemoryLookup::new();
     let a = Peer::new(&net, &lookup).await;
     let b = Peer::new(&net, &lookup).await;
-    let holders = [b.id()];
+    let holders = [a.id(), b.id()];
     let a = with_holders(a, &holders, &net, &lookup).await?;
     let b = with_holders(b, &holders, &net, &lookup).await?;
     let source = a.attach()?;
