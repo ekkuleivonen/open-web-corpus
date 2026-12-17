@@ -252,7 +252,8 @@ class World:
 
     def peer_address(self, peer):
         if peer in self.open_peers:
-            return f"{internet(self.number)}.{11 + self.open_peers.index(peer)}"
+            slot = 11 + self.open_peers.index(peer)
+            return f"{internet(self.number)}.{slot if slot < 20 else slot + MAX_ROUTERS}"
         peer_idx = self.home_peers.index(peer)
         router_idx = self.router_index_for(peer)
         slot = peer_idx // len(self.routers)
