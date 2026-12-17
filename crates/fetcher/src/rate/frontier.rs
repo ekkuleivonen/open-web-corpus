@@ -44,6 +44,11 @@ impl FrontierPace {
         }
     }
 
+    pub fn wait_until(&self, until: Instant) {
+        let mut state = self.state.lock().unwrap();
+        state.site.next = state.site.next.max(Some(until));
+    }
+
     pub async fn start(&self) -> Place<'_> {
         let _turn = self.turn.lock().await;
         loop {

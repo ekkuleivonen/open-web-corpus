@@ -89,8 +89,7 @@ async fn frontier_retry_after_delays_one_site_but_not_another() -> Result<()> {
 }
 
 #[tokio::test(start_paused = true)]
-async fn frontier_takeover_can_overlap_only_the_tail_of_a_normal_loan_on_matching_boards()
--> Result<()> {
+async fn frontier_takeover_respects_the_last_loan_even_after_the_keeper_pause() -> Result<()> {
     let dir = tempfile::tempdir()?;
     fs::write(dir.path().join("ranking"), [])?;
     let keep = keep::Keep::read(dir.path())?.unwrap();
@@ -113,8 +112,7 @@ async fn frontier_takeover_can_overlap_only_the_tail_of_a_normal_loan_on_matchin
     next.start()
         .await
         .finish(owc_fetcher::rate::Outcome::Answered(Duration::ZERO));
-    assert_eq!(last.elapsed(), Duration::from_millis(10));
-    let _second = next.start().await;
+
     assert!(last.elapsed() >= Duration::from_secs(1));
     Ok(())
 }

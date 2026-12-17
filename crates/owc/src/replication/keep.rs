@@ -115,14 +115,19 @@ impl Keep {
         site: &str,
         limit: std::num::NonZeroU32,
     ) -> Arc<owc_fetcher::rate::FrontierPace> {
-        self.pieces
+        let pace = self
+            .pieces
             .lock()
             .unwrap()
             .entry(site.into())
             .or_default()
             .pace
             .get_or_insert_with(|| Arc::new(owc_fetcher::rate::FrontierPace::new(limit)))
-            .clone()
+            .clone();
+        if let Some(until) = self.previous(site, true) {
+            pace.wait_until(until + Duration::from_secs(1));
+        }
+        pace
     }
 
     pub(super) fn frontier(&self, site: &str) -> Result<Arc<owc_crawl::frontier::Frontier>> {
@@ -139,17 +144,27 @@ impl Keep {
     fn history(&self) -> std::sync::MutexGuard<'_, VecDeque<(Instant, Board)>> {
         let mut history = self.history.lock().unwrap();
         let now = Instant::now();
-        while history.front().is_some_and(|(until, _)| *until <= now) {
+        while history
+            .front()
+            .is_some_and(|(until, _)| *until + Duration::from_secs(1) <= now)
+        {
             history.pop_front();
         }
         history
     }
 
     pub(super) fn pause(&self, site: &str) -> Option<Instant> {
+        self.previous(site, false)
+            .filter(|until| *until > Instant::now())
+    }
+
+    fn previous(&self, site: &str, require_keeper: bool) -> Option<Instant> {
         let view = self.view.borrow();
         let current = holders(&view, site);
         self.history().iter().rev().find_map(|(until, board)| {
-            (holders(board, site).first() != current.first()).then_some(*until)
+            let before = holders(board, site);
+            (before.first() != current.first() && (!require_keeper || !before.is_empty()))
+                .then_some(*until)
         })
     }
 
