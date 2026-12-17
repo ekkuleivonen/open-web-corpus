@@ -25,11 +25,13 @@ use tokio::{
 
 const WINDOW: Duration = Duration::from_millis(50);
 const MAX_FILE: u64 = (256 << 20) + owc_store::MAX_CAPTURE;
-type Holders = BTreeSet<EndpointId>;
+type Holders = Vec<EndpointId>;
 type Pieces = BTreeMap<String, Holders>;
 
 #[derive(Default)]
 struct Piece {
+    frontier: Weak<owc_crawl::frontier::Frontier>,
+    pause: Option<Instant>,
     writer: Weak<EndpointId>,
     stopped: Option<u64>,
     agreed: Option<Instant>,
@@ -45,6 +47,7 @@ struct Pending {
 }
 
 pub(super) struct Keep {
+    pub(super) pace: owc_fetcher::rate::Sites,
     view: watch::Sender<Pieces>,
     pieces: Mutex<BTreeMap<String, Piece>>,
     sealed: mpsc::UnboundedSender<String>,
@@ -65,6 +68,7 @@ impl Keep {
         let (sealed, seals) = mpsc::unbounded_channel();
         Ok(Some(Self {
             view: watch::Sender::new(pieces),
+            pace: owc_fetcher::rate::Sites::new(Default::default()),
             pieces: Mutex::default(),
             sealed,
             seals: Mutex::new(Some(seals)),
@@ -76,6 +80,30 @@ impl Keep {
 
     pub(super) fn holders(&self, site: &str) -> Holders {
         self.view.borrow().get(site).cloned().unwrap_or_default()
+    }
+
+    pub(super) fn keeper(&self, site: &str) -> io::Result<EndpointId> {
+        self.view
+            .borrow()
+            .get(site)
+            .and_then(|ids| ids.first())
+            .copied()
+            .ok_or_else(|| io::Error::other(format!("no keeper for {site}")))
+    }
+
+    pub(super) fn frontier(&self, site: &str) -> Result<Arc<owc_crawl::frontier::Frontier>> {
+        let mut pieces = self.pieces.lock().unwrap();
+        let piece = pieces.entry(site.into()).or_default();
+        if let Some(frontier) = piece.frontier.upgrade() {
+            return Ok(frontier);
+        }
+        let frontier = owc_crawl::frontier::Frontier::open()?;
+        piece.frontier = Arc::downgrade(&frontier);
+        Ok(frontier)
+    }
+
+    pub(super) fn pause(&self, site: &str) -> Option<Instant> {
+        self.pieces.lock().unwrap().get(site).and_then(|p| p.pause)
     }
 
     fn compared(&self, site: &str, other: EndpointId) {
@@ -114,7 +142,14 @@ impl Keep {
                 if *old == view {
                     return false;
                 }
-                for (site, piece) in self.pieces.lock().unwrap().iter_mut() {
+                let mut pieces = self.pieces.lock().unwrap();
+                for (site, ids) in &view {
+                    if old.get(site).and_then(|v| v.first()) != ids.first() {
+                        pieces.entry(site.clone()).or_default().pause =
+                            Some(Instant::now() + owc_crawl::work::SILENCE);
+                    }
+                }
+                for (site, piece) in pieces.iter_mut() {
                     if old.get(site) != view.get(site) {
                         piece.confirmed.clear();
                         piece.agreed = None;
@@ -140,11 +175,13 @@ impl Keep {
     ) -> io::Result<Arc<EndpointId>> {
         let own = peer.endpoint.id();
         let holders = self.holders(site);
-        if holders.is_empty()
-            || (writer != own
-                && (!holders.contains(&own)
-                    || peer.fleets.fleet_id(writer).is_none()
-                    || peer.fleets.removed(writer)))
+        if self.keeper(site)? != writer {
+            return Err(conflict(site));
+        }
+        if writer != own
+            && (!holders.contains(&own)
+                || peer.fleets.fleet_id(writer).is_none()
+                || peer.fleets.removed(writer))
         {
             return Err(io::Error::other("not a holder of this site"));
         }
@@ -217,6 +254,7 @@ impl Keep {
     ) -> io::Result<bool> {
         let part = capture.part()?;
         let site = part.site.clone();
+        let _permit = self.may_write(peer, &site, peer.endpoint.id(), None)?;
         let permit = peer
             .live_bytes
             .clone()
@@ -447,7 +485,7 @@ fn segment(file: ArchiveFile) -> Segment {
 }
 
 impl Replication {
-    fn archive_writer(&self) -> Result<Arc<owc_crawl::CrawlStore>> {
+    pub(super) fn archive_writer(&self) -> Result<Arc<owc_crawl::CrawlStore>> {
         self.writer
             .get()
             .and_then(|w| w.upgrade())

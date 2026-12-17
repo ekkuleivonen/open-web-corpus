@@ -173,6 +173,12 @@ pub fn crawl_summary(report: &CrawlReport) -> String {
     } else {
         "pages"
     };
+    if report.crawl.is_empty() {
+        return format!(
+            "want for {}: {how}, {} {pages} captured",
+            report.pattern, report.captured
+        );
+    }
     format!(
         "crawl {} of {}: {how}, {} {pages} captured{carried}",
         report.crawl, report.pattern, report.captured

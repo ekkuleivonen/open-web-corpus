@@ -105,7 +105,11 @@ impl Replication {
         let keep = self.keep.as_ref().unwrap();
         let mut candidates = BTreeMap::<_, Vec<_>>::new();
         for site in &sites {
-            for id in keep.holders(site).difference(&report.unavailable).copied() {
+            for id in keep
+                .holders(site)
+                .into_iter()
+                .filter(|id| !report.unavailable.contains(id))
+            {
                 candidates.entry(id).or_default().push(site.clone());
             }
         }

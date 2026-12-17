@@ -1,0 +1,347 @@
+use super::{
+    Replication, Session,
+    protocol::{HANDSHAKE, MAX_METADATA},
+};
+use anyhow::{Context, Result, ensure};
+use iroh::{
+    EndpointId,
+    endpoint::{Connection, SendStream},
+};
+use owc_crawl::{
+    CrawlRequest, Ending, Pattern, Report,
+    work::{Archive, CaptureReport, Job, MAX_REPORT, ResultPage, SILENCE},
+};
+use owc_fetcher::{rate::Outcome, site};
+use owc_store::SignedCapture;
+use serde::{Deserialize, Serialize};
+use tokio::{
+    sync::mpsc,
+    time::{Instant, sleep_until, timeout, timeout_at},
+};
+use url::Url;
+
+pub(super) type Visit = (ResultPage, SignedCapture, Outcome);
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct Want {
+    pattern: String,
+    from: Option<Url>,
+    limit: u64,
+    hop: Hop,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+enum Hop {
+    Start,
+    Link(Option<[u8; 32]>),
+}
+
+#[derive(Serialize, Deserialize)]
+enum Event {
+    Page(Box<CaptureReport>),
+    End(Result<Report, String>),
+}
+
+enum Progress<'a> {
+    Here(mpsc::Sender<CaptureReport>),
+    Remote(&'a mut SendStream),
+}
+
+async fn send(tx: &mut SendStream, event: Event) -> Result<()> {
+    let bytes = serde_json::to_vec(&event)?;
+    ensure!(bytes.len() <= MAX_METADATA);
+    timeout(HANDSHAKE, async {
+        tx.write_all(&(bytes.len() as u32).to_le_bytes()).await?;
+        tx.write_all(&bytes).await
+    })
+    .await??;
+    Ok(())
+}
+
+impl Progress<'_> {
+    async fn page(&mut self, report: CaptureReport) -> Result<()> {
+        match self {
+            Self::Here(tx) => tx
+                .send(report)
+                .await
+                .map_err(|_| anyhow::anyhow!("want cancelled")),
+            Self::Remote(tx) => send(tx, Event::Page(Box::new(report))).await,
+        }
+    }
+}
+
+fn start(request: &CrawlRequest) -> Result<String> {
+    site(
+        &request
+            .from
+            .clone()
+            .unwrap_or_else(|| request.pattern.start()),
+    )
+    .context("want has no site")
+}
+
+impl Replication {
+    pub(super) async fn register(
+        &self,
+        request: &CrawlRequest,
+        progress: mpsc::Sender<CaptureReport>,
+    ) -> Result<Report> {
+        self.route_want(request, Hop::Start, &mut Progress::Here(progress))
+            .await
+    }
+
+    async fn route_want(
+        &self,
+        request: &CrawlRequest,
+        hop: Hop,
+        progress: &mut Progress<'_>,
+    ) -> Result<Report> {
+        let name = start(request)?;
+        let keeper = self.keep.as_ref().context("no frontier")?.keeper(&name)?;
+        if keeper == self.endpoint.id() {
+            return self.collect_want(request, hop, progress).await;
+        }
+        let session = Session::Want(Want {
+            pattern: request.pattern.to_string(),
+            from: request.from.clone(),
+            limit: request.limit,
+            hop,
+        });
+        let (_conn, mut rx) = self.begin(self.address(keeper).await, &session).await?;
+        let mut count = 0;
+        loop {
+            let mut size = [0; 4];
+            rx.read_exact(&mut size)
+                .await
+                .context("keeper stopped; want incomplete")?;
+            let size = u32::from_le_bytes(size) as usize;
+            ensure!(size <= MAX_METADATA);
+            let mut bytes = vec![0; size];
+            timeout(HANDSHAKE, rx.read_exact(&mut bytes)).await??;
+            match serde_json::from_slice(&bytes)? {
+                Event::Page(report) => {
+                    count += 1;
+                    ensure!(count <= request.limit);
+                    progress.page(*report).await?;
+                }
+                Event::End(result) => {
+                    let report = result.map_err(anyhow::Error::msg)?;
+                    ensure!(count == report.captured);
+                    return Ok(report);
+                }
+            }
+        }
+    }
+
+    pub(super) async fn serve_want(&self, mut tx: SendStream, want: Want) -> Result<()> {
+        let result = async {
+            let request = CrawlRequest {
+                pattern: Pattern::parse(&want.pattern)?,
+                from: want.from,
+                limit: want.limit,
+            };
+            self.collect_want(&request, want.hop, &mut Progress::Remote(&mut tx))
+                .await
+        }
+        .await;
+        send(&mut tx, Event::End(result.map_err(|e| e.to_string()))).await?;
+        tx.finish()?;
+        timeout(HANDSHAKE, tx.stopped()).await??;
+        Ok(())
+    }
+
+    async fn collect_want(
+        &self,
+        request: &CrawlRequest,
+        hop: Hop,
+        progress: &mut Progress<'_>,
+    ) -> Result<Report> {
+        ensure!(
+            matches!(hop, Hop::Start) || request.limit == 1,
+            "a handed link needs one credit"
+        );
+        let keep = self.keep.as_ref().context("no frontier")?;
+        let name = start(request)?;
+        let own = self.endpoint.id();
+        ensure!(keep.keeper(&name)? == own, "not the keeper of {name}");
+        let frontier = keep.frontier(&name)?;
+        let mut want = frontier.register(request)?;
+        let mut captured = 0;
+        loop {
+            let turn = frontier.turn.lock().await;
+            let Some(address) = want.next_address()? else {
+                break;
+            };
+            let page = if let Some(page) = address.previous {
+                page
+            } else {
+                ensure!(site(&address.url).as_ref() == Some(&name));
+                if let Some(until) = keep.pause(&name) {
+                    sleep_until(until).await;
+                }
+                let mut slot = keep.pace.slot(&name).await;
+                let _writer = keep.may_write(self, &name, own, None)?;
+                let job = Job {
+                    address: address.url,
+                    linked: address.linked,
+                    follows: match hop {
+                        Hop::Start => address.follows,
+                        Hop::Link(follows) => follows,
+                    },
+                    attempt: 1,
+                    crawl: String::new(),
+                    pattern: String::new(),
+                };
+                let (mut page, signed, outcome) = self.visit(job, &mut slot).await?;
+                slot.finish(outcome);
+                let bytes = SignedCapture::space_for(signed.encoded().len(), signed.body().len())?;
+                keep.write(self, &signed, bytes).await?;
+                page.capture.archive = Archive::Confirmed(own);
+                page
+            };
+            let links = want.accept(request, &page)?;
+            drop(turn);
+            captured += 1;
+            progress.page(page.capture).await?;
+            for link in links {
+                let destination = site(&link.linked).context("link has no site")?;
+                let child = CrawlRequest {
+                    pattern: request.pattern.clone(),
+                    from: Some(link.linked),
+                    limit: 1,
+                };
+                let handoff = self.route_want(&child, Hop::Link(link.follows), progress);
+                let report = Box::pin(handoff).await.with_context(|| {
+                    format!("partial want: {captured} captured; could not confirm the handoff to {destination}")
+                })?;
+                captured += report.captured;
+            }
+        }
+        Ok(Report {
+            crawl: String::new(),
+            captured,
+            ending: if want.capped {
+                Ending::Capped
+            } else {
+                Ending::Finished
+            },
+            carried_on: false,
+        })
+    }
+
+    async fn visit(&self, mut job: Job, slot: &mut owc_fetcher::rate::Slot) -> Result<Visit> {
+        let helper = self.helper.get().context("fetcher not running")?;
+        let store = self.archive_writer()?;
+        let candidates: Vec<_> = self
+            .neighbours
+            .lock()
+            .unwrap()
+            .direct_ids()
+            .filter(|id| *id != self.endpoint.id())
+            .collect();
+        if !candidates.is_empty() {
+            let id = candidates[rand::random_range(0..candidates.len())];
+            let session = Session::Borrow(Box::new(job));
+            let until = Instant::now() + SILENCE;
+            slot.lent(until);
+            let reply = timeout_at(until, self.lend(id, &session)).await;
+            let Session::Borrow(original) = session else {
+                unreachable!()
+            };
+            job = *original;
+            match reply {
+                Ok(Ok(Some(visit))) => {
+                    ensure!(
+                        visit.0.capture.address == job.address
+                            && visit.1.record().url == job.address.as_str()
+                            && visit.0.capture.id == Some(visit.1.id())
+                    );
+                    return Ok(visit);
+                }
+                Ok(Ok(None)) => (),
+                _ => {
+                    sleep_until(until).await;
+                    job.attempt += 1;
+                }
+            }
+        }
+        ensure!(
+            self.keep
+                .as_ref()
+                .context("no frontier")?
+                .keeper(&site(&job.address).context("no site")?)?
+                == self.endpoint.id()
+        );
+        helper.borrow(&store, job).await
+    }
+
+    async fn lend(&self, id: EndpointId, session: &Session) -> Result<Option<Visit>> {
+        let (_conn, mut rx) = self.begin(self.address(id).await, session).await?;
+        let mut size = [0; 4];
+        rx.read_exact(&mut size).await?;
+        let size = u32::from_le_bytes(size) as usize;
+        if size == 0 {
+            return Ok(None);
+        }
+        ensure!(size <= MAX_REPORT);
+        let mut report = vec![0; size];
+        rx.read_exact(&mut report).await?;
+        let page = ResultPage::decode(&report)?;
+        let mut lengths = [0; 12];
+        rx.read_exact(&mut lengths).await?;
+        let [record, body, feedback] = std::array::from_fn(|i| {
+            u32::from_le_bytes(lengths[4 * i..4 * i + 4].try_into().unwrap()) as usize
+        });
+        SignedCapture::space_for(record, body)?;
+        ensure!(feedback <= 256);
+        let mut outcome = vec![0; feedback];
+        rx.read_exact(&mut outcome).await?;
+        let outcome = serde_json::from_slice(&outcome)?;
+        let bytes = bytes::Bytes::from(rx.read_to_end(64 + record + body).await?);
+        ensure!(bytes.len() == 64 + record + body);
+        let signed = SignedCapture::from_peer(
+            id,
+            bytes[64..64 + record].to_vec(),
+            bytes[..64].try_into()?,
+            bytes.slice(64 + record..),
+            None,
+        )?;
+        Ok(Some((page, signed, outcome)))
+    }
+
+    pub(super) async fn borrow(
+        &self,
+        conn: Connection,
+        mut tx: SendStream,
+        job: Job,
+    ) -> Result<()> {
+        let name = site(&job.address).context("no site")?;
+        let keep = self.keep.as_ref().context("no frontier")?;
+        let helper = self.helper.get().context("fetcher not running")?;
+        let permit = self.fetching.try_lock();
+        if permit.is_err()
+            || !helper.ready(&name)
+            || keep.keeper(&name).ok() != Some(conn.remote_id())
+            || !super::crawl::willing(&self.capacity())
+        {
+            tx.write_all(&[0; 4]).await?;
+        } else {
+            let store = self.archive_writer()?;
+            let (page, signed, outcome) = timeout(SILENCE, helper.borrow(&store, job)).await??;
+            let report = page.encode()?;
+            let outcome = serde_json::to_vec(&outcome)?;
+            tx.write_all(&(report.len() as u32).to_le_bytes()).await?;
+            tx.write_all(&report).await?;
+            for n in [signed.encoded().len(), signed.body().len(), outcome.len()] {
+                tx.write_all(&(n as u32).to_le_bytes()).await?;
+            }
+            tx.write_all(&outcome).await?;
+            tx.write_all(signed.signature()).await?;
+            tx.write_all(signed.encoded()).await?;
+            tx.write_all(signed.body()).await?;
+        }
+        tx.finish()?;
+        timeout(HANDSHAKE, tx.stopped()).await??;
+        Ok(())
+    }
+}
