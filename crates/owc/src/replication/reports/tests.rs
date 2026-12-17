@@ -477,10 +477,13 @@ async fn a_blocked_report_request_cannot_block_a_removal_on_the_same_pool() -> R
 async fn short_stay_up_time_sets_both_the_repeat_and_expiry() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut network = Network::new(None).unwrap();
+    assert_eq!(network.protection.site_requests_per_second.get(), 100);
+    network.protection.site_requests_per_second = 10.try_into()?;
     network.protection.report_stay_up_seconds = 20.try_into()?;
     let local = peer(dir.path(), network).await;
     let joined = Network::join(&local.invite()).unwrap();
     assert_eq!(joined.network.protection.report_stay_up_seconds.get(), 20);
+    assert_eq!(joined.network.protection.site_requests_per_second.get(), 10);
     let service = &local.replication;
     assert_eq!(service.report_period(), 5);
     service.publish(100, Contribution::default(), Usage::default());
