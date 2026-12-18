@@ -1,6 +1,7 @@
 use super::*;
 
 mod ends;
+mod pace;
 mod repair;
 use crate::discovery::Discovery;
 use crate::{parse_program, test_server};
@@ -1235,7 +1236,8 @@ async fn a_named_holder_returns_after_the_writer_has_started_the_next_file() -> 
 
 #[tokio::test]
 async fn frontier_shares_a_site_between_wants_and_spaces_ten_fetchers() -> Result<()> {
-    let net = Network::new(None).unwrap();
+    let mut net = Network::new(None).unwrap();
+    net.protection.site_requests_per_second = 1.try_into()?;
     let lookup = MemoryLookup::new();
     let server = TestServer::start().await;
     let mut peers = Vec::new();

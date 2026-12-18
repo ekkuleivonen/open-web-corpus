@@ -90,27 +90,45 @@ impl<L: Lookup, C: AddressCheck> Fetcher<L, C> {
     }
 
     pub async fn measured(&self, url: &Url) -> (Capture, Outcome) {
+        self.request(url, false).await
+    }
+
+    pub async fn lent(&self, url: &Url) -> (Capture, Outcome) {
+        self.request(url, true).await
+    }
+
+    async fn request(&self, url: &Url, lent: bool) -> (Capture, Outcome) {
         let asked = Instant::now();
         let mut capture = Capture::new(url, request_headers());
         let Some(site) = site(url).filter(|_| refuse_url(url).is_none()) else {
             return (capture.flagged(Flag::Refused), Outcome::Strained(None));
         };
-        let slot = self.sites.slot(&site).await;
+        let slot = if lent {
+            None
+        } else {
+            Some(self.sites.slot(&site).await)
+        };
         capture.waited = asked.elapsed();
         let addresses = match self.addresses(url).await {
             Ok(addresses) => addresses,
             Err(Unreachable::Refused) => {
-                slot.unused();
+                if let Some(slot) = slot {
+                    slot.unused();
+                }
                 return (capture.flagged(Flag::Refused), Outcome::Strained(None));
             }
             Err(Unreachable::NotFound) => {
-                slot.finish(Outcome::Strained(None));
+                if let Some(slot) = slot {
+                    slot.finish(Outcome::Strained(None));
+                }
                 return (capture.flagged(Flag::NetworkError), Outcome::Strained(None));
             }
         };
         let (capture, answered_after) = self.exchange(capture, &addresses).await;
         let result = outcome(&capture, answered_after);
-        slot.finish(result);
+        if let Some(slot) = slot {
+            slot.finish(result);
+        }
         (capture, result)
     }
 

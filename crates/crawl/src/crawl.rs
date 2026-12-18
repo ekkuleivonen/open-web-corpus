@@ -553,7 +553,11 @@ impl<L: Lookup, C: AddressCheck, S: StoreLock> Worker<'_, L, C, S> {
         Option<SignedCapture>,
         owc_fetcher::rate::Outcome,
     )> {
-        let (fetched, feedback) = self.fetcher.measured(&job.address).await;
+        let (fetched, feedback) = if pattern.is_some() {
+            self.fetcher.measured(&job.address).await
+        } else {
+            self.fetcher.lent(&job.address).await
+        };
         let mut record = record_of(&fetched, &job);
         let parse_started = Instant::now();
         let Parsed::Rows(rows) = parse_page(

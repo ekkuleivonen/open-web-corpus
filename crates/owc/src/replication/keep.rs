@@ -52,6 +52,7 @@ fn the_same_board_in_any_order_names_the_same_holders_in_order() {
 
 #[derive(Default)]
 struct Piece {
+    pace: Option<Arc<owc_fetcher::rate::FrontierPace>>,
     frontier: Weak<owc_crawl::frontier::Frontier>,
     writer: Weak<EndpointId>,
     stopped: Option<u64>,
@@ -70,7 +71,6 @@ struct Pending {
 pub(super) struct Keep {
     view: watch::Sender<Board>,
     history: Mutex<VecDeque<(Instant, Board)>>,
-    pub(super) pace: owc_fetcher::rate::Sites,
     pieces: Mutex<BTreeMap<String, Piece>>,
     sealed: mpsc::UnboundedSender<String>,
     seals: Mutex<Option<mpsc::UnboundedReceiver<String>>>,
@@ -90,7 +90,6 @@ impl Keep {
         Ok(Some(Self {
             view: watch::Sender::new(Vec::new()),
             history: Mutex::default(),
-            pace: owc_fetcher::rate::Sites::new(Default::default()),
             pieces: Mutex::default(),
             sealed,
             seals: Mutex::new(Some(seals)),
@@ -111,6 +110,26 @@ impl Keep {
             .ok_or_else(|| io::Error::other(format!("no keeper for {site}")))
     }
 
+    pub(super) fn pace(
+        &self,
+        site: &str,
+        limit: std::num::NonZeroU32,
+    ) -> Arc<owc_fetcher::rate::FrontierPace> {
+        let pace = self
+            .pieces
+            .lock()
+            .unwrap()
+            .entry(site.into())
+            .or_default()
+            .pace
+            .get_or_insert_with(|| Arc::new(owc_fetcher::rate::FrontierPace::new(limit)))
+            .clone();
+        if let Some(until) = self.previous(site, true) {
+            pace.wait_until(until + Duration::from_secs(1));
+        }
+        pace
+    }
+
     pub(super) fn frontier(&self, site: &str) -> Result<Arc<owc_crawl::frontier::Frontier>> {
         let mut pieces = self.pieces.lock().unwrap();
         let piece = pieces.entry(site.into()).or_default();
@@ -125,17 +144,27 @@ impl Keep {
     fn history(&self) -> std::sync::MutexGuard<'_, VecDeque<(Instant, Board)>> {
         let mut history = self.history.lock().unwrap();
         let now = Instant::now();
-        while history.front().is_some_and(|(until, _)| *until <= now) {
+        while history
+            .front()
+            .is_some_and(|(until, _)| *until + Duration::from_secs(1) <= now)
+        {
             history.pop_front();
         }
         history
     }
 
     pub(super) fn pause(&self, site: &str) -> Option<Instant> {
+        self.previous(site, false)
+            .filter(|until| *until > Instant::now())
+    }
+
+    fn previous(&self, site: &str, require_keeper: bool) -> Option<Instant> {
         let view = self.view.borrow();
         let current = holders(&view, site);
         self.history().iter().rev().find_map(|(until, board)| {
-            (holders(board, site).first() != current.first()).then_some(*until)
+            let before = holders(board, site);
+            (before.first() != current.first() && (!require_keeper || !before.is_empty()))
+                .then_some(*until)
         })
     }
 

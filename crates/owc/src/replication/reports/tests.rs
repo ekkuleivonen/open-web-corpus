@@ -474,6 +474,22 @@ async fn a_blocked_report_request_cannot_block_a_removal_on_the_same_pool() -> R
 }
 
 #[tokio::test]
+async fn frontier_pace_is_shared_through_the_network_invitation() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut network = Network::new(None).unwrap();
+    assert_eq!(network.protection.site_requests_per_second.get(), 100);
+    let settings = serde_json::to_value(network.protection)?;
+    assert!(settings.get("site_requests_per_second").is_none());
+    let original = network.membership_key();
+    network.protection.site_requests_per_second = 10.try_into()?;
+    assert_ne!(network.membership_key(), original);
+    let local = peer(dir.path(), network).await;
+    let joined = Network::join(&local.invite()).unwrap();
+    assert_eq!(joined.network.protection.site_requests_per_second.get(), 10);
+    Ok(())
+}
+
+#[tokio::test]
 async fn short_stay_up_time_sets_both_the_repeat_and_expiry() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut network = Network::new(None).unwrap();
