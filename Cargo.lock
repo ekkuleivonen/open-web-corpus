@@ -4176,6 +4176,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "owc-host-metrics"
+version = "0.1.0"
+dependencies = [
+ "maxminddb",
+ "netdev",
+ "reqwest",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sysinfo",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "owc-keys"
 version = "0.1.0"
 dependencies = [
