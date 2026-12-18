@@ -741,6 +741,7 @@ Changing which settings exist, or what one of them means, is a change to the pro
 | Holders are added after a site has been too busy for | 1 hour | 12 |
 | Holders added at a time | 1 | 12 |
 | An extra holder lets go after the site has been quiet for | 3 days | 12 |
+| Most requests a second to one site, from the whole network | 100 | 16 |
 
 ### Still to decide
 
@@ -909,9 +910,11 @@ Settled on 17 December 2026 from a study of how established crawlers split and p
 - **The keeper is the first holder in the site’s ranking.** It already writes for the site, so no capture travels an extra step. A keeper ranked by bandwidth and CPU, as section 15 has it, comes when a measurement asks for it.
 - **One queue for a site, shared by every want.** It is an SQLite file on the keeper, as `main` keeps one for each crawl today. An address wanted by two wants is fetched once.
 - **A fetcher borrows one address at a time,** and returns the signed capture and the links it found. An address is lent for two minutes, as on `main`.
-- **One request to a site at a time, at least a second apart,** with the backing off that `main` already does when a site slows down or says to wait. On `main` every fetching peer keeps that gap by itself, so ten peers put ten times the load on a site.
+- **A site gets at most a set number of requests a second from the whole network.** The number is a network setting, and its default is 100. The limit is counted at the site and not at the keeper, because requests travel for different lengths of time and can bunch up on arrival. So a site has that many places. A request takes one when its address is lent, and gives it back a second after its answer has come back. Starts are spread evenly as well. The backing off that `main` already does when a site slows down or says to wait stays, so a site that cannot take that pace is slowed down for. The first form of the frontier sent one request at a time, a second apart, and was ten times slower than `main` on one big site for that reason alone. On `main` every fetching peer keeps its own gap, so the load on a site grows with the number of peers.
 - **A link to another site is handed over with one credit from the want’s budget, and goes one step.** Budget is taken off before it is handed over, so it is never spent twice.
 - **A peer lends addresses for a site only if it has been that site’s keeper, by its own board, for the whole of the last two minutes.** Two minutes is how long an address is lent, so anything the last keeper lent out has come back or run out by then. A keeper that stays keeper is not delayed when other peers join or leave. A peer that has just started waits two minutes before lending for any site.
+
+- **A peer has at most four connection attempts outstanding, and at most one to any one peer.** The rest wait in turn, and waiting does not use up a deadline. Without this, asking for 1,000 sites at once swamped the asking peer’s own connections. A want that cannot be registered is reported when that happens.
 
 Left for later: freshness, a standby that follows the keeper’s queue, a log of wants, a pace for each host inside a site, and robots rules. `main` does not read robots rules today, so the first build is run against test sites only.
 
@@ -933,7 +936,7 @@ Left for later: freshness, a standby that follows the keeper’s queue, a log of
 
 - Whether robots rules are read, and with which library.
 - How a want’s budget is shared between sites.
-- Where a site’s pace comes from: a cautious default, what the site itself says, and a ceiling as a network setting.
+- Whether a site’s pace also follows what the site itself says, such as its robots rules.
 - Whether the pace is for a site or for each host inside it.
 - Whether a small lasting log of wants is kept, so that "why did OWC fetch my site?" has an answer.
 - When the link between a capture and a crawl is removed from the tables.
