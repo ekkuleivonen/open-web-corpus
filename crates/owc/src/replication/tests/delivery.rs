@@ -518,13 +518,16 @@ async fn frontier_shares_a_site_between_wants_and_spaces_ten_fetchers() -> Resul
     }
     let dispatcher = &peers[0].service;
     let url = format!("http://big.test:{}/", server.main);
-    let refused = protocol::FrontierRequest::Borrow(Box::new(owc_crawl::work::Job {
-        address: url.parse()?,
-        linked: url.parse()?,
-        crawl: String::new(),
-        follows: None,
-        attempt: 1,
-    }));
+    let refused = protocol::FrontierRequest::Borrow(
+        Box::new(owc_crawl::work::Job {
+            address: url.parse()?,
+            linked: url.parse()?,
+            crawl: String::new(),
+            follows: None,
+            attempt: 1,
+        }),
+        1,
+    );
     let (_conn, mut rx) = peers[1]
         .service
         .frontier_request(peers[2].id().into(), refused)

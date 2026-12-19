@@ -250,11 +250,12 @@ impl CrawlStore {
         &self,
         fetcher: &Fetcher<L, C>,
         job: Job,
+        clock: owc_fetcher::fetch::CaptureClock,
         logs: &Logs,
     ) -> Result<(ResultPage, SignedCapture, owc_fetcher::rate::Outcome)> {
         ensure!(normal_form(&job.linked) == job.address);
         let site = site(&job.address).context("no site")?;
-        let (fetched, feedback) = fetcher.lent(&job.address).await;
+        let (fetched, feedback) = fetcher.lent(&job.address, clock).await;
         let mut record = record_of(&fetched, &job);
         let parse_started = Instant::now();
         let Parsed::Rows(rows) = parse_page(

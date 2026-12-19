@@ -18,6 +18,7 @@ pub(super) trait Helper: Send + Sync {
         &'a self,
         store: &'a CrawlStore,
         job: Job,
+        clock: owc_fetcher::fetch::CaptureClock,
     ) -> Pending<'a, Result<super::dispatcher::Visit>>;
 }
 
@@ -40,8 +41,9 @@ impl<L: Lookup, C: AddressCheck> Helper for Local<L, C> {
         &'a self,
         store: &'a CrawlStore,
         job: Job,
+        clock: owc_fetcher::fetch::CaptureClock,
     ) -> Pending<'a, Result<super::dispatcher::Visit>> {
-        Box::pin(store.borrow(&self.fetcher, job, &self.logs))
+        Box::pin(store.borrow(&self.fetcher, job, clock, &self.logs))
     }
 }
 

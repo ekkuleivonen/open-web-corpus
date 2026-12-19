@@ -38,7 +38,9 @@ async fn frontier_limits_bunched_arrivals_in_every_sliding_second() -> Result<()
                     if i < (n / 4).max(1) {
                         sleep(Duration::from_millis(400)).await;
                     }
-                    let (capture, outcome) = fetcher.lent(url).await;
+                    let (capture, outcome) = fetcher
+                        .lent(url, owc_fetcher::fetch::CaptureClock::Local)
+                        .await;
                     assert!(capture.http_status.is_some());
                     place.finish(outcome);
                 }
@@ -66,7 +68,9 @@ async fn frontier_retry_after_delays_one_site_but_not_another() -> Result<()> {
         let fetcher = &fetcher;
         async move {
             let place = pace.start().await;
-            let (capture, outcome) = fetcher.lent(&url).await;
+            let (capture, outcome) = fetcher
+                .lent(&url, owc_fetcher::fetch::CaptureClock::Local)
+                .await;
             place.finish(outcome);
             capture.http_status
         }
@@ -204,4 +208,59 @@ async fn a_lost_loan_is_fetched_by_the_dispatcher_and_a_late_reply_is_not_read()
         _ = service.run() => unreachable!(),
         result = timeout(Duration::from_secs(60), work) => result?,
     }
+}
+
+#[tokio::test]
+async fn the_dispatcher_dates_loans_and_rejects_dates_outside_them() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let server = TestServer::start().await;
+    let dispatcher = Peer::new(&net, &lookup).await;
+    let board = [dispatcher.id()];
+    let fetcher = with_board(Peer::new(&net, &lookup).await, &board, &net, &lookup).await?;
+    let dispatcher = with_board(dispatcher, &board, &net, &lookup).await?;
+    let _remote = fetcher.attach()?;
+    assert!(
+        fetcher
+            .service
+            .capacity
+            .set(Capacity::controlled(8000, 4 << 30))
+            .is_ok()
+    );
+    fetcher
+        .service
+        .enable_crawling(Arc::new(server.fetcher()), Default::default());
+    let url = server.url("status.test/");
+    let job = owc_crawl::work::Job {
+        address: url.clone(),
+        linked: url,
+        crawl: String::new(),
+        follows: None,
+        attempt: 1,
+    };
+    for (sent, earliest) in [
+        (1_000_000_000i64, 1_000_000_000i64),
+        (1_000_000_000, 60_000_000_000),
+        (i64::MAX - 60_000_000_000, 1),
+    ] {
+        let started = Instant::now();
+        let request = protocol::FrontierRequest::Borrow(Box::new(job.clone()), sent);
+        let (_conn, mut rx) = dispatcher
+            .service
+            .frontier_request(fetcher.id().into(), request)
+            .await?;
+        let result = Replication::loan_reply(&mut rx, fetcher.id(), earliest).await;
+        if sent == earliest {
+            let (page, signed, _) = result?.unwrap();
+            let observed = signed.record().observed_at;
+            assert!(
+                (sent..=sent + started.elapsed().as_nanos() as i64).contains(&observed),
+                "{observed}"
+            );
+            assert_eq!(page.capture.observed_at_millis, observed as u64 / 1_000_000);
+        } else {
+            assert!(result.is_err());
+        }
+    }
+    Ok(())
 }
