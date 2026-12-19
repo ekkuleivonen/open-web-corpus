@@ -4,7 +4,7 @@ use minicbor::data::Type;
 use minicbor::encode::Write;
 use minicbor::{Decode, Decoder, Encode, Encoder, decode, encode};
 
-pub const PROTOCOL_VERSION: u32 = 18;
+pub const PROTOCOL_VERSION: u32 = 19;
 
 pub const COMMAND_STATUS: u32 = 1;
 pub const COMMAND_CRAWL: u32 = 2;
@@ -368,7 +368,7 @@ pub enum QueryStatus {
         #[n(2)]
         captures: CaptureCoverage,
         #[n(3)]
-        agreed_seconds_ago: Option<u64>,
+        holders: std::collections::BTreeMap<String, String>,
         #[n(4)]
         expected: u64,
     },
@@ -383,7 +383,7 @@ impl fmt::Display for QueryStatus {
                 answered,
                 missing,
                 captures,
-                agreed_seconds_ago,
+                holders,
                 expected,
             } => {
                 write!(f, "{answered} of {expected} peers answered. ")?;
@@ -395,8 +395,8 @@ impl fmt::Display for QueryStatus {
                 } else {
                     captures.fmt(f)?;
                 }
-                if let Some(seconds) = agreed_seconds_ago {
-                    write!(f, " Last matched a fellow holder up to {seconds} s ago.")?;
+                for (site, id) in holders {
+                    write!(f, " Holder for {site}: {id}.")?;
                 }
                 Ok(())
             }

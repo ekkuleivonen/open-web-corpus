@@ -724,7 +724,7 @@ class WorldTest(unittest.TestCase):
             try:
                 answer = self.world.owc(peer, "sql", query)
             except CommandFailed as error:
-                missing = re.fullmatch(r"owc: 0 of 1 peers answered; no ready holder for ([^,\s]+)\n?", error.output)
+                missing = re.fullmatch(r"owc: 0 of 1 peers answered; no holder could be read for ([^,\s]+)\n?", error.output)
                 if not missing or f"site='{missing[1]}'" not in query or time.monotonic() >= deadline:
                     raise
             else:
