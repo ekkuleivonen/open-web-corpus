@@ -20,6 +20,8 @@
 
 **Holder** — A peer that the ranking names to keep a piece. A holder keeps the piece’s captures, builds its tables and answers questions about it. The piece is a whole site.
 
+**Feed** — One stream between two holders for all the sites they share. It carries changes to open files, seals and confirmations. A site stays on the feed while a file is open or a want is unfinished.
+
 **Frontier** — The addresses the network still means to fetch. It covers the whole network and is kept site by site, each site’s part by that site’s dispatcher. It is working memory, not a record. The queue is lost if the dispatcher stops.
 
 **Want** — A named request to the frontier. The dispatcher saves its name, pattern, starting address, page limit and start time in the site’s file before lending the first address. Any peer can register one or look it up by the printed `site/name`. Choosing how deep to follow links or how fresh the pages must be is not built yet.

@@ -1,0 +1,693 @@
+use super::*;
+use crate::replication::Ordering;
+use iroh::endpoint::RecvStream;
+use serde::{Deserialize, Serialize};
+use std::{collections::VecDeque, sync::atomic::AtomicBool};
+use tokio::{
+    io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt},
+    sync::Notify,
+};
+
+const CHUNK: usize = 256 << 10;
+const TRANSFERS: usize = 8;
+const HEADER: usize = 2048;
+
+pub(super) struct Feed {
+    id: EndpointId,
+    announcements: Arc<Announcements>,
+    active: AtomicBool,
+    sites: Mutex<Sites>,
+    ready: Notify,
+}
+
+#[derive(Default)]
+struct Sites {
+    queue: VecDeque<String>,
+    attached: BTreeMap<String, State>,
+}
+
+#[derive(Default)]
+enum State {
+    #[default]
+    Idle,
+    Queued,
+    Sending,
+    Changed,
+}
+
+struct Cursor {
+    sealed: usize,
+    open: Option<ArchiveFile>,
+}
+
+impl Drop for Feed {
+    fn drop(&mut self) {
+        for (site, state) in &self.sites.get_mut().unwrap().attached {
+            if !matches!(state, State::Idle) {
+                self.announcements.announce(site, true, Some(self.id));
+            }
+        }
+    }
+}
+
+impl Feed {
+    fn new(id: EndpointId, keep: &Keep) -> Arc<Self> {
+        Arc::new(Self {
+            id,
+            announcements: keep.announcements.clone(),
+            active: AtomicBool::default(),
+            sites: Mutex::default(),
+            ready: Notify::new(),
+        })
+    }
+
+    fn queue(&self, site: &str, live: bool) -> bool {
+        let mut sites = self.sites.lock().unwrap();
+        if !live && !sites.attached.contains_key(site) {
+            return false;
+        }
+        let state = sites.attached.entry(site.to_owned()).or_default();
+        match state {
+            State::Idle => {
+                *state = State::Queued;
+                sites.queue.push_back(site.to_owned());
+                self.ready.notify_one();
+            }
+            State::Sending => *state = State::Changed,
+            _ => (),
+        }
+        true
+    }
+}
+
+impl Keep {
+    pub(super) async fn queue_site(&self, id: EndpointId, site: &str, live: bool) -> bool {
+        let feed = {
+            let mut links = self.links.lock().unwrap();
+            if let Some(feed) = links.get(&id).and_then(Weak::upgrade) {
+                return feed.queue(site, live);
+            }
+            if !live {
+                return false;
+            }
+            links.retain(|_, link| link.strong_count() != 0);
+            let feed = Feed::new(id, self);
+            feed.queue(site, true);
+            links.insert(id, Arc::downgrade(&feed));
+            feed
+        };
+        let _ = self.dial.send((id, feed)).await;
+        true
+    }
+
+    pub(in crate::replication) async fn dial_feeds(&self, peer: &Replication) {
+        let mut openings = self.openings.lock().unwrap().take().unwrap();
+        let mut active = stream::FuturesUnordered::new();
+        loop {
+            tokio::select! {
+                Some((id, feed)) = openings.recv() => active.push(async move {
+                    if feed.active.load(Ordering::Acquire) {
+                        return Ok(());
+                    }
+                    let (conn, tx, mut rx) = peer.open_session(peer.address(id).await, &Session::Feed).await?;
+                    let mut ready = [0];
+                    timeout(HANDSHAKE, rx.read_exact(&mut ready)).await??;
+                    ensure!(ready == [1] && !feed.active.swap(true, Ordering::AcqRel));
+                    peer.run_feed(conn, tx, rx, feed).await
+                }),
+                Some(_) = active.next() => (),
+            }
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+enum Frame {
+    Site(String, Option<u64>, Hash),
+    Data(String, ArchiveFile, u64, bool),
+    Reply(Reply),
+}
+
+#[derive(Serialize, Deserialize)]
+enum Reply {
+    Ready(Option<ArchiveFile>),
+    Seal,
+    More,
+    Saved(ArchiveFile),
+    Refused,
+}
+
+struct Turn {
+    send: mpsc::Sender<(Frame, Vec<u8>)>,
+    replies: mpsc::Receiver<Reply>,
+}
+
+type Turns = tokio::sync::Mutex<Turn>;
+
+async fn exchange(turns: &Turns, frame: Frame, bytes: Vec<u8>) -> Result<Reply> {
+    let mut turn = turns.lock().await;
+    turn.send
+        .send((frame, bytes))
+        .await
+        .map_err(|_| anyhow::anyhow!("feed closed"))?;
+    turn.replies.recv().await.context("feed closed")
+}
+
+impl Replication {
+    pub(in crate::replication) async fn accept_feed(
+        &self,
+        conn: Connection,
+        mut tx: SendStream,
+        rx: RecvStream,
+    ) -> Result<()> {
+        let id = conn.remote_id();
+        let feed = {
+            let mut links = self.keep.links.lock().unwrap();
+            links.retain(|_, link| link.strong_count() != 0);
+            let feed = if let Some(feed) = links.get(&id).and_then(Weak::upgrade) {
+                ensure!(id < self.endpoint.id());
+                feed
+            } else {
+                ensure!(
+                    self.keep
+                        .view
+                        .borrow()
+                        .iter()
+                        .any(|p| p.id == id.to_string())
+                );
+                let feed = Feed::new(id, &self.keep);
+                links.insert(id, Arc::downgrade(&feed));
+                feed
+            };
+            ensure!(!feed.active.swap(true, Ordering::AcqRel));
+            feed
+        };
+        #[cfg(test)]
+        self.keep.feeds.fetch_add(1, Ordering::Relaxed);
+        tx.write_all(&[1]).await?;
+        self.run_feed(conn, tx, rx, feed).await
+    }
+
+    async fn run_feed(
+        &self,
+        conn: Connection,
+        mut tx: SendStream,
+        mut rx: RecvStream,
+        feed: Arc<Feed>,
+    ) -> Result<()> {
+        let id = conn.remote_id();
+        let (send, mut outgoing) = mpsc::channel::<(Frame, Vec<u8>)>(1);
+        let (reply, replies) = mpsc::channel(1);
+        let turns = Turns::new(Turn {
+            send: send.clone(),
+            replies,
+        });
+        let write = async {
+            while let Some((frame, bytes)) = outgoing.recv().await {
+                let header = serde_json::to_vec(&frame)?;
+                ensure!(header.len() <= HEADER);
+                tx.write_all(&(header.len() as u16).to_le_bytes()).await?;
+                tx.write_all(&header).await?;
+                tx.write_all(&bytes).await?;
+            }
+            Ok::<_, anyhow::Error>(())
+        };
+        let read = async {
+            let mut partial = BTreeMap::new();
+            loop {
+                let mut length = [0; 2];
+                rx.read_exact(&mut length).await?;
+                let length = u16::from_le_bytes(length) as usize;
+                ensure!(length <= HEADER && !self.fleets.removed(id));
+                let mut header = vec![0; length];
+                rx.read_exact(&mut header).await?;
+                let result = match serde_json::from_slice(&header)? {
+                    Frame::Reply(answer) => {
+                        reply
+                            .try_send(answer)
+                            .map_err(|_| anyhow::anyhow!("unexpected feed reply"))?;
+                        continue;
+                    }
+                    Frame::Site(site, file, hash) => {
+                        self.attach_site(id, site, file, Some(hash)).await
+                    }
+                    Frame::Data(site, file, offset, sealed) => {
+                        ensure!(
+                            offset <= file.end
+                                && (1..=MAX_FILE).contains(&file.end)
+                                && file.id <= i64::MAX as u64
+                        );
+                        let mut bytes = vec![0; CHUNK.min((file.end - offset) as usize)];
+                        rx.read_exact(&mut bytes).await?;
+                        let result = self
+                            .receive_chunk(
+                                id,
+                                &site,
+                                Chunk {
+                                    file,
+                                    offset,
+                                    sealed,
+                                    bytes,
+                                },
+                                &mut partial,
+                            )
+                            .await;
+                        if result.is_err() {
+                            partial.remove(&site);
+                        }
+                        result
+                    }
+                };
+                send.send((Frame::Reply(result.unwrap_or(Reply::Refused)), Vec::new()))
+                    .await
+                    .map_err(|_| anyhow::anyhow!("feed closed"))?;
+            }
+        };
+        tokio::select! {
+            result = write => result,
+            result = read => result,
+            result = self.send_sites(id, &feed, &turns) => result,
+            _ = conn.closed() => Ok(()),
+        }
+    }
+
+    async fn send_sites(&self, id: EndpointId, feed: &Feed, turns: &Turns) -> Result<()> {
+        let mut cursors = BTreeMap::new();
+        let mut active = stream::FuturesUnordered::new();
+        let mut view = self.keep.view.subscribe();
+        loop {
+            while active.len() < TRANSFERS {
+                let site = {
+                    let mut sites = feed.sites.lock().unwrap();
+                    let Some(site) = sites.queue.pop_front() else {
+                        break;
+                    };
+                    let Some(state) = sites.attached.get_mut(&site) else {
+                        continue;
+                    };
+                    *state = State::Sending;
+                    site
+                };
+                let cursor = cursors.remove(&site);
+                active.push(async move {
+                    let result = self.send_site(id, &site, cursor, turns).await;
+                    (site, result)
+                });
+            }
+            tokio::select! {
+                _ = feed.ready.notified(), if active.len() < TRANSFERS => (),
+                Ok(()) = view.changed() => {
+                    ensure!(view.borrow().iter().any(|p| p.id == id.to_string()));
+                    let mut sites = feed.sites.lock().unwrap();
+                    sites.attached.retain(|name, state| !matches!(state, State::Idle) || self.sends_to(id, name));
+                    cursors.retain(|name, _| sites.attached.contains_key(name));
+                }
+                Some((site, result)) = active.next() => {
+                    let mut sites = feed.sites.lock().unwrap();
+                    let state = sites.attached.get_mut(&site).unwrap();
+                    let changed = matches!(state, State::Changed);
+                    if let Ok(Some(cursor)) = result {
+                        cursors.insert(site.clone(), cursor);
+                    } else if result.is_err() {
+                        self.keep.announcements.announce(&site, true, Some(id));
+                    }
+                    if changed {
+                        *state = State::Queued;
+                        sites.queue.push_back(site);
+                    } else if cursors.contains_key(&site) {
+                        *state = State::Idle;
+                    } else {
+                        sites.attached.remove(&site);
+                    }
+                }
+            }
+        }
+    }
+
+    fn sends_to(&self, id: EndpointId, site: &str) -> bool {
+        downstream(&self.keep.holders(site), self.endpoint.id(), id)
+            && !self.fleets.removed(id)
+            && self.may_share()
+    }
+
+    async fn send_site(
+        &self,
+        id: EndpointId,
+        site: &str,
+        cursor: Option<Cursor>,
+        turns: &Turns,
+    ) -> Result<Option<Cursor>> {
+        ensure!(self.sends_to(id, site));
+        let writer = self.archive_writer()?;
+        let name = site.to_owned();
+        let mut previous = cursor.as_ref().and_then(|c| c.open);
+        let first = cursor.is_none();
+        let count = cursor.map_or(0, |c| c.sealed);
+        let (open, seal, hash, sealed, unfinished) = blocking(move || {
+            writer.with_store(|s| {
+                let open = s.open_bytes(&name)?;
+                let (seal, hash, sealed) = if first
+                    || previous.map(|f| f.id) != open.as_ref().map(|(f, _)| f.id)
+                    || open.is_none()
+                {
+                    let files = s.sealed_archives(&name)?;
+                    let seal =
+                        previous.and_then(|old| files.iter().find(|f| f.id == old.id).copied());
+                    (seal, inventory(&files), files.len())
+                } else {
+                    (None, inventory(&[]), count)
+                };
+                let unfinished =
+                    open.is_none() && s.wants(&name)?.iter().any(|(_, end)| end.is_none());
+                Ok::<_, io::Error>((open, seal, hash, sealed, unfinished))
+            })
+        })
+        .await??;
+        let current = open.as_ref().map(|(f, _)| f.id);
+        if first && current.is_none() && !unfinished {
+            self.keep.offer_sealed(self, id, site).await?;
+            return Ok(None);
+        }
+        if first {
+            match exchange(turns, Frame::Site(site.into(), current, hash), Vec::new()).await? {
+                Reply::Ready(file) => previous = file,
+                Reply::Seal => {
+                    self.seal_for_holder(site, id, current).await?;
+                    return Ok(None);
+                }
+                _ => anyhow::bail!("holder refused site"),
+            }
+        }
+        if let Some(old) = previous.filter(|f| Some(f.id) != current) {
+            let file = seal.context("missing seal")?;
+            let input = tokio::fs::File::open(segment(file).path(&self.dir)).await?;
+            self.send_file(
+                id,
+                site,
+                Transfer {
+                    file,
+                    input,
+                    start: old.end,
+                    sealed: true,
+                },
+                turns,
+            )
+            .await?;
+            previous = None;
+        }
+        if !first && sealed > count + usize::from(seal.is_some()) {
+            self.keep.offer_sealed(self, id, site).await?;
+        }
+        if let Some((file, input)) = open {
+            let start = previous.map_or(0, |f| f.end);
+            if previous != Some(file)
+                && !self
+                    .send_file(
+                        id,
+                        site,
+                        Transfer {
+                            file,
+                            input: tokio::fs::File::from_std(input),
+                            start,
+                            sealed: false,
+                        },
+                        turns,
+                    )
+                    .await?
+            {
+                return Ok(None);
+            }
+            Ok(Some(Cursor {
+                open: Some(file),
+                sealed,
+            }))
+        } else {
+            Ok(unfinished.then_some(Cursor { open: None, sealed }))
+        }
+    }
+
+    async fn seal_for_holder(
+        &self,
+        site: &str,
+        id: EndpointId,
+        current: Option<u64>,
+    ) -> Result<()> {
+        let writer = self.archive_writer()?;
+        let name = site.to_owned();
+        let view = self.keep.view.subscribe();
+        let own = self.endpoint.id();
+        blocking(move || {
+            let board = view.borrow();
+            ensure!(holders(&board, &name).first() == Some(&own));
+            writer.with_store(|s| {
+                if !s.following(&name) && s.open_archive(&name).map(|f| f.id) == current {
+                    s.seal_site(&name)?;
+                }
+                Ok::<_, anyhow::Error>(())
+            })
+        })
+        .await??;
+        self.keep.changed(site);
+        self.keep.offer_sealed(self, id, site).await?;
+        Ok(())
+    }
+
+    async fn send_file(
+        &self,
+        id: EndpointId,
+        site: &str,
+        transfer: Transfer,
+        turns: &Turns,
+    ) -> Result<bool> {
+        let Transfer {
+            file,
+            mut input,
+            start,
+            sealed,
+        } = transfer;
+        ensure!(start <= file.end);
+        input.seek(io::SeekFrom::Start(start)).await?;
+        let mut offset = start;
+        loop {
+            ensure!(self.sends_to(id, site));
+            let mut bytes = vec![0; CHUNK.min((file.end - offset) as usize)];
+            input.read_exact(&mut bytes).await?;
+            let frame = Frame::Data(site.into(), file, offset, sealed);
+            offset += bytes.len() as u64;
+            let reply = exchange(turns, frame, bytes).await?;
+            if matches!(reply, Reply::Seal) && !sealed {
+                self.seal_for_holder(site, id, Some(file.id)).await?;
+                return Ok(false);
+            }
+            if offset == file.end {
+                ensure!(matches!(reply, Reply::Saved(saved) if saved == file));
+                self.keep.saved(site, self.endpoint.id(), id, file);
+                return Ok(true);
+            }
+            ensure!(matches!(reply, Reply::More));
+        }
+    }
+}
+
+struct Transfer {
+    file: ArchiveFile,
+    input: tokio::fs::File,
+    start: u64,
+    sealed: bool,
+}
+
+struct Chunk {
+    file: ArchiveFile,
+    offset: u64,
+    sealed: bool,
+    bytes: Vec<u8>,
+}
+
+struct Partial {
+    file: ArchiveFile,
+    start: u64,
+    offset: u64,
+    sealed: bool,
+    temp: tokio::fs::File,
+    space: Reservation,
+}
+
+impl Replication {
+    fn receives_from(&self, id: EndpointId, site: &str) -> bool {
+        let ranks = self.keep.holders(site);
+        downstream(&ranks, id, self.endpoint.id())
+            && self.fleets.fleet_id(id).is_some()
+            && !self.fleets.removed(id)
+    }
+
+    async fn attach_site(
+        &self,
+        id: EndpointId,
+        site: String,
+        file: Option<u64>,
+        hash: Option<Hash>,
+    ) -> Result<Reply> {
+        #[cfg(test)]
+        self.keep.offers.fetch_add(1, Ordering::Relaxed);
+        if !self.receives_from(id, &site) && self.network_view().catching_up {
+            let mut view = self.keep.view.subscribe();
+            drop(
+                timeout(
+                    HANDSHAKE,
+                    view.wait_for(|board| {
+                        downstream(&holders(board, &site), id, self.endpoint.id())
+                    }),
+                )
+                .await??,
+            );
+        }
+        ensure!(self.receives_from(id, &site));
+        let writer = self.archive_writer()?;
+        let name = site.clone();
+        let (previous, known) = blocking(move || {
+            writer.with_store(|s| {
+                Ok::<_, io::Error>((s.open_archive(&name), inventory(&s.sealed_archives(&name)?)))
+            })
+        })
+        .await??;
+        if previous.is_some_and(|f| Some(f.id) != file) {
+            let _ = self.follow(&site, id, true).await;
+            let writer = self.archive_writer()?;
+            let name = site.clone();
+            let view = self.keep.view.subscribe();
+            let own = self.endpoint.id();
+            blocking(move || {
+                let board = view.borrow();
+                let ranks = holders(&board, &name);
+                ensure!(downstream(&ranks, id, own));
+                writer.with_store(|s| {
+                    if s.open_archive(&name) == previous {
+                        s.seal_site(&name)?;
+                    }
+                    Ok::<_, anyhow::Error>(())
+                })
+            })
+            .await??;
+            self.keep.changed(&site);
+        } else if hash == Some(known) {
+            self.keep.compared(&site, id);
+        }
+        if hash.is_some_and(|h| h != known)
+            && previous.is_none_or(|f| Some(f.id) != file)
+            && !self.follow(&site, id, false).await?
+        {
+            let _ = self.keep.offer_sealed(self, id, &site).await;
+        }
+        let writer = self.archive_writer()?;
+        blocking(move || {
+            writer.with_store(|s| {
+                if s.sealed_archives(&site)?.iter().any(|f| Some(f.id) == file) {
+                    return Ok(Reply::Seal);
+                }
+                Ok(Reply::Ready(s.open_archive(&site)))
+            })
+        })
+        .await?
+    }
+
+    async fn receive_chunk(
+        &self,
+        id: EndpointId,
+        site: &str,
+        chunk: Chunk,
+        partial: &mut BTreeMap<String, Partial>,
+    ) -> Result<Reply> {
+        ensure!(self.receives_from(id, site));
+        let Chunk {
+            file,
+            offset,
+            sealed,
+            mut bytes,
+        } = chunk;
+        let end = offset + bytes.len() as u64;
+        if offset != 0
+            && !partial.contains_key(site)
+            && !self.archive_writer()?.with_store(|s| {
+                s.open_archive(site)
+                    .is_some_and(|f| f.id == file.id && f.end == offset)
+            })
+        {
+            return self.attach_site(id, site.into(), Some(file.id), None).await;
+        }
+        let (offset, space, mut staged) = if let Some(mut part) = partial.remove(site) {
+            ensure!(part.file == file && part.offset == offset && part.sealed == sealed);
+            part.temp.write_all(&bytes).await?;
+            if end < file.end {
+                part.offset = end;
+                partial.insert(site.into(), part);
+                return Ok(Reply::More);
+            }
+            (part.start, part.space, Some(part.temp))
+        } else {
+            let length = file.end - offset;
+            let needed =
+                length * if end < file.end { 2 } else { 1 } + owc_store::fingerprint::INPUT_BYTES;
+            ensure!(self.admits(needed));
+            let space = self.reserve(needed)?;
+            if end < file.end {
+                ensure!(partial.len() < TRANSFERS);
+                let mut temp = tokio::fs::File::from_std(tempfile::tempfile_in(&self.dir)?);
+                temp.write_all(&bytes).await?;
+                partial.insert(
+                    site.into(),
+                    Partial {
+                        file,
+                        start: offset,
+                        offset: end,
+                        sealed,
+                        temp,
+                        space,
+                    },
+                );
+                return Ok(Reply::More);
+            }
+            (offset, space, None)
+        };
+        let length = file.end - offset;
+        let permit = self
+            .live_bytes
+            .clone()
+            .acquire_many_owned(length.min(crate::replication::LIVE_BYTES as u64) as u32)
+            .await?;
+        if let Some(input) = staged.as_mut() {
+            input.seek(io::SeekFrom::Start(0)).await?;
+            bytes.resize(length as usize, 0);
+            input.read_exact(&mut bytes).await?;
+        }
+        drop(staged);
+        ensure!(space.fits_capture(&self.dir) && !self.fleets.removed(id));
+        let writer = self.archive_writer()?;
+        let view = self.keep.view.subscribe();
+        let own = self.endpoint.id();
+        let name = site.to_owned();
+        blocking(move || {
+            let _permit = permit;
+            let board = view.borrow();
+            let ranks = holders(&board, &name);
+            ensure!(downstream(&ranks, id, own));
+            writer.with_store(|s| {
+                if !bytes.is_empty() {
+                    s.follow(&name, file, offset, &bytes)?;
+                }
+                ensure!(s.open_archive(&name) == Some(file) && s.following(&name));
+                if sealed {
+                    s.seal_followed(&name, file)?;
+                }
+                Ok::<_, anyhow::Error>(())
+            })
+        })
+        .await??;
+        space.commit(file.end - offset);
+        if sealed {
+            self.keep.changed(site);
+        } else {
+            self.keep.written(site);
+        }
+        Ok(Reply::Saved(file))
+    }
+}
