@@ -1,6 +1,6 @@
 # Working on Open Web Corpus
 
-Read [Contributing](CONTRIBUTING.md) and the [list of things people want to do](docs/overview.md). Work on one user outcome at a time. The same process applies to working features and new ones, on one computer or many.
+Read [Contributing](CONTRIBUTING.md), the [principles](docs/principles.md) and the [list of things people want to do](docs/overview.md). Work on one user outcome at a time. The same process applies to working features and new ones, on one computer or many.
 
 Always use the terms and meanings in the [glossary](docs/glossary.md) everywhere, including code identifiers, tests, SQL, user interfaces, documentation, issues and discussions. If you need to decide what to call a concept, add the term and its definition to the glossary before using it anywhere else.
 
@@ -35,8 +35,6 @@ After a merge, update `main` and remove the merged local branch and any worktree
 
 For anything built on the [ranking design](docs/design/ranking.md):
 
-- Where data is kept and where it is looked for come from the ranking and nothing else. Don’t pick, drop or reorder the peers it names anywhere outside it.
-- If a decision needs a fact the ranking doesn’t have, put the fact on the board and the rule in the ranking. If the ranking can’t work it out from the board, don’t build it.
-- A failure goes to the next in line. When a peer the ranking names is busy, can’t be reached, is full or has stopped while data is being moved or read, the next peer the ranking names takes its place for that one piece of work: that delivery, that question, or dispatching that site. It replaces the failed peer in nothing else. That is the one exception. When something can fail, try this answer before any other.
+- Follow the three [principles](docs/principles.md). They come before everything else, and when something is open or can fail, try them first.
 - Code that already departs from this is [listed in the design](docs/design/ranking.md#where-the-program-does-not-follow-the-ranking-yet) as a fault. Don’t copy it and don’t add to it.
 - Once the ranking branch has landed, most work is on the board and the ranking. Anything else is the exception, so say why before starting.
