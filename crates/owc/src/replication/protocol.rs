@@ -35,7 +35,6 @@ pub(super) enum FrontierRequest {
 
 #[derive(Serialize, Deserialize)]
 pub(super) enum Session {
-    End(String, u64, u64, bool),
     #[serde(skip)]
     Feed,
     Follow(String, super::Hash, Option<owc_store::ArchiveFile>),
@@ -49,7 +48,6 @@ pub(super) enum Request {
     Frontier(Box<FrontierRequest>),
     FindWant(String, String),
     CanAnswer(Vec<String>),
-    Length(String, u64),
     AdmitGossip,
     ConfirmGossip([u8; 16], [u8; 32]),
     BoardDigest(Option<u64>),
@@ -63,7 +61,6 @@ pub(super) enum Request {
 pub(super) enum Reply {
     Want(owc_store::SavedWant, Option<owc_store::EndNote>),
     Available(usize, Vec<String>),
-    Length(u64),
     Answering(super::sql::Progress),
     GossipApproval([u8; 16]),
     BoardDigest(String, Option<Vec<u8>>),
@@ -317,7 +314,7 @@ impl Replication {
     ) -> Result<Reply> {
         let id = peer.id;
         ensure!(!self.fleets.removed(id), "removed peer ID");
-        if matches!(request, Request::CanAnswer(_) | Request::Length(..)) {
+        if matches!(request, Request::CanAnswer(_)) {
             ensure!(self.same_version(id), "peer on another version");
         }
         let fleet = matches!(
@@ -334,7 +331,6 @@ impl Replication {
             || matches!(
                 request,
                 Request::FindWant(..)
-                    | Request::Length(..)
                     | Request::CanAnswer(_)
                     | Request::AdmitGossip
                     | Request::ConfirmGossip(..)
@@ -473,10 +469,7 @@ impl Replication {
         peer: EndpointAddr,
         request: &Session,
     ) -> Result<(Connection, SendStream, RecvStream)> {
-        let _opening = if matches!(
-            request,
-            Session::Feed | Session::Follow(..) | Session::End(..)
-        ) {
+        let _opening = if matches!(request, Session::Feed | Session::Follow(..)) {
             Some(self.requests.opening(peer.id).await)
         } else {
             None
@@ -496,11 +489,7 @@ impl Replication {
                         source: ConnectWithOptsError::NoAddress { .. },
                         ..
                     },
-                ) if matches!(
-                    request,
-                    Session::Feed | Session::End(..) | Session::Follow(..)
-                ) =>
-                {
+                ) if matches!(request, Session::Feed | Session::Follow(..)) => {
                     let addr = self.holder_address(id).await.ok_or(error)?;
                     self.endpoint.connect(addr, ALPN).await?
                 }
@@ -616,10 +605,8 @@ impl Replication {
     }
 
     async fn reply(&self, peer: EndpointId, request: Request) -> Result<Reply> {
-        if matches!(
-            request,
-            Request::FindWant(..) | Request::CanAnswer(_) | Request::Length(..)
-        ) && !self.same_version(peer)
+        if matches!(request, Request::FindWant(..) | Request::CanAnswer(_))
+            && !self.same_version(peer)
         {
             return Ok(Reply::Refused);
         }
@@ -627,7 +614,6 @@ impl Replication {
             Request::Frontier(_) => Reply::Refused,
             Request::FindWant(site, name) => self.read_want(site, name).await?,
             Request::BoardDigest(known) => self.board_digest(peer, known)?,
-            Request::Length(site, id) => self.archive_length(peer, &site, id)?,
             Request::CanAnswer(sites) => self.can_answer(sites),
             Request::PeerReports(entries) => self.report_reply(peer, entries)?,
             Request::CheckFleetUpdates(entries) => {
@@ -685,9 +671,6 @@ impl Replication {
             "peer on another version"
         );
         match request {
-            Session::End(site, id, offset, decide) => {
-                self.serve_end(conn, tx, site, id, offset, decide).await
-            }
             Session::Feed => self.accept_feed(conn, tx, rx).await,
             Session::Follow(site, known, prefix) => {
                 self.serve_follow(conn, tx, site, known, prefix).await

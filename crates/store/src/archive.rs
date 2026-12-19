@@ -633,13 +633,15 @@ impl Records {
     }
 
     pub fn read(&mut self) -> io::Result<Option<Stored>> {
-        self.read_capture().map_err(|error| {
-            corrupt(format!(
-                "{} at byte {}: {error}",
-                self.archive.path.display(),
-                self.cursor.offset
-            ))
-        })
+        self.read_capture()
+            .map(|row| row.map(|(stored, _)| stored))
+            .map_err(|error| {
+                corrupt(format!(
+                    "{} at byte {}: {error}",
+                    self.archive.path.display(),
+                    self.cursor.offset
+                ))
+            })
     }
 
     fn check_end(&self) -> io::Result<()> {
@@ -653,12 +655,13 @@ impl Records {
         Ok(())
     }
 
-    fn read_capture(&mut self) -> io::Result<Option<Stored>> {
+    pub(crate) fn read_capture(&mut self) -> io::Result<Option<(Stored, Input)>> {
         if self.cursor.next > self.archive.name.last {
             self.check_end()?;
             return Ok(None);
         }
-        let stored = match Location::read(&mut self.reader)? {
+        let input = Location::read(&mut self.reader)?;
+        let stored = match input {
             Input::Rows => self.rows()?,
             _ if self.archive.standalone => {
                 return Err(corrupt("unexpected WARC reference in parsed copy".into()));
@@ -677,7 +680,7 @@ impl Records {
         if stored.sequence == self.archive.name.last {
             self.check_end()?;
         }
-        Ok(Some(stored))
+        Ok(Some((stored, input)))
     }
 
     fn rows(&mut self) -> io::Result<Stored> {

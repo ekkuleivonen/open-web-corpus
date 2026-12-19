@@ -1,3 +1,4 @@
+mod takeover;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Seek};
@@ -343,6 +344,8 @@ fn finish_retirement(dir: &Path) -> io::Result<()> {
         for path in [
             file.path,
             crate::writer::manifest(dir, file.id),
+            crate::writer::written(dir, file.id),
+            crate::writer::takeover(dir, file.id),
             file.location,
         ] {
             if path.try_exists()? {
@@ -376,6 +379,7 @@ impl Store {
             )
         })?;
         finish_retirement(dir)?;
+        takeover::finish(dir)?;
         let parts = parts_in(&dir.join("parts"))?;
         let mut store = Store {
             dir: dir.to_owned(),
@@ -1262,25 +1266,41 @@ impl Store {
         mut file: crate::ArchiveFile,
         bytes: &[u8],
     ) -> io::Result<()> {
-        const DAY: u64 = 86_400_000_000_000;
-        let day = file.id / DAY * DAY;
-        while crate::writer::manifest(&self.dir, file.id).try_exists()?
-            || self.writers.contains_key(&file.id)
-        {
-            file.id = if file.id == i64::MAX as u64 || file.id + 1 == day + DAY {
-                day
-            } else {
-                file.id + 1
-            };
-        }
+        file.id = self.free_archive_id(file.id)?;
         self.follow(site, file, 0, bytes)?;
         self.seal_followed(site, file)?;
         Ok(())
     }
 
+    fn free_archive_id(&self, mut id: u64) -> io::Result<u64> {
+        const DAY: u64 = 86_400_000_000_000;
+        let day = id / DAY * DAY;
+        while crate::writer::manifest(&self.dir, id).try_exists()? || self.writers.contains_key(&id)
+        {
+            id = if id == i64::MAX as u64 || id + 1 == day + DAY {
+                day
+            } else {
+                id + 1
+            };
+        }
+        Ok(id)
+    }
+
+    pub fn took_over(&self, file: crate::ArchiveFile) -> io::Result<bool> {
+        match fs::read(crate::writer::takeover(&self.dir, file.id)) {
+            Ok(hash) => Ok(hash == file.hash),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
     pub fn seal_site(&mut self, site: &str) -> io::Result<()> {
         if let Some(file) = self.open_archive(site) {
             if self.following(site) {
+                use std::io::Write;
+                let mut mark = File::create(crate::writer::takeover(&self.dir, file.id))?;
+                mark.write_all(&file.hash)?;
+                mark.sync_all()?;
                 self.seal_followed(site, file)?;
             } else {
                 self.seal_writer(file.id)?;

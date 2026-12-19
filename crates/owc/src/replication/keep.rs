@@ -709,6 +709,16 @@ async fn check_prefix(
     .await?
 }
 
+fn archive_end(bytes: &[u8]) -> Result<ArchiveFile> {
+    let file = ArchiveFile {
+        id: u64::from_le_bytes(bytes[..8].try_into()?),
+        end: u64::from_le_bytes(bytes[8..16].try_into()?),
+        hash: bytes[16..].try_into()?,
+    };
+    ensure!(file.id <= i64::MAX as u64 && (1..=MAX_FILE).contains(&file.end));
+    Ok(file)
+}
+
 fn inventory(files: &[ArchiveFile]) -> Hash {
     let mut hash = blake3::Hasher::new();
     let mut hashes: Vec<_> = files.iter().map(|file| file.hash).collect();
@@ -783,6 +793,7 @@ impl Replication {
                 && self.may_share()
         );
         let mut known = BTreeSet::new();
+        let mut ends = BTreeMap::new();
         let writer = self.archive_writer()?;
         let name = site.clone();
         let mut sealed =
@@ -794,20 +805,38 @@ impl Replication {
             let mut count = [0; 8];
             stream.read_exact(&mut count).await?;
             let count = u64::from_le_bytes(count);
-            ensure!(count <= (super::protocol::MAX_METADATA / 32) as u64);
+            ensure!(count <= (super::protocol::MAX_METADATA / 49) as u64);
             if same {
                 ensure!(count == 0);
                 known.extend(sealed.iter().map(|f| segment(*f).hash));
             } else {
                 for _ in 0..count {
-                    let mut bytes = [0; 32];
+                    let mut bytes = [0; 49];
                     stream.read_exact(&mut bytes).await?;
-                    known.insert(Hash::from_bytes(bytes));
+                    let file = archive_end(&bytes[..48])?;
+                    known.insert(segment(file).hash);
+                    ends.insert(file.id, (file, bytes[48] == 1));
                 }
             }
             Ok::<_, anyhow::Error>(())
         })
         .await??;
+        let mut replaced = false;
+        for &local in &sealed {
+            if let Some(&(remote, true)) = ends.get(&local.id)
+                && remote.end < local.end
+                && !known.contains(&segment(local).hash)
+            {
+                self.take_seal(&site, conn.remote_id(), local, remote)
+                    .await?;
+                replaced = true;
+            }
+        }
+        if replaced {
+            sealed = self
+                .archive_writer()?
+                .with_store(|s| s.sealed_archives(&site))?;
+        }
         let files = sealed.clone();
         if let Some(open) = prefix {
             sealed.sort_by_key(|f| f.id != open.id);
@@ -815,12 +844,22 @@ impl Replication {
         sealed.retain(|f| !known.contains(&segment(*f).hash));
         for file in sealed {
             let resume = prefix.take().filter(|f| f.id == file.id);
-            let mut header = vec![if resume.is_some() { 1 } else { 2 }];
+            let ahead = resume
+                .or_else(|| ends.get(&file.id).map(|(f, _)| *f))
+                .is_some_and(|f| f.end > file.end)
+                && self.archive_writer()?.with_store(|s| s.took_over(file))?;
+            let mut header = vec![if ahead {
+                4
+            } else if resume.is_some() {
+                1
+            } else {
+                2
+            }];
             header.extend(file.id.to_le_bytes());
             header.extend(file.end.to_le_bytes());
             header.extend(file.hash);
             tx.write_all(&header).await?;
-            if let Some(open) = resume {
+            if !ahead && let Some(open) = resume {
                 use tokio::io::AsyncReadExt;
                 let input = tokio::fs::File::open(segment(file).path(&self.dir)).await?;
                 let input = check_prefix(input, file, open).await?;
@@ -836,7 +875,7 @@ impl Replication {
                     .await??
                         == length
                 );
-            } else {
+            } else if !ahead {
                 timeout(TRANSFER, self.provide(&conn, segment(file))).await??;
             }
             let mut ack = [0; 48];
@@ -879,7 +918,11 @@ impl Replication {
         let missing = if ready == [0] { sealed.as_slice() } else { &[] };
         ack.write_all(&(missing.len() as u64).to_le_bytes()).await?;
         for file in missing {
+            ack.write_all(&file.id.to_le_bytes()).await?;
+            ack.write_all(&file.end.to_le_bytes()).await?;
             ack.write_all(&file.hash).await?;
+            let takeover = self.archive_writer()?.with_store(|s| s.took_over(*file))?;
+            ack.write_all(&[u8::from(takeover)]).await?;
         }
         loop {
             let mut header = [0; 49];
@@ -899,24 +942,28 @@ impl Replication {
             ensure!(
                 keep.holders(site).contains(&self.endpoint.id()) && !self.fleets.removed(writer)
             );
-            let file = ArchiveFile {
-                id: u64::from_le_bytes(header[1..9].try_into()?),
-                end: u64::from_le_bytes(header[9..17].try_into()?),
-                hash: header[17..].try_into()?,
-            };
+            let file = archive_end(&header[1..])?;
             if finish_previous && open.is_none_or(|f| f.id != file.id) {
                 return Ok(false);
             }
-            let start = open.filter(|f| f.id == file.id).map_or(0, |f| f.end);
-            if finish_previous && header[0] == 1 && start > file.end {
-                return Ok(false);
+            let previous = open.filter(|f| f.id == file.id);
+            let start = previous.map_or(0, |f| f.end);
+            if header[0] == 4 {
+                let old = previous
+                    .or_else(|| sealed.iter().find(|f| f.id == file.id).copied())
+                    .context("missing longer archive")?;
+                ensure!(old.end > file.end);
+                self.take_seal(site, writer, old, file).await?;
+                if previous.is_some() {
+                    open = None;
+                }
+                ack.write_all(&header[1..]).await?;
+                if finish_previous {
+                    return Ok(false);
+                }
+                continue;
             }
-            ensure!(
-                matches!(header[0], 1 | 2)
-                    && file.id <= i64::MAX as u64
-                    && (1..=MAX_FILE).contains(&file.end)
-                    && start <= file.end
-            );
+            ensure!(matches!(header[0], 1 | 2) && start <= file.end);
             let blob = header[0] == 2;
             let mut changes = keep.announcements.changed.subscribe();
             while self.archive_writer()?.with_store(|s| {

@@ -494,6 +494,10 @@ impl Replication {
                 _ => anyhow::bail!("holder refused position"),
             }
         }
+        if sealed && prefix.is_some_and(|p| p.id == file.id && p.end > file.end) {
+            self.keep.offer_sealed(self, id, site).await?;
+            return Ok(true);
+        }
         if let Some(saved) = prefix
             && (!attached || prefix != previous)
         {
@@ -605,6 +609,23 @@ impl Replication {
         .await??;
         if previous.is_some_and(|f| Some(f.id) != file) {
             self.follow(&site, id, true).await?;
+            if let Some(old) = previous
+                && self
+                    .archive_writer()?
+                    .with_store(|s| s.open_archive(&site) == previous && s.following(&site))
+            {
+                self.take_seal(
+                    &site,
+                    id,
+                    old,
+                    ArchiveFile {
+                        id: old.id,
+                        end: 0,
+                        hash: *blake3::hash(&[]).as_bytes(),
+                    },
+                )
+                .await?;
+            }
             let writer = self.archive_writer()?;
             let name = site.clone();
             let view = self.keep.view.subscribe();

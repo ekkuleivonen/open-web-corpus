@@ -983,3 +983,86 @@ fn two_sealed_ends_of_one_file_keep_each_capture_once_in_either_order() -> std::
     }
     Ok(())
 }
+
+#[test]
+fn takeover_checks_the_boundary_and_keeps_the_suffix_once() -> std::io::Result<()> {
+    let a = test_peer::folder()?;
+    let c = test_peer::folder()?;
+    let mut source = Store::open(a.path())?;
+    let mut copy = Store::open(c.path())?;
+    let site = "example.com";
+    record_pages(&mut source, &[("/one", 1)]);
+    let prefix = source.open_archive(site).unwrap();
+    record_pages(&mut source, &[("/two", 2), ("/three", 3)]);
+    let full = source.open_archive(site).unwrap();
+    let bytes = fs::read(open_warc(a.path()).unwrap())?;
+    copy.follow(site, full, 0, &bytes)?;
+    let mut bad = prefix;
+    bad.hash[0] ^= 1;
+    assert!(copy.take_seal(site, bad).is_err());
+    bad.end -= 1;
+    bad.hash = *blake3::hash(&bytes[..bad.end as usize]).as_bytes();
+    assert!(copy.take_seal(site, bad).is_err());
+    assert_eq!(copy.open_archive(site), Some(full));
+    let day = chrono::DateTime::from_timestamp_nanos(full.id as i64).date_naive();
+    let dir = c.path().join("archive").join(day.to_string());
+    let path = |hash| dir.join(format!("{}.warc.gz", blake3::Hash::from_bytes(hash)));
+    let tail = &bytes[prefix.end as usize..];
+    let suffix = *blake3::hash(tail).as_bytes();
+    fs::create_dir_all(path(prefix.hash))?;
+    assert!(copy.take_seal(site, prefix).is_err());
+    assert!(copy.is_broken());
+    assert_eq!(fs::read(path(suffix))?, tail);
+    assert_eq!(fs::read(path(full.hash))?, bytes);
+    drop(copy);
+    fs::remove_dir(path(prefix.hash))?;
+    let copy = Store::open(c.path())?;
+    assert_eq!(copy.verify()?, 3);
+    assert_eq!(urls(&copy), urls(&source));
+    let files = copy.sealed_archives(site)?;
+    assert_eq!(files.len(), 2);
+    assert!(files.contains(&prefix));
+    let suffix = files.iter().find(|f| f.id != prefix.id).unwrap();
+    assert_eq!(
+        suffix.hash,
+        *blake3::hash(&bytes[prefix.end as usize..]).as_bytes()
+    );
+    for file in copy.sealed_files(site)? {
+        let raw = fs::read(&file)?;
+        assert_eq!(
+            file.file_name().unwrap().to_str().unwrap(),
+            format!("{}.warc.gz", blake3::hash(&raw))
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_set_aside_copy_received_before_the_takeover_still_counts() -> std::io::Result<()> {
+    let home = test_peer::folder()?;
+    let mut writer = Store::open(home.path())?;
+    let site = "example.com";
+    record_pages(&mut writer, &[("/one", 1)]);
+    let prefix = writer.open_archive(site).unwrap();
+    record_pages(&mut writer, &[("/two", 1)]);
+    let two = writer.open_archive(site).unwrap();
+    record_pages(&mut writer, &[("/three", 1)]);
+    let bytes = fs::read(writer.seal()?.unwrap())?;
+    let tail = &bytes[prefix.end as usize..two.end as usize];
+    let aside = owc_store::ArchiveFile {
+        id: prefix.id + 1,
+        end: tail.len() as u64,
+        hash: *blake3::hash(tail).as_bytes(),
+    };
+    writer.receive_sealed(site, aside, tail)?;
+    assert_eq!(writer.verify()?, 3);
+    writer.take_seal(site, prefix)?;
+    drop(writer);
+    let writer = Store::open(home.path())?;
+    assert_eq!(writer.verify()?, 2);
+    assert_eq!(
+        urls(&writer),
+        ["https://example.com/one", "https://example.com/two"]
+    );
+    Ok(())
+}

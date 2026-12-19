@@ -43,6 +43,7 @@ pub(crate) struct Location {
     pub end: u64,
 }
 
+#[derive(Clone, Copy)]
 pub(crate) enum Input {
     Original(Location),
     Reference(Location, u64),
@@ -107,6 +108,14 @@ pub(crate) fn opened(root: &Path, id: u64) -> PathBuf {
     root.join("archive").join(format!("open-{id}.warc.gz"))
 }
 
+pub(crate) fn takeover(root: &Path, id: u64) -> PathBuf {
+    root.join("locations").join(format!("takeover-{id}"))
+}
+
+pub(crate) fn written(root: &Path, id: u64) -> PathBuf {
+    root.join("locations").join(format!("written-{id}"))
+}
+
 pub(crate) fn manifest(root: &Path, id: u64) -> PathBuf {
     root.join("locations").join(id.to_string())
 }
@@ -118,7 +127,7 @@ pub(crate) fn sealed(root: &Path, id: u64, hash: blake3::Hash) -> PathBuf {
         .join(format!("{hash}.warc.gz"))
 }
 
-fn piece_dir(root: &Path, piece: &str) -> PathBuf {
+pub(crate) fn piece_dir(root: &Path, piece: &str) -> PathBuf {
     root.join("locations/pieces")
         .join(blake3::hash(piece.as_bytes()).to_hex().as_str())
 }
@@ -492,6 +501,9 @@ impl Writer {
         }
         make_dirs(&root.join("locations"))?;
         let location = manifest(root, self.id);
+        if !self.following() {
+            File::create(written(root, self.id))?.sync_all()?;
+        }
         let mut map = File::create(&location)?;
         map.write_all(hash.as_bytes())?;
         map.sync_all()?;

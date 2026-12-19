@@ -1,127 +1,214 @@
 use super::*;
 use std::io::Read;
 
-#[tokio::test]
-async fn the_first_holder_seals_the_longest_reachable_copy() -> Result<()> {
-    ends(false).await
+const SITE: &str = "example.com";
+
+fn append(store: &CrawlStore, n: i64) -> Result<owc_store::ArchiveFile> {
+    let page = prepare_capture(store, &format!("https://example.com/{n}"), n);
+    store.with_store(|s| s.archive_group(&[page]))?;
+    Ok(store.with_store(|s| s.open_archive(SITE)).unwrap())
 }
 
-#[tokio::test]
-async fn two_first_holders_keep_both_ends_and_count_each_capture_once() -> Result<()> {
-    ends(true).await
-}
-
-async fn ends(split: bool) -> Result<()> {
-    let net = Network::new(None).unwrap();
-    let lookup = MemoryLookup::new();
-    let source = Peer::new(&net, &lookup).await;
-    let a = Peer::new(&net, &lookup).await;
-    let b = Peer::new(&net, &lookup).await;
-    let c = Peer::new(&net, &lookup).await;
-    let late = Peer::new(&net, &lookup).await;
-    let all = [a.id(), b.id(), c.id()];
-    let joined = [a.id(), b.id(), late.id()];
-    late.router.shutdown().await?;
-    let left = [a.id(), c.id()];
-    let right = [b.id()];
-    let group = if split { &left[..] } else { &all[..] };
-    let a = with_board(a, group, &net, &lookup).await?;
-    let b = with_board(b, if split { &right } else { group }, &net, &lookup).await?;
-    let c = with_board(c, group, &net, &lookup).await?;
-    let source = with_board(source, &all, &net, &lookup).await?;
-    let original = source.attach()?;
-    let site = "example.com";
-    let mut stores = vec![];
-    for p in [&c, &a, &b] {
-        let n = stores.len() + 1;
-        let page = prepare_capture(&original, &format!("https://example.com/{n}"), n as i64);
-        original.with_store(|s| s.archive_group(&[page]))?;
-        let (file, mut input) = original.with_store(|s| s.open_bytes(site))?.unwrap();
-        let mut bytes = Vec::new();
-        input.read_to_end(&mut bytes)?;
-        let pair = writer_with_policy(
-            &p.service,
-            None,
-            owc_store::ArchivePolicy {
-                max_age: Duration::ZERO,
-                ..Default::default()
-            },
-        )?;
-        pair.0.with_store(|s| s.follow(site, file, 0, &bytes))?;
-        stores.push(pair);
-    }
-    let extra = prepare_capture(&original, "https://example.com/extra", 4);
-    original.with_store(|s| s.archive_group(&[extra]))?;
-    drop(original);
-    source.router.shutdown().await?;
-    c.service.seal_followed_due().await?;
-    a.service.seal_followed_due().await?;
-    b.service.seal_followed_due().await?;
-    let files = |store: &Arc<CrawlStore>| store.with_store(|s| s.sealed_archives(site)).unwrap();
-    let short = files(&stores[1].0)[0];
-    let long = files(&stores[2].0)[0];
-    assert_eq!(files(&stores[0].0), [short]);
-    assert_eq!(short == long, !split);
-    assert_eq!(
-        stores[1].0.with_store(|s| s.verify())?,
-        if split { 2 } else { 3 }
-    );
-    eprintln!("split={split} short={} long={}", short.end, long.end);
-    let late = with_board(late, &joined, &net, &lookup).await?;
-    stores.push(writer(&late.service, None)?);
-    let peers = [&c, &a, &b, &late];
-    for p in [&a, &b, &c] {
-        p.service.keep.refresh(offers(&all));
-    }
-    for p in [&a, &c] {
-        p.service.follow(site, b.id(), false).await?;
-    }
-    b.service.follow(site, a.id(), false).await?;
-    for p in [&a, &b] {
-        p.service.keep.refresh(offers(&joined));
-    }
-    late.service.follow(site, a.id(), false).await?;
-    for (p, (store, _)) in peers.iter().zip(&stores) {
-        assert_eq!(files(store).len(), if split { 2 } else { 1 });
-        assert_eq!(store.with_store(|s| s.verify())?, 3);
-        ready(&p.service, 3).await?;
-        assert_eq!(
-            query(
-                &p.service,
-                store,
-                "SELECT count(*) FROM captures WHERE site='example.com'"
-            )
-            .await,
-            [vec![Value::Integer(3)]]
-        );
-    }
-    let source = with_board(source, &all, &net, &lookup).await?;
-    let original = source.attach()?;
-    original.with_store(|s| s.seal())?;
-    let returned = files(&original)[0];
-    for (p, (store, _)) in peers.iter().zip(&stores) {
-        if p.id() == a.id() {
-            source.service.keep.refresh(offers(&joined));
-        }
-        p.service.follow(site, source.id(), false).await?;
-        let hashes: BTreeSet<_> = files(store).iter().map(|f| f.hash).collect();
-        assert_eq!(hashes, [short.hash, long.hash, returned.hash].into());
-        assert_eq!(store.with_store(|s| s.verify())?, 4);
-        ready(&p.service, 4).await?;
-        assert_eq!(
-            query(
-                &p.service,
-                store,
-                "SELECT count(*) FROM captures WHERE site='example.com'"
-            )
-            .await,
-            [vec![Value::Integer(4)]]
-        );
+async fn confirm(from: &Peer, to: &Peer, file: owc_store::ArchiveFile) -> Result<()> {
+    let board = offers(&[from.id(), to.id()]);
+    from.service.keep.refresh(board.clone());
+    to.service.keep.refresh(board);
+    let mut receipts = from.service.keep.receipts(SITE);
+    offer_open(from, to).await?;
+    tokio::select! {
+        _=from.service.keep.dial_feeds(&from.service)=>unreachable!(),
+        receipt=timeout(Duration::from_secs(10),receipts.wait_for(|r|r.get(&to.id())==Some(&file)))=>drop(receipt??),
     }
     Ok(())
 }
 
-const SITE: &str = "example.com";
+fn copy_open(from: &CrawlStore, to: &CrawlStore) -> Result<()> {
+    let (file, mut input) = from.with_store(|s| s.open_bytes(SITE))?.unwrap();
+    let mut bytes = Vec::new();
+    input.read_to_end(&mut bytes)?;
+    to.with_store(|s| s.follow(SITE, file, 0, &bytes))?;
+    Ok(())
+}
+
+async fn counted(peer: &Peer, store: &CrawlStore, n: u64) -> Result<()> {
+    assert_eq!(store.with_store(|s| s.verify())?, n);
+    ready(&peer.service, n).await?;
+    assert_eq!(
+        query(
+            &peer.service,
+            store,
+            "SELECT count(*) FROM captures WHERE site='example.com'"
+        )
+        .await,
+        [vec![Value::Integer(n as i64)]]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn two_first_holders_keep_both_ends_and_count_each_capture_once() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    let (first, _a) = writer(&a.service, None)?;
+    let (second, _b) = writer(&b.service, None)?;
+    let shared = prepare_capture(&first, TERMS, 1);
+    for (store, n) in [(&first, 2), (&second, 3)] {
+        store.with_store(|s| s.archive_group(std::slice::from_ref(&shared)))?;
+        append(store, n)?;
+        store.with_store(|s| s.seal())?;
+    }
+    for p in [&a, &b] {
+        p.service.keep.refresh(offers(&[a.id(), b.id()]));
+    }
+    a.service.follow(SITE, b.id(), false).await?;
+    b.service.follow(SITE, a.id(), false).await?;
+    for (p, store) in [(&a, &first), (&b, &second)] {
+        assert_eq!(store.with_store(|s| s.sealed_archives(SITE))?.len(), 2);
+        counted(p, store, 3).await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn takeover_replaces_the_writers_recovery_seal() -> Result<()> {
+    returning_writer(true).await
+}
+
+#[tokio::test]
+async fn takeover_discards_unconfirmed_writes_after_restart_too() -> Result<()> {
+    returning_writer(false).await
+}
+
+async fn returning_writer(recovered: bool) -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    let board = [a.id(), b.id()];
+    let source = a.attach()?;
+    let copy = b.attach()?;
+    for n in 1..8 {
+        append(&source, n)?;
+    }
+    let eight = append(&source, 8)?;
+    confirm(&a, &b, eight).await?;
+    let nine = append(&source, 9)?;
+    drop(source);
+    a.router.shutdown().await?;
+    b.service.keep.refresh(offers(&[b.id()]));
+    copy.with_store(|s| s.seal_site(SITE))?;
+    let next = append(&copy, 11)?;
+    assert_ne!(next.id, eight.id);
+    copy.with_store(|s| s.seal())?;
+    let a = with_board(a, &board, &net, &lookup).await?;
+    b.service.keep.refresh(offers(&board));
+    let (source, _builder) = writer_with_policy(
+        &a.service,
+        None,
+        owc_store::ArchivePolicy {
+            max_age: if recovered {
+                Duration::ZERO
+            } else {
+                Duration::from_secs(900)
+            },
+            ..Default::default()
+        },
+    )?;
+    if recovered {
+        assert_eq!(source.with_store(|s| s.sealed_archives(SITE))?, [nine]);
+    } else {
+        assert_eq!(append(&source, 10)?.id, eight.id);
+    }
+    counted(&a, &source, if recovered { 9 } else { 10 }).await?;
+    if recovered {
+        a.service.follow(SITE, b.id(), false).await?;
+    } else {
+        offer_open(&a, &b).await?;
+        tokio::select! {
+            _=a.service.keep.dial_feeds(&a.service)=>unreachable!(),
+            result=wait_for(&source,|s|s.sealed_archives(SITE).unwrap()==[eight,next])=>result?,
+        }
+    }
+    assert_eq!(
+        source.with_store(|s| s.sealed_archives(SITE))?,
+        [eight, next]
+    );
+    let rows = source.with_store(|s| s.captures(&Part::whole_site(SITE)))?;
+    assert_eq!(
+        rows.iter()
+            .map(|row| row.record.observed_at)
+            .collect::<Vec<_>>(),
+        [1, 2, 3, 4, 5, 6, 7, 8, 11]
+    );
+    counted(&a, &source, 9).await
+}
+
+#[tokio::test]
+async fn takeover_keeps_the_confirmed_suffix_separately() -> Result<()> {
+    ahead(8).await
+}
+
+#[tokio::test]
+async fn takeover_by_an_empty_newcomer_sets_the_whole_file_aside() -> Result<()> {
+    ahead(0).await
+}
+
+async fn ahead(n: i64) -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    let c = Peer::new(&net, &lookup).await;
+    let source = a.attach()?;
+    let (short, _builder) = writer_with_policy(
+        &b.service,
+        None,
+        owc_store::ArchivePolicy {
+            max_age: Duration::from_secs(300),
+            now: Box::new(|| std::time::SystemTime::now() + Duration::from_secs(600)),
+            ..Default::default()
+        },
+    )?;
+    let (long, _rows) = writer(&c.service, None)?;
+    let mut prefix = None;
+    for i in 1..=9 {
+        let file = append(&source, i)?;
+        if i == n {
+            copy_open(&source, &short)?;
+            prefix = Some(file);
+        }
+    }
+
+    let (file, mut input) = source.with_store(|s| s.open_bytes(SITE))?.unwrap();
+    let mut bytes = Vec::new();
+    input.read_to_end(&mut bytes)?;
+    confirm(&a, &c, file).await?;
+    a.router.shutdown().await?;
+    for p in [&b, &c] {
+        p.service.keep.refresh(offers(&[b.id(), c.id()]));
+    }
+    counted(&c, &long, 9).await?;
+    b.service.seal_followed_due().await?;
+    assert_eq!(
+        short.with_store(|s| s.sealed_archives(SITE))?,
+        prefix.into_iter().collect::<Vec<_>>()
+    );
+    let page = prepare_capture(&short, TERMS, 10);
+    let check = async {
+        b.service.keep.write(&b.service, &page).await?;
+        wait_for(&long, |s| s.verify().unwrap() == 10).await?;
+        let files = long.with_store(|s| s.sealed_archives(SITE))?;
+        assert_eq!(files.iter().find(|f| f.id == file.id).copied(), prefix);
+        let extra = files.iter().find(|f| f.id != file.id).unwrap();
+        let tail = &bytes[prefix.map_or(0, |f| f.end as usize)..];
+        assert_eq!(extra.hash, *blake3::hash(tail).as_bytes());
+        assert_eq!(extra.end, tail.len() as u64);
+        counted(&c, &long, 10).await
+    };
+    tokio::select! {_=b.service.keep.run(&b.service)=>unreachable!(),result=check=>result}
+}
 
 async fn offer_open(from: &Peer, to: &Peer) -> Result<()> {
     from.service
@@ -170,12 +257,15 @@ async fn a_holder_returns_to_the_same_dispatcher_before_file_age() -> Result<()>
         let y = append(&second, 2)?;
         offer_open(&b, &c).await?;
         wait_for(&copy, |s| s.open_archive(SITE) == Some(y)).await?;
-        assert_eq!(copy.with_store(|s| s.sealed_archives(SITE))?, [x]);
+        let aside = copy.with_store(|s| s.sealed_archives(SITE))?;
+        assert_eq!(aside.len(), 1);
+        assert_eq!(aside[0].hash, x.hash);
+        assert_ne!(aside[0].id, x.id);
         let longer = append(&first, 3)?;
         keep.refresh(offers(&left));
         offer_open(&a, &c).await?;
         wait_for(&copy, |s| s.verify().unwrap() == 3).await?;
-        assert_eq!(first.with_store(|s| s.sealed_archives(SITE))?, [longer]);
+        assert_eq!(copy.with_store(|s| s.open_archive(SITE)), Some(longer));
         let next = append(&first, 4)?;
         offer_open(&a, &c).await?;
         wait_for(&copy, |s| s.open_archive(SITE) == Some(next)).await?;
@@ -216,67 +306,25 @@ async fn a_queued_write_cannot_replace_the_new_dispatchers_file() -> Result<()> 
 }
 
 #[tokio::test]
-async fn a_switch_keeps_the_longer_copy_without_the_first_dispatcher() -> Result<()> {
-    let net = Network::new(None).unwrap();
-    let lookup = MemoryLookup::new();
-    let a = Peer::new(&net, &lookup).await;
-    let b = Peer::new(&net, &lookup).await;
-    let c = Peer::new(&net, &lookup).await;
-    let before = [a.id(), b.id(), c.id()];
-    let after = [b.id(), c.id()];
-    let a = with_board(a, &before, &net, &lookup).await?;
-    let b = with_board(b, &before, &net, &lookup).await?;
-    let c = with_board(c, &before, &net, &lookup).await?;
+async fn a_returning_followers_sealed_prefix_is_not_a_takeover() -> Result<()> {
+    let [a, b, c] = chain().await?;
     let source = a.attach()?;
-    let short = b.attach()?;
-    let long = c.attach()?;
-    let mut ends = Vec::new();
-    let mut expected = BTreeSet::new();
-    for (n, store) in [(1, &short), (2, &long)] {
-        let page = prepare_capture(&source, TERMS, n);
-        expected.insert(page.id());
-        source.with_store(|s| s.archive_group(&[page]))?;
-        let (file, mut input) = source.with_store(|s| s.open_bytes(SITE))?.unwrap();
-        let mut bytes = Vec::new();
-        input.read_to_end(&mut bytes)?;
-        store.with_store(|s| s.follow(SITE, file, 0, &bytes))?;
-        ends.push(file);
+    let middle = b.attach()?;
+    let last = c.attach()?;
+    let prefix = append(&source, 1)?;
+    copy_open(&source, &last)?;
+    last.with_store(|s| s.seal_followed(SITE, prefix))?;
+    let full = append(&source, 2)?;
+    copy_open(&source, &middle)?;
+    middle.with_store(|s| s.seal_followed(SITE, full))?;
+    source.with_store(|s| s.seal())?;
+    c.service.follow(SITE, b.id(), false).await?;
+    a.service.follow(SITE, c.id(), false).await?;
+    b.service.follow(SITE, c.id(), false).await?;
+    for store in [&source, &middle, &last] {
+        let files = store.with_store(|s| s.sealed_archives(SITE))?;
+        assert!(files.iter().any(|f| f.hash == full.hash));
+        assert_eq!(store.with_store(|s| s.verify())?, 2);
     }
-    a.router.shutdown().await?;
-    drop((a, source));
-    let kb = &b.service.keep;
-    let kc = &c.service.keep;
-    kb.refresh(offers(&after));
-    kc.refresh(offers(&after));
-    let page = prepare_capture(&short, TERMS, 3);
-    expected.insert(page.id());
-    let check = async {
-        kb.write(&b.service, &page).await?;
-        assert!(
-            short
-                .with_store(|s| s.sealed_archives(SITE))?
-                .contains(&ends[0])
-        );
-        wait_for(&long, |s| {
-            s.sealed_archives(SITE).unwrap().contains(&ends[1])
-        })
-        .await?;
-        for store in [&short, &long] {
-            wait_for(store, |s| s.verify().unwrap() == 3).await?;
-            let rows = store.with_store(|s| s.captures(&Part::whole_site(SITE)))?;
-            assert_eq!(rows.len(), 3);
-            assert_eq!(
-                rows.into_iter()
-                    .map(|row| row.capture_id)
-                    .collect::<BTreeSet<_>>(),
-                expected
-            );
-        }
-        Ok::<_, anyhow::Error>(())
-    };
-    tokio::select! {
-        _ = kb.run(&b.service) => unreachable!(),
-        _ = kc.run(&c.service) => unreachable!(),
-        result = check => result,
-    }
+    Ok(())
 }
