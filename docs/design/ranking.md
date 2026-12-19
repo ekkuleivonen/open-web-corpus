@@ -991,7 +991,7 @@ Both dispatchers waited the same two minutes and then fetched together. Without 
                           It can see that both sites exist and how many peers contribute to each
 ```
 
-Everyone learns which sites a fleet contributes to. Nobody outside a fleet learns about the crawls it keeps to itself.
+Every peer learns that a site exists and how many peers contribute to it. Nobody outside a fleet learns about the crawls it keeps to itself. Whether others can see which sites a fleet contributes to depends on how a peer report names them, which is not decided.
 
 - **An owner sets what the peer offers and which sites it contributes to.** The algorithm decides what the peer does for those sites: fetching, dispatching, keeping and answering. There are still no roles and no switches.
 - **The site is the only unit.** A peer contributes to one site or to many. There is no named group of sites above a site. One can be added if it is ever needed.
@@ -999,9 +999,9 @@ Everyone learns which sites a fleet contributes to. Nobody outside a fleet learn
 - **A peer is in one network.** Nothing here crosses networks.
 - **A new contributor is useful at once.** It fetches straight away and counts as a holder later, as section 11 sets out.
 - **A peer can ask about the sites it contributes to and about its own fleet’s crawls.** A question that names no site covers those, not everything the network holds.
-- **Anyone in the network can see which sites exist.** For each site that is how many peers contribute and from which countries, how many pages and captures it has, and how fresh it is.
+- **Anyone in the network can see which sites exist,** and for each how much has been collected and how many peers contribute to it.
 - **A crawl started by hand stays on the fleet that started it.** It is copied to other peers only if the network’s settings say so.
-- **A site with few contributors is less safe.** With fewer contributors than the fewest holders, it has as many copies as it has contributors. That is accepted.
+- **A site with few contributors is less safe.** With fewer contributors than the fewest holders, the ranking takes the contributors there are, as section 6 does for a small network. That is accepted.
 - **A public network is an ordinary network whose invitation has been published.** It needs no code of its own.
 
 ### Why
@@ -1009,18 +1009,26 @@ Everyone learns which sites a fleet contributes to. Nobody outside a fleet learn
 - **It gives a reason to contribute.** A peer gets a site’s data by helping to carry it.
 - **A question that names no site reaches fewer peers.** It goes to the holders of the sites the asker contributes to, where section 8 sends it to every peer on the board.
 
+### What this changes elsewhere
+
+- **"What we hold to".** An owner also picks sites, where today an owner sets only what the peer offers. "A capture is not lost" is then only as strong as a site’s contributors: a site that one fleet contributes to can be lost with that fleet.
+- **Sections 5 and 6.** The ranking for a site runs over its contributors, not over every peer on the board.
+- **Section 8.** A question that names no site goes to the holders of the sites the asker contributes to, not to every peer on the board.
+- **Section 10.** "Never knowingly down to one copy" cannot hold for a site with one contributor.
+- **Section 11.** A newcomer is in the rankings of the sites it contributes to, not in every ranking. The second peer to join copies the sites it contributes to, not everything.
+- **Section 12.** Extra holders for a busy site come from its contributors.
+
 ### What this costs
 
-- Everyone in the network can see which sites a fleet contributes to.
+- If a peer report names a peer’s sites in the clear, everyone in the network can see which sites a fleet contributes to.
 - A site that only one fleet cares about has copies on that fleet alone.
 - Someone who wants 5,000 sites contributes to 5,000 sites.
-- One line of "What we hold to" changes when this is built. Today an owner sets only what the peer offers.
 
 ### Still to decide
 
 - How a peer report names the sites a peer contributes to, when there are thousands of them.
 - Where the list of every site comes from. Today nobody holds one, as section 8 says.
-- What a new contributor may ask before it has fetched or kept anything.
+- What else a site shows to everyone: countries, usual hours, disk and compute used, and how fresh it is.
 - What happens to a site’s copies when its contributors leave.
 - Who may register a want for a site, and how a crawl started by hand fits beside section 18.
 
@@ -1033,7 +1041,10 @@ Everyone learns which sites a fleet contributes to. Nobody outside a fleet learn
  wikipedia.org           ▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮  always on its oldest page
 ```
 
-- **A page is due again when its newest capture is as old as the page freshness target.** It is not fetched again before then.
+The second line is a site with more pages than its pace can fetch in seven days.
+
+- **An address is due again when the newest capture in which the site answered is as old as the page freshness target.** An answer is the page itself, a redirect or "not found". The address is not fetched again before then.
+- **The target applies to every address the network has captured or found a link to,** whether or not it is a page in the glossary’s sense.
 - **The dispatcher fetches what is due, oldest first, at the site’s pace.** There are no runs, so nothing has to finish and nothing waits in between.
 - **It is a target and not a promise.** How fresh a site really is depends on how many pages it has and on its pace. A site shows both figures: the target and the age of its oldest page.
 - **The target is a network setting, the same for every site.** Its default is seven days. A target for each site would need someone to decide it for each site.
@@ -1046,7 +1057,7 @@ An address is visited for one of two reasons. A page of the site links to it now
 - **Linked now** means the address appears in the newest capture of some page. It is visited at the target, whatever it answered last time.
 - **Remembered only** means no page’s newest capture links to it any more. It is visited at the target while it answers. Each time in a row that it answers "not found", the wait doubles.
 - **An address moves between the two by itself.** When the last page that linked to it drops the link or disappears, it is remembered only. When a page links to it again, it is back at the target.
-- **Only "not found" counts:** the answers 404 and 410. A timeout or a server error is the site’s trouble and not the page’s. The page stays due, and the dispatcher slows down for the site as section 16 sets out.
+- **Only "not found" counts:** the answers 404 and 410. A timeout or a server error is the site’s trouble and not the page’s. Such an attempt is not an answer, so the address stays due, and the dispatcher slows down for the site as section 16 sets out.
 - **Nothing is dropped and nothing is counted.** Every attempt is a capture, so how often an address was not found is read from its own history.
 
 With a target of 7 days, a remembered address waits like this:
@@ -1059,14 +1070,20 @@ With a target of 7 days, a remembered address waits like this:
 | 5 | 224 days |
 | 8 | about 5 years |
 
+### What this changes elsewhere
+
+- **Section 7.** A site’s history is built by the schedule, not by people asking again.
+- **Section 16.** The frontier holds what is due for the sites a network collects, not only the addresses of open wants. A want can still say how fresh it needs a page, but only for a crawl started by hand, which stays on its fleet. The network’s own collecting follows the target and fetches no address sooner.
+
 ### What this costs
 
 - Every visit adds a capture, so a site’s history grows even when its pages do not change.
-- A large site is never as fresh as the target says.
+- A site with more pages than its pace can fetch within the target is never as fresh as the target says.
 - A broken link that stays on a site is tried every time the target comes round.
 
 ### Still to decide
 
+- How soon an address is tried again after an attempt that got no answer.
 - How a page that has not changed is kept, so that the same bytes are not stored again.
 - What stops a site that never ends, such as a calendar, from crowding out its older pages.
 - Whether the target later varies by page: sooner for a page that changed last time, later for one that did not.
