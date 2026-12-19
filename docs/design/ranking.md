@@ -8,20 +8,18 @@ The aim is for every peer to compute the same ranking from the same board. A pee
 
 These were settled with the maintainer. Nothing that goes against one of them is built without asking him first.
 
+- **The three [principles](../principles.md) come first.** Nothing circumvents the ranking. A failure falls back onto the next in the ranking. Data is durable when the next rank has saved it.
 - **One peer is a whole network.** Nothing is special for small networks.
 - **The algorithm decides what a peer does.** An owner sets what the peer offers: storage, CPU and memory. There are no roles and no switches. Section 17 would add the sites the peer contributes to.
 - **Joining is the consent.**
 - **Every peer computes the same answer from the same board.** Wherever it can be, a decision is worked out from the board and nothing else.
-- **The ranking is the truth about where a capture is.** A capture goes to the holders the ranking names, and a question goes to the holders the ranking names. Nothing records who was chosen, and the network depends on nothing outside its peers.
-- **Nothing else decides where data is kept or where it is looked for.** Code outside the ranking does not pick, drop or reorder the peers it names. If the ranking needs to know more, the fact goes on the board and the rule goes in the ranking. A rule the ranking cannot work out from the board is not used. This is about data that is kept. A fetcher keeps nothing, so who fetches is a separate question, as the line after next says.
-- **The one exception is an error while data is being moved or read.** The ranking cannot foresee that. The program then goes to the next peer the ranking names.
+- **Nothing records who was chosen, and the network depends on nothing outside its peers.**
 - **The program asks the ranking one question for each job.** Who keeps a site’s files, who keeps its tables, who dispatches it and who fetches for it are separate questions, and a peer can do each job without the others. Changing who does what is then a change to the ranking, released as a version. Once this branch has landed, most work on OWC is on the board and the ranking: watching real networks, putting the facts the ranking needs on the board and improving the ranking. Anything else is the exception. In the first build one answer still serves the first three jobs.
 - **There is one program version.** A peer works only with peers on its own version.
 - **Nobody uses this yet.** There is no migration and no path kept for older data, and hostile peers are not yet a concern.
-- **Captures are the truth.** Tables, crawls and the board can be rebuilt or asked for again.
+- **Captures are the only thing that cannot be rebuilt.** Tables, crawls and the board can be rebuilt or asked for again.
 - **Repeated work is fine. Repeated results are not.**
 - **A question may miss captures.** About 1 in 100 is acceptable. An answer says honestly what it covers, and does not prove that nothing is missing.
-- **A capture is not lost.** How many holders that takes is the network’s choice, set by the fewest holders of a piece in section 6.
 - **A tool is judged on what it does,** not on which versions line up, and it is run before it is chosen. What `main` already has counts as a candidate.
 - **A fault found in `main` is fixed in place.**
 - **Fewer things that must agree, fewer timers, fewer states.**
@@ -38,27 +36,33 @@ These were settled with the maintainer. Nothing that goes against one of them is
 
 ## Where the program does not follow the ranking yet
 
-**Found on 19 December 2026 by reading the code. Each is a fault to remove, not an example to follow.** Sections 8, 9, 12 and 14 still describe these as they work today. So do the guides for people: [running a peer](../running-a-peer.md), [getting started](../getting-started.md), the [schema](../schema.md) and the [overview](../overview.md).
+**Found on 19 December 2026 by reading the code. Each is a fault to remove, not an example to follow.** Sections 7, 8, 9, 10, 12, 14 and 16 still describe these as they work today. Sections 7 and 16 say a crawl has to be asked for again when its dispatcher changes, which the row on a writer that stops replaces. Sections 7, 9, 15 and 16 have holders follow the dispatcher directly. The third [principle](../principles.md) replaces that with a chain, where each holder passes the data to the next, and it settles what section 15 leaves open about who passes a capture on and when it counts as kept. So do the guides for people: [running a peer](../running-a-peer.md), [getting started](../getting-started.md), the [schema](../schema.md) and the [overview](../overview.md).
 
 | Where | What the program does | What the maintainer has said |
 |---|---|---|
 | Peers on another version | It ranks them as holders and then skips them, so a site can have two working holders | The ranking leaves them out |
 | A question about everything | The asker does not ask the ranking who to send it to. It sends it to every peer on the board that offers storage, and each answers for the sites it holds and ranks first for | The ranking names the peers likely to hold anything |
-| A writer that stops in an open file | The longest copy among the holders stands | Likely that the unfinished writes are dropped and the next holder the ranking names carries on. Not decided |
-| Which holder answers a question | Of a site’s holders, the one with the most free SQL workers | Not decided |
-| Whether a holder may answer for a site | A holder leaves a site out of what it can answer until it has compared its files with another holder. What it has compared is known to that holder alone and is not on the board | Not decided |
-| Which holder a holder catches up from | Each round a holder compares its files with one other holder and takes what it is missing. It picks that holder by turning the ranked list round to start after itself, and reversing it every other round, before any transfer has failed | Not decided |
+| A writer that stops in an open file | The longest copy among the holders stands | The next holder the ranking names carries on from its own copy, with the site’s unfinished wants. What other holders hold of the file beyond that is dropped and fetched again. Decided 19 December 2026 |
+| Which holder answers a question | Of a site’s holders, the one with the most free SQL workers | The first holder the ranking names. If it is busy or cannot be reached, the next. Decided 19 December 2026 |
+| Whether a holder may answer for a site | A holder leaves a site out of what it can answer until it has compared its files with another holder. What it has compared is known to that holder alone and is not on the board | It answers with what it holds and says what that covers. If it cannot answer, the asker goes to the next. Decided 19 December 2026 |
+| Which holder a holder catches up from | Each round a holder compares its files with one other holder and takes what it is missing. It picks that holder by turning the ranked list round to start after itself, and reversing it every other round, before any transfer has failed | The first holder the ranking names other than itself. If the transfer fails, the next. Decided 19 December 2026 |
 | A board that names no holder | The asking peer reads its own captures | Not decided |
 
-Three plans further down rest on a fact that is not on the board. The rule in “What we hold to” puts each in question, and none has been decided again:
+The four rows decided on 19 December 2026 follow from the second [principle](../principles.md): a failure falls back onto the next in the ranking. The same principle settles four more things that were open:
+
+- **Never knowingly down to one copy.** When the writer cannot deliver a file to a holder, it delivers to the next peer the ranking names. Section 10 planned a temporary holder and a check of who is answering. Neither is needed.
+- **A holder whose disk is full.** Refusing a file is a failure, and the next peer the ranking names takes it.
+- **A link to another site whose dispatcher does not answer.** The next holder in that site’s ranking takes the link.
+- **A question that loses a peer part-way.** That part goes to the next holder the ranking names. Whether the query library can do this without starting the question again has not been measured.
+
+Two plans further down rest on a fact that is not on the board. The first [principle](../principles.md) puts each in question, and neither has been decided again:
 
 - **Section 6, how many pieces a site is in.** The number is kept by the site’s holders and asked from them, and it decides whose holders are asked for the site’s data.
-- **Section 10, never knowingly down to one copy.** A temporary holder is brought in when only one holder is answering, and who is answering is not on the board.
-- **Section 12, a site too busy for its holders.** It calls picking the least busy holder a defence that is already there, which is the fault in the table. It also has holders count refusals for each site and raise the copies wanted from that count, which the board does not carry.
+- **Section 12, a site too busy for its holders.** It calls picking the least busy holder a defence that is already there. That is replaced by the row above: the first holder the ranking names answers, and the next when it is busy. Section 12 also has holders count refusals for each site and raise the copies wanted from that count, which the board does not carry.
 
 Two things look like departures and are not:
 
-- **Who fetches.** The dispatcher lends each address to a direct neighbour picked at random. A fetcher keeps nothing, so this is not placement. Section 15 gives fetching a ranking of its own.
+- **Who fetches.** The dispatcher lends each address to a direct neighbour picked at random. A fetcher keeps nothing, so this is not placement and goes against no principle. It is still to change: section 15 gives fetching a ranking of its own, and until that is built the choice is random.
 - **A peer that is no longer a holder keeps a site’s files until every current holder has confirmed it has them.** That is a move that has not finished.
 
 ## 1. Facts a peer could announce
@@ -1041,7 +1045,7 @@ Every peer learns that a site exists and how many peers contribute to it. Nobody
 
 ### What this changes elsewhere
 
-- **"What we hold to".** An owner also picks sites, where today an owner sets only what the peer offers. "A capture is not lost" is then only as strong as a site’s contributors: a site that one fleet contributes to can be lost with that fleet.
+- **"What we hold to".** An owner also picks sites, where today an owner sets only what the peer offers. The third [principle](../principles.md), on when data is durable, is then only as strong as a site’s contributors: a site that one fleet contributes to can be lost with that fleet.
 - **Sections 5 and 6.** The ranking for a site runs over its contributors, not over every peer on the board.
 - **Section 8.** A question that names no site goes to the holders of the sites the asker contributes to and to its own fleet, not to every peer on the board.
 - **Section 10.** "Never knowingly down to one copy" cannot hold for a site with one contributor.
