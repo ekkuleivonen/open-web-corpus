@@ -378,7 +378,7 @@ impl Writer {
                     || manifest(root, id).try_exists()?
                     || writer.due((policy.now)())
                 {
-                    writer.seal(root)?;
+                    writer.seal(root, true)?;
                 } else {
                     writers.insert(id, writer);
                 }
@@ -491,7 +491,7 @@ impl Writer {
             && (self.length >= self.active.target || now >= self.deadline)
     }
 
-    pub fn seal(&self, root: &Path) -> io::Result<PathBuf> {
+    pub fn seal(&self, root: &Path, recovered: bool) -> io::Result<PathBuf> {
         let hash = self.hash.finalize();
         let path = sealed(root, self.id, hash);
         let day = path.parent().unwrap();
@@ -502,7 +502,11 @@ impl Writer {
         make_dirs(&root.join("locations"))?;
         let location = manifest(root, self.id);
         if !self.following() {
-            File::create(written(root, self.id))?.sync_all()?;
+            let mut mark = File::create(written(root, self.id))?;
+            if recovered {
+                mark.write_all(hash.as_bytes())?;
+            }
+            mark.sync_all()?;
         }
         let mut map = File::create(&location)?;
         map.write_all(hash.as_bytes())?;

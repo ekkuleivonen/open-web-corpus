@@ -1286,8 +1286,16 @@ impl Store {
         Ok(id)
     }
 
+    pub fn recovered_seal(&self, file: crate::ArchiveFile) -> io::Result<bool> {
+        Self::marked(crate::writer::written(&self.dir, file.id), file)
+    }
+
     pub fn took_over(&self, file: crate::ArchiveFile) -> io::Result<bool> {
-        match fs::read(crate::writer::takeover(&self.dir, file.id)) {
+        Self::marked(crate::writer::takeover(&self.dir, file.id), file)
+    }
+
+    fn marked(path: PathBuf, file: crate::ArchiveFile) -> io::Result<bool> {
+        match fs::read(path) {
             Ok(hash) => Ok(hash == file.hash),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
             Err(e) => Err(e),
@@ -1297,10 +1305,7 @@ impl Store {
     pub fn seal_site(&mut self, site: &str) -> io::Result<()> {
         if let Some(file) = self.open_archive(site) {
             if self.following(site) {
-                use std::io::Write;
-                let mut mark = File::create(crate::writer::takeover(&self.dir, file.id))?;
-                mark.write_all(&file.hash)?;
-                mark.sync_all()?;
+                takeover::mark(&self.dir, file.id, &file.hash)?;
                 self.seal_followed(site, file)?;
             } else {
                 self.seal_writer(file.id)?;
@@ -1429,7 +1434,7 @@ impl Store {
         }
         let writer = self.writers.remove(&id).unwrap();
         self.pieces.remove(writer.piece());
-        let sealed = writer.seal(&self.dir);
+        let sealed = writer.seal(&self.dir, false);
         self.broken |= sealed.is_err();
         let path = sealed?;
         self.notify_deadline((!writer.following()).then_some(writer.piece()));

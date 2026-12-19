@@ -328,3 +328,120 @@ async fn a_returning_followers_sealed_prefix_is_not_a_takeover() -> Result<()> {
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn takeover_reaches_the_next_holder_after_catching_up_or_shortening() -> Result<()> {
+    for (middle_pages, sealed) in [(6, false), (6, true), (9, true), (0, false)] {
+        let net = Network::new(None).unwrap();
+        let lookup = MemoryLookup::new();
+        let a = Peer::new(&net, &lookup).await;
+        let b = Peer::new(&net, &lookup).await;
+        let c = Peer::new(&net, &lookup).await;
+        let d = Peer::new(&net, &lookup).await;
+        for peer in [&b, &c] {
+            peer.service.keep.refresh(offers(&[b.id(), c.id()]));
+        }
+        let source = a.attach()?;
+        let first = b.attach()?;
+        let middle = c.attach()?;
+        let last = d.attach()?;
+        for n in 1..=7 {
+            append(&source, n)?;
+            if n == middle_pages {
+                copy_open(&source, &middle)?;
+            }
+        }
+        let eight = append(&source, 8)?;
+        copy_open(&source, &first)?;
+        let nine = append(&source, 9)?;
+        copy_open(&source, &last)?;
+        if middle_pages == 9 {
+            copy_open(&source, &middle)?;
+        }
+        if sealed {
+            last.with_store(|s| s.seal_followed(SITE, nine))?;
+        }
+        first.with_store(|s| s.seal_site(SITE))?;
+        c.service.follow(SITE, b.id(), false).await?;
+        for peer in [&c, &d] {
+            peer.service.keep.refresh(offers(&[c.id(), d.id()]));
+        }
+        d.service.follow(SITE, c.id(), false).await?;
+        let files = last.with_store(|s| s.sealed_archives(SITE))?;
+        assert!(files.contains(&eight));
+        assert_eq!(files.len(), 2);
+        let extra = files.iter().find(|f| f.id != eight.id).unwrap();
+        let (_, mut input) = source.with_store(|s| s.open_bytes(SITE))?.unwrap();
+        let mut bytes = Vec::new();
+        input.read_to_end(&mut bytes)?;
+        assert_eq!(
+            extra.hash,
+            *blake3::hash(&bytes[eight.end as usize..]).as_bytes()
+        );
+        assert_eq!(last.with_store(|s| s.verify())?, 9);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn empty_takeover_discards_only_the_returning_writers_file() -> Result<()> {
+    for recovered in [false, true] {
+        let net = Network::new(None).unwrap();
+        let lookup = MemoryLookup::new();
+        let a = Peer::new(&net, &lookup).await;
+        let b = Peer::new(&net, &lookup).await;
+        let c = Peer::new(&net, &lookup).await;
+        let source = a.attach()?;
+        let next = b.attach()?;
+        let follower = c.attach()?;
+        let old = append(&source, 1)?;
+        confirm(&a, &c, old).await?;
+        drop(source);
+        a.router.shutdown().await?;
+        let new = append(&next, 2)?;
+        let board = [b.id(), a.id()];
+        let a = with_board(a, &board, &net, &lookup).await?;
+        let (source, _builder) = writer_with_policy(
+            &a.service,
+            None,
+            owc_store::ArchivePolicy {
+                max_age: if recovered {
+                    Duration::ZERO
+                } else {
+                    Duration::from_secs(900)
+                },
+                ..Default::default()
+            },
+        )?;
+        assert_eq!(
+            source.with_store(|s| s.open_archive(SITE)),
+            (!recovered).then_some(old)
+        );
+        let check = async {
+            for peer in [&a, &c] {
+                let board = offers(&[b.id(), peer.id()]);
+                b.service.keep.refresh(board.clone());
+                peer.service.keep.refresh(board);
+                let mut receipts = b.service.keep.receipts(SITE);
+                offer_open(&b, peer).await?;
+                drop(
+                    timeout(
+                        Duration::from_secs(10),
+                        receipts.wait_for(|r| r.get(&peer.id()) == Some(&new)),
+                    )
+                    .await??,
+                );
+            }
+            Ok::<_, anyhow::Error>(())
+        };
+        tokio::select! { _=b.service.keep.dial_feeds(&b.service)=>unreachable!(), result=check=>result? }
+        assert_eq!(source.with_store(|s| s.open_archive(SITE)), Some(new));
+        assert!(source.with_store(|s| s.sealed_archives(SITE))?.is_empty());
+        assert_eq!(source.with_store(|s| s.verify())?, 1);
+        let files = follower.with_store(|s| s.sealed_archives(SITE))?;
+        assert_eq!(files.len(), 1);
+        assert_ne!(files[0].id, old.id);
+        assert_eq!(files[0].hash, old.hash);
+    }
+    Ok(())
+}

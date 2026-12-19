@@ -709,6 +709,8 @@ async fn check_prefix(
     .await?
 }
 
+const TAKEOVER: u8 = 0x80;
+
 fn archive_end(bytes: &[u8]) -> Result<ArchiveFile> {
     let file = ArchiveFile {
         id: u64::from_le_bytes(bytes[..8].try_into()?),
@@ -844,10 +846,11 @@ impl Replication {
         sealed.retain(|f| !known.contains(&segment(*f).hash));
         for file in sealed {
             let resume = prefix.take().filter(|f| f.id == file.id);
-            let ahead = resume
-                .or_else(|| ends.get(&file.id).map(|(f, _)| *f))
-                .is_some_and(|f| f.end > file.end)
-                && self.archive_writer()?.with_store(|s| s.took_over(file))?;
+            let takeover = self.archive_writer()?.with_store(|s| s.took_over(file))?;
+            let ahead = takeover
+                && resume
+                    .or_else(|| ends.get(&file.id).map(|(f, _)| *f))
+                    .is_some_and(|f| f.end > file.end);
             let mut header = vec![if ahead {
                 4
             } else if resume.is_some() {
@@ -855,6 +858,9 @@ impl Replication {
             } else {
                 2
             }];
+            if takeover && !ahead {
+                header[0] |= TAKEOVER;
+            }
             header.extend(file.id.to_le_bytes());
             header.extend(file.end.to_le_bytes());
             header.extend(file.hash);
@@ -963,6 +969,8 @@ impl Replication {
                 }
                 continue;
             }
+            let takeover = header[0] & TAKEOVER != 0;
+            header[0] &= !TAKEOVER;
             ensure!(matches!(header[0], 1 | 2) && start <= file.end);
             let blob = header[0] == 2;
             let mut changes = keep.announcements.changed.subscribe();
@@ -1013,13 +1021,20 @@ impl Replication {
                         if !s.following(&name) {
                             s.seal_site(&name)?;
                         }
-                        s.receive_sealed(&name, file, &bytes)?;
-                        return Ok(true);
+                        if !takeover {
+                            s.receive_sealed(&name, file, &bytes)?;
+                            return Ok(true);
+                        }
                     }
                     if !bytes.is_empty() {
                         s.follow(&name, file, start, &bytes)?;
                     }
-                    s.seal_followed(&name, file)?;
+                    if takeover {
+                        ensure!(s.open_archive(&name) == Some(file) && s.following(&name));
+                        s.seal_site(&name)?;
+                    } else {
+                        s.seal_followed(&name, file)?;
+                    }
                     Ok(true)
                 })?;
                 if kept {

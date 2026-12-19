@@ -494,7 +494,10 @@ impl Replication {
                 _ => anyhow::bail!("holder refused position"),
             }
         }
-        if sealed && prefix.is_some_and(|p| p.id == file.id && p.end > file.end) {
+        if sealed
+            && (prefix.is_some_and(|p| p.id == file.id && p.end > file.end)
+                || self.archive_writer()?.with_store(|s| s.took_over(file))?)
+        {
             self.keep.offer_sealed(self, id, site).await?;
             return Ok(true);
         }
@@ -601,31 +604,48 @@ impl Replication {
         ensure!(self.receives_from(id, &site));
         let writer = self.archive_writer()?;
         let name = site.clone();
-        let (previous, known) = blocking(move || {
+        let (previous, known, recovered) = blocking(move || {
             writer.with_store(|s| {
-                Ok::<_, io::Error>((s.open_archive(&name), inventory(&s.sealed_archives(&name)?)))
+                let open = s.open_archive(&name);
+                let mut sealed = s.sealed_archives(&name)?;
+                let known = inventory(&sealed);
+                let mut recovered = None;
+                if open.is_none()
+                    && file.is_some()
+                    && let Some(old) = sealed.pop()
+                    && Some(old.id) != file
+                    && (hash == Some(inventory(&[])) || hash == Some(inventory(&sealed)))
+                    && s.recovered_seal(old)?
+                {
+                    recovered = Some(old);
+                }
+                Ok::<_, io::Error>((open, known, recovered))
             })
         })
         .await??;
         if previous.is_some_and(|f| Some(f.id) != file) {
             self.follow(&site, id, true).await?;
-            if let Some(old) = previous
-                && self
-                    .archive_writer()?
-                    .with_store(|s| s.open_archive(&site) == previous && s.following(&site))
-            {
-                self.take_seal(
-                    &site,
-                    id,
-                    old,
-                    ArchiveFile {
-                        id: old.id,
-                        end: 0,
-                        hash: *blake3::hash(&[]).as_bytes(),
-                    },
-                )
-                .await?;
-            }
+        }
+        if let Some(old) = recovered.or(previous)
+            && Some(old.id) != file
+            && (recovered.is_some()
+                || self.archive_writer()?.with_store(|s| {
+                    s.open_archive(&site) == previous && (s.following(&site) || file.is_some())
+                }))
+        {
+            self.take_seal(
+                &site,
+                id,
+                old,
+                ArchiveFile {
+                    id: old.id,
+                    end: 0,
+                    hash: *blake3::hash(&[]).as_bytes(),
+                },
+            )
+            .await?;
+        }
+        if previous.is_some_and(|f| Some(f.id) != file) {
             let writer = self.archive_writer()?;
             let name = site.clone();
             let view = self.keep.view.subscribe();

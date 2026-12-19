@@ -48,6 +48,14 @@ fn location(root: &Path, site: &str, file: Commit) -> PathBuf {
     ))
 }
 
+pub(super) fn mark(root: &Path, id: u64, hash: &[u8; 32]) -> io::Result<()> {
+    let path = writer::takeover(root, id);
+    let mut mark = File::create(&path)?;
+    mark.write_all(hash)?;
+    mark.sync_all()?;
+    sync_dir(path.parent().unwrap())
+}
+
 pub(super) fn finish(root: &Path) -> io::Result<()> {
     let stage = root.join("takeover.tmp");
     let marker = root.join("takeover");
@@ -81,7 +89,11 @@ pub(super) fn finish(root: &Path) -> io::Result<()> {
             remove(&sealed(root, old.id, old.hash.into()))?;
         }
         remove(&writer::written(root, old.id))?;
-        remove(&writer::takeover(root, old.id))?;
+        if let Some(file) = prefix {
+            mark(root, file.id, &file.hash)?;
+        } else {
+            remove(&writer::takeover(root, old.id))?;
+        }
         remove(&marker)?;
     }
     remove(&stage)
@@ -288,7 +300,6 @@ impl Store {
         if old.end != bytes.len() as u64
             || blake3::hash(&bytes).as_bytes() != &old.hash
             || blake3::hash(&bytes[..file.end as usize]).as_bytes() != &file.hash
-            || (!keep && file.end == 0)
         {
             return Err(corrupt("wrong takeover prefix".into()));
         }
