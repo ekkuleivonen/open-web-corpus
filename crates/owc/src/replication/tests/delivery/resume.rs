@@ -225,21 +225,34 @@ async fn a_matching_capture_spends_the_last_place_before_a_missing_start() -> Re
 
 #[tokio::test]
 async fn a_submission_before_the_startup_claim_does_not_hide_older_work() -> Result<()> {
-    submit_during_restart(true).await
+    submit_during_restart(true, false).await
 }
 
 #[tokio::test]
 async fn a_submission_while_active_outlives_the_rebuilt_want() -> Result<()> {
-    submit_during_restart(false).await
+    submit_during_restart(false, false).await
 }
 
-async fn submit_during_restart(before_claim: bool) -> Result<()> {
+#[tokio::test]
+async fn a_second_holder_finishes_a_new_submission_after_recovery() -> Result<()> {
+    submit_during_restart(false, true).await
+}
+
+async fn submit_during_restart(before_claim: bool, fallback: bool) -> Result<()> {
     let mut net = Network::new(None).unwrap();
     net.protection.site_requests_per_second = 1.try_into()?;
     let lookup = MemoryLookup::new();
     let server = TestServer::start().await;
     let a = Peer::new(&net, &lookup).await;
-    let board = [a.id()];
+    let starter = if fallback {
+        let first = Peer::new(&net, &lookup).await;
+        first.service.keep.refresh(offers(&[a.id(), first.id()]));
+        Some(first)
+    } else {
+        None
+    };
+    let mut board = Vec::from_iter(starter.iter().map(Peer::id));
+    board.push(a.id());
     let first = owc_store::SavedWant {
         name: "first".into(),
         pattern: server.pattern("resume.test/next"),
@@ -282,9 +295,16 @@ async fn submit_during_restart(before_claim: bool) -> Result<()> {
             }
             drop(hold);
         };
-        let (report, ()) = tokio::join!(peer.register(&second, tx), release);
+        let sender = starter.as_ref().map_or(peer, |p| &p.service);
+        if fallback {
+            assert_eq!(peer.keep.holders(SITE)[1], a.id());
+        }
+        let (report, ()) = tokio::join!(sender.register(&second, tx), release);
         assert_eq!(report?.captured, 2);
         finished(&store, 2).await?;
+        if fallback {
+            assert!(peer.keep.may_write(SITE, a.id()).is_err());
+        }
         Ok(())
     };
     tokio::select! {_=peer.run()=>unreachable!(),r=timeout(Duration::from_secs(10),check)=>r?}

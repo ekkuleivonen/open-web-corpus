@@ -341,6 +341,7 @@ impl Replication {
             .await?
             .is_some()
         {
+            self.keep.finished(&site, saved);
             self.keep.written(&site);
         }
         Ok(())

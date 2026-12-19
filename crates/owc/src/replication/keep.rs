@@ -62,11 +62,11 @@ fn the_same_board_in_any_order_names_the_same_holders_in_order() {
     assert_eq!(first.len(), 3);
 }
 
-type Submissions = Arc<Mutex<BTreeSet<(String, i64)>>>;
+type LiveWants = Arc<Mutex<BTreeSet<(String, i64)>>>;
 
 #[derive(Default)]
 struct Piece {
-    submitted: Submissions,
+    live_wants: LiveWants,
     dispatch: watch::Sender<Dispatch>,
     receipts: watch::Sender<BTreeMap<EndpointId, ArchiveFile>>,
     pace: Option<Arc<owc_fetcher::rate::FrontierPace>>,
@@ -345,13 +345,13 @@ impl Keep {
         })
     }
 
-    fn submitted(&self, site: &str) -> Submissions {
+    fn live_wants(&self, site: &str) -> LiveWants {
         self.pieces
             .lock()
             .unwrap()
             .entry(site.into())
             .or_default()
-            .submitted
+            .live_wants
             .clone()
     }
 
@@ -366,7 +366,7 @@ impl Keep {
         let view = self.view.subscribe();
         let own = peer.endpoint.id();
         let site = saved.site()?;
-        let submitted = self.submitted(&site);
+        let live_wants = self.live_wants(&site);
         let dispatch = self.dispatch(&site);
         blocking(move || {
             let board = view.borrow();
@@ -388,11 +388,9 @@ impl Keep {
                     store.seal_site(&site)?;
                 }
                 let file = store.save_want(&saved)?;
-                let mut submitted = submitted.lock().unwrap();
-                match saved {
-                    owc_store::WantRecord::Start(want) => submitted.insert((want.name, want.began)),
-                    owc_store::WantRecord::End(note) => submitted.remove(&(note.name, note.began)),
-                };
+                if let owc_store::WantRecord::Start(want) = saved {
+                    live_wants.lock().unwrap().insert((want.name, want.began));
+                }
                 space.commit(bytes);
                 Ok(Some(file))
             })

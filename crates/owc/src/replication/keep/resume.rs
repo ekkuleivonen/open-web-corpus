@@ -56,6 +56,19 @@ impl Keep {
             .clone()
     }
 
+    pub(in crate::replication) fn finished(&self, site: &str, want: &SavedWant) {
+        let live = self.live_wants(site);
+        self.dispatch(site).send_if_modified(|role| {
+            let mut running = live.lock().unwrap();
+            running.remove(&(want.name.clone(), want.began));
+            if *role != Dispatch::Active || !running.is_empty() {
+                return false;
+            }
+            *role = Dispatch::Ranked;
+            true
+        });
+    }
+
     pub(in crate::replication) fn failed(&self, site: &str) {
         if self.dispatch(site).send_if_modified(|role| {
             if *role == Dispatch::Failed {
@@ -225,7 +238,7 @@ impl Replication {
         let view = self.keep.view.subscribe();
         let announcements = self.keep.announcements.clone();
         let frontier = self.keep.frontier(site)?;
-        let submitted = self.keep.submitted(site);
+        let live_wants = self.keep.live_wants(site);
         let work = blocking(move || {
             let part = Part::whole_site(&name);
             {
@@ -250,8 +263,8 @@ impl Replication {
                     read.check()?;
                     let tables = read.ready_files(&guard, std::time::Instant::now())?;
                     let mut wants = unfinished(s, &name)?;
-                    let running = submitted.lock().unwrap();
-                    wants.retain(|w| !running.contains(&(w.name.clone(), w.began)));
+                    let mut running = live_wants.lock().unwrap();
+                    wants.retain(|w| running.insert((w.name.clone(), w.began)));
                     Ok(Some((wants, s.part_snapshot(&part)?, tables)))
                 })
             })?;
@@ -260,21 +273,18 @@ impl Replication {
         .await??;
         let dispatch = self.keep.dispatch(site);
         ensure!(self.keep.holders(site).contains(&own));
+        let live = self.keep.live_wants(site);
         ensure!(dispatch.send_if_modified(|role| {
             if !matches!(role, Dispatch::Rebuilding { .. }) {
                 return false;
             }
-            *role = Dispatch::Active;
+            *role = if live.lock().unwrap().is_empty() {
+                Dispatch::Ranked
+            } else {
+                Dispatch::Active
+            };
             true
         }));
-        self.resume_wants(work).await?;
-        dispatch.send_if_modified(|role| {
-            if *role != Dispatch::Active {
-                return false;
-            }
-            *role = Dispatch::Ranked;
-            true
-        });
-        Ok(())
+        self.resume_wants(work).await
     }
 }
