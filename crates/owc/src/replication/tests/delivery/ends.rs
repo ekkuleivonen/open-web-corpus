@@ -225,3 +225,68 @@ async fn a_queued_write_cannot_replace_the_new_dispatchers_file() -> Result<()> 
     assert_eq!(copy.with_store(|s| s.verify())?, 1);
     Ok(())
 }
+
+#[tokio::test]
+async fn a_switch_keeps_the_longer_copy_without_the_first_dispatcher() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    let c = Peer::new(&net, &lookup).await;
+    let before = [a.id(), b.id(), c.id()];
+    let after = [b.id(), c.id()];
+    let a = with_board(a, &before, &net, &lookup).await?;
+    let b = with_board(b, &before, &net, &lookup).await?;
+    let c = with_board(c, &before, &net, &lookup).await?;
+    let source = a.attach()?;
+    let short = b.attach()?;
+    let long = c.attach()?;
+    let mut ends = Vec::new();
+    let mut expected = BTreeSet::new();
+    for (n, holder, store) in [(1, &b, &short), (2, &c, &long)] {
+        let page = prepare_capture(&source, TERMS, n);
+        expected.insert(page.id());
+        source.with_store(|s| s.archive_group(&[page]))?;
+        let file = source.with_store(|s| s.open_archive(SITE)).unwrap();
+        offer_open(&a, holder).await?;
+        wait_for(store, |s| s.open_archive(SITE) == Some(file)).await?;
+        ends.push(file);
+    }
+    a.router.shutdown().await?;
+    drop((a, source));
+    let kb = b.service.keep.as_ref().unwrap();
+    let kc = c.service.keep.as_ref().unwrap();
+    kb.refresh(offers(&after));
+    kc.refresh(offers(&after));
+    let page = prepare_capture(&short, TERMS, 3);
+    expected.insert(page.id());
+    let check = async {
+        kb.write(&b.service, &page, 4096).await?;
+        assert!(
+            short
+                .with_store(|s| s.sealed_archives(SITE))?
+                .contains(&ends[0])
+        );
+        wait_for(&long, |s| {
+            s.sealed_archives(SITE).unwrap().contains(&ends[1])
+        })
+        .await?;
+        for store in [&short, &long] {
+            wait_for(store, |s| s.verify().unwrap() == 3).await?;
+            let rows = store.with_store(|s| s.captures(&Part::whole_site(SITE)))?;
+            assert_eq!(rows.len(), 3);
+            assert_eq!(
+                rows.into_iter()
+                    .map(|row| row.capture_id)
+                    .collect::<BTreeSet<_>>(),
+                expected
+            );
+        }
+        Ok::<_, anyhow::Error>(())
+    };
+    tokio::select! {
+        _ = kb.run(&b.service) => unreachable!(),
+        _ = kc.run(&c.service) => unreachable!(),
+        result = check => result,
+    }
+}

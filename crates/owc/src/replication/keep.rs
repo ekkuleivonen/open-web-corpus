@@ -853,15 +853,15 @@ impl Replication {
                     && (1..=MAX_FILE).contains(&file.end)
                     && start <= file.end
             );
+            let blob = header[0] == 2;
             let mut changes = keep.changed.subscribe();
-            while self
-                .archive_writer()?
-                .with_store(|s| s.open_archive(site).is_some_and(|f| f.id != file.id))
-            {
+            while self.archive_writer()?.with_store(|s| {
+                (!blob || s.following(site))
+                    && s.open_archive(site).is_some_and(|f| f.id != file.id)
+            }) {
                 tokio::select! { _=conn.closed()=>return Ok(false), result=changes.changed()=>result? }
             }
             let length = file.end - start;
-            let blob = header[0] == 2;
             ensure!(!blob || start == 0);
             let space = length * (if blob { 2 } else { 1 }) + owc_store::fingerprint::INPUT_BYTES;
             ensure!(self.admits(ARCHIVE, space) && self.admits(INDEX, space));
@@ -899,6 +899,9 @@ impl Replication {
                         return Ok(false);
                     }
                     if sealed && start == 0 {
+                        if !s.following(&name) {
+                            s.seal_site(&name)?;
+                        }
                         s.receive_sealed(&name, file, &bytes)?;
                         return Ok(true);
                     }
