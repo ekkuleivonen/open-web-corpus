@@ -14,7 +14,7 @@ These were settled with the maintainer. Nothing that goes against one of them is
 - **Every peer computes the same answer from the same board.** Wherever it can be, a decision is worked out from the board and nothing else.
 - **The ranking is the truth about where a capture is.** A capture goes to the holders the ranking names, and a question goes to the holders the ranking names. Nothing records who was chosen, and the network depends on nothing outside its peers.
 - **Nothing else decides where data is kept or where it is looked for.** Code outside the ranking does not pick, drop or reorder the peers it names. If the ranking needs to know more, the fact goes on the board and the rule goes in the ranking. A rule the ranking cannot work out from the board is not used. This is about data that is kept. A fetcher keeps nothing, so who fetches is a separate question, as the line after next says.
-- **A failure goes to the next in line.** The ranking cannot foresee that a peer it names is busy, cannot be reached, is full or has stopped. When that happens while data is being moved or read, the next peer the ranking names for that job takes its place. This is the one exception, and nothing else chooses a stand-in.
+- **A failure goes to the next in line.** The ranking cannot foresee that a peer it names is busy, cannot be reached, is full or has stopped. When that happens while data is being moved or read, the next peer the ranking names takes its place for that one piece of work: that delivery, that question, or dispatching that site. It replaces the failed peer in nothing else. This is the one exception, and nothing else chooses a stand-in.
 - **The program asks the ranking one question for each job.** Who keeps a site’s files, who keeps its tables, who dispatches it and who fetches for it are separate questions, and a peer can do each job without the others. Changing who does what is then a change to the ranking, released as a version. Once this branch has landed, most work on OWC is on the board and the ranking: watching real networks, putting the facts the ranking needs on the board and improving the ranking. Anything else is the exception. In the first build one answer still serves the first three jobs.
 - **There is one program version.** A peer works only with peers on its own version.
 - **Nobody uses this yet.** There is no migration and no path kept for older data, and hostile peers are not yet a concern.
@@ -38,7 +38,7 @@ These were settled with the maintainer. Nothing that goes against one of them is
 
 ## Where the program does not follow the ranking yet
 
-**Found on 19 December 2026 by reading the code. Each is a fault to remove, not an example to follow.** Sections 8, 9, 10, 12 and 14 still describe these as they work today. So do the guides for people: [running a peer](../running-a-peer.md), [getting started](../getting-started.md), the [schema](../schema.md) and the [overview](../overview.md).
+**Found on 19 December 2026 by reading the code. Each is a fault to remove, not an example to follow.** Sections 7, 8, 9, 10, 12, 14 and 16 still describe these as they work today. Sections 7 and 16 say a crawl has to be asked for again when its dispatcher changes, which the row on a writer that stops replaces. So do the guides for people: [running a peer](../running-a-peer.md), [getting started](../getting-started.md), the [schema](../schema.md) and the [overview](../overview.md).
 
 | Where | What the program does | What the maintainer has said |
 |---|---|---|
