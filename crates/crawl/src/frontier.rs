@@ -298,6 +298,52 @@ mod tests {
     }
 
     #[test]
+    fn broken_and_oversized_reports_are_not_treated_as_empty_link_lists() -> Result<()> {
+        use crate::work::MAX_REPORT;
+        use flate2::{Compression, write::GzEncoder};
+        use std::io::Write;
+
+        let frontier = Frontier::open()?;
+        let request = CrawlRequest {
+            pattern: Pattern::parse("example.com/*")?,
+            from: None,
+            limit: 2,
+        };
+        let mut want = frontier.register(&request, true)?;
+        let mut page = ResultPage::filtered(
+            report(want.next_address()?.unwrap().url),
+            None,
+            [("https://example.com/next".parse()?, false)].into_iter(),
+        )?;
+        let mut oversized = page.encode()?;
+        oversized.resize(MAX_REPORT + 1, 0);
+        assert!(ResultPage::decode(&oversized).is_err());
+        page.capture.count = 2;
+        assert!(want.accept(&request, &page).is_err());
+        page.capture.count = 1;
+        page.links = b"broken gzip".to_vec();
+        assert!(want.accept(&request, &page).is_err());
+        for (count, lines) in [
+            (1, "+https://example.com/next".to_owned()),
+            (
+                1,
+                format!("+https://example.com/{}\n", "x".repeat(64 << 10)),
+            ),
+            (
+                256,
+                format!("+https://example.com/{}\n", "x".repeat(32 << 10)).repeat(256),
+            ),
+        ] {
+            page.capture.count = count;
+            let mut gzip = GzEncoder::new(Vec::new(), Compression::fast());
+            gzip.write_all(lines.as_bytes())?;
+            page.links = gzip.finish()?;
+            assert!(want.accept(&request, &page).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
     fn a_want_to_keep_the_start_cannot_reuse_a_result_with_only_links() -> Result<()> {
         let frontier = Frontier::open()?;
         let request = CrawlRequest {

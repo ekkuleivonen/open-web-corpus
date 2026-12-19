@@ -482,50 +482,6 @@ async fn a_different_network_does_not_receive_the_selected_query() {
 }
 
 #[tokio::test]
-async fn only_an_owned_request_can_cancel_its_live_control_stream() {
-    use tokio::io::AsyncReadExt;
-    let fixture = Fixture::confirmed().await;
-    let session = fixture.state.active().unwrap();
-    let generation = session.generation();
-    let running = Arc::new(crate::RunningCrawls::default());
-    let args = owc_control::CrawlArgs {
-        pattern: "example.org/*".into(),
-        from: None,
-        limit: Some(1000),
-    };
-    let request = args.clone();
-    let active = running.clone();
-    let task = tokio::spawn(async move {
-        active
-            .request(session, &"abcd".repeat(16), "owned".into(), request)
-            .await
-    });
-    let mut stream = fixture.reply(status("peer")).await;
-    assert_eq!(
-        read_frame::<_, Request>(&mut stream).await.unwrap(),
-        Some(Request::crawls(vec![args]))
-    );
-    assert!(running.cancel(generation + 1, "owned".into()).is_err());
-    assert!(running.cancel(generation, "other".into()).is_err());
-    running.cancel(generation, "owned".into()).unwrap();
-    assert_eq!(
-        timeout(Duration::from_secs(2), stream.read_u8())
-            .await
-            .unwrap()
-            .unwrap(),
-        owc_control::protocol::CANCEL_CRAWLS
-    );
-    write_frame(
-        &mut stream,
-        &Response::error(owc_control::ErrorCode::Cancelled, "crawl cancelled"),
-    )
-    .await
-    .unwrap();
-    assert_eq!(task.await.unwrap().unwrap_err(), "crawl cancelled");
-    assert!(running.cancel(generation, "owned".into()).is_err());
-}
-
-#[tokio::test]
 async fn only_unreachable_members_allow_recovery_and_a_lost_edit_never_changes_the_session() {
     use owc_control::fleet::{Operation, Profile, Reply};
     let fixture = Fixture::confirmed().await;

@@ -456,6 +456,48 @@ async fn frontier_start_reads_the_front_page_without_keeping_it_or_spending_a_pl
 }
 
 #[tokio::test]
+async fn a_large_list_of_links_caps_discovery_without_losing_the_capture() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let server = TestServer::start().await;
+    let peer = Peer::new(&net, &lookup).await;
+    let id = peer.id();
+    let peer = with_board(peer, &[id], &net, &lookup).await?;
+    let (store, _rows) = writer(&peer.service, None)?;
+    peer.service
+        .enable_crawling(Arc::new(server.fetcher()), Default::default());
+    let root = format!("http://size.test:{}/", server.main);
+    let mut service = std::pin::pin!(peer.service.run());
+    for kind in ["count", "bytes"] {
+        let list = format!("{root}links/{kind}").parse::<url::Url>()?;
+        let request = CrawlRequest {
+            pattern: Pattern::parse(&format!("{root}*"))?,
+            from: Some(list.clone()),
+            limit: 5,
+        };
+        let (tx, mut rx) = tokio::sync::mpsc::channel(5);
+        let report = tokio::select! {
+            _ = &mut service => unreachable!(),
+            result = timeout(Duration::from_secs(30), peer.service.register(&request, tx)) => result??,
+        };
+        assert_eq!(
+            (report.captured, report.ending),
+            (5, owc_crawl::Ending::Capped)
+        );
+        let first = rx.recv().await.unwrap();
+        assert_eq!(first.address, list);
+        assert!(first.truncated, "{kind}");
+        let saved = store.with_store(|s| s.captures(&Part::whole_site("size.test")))?;
+        assert!(
+            saved
+                .iter()
+                .any(|page| page.capture_id == first.id.unwrap())
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn frontier_shares_a_site_between_wants_and_spaces_ten_fetchers() -> Result<()> {
     let mut net = Network::new(None).unwrap();
     net.protection.site_requests_per_second = 1.try_into()?;

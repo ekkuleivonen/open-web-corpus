@@ -68,7 +68,7 @@ enum Command {
         #[arg(long, default_value_t = owc_control::MAX_LOG_ENTRIES, value_parser = clap::value_parser!(u16).range(1..=i64::from(owc_control::MAX_LOG_ENTRIES)))]
         limit: u16,
     },
-    /// Check the running peer's captures, sealed files, SQL inputs and copies.
+    /// Check the running peer's captures, sealed files and local SQL inputs.
     Doctor {
         #[arg(long)]
         json: bool,

@@ -57,16 +57,12 @@ impl PartSnapshot {
         &self,
         peer: EndpointId,
         id: [u8; 32],
-        received: bool,
         mut observe: impl FnMut(&[u8; 32]),
     ) -> io::Result<(Option<Kept>, Option<i64>)> {
         let mut found = None;
         let mut newest = None;
         self.each_stored(Bodies::Only(id), |stored| {
             observe(&stored.capture_id);
-            if received && !stored.archived {
-                return Err(corrupt("received capture has no archive".into()));
-            }
             if stored.capture_id == id && *stored.record.peer == *peer.as_bytes() {
                 found = Some(Kept {
                     capture_id: id,
@@ -163,7 +159,7 @@ impl<'a> RowPlan<'a> {
             let snapshot = PartSnapshot::open(&self.dir, &self.part)?;
             let mut filter = Sbbf::new_with_num_of_bytes(256 << 10);
             (existing, self.newest) =
-                snapshot.find(peer, signed.id(), false, |id| filter.insert(id.as_slice()))?;
+                snapshot.find(peer, signed.id(), |id| filter.insert(id.as_slice()))?;
             scanned = Some(filter);
         }
         let text = if existing.is_none() && signed.reference(&self.part, self.peer).is_none() {
@@ -689,44 +685,6 @@ impl Store {
 
     pub fn keep_rows(&mut self, part: &Part, signed: &SignedCapture) -> io::Result<Kept> {
         self.commit_rows(self.plan_rows(part, signed).prepare()?)
-    }
-
-    fn replay(&mut self, part: &Part, signed: &SignedCapture) -> io::Result<Option<Kept>> {
-        if self.parts.get(part).is_none_or(|state| {
-            state
-                .newest
-                .is_some_and(|time| signed.record.observed_at > time)
-        }) {
-            return Ok(None);
-        }
-        let peer = EndpointId::from_bytes(&signed.record.peer).map_err(io::Error::other)?;
-        self.find(part, peer, signed.id())
-    }
-
-    fn find(&mut self, part: &Part, peer: EndpointId, id: [u8; 32]) -> io::Result<Option<Kept>> {
-        if self.broken {
-            return Err(io::Error::other("the store must be opened again"));
-        }
-        if !self.parts.contains_key(part) {
-            return Ok(None);
-        }
-        let (found, newest) = self
-            .part_snapshot_existing(part)?
-            .find(peer, id, true, |_| {})?;
-        self.parts.get_mut(part).unwrap().newest = newest;
-        Ok(found)
-    }
-
-    pub fn has_received(&mut self, site: &str, peer: EndpointId, id: [u8; 32]) -> io::Result<bool> {
-        Ok(self.find(&received(site), peer, id)?.is_some())
-    }
-
-    pub fn receive(&mut self, site: &str, signed: &SignedCapture) -> io::Result<u64> {
-        let part = received(site);
-        if self.replay(&part, signed)?.is_some() {
-            return Ok(0);
-        }
-        Ok(self.archive(&part, signed)?.warc_bytes)
     }
 
     fn commit(
@@ -1477,7 +1435,7 @@ fn a_full_disk_stops_recording_before_the_next_capture_is_confirmed() {
     let lost = fetcher
         .prepare(record(2), Some(b"lost"), Some(b"lost"))
         .unwrap();
-    let error = store.receive("example.com", &lost).unwrap_err();
+    let error = store.archive_group(&[lost]).unwrap_err();
     fs::rename(saved, path).unwrap();
     assert_eq!(error.kind(), io::ErrorKind::StorageFull);
     assert!(!store.unconfirmed());
@@ -1485,11 +1443,6 @@ fn a_full_disk_stops_recording_before_the_next_capture_is_confirmed() {
     drop(store);
     let mut store = Store::open(dir.path()).unwrap();
     assert_eq!(store.verify().unwrap(), 1);
-    assert!(
-        !store
-            .has_received("example.com", fetcher.peer(), lost.id())
-            .unwrap()
-    );
     assert_eq!(
         store.captures(&part).unwrap()[0].capture_id,
         first.capture_id
