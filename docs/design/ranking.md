@@ -36,12 +36,12 @@ These were settled with the maintainer. Nothing that goes against one of them is
 
 ## Where the program does not follow the ranking yet
 
-**Found on 19 December 2026 by reading the code. Each is a fault to remove, not an example to follow.** The three rows marked fixed describe the changes in sections 8, 9, 11 and 12. Sections 7 and 16 say a crawl has to be asked for again when its dispatcher changes, which the row on a writer that stops replaces. Sections 7, 9, 15 and 16 have holders follow the dispatcher directly. The third [principle](../principles.md) replaces that with a chain, where each holder passes the data to the next, and it settles what section 15 leaves open about who passes a capture on and when it counts as kept. So do the guides for people: [running a peer](../running-a-peer.md), [getting started](../getting-started.md), the [schema](../schema.md) and the [overview](../overview.md).
+**Found on 19 December 2026 by reading the code. Each is a fault to remove, not an example to follow.** The four rows marked fixed describe the changes in sections 8, 9, 11 and 12. Sections 7 and 16 say a crawl has to be asked for again when its dispatcher changes, which the row on a writer that stops replaces. Sections 7, 9, 15 and 16 have holders follow the dispatcher directly. The third [principle](../principles.md) replaces that with a chain, where each holder passes the data to the next, and it settles what section 15 leaves open about who passes a capture on and when it counts as kept. So do the guides for people: [running a peer](../running-a-peer.md), [getting started](../getting-started.md), the [schema](../schema.md) and the [overview](../overview.md).
 
 | Where | What the program does | What the maintainer has said |
 |---|---|---|
 | Peers on another version | It ranks them as holders and then skips them, so a site can have two working holders | Such a peer stays in the ranking as a holder that does not answer. That is a failure, so the next in line takes its place for each delivery and each question, and it catches up once it has upgraded. An upgrade moves no data. Decided 19 December 2026. Leaving such peers out of the ranking was considered first and not taken: every site with a holder that had not upgraded yet would have been copied to a stand-in and deleted again |
-| A question about everything | The asker does not ask the ranking who to send it to. It sends it to every peer on the board that offers storage, and each answers for the sites it holds and ranks first for | The ranking names the peers to ask. For now it names every peer that offers storage, since each could be a holder of some site. For each site, the first holder in line that answers then answers for it. Decided 19 December 2026. To revisit soon after the integration: naming only the peers whose report says they hold data |
+| A question about everything | **Fixed.** The asker asks the ranking which peers to contact. Each answers for the sites it holds and ranks first for among those that answered | The ranking names the peers to ask. For now it names every peer that offers storage, since each could be a holder of some site. For each site, the first holder in line that answers then answers for it. Decided 19 December 2026. To revisit soon after the integration: naming only the peers whose report says they hold data |
 | A writer that stops in an open file | The longest copy among the holders stands | The next holder the ranking names carries on from its own copy, with the site’s unfinished wants. What other holders hold of the file beyond that is dropped and fetched again. Decided 19 December 2026 |
 | Which holder answers a question | **Fixed.** The asker tries holders in ranking order, including itself only in turn | If a holder is busy, unreachable or cannot answer, try the next. Decided 19 December 2026 |
 | Whether a holder may answer for a site | **Fixed.** A holder answers with what it holds and says what that covers, even just after restarting | If it has none of the site’s files, try the next holder. Decided 19 December 2026 |
@@ -499,7 +499,7 @@ For a named site, each holder tried learns the site’s name. A holder doing the
 | Names one address | One holder of its piece |
 | Names one site | One holder of each of its pieces. For most sites that is one peer |
 | Names several sites | The same, for each site |
-| Reads the collection without limiting every input to named sites | Every peer offering storage on the asker’s board |
+| Reads the collection without limiting every input to named sites | The peers the ranking names on the asker’s board, for now every peer offering storage |
 
 An exact address identifies its site. A date, a capture ID, a crawl ID or words in the text do not, so those questions go to every peer offering storage.
 
@@ -521,7 +521,7 @@ This counts a site at most once. For a question about everything, if the first p
 - **The answer says "8 of 10 peers answered".** Ten is the number it should have touched.
 - **If a peer stops halfway, the question starts again without it.**
 - **For a named site,** the asker tries one holder at a time in ranking order. It tries the next only if the holder is busy, cannot be reached or cannot answer, including when it has none of the site’s files. The asker reads its own copy only in turn. The answer gives the peer ID for each site answered and names any missing sites. If none can be read, the question fails.
-- **For a question about everything,** the asker does not try another holder for a site. If the first peer is behind, it counts only what is already in its tables.
+- **For a question about everything,** the first peer in each site’s ranking among those that answered counts the site. If it is behind, it counts only what is already in its tables.
 - **For both kinds of question,** the answer says how many of the archived captures on the selected holders are in their tables.
 - **The asker discards the previous rows on a retry.** For a named site it skips failed holders for this question only. For a question about everything the remaining peers rank again.
 

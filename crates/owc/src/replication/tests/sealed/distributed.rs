@@ -169,20 +169,25 @@ async fn asking_a_holder_counts_only_assigned_sites_and_reports_the_ready_prefix
         "0 of 1",
     )
     .await;
-    for peer in [&a, &b] {
-        post_to(peer, &reader)?;
-    }
+    let mut offers = offers(&board);
+    offers.push(owc_ranking::Peer {
+        id: reader.id().to_string(),
+        weight: 0,
+    });
+    reader.service.keep.refresh(offers);
     let sql = "SELECT count(*) FROM captures";
     let run = start(&a, sql).await?;
-    assert!(run.status.to_string().starts_with("1 of 1 peers answered"));
+    assert!(run.status.to_string().starts_with("2 of 2 peers answered"));
     assert_eq!(collect(run).await?.0, vec![vec![Value::Integer(2)]]);
     let run = start(&reader, sql).await?;
     assert!(run.status.to_string().starts_with("2 of 2 peers answered"));
     assert_eq!(collect(run).await?.0, vec![vec![Value::Integer(2)]]);
-    settings(&b, r#"{"memory_bytes":1}"#)?;
+    settings(&a, r#"{"memory_bytes":1}"#)?;
     let run = start(&reader, sql).await?;
     assert!(run.status.to_string().starts_with("1 of 2 peers answered"));
     assert_eq!(collect(run).await?.0, vec![vec![Value::Integer(2)]]);
+    settings(&b, r#"{"memory_bytes":1}"#)?;
+    fails(&reader, sql, "0 of 2 peers answered").await;
     Ok(())
 }
 
@@ -233,18 +238,9 @@ async fn wide_question_skips_a_missing_site_then_ranks_again_after_a_peer_stops(
         let peer = with_board(Peer::new(&net, &lookup).await, &[], &net, &lookup).await?;
         let store = attach(&peer)?;
         post_to(&peer, &reader)?;
-        peers.insert(peer.id().to_string(), (peer, store));
+        peers.insert(peer.id(), (peer, store));
     }
-    let board: Vec<_> = reader
-        .service
-        .board_weights()
-        .into_iter()
-        .map(|(id, weight)| owc_ranking::Peer {
-            id: id.to_string(),
-            weight,
-        })
-        .collect();
-    let order = owc_ranking::ranking(&board, SITE.as_bytes());
+    let order = reader.service.keep.holders(SITE);
     for id in &order[1..3] {
         let (peer, store) = &peers[id];
         add_capture(store, 1)?;
