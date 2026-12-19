@@ -36,16 +36,16 @@ These were settled with the maintainer. Nothing that goes against one of them is
 
 ## Where the program does not follow the ranking yet
 
-**Found on 19 December 2026 by reading the code. Each is a fault to remove, not an example to follow.** The four rows marked fixed describe the changes in sections 8, 9, 11 and 12. Sections 7 and 16 say a crawl has to be asked for again when its dispatcher changes, which the row on a writer that stops replaces. Sections 7, 9, 15 and 16 have holders follow the dispatcher directly. The third [principle](../principles.md) replaces that with a chain, where each holder passes the data to the next, and it settles what section 15 leaves open about who passes a capture on and when it counts as kept. So do the guides for people: [running a peer](../running-a-peer.md), [getting started](../getting-started.md), the [schema](../schema.md) and the [overview](../overview.md).
+**Found on 19 December 2026 by reading the code.** Six of the seven places now follow the [principles](../principles.md). The remaining row concerns peers on another version.
 
 | Where | What the program does | What the maintainer has said |
 |---|---|---|
 | Peers on another version | It ranks them as holders and then skips them, so a site can have two working holders | Such a peer stays in the ranking as a holder that does not answer. That is a failure, so the next in line takes its place for each delivery and each question, and it catches up once it has upgraded. An upgrade moves no data. Decided 19 December 2026. Leaving such peers out of the ranking was considered first and not taken: every site with a holder that had not upgraded yet would have been copied to a stand-in and deleted again |
 | A question about everything | **Fixed.** The asker asks the ranking which peers to contact. Each answers for the sites it holds and ranks first for among those that answered | The ranking names the peers to ask. For now it names every peer that offers storage, since each could be a holder of some site. For each site, the first holder in line that answers then answers for it. Decided 19 December 2026. To revisit soon after the integration: naming only the peers whose report says they hold data |
-| A writer that stops in an open file | The longest copy among the holders stands | The next holder the ranking names carries on from its own copy, with the site’s unfinished wants. What other holders hold of the file beyond that is dropped and fetched again. Decided 19 December 2026 |
+| A writer that stops in an open file | **Fixed.** The next holder seals its own copy and carries on with the site’s unfinished wants | The writer gives up its unconfirmed tail. Another holder with extra captures sets them aside in a file of its own. Decided 19 December 2026 |
 | Which holder answers a question | **Fixed.** The asker tries holders in ranking order, including itself only in turn | If a holder is busy, unreachable or cannot answer, try the next. Decided 19 December 2026 |
 | Whether a holder may answer for a site | **Fixed.** A holder answers with what it holds and says what that covers, even just after restarting | If it has none of the site’s files, try the next holder. Decided 19 December 2026 |
-| Which holder a holder catches up from | Each round a holder compares its files with one other holder and takes what it is missing. It picks that holder by turning the ranked list round to start after itself, and reversing it every other round, before any transfer has failed | The first holder the ranking names other than itself. If the transfer fails, the next. Decided 19 December 2026 |
+| Which holder a holder catches up from | **Fixed.** A holder starts at the top of the ranking, not at a different place each round | The first holder the ranking names other than itself. If the transfer fails, the next. Decided 19 December 2026 |
 | A board that names no holder | **Fixed.** A collection question fails rather than reading outside the ranking | A peer whose contribution cannot be read, or has any of storage, CPU or memory set to 0, refuses to start and says what is wrong. Every running peer then offers storage, CPU and memory, the ranking names at least that peer, and nothing is read outside the ranking. Decided 19 December 2026 |
 
 Five rows follow from the second [principle](../principles.md), a failure falls back onto the next in the ranking: peers on another version, a writer that stops, which holder answers, whether a holder may answer, and which holder a holder catches up from. The rows on a question about everything and on a board that names no holder follow from the first: the ranking is asked, and what it needs is on the board. The second principle also settles four more things that were open:
@@ -417,7 +417,7 @@ A site that is too busy for its holders needs more copies. Section 12 sets out h
 
 ### A crawl is just a query
 
-Every capture says which crawl it belongs to, so "what did this crawl collect" is a question over captures. The only thing kept about a crawl is its request, as section 7 sets out. Most crawls target one site anyway.
+The saved want says what to count. Captures do not belong to a crawl. Status matches them by site, pattern and time, as section 7 sets out.
 
 ### Still to decide
 
@@ -430,7 +430,7 @@ Every capture says which crawl it belongs to, so "what did this crawl collect" i
 
 ## 7. Collecting a site
 
-**Decided 17 December 2026. Revised the same day.** Fetching is separate from keeping. A site’s holders run its crawls, and many more peers can fetch for them. A crawl is disposable. Its request and end note are kept with the site.
+**Decided 17 December 2026. Revised the same day.** Fetching is separate from keeping. A site’s holders run its crawls, and many more peers can fetch for them. The queue is temporary. The named want and its end note stay with the site.
 
 In the first build a holder runs the crawl. Section 15 sets out the coordinator that takes over that job, and section 16 the frontier, which makes a crawl a want and gives every site one dispatcher.
 
@@ -445,15 +445,15 @@ In the first build a holder runs the crawl. Section 15 sets out the coordinator 
         ── "fetch /docs"  ──▶ (k310)   next again
         ◀── signed captures ──
 
- (j990) (c771) follow a120’s feed for the site      b202 and k310 keep nothing
+ (a120) ──▶ (j990) ──▶ (c771) pass the file on      b202 and k310 keep nothing
 ```
 
 A fetcher learns only the addresses it was given.
 
 - **The request goes to the site’s holders and stays with the site.** It says what to collect and how much. The dispatcher saves the named want in the site’s file before it lends the first address. It replies and starts collecting without waiting for the other holders. The reply counts confirmed copies, not offers. The peer that asked can stop once another computer has a copy.
-- **One holder runs the crawl.** It hands out addresses and takes back captures. It keeps the list of what to fetch next in memory, and nobody else needs that list. It sends the saved want, captures and end note directly to each other holder on their shared feed, as section 9 sets out.
-- **The starter need not stay connected.** The dispatcher collects independently of the reply stream. Automatic takeover is not in this build.
-- **Each peer follows its own board.** While boards differ, several dispatchers can collect the same site. Refusing another dispatcher’s file does not stop it collecting. When the boards agree, only the dispatcher they name carries on. The holders exchange the sealed files.
+- **One holder runs the crawl.** It hands out addresses and takes back captures. It passes the saved want, captures and end note to the next holder, as section 9 sets out. It never sends the queue.
+- **The starter need not stay connected.** If the dispatcher stops too, the next holder can carry on from what it saved. A holder alone can restart from disk.
+- **Each peer follows its own board.** A split can leave two dispatchers collecting the same site. Each keeps the pace and counts towards the limit by itself. When the groups meet again, the holders exchange missing files and return to one dispatcher.
 - **Repeated work is fine.** Fetching a page twice wastes a little and harms nothing. Each fetch is a real capture with its own capture ID, and no capture is counted twice in an answer.
 - **The site’s dispatcher dates its captures.** A loan carries the time at lending. The fetcher adds the time on its steady clock from receipt until the response. The dispatcher measures the interval from lending to receipt of the reply on its own steady clock. A date before lending or later than the lending date plus that interval is a lost loan. A dispatcher fetching for itself uses its own clock.
 - **A fetcher keeps nothing.** It gets an address, fetches it, signs the capture and hands it back. If the connection breaks or the reply does not come before the deadline, the fetcher’s copy is lost and the dispatcher fetches the address itself at the site’s pace. Fetching needs almost no memory of the past, so a peer that is rarely on, or whose disk is full, can still be a good fetcher.
@@ -461,7 +461,7 @@ A fetcher learns only the addresses it was given.
 - **The site’s holders are asked to fetch first,** because their captures need no extra step. Then come other peers, in the order of the site’s fetch ranking.
 - **Fetchers are weighed by what they can fetch:** bandwidth, CPU and memory, not storage offered. Rendering pages in a browser is coming, and it needs CPU and memory.
 - **A crawl can ask for fetchers in one IP country.** That restricts only the fetchers. Holders can be in any country.
-- **The crawl is done when its limit is reached or nothing is left.** The dispatcher writes an end note with the time and outcome, never dated before the start. Status asks only the starting site’s ranked holders. It counts replies for the want and that site’s captures separately and says when the pattern can reach other sites that are not counted. A missing or shortened reply makes the page count a lower bound. Without a note the want is still collecting. After a split, count each matching capture ID once through the later end, even if the total goes over the limit.
+- **The crawl is done when its limit is reached or nothing is left.** The dispatcher writes an end note with the time and outcome, never dated before the start. Status asks only the starting site’s ranked holders. It names each holder whose files it read, gives the number of matching captures ready and archived there, counts replies for the want and captures separately and says when the pattern can reach other sites that are not counted. A missing or shortened reply makes the page count a lower bound. Without a note the want is still collecting. After a split, count each matching capture ID once through the later end, even if the total goes over the limit.
 - **One crawl per site at a time** was the first plan. Section 16 replaces it: a site has one queue that serves every want.
 - **Asking again is normal and wanted.** Repeated crawls are how a site’s history is built. Each one makes new captures.
 - **Dropping repeats is not built.** The plan was to drop an incoming capture when the holder already has one of the same address with the same content from the last 60 minutes. Section 16 leaves freshness for later.
@@ -554,27 +554,25 @@ Section 15 adds index holders, which read the same files to build tables and do 
 
 ```
  (k310) collects example.com and writes the open file
-    │   each capture as written, in the same order
-    ├──▶ (a120)   appends the same bytes, builds its tables
-    ├──▶ (j990)   appends the same bytes, builds its tables
-    └──▶ (c771)   appends the same bytes, builds its tables
+ (k310) ──▶ (a120) ──▶ (j990) ──▶ (c771)   saved bytes in order
+        ◀──        ◀──        ◀──          confirmations, one step back
 
  k310 seals: "the file ends here, its hash is X"
     the holders seal at the same point and check the hash
 
  j990 was asleep and missed two sealed files
- (j990) ── "which sealed files do you have for example.com?" ──▶ (a120)
+ (j990) ── "which sealed files do you have for example.com?" ──▶ (k310)
         ◀── their hashes ──
- (j990) ◀── fetches the two it lacks ── (a120)
+ (j990) ◀── fetches the two it lacks ── (k310)
 ```
 
 The writer and the holders learn which captures were collected. Nobody else does.
 
 - **One peer writes an open file.** It is the peer collecting the site. That is one of the holders, or a peer that hands the piece to its holders.
-- **Two holders share one feed for all their sites.** The dispatcher sends to each other holder. Either peer can be the dispatcher for a different site on the same feed. A peer follows only if its own board names it as a holder and the writer as dispatcher.
-- **Follow the site while a file is open or a want is unfinished.** On starting up, the dispatcher looks for both. If it seals a file with work left, the next file arrives on the same feed without another offer.
-- **Holders confirm what they have saved.** Each appends the same bytes in order, checks the hash and replies with the file number, end and hash. It builds its own tables locally.
-- **Holders following the file normally get a capture’s bytes within seconds.** A holder whose board names another dispatcher can refuse the file for as long as the boards differ.
+- **Two holders share one feed for all their sites.** Each passes the file to the next holder in the ranking. If that fails it tries the next one down. The same feed can carry another site in the opposite direction.
+- **Follow the site while a file is open or a want is unfinished.** On starting up, each holder looks for both. If it seals a file with work left, the next file arrives on the same feed without another offer.
+- **Confirm one step back.** Each holder appends the bytes in order, checks the hash and replies with the file number, end and hash without waiting for another reply. Its own copy counts as durable when the next holder confirms it. Each builds its own tables.
+- **A broken link resumes from the saved end.** The sender checks the prefix before sending the missing bytes. A slow holder can delay the holders below it.
 - **Its tables follow as fast as a holder can build them.** In the first build that is about 27 captures a second. During a faster crawl a holder’s tables fall behind, and its answers say how far.
 - **An open file is sealed when it reaches a set size or age.** The writer says where the file ends and what its hash is. The holders seal at the same point and check the hash. A sealed file never changes.
 - **Sealed files are the same on every holder, so comparing is comparing hashes.** Two holders agree on a piece when they have the same sealed files.
@@ -585,13 +583,12 @@ The writer and the holders learn which captures were collected. Nobody else does
 
 ### When the writer stops
 
-The holders’ copies of an open file can then be of different lengths. Each is the beginning of the same file, so the longest is right.
+If the feed breaks, ask for the site again from the top of the ranking. The first holder that accepts dispatches the site. A peer that silently stops working but keeps the connection open can look like a quiet site.
 
-- **When the file reaches its age, the first holder in the piece’s ranking that is running seals it** at the longest copy among the holders it can reach, and says so. Those holders match it.
-- **A holder that was out of reach seals its own copy.** One open file can then end as two sealed files, one the beginning of the other. That is allowed. Holders exchange sealed files, so every holder ends with both, and a capture is counted once. Nothing waits for a holder that may never come back, and nothing is voted on.
-- **Captures the writer took in but never sent are still only on the writer.** If it comes back it seals its own copy, and the holders take that file too.
-- **A holder keeps one open file per site.** If it needs to write or follow a different dispatcher’s file first, it seals what it has. A longer copy can still arrive as a sealed file. The dispatcher seals its own open file to make room for a missing sealed file.
-- **If a holder returns to a file it has already sealed,** it tells the dispatcher when it asks for the file. If the dispatcher is still writing that file, it seals it straight away. The holder can then fetch the whole file by hash and follow the next one from the start.
+- **Seal the copy on the holder taking over.** Suppose A wrote nine captures, B confirmed eight and C saved six. If A stops, B seals at eight, sends C the two missing captures and the seal, and carries on in another file. It may fetch the ninth page again.
+- **When A returns, it takes B’s seal.** A gives up its unconfirmed ninth capture. If another holder saved more than B, it puts the extra in a sealed file of its own before shortening the original.
+- **Hand back the work, not the queue.** B sends A the missing files and unfinished wants. Once A accepts, B stops lending and seals. A checks for final changes, including end notes, before rebuilding its queue.
+- **A holder keeps one open file per site.** If a different file is needed first, the writer can seal early.
 - **A piece is a set of sealed files, in no order.** They can come from different writers over time.
 - **Each peer numbers captures for itself.** A holder keeps the writer’s bytes exactly as they are and gives each capture its own local number, so files from different writers never clash. The number shows in no answer.
 - **A capture that ends up in two sealed files is counted once,** by its capture ID.
@@ -605,7 +602,7 @@ Two things trigger a comparison straight away:
 
 Otherwise a peer goes round its pieces one at a time, with a pause between each. That gives a steady trickle, never a burst, however much the peer holds.
 
-Two holders first compare one hash of their list of sealed files for the piece. Only if it differs do they send the lists.
+A holder asks the first other holder in the ranking, then the next on failure. A holder joining between two others catches up from both sides before taking new bytes. Two holders first compare one hash of their list of sealed files for the piece. Only if it differs do they send the lists.
 
 The more pieces a peer holds, the longer a round takes. With ten seconds between checks, 1,000 pieces take about three hours and 10,000 about a day. That is acceptable, because the round only has to catch what the two triggers miss. Ten seconds is a starting figure.
 
@@ -622,11 +619,11 @@ Capture fingerprints and difference sketches are not used between holders, becau
 ### What this costs
 
 - One feed per pair, with a position per active site. Up to eight sites at a time take turns sending at most 256 KiB each. A slow peer can hold up several sites. Longer writes wait in temporary files until the holder can check and save them.
-- While boards differ, a capture can have fewer copies, sometimes only the dispatcher’s. If that peer stops before it sends the capture, the others cannot recover it until the peer returns.
+- A want, capture or end note that reached only the writer is not durable. An unconfirmed capture can be lost on takeover.
 - Frequent changes of dispatcher can mean more, smaller sealed files and sending the same bytes again.
 - Every holder parses every capture, so the parsing is done once for each holder.
 - During a fast crawl, questions about the newest captures wait for the tables. At full speed, holders had tables for 77 of 4,000 captures when the archive finished, and needed two and a half minutes more. The maintainer accepted this. If it comes to matter, the parser can be made faster, or the ranking can spread the building of tables over more index holders, as section 15 sets out.
-- A rule for a writer that stops, set out above. After a split, the same captures can sit in two sealed files until the shorter one is cleaned up. Cleaning up is for later.
+- A split can leave copies of the same capture in different files. Comparing them costs space and time.
 
 ### Still to decide
 
@@ -636,13 +633,13 @@ Capture fingerprints and difference sketches are not used between holders, becau
 
 ## 10. Computers coming and going
 
-**Decided 17 December 2026.** If a peer disappears, its captures are copied elsewhere in time. If it was only asleep, nothing moves.
+**Decided 17 December 2026.** If a peer disappears, its captures are copied elsewhere in time. A broken feed can move the work before the ranking changes.
 
 ```
  holders of example.com:   (a120)   (j990)   (c771)         next in its ranking: (b202)
 
- j990 goes quiet            nothing moves. Its report is still up,
-                            and being off some of the time was already counted.
+ j990 goes quiet            a120 sends to c771. The ranking stays the same
+                            while j990’s report is still up.
 
  its report goes off        (a120) ── "you hold example.com now" ──▶ (b202)
  the board                  (b202) ◀── pulls the captures ── (a120) (c771)
@@ -652,11 +649,10 @@ Capture fingerprints and difference sketches are not used between holders, becau
 ```
 
 - **A peer is here while its report is up.** That is the only clock. There is no separate wait before giving up on a peer.
-- **Being asleep costs nothing.** At least three holders are kept so that one of them being off is no reason to copy anything.
+- **A failed delivery goes to the next holder.** There is no separate list of temporary holders.
 - **When a holder’s report goes off the board, the ranking names another peer in its place.** The remaining holders tell it, and it pulls the piece from them.
-- **Never knowingly down to one copy.** If only one holder of a site is still answering, the next peer is brought in at once, without waiting for the report to go. This is not in the first build. The board says whose reports are up, not who is answering now, so it needs a check of who is answering and a temporary holder.
 - **A peer is reached by its ID.** Where iroh’s own lookup cannot find a peer, a peer asks its neighbours for the address. No address is put into a peer report.
-- **A peer that comes back keeps what it had.** It catches up on what it missed and is a holder again.
+- **A peer that comes back rejoins in ranking order.** It catches up before taking new bytes. A returning first holder takes the work back as in section 9.
 - **A peer lets go of a site only when two things are true.** It is no longer one of the site’s holders, and the holders have confirmed that they hold everything it holds. Nobody ever drops the last copy.
 - **A site is let go of as a whole,** never one file at a time. A peer that is still writing a site keeps it until it stops.
 - **A peer leaving on purpose says so first.** It hands its sites over, then lets go.
@@ -881,17 +877,15 @@ The first real build of following was then checked that way: a writer and three 
 
 ### The coordinator
 
-- **It runs the crawl.** It hands out addresses, takes captures back, finds the links, sets the pace and passes each capture on to the holders in one order.
-- **It keeps nothing lasting.** A crawl is disposable, and so is everything a coordinator holds.
-- **Coordinators watch each other.** The one running a crawl repeats the request and how far it has got to the next two in the site’s coordinator ranking, about once a minute. After five minutes of silence the next one takes over.
-- **A running coordinator keeps its crawl** even if a new peer now ranks above it. It hands over only by going quiet.
-- **If all three stop at the same moment, the crawl is forgotten** and has to be asked for again. The captures already collected are safe with the archive holders.
+- **It runs the crawl.** It hands out addresses, takes captures back, finds the links, sets the pace and passes each capture on to the first archive holder.
+- **It keeps nothing lasting.** The queue can be rebuilt from the wants, end notes and captures kept by the archive holders.
+- **The dispatcher in the first build is a holder.** Sections 9 and 16 describe takeover and handback. Separate coordinator ranks are not built.
 - **It slows the crawl** when the archive holders cannot keep up.
 
 ### Archive holders and index holders
 
 - **Archive holders keep a piece’s files.** Sections 6 and 9 describe them.
-- **They confirm captures to disk in groups,** not one at a time. A capture counts as kept once the group it is in is safely on disk.
+- **Each passes the data to the next archive holder.** Saving a group to disk lets a holder confirm it to the sender. Its own copy counts as durable once the next holder confirms it.
 - **Index holders build the piece’s tables and answer questions about it.** They read the same files as they grow, parse them and drop the bytes.
 - **The archive is the truth and the tables are derived.** Tables can be rebuilt from the archive, so losing them costs time, not captures.
 - **An index holder that was away** fetches the sealed files it missed from an archive holder, parses them and drops them. What it has parsed is a list of file hashes.
@@ -914,7 +908,6 @@ The first real build of following was then checked that way: a writer and three 
 
 - How many index holders a piece has.
 - Which tables an index holder keeps. On 125 saved pages the tables took 4.2 times the bytes of the archive, and 3.3 times without the one largest page. The table of page elements was 88% of that. So an index holder needs more storage than an archive holder, not less, unless that table is built some other way.
-- Whether the coordinator sends each capture to every holder, or holders pass it along. In the first try it sent everything three times, which was its largest cost.
 - Whether the coordinator compresses each capture once, so that holders only append. In the first try every holder compressed every capture itself.
 - What a holder does after it stops in the middle of a group.
 - How a fetcher learns that its capture was not kept.
@@ -940,7 +933,7 @@ A fetcher learns only the addresses it was given. A dispatcher learns the wants 
 - **A crawl is a want:** addresses or a pattern, how deep, how fresh and how many. Any peer can register one. It goes to the dispatcher of the site it starts on.
 - **A link to another site is handed to that site’s dispatcher.** So a crawl can follow links across sites, and no peer fetches a site that is not its own to pace.
 - **It is working memory only.** A dispatcher holds the addresses still to fetch for open wants, and what it has handed out for them. When a want is done, its entries go. The lasting memory is the named wants and the captures, never the queue. A want has its own WARC metadata record, separate from the captures.
-- **One place sets a site’s pace.** Every fetch of a site goes through its dispatcher, and a fetcher takes addresses for a site only from the peer its own board names as the dispatcher. The limit covers the whole network while the boards agree on the dispatcher.
+- **One place sets a site’s pace.** Every fetch of a site goes through its dispatcher, and a fetcher takes addresses for a site only from the peer its own board names as the dispatcher. The limit covers the whole network while there is one dispatcher for the site.
 - **A want can say how fresh it needs a page.** If a capture that recent already exists, the fetch is skipped.
 - **A capture does not belong to a crawl.** It says that this address was fetched on this date. Status counts captures at the starting site that match the pattern between the start and the end.
 - **The dispatcher is the coordinator of section 15, given a working memory.** It writes for the site according to its own board.
@@ -949,17 +942,17 @@ A fetcher learns only the addresses it was given. A dispatcher learns the wants 
 
 Settled on 17 December 2026 from a study of how established crawlers split and pace a frontier (Mercator, UbiCrawler, BUbiNG, Heritrix, StormCrawler and the URL Frontier work), and of what `main` already has.
 
-- **The dispatcher is the first holder in the site’s ranking.** It already writes for the site, so no capture travels an extra step. A dispatcher ranked by bandwidth and CPU, as section 15 has it, comes when a measurement asks for it.
-- **Sealing a file does not end a want.** The holders stay on the feed between files. The queue stays with the dispatcher and is not sent over the feed.
+- **The first holder in ranking order that takes the work dispatches the site.** It already writes for the site, so no capture travels an extra step. A dispatcher ranked by bandwidth and CPU, as section 15 has it, comes when a measurement asks for it.
+- **Sealing a file does not end a want.** The holders stay on the feed between files. On a restart or takeover, the dispatcher rebuilds one queue from unfinished wants and the links in all their matching captures, leaving out addresses already fetched. If one want fails, it stops lending and writing for the whole site and passes all unfinished wants on.
 - **One queue for a site, shared by every want.** It is an SQLite file on the dispatcher, as `main` keeps one for each crawl today. An address wanted by two wants is fetched once.
 - **Only a matching address costs a place in the want.** The dispatcher fetches a starting page outside the pattern for its links without keeping it. If the start is flagged and the pattern has a wildcard, the dispatcher also tries the starting host’s front page once, before following links. The same rule applies there. Both requests take their turn at the site’s pace. A link handed to another dispatcher is not a new start.
 - **A fetcher borrows one address at a time,** and returns the signed capture and the links it found. If the stream fails or the reply does not come before the deadline, the dispatcher gives the loan up and fetches the address itself at the next free place. A reply after that is not read, the fetcher stops work on the loan when its stream is closed, and the address costs one place in the want. The deadline is the dispatcher’s own limits for a fetch, lookup plus response, and waiting for a place at the fetcher counts inside it. A lost loan is not lent to another fetcher, so it always ends.
 - **Each dispatcher limits how many requests a site gets in any one second.** The number is a network setting, and its default is 100. The limit is counted at the site and not at the dispatcher, because requests travel for different lengths of time and can bunch up on arrival. So a site has that many places. A request takes one when its address is lent, and gives it back a second after its answer has come back. Starts are spread evenly as well. The backing off that `main` already does when a site slows down or says to wait stays, so a site that cannot take that pace is slowed down for. The first form of the frontier sent one request at a time, a second apart, and was ten times slower than `main` on one big site for that reason alone. On `main` every fetching peer keeps its own gap, so the load on a site grows with the number of peers.
 - **A link to another site is handed over with one credit from the want’s budget, and goes one step.** Budget is taken off before it is handed over, so it is never spent twice.
-- **A peer can lend addresses as soon as its own board names it the site’s dispatcher.** This applies both when it starts and when it takes over. It does not wait for the previous dispatcher’s loans to expire or its connection to close. Before writing its first capture it seals any copy it was following. A holder that names a different dispatcher can refuse the new file without stopping the crawl.
+- **A dispatcher need not wait for earlier loans to expire.** It seals a file it was following before writing a new one. Earlier loans can still reach the site. After a split, status counts each capture ID once and reports how far the total exceeds the limit.
 - **A peer has at most four connection attempts outstanding, and at most one to any one peer.** The rest wait in turn, and waiting does not use up a deadline. Without this, asking for 1,000 sites at once swamped the asking peer’s own connections. A want that cannot be registered is reported when that happens.
 
-Left for later: freshness, a standby that follows the dispatcher’s queue, a pace for each host inside a site, and robots rules. `main` does not read robots rules today, so the first build is run against test sites only.
+Left for later: freshness, a pace for each host inside a site, and robots rules. `main` does not read robots rules today, so the first build is run against test sites only.
 
 ### What running the pace showed
 

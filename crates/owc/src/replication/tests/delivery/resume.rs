@@ -658,3 +658,50 @@ async fn interrupted_handback(accepted: bool) -> Result<()> {
     };
     tokio::select! {_=a.service.run()=>unreachable!(),r=timeout(Duration::from_secs(20),check)=>r?}
 }
+
+#[tokio::test]
+async fn split_dispatchers_both_finish_and_status_counts_the_shared_front_page_once() -> Result<()>
+{
+    let mut net = Network::new(None).unwrap();
+    net.protection.site_requests_per_second = 1.try_into()?;
+    let lookup = MemoryLookup::new();
+    let server = TestServer::start().await;
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    let board = [a.id(), b.id()];
+    for p in [&a, &b] {
+        p.service.keep.refresh(offers(&board));
+    }
+    {
+        let (store, _rows) = enable(&a, &server)?;
+        let _copy = b.attach()?;
+        timeout(
+            Duration::from_secs(10),
+            front(&a, &store, &server, Some(&b)),
+        )
+        .await??;
+    }
+    let a = with_board(a, &board[..1], &net, &lookup).await?;
+    let c = Peer::new(&net, &lookup).await;
+    let other = [b.id(), c.id()];
+    let b = with_board(b, &other, &net, &lookup).await?;
+    c.service.keep.refresh(offers(&other));
+    let _copy = c.attach()?;
+    let (left, _ar) = enable(&a, &server)?;
+    let (right, _br) = enable(&b, &server)?;
+    let check = async { tokio::try_join!(finished(&left, 1), finished(&right, 1)) };
+    tokio::select! {_=a.service.run()=>unreachable!(),_=b.service.run()=>unreachable!(),r=timeout(Duration::from_secs(15),check)=>r??};
+    let log = server.log().await;
+    assert_eq!(
+        log.iter()
+            .map(|r| r["target"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["/", "/next", "/next"]
+    );
+    for p in [&a, &b] {
+        p.service.keep.refresh(offers(&board));
+    }
+    let answer = a.service.want_status("resume.test/first").await?;
+    assert!(answer.contains("3 captures, 1 over limit"), "{answer}");
+    Ok(())
+}

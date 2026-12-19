@@ -1038,7 +1038,7 @@ async fn losing_the_reply_does_not_stop_or_repeat_a_saved_want() -> Result<()> {
             b.service.register(&request, tx).await?.ending,
             owc_crawl::Ending::Existing
         );
-        assert!(b.service.want_status(key).await?.contains("2 pages"));
+        assert!(b.service.want_status(key).await?.contains("2 captures"));
         assert!(matches!(
             rx.try_recv()?,
             owc_crawl::Update::Saved {
@@ -1102,7 +1102,7 @@ async fn status_uses_the_later_end_and_counts_each_capture_once() -> Result<()> 
         a.service
             .want_status("example.com/empty")
             .await?
-            .contains("finished, 0 pages")
+            .contains("finished, 0 captures")
     );
     let common = prepare_capture(&left, TERMS, 11);
     for (store, ended, capped) in [(&left, 15, false), (&right, 20, true)] {
@@ -1125,19 +1125,25 @@ async fn status_uses_the_later_end_and_counts_each_capture_once() -> Result<()> 
     }
     a.service.note_other_version(&b.service);
     let answer = a.service.want_status(key).await?;
-    assert_eq!(
-        answer,
-        "want example.com/news: limit reached, 3 pages, 1 over limit, 3 awaiting indexing; captures on 1 of 2 holders; 2 of 2 holders answered about the want; 2 of 2 holders answered about captures"
+    assert!(
+        answer.contains("limit reached, 3 captures, 1 over limit, 3 awaiting indexing"),
+        "{answer}"
+    );
+    assert!(
+        answer.contains(
+            "want on 2 of 2 holders, latest end note on 1 of 2; captures on 1 of 2 holders"
+        ),
+        "{answer}"
     );
     b.router.shutdown().await?;
     let answer = a.service.want_status(key).await?;
     assert!(
-        answer.contains("answering holders: finished, at least 2 pages"),
+        answer.contains("partial: finished, at least 2 captures"),
         "{answer}"
     );
     assert!(answer.contains("1 of 2 holders answered"), "{answer}");
     let empty = a.service.want_status("example.com/empty").await?;
-    assert!(empty.contains("at least 0 pages"), "{empty}");
+    assert!(empty.contains("at least 0 captures"), "{empty}");
     a.service.keep.refresh(offers(&[b.id()]));
     assert_eq!(
         a.service.want_status(key).await?,
@@ -1217,7 +1223,7 @@ async fn a_clock_step_backwards_keeps_both_captures_inside_the_want() -> Result<
         )
         .await?;
     let answer = a.service.want_status("status.test/future").await?;
-    assert!(answer.contains("finished, 2 pages"), "{answer}");
+    assert!(answer.contains("finished, 2 captures"), "{answer}");
     let pages = store.with_store(|s| s.captures(&Part::whole_site("status.test")))?;
     assert_eq!(pages[1].record.observed_at, observed);
     assert_eq!(
@@ -1252,7 +1258,10 @@ async fn status_counts_only_the_starting_site_even_when_a_holder_keeps_both() ->
         store.with_store(|s| s.archive_group(&[capture]))?;
     }
     let answer = a.service.want_status("one.test/wide").await?;
-    assert!(answer.contains("1 pages"), "{answer}");
+    assert!(
+        answer.contains("partial: still collecting, at least 1 capture, excess unknown"),
+        "{answer}"
+    );
     assert!(answer.contains("other sites not counted"), "{answer}");
     Ok(())
 }
@@ -1736,4 +1745,51 @@ async fn accepting_an_offer_without_saving_the_seal_is_a_failure() -> Result<()>
         Ok(())
     };
     tokio::select! { _=a.service.run()=>unreachable!(), result=timeout(Duration::from_secs(5),check)=>result? }
+}
+
+#[tokio::test]
+async fn status_reads_the_second_holder_before_the_lagging_local_copy() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    let c = Peer::new(&net, &lookup).await;
+    let board = [a.id(), b.id(), c.id()];
+    for p in [&a, &b, &c] {
+        p.service.keep.refresh(offers(&board));
+    }
+    let (b, c) = if a.service.keep.holders("example.com")[1] == b.id() {
+        (b, c)
+    } else {
+        (c, b)
+    };
+    let (middle, _rows) = writer(&b.service, None)?;
+    let last = c.attach()?;
+    let first = prepare_capture(&middle, TERMS, 11);
+    for store in [&middle, &last] {
+        store.with_store(|s| s.save_want(&owc_store::WantRecord::Start(unfinished_want())))?;
+        store.with_store(|s| s.archive_group(std::slice::from_ref(&first)))?;
+    }
+    let next = prepare_capture(&middle, TERMS, 12);
+    middle.with_store(|s| s.archive_group(&[next]))?;
+    ready(&b.service, 2).await?;
+    a.router.shutdown().await?;
+    let answer = c.service.want_status("example.com/news").await?;
+    assert!(
+        answer.contains(&format!(
+            "{}: 2 of 2 archived captures ready; {}: 0 of 1 archived capture ready",
+            b.id(),
+            c.id()
+        )),
+        "{answer}"
+    );
+    assert!(
+        answer.contains("partial: still collecting, at least 2 captures, excess unknown"),
+        "{answer}"
+    );
+    assert!(
+        answer.contains("2 of 3 holders answered about captures"),
+        "{answer}"
+    );
+    Ok(())
 }

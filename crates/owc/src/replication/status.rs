@@ -3,7 +3,6 @@ use super::{
     protocol::{HANDSHAKE, TRANSFER, blocking},
 };
 use anyhow::{Context, Result, ensure};
-use futures::{StreamExt, stream};
 use iroh::{EndpointId, endpoint::SendStream};
 use owc_crawl::Pattern;
 use owc_store::{ReadView, SavedWant};
@@ -15,9 +14,58 @@ const TRUNCATED: u8 = 2;
 const ROW: usize = 33;
 const MAX_BYTES: usize = ROW * owc_crawl::CEILING as usize * 3 + 1;
 
+#[derive(Default)]
+struct Capture {
+    holders: usize,
+    last: usize,
+    ready_here: bool,
+    ready: bool,
+}
+
+#[derive(Default)]
+struct Coverage {
+    captures: HashMap<[u8; 32], Capture>,
+    files: Vec<String>,
+    truncated: bool,
+}
+
+impl Coverage {
+    fn include(&mut self, id: EndpointId, bytes: &[u8]) -> Result<()> {
+        let holder = self.files.len() + 1;
+        let mut archived = 0;
+        let mut indexed = 0;
+        for row in bytes[1..].as_chunks::<ROW>().0 {
+            let capture = self.captures.entry(row[..32].try_into()?).or_default();
+            if capture.last != holder {
+                archived += 1;
+                capture.holders += 1;
+                capture.last = holder;
+                capture.ready_here = false;
+            }
+            if row[32] != 0 && !capture.ready_here {
+                indexed += 1;
+                capture.ready_here = true;
+                capture.ready = true;
+            }
+        }
+        let unit = if archived == 1 { "capture" } else { "captures" };
+        let mut file = format!("{id}: {indexed} of {archived} archived {unit} ready");
+        if bytes[0] & TRUNCATED != 0 {
+            self.truncated = true;
+            file.push_str(" (partial: reply cut at the size limit)");
+        }
+        if bytes[0] & INDEX_ERROR != 0 {
+            file.push_str(" (incomplete: indexing failed)");
+        }
+        self.files.push(file);
+        Ok(())
+    }
+}
+
 impl Replication {
     pub(super) async fn read_want(&self, site: String, name: String) -> Result<Reply> {
         self.settings.read()?;
+        ensure!(self.keep.holders(&site).contains(&self.endpoint.id()));
         let writer = self.archive_writer()?;
         let found = blocking(move || writer.with_store(|s| s.wants(&site)))
             .await??
@@ -38,12 +86,13 @@ impl Replication {
         let site = want.site()?;
         let writer = self.archive_writer()?;
         let dir = self.dir.clone();
-        let own = self.endpoint.id();
+        ensure!(self.keep.holders(&site).contains(&self.endpoint.id()));
         let parts = writer
             .with_store(|s| s.parts())
             .into_iter()
-            .filter(|part| part.site == site && self.keep.holders(&part.site).contains(&own))
+            .filter(|part| part.site == site)
             .collect::<Vec<_>>();
+        ensure!(!parts.is_empty(), "no files for {site}");
         blocking(move || {
             let guard = writer.readers().enter();
             let mut data = vec![u8::from(writer.readers().check_rows().is_err())];
@@ -51,9 +100,9 @@ impl Replication {
                 if data[0] & TRUNCATED != 0 {
                     break;
                 }
-                let Some(snapshot) = writer.with_store(|s| s.part_snapshot(&part))? else {
-                    continue;
-                };
+                let snapshot = writer
+                    .with_store(|s| s.part_snapshot(&part))?
+                    .context("site files changed")?;
                 let ready =
                     match ReadView::open(&dir, part, Some(&guard)).and_then(|(view, read)| {
                         read.check()?;
@@ -128,22 +177,18 @@ impl Replication {
         site: &str,
         name: &str,
     ) -> (Vec<(SavedWant, Option<owc_store::EndNote>)>, usize) {
-        let mut replies = stream::iter(holders.iter().copied())
-            .map(|id| async move {
-                if id == self.endpoint.id() {
-                    self.read_want(site.into(), name.into()).await
-                } else {
-                    self.ask(
-                        self.address(id).await,
-                        Request::FindWant(site.into(), name.into()),
-                    )
-                    .await
-                }
-            })
-            .buffer_unordered(3);
         let mut answered = 0;
         let mut found = Vec::new();
-        while let Some(result) = replies.next().await {
+        for &id in holders {
+            let result = if id == self.endpoint.id() {
+                self.read_want(site.into(), name.into()).await
+            } else {
+                self.ask(
+                    self.address(id).await,
+                    Request::FindWant(site.into(), name.into()),
+                )
+                .await
+            };
             if matches!(result, Ok(Reply::Missing)) {
                 answered += 1;
             } else if let Ok(Reply::Want(want, note)) = result
@@ -185,22 +230,18 @@ impl Replication {
             "; other sites not counted"
         };
         let asked = holders.len();
-        let mut results = stream::iter(holders.iter().copied())
-            .map(|id| self.holder_progress(id, want, end))
-            .buffer_unordered(super::routes::FANOUT);
-        let mut pages = HashMap::<[u8; 32], (usize, bool)>::new();
-        let mut flags = 0;
-        let mut answered = 0;
-        while let Some(result) = results.next().await {
-            let Ok(bytes) = result else { continue };
-            flags |= bytes[0];
-            answered += 1;
-            for row in bytes[1..].as_chunks::<ROW>().0 {
-                let (copies, ready) = pages.entry(row[..32].try_into()?).or_default();
-                *copies += 1;
-                *ready |= row[32] != 0;
+        let mut read = Coverage::default();
+        for &id in &holders {
+            if let Ok(bytes) = self.holder_progress(id, want, end).await {
+                read.include(id, &bytes)?;
             }
         }
+        let Coverage {
+            captures,
+            files,
+            truncated,
+        } = read;
+        let answered = files.len();
         let coverage =
             format!("{lookup}; {answered} of {asked} holders answered about captures{scope}");
         if answered == 0 {
@@ -211,29 +252,40 @@ impl Replication {
             Some(note) if note.capped => "limit reached",
             Some(_) => "finished",
         };
-        let copies = pages.values().map(|(copies, _)| *copies).min().unwrap_or(0);
-        let behind = pages.values().filter(|(_, ready)| !*ready).count();
-        let over = (pages.len() as u64).saturating_sub(want.limit);
-        let cut = if flags & TRUNCATED != 0 {
-            "; reply cut at the size limit"
-        } else {
-            ""
-        };
-        let (source, minimum) = if answered < asked || looked_up < holders.len() || !cut.is_empty()
-        {
-            ("answering holders: ", "at least ")
+        let copies = captures
+            .values()
+            .map(|capture| capture.holders)
+            .min()
+            .unwrap_or(0);
+        let behind = captures.values().filter(|capture| !capture.ready).count();
+        let over = (captures.len() as u64).saturating_sub(want.limit);
+        let saved = found.iter().filter(|(w, _)| w == want).count();
+        let ended = found
+            .iter()
+            .filter(|(w, e)| w == want && e.as_ref() == note && note.is_some())
+            .count();
+        let partial = answered < asked || looked_up < asked || truncated || !scope.is_empty();
+        let (source, minimum) = if partial {
+            ("partial: ", "at least ")
         } else {
             ("", "")
         };
-        let problem = if flags & INDEX_ERROR != 0 {
-            "; incomplete: indexing failed"
+        let excess = if over == 0 && partial {
+            "excess unknown".into()
         } else {
-            ""
+            format!("{minimum}{over} over limit")
+        };
+        let unit = if captures.len() == 1 {
+            "capture"
+        } else {
+            "captures"
         };
         Ok(format!(
-            "want {key}: {source}{state}, {minimum}{} pages, {over} over limit, {behind} awaiting indexing; captures on {copies} of {} holders; {coverage}{cut}{problem}",
-            pages.len(),
-            holders.len()
+            "want {key}: {source}{state}, {minimum}{} {unit}, {excess}, {behind} awaiting indexing in these files; \
+             want on {saved} of {asked} holders, latest end note on {ended} of {asked}; \
+             captures on {copies} of {asked} holders; {coverage}; files read: {}",
+            captures.len(),
+            files.join("; ")
         ))
     }
 }
