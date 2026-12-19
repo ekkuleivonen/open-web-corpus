@@ -205,16 +205,17 @@ test("the editor can reduce a saved cap above the recommendation and includes ex
   })("@/features/network/contribution");
   const GiB = 2 ** 30;
   const recommended = { cpu_millicores: 2000, memory_bytes: 2 * GiB, disk_bytes: 20 * GiB };
-  const limits = { memory_bytes: 3 * GiB };
+  const limits = { memory_bytes: 3 * GiB, disk_bytes: 17 };
   const html = renderToStaticMarkup(createElement(Editor, {
     name: "Nordic news", recommended, storedBytes: 50 * GiB, limits, save() {}, cancel() {},
   }));
-  for (const [name, max] of [["cpu_millicores", 2000], ["memory_bytes", 3072], ["disk_bytes", 71680]]) {
+  for (const [name, max] of [["cpu_millicores", 2000], ["memory_bytes", 3072], ["disk_bytes", 70 * GiB]]) {
     const field = html.match(new RegExp(`<input[^>]*id="${name}"[^>]*>`))[0];
     assert.match(field, /min="1"/);
     assert.match(field, new RegExp(`max="${max}"`));
   }
   const draft = new FormData();
   draft.set("memory_bytes", "2048");
-  assert.equal(editedLimits(draft, recommended, limits).memory_bytes, 2 * GiB);
+  draft.set("disk_bytes", "17");
+  assert.deepEqual(editedLimits(draft, recommended, limits), { memory_bytes: 2 * GiB, disk_bytes: 17 });
 });
