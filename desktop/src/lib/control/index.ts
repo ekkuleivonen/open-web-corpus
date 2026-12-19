@@ -139,7 +139,6 @@ export const control = {
   saveConnection: (connection: Connection, previous: Connection | null) => choices("save_connection", { generation, connection, previous }),
   tables,
   sql,
-  requestCrawl: ({ scope, id, request }: { scope: Scope; id: string; request: NewCrawl }) =>
-    invoke<void>("crawl", { ...scope, id, request }),
-  cancelCrawl: (generation: number, id: string) => invoke<void>("cancel_crawl", { generation, id }),
+  requestCrawl: ({ scope, request }: { scope: Scope; request: NewCrawl }) =>
+    invoke<void>("crawl", { ...scope, request }),
 };

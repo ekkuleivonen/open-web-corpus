@@ -254,47 +254,6 @@ async fn peer_reports(
         .await
 }
 
-#[derive(Default)]
-struct RunningCrawls(Mutex<HashMap<(u64, String), oneshot::Sender<()>>>);
-
-impl RunningCrawls {
-    async fn request(
-        &self,
-        session: Session,
-        network_id: &str,
-        id: String,
-        args: owc_control::CrawlArgs,
-    ) -> Result<(), String> {
-        let key = (session.generation(), id);
-        let (send, receive) = oneshot::channel();
-        {
-            let mut runs = self.0.lock().unwrap();
-            if runs.contains_key(&key) {
-                return Err("This request is already running.".into());
-            }
-            runs.insert(key.clone(), send);
-        }
-        let result = session
-            .call(true, Some(network_id), |client| {
-                client.crawls_until(vec![args], |_| {}, |_| {}, async move {
-                    receive.await.map_err(std::io::Error::other)
-                })
-            })
-            .await;
-        self.0.lock().unwrap().remove(&key);
-        result
-    }
-
-    fn cancel(&self, generation: u64, id: String) -> Result<(), String> {
-        self.0
-            .lock()
-            .unwrap()
-            .remove(&(generation, id))
-            .and_then(|sender| sender.send(()).ok())
-            .ok_or_else(|| "This crawl request is no longer connected.".into())
-    }
-}
-
 #[derive(serde::Deserialize)]
 struct NewCrawl {
     pattern: String,
@@ -305,35 +264,21 @@ struct NewCrawl {
 #[tauri::command]
 async fn crawl(
     state: State<'_, Connections>,
-    running: State<'_, RunningCrawls>,
     generation: u64,
     network_id: String,
-    id: String,
     request: NewCrawl,
 ) -> Result<(), String> {
-    running
-        .request(
-            state.session(generation)?,
-            &network_id,
-            id,
-            owc_control::CrawlArgs {
-                pattern: request.pattern,
-                from: request.from,
-                limit: request.limit,
-            },
-        )
+    let args = owc_control::CrawlArgs {
+        pattern: request.pattern,
+        from: request.from,
+        limit: request.limit,
+    };
+    state
+        .session(generation)?
+        .call(true, Some(&network_id), |client| {
+            client.crawls(vec![args], |_| {}, |_| {})
+        })
         .await
-}
-
-#[tauri::command]
-fn cancel_crawl(
-    state: State<'_, Connections>,
-    running: State<'_, RunningCrawls>,
-    generation: u64,
-    id: String,
-) -> Result<(), String> {
-    state.session(generation)?;
-    running.cancel(generation, id)
 }
 
 #[derive(Debug, Serialize)]
@@ -504,7 +449,6 @@ pub fn run() {
         })
         .plugin(tauri_plugin_dialog::init())
         .manage(RunningQueries::default())
-        .manage(RunningCrawls::default())
         .invoke_handler(tauri::generate_handler![
             #[cfg(target_os = "macos")]
             menu_bar::update_menu_bar,
@@ -512,7 +456,6 @@ pub fn run() {
             connection::select_connection,
             connection::confirm_connection,
             crawl,
-            cancel_crawl,
             logs,
             status,
             peer_reports,

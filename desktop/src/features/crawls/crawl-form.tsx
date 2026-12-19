@@ -14,7 +14,7 @@ export function CrawlForm({ initial, scope, onDone }: { initial: NewCrawl; scope
   function submit(event: FormEvent) {
     event.preventDefault();
     requestCrawl.mutate({
-      scope, id: crypto.randomUUID(),
+      scope,
       request: { pattern: pattern.trim(), from: from.trim() || null, limit: limit ? Number(limit) : null },
     });
     onDone();
