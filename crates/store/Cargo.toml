@@ -31,6 +31,7 @@ owc-parse = { path = "../parse" }
 parquet = { version = "60.2", default-features = false, features = ["arrow", "zstd"] }
 serde = { version = "1", features = ["derive"] }
 sha2 = "0.11"
+tokio = { version = "1", features = ["sync"] }
 url = "2.5.9"
 uuid = "1.29.3"
 warc = { version = "0.4.0", default-features = false }

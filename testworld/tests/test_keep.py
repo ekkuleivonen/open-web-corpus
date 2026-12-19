@@ -81,7 +81,7 @@ class FollowingAnArchive(RankedWorld):
         after = self.ranking(asker, [row for row in board if row['peerId'] != ids[dispatcher]], ['big.test'])
         query = "SELECT count(*), count(DISTINCT capture_id) FROM captures WHERE site='big.test'"
         with ThreadPoolExecutor(1) as pool:
-            crawl = pool.submit(self.world.run_owc, asker, ['crawl', 'http://big.test/*', '--limit', '40'])
+            crawl = pool.submit(self.world.run_owc, asker, ['crawl', 'http://big.test/*', '--name', 'resume', '--limit', '40'])
             deadline = time.monotonic() + 150
             while len(self.world.requests()) < 3 or not all(
                     any('open-' in f for f in self.files(p)) for p in holders):
@@ -92,21 +92,18 @@ class FollowingAnArchive(RankedWorld):
             holders = [peers[id] for id in after['big.test']]
             code, result = crawl.result(timeout=90)
             self.assertNotEqual(code, 0, result)
-        deadline = time.monotonic() + 40
+        deadline = time.monotonic() + 120
         while True:
-            files = [self.files(p) for p in holders]
-            if files[0] and all('open-' not in f for f in files[0]) and files[0] == files[1] == files[2]:
+            answer = self.world.owc(asker, 'crawl', 'status', 'big.test/resume')
+            if 'limit reached' in answer and '0 awaiting indexing' in answer and '3 of 3 holders' in answer:
                 break
-            self.assertLess(time.monotonic(), deadline, files)
-            time.sleep(0.2)
+            self.assertLess(time.monotonic(), deadline, answer)
+            time.sleep(0.5)
+        self.assertIn('40 pages', answer)
         for peer in holders:
             answer = self.world.owc(peer, 'sql', query)
             count, distinct = map(int, answer.splitlines()[1].split())
-            self.assertEqual(count, distinct, answer)
-            self.assertGreaterEqual(count, 2)
-        again = self.world.owc(asker, 'crawl', 'http://big.test/*', '--limit', '2')
-        self.assertEqual(len(self.world.captured(again)), 2)
-        self.wait_for_count(asker, "SELECT count(*) FROM captures WHERE site='big.test'", count + 2)
+            self.assertEqual((count, distinct), (40, 40), answer)
 
     def test_only_the_holders_follow_and_a_returning_holder_finishes_the_same_files(self):
         ids, pieces = self.predict(['big.test', 'status.test', 'other.test'])

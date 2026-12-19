@@ -1068,6 +1068,13 @@ impl Store {
         Ok(())
     }
 
+    pub fn want_since(&self, site: &str, offset: u64) -> bool {
+        self.pieces
+            .get(site)
+            .and_then(|id| self.writers[id].wants.last())
+            .is_some_and(|at| *at >= offset)
+    }
+
     pub fn open_archive(&self, site: &str) -> Option<crate::ArchiveFile> {
         let id = self.pieces.get(site)?;
         let commit = self.writers[id].commit();

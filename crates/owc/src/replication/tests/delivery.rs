@@ -1136,3 +1136,127 @@ async fn status_uses_the_later_end_and_counts_each_capture_once() -> Result<()> 
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn a_following_holder_resumes_at_the_only_link_after_both_other_peers_stop() -> Result<()> {
+    use crate::test_server::{OnlyThis, TestLookup, fast_pace};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let server = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let address = server.local_addr()?;
+    let root = format!("http://one.test:{}/", address.port());
+    let (requests, mut log) = tokio::sync::mpsc::unbounded_channel();
+    let serve = async {
+        loop {
+            let (mut socket, _) = server.accept().await.unwrap();
+            let mut bytes = [0; 4096];
+            let n = socket.read(&mut bytes).await.unwrap();
+            let path = std::str::from_utf8(&bytes[..n])
+                .unwrap()
+                .split_whitespace()
+                .nth(1)
+                .unwrap();
+            requests.send(path.to_owned()).unwrap();
+            let body = if path == "/" {
+                "<a href='/next'>Next</a>"
+            } else {
+                "End"
+            };
+            socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+        }
+    };
+    let mut net = Network::new(None).unwrap();
+    net.protection.site_requests_per_second = 1.try_into()?;
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    let board = [a.id(), b.id()];
+    let a = with_board(a, &board, &net, &lookup).await?;
+    let b = with_board(b, &board, &net, &lookup).await?;
+    let starter = with_board(Peer::new(&net, &lookup).await, &board, &net, &lookup).await?;
+    let (_source, _rows) = writer(&a.service, None)?;
+    let (copy, _tables) = writer(&b.service, None)?;
+    for peer in [&a, &b] {
+        let fetcher = owc_fetcher::Fetcher::with(
+            TestLookup::new(),
+            OnlyThis(address),
+            Default::default(),
+            fast_pace(),
+        );
+        peer.service
+            .enable_crawling(Arc::new(fetcher), Default::default());
+    }
+    let request = CrawlRequest {
+        name: Some("two".into()),
+        pattern: Pattern::parse(&format!("{root}*"))?,
+        from: None,
+        limit: 3,
+    };
+    let work = async {
+        let (tx, _rx) = tokio::sync::mpsc::channel(8);
+        tokio::select! {
+            _=a.service.run()=>unreachable!(),
+            result=starter.service.register(&request,tx)=>panic!("stopped too late: {result:?}"),
+            result=ready(&b.service,1)=>result?,
+        }
+        assert_eq!(log.try_recv()?, "/");
+        starter.router.shutdown().await?;
+        a.router.shutdown().await?;
+        assert_eq!(log.recv().await.as_deref(), Some("/next"));
+        ready(&b.service, 2).await?;
+        loop {
+            if copy.with_store(|s| s.wants("one.test"))?[0].1.is_some() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert!(log.try_recv().is_err());
+        Ok::<_, anyhow::Error>(())
+    };
+    tokio::select! {_=serve=>unreachable!(),_=b.service.run()=>unreachable!(),result=timeout(Duration::from_secs(15),work)=>result?}
+}
+
+#[tokio::test]
+async fn alone_after_a_restart_only_unfinished_wants_resume() -> Result<()> {
+    let mut net = Network::new(None).unwrap();
+    net.protection.site_requests_per_second = 1.try_into()?;
+    let lookup = MemoryLookup::new();
+    let server = TestServer::start().await;
+    let a = Peer::new(&net, &lookup).await;
+    let board = [a.id()];
+    let a = with_board(a, &board, &net, &lookup).await?;
+    {
+        let (_source, _rows) = writer(&a.service, None)?;
+        a.service
+            .enable_crawling(Arc::new(server.fetcher()), Default::default());
+        let request = CrawlRequest {
+            name: Some("alone".into()),
+            pattern: Pattern::parse(&server.pattern("big.test/*"))?,
+            from: None,
+            limit: 3,
+        };
+        let (tx, _rx) = tokio::sync::mpsc::channel(8);
+        tokio::select! {
+            _=a.service.run()=>unreachable!(),
+            result=a.service.register(&request,tx)=>panic!("stopped too late: {result:?}"),
+            result=ready(&a.service,1)=>result?,
+        }
+    }
+    let a = with_board(a, &board, &net, &lookup).await?;
+    let (store, _rows) = writer(&a.service, None)?;
+    a.service
+        .enable_crawling(Arc::new(server.fetcher()), Default::default());
+    let work = async {
+        ready(&a.service, 3).await?;
+        loop {
+            if store.with_store(|s| s.wants("big.test"))?[0].1.is_some() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        let log = server.log().await;
+        assert_eq!(log.len(), 3);
+        assert_eq!(log.iter().filter(|row| row["target"] == "/").count(), 1);
+        Ok::<_, anyhow::Error>(())
+    };
+    tokio::select! {_=a.service.run()=>unreachable!(),result=timeout(Duration::from_secs(15),work)=>result?}
+}

@@ -44,6 +44,7 @@ pub(super) enum Session {
     End(String, u64, u64, bool),
     Follow(String, Option<Follow>, super::Hash, Option<(u64, u64)>),
     Requests,
+    Watch,
     Progress(owc_store::SavedWant, Option<i64>),
     SqlV2(super::sql::Job),
 }
@@ -383,6 +384,7 @@ impl Replication {
             );
         }
         let reply = request.decode_reply(&bytes)?;
+        self.keep.answering(id);
         Ok(reply)
     }
 
@@ -463,7 +465,10 @@ impl Replication {
         peer: EndpointAddr,
         request: &Session,
     ) -> Result<(Connection, RecvStream)> {
-        let _opening = if matches!(request, Session::Follow(..) | Session::End(..)) {
+        let _opening = if matches!(
+            request,
+            Session::Watch | Session::Follow(..) | Session::End(..)
+        ) {
             Some(self.requests.opening(peer.id).await)
         } else {
             None
@@ -664,6 +669,12 @@ impl Replication {
                     .await
             }
             Session::Progress(want, end) => self.serve_progress(tx, want, end).await,
+            Session::Watch => {
+                let mut tx = tx;
+                tx.write_all(&[1]).await?;
+                let _ = tx.stopped().await;
+                Ok(())
+            }
             Session::Requests => self.serve_requests(conn, tx).await,
             Session::SqlV2(job) => self.serve_sql(conn, tx, job, size).await,
         }

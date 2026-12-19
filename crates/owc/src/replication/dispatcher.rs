@@ -266,6 +266,7 @@ impl Replication {
                 .as_nanos()
                 .try_into()?,
         };
+        let _active = self.keep.recovery.enter(&site, &name);
         let mut receipts = self.keep.receipts(&site);
         let file = self
             .keep
@@ -301,12 +302,53 @@ impl Replication {
                 }
                 result=&mut collect=>{
                     let report=result?;
-                    let note=owc_store::EndNote {site:site.clone(),name:name.clone(),began:saved.began,ended:std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos().try_into()?,capped:report.ending==Ending::Capped};
-                    if let Some(file)=self.keep.save_record(self,owc_store::WantRecord::End(note)).await? {self.keep.written(&site,file.id);}
+                    self.end_want(&saved,&report).await?;
                     return Ok(report);
                 }
             }
         }
+    }
+
+    async fn end_want(&self, saved: &owc_store::SavedWant, report: &Report) -> Result<()> {
+        let site = saved.site()?;
+        let name = &saved.name;
+        let note = owc_store::EndNote {
+            site: site.clone(),
+            name: name.clone(),
+            began: saved.began,
+            ended: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_nanos()
+                .try_into()?,
+            capped: report.ending == Ending::Capped,
+        };
+        if let Some(file) = self
+            .keep
+            .save_record(self, owc_store::WantRecord::End(note))
+            .await?
+        {
+            self.keep.written(&site, file.id);
+        }
+        Ok(())
+    }
+
+    pub(super) async fn continue_want(
+        &self,
+        request: &CrawlRequest,
+        saved: owc_store::SavedWant,
+        queue: owc_crawl::frontier::Want,
+        links: Vec<owc_crawl::frontier::Handoff>,
+    ) -> Result<()> {
+        let report = self
+            .drive(
+                request,
+                Hop::Start,
+                &mut Progress::Observer(None),
+                queue,
+                links,
+            )
+            .await?;
+        self.end_want(&saved, &report).await
     }
 
     async fn collect_want(
@@ -327,13 +369,41 @@ impl Replication {
             "not the dispatcher of {name}"
         );
         let frontier = keep.frontier(&name)?;
-        let mut want = frontier.register(request, matches!(hop, Hop::Start))?;
+        let want = frontier.register(request, matches!(hop, Hop::Start))?;
+        self.drive(request, hop, progress, want, Vec::new()).await
+    }
+
+    async fn drive(
+        &self,
+        request: &CrawlRequest,
+        hop: Hop,
+        progress: &mut Progress<'_>,
+        mut want: owc_crawl::frontier::Want,
+        mut links: Vec<owc_crawl::frontier::Handoff>,
+    ) -> Result<Report> {
+        let name = start(request)?;
+        let frontier = self.keep.frontier(&name)?;
         let mut captured = 0;
         let mut changes = want.changes();
         let mut pending = FuturesUnordered::new();
-        let mut links = Vec::new();
         loop {
             changes.borrow_and_update();
+            if pending.is_empty() {
+                for link in links.drain(..) {
+                    let destination = site(&link.linked).context("link has no site")?;
+                    let child = CrawlRequest {
+                        name: None,
+                        pattern: request.pattern.clone(),
+                        from: Some(link.linked),
+                        limit: 1,
+                    };
+                    let handoff = self.route_want(&child, Hop::Link(link.follows), progress);
+                    let report = Box::pin(handoff).await.with_context(|| {
+                    format!("partial want: {captured} captured; could not confirm the handoff to {destination}")
+                })?;
+                    captured += report.captured;
+                }
+            }
             while links.is_empty() && pending.len() < super::routes::CONTACTS {
                 let Some(address) = want.next_address()? else {
                     break;
@@ -357,20 +427,6 @@ impl Replication {
             }
             if !pending.is_empty() {
                 continue;
-            }
-            for link in links.drain(..) {
-                let destination = site(&link.linked).context("link has no site")?;
-                let child = CrawlRequest {
-                    name: None,
-                    pattern: request.pattern.clone(),
-                    from: Some(link.linked),
-                    limit: 1,
-                };
-                let handoff = self.route_want(&child, Hop::Link(link.follows), progress);
-                let report = Box::pin(handoff).await.with_context(|| {
-                    format!("partial want: {captured} captured; could not confirm the handoff to {destination}")
-                })?;
-                captured += report.captured;
             }
         }
         Ok(Report {
