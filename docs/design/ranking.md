@@ -1,6 +1,6 @@
 # Ranking and algorithms rework
 
-**Draft, started 17 December 2026.** The ranking trial on this branch uses signed peer reports, the board and the ranking. Holders keep whole sites and answer SQL questions. A dispatcher runs a temporary frontier for each site. Some parts are still proposals, including cutting large sites into pieces, separating archive and index holders and running a crawl through a coordinator. For how OWC works today, see [Running a peer](../running-a-peer.md). Words are used as in the [glossary](../glossary.md).
+**Draft, started 17 December 2026.** The ranking trial on this branch uses signed peer reports, the board and the ranking. Holders keep whole sites and answer SQL questions. A dispatcher runs a temporary frontier for each site. Some parts are still proposals, including cutting large sites into pieces, separating archive and index holders, running a crawl through a coordinator, and all of sections 17 and 18. For how OWC works today, see [Running a peer](../running-a-peer.md). Words are used as in the [glossary](../glossary.md).
 
 The aim is for every peer to compute the same ranking from the same board. A peer then knows which peers should fetch, keep or answer something without asking around, and without a record of who was chosen.
 
@@ -9,7 +9,7 @@ The aim is for every peer to compute the same ranking from the same board. A pee
 These were settled with the maintainer. Nothing that goes against one of them is built without asking him first.
 
 - **One peer is a whole network.** Nothing is special for small networks.
-- **The algorithm decides what a peer does.** An owner sets what the peer offers: storage, CPU and memory. There are no roles and no switches.
+- **The algorithm decides what a peer does.** An owner sets what the peer offers: storage, CPU and memory. There are no roles and no switches. Section 17 would add the sites the peer contributes to.
 - **Joining is the consent.**
 - **Every peer computes the same answer from the same board.** Wherever it can be, a decision is worked out from the board and nothing else.
 - **The ranking is the truth about where a capture is.** A capture goes to the holders the ranking names, and a question goes to the holders the ranking names. Nothing records who was chosen, and the network depends on nothing outside its peers.
@@ -748,6 +748,7 @@ Changing which settings exist, or what one of them means, is a change to the pro
 | Holders added at a time | 1 | 12 |
 | An extra holder lets go after the site has been quiet for | 3 days | 12 |
 | Most requests a second to one site, from each dispatcher | 100 | 16 |
+| Page freshness target | 7 days | 18 |
 
 ### Still to decide
 
@@ -975,3 +976,98 @@ Both dispatchers waited the same two minutes and then fetched together. Without 
 - Whether the pace is for a site or for each host inside it.
 - Whether a small lasting log of wants is kept, so that "why did OWC fetch my site?" has an answer.
 - When the link between a capture and a crawl is removed from the tables.
+
+## 17. Contributing to a site
+
+**Agreed as the direction on 19 December 2026. Not built.** A peer contributes to the sites its owner picks. The ranking for a site then runs over the peers that contribute to it, not over the whole board.
+
+```
+ one network, one board
+ (Maya’s fleet) contributes to wikipedia.org and example.com
+
+ keeping wikipedia.org    the ranking over the peers that contribute to it ──▶ (a120) (j990) (c771)
+ Maya asks a question     it goes to holders of the sites she contributes to, and to her own fleet
+ (b202) contributes to neither. It holds none of it and cannot ask about it.
+                          It can see that both sites exist and how many peers contribute to each
+```
+
+Everyone learns which sites a fleet contributes to. Nobody outside a fleet learns about the crawls it keeps to itself.
+
+- **An owner sets what the peer offers and which sites it contributes to.** The algorithm decides what the peer does for those sites: fetching, dispatching, keeping and answering. There are still no roles and no switches.
+- **The site is the only unit.** A peer contributes to one site or to many. There is no named group of sites above a site. One can be added if it is ever needed.
+- **A site has one set of contributors,** however each of them came to it. Its holders, its dispatcher and its fetchers are named by the ranking from among them.
+- **A peer is in one network.** Nothing here crosses networks.
+- **A new contributor is useful at once.** It fetches straight away and counts as a holder later, as section 11 sets out.
+- **A peer can ask about the sites it contributes to and about its own fleet’s crawls.** A question that names no site covers those, not everything the network holds.
+- **Anyone in the network can see which sites exist.** For each site that is how many peers contribute and from which countries, how many pages and captures it has, and how fresh it is.
+- **A crawl started by hand stays on the fleet that started it.** It is copied to other peers only if the network’s settings say so.
+- **A site with few contributors is less safe.** With fewer contributors than the fewest holders, it has as many copies as it has contributors. That is accepted.
+- **A public network is an ordinary network whose invitation has been published.** It needs no code of its own.
+
+### Why
+
+- **It gives a reason to contribute.** A peer gets a site’s data by helping to carry it.
+- **A question that names no site reaches fewer peers.** It goes to the holders of the sites the asker contributes to, where section 8 sends it to every peer on the board.
+
+### What this costs
+
+- Everyone in the network can see which sites a fleet contributes to.
+- A site that only one fleet cares about has copies on that fleet alone.
+- Someone who wants 5,000 sites contributes to 5,000 sites.
+- One line of "What we hold to" changes when this is built. Today an owner sets only what the peer offers.
+
+### Still to decide
+
+- How a peer report names the sites a peer contributes to, when there are thousands of them.
+- Where the list of every site comes from. Today nobody holds one, as section 8 says.
+- What a new contributor may ask before it has fetched or kept anything.
+- What happens to a site’s copies when its contributors leave.
+- Who may register a want for a site, and how a crawl started by hand fits beside section 18.
+
+## 18. How often a page is fetched
+
+**Agreed as the direction on 19 December 2026. Not built.** A network collects the sites its peers contribute to without being asked. One network setting, the page freshness target, says how old a page may get before it is fetched again.
+
+```
+ small site, 100 pages   ▮ all fetched ........ 7 days ........ ▮ all fetched ........
+ wikipedia.org           ▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮  always on its oldest page
+```
+
+- **A page is due again when its newest capture is as old as the page freshness target.** It is not fetched again before then.
+- **The dispatcher fetches what is due, oldest first, at the site’s pace.** There are no runs, so nothing has to finish and nothing waits in between.
+- **It is a target and not a promise.** How fresh a site really is depends on how many pages it has and on its pace. A site shows both figures: the target and the age of its oldest page.
+- **The target is a network setting, the same for every site.** Seven days is a starting figure. A target for each site would need someone to decide it for each site.
+- **What is due is a question over the captures a site’s holders keep.** No list of it is kept.
+
+### An address that is not found
+
+An address is visited for one of two reasons. A page of the site links to it now, or the network remembers it from before.
+
+- **Linked now** means the address appears in the newest capture of some page. It is visited at the target, whatever it answered last time.
+- **Remembered only** means no page’s newest capture links to it any more. It is visited at the target while it answers. Each time in a row that it answers "not found", the wait doubles.
+- **An address moves between the two by itself.** When the last page that linked to it drops the link or disappears, it is remembered only. When a page links to it again, it is back at the target.
+- **Only "not found" counts:** the answers 404 and 410. A timeout or a server error is the site’s trouble and not the page’s. The page stays due, and the dispatcher slows down for the site as section 16 sets out.
+- **Nothing is dropped and nothing is counted.** Every attempt is a capture, so how often an address was not found is read from its own history.
+
+With a target of 7 days, a remembered address waits like this:
+
+| Not found, in a row | Next try after |
+|---:|---|
+| 1 | 14 days |
+| 2 | 28 days |
+| 3 | 56 days |
+| 5 | 224 days |
+| 8 | about 5 years |
+
+### What this costs
+
+- Every visit adds a capture, so a site’s history grows even when its pages do not change.
+- A large site is never as fresh as the target says.
+- A broken link that stays on a site is tried every time the target comes round.
+
+### Still to decide
+
+- The default target, and whether doubling is the right way for the wait to grow.
+- How a page that has not changed is kept, so that the same bytes are not stored again.
+- What stops a site that never ends, such as a calendar, from crowding out its older pages.
+- Whether the target later varies by page: sooner for a page that changed last time, later for one that did not.

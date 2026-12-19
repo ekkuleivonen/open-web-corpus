@@ -32,6 +32,8 @@
 
 **Dispatcher** — The peer the ranking names to keep one site’s part of the frontier. It hands out addresses at the site’s pace and writes the captures for the site’s holders. In the ranking trial this is the site’s first holder.
 
+**Page freshness target** — The age a network aims to keep every page under. A page is due again when its newest capture is that old, and is not fetched again before then. Not built yet.
+
 **Fleet** — One or more peers you manage within a single network. You have a separate fleet in each network. Every peer belongs to one fleet and shares its fleet secret.
 
 **Connected peer** — The peer the desktop uses for SQL and new crawls. Selecting a peer in **My fleet** does not change this connection. **This computer** means the computer running the desktop.
