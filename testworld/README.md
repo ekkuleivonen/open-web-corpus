@@ -22,7 +22,7 @@ The running world's networks are isolated from the real internet and your machin
 
 `make world-test TEST=test_board` compares boards as the network grows to one, four and ten peers, including a laptop behind the router. Add `PEERS=50` to grow to fifty. It checks a newcomer’s board, changes an offer, cuts a peer off, reconnects it without new contacts and kills and restarts it. To check expiry it stops the peer and advances the peers’ wall clocks together with `libfaketime`. It does not change the host clock, the monotonic clock or the two-second comparison interval.
 
-The crawl tests run `owc crawl 'http://big.test/*' --limit 5` on the laptop alone and with an open peer. The server sees five requests in each case. With help it sees requests from both the router’s outside address and the open peer.
+The crawl tests run `owc crawl 'http://big.test/*' --limit 5` on the laptop alone and with an open peer. The server sees five requests in each case. With help, the site’s dispatcher lends addresses to the other peer, so the server sees at least one request from the peer that does not dispatch. The dispatcher fetches by itself only when the other peer is busy, so on a fast machine all five requests can come from the other peer.
 
 ## What you need
 
