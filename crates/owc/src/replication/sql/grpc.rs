@@ -72,12 +72,14 @@ enum Slot {
 struct Gate {
     target: String,
     inputs: Vec<Slot>,
+    max_tasks: usize,
 }
 
 impl Gate {
-    fn new(target: String, inputs: usize) -> Self {
+    fn new(target: String, inputs: usize, max_tasks: usize) -> Self {
         Self {
             target,
+            max_tasks,
             inputs: vec![Slot::New; inputs],
         }
     }
@@ -96,7 +98,7 @@ impl Gate {
                         && set.target == self.target
                         && set.key.query.len() == 16
                         && set.key.task < set.tasks
-                        && set.tasks <= super::MAX_TASKS as u64
+                        && set.tasks <= self.max_tasks as u64
                 );
                 self.inputs[slot] = Slot::Assigned(set.key);
             }
@@ -161,8 +163,14 @@ async fn authorised(request: Request<Incoming>, gate: Arc<Mutex<Gate>>) -> Resul
     ))
 }
 
-pub(super) async fn serve(wire: Wire, worker: Worker, target: String, inputs: usize) -> Result<()> {
-    let gate = Arc::new(Mutex::new(Gate::new(target, inputs)));
+pub(super) async fn serve(
+    wire: Wire,
+    worker: Worker,
+    target: String,
+    inputs: usize,
+    max_tasks: usize,
+) -> Result<()> {
+    let gate = Arc::new(Mutex::new(Gate::new(target, inputs, max_tasks)));
     let service = worker
         .into_worker_server()
         .max_decoding_message_size(4096)
@@ -263,7 +271,7 @@ mod tests {
     #[test]
     fn an_authenticated_caller_cannot_supply_a_plan_exchange_or_second_execution() -> Result<()> {
         let target = "http://assigned.invalid/";
-        let mut gate = Gate::new(target.into(), 2);
+        let mut gate = Gate::new(target.into(), 2, 13);
         let key = Key {
             query: vec![1; 16],
             stage: 1,

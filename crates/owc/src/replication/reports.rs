@@ -22,7 +22,7 @@ use crate::{contribution, discovery::Discovery};
 const COUNTER: &str = "peer-report-counter.json";
 const MAX_PERIOD: u64 = 6 * 3600;
 const COMPARISON: Duration = Duration::from_secs(2);
-const LIMIT: usize = 1024;
+pub(super) const LIMIT: usize = 1024;
 const BATCH: usize = 32;
 const MAX_BATCHES: usize = 4;
 pub(crate) const MAX_REPORT: usize = 2048;
@@ -210,6 +210,14 @@ impl Replication {
                 .latest
                 .get(&peer)
                 .is_none_or(Signed::same_version)
+    }
+
+    pub(super) fn board_weights(&self) -> BTreeMap<EndpointId, u64> {
+        self.current_reports(self.report_time())
+            .latest
+            .iter()
+            .map(|(&id, report)| (id, report.contribution.disk_bytes.unwrap_or_default()))
+            .collect()
     }
 
     fn refresh_holders(&self, reports: &Reports) {
