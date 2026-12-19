@@ -1,5 +1,6 @@
 use super::*;
 use futures::{StreamExt, stream};
+use std::sync::atomic::Ordering;
 use tokio::time::{Instant, sleep};
 
 async fn arrivals(server: &TestServer, host: &str) -> Vec<i64> {
@@ -238,6 +239,19 @@ async fn the_dispatcher_dates_loans_and_rejects_dates_outside_them() -> Result<(
         follows: None,
         attempt: 1,
     };
+    let store = dispatcher.attach()?;
+    let clock = store.with_store(|s| s.site_clock("status.test"))?;
+    let newest = i64::MAX - 60_000_000_000;
+    clock.store(newest, Ordering::Relaxed);
+    dispatcher
+        .service
+        .enable_crawling(Arc::new(server.fetcher()), Default::default());
+    set_contribution(&dispatcher.service, fetcher.id(), 1 << 30);
+    let (_, capture, _) = dispatcher.service.visit(job.clone()).await?;
+    assert_eq!(arrivals(&server, "status.test").await.len(), 1);
+    assert_eq!(*capture.record().peer, *fetcher.id().as_bytes());
+    assert!(capture.record().observed_at > newest);
+    assert_eq!(clock.load(Ordering::Relaxed), capture.record().observed_at);
     for (sent, earliest) in [
         (1_000_000_000i64, 1_000_000_000i64),
         (1_000_000_000, 60_000_000_000),
@@ -249,8 +263,7 @@ async fn the_dispatcher_dates_loans_and_rejects_dates_outside_them() -> Result<(
             .service
             .frontier_request(fetcher.id().into(), request)
             .await?;
-        let result =
-            Replication::loan_reply(&mut rx, fetcher.id(), earliest, &earliest.into()).await;
+        let result = Replication::loan_reply(&mut rx, fetcher.id(), earliest, started).await;
         if sent == earliest {
             let (page, signed, _) = result?.unwrap();
             let observed = signed.record().observed_at;

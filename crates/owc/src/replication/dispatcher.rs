@@ -91,13 +91,6 @@ pub(super) struct Submission {
     done: tokio::sync::oneshot::Sender<Result<Report>>,
 }
 
-fn now() -> Result<i64> {
-    Ok(std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)?
-        .as_nanos()
-        .try_into()?)
-}
-
 fn start(request: &CrawlRequest) -> Result<String> {
     site(
         &request
@@ -491,7 +484,7 @@ impl Replication {
                 ensure!(still_dispatcher(), "dispatcher changed for {name}");
                 slot.lent(until);
                 let lent = dispatcher_date(&clock);
-                let loan_clock = clock.clone();
+                let started = Instant::now();
                 let request = Request::Frontier(Box::new(FrontierRequest::Borrow(
                     Box::new(job.clone()),
                     lent,
@@ -500,7 +493,7 @@ impl Replication {
                 let reply = timeout_at(until, async move {
                     let _held = (place, conn);
                     timeout(HANDSHAKE, protocol::send(&mut tx, &request)).await??;
-                    let visit = Self::loan_reply(&mut rx, id, lent, &loan_clock).await?;
+                    let visit = Self::loan_reply(&mut rx, id, lent, started).await?;
                     if let Some((page, signed, _)) = &visit {
                         ensure!(
                             page.capture.address == address
@@ -538,7 +531,7 @@ impl Replication {
         rx: &mut iroh::endpoint::RecvStream,
         id: EndpointId,
         lent: i64,
-        clock: &AtomicI64,
+        started: Instant,
     ) -> Result<Option<Visit>> {
         let mut size = [0; 4];
         rx.read_exact(&mut size).await?;
@@ -561,6 +554,7 @@ impl Replication {
         rx.read_exact(&mut outcome).await?;
         let outcome = serde_json::from_slice(&outcome)?;
         let bytes = bytes::Bytes::from(rx.read_to_end(64 + record + body).await?);
+        let received = lent.saturating_add(started.elapsed().as_nanos().try_into()?);
         ensure!(bytes.len() == 64 + record + body);
         let signed = SignedCapture::from_peer(
             id,
@@ -571,7 +565,7 @@ impl Replication {
         )?;
         let observed = signed.record().observed_at;
         ensure!(
-            (lent..=now()?.max(clock.load(Ordering::Relaxed))).contains(&observed)
+            (lent..=received).contains(&observed)
                 && page.capture.observed_at_millis == observed as u64 / 1_000_000,
             "capture outside loan"
         );
