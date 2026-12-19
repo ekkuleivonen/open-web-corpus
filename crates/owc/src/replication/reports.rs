@@ -522,6 +522,7 @@ impl Replication {
                 let mut reports = self.current_reports(at);
                 if reports.digest() == digest {
                     reports.last_match = Some((peer, at, digest));
+                    self.board_matched.notify_one();
                     return Ok(false);
                 }
             }

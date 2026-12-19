@@ -11,9 +11,12 @@ impl Replication {
                 let ranks = self.keep.holders(&site);
                 let ready = || {
                     let view = self.network_view();
-                    view.neighbours && !view.catching_up
+                    !view.catching_up && (ranks.len() > 1 || view.last_board_match.is_some())
                 };
-                let mut takeover = ranks.contains(&self.endpoint.id()) && ready();
+                if !ready() {
+                    return Ok(());
+                }
+                let mut takeover = ranks.contains(&self.endpoint.id());
                 for &id in &ranks {
                     if id == self.endpoint.id() {
                         break;
@@ -23,15 +26,20 @@ impl Replication {
                         break;
                     }
                 }
-                let takeover = takeover && ready();
+                if !ready() {
+                    return Ok(());
+                }
                 let board = self.keep.view.subscribe();
                 let store = self.archive_writer().map_err(io::Error::other)?;
                 let announcements = self.keep.announcements.clone();
                 blocking(move || {
                     let current = board.borrow();
+                    if holders(&current, &site) != ranks {
+                        return Ok(());
+                    }
                     store.with_store(|s| {
                         if s.open_archive(&site) == Some(file) && s.following(&site) {
-                            if takeover && holders(&current, &site) == ranks {
+                            if takeover {
                                 s.seal_site(&site)?;
                             } else {
                                 s.seal_followed(&site, file)?;

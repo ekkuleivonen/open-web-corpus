@@ -450,8 +450,92 @@ async fn empty_takeover_discards_only_the_returning_writers_file() -> Result<()>
 }
 
 #[tokio::test]
-async fn a_disconnected_returning_follower_does_not_take_over() -> Result<()> {
-    returning_follower(Return::Disconnected).await
+async fn the_last_neighbour_takes_over_at_the_writers_confirmed_end() -> Result<()> {
+    last_holder(false).await
+}
+
+#[tokio::test]
+async fn the_last_holder_takes_over_after_the_writers_report_expires() -> Result<()> {
+    last_holder(true).await
+}
+
+fn due_copy(peer: &Peer) -> Result<(Arc<CrawlStore>, RowsBuilder)> {
+    writer_with_policy(
+        &peer.service,
+        None,
+        owc_store::ArchivePolicy {
+            max_age: Duration::ZERO,
+            ..Default::default()
+        },
+    )
+}
+
+async fn last_holder(expired: bool) -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    let board = [a.id(), b.id()];
+    let source = a.attach()?;
+    let (copy, _builder) = due_copy(&b)?;
+    for n in 1..=4 {
+        append(&source, n)?;
+    }
+    let five = append(&source, 5)?;
+    for n in 6..=7 {
+        append(&source, n)?;
+    }
+    let eight = append(&source, 8)?;
+    confirm(&a, &b, eight).await?;
+    let nine = append(&source, 9)?;
+    if expired {
+        set_contribution(&a.service, b.id(), 1);
+        set_contribution(&b.service, a.id(), 1);
+        b.service.compare_board(a.id()).await?;
+        *b.service.neighbours.lock().unwrap() = Default::default();
+        b.service.keep.refresh(offers(&[b.id()]));
+        assert!(b.service.network_view().last_board_match.is_some());
+        assert_eq!(b.service.keep.holders(SITE), [b.id()]);
+    } else {
+        assert_eq!(b.service.keep.holders(SITE), board);
+    }
+    drop(source);
+    a.router.shutdown().await?;
+    assert!(!b.service.network_view().neighbours);
+    b.service.seal_followed_due().await?;
+    assert!(copy.with_store(|s| s.took_over(eight))?);
+    let a = with_board(a, &board, &net, &lookup).await?;
+    let source = a.attach()?;
+    b.service.keep.refresh(offers(&board));
+    assert_eq!(source.with_store(|s| s.open_archive(SITE)), Some(nine));
+    assert!(source.with_store(|s| s.confirmed_past(five, &[b.id()]))?);
+    assert!(!source.with_store(|s| s.confirmed_past(eight, &[b.id()]))?);
+    a.service.follow(SITE, b.id(), false).await?;
+    assert_eq!(source.with_store(|s| s.sealed_archives(SITE))?, [eight]);
+    assert_eq!(source.with_store(|s| s.verify())?, 8);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_displaced_follower_seals_without_taking_over() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let a = Peer::new(&net, &MemoryLookup::new()).await;
+    let b = Peer::new(&net, &MemoryLookup::new()).await;
+    let c = Peer::new(&net, &MemoryLookup::new()).await;
+    let source = a.attach()?;
+    let (copy, _builder) = due_copy(&c)?;
+    let file = append(&source, 1)?;
+    copy_open(&source, &copy)?;
+    c.service.keep.refresh(offers(&[a.id(), b.id()]));
+    c.service.seal_followed_due().await?;
+    assert_eq!(copy.with_store(|s| s.sealed_archives(SITE))?, [file]);
+    assert!(!copy.with_store(|s| s.took_over(file))?);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_returning_follower_waits_while_catching_up() -> Result<()> {
+    returning_follower(Return::CatchingUp).await
 }
 
 #[tokio::test]
@@ -466,7 +550,7 @@ async fn a_returning_follower_with_only_its_own_report_does_not_take_over() -> R
 
 enum Return {
     Starting,
-    Disconnected,
+    CatchingUp,
     Partitioned,
 }
 
@@ -488,11 +572,17 @@ async fn returning_follower(state: Return) -> Result<()> {
     let source = a.attach()?;
     let middle = b.attach()?;
     let last = c.attach()?;
-    let prefix = append(&source, 1)?;
+    for n in 1..5 {
+        append(&source, n)?;
+    }
+    let prefix = append(&source, 5)?;
     copy_open(&source, &last)?;
     drop(last);
     c.router.shutdown().await?;
-    let full = append(&source, 2)?;
+    for n in 6..8 {
+        append(&source, n)?;
+    }
+    let full = append(&source, 8)?;
     source.with_store(|s| s.seal())?;
     let mut receipts = a.service.keep.receipts(SITE);
     b.service.follow(SITE, a.id(), false).await?;
@@ -505,14 +595,7 @@ async fn returning_follower(state: Return) -> Result<()> {
     );
     let isolated = MemoryLookup::new();
     let c = with_board(c, &board, &net, &isolated).await?;
-    let (last, _builder) = writer_with_policy(
-        &c.service,
-        None,
-        owc_store::ArchivePolicy {
-            max_age: Duration::ZERO,
-            ..Default::default()
-        },
-    )?;
+    let (last, _builder) = due_copy(&c)?;
     assert_eq!(
         last.with_store(|s| s.followed_due()),
         [(SITE.to_owned(), prefix)]
@@ -521,11 +604,16 @@ async fn returning_follower(state: Return) -> Result<()> {
         c.service.post_for_test();
         assert_eq!(c.service.keep.holders(SITE), [c.id()]);
     }
+    if matches!(state, Return::CatchingUp) {
+        set_contribution(&c.service, a.id(), 1);
+        assert!(c.service.network_view().catching_up);
+    }
+    c.service.seal_followed_due().await?;
     if matches!(state, Return::Partitioned) {
-        last.with_store(|s| s.seal_site(SITE))?;
+        assert!(last.with_store(|s| s.took_over(prefix))?);
     } else {
-        c.service.seal_followed_due().await?;
-        assert!(!last.with_store(|s| s.took_over(prefix))?);
+        assert_eq!(last.with_store(|s| s.open_archive(SITE)), Some(prefix));
+        assert!(last.with_store(|s| s.sealed_archives(SITE))?.is_empty());
     }
     c.service.keep.refresh(offers(&board));
     lookup.add_endpoint_info(c.service.endpoint.addr());
@@ -542,7 +630,20 @@ async fn returning_follower(state: Return) -> Result<()> {
     for p in [&a, &b] {
         isolated.add_endpoint_info(p.service.endpoint.addr());
     }
-    c.service.follow(SITE, a.id(), false).await?;
+    if matches!(state, Return::Partitioned) {
+        assert!(!a.service.follow(SITE, c.id(), false).await?);
+        assert_eq!(source.with_store(|s| s.sealed_archives(SITE))?, [full]);
+        c.service.follow(SITE, a.id(), false).await?;
+    } else {
+        set_contribution(&a.service, c.id(), 1);
+        set_contribution(&c.service, a.id(), 1);
+        a.service.compare_board(c.id()).await?;
+        a.service.keep.refresh(offers(&board));
+        c.service.compare_board(a.id()).await?;
+        c.service.keep.refresh(offers(&board));
+        c.service.seal_followed_due().await?;
+        assert_eq!(last.with_store(|s| s.sealed_archives(SITE))?, [full]);
+    }
     assert_eq!(source.with_store(|s| s.sealed_archives(SITE))?, [full]);
     c.service.follow(SITE, b.id(), false).await?;
     for store in [&source, &middle] {

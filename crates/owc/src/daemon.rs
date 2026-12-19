@@ -323,14 +323,19 @@ async fn seal_when_due(
     mut due: watch::Receiver<Option<SystemTime>>,
     peer: &crate::replication::Replication,
 ) -> std::io::Error {
+    let mut checked = None;
     loop {
         let next = *due.borrow_and_update();
         if let Some(when) = next {
+            let limit = Duration::from_secs(30);
             let wait = when.duration_since(SystemTime::now()).unwrap_or_default();
+            let deferred = wait.is_zero() && checked == next;
             tokio::select! {
                 _ = due.changed() => continue,
-                _ = tokio::time::sleep(wait.min(Duration::from_secs(30))) => {}
+                _ = peer.board_matched.notified(), if deferred => {}
+                _ = tokio::time::sleep(if deferred { limit } else { wait.min(limit) }) => {}
             }
+            checked = (when <= SystemTime::now()).then_some(when);
             let store = Arc::clone(&store);
             match tokio::task::spawn_blocking(move || store.seal_due()).await {
                 Ok(Ok(())) => {
