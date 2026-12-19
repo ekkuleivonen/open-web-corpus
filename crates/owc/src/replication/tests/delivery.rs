@@ -1136,6 +1136,7 @@ async fn status_uses_the_later_end_and_counts_each_capture_once() -> Result<()> 
             }))
         })?;
     }
+    a.service.note_other_version(&b.service);
     let answer = a.service.want_status(key).await?;
     assert_eq!(
         answer,
