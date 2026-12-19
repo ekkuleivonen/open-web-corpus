@@ -112,7 +112,7 @@ async fn a_new_dispatcher_can_lend_as_soon_as_the_board_changes() -> Result<()> 
     };
     let (tx, _rx) = tokio::sync::mpsc::channel(1);
     let keep = &new.service.keep;
-    assert_eq!(keep.keeper("status.test")?, old.id());
+    assert_eq!(keep.dispatcher("status.test")?, old.id());
     keep.refresh(offers(&[new.id()]));
     tokio::select! {
         _ = keep.run(&new.service) => unreachable!(),

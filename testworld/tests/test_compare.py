@@ -30,7 +30,7 @@ class Comparison(unittest.TestCase):
         records = by_capture({'a': {'1': 'url'}, 'b': {'2': 'url'}, 'c': {'3': 'url'}})
         self.assertEqual([len(r['peers']) for r in records.values()], [1, 1, 1])
 
-    def test_predict_uses_the_agreed_storage_weights_and_preserves_keeper_order(self):
+    def test_predict_uses_the_agreed_storage_weights_and_preserves_dispatcher_order(self):
         import json
         from unittest.mock import patch
         from testworld.comparison import ComparisonWorld, SCENARIOS

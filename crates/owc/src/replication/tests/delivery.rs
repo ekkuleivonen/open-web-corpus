@@ -209,7 +209,7 @@ async fn the_first_holder_alone_may_write_even_when_it_sorts_last() -> Result<()
     let b = with_board(b, &holders, &net, &lookup).await?;
     let store = b.attach()?;
     let keep = &b.service.keep;
-    assert_eq!(keep.keeper("example.com")?, a.id());
+    assert_eq!(keep.dispatcher("example.com")?, a.id());
     let capture = prepare_capture(&store, TERMS, 1);
     assert!(keep.write(&b.service, &capture, 4096).await.is_err());
     assert_eq!(store.with_store(|s| s.verify())?, 0);
@@ -507,8 +507,8 @@ async fn frontier_shares_a_site_between_wants_and_spaces_ten_fetchers() -> Resul
     let mut stores = Vec::new();
     for _ in 0..10 {
         let peer = Peer::new(&net, &lookup).await;
-        let keeper = peers.first().map(Peer::id).unwrap_or(peer.id());
-        let peer = with_board(peer, &[keeper], &net, &lookup).await?;
+        let dispatcher = peers.first().map(Peer::id).unwrap_or(peer.id());
+        let peer = with_board(peer, &[dispatcher], &net, &lookup).await?;
         let (store, rows) = writer(&peer.service, None)?;
         stores.push((store, rows));
         assert!(
@@ -524,7 +524,7 @@ async fn frontier_shares_a_site_between_wants_and_spaces_ten_fetchers() -> Resul
         }
         peers.push(peer);
     }
-    let keeper = &peers[0].service;
+    let dispatcher = &peers[0].service;
     let url = format!("http://big.test:{}/", server.main);
     let refused = protocol::FrontierRequest::Borrow(Box::new(owc_crawl::work::Job {
         address: url.parse()?,
@@ -582,11 +582,11 @@ async fn frontier_shares_a_site_between_wants_and_spaces_ten_fetchers() -> Resul
         }
         Ok::<_, anyhow::Error>(())
     };
-    tokio::select! {_=keeper.run()=>unreachable!(),result=timeout(Duration::from_secs(20),work)=>result?}
+    tokio::select! {_=dispatcher.run()=>unreachable!(),result=timeout(Duration::from_secs(20),work)=>result?}
 }
 
 #[tokio::test]
-async fn frontier_hands_a_redirect_to_the_other_keeper_and_reports_an_unreachable_keeper()
+async fn frontier_hands_a_redirect_to_the_other_dispatcher_and_reports_an_unreachable_dispatcher()
 -> Result<()> {
     let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
@@ -818,7 +818,7 @@ async fn the_slow_round_spaces_open_files_even_after_a_long_pause() -> Result<()
 }
 
 #[tokio::test]
-async fn frontier_wants_share_one_session_while_another_keeper_is_silent() -> Result<()> {
+async fn frontier_wants_share_one_session_while_another_dispatcher_is_silent() -> Result<()> {
     use futures::{StreamExt, stream::FuturesUnordered};
     let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
@@ -841,7 +841,7 @@ async fn frontier_wants_share_one_session_while_another_keeper_is_silent() -> Re
     let submit = |id, count| {
         let names = (0..)
             .map(|i| format!("site-{i}.test"))
-            .filter(move |name| keep.keeper(name).unwrap() == id)
+            .filter(move |name| keep.dispatcher(name).unwrap() == id)
             .take(count);
         names
             .map(|site| {
@@ -868,7 +868,7 @@ async fn frontier_wants_share_one_session_while_another_keeper_is_silent() -> Re
         let mut silent = submit(silent, 16);
         let reports = tokio::select! {
             biased;
-            _ = silent.next() => panic!("silent keeper finished first"),
+            _ = silent.next() => panic!("silent dispatcher finished first"),
             reports = timeout(protocol::HANDSHAKE, submit(b.id(), 24).collect::<Vec<_>>()) => reports?,
         };
         for report in reports {

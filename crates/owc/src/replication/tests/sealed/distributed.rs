@@ -248,7 +248,7 @@ async fn a_peer_refuses_sql_when_the_asker_still_sees_its_old_storage_offer() ->
     let b = Peer::new(&net, &lookup).await;
     post_to(&a, &reader)?;
     post_to(&b, &reader)?;
-    let (first, other) = if reader.service.keep.keeper(SITE)? == a.id() {
+    let (first, other) = if reader.service.keep.dispatcher(SITE)? == a.id() {
         (&a, &b)
     } else {
         (&b, &a)

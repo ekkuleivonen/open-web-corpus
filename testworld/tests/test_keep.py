@@ -53,13 +53,13 @@ class FollowingAnArchive(RankedWorld):
             self.assertLess(time.monotonic(), deadline, neighbours)
             time.sleep(0.2)
 
-    def test_the_next_keeper_collects_after_the_writer_stops_in_an_open_file(self):
+    def test_the_next_dispatcher_collects_after_the_writer_stops_in_an_open_file(self):
         ids, pieces = self.predict(['big.test'], age=20, stay_up=24)
         peers = {id: peer for peer, id in ids.items()}
-        keeper, *holders = [peers[id] for id in pieces['big.test']]
-        asker, _ = self.askers(ids, [keeper, *holders])
+        dispatcher, *holders = [peers[id] for id in pieces['big.test']]
+        asker, _ = self.askers(ids, [dispatcher, *holders])
         board = json.loads(self.world.owc(asker, 'board', '--json'))['board']
-        after = self.ranking(asker, [row for row in board if row['peerId'] != ids[keeper]], ['big.test'])
+        after = self.ranking(asker, [row for row in board if row['peerId'] != ids[dispatcher]], ['big.test'])
         query = "SELECT count(*), count(DISTINCT capture_id) FROM captures WHERE site='big.test'"
         with ThreadPoolExecutor(1) as pool:
             crawl = pool.submit(self.world.run_owc, asker, ['crawl', 'http://big.test/*', '--limit', '40'])
@@ -69,7 +69,7 @@ class FollowingAnArchive(RankedWorld):
                 self.assertLess(time.monotonic(), deadline)
                 time.sleep(0.1)
             self.assertFalse(crawl.done())
-            self.world.kill_peer(keeper)
+            self.world.kill_peer(dispatcher)
             holders = [peers[id] for id in after['big.test']]
             code, result = crawl.result(timeout=90)
             self.assertNotEqual(code, 0, result)
@@ -265,12 +265,12 @@ class FourPeers(RankedWorld):
                 self.assertLess(time.monotonic(), deadline, files)
                 time.sleep(0.5)
 
-        keeper, second, returning = [next(p for p in ids if ids[p] == id) for id in pieces['big.test']]
-        self.world.owc(keeper, 'crawl', 'http://big.test/', '--limit', '1')
+        dispatcher, second, returning = [next(p for p in ids if ids[p] == id) for id in pieces['big.test']]
+        self.world.owc(dispatcher, 'crawl', 'http://big.test/', '--limit', '1')
         first = settled(writer, 1)
         query = "SELECT count(*) FROM captures WHERE site='big.test'"
         self.world.owc(returning, 'peer', 'stop')
-        self.world.owc(keeper, 'crawl', 'http://big.test/about/7', '--limit', '1')
+        self.world.owc(dispatcher, 'crawl', 'http://big.test/about/7', '--limit', '1')
         deadline = time.monotonic() + 60
         while True:
             standby = self.files(writer)
@@ -280,8 +280,8 @@ class FourPeers(RankedWorld):
             self.assertLess(time.monotonic(), deadline, board)
             self.assertEqual(standby, [])
             self.assertEqual(self.files(returning), first)
-            self.assertTrue(all(set(first) <= set(self.files(p)) for p in [keeper, second]))
-            self.wait_for_count(keeper, query, 2)
+            self.assertTrue(all(set(first) <= set(self.files(p)) for p in [dispatcher, second]))
+            self.wait_for_count(dispatcher, query, 2)
             time.sleep(0.5)
         replacement = settled(returning, 2, absent=True)
         self.assertEqual(self.files(returning), first)
@@ -353,7 +353,7 @@ for file in pathlib.Path(sys.argv[1]).rglob('*.warc.gz'):
             self.assertEqual(self.world.captured(self.world.owc(first, 'crawl', url, '--limit', '1')), {url})
         names = {}
         self.check_sites(original, before, names)
-        keeper = peers[order[0]]
+        dispatcher = peers[order[0]]
 
         def arrivals():
             return [r for r in self.world.requests() if r['host'].split(':')[0].split('.')[-2:] == ['big', 'test']]
@@ -363,7 +363,7 @@ for file in pathlib.Path(sys.argv[1]).rglob('*.warc.gz'):
 
         started = time.time()
         with ThreadPoolExecutor(1) as pool:
-            crawl = pool.submit(self.world.run_owc, keeper, ['crawl', 'http://big.test/*', '--limit', '100'])
+            crawl = pool.submit(self.world.run_owc, dispatcher, ['crawl', 'http://big.test/*', '--limit', '100'])
             deadline = time.monotonic() + 30
             while len(arrivals()) < 2:
                 self.assertLess(time.monotonic(), deadline)
@@ -390,12 +390,12 @@ for file in pathlib.Path(sys.argv[1]).rglob('*.warc.gz'):
             self.assertFalse(crawl.done())
             limit = 16 << 20
             changed = time.time()
-            run('docker', 'exec', '-i', self.world.container(keeper), 'tee', f'{self.root}/contribution.json',
+            run('docker', 'exec', '-i', self.world.container(dispatcher), 'tee', f'{self.root}/contribution.json',
                 input=json.dumps({'disk_bytes': limit}))
             code, answer = crawl.result(timeout=30)
             self.assertNotEqual(code, 0, answer)
         count = len(arrivals())
-        remaining = self.board(ids, (ids[keeper], limit))
+        remaining = self.board(ids, (ids[dispatcher], limit))
         current = self.ranking(first, remaining, ['big.test'])['big.test']
         self.assertEqual(current[0], order[1])
         result = self.world.owc(peers[current[0]], 'crawl', 'http://big.test/*', '--limit', '3')
@@ -406,11 +406,11 @@ for file in pathlib.Path(sys.argv[1]).rglob('*.warc.gz'):
         for group in [requests[:count], requests[count:]]:
             for request, next_request in zip(group, group[1:]):
                 self.assertGreaterEqual(received(next_request) - received(request), max(1, request['duration_ms'] / 1000))
-        self.check_unreachable_holder(keeper, ids, first, after, remaining, names)
+        self.check_unreachable_holder(dispatcher, ids, first, after, remaining, names)
 
-    def check_unreachable_holder(self, keeper, ids, first, after, remaining, names):
+    def check_unreachable_holder(self, dispatcher, ids, first, after, remaining, names):
         peers = {id: peer for peer, id in ids.items()}
-        site = next(site for site in after if ids[keeper] not in after[site])
+        site = next(site for site in after if ids[dispatcher] not in after[site])
         displaced = peers[after[site][-1]]
         rest = [r for r in remaining if r['peerId'] != ids[displaced]]
         replacement, = set(self.ranking(first, rest, [site])[site]) - set(after[site])
