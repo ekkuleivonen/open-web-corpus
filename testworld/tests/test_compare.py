@@ -120,21 +120,21 @@ class Comparison(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Missing visits: 1'):
             check_requests([request, request], expected)
 
-    def test_large_byte_counts_remain_separate_in_the_three_columns(self):
+    def test_large_byte_counts_remain_separate_in_both_columns(self):
         from testworld.compare import table
 
         stats = {'median': 1886400, 'worst': 2265500}
         reports = [{'way': name, 'runs': [], 'question': '', 'summary': {'tx_bytes': stats}}
-                   for name in ('origin-main', 'main', 'holders')]
-        self.assertEqual(len(table(reports).splitlines()[-1].split()), 10)
+                   for name in ('origin-main', 'holders')]
+        self.assertEqual(len(table(reports).splitlines()[-1].split()), 7)
 
-    def test_one_build_for_both_integration_columns_and_one_trial_in_each_before_the_next_round(self):
+    def test_one_trial_in_each_before_the_next_round(self):
         from pathlib import Path
         from tempfile import TemporaryDirectory
         from unittest.mock import patch
         from testworld.compare import builds, compare
 
-        ways = ('origin-main', 'main', 'holders')
+        ways = ('origin-main', 'holders')
         with patch('testworld.compare.release', return_value='/bin/owc') as release, patch('testworld.compare.run', return_value='digest'):
             releases = dict(builds(ways))
         self.assertEqual(release.call_count, 2)
@@ -266,11 +266,11 @@ class Comparison(unittest.TestCase):
         with TemporaryDirectory() as path, patch('testworld.compare.multiprocessing.Process') as process, \
                 patch.object(ComparisonWorld, 'down', autospec=True) as down:
             process.return_value.exitcode = None
-            report = {'way': 'main', 'runs': []}
+            report = {'way': 'holders', 'runs': []}
             attempt(SCENARIOS['keep'], report, 'test', Path(path), '/bin/owc', 1, False)
             process.return_value.kill.assert_called_once()
             self.assertEqual(down.call_args.args[0].name, Path(path).name)
-            saved = json.loads((Path(path) / 'main.json').read_text())
+            saved = json.loads((Path(path) / 'holders.json').read_text())
             self.assertEqual(len(saved['runs']), 1)
             self.assertIn('Trial deadline', saved['runs'][0]['failure'])
 
@@ -282,6 +282,6 @@ class Comparison(unittest.TestCase):
 
         with TemporaryDirectory() as path, patch.dict('os.environ', STOP_AT='2000-01-01T00:00:00+00:00'), \
                 patch('testworld.compare.attempt') as attempt:
-            with self.assertRaisesRegex(SystemExit, 'Stopped before keep main trial 1'):
-                compare('keep', ['main'], 'test', Path(path) / 'keep', {'main': ('/bin/owc', {})}, False)
+            with self.assertRaisesRegex(SystemExit, 'Stopped before keep holders trial 1'):
+                compare('keep', ['holders'], 'test', Path(path) / 'keep', {'holders': ('/bin/owc', {})}, False)
             attempt.assert_not_called()

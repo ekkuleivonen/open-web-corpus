@@ -86,21 +86,20 @@ Run one world at a time from the integration checkout. For example, collect the 
 
 ```sh
 make world-compare SCENARIO=keep WAY=all WORLD=evening
-make world-compare SCENARIO=count WAY=main WORLD=evening
-make world-compare SCENARIO=count WAY=main WORLD=evening OWC_BIN=/absolute/path/to/release/owc
+make world-compare SCENARIO=count WAY=holders WORLD=evening
+make world-compare SCENARIO=count WAY=holders WORLD=evening OWC_BIN=/absolute/path/to/release/owc
 ```
 
-`WAY=all` runs one trial of each column in order, then repeats that round four more times. Each release is built once per invocation, before timing any trials. The two integration columns share one executable. The report gives the commit and executable digest for each build. Pick one to run it alone. The defaults are `SCENARIO=count` and `WAY=main`.
+`WAY=all` runs one trial of each column in order, then repeats that round four more times. Each release is built once per invocation, before timing any trials. The report gives the commit and executable digest for each build. Pick one to run it alone. The defaults are `SCENARIO=count` and `WAY=holders`.
 
 | `WAY` | Program and placement |
 |---|---|
 | `origin-main` | Build the local Git reference `origin/main` with Cargo in a temporary source directory. This doesn’t fetch or change your checkout. Refresh the reference first if necessary. Requires a Linux build host. |
-| `main` | Build this checkout, using its ordinary placement. |
-| `holders` | Same build with the `ranking` marker in each peer’s data folder. The ranking names each site’s holders. |
+| `holders` | Build this checkout with the `ranking` marker in each peer’s data folder. The ranking names each site’s holders. |
 
-For the last two columns you can build a different local Git reference with `OWC_REF` instead of checking it out, or supply a **trusted Linux release executable** with `OWC_BIN`. For `holders`, supply the matching release `owc-ranking` beside `OWC_BIN`. The report records its SHA-256; it cannot tell how an arbitrary binary was compiled. In `all`, the two integration columns must have the same digest. Use the same Cargo release settings for the baseline and the integration build.
+For `holders` you can build a different local Git reference with `OWC_REF` instead of checking it out, or supply a **trusted Linux release executable** with `OWC_BIN`. For `holders`, supply the matching release `owc-ranking` beside `OWC_BIN`. The report records its SHA-256; it cannot tell how an arbitrary binary was compiled. Use the same Cargo release settings for the baseline and the integration build.
 
-Use `make world-compare SCENARIO=all DRY=1 WORLD=evening` to check every scenario without starting a large world. By default `DRY=1` runs `origin-main` and `main` once each. Set `WAY` explicitly to select another column or all three. `make world-compare SCENARIO=questions DRY=1 WAY=all WORLD=evening` checks just the five questions from a separate reader. Reduced runs use at most four peers (five for `change` and remote questions), 12 pages for `big` and `fetch`, 10 for `small` and `live`, and eight for `join`. These are checks of the setup, not comparison results. Dry trials record each peer container’s peak memory in bytes where cgroup v2 exposes it. This includes the tools running inside that container.
+Use `make world-compare SCENARIO=all DRY=1 WORLD=evening` to check every scenario without starting a large world. By default `DRY=1` runs `origin-main` and `holders` once each. Set `WAY` explicitly to select just one column. `make world-compare SCENARIO=questions DRY=1 WAY=all WORLD=evening` checks just the five questions from a separate reader. Reduced runs use at most four peers (five for `change` and remote questions), 12 pages for `big` and `fetch`, 10 for `small` and `live`, and eight for `join`. These are checks of the setup, not comparison results. Dry trials record each peer container’s peak memory in bytes where cgroup v2 exposes it. This includes the tools running inside that container.
 
 `SCENARIO=all` without `DRY=1` runs full sizes, **including 50 peers**. It runs the shorter workloads before `fetch`, `small` and `big`. Check available memory first. To stop starting trials at a deadline, pass an ISO timestamp with its offset, for example `STOP_AT=2026-12-18T03:00:00+00:00`. The current trial runs to completion. Failed trials stay in the report, and the command finishes the remaining scenarios before returning a failure. Trial wall time includes starting and removing the world, unlike the crawl and question times.
 

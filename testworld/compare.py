@@ -290,16 +290,12 @@ def summary(runs):
 
 
 def builds(ways):
-    releases = {}
     for way in ways:
-        source = 'origin-main' if way == 'origin-main' else 'integration'
-        if source not in releases:
-            info = {}
-            target = release(way, info)
-            info['release_sha256'] = run('docker', 'run', '--rm', '--volume', mount(target),
-                                         IMAGE, 'sha256sum', '/target/release/owc').split()[0]
-            releases[source] = target, info
-        yield way, releases[source]
+        info = {}
+        target = release(way, info)
+        info['release_sha256'] = run('docker', 'run', '--rm', '--volume', mount(target),
+                                     IMAGE, 'sha256sum', '/target/release/owc').split()[0]
+        yield way, (target, info)
 
 
 def column(name, scenario, way, folder, dry):
@@ -315,7 +311,7 @@ def column(name, scenario, way, folder, dry):
     print('Calculated rates; copy times from crawl start until observed, not disk confirmations.')
     print('No harness throttle. Requested captures:', scenario.pages)
     if way == 'holders':
-        print('Site limit: the keeper shares the network setting across fetchers (default 100 per second).')
+        print('Site limit: the dispatcher shares the network setting across fetchers (default 100 per second).')
     else:
         print('Site limit: each fetcher waits at least a second between requests to a site.')
     if scenario.question:
@@ -435,8 +431,6 @@ def compare(name, ways, group, folder, releases, dry):
     for run in completed:
         if any(run[k] != completed[0][k] for k in ('pages', 'peers')):
             sys.exit('Different pages or peer identities. Results cannot be compared.')
-    if len({r['release_sha256'] for r in reports if r['way'] != 'origin-main'}) > 1:
-        sys.exit('Different integration builds. Results cannot be compared.')
     text = table(reports)
     (folder / 'summary.txt').write_text(text + '\n')
     print(text)
@@ -445,22 +439,20 @@ def compare(name, ways, group, folder, releases, dry):
 
 def main():
     name = os.getenv('SCENARIO') or 'count'
-    way = os.getenv('WAY') or 'main'
+    way = os.getenv('WAY') or 'holders'
     dry = os.getenv('DRY', '0')
     if dry not in ('0', '1', 'pages'):
         sys.exit('Use DRY=1 to reduce peers and pages, DRY=pages to reduce only pages or DRY=0 for full sizes.')
     if dry == '0':
         dry = False
-    ways = ('origin-main', 'main', 'holders')
+    ways = ('origin-main', 'holders')
     if name not in (*SCENARIOS, 'all', 'questions') or way not in (*ways, 'all'):
-        sys.exit('Choose WAY=all, origin-main, main or holders and SCENARIO=all, questions, ' + ', '.join(SCENARIOS))
+        sys.exit('Choose WAY=all, origin-main or holders and SCENARIO=all, questions, ' + ', '.join(SCENARIOS))
     group = checked(os.getenv('WORLD') or 'compare')
     names = list(SCENARIOS) if name == 'all' else [name]
     if name == 'questions':
         names = [n for n, scenario in SCENARIOS.items() if scenario.question and scenario.peers > 1]
-    if dry and not os.getenv('WAY'):
-        ways = ways[:2]
-    elif way != 'all':
+    if way != 'all' and not (dry and not os.getenv('WAY')):
         ways = (way,)
     folder = FOLDER / '_results' / f'{group}-{name}-{"dry" if dry else way}-{uuid.uuid4().hex[:8]}'
     print(folder, flush=True)
