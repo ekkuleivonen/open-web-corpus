@@ -136,10 +136,6 @@ impl SignedCapture {
             .then_some((*sequence, *location))
     }
 
-    pub fn document_size(&self) -> usize {
-        self.document.as_ref().map_or(0, Bytes::len)
-    }
-
     pub fn id(&self) -> [u8; 32] {
         self.meta.capture_id
     }

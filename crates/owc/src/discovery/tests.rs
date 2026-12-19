@@ -1,3 +1,5 @@
+use std::sync::Mutex;
+
 use iroh::endpoint::{AfterHandshakeOutcome, BeforeConnectOutcome, Connection, EndpointHooks};
 use tokio::time::timeout;
 

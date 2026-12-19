@@ -41,18 +41,15 @@ pub struct Stored {
 
 #[derive(Clone, Debug)]
 pub struct PartSnapshot {
-    sources: Vec<(Part, Vec<Archive>)>,
-    fetcher: Option<EndpointId>,
+    part: Part,
+    archives: Vec<Archive>,
 }
 
 impl PartSnapshot {
     fn open(dir: &Path, part: &Part) -> io::Result<Self> {
         Ok(Self {
-            sources: vec![(
-                part.clone(),
-                archives_in(&dir.join("parts").join(part.dir()))?,
-            )],
-            fetcher: None,
+            part: part.clone(),
+            archives: archives_in(&dir.join("parts").join(part.dir()))?,
         })
     }
 
@@ -98,35 +95,27 @@ impl PartSnapshot {
         mut take: impl FnMut(Stored) -> io::Result<()>,
     ) -> io::Result<u64> {
         let mut count = 0;
-        let mut captures = HashSet::new();
-        for (part, archives) in &self.sources {
-            let mut seen = HashSet::new();
-            let mut sequence = 0;
-            for archive in archives {
-                let mut records = Records::open(part, archive, bodies)?;
-                while let Some(stored) = records.read()? {
-                    sequence += 1;
-                    if stored.sequence != sequence {
-                        return Err(corrupt(format!(
-                            "{part} holds capture {} where {sequence} belongs",
-                            stored.sequence
-                        )));
-                    }
-                    if !seen.insert(stored.capture_id) {
-                        return Err(corrupt(format!(
-                            "{part} holds capture {} twice",
-                            hex(&stored.capture_id)
-                        )));
-                    }
-                    if self.fetcher.is_some_and(|peer| {
-                        *stored.record.peer != *peer.as_bytes()
-                            || !captures.insert(stored.capture_id)
-                    }) {
-                        continue;
-                    }
-                    count += 1;
-                    take(stored)?;
+        let part = &self.part;
+        let mut seen = HashSet::new();
+        let mut sequence = 0;
+        for archive in &self.archives {
+            let mut records = Records::open(part, archive, bodies)?;
+            while let Some(stored) = records.read()? {
+                sequence += 1;
+                if stored.sequence != sequence {
+                    return Err(corrupt(format!(
+                        "{part} holds capture {} where {sequence} belongs",
+                        stored.sequence
+                    )));
                 }
+                if !seen.insert(stored.capture_id) {
+                    return Err(corrupt(format!(
+                        "{part} holds capture {} twice",
+                        hex(&stored.capture_id)
+                    )));
+                }
+                count += 1;
+                take(stored)?;
             }
         }
         Ok(count)
@@ -728,10 +717,6 @@ impl Store {
         Ok(found)
     }
 
-    pub fn has_original(&mut self, part: &Part, id: [u8; 32]) -> io::Result<bool> {
-        Ok(self.find(part, self.peer(), id)?.is_some())
-    }
-
     pub fn has_received(&mut self, site: &str, peer: EndpointId, id: [u8; 32]) -> io::Result<bool> {
         Ok(self.find(&received(site), peer, id)?.is_some())
     }
@@ -994,12 +979,6 @@ impl Store {
             }
         }
         self.unconfirmed = false;
-        if confirm
-            && parsed(part)
-            && let Some(readers) = &self.publications
-        {
-            readers.changed(part);
-        }
         if confirm && parsed(part) {
             self.tell();
         }
@@ -1273,9 +1252,6 @@ impl Store {
         self.parts.remove(&part);
         self.broken_rows.remove(&part);
         self.replay_filter = None;
-        if let Some(readers) = &self.publications {
-            readers.changed(&part);
-        }
         Ok(confirmed.iter().map(|f| f.end).sum())
     }
 

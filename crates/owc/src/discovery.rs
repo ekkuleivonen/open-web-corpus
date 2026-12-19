@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures::StreamExt;
@@ -148,7 +148,6 @@ impl Neighbours {
 pub(crate) struct Discovery {
     network: Network,
     pub replication: Arc<Replication>,
-    pub(crate) indexing: Mutex<tokio::task::JoinSet<()>>,
     router: Router,
     gossip: Gossip,
     contacts: Arc<tokio::sync::Mutex<Contacts>>,
@@ -281,7 +280,6 @@ impl Discovery {
         Ok(Self {
             network,
             replication,
-            indexing: Mutex::default(),
             router,
             gossip,
             contacts: Arc::new(tokio::sync::Mutex::new(contacts)),
@@ -321,12 +319,6 @@ impl Discovery {
 
     pub async fn shutdown(&self) {
         self.replication.live_bytes.close();
-        let mut jobs = std::mem::take(&mut *self.indexing.lock().unwrap());
-        let _ = tokio::time::timeout(Duration::from_secs(1), async {
-            while jobs.join_next().await.is_some() {}
-        })
-        .await;
-        jobs.shutdown().await;
         let _ = self.router.shutdown().await;
         self.save_contacts(self.replication.dir(), Vec::new()).await;
     }
