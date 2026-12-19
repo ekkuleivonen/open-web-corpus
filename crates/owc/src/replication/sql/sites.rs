@@ -151,7 +151,8 @@ impl Replication {
                 (assigned, missing, expected)
             }
             _ => {
-                let mut peers = self.board_weights();
+                self.expire_reports();
+                let mut peers = self.keep.peers_for_everything();
                 ensure!(!peers.is_empty(), "the board names no holder");
                 let expected = peers.len();
                 peers.retain(|id, _| !report.unavailable.contains(id));

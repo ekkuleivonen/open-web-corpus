@@ -8,6 +8,12 @@ pub struct Peer<I> {
     pub weight: u64,
 }
 
+pub fn peers_for_everything<I: Ord>(board: &[Peer<I>]) -> Vec<&Peer<I>> {
+    let mut peers: Vec<_> = board.iter().filter(|peer| peer.weight > 0).collect();
+    peers.sort_unstable_by_key(|peer| &peer.id);
+    peers
+}
+
 pub fn ranking<I>(board: &[Peer<I>], key: &[u8]) -> Vec<I>
 where
     I: AsRef<[u8]> + Clone,
@@ -111,6 +117,20 @@ mod tests {
             .iter()
             .map(|&(id, weight)| Peer { id, weight })
             .collect()
+    }
+
+    #[test]
+    fn a_question_about_everything_asks_storage_peers_in_id_order() {
+        let mut peers = board(&[("c", 5), ("b", 0), ("a", 1)]);
+        let expected = board(&[("a", 1), ("c", 5)]);
+        assert_eq!(peers_for_everything(&peers), [&expected[0], &expected[1]]);
+        peers.reverse();
+        assert_eq!(peers_for_everything(&peers), [&expected[0], &expected[1]]);
+    }
+
+    #[test]
+    fn an_empty_board_names_nobody_for_a_question_about_everything() {
+        assert!(peers_for_everything(&board(&[])).is_empty());
     }
 
     fn five() -> Vec<Peer<&'static str>> {

@@ -105,6 +105,13 @@ impl Keep {
         holders(&self.view.borrow(), site)
     }
 
+    pub(super) fn peers_for_everything(&self) -> BTreeMap<EndpointId, u64> {
+        owc_ranking::peers_for_everything(&self.view.borrow())
+            .into_iter()
+            .map(|peer| (peer.id.parse().unwrap(), peer.weight))
+            .collect()
+    }
+
     pub(super) fn dispatcher(&self, site: &str) -> io::Result<EndpointId> {
         self.holders(site)
             .first()
