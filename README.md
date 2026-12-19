@@ -2,7 +2,7 @@
 
 Open Web Corpus is open-source software for collecting public web pages, keeping their history and asking questions with SQL.
 
-**You can crawl and query on one computer.** In builds from `main`, you can also [add your own computer to your fleet](docs/running-a-peer.md#add-my-computer) or [invite another person](docs/running-a-peer.md#invite-another-person) to [keep originals when you don’t have room](docs/running-a-peer.md#where-the-first-copy-goes), [index new captures](docs/running-a-peer.md#where-to-query-a-capture) or keep a second copy automatically. You can [ask from any peer](docs/running-a-peer.md#ask-from-any-peer) without downloading the collection. Copies don’t add captures to SQL. Only join people you trust with complete responses, including headers, and with the conditions they run for your queries.
+**You can crawl and query on one computer.** You can also [add your own computer to your fleet](docs/running-a-peer.md#add-my-computer) or [invite another person](docs/running-a-peer.md#invite-another-person) to [keep copies of sites together](docs/running-a-peer.md#how-holders-keep-a-site). You can [ask from any peer](docs/running-a-peer.md#ask-from-any-peer) without downloading the collection. Copies don’t add captures to SQL. Only join people you trust with complete responses, including headers, and with the conditions they run for your queries.
 
 ## Try it
 
@@ -12,9 +12,9 @@ Install the command on macOS or Linux into `~/.local/bin`:
 curl -fsSL https://openwebcorpus.org/install.sh | sh
 ```
 
-Or download the [desktop app](https://github.com/ekkuleivonen/open-web-corpus/releases/latest). In v0.1.0 the app can query local data and show peer status. Use the command line to crawl pages. [Builds from `main`](docs/running-a-peer.md#use-the-desktop-app) can also start or join a network, request crawls, show the logs and control a peer locally or over SSH.
+Or download the [desktop app](https://github.com/ekkuleivonen/open-web-corpus/releases/latest). In v0.1.0 the app can query local data and show peer status. Use the command line to crawl pages. [Development builds](docs/running-a-peer.md#use-the-desktop-app) can also start or join a network, request crawls, show the logs and control a peer locally or over SSH.
 
-Follow [Getting started](docs/getting-started.md) to build `main`, create a peer and crawl a few pages. This query shows which hosts you’ve collected data from and when you last saw them:
+Follow [Getting started](docs/getting-started.md) to build OWC, create a peer and crawl a few pages. This query shows which hosts you’ve collected data from and when you last saw them:
 
 ```sql
 SELECT site, host, pages, captures, last_observed_at

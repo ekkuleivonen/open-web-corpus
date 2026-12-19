@@ -18,13 +18,11 @@ The tests of single parts, such as the fetcher and the crawl, do not use it. The
 
 Use `world.join(peer, ticket, "--no-start")` in tests. It redirects the invitation to `owc join --stdin --yes --no-start`, not into command arguments or the command log.
 
-The running world's networks are isolated from the real internet and your machine. Building the image and `owc` can download dependencies. One archive test queries two crawls while their shared WARC is open. It waits for idle sealing, then joins a laptop behind the router. With the original peer stopped, it restarts the laptop, verifies the replica and uses `warcio` to seek to both responses independently. The file must match byte for byte without more website requests or new SQL captures. A separate test gives the laptop only the index and SQL roles. With no WARCs it compares both captures’ headings, metadata and full document text with the first peer. After an isolated restart SQL reports incomplete coverage. Another test lets the laptop index captures but only the open peer keep originals. The laptop fetches `/terms` once. Both peers query the same heading while the open peer’s WARC is still open. After sealing, the archive peer’s original gzip body and repeated headers are checked with `warcio`. The laptop then contributes space and receives a full replica. A fourth test starts with the laptop contributing index storage but no CPU to write rows. It stops the laptop after the fetch, cuts the archive peer off from the site and enables indexing there. SQL must report incomplete coverage both before and after offline repair. On reconnection the heading and original fetching peer appear without another request.
+The running world's networks are isolated from the real internet and your machine. Building the image and `owc` can download dependencies. The archive test queries two captures before sealing, then uses `warcio` to seek to both responses independently and check their gzip bodies, record links and repeated headers without fetching again.
 
 `make world-test TEST=test_board` compares boards as the network grows to one, four and ten peers, including a laptop behind the router. Add `PEERS=50` to grow to fifty. It checks a newcomer’s board, changes an offer, cuts a peer off, reconnects it without new contacts and kills and restarts it. To check expiry it stops the peer and advances the peers’ wall clocks together with `libfaketime`. It does not change the host clock, the monotonic clock or the two-second comparison interval.
 
-The restart tests leave two peers connected while the archive peer restarts. In one run it created the network; in the other it joined through the index writer. The site is unreachable after five requests. The reader must get the five original capture IDs exactly once after indexing resumes.
-
-The crawl tests run `owc crawl 'http://big.test/*' --limit 5` on the laptop alone and with an open peer. The server sees five requests in each case. With help it sees requests from both the router’s outside address and the open peer. A separate seven-peer test runs `owc crawl 'http://feeds.test/*' --limit 100` with just one willing helper, outside the starter’s neighbours. It compares the server’s requests with the starter’s archive receipts and verifies the helper’s signed captures.
+The crawl tests run `owc crawl 'http://big.test/*' --limit 5` on the laptop alone and with an open peer. The server sees five requests in each case. With help it sees requests from both the router’s outside address and the open peer.
 
 ## What you need
 
@@ -52,8 +50,7 @@ make world-mend                               # take every cut away
 make world-down
 make world-test                               # every world test, each in a world of its own
 make world-test TEST=crawl_behind_a_router KEEP=1
-make world-test TEST=test_reconnect             # restart the archive peer with the website offline
-make world-test TEST=test_archive               # recover a sealed WARC on the second computer
+make world-test TEST=test_archive               # read the sealed WARC independently
 make world-test TEST=joins_an_open_peer         # invitation and contributions without an internet relay
 ```
 
@@ -124,7 +121,7 @@ Docker containers do not inherit the build’s memory limit. On a systemd Docker
 
 Before collecting pages, `holders` waits for all running peers’ `owc board --json` reports to agree on the peer IDs and storage offered. It passes those weights and site names to the same build’s `owc-ranking` with `take 3`. The first holder is the dispatcher. The report saves the weights and predicted holders. A capture must reach the predicted peers, not just any three. With fewer than three peers, all must have it. `join` sets the storage limits before startup so the board reflects the unequal offers. `change` predicts again from the enlarged board and records when the predicted holders have the captures. The `join` counters stop when all original peers know the newcomer’s fleet binding in every column. The additional `join_holders` counters cover the whole interval from startup of the newcomer to observing the predicted copies. A new peer need not displace any holder.
 
-For remote questions the reader is neither a holder nor the crawl starter. It must have no WARC copy and the answer must report one of one peers answering. `down` stops the predicted keeper in `holders`. For `cross` the two sites may rank different keepers or the same one. The crawl command must succeed and its final want counts must add up. A partial handoff fails the trial. Look in the command log for both output streams.
+For remote questions the reader is neither a holder nor the crawl starter. It must have no WARC copy and the answer must report one of one peers answering. `down` stops the predicted dispatcher in `holders`. For `cross` the two sites may rank different keepers or the same one. The crawl command must succeed and its final want counts must add up. A partial handoff fails the trial. Look in the command log for both output streams.
 
 Add a row to `SCENARIOS` in [comparison.py](comparison.py) to combine a size, network, load, page count and optional question. The world already provides routers, process failure and restart. The comparison adds link shaping, unequal limits and enough non-overlapping addresses for 50 open peers.
 
@@ -134,7 +131,7 @@ Each invocation prints its results directory under `target/test-world/_results/`
 
 - Except for `cross`, the test server cycles through successful non-empty saved HTML responses up to 128 KiB, in batch order. A generated contents page links them on a single site. The report identifies the batch and response for each address and calculates the mean body bytes sent, including the contents page where used.
 - Captures/s and requests/s use the same elapsed crawl command time. The server counts every request, including repeats. Each site has one host. Compare the busiest site as well as the total. `peak_site_requests_in_one_second` is the most requests one site received in any one-second window. `peak_site_overlap` is calculated separately: how many requests to one host overlapped, using server receive times and logged durations to the end of each response. A request ending as another arrives does not overlap. This does not count open connections or time in transit. The minimum gap is the shortest interval between successive arrivals at the same site, absent when no site got two requests. Both use server timestamps, not the fetchers’ clocks. The frontier paces a site across peers; ordinary placement paces each fetcher separately. No added throttle or change to the program’s site limits. A short burst can exceed a sustained rate. The report counts crawls reaching their requested capture limit. See the command log for refusals. The test deadline is 180 seconds for SQL and the greater of 180 seconds and four seconds per requested page for a crawl command. A separate trial deadline allows another seven minutes for other work but caps the entire trial at 45 minutes. On expiry the harness records a failure, removes the world and moves on.
-- Networks ask for three copies including the original, with an eight-second sealing age. `warcio` reads response record IDs in open and sealed WARCs and replicas. The time from starting the crawl to first observing the same response on three peers is **not** a disk confirmation time. With the ranking all three predicted holders must have it. The second time covers all requested visits; the rate divides visits by that time. Polling takes time and reads data on the peers.
+- The comparison looks for the same response on three peers, with an eight-second sealing age. `warcio` reads response record IDs in open and sealed WARCs and replicas. The time from starting the crawl to first observing the same response on three peers is **not** a disk confirmation time. With the ranking all three predicted holders must have it. The second time covers all requested visits; the rate divides visits by that time. Polling takes time and reads data on the peers.
 - SQL time includes the command. Requester stats are differences in `owc status --json`, excluding lookups and transport. A worker is **not** a connection. Connection counts are unavailable. A live answer is checked against the number of requests seen, not certified fresh. Wrong answers, warnings about missing data and command errors are recorded separately.
 - Interface counters include background traffic. The idle sample is five seconds after peers see neighbours, not a long-term average. Collection traffic covers all peers; question traffic covers the asker. Changes compare WARC locations on disk, not availability: stopping a peer leaves its files intact. The leave interval includes the question, the return interval ends on reconnection. These are observations at those points, not a wait for the network’s offline grace period.
 
@@ -175,7 +172,6 @@ Outside `world-compare`, saved real responses are not served in a world, so the 
 
 ```python
 from testworld.world import World, WorldTest
-
 
 class CrawlBehindARouter(WorldTest):
     world = World(peers=1)

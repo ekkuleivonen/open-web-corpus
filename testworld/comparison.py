@@ -154,8 +154,16 @@ class ComparisonWorld(World):
                 with (fixture / peer).open('rb') as source:
                     subprocess.run(['docker', 'exec', '-i', self.container(peer), 'tar', 'xf', '-', '-C', DATA],
                                    stdin=source, check=True)
-        return self.each(lambda p: json.loads(run('docker', 'exec', self.container(p), 'cat',
-                                                  f'{DATA}/network.json'))['peer'])
+        def identity(peer):
+            path = f'{DATA}/network.json'
+            member = json.loads(run('docker', 'exec', self.container(peer), 'cat', path))
+            settings = member['network']['protection']
+            if way == 'origin-main' and 'copies' not in settings:
+                settings.update(copies=3, offline_grace_seconds=86400)
+                self.write(peer, path, json.dumps(member))
+            return member['peer']
+
+        return self.each(identity)
 
     def placement(self, way, ids, pages):
         self.wants = way == 'holders'
