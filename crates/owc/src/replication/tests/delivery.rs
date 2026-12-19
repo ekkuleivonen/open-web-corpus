@@ -1224,6 +1224,68 @@ async fn a_named_holder_returns_after_the_writer_has_started_the_next_file() -> 
     Ok(())
 }
 
+async fn frontier_start(pattern: &str, from: bool) -> Result<Vec<(String, u16)>> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let server = TestServer::start().await;
+    let peer = Peer::new(&net, &lookup).await;
+    let id = peer.id();
+    let peer = with_board(peer, &[id], &net, &lookup).await?;
+    let (store, _rows) = writer(&peer.service, None)?;
+    peer.service
+        .enable_crawling(Arc::new(server.fetcher()), Default::default());
+    let root = format!("http://news.small.co.uk:{}/", server.main);
+    let request = CrawlRequest {
+        pattern: Pattern::parse(&format!("{root}{pattern}"))?,
+        from: from.then(|| root.parse()).transpose()?,
+        limit: 3,
+    };
+    let (tx, _rx) = tokio::sync::mpsc::channel(4);
+    tokio::select! {
+        _ = peer.service.run(Default::default) => unreachable!(),
+        result = timeout(Duration::from_secs(10), peer.service.register(&request, tx)) => assert_eq!(result??.captured, 3),
+    }
+    let pages = store.with_store(|s| s.captures(&Part::whole_site("small.co.uk")))?;
+    let mut saved: Vec<_> = pages
+        .iter()
+        .map(|p| {
+            (
+                p.record.url.strip_prefix(&root).unwrap().to_owned(),
+                p.record.http_status.unwrap(),
+            )
+        })
+        .collect();
+    saved.sort();
+    Ok(saved)
+}
+
+#[tokio::test]
+async fn frontier_start_keeps_the_404_and_finds_stories_on_the_front_page() -> Result<()> {
+    assert_eq!(
+        frontier_start("story/*", false).await?,
+        [
+            ("story/".into(), 404),
+            ("story/2/".into(), 200),
+            ("story/52/".into(), 200)
+        ]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn frontier_start_reads_the_front_page_without_keeping_it_or_spending_a_place() -> Result<()>
+{
+    let saved = frontier_start("item*", true).await?;
+    assert_eq!(saved.len(), 3);
+    assert!(
+        saved
+            .iter()
+            .all(|(url, status)| url.starts_with("item?") && *status == 200),
+        "{saved:?}"
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn frontier_shares_a_site_between_wants_and_spaces_ten_fetchers() -> Result<()> {
     let mut net = Network::new(None).unwrap();
