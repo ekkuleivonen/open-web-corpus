@@ -99,11 +99,11 @@ impl Keep {
         holders(&self.view.borrow(), site)
     }
 
-    pub(super) fn keeper(&self, site: &str) -> io::Result<EndpointId> {
+    pub(super) fn dispatcher(&self, site: &str) -> io::Result<EndpointId> {
         self.holders(site)
             .first()
             .copied()
-            .ok_or_else(|| io::Error::other(format!("no keeper for {site}")))
+            .ok_or_else(|| io::Error::other(format!("no dispatcher for {site}")))
     }
 
     pub(super) fn pace(
@@ -187,8 +187,8 @@ impl Keep {
     }
 
     pub(super) fn may_write(&self, site: &str, dispatcher: EndpointId) -> io::Result<()> {
-        if self.keeper(site)? != dispatcher {
-            return Err(io::Error::other(format!("keeper changed for {site}")));
+        if self.dispatcher(site)? != dispatcher {
+            return Err(io::Error::other(format!("dispatcher changed for {site}")));
         }
         Ok(())
     }
@@ -305,7 +305,7 @@ impl Keep {
                         let board = view.borrow();
                         ensure!(
                             holders(&board, &site).first() == Some(&own),
-                            "keeper changed for {site}"
+                            "dispatcher changed for {site}"
                         );
                         let (kept, opened) = writer.with_store(|store| {
                             if store.following(&site) {
@@ -440,7 +440,7 @@ impl Keep {
                 if !self.holders(&site).contains(&own) {
                     break;
                 }
-                if let Some(file) = open.filter(|_| self.keeper(&site).ok() == Some(own)) {
+                if let Some(file) = open.filter(|_| self.dispatcher(&site).ok() == Some(own)) {
                     self.tell(peer, &site, Some(file.id), None).await;
                 } else if matches!(result, Ok(Ok(false))) {
                     self.tell(peer, &site, None, Some(*other)).await;
@@ -548,7 +548,9 @@ impl Replication {
         let current = keep.holders(&site);
         let replacing = file.is_none() && current.contains(&writer) && !current.contains(&own);
         if replacing
-            || (file.is_some() && keep.keeper(&site)? != writer && self.network_view().catching_up)
+            || (file.is_some()
+                && keep.dispatcher(&site)? != writer
+                && self.network_view().catching_up)
         {
             let mut view = keep.view.subscribe();
             let id = writer.to_string();
@@ -568,7 +570,7 @@ impl Replication {
         }
         let accepted = keep.holders(&site).contains(&own)
             && (file.is_none()
-                || (keep.keeper(&site)? == writer
+                || (keep.dispatcher(&site)? == writer
                     && self.fleets.fleet_id(writer).is_some()
                     && !self.fleets.removed(writer)));
         tx.write_all(&[u8::from(accepted)]).await?;

@@ -17,7 +17,7 @@ pub(super) trait Helper: Send + Sync {
         &'a self,
         store: &'a CrawlStore,
         job: Job,
-    ) -> Pending<'a, Result<super::keeper::Visit>>;
+    ) -> Pending<'a, Result<super::dispatcher::Visit>>;
 }
 
 struct Local<L, C> {
@@ -36,7 +36,7 @@ impl<L: Lookup, C: AddressCheck> Helper for Local<L, C> {
         &'a self,
         store: &'a CrawlStore,
         job: Job,
-    ) -> Pending<'a, Result<super::keeper::Visit>> {
+    ) -> Pending<'a, Result<super::dispatcher::Visit>> {
         Box::pin(store.borrow(&self.fetcher, job, &self.logs))
     }
 }
