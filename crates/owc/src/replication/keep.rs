@@ -112,14 +112,6 @@ impl Keep {
         }
     }
 
-    pub(super) fn storage_peers(&self) -> Vec<EndpointId> {
-        self.view
-            .borrow()
-            .iter()
-            .filter_map(|p| p.id.parse().ok())
-            .collect()
-    }
-
     pub(super) fn has_holders(&self) -> bool {
         !self.view.borrow().is_empty()
     }

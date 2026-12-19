@@ -1216,6 +1216,32 @@ async fn a_clock_step_backwards_still_leaves_an_end_note() -> Result<()> {
 }
 
 #[tokio::test]
+async fn status_counts_only_the_starting_site_even_when_a_holder_keeps_both() -> Result<()> {
+    let network = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&network, &lookup).await;
+    let board = [a.id()];
+    let a = with_board(a, &board, &network, &lookup).await?;
+    let store = a.attach()?;
+    let want = owc_store::SavedWant {
+        name: "wide".into(),
+        pattern: "https://*.test/*".into(),
+        from: "https://one.test/".into(),
+        limit: 2,
+        began: 10,
+    };
+    store.with_store(|s| s.save_want(&owc_store::WantRecord::Start(want)))?;
+    for url in ["https://one.test/", "https://two.test/"] {
+        let capture = prepare_capture(&store, url, 11);
+        store.with_store(|s| s.archive_group(&[capture]))?;
+    }
+    let answer = a.service.want_status("one.test/wide").await?;
+    assert!(answer.contains("1 pages"), "{answer}");
+    assert!(answer.contains("other sites not counted"), "{answer}");
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_following_holder_resumes_at_the_only_link_after_both_other_peers_stop() -> Result<()> {
     use crate::test_server::{OnlyThis, TestLookup, fast_pace};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -1430,7 +1456,7 @@ async fn takeover_waits_for_indexing_and_finds_a_link_only_in_an_older_capture()
             tokio::task::yield_now().await;
         }
         let status = peer.service.want_status("big.test/older").await?;
-        assert!(status.contains("3 awaiting indexing"), "{status}");
+        assert!(status.contains("2 awaiting indexing"), "{status}");
         assert!(server.log().await.is_empty());
         let rows = RowsBuilder::start(
             peer.service.dir.clone(),
