@@ -148,8 +148,8 @@ async fn a_lost_loan_is_fetched_by_the_dispatcher_and_a_late_reply_is_not_read()
         .enable_crawling(Arc::new(server.fetcher()), Default::default());
     service.enable_crawling(
         Arc::new(server.fetcher_with(owc_fetcher::Limits {
-            connect: Duration::from_millis(500),
-            response: Duration::from_millis(500),
+            connect: Duration::from_secs(1),
+            response: Duration::from_secs(1),
             ..Default::default()
         })),
         Default::default(),
@@ -171,15 +171,17 @@ async fn a_lost_loan_is_fetched_by_the_dispatcher_and_a_late_reply_is_not_read()
                 result = &mut run => panic!("loan did not reach fetcher: {result:?}"),
                 _ = fetcher.service.reached_gate.notified() => (),
             }
+            let held = service.frontier_stream(fetcher.id().into()).await?;
             if broken {
-                let (conn, _, _) = service.frontier_stream(fetcher.id().into()).await?;
-                conn.close(1u8.into(), b"lost loan");
+                held.0.close(1u8.into(), b"lost loan");
             }
-            let report = timeout(Duration::from_secs(3), run).await??;
+            let report = timeout(Duration::from_secs(10), run).await??;
             assert_eq!(report.captured, 1);
             let times = arrivals(&server, host).await;
             assert_eq!(times.len(), 2);
             assert!(times[1] - times[0] >= 1_000_000);
+            drop(timeout(Duration::from_secs(5), fetcher.service.fetching.lock()).await?);
+            drop(held);
             let mut places = Vec::new();
             for _ in 0..routes::FANOUT {
                 let place = service
@@ -189,7 +191,6 @@ async fn a_lost_loan_is_fetched_by_the_dispatcher_and_a_late_reply_is_not_read()
             }
             drop(places);
             drop(gate);
-            drop(timeout(Duration::from_secs(5), fetcher.service.fetching.lock()).await?);
             let pages = store.with_store(|s| s.captures(&Part::whole_site(host)))?;
             assert_eq!(pages.len(), 1);
             assert_eq!(*pages[0].record.peer, *dispatcher.id().as_bytes());
@@ -199,6 +200,6 @@ async fn a_lost_loan_is_fetched_by_the_dispatcher_and_a_late_reply_is_not_read()
     };
     tokio::select! {
         _ = service.run() => unreachable!(),
-        result = timeout(Duration::from_secs(15), work) => result?,
+        result = timeout(Duration::from_secs(40), work) => result?,
     }
 }

@@ -390,12 +390,19 @@ impl Replication {
             tx.write_all(&[0; 4]).await?;
         } else {
             let store = self.archive_writer()?;
-            let (page, signed, outcome) = helper.borrow(&store, job).await?;
-            #[cfg(test)]
-            {
-                self.reached_gate.notify_one();
-                drop(self.reply_gate.lock().await);
-            }
+            let fetch = async {
+                let visit = helper.borrow(&store, job).await?;
+                #[cfg(test)]
+                {
+                    self.reached_gate.notify_one();
+                    drop(self.reply_gate.lock().await);
+                }
+                anyhow::Ok(visit)
+            };
+            let (page, signed, outcome) = tokio::select! {
+                visit = fetch => visit?,
+                _ = tx.stopped() => return Ok(()),
+            };
             let report = page.encode()?;
             let outcome = serde_json::to_vec(&outcome)?;
             tx.write_all(&(report.len() as u32).to_le_bytes()).await?;
