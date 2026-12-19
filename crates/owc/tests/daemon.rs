@@ -553,6 +553,12 @@ async fn stalled_socket_subscriber_is_disconnected_and_crawl_finishes() {
         .await
         .unwrap();
     daemon.await.unwrap().unwrap();
+
+    let store = Store::open(dir.path()).unwrap();
+    assert_eq!(
+        store.captures(&Part::whole_site("big.test")).unwrap().len(),
+        200
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
