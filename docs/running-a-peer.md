@@ -6,7 +6,7 @@ A peer is one running copy of OWC. It uses your internet connection. In builds f
 
 Only collect public pages you have permission to crawl. **OWC does not check `robots.txt`.** It doesn’t log in, pay for access, run JavaScript or bypass bot challenges. A successful request may return a challenge or an empty page.
 
-Sites see your connection’s address. Blocks and challenges can affect everyone sharing it. Complaints may reach your connection provider. Outside the ranking experiment each peer makes at most one request a second to a site and slows down after errors. Several peers sharing a connection don’t coordinate. The [ranking experiment](#what-gets-copied) instead defaults to **100 requests per site per second across the network**. Use it only on test sites. Don’t rely on OWC to slow down across all sites if your connection is blocked.
+Sites see your connection’s address. Blocks and challenges can affect everyone sharing it. Complaints may reach your connection provider. Outside the ranking experiment each peer makes at most one request a second to a site and slows down after errors. Several peers sharing a connection don’t coordinate. In the [ranking experiment](#what-gets-copied) each dispatcher instead allows **100 requests per site per second** by default. While peers disagree about who dispatches a site, each of those dispatchers allows that pace by itself. Use it only on test sites. Don’t rely on OWC to slow down across all sites if your connection is blocked.
 
 ## Use the command line
 

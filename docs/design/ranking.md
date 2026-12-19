@@ -430,9 +430,9 @@ A fetcher learns only the addresses it was given.
 - **Fetchers are weighed by what they can fetch:** bandwidth, CPU and memory, not storage offered. Rendering pages in a browser is coming, and it needs CPU and memory.
 - **A crawl can ask for fetchers in one IP country.** That restricts only the fetchers. Holders can be in any country.
 - **The crawl is done when its limit is reached or nothing is left.** Progress is a count of captures.
-- **One crawl per site at a time.** Before asking, a peer checks with the site’s holders that no crawl of that site is running. If one is, it gets that crawl’s details and starts nothing.
+- **One crawl per site at a time** was the first plan. Section 16 replaces it: a site has one queue that serves every want.
 - **Asking again is normal and wanted.** Repeated crawls are how a site’s history is built. Each one makes new captures.
-- **The holder running a crawl drops repeats.** It drops an incoming capture if it already holds one of the same address with the same content from the last 60 minutes. Sixty minutes is a starting figure.
+- **Dropping repeats is not built.** The plan was to drop an incoming capture when the holder already has one of the same address with the same content from the last 60 minutes. Section 16 leaves freshness for later.
 
 ### What this costs
 
@@ -745,7 +745,7 @@ Changing which settings exist, or what one of them means, is a change to the pro
 | Holders are added after a site has been too busy for | 1 hour | 12 |
 | Holders added at a time | 1 | 12 |
 | An extra holder lets go after the site has been quiet for | 3 days | 12 |
-| Most requests a second to one site, from the whole network | 100 | 16 |
+| Most requests a second to one site, from each dispatcher | 100 | 16 |
 
 ### Still to decide
 
