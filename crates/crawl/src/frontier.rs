@@ -1,9 +1,24 @@
 use crate::{CEILING, CrawlRequest, work::ResultPage};
 use anyhow::{Result, ensure};
 use owc_parse::normal_form;
+use owc_store::{PartFiles, PartSnapshot, SavedWant};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::sync::{Arc, Mutex};
 use url::Url;
+
+pub struct Resumed {
+    pub saved: SavedWant,
+    pub request: CrawlRequest,
+    pub want: Want,
+    pub links: Vec<Handoff>,
+}
+
+struct Candidate {
+    linked: Url,
+    jump: bool,
+    follows: Option<[u8; 32]>,
+    front: bool,
+}
 
 pub struct Frontier {
     db: Mutex<Connection>,
@@ -151,7 +166,8 @@ impl Want {
     }
 
     pub fn accept(&mut self, request: &CrawlRequest, page: &ResultPage) -> Result<Vec<Handoff>> {
-        let mut db = self.frontier.db.lock().unwrap();
+        let frontier = self.frontier.clone();
+        let mut db = frontier.db.lock().unwrap();
         let tx = db.transaction()?;
         let url = &page.capture.address;
         ensure!(
@@ -165,11 +181,48 @@ impl Want {
             params![page.encode()?, url.as_str()],
         )?;
         self.capped |= page.capture.truncated;
-        let site = owc_fetcher::site(url);
+        let front = self.front.take().filter(|_| page.capture.flag.is_some());
+        let links = self.discover(&tx, request, front, |consider| {
+            page.candidates(|linked, jump| {
+                consider(Candidate {
+                    linked,
+                    jump,
+                    front: false,
+                    follows: if jump && request.pattern.matches(url) {
+                        page.capture.id
+                    } else {
+                        None
+                    },
+                })
+            })
+        })?;
+        tx.commit()?;
+        self.frontier.changed.send_replace(());
+        Ok(links)
+    }
+
+    fn discover(
+        &mut self,
+        tx: &Connection,
+        request: &CrawlRequest,
+        front: Option<Url>,
+        visit: impl FnOnce(&mut dyn FnMut(Candidate) -> Result<()>) -> Result<()>,
+    ) -> Result<Vec<Handoff>> {
+        let site = owc_fetcher::site(
+            &request
+                .from
+                .clone()
+                .unwrap_or_else(|| request.pattern.start()),
+        );
         let mut handoffs = Vec::new();
         let mut known = tx.prepare("SELECT 1 FROM interests WHERE want=? AND address IN (?,?)")?;
-        let front = self.front.take();
-        let mut consider = |linked: Url, jump: bool, front: bool| -> Result<()> {
+        let mut consider = |Candidate {
+                                linked,
+                                jump,
+                                follows,
+                                front,
+                            }: Candidate|
+         -> Result<()> {
             if !front && self.left == 0 && self.capped {
                 return Ok(());
             }
@@ -193,13 +246,8 @@ impl Want {
                 self.capped = true;
                 return Ok(());
             }
-            let follows = if jump && request.pattern.matches(url) {
-                page.capture.id
-            } else {
-                None
-            };
             if owc_fetcher::site(&address) == site {
-                ensure!(add(&tx, self.id, &linked, follows, keep)?);
+                ensure!(add(tx, self.id, &linked, follows, keep)?);
             } else {
                 tx.execute(
                     "INSERT INTO interests(want,address,keep,done) VALUES (?,?,1,1)",
@@ -210,19 +258,153 @@ impl Want {
             self.left -= u64::from(keep);
             Ok(())
         };
-        if let Some(mut front) = front
-            && page.capture.flag.is_some()
-        {
+        if let Some(mut front) = front {
             front.set_path("/");
             front.set_query(None);
             front.set_fragment(None);
-            consider(front, false, true)?;
+            consider(Candidate {
+                linked: front,
+                jump: false,
+                follows: None,
+                front: true,
+            })?;
         }
-        page.candidates(|linked, jump| consider(linked, jump, false))?;
-        drop(known);
-        tx.commit()?;
-        self.frontier.changed.send_replace(());
+        visit(&mut consider)?;
         Ok(handoffs)
+    }
+}
+
+impl Frontier {
+    pub fn rebuild(
+        self: &Arc<Self>,
+        wants: Vec<SavedWant>,
+        snapshot: Option<PartSnapshot>,
+        tables: &PartFiles,
+    ) -> Result<Vec<Resumed>> {
+        let mut work = Vec::new();
+        for saved in wants {
+            let request = CrawlRequest {
+                name: Some(saved.name.clone()),
+                from: Some(saved.from.parse()?),
+                pattern: crate::Pattern::parse(&saved.pattern)?,
+                limit: saved.limit,
+            };
+            let want = self.register(&request, true)?;
+            work.push(Resumed {
+                saved,
+                request,
+                want,
+                links: Vec::new(),
+            });
+        }
+        let Some(snapshot) = snapshot else {
+            return Ok(work);
+        };
+        let mut db = self.db.lock().unwrap();
+        let tx = db.transaction()?;
+        tx.execute_batch(
+            "CREATE TEMP TABLE kept(capture TEXT,want INTEGER,PRIMARY KEY(capture,want));
+            CREATE TEMP TABLE candidates(want INTEGER, address TEXT, source BLOB);
+            CREATE INDEX next ON candidates(want);",
+        )?;
+        let mut fallback = std::collections::BTreeSet::new();
+        snapshot.each_record(|row| {
+            let record = &row.record;
+            let address = Url::parse(&record.url).map_err(std::io::Error::other)?;
+            for Resumed {
+                saved,
+                request,
+                want,
+                ..
+            } in &mut work
+            {
+                if record.observed_at < saved.began || !request.pattern.matches(&address) {
+                    continue;
+                }
+                let id = want.id;
+                let start = normal_form(request.from.as_ref().unwrap()) == address;
+                if start && want.front.take().is_some() && record.flag.is_some() {
+                    fallback.insert(id);
+                }
+                let added = tx
+                    .execute(
+                        "INSERT OR IGNORE INTO interests(want,address,keep,done) VALUES (?,?,1,1)",
+                        params![id, record.url],
+                    )
+                    .map_err(std::io::Error::other)?;
+                if added == 1 {
+                    if want.left == 0 {
+                        want.capped = true;
+                    }
+                    want.left = want.left.saturating_sub(1);
+                } else if start {
+                    tx.execute(
+                        "UPDATE interests SET done=1 WHERE want=? AND address=?",
+                        params![id, record.url],
+                    )
+                    .map_err(std::io::Error::other)?;
+                }
+                tx.execute(
+                    "INSERT INTO kept VALUES(?,?)",
+                    params![owc_store::hex(&row.capture_id), id],
+                )
+                .map_err(std::io::Error::other)?;
+                for jump in crate::crawl::jumps(record, &address) {
+                    tx.execute(
+                        "INSERT INTO candidates VALUES(?,?,?)",
+                        params![id, jump.as_str(), row.capture_id],
+                    )
+                    .map_err(std::io::Error::other)?;
+                }
+            }
+            Ok(())
+        })?;
+        {
+            let mut insert = tx.prepare(
+                "INSERT INTO candidates(want,address) SELECT want,? FROM kept WHERE capture=?",
+            )?;
+            tables.each_link(|capture, target| {
+                insert
+                    .execute(params![target, capture])
+                    .map_err(std::io::Error::other)?;
+                Ok(())
+            })?;
+        }
+        for Resumed {
+            request,
+            want,
+            links,
+            ..
+        } in &mut work
+        {
+            let id = want.id;
+            if want.capped {
+                tx.execute("UPDATE interests SET done=1 WHERE want=? AND done=0", [id])?;
+                continue;
+            }
+            let front = request.from.clone().filter(|_| fallback.contains(&id));
+            *links = want.discover(&tx, request, front, |consider| {
+                let mut next = tx.prepare(
+                    "SELECT address,source FROM candidates WHERE want=?
+                    ORDER BY source IS NOT NULL,rowid",
+                )?;
+                let mut rows = next.query([id])?;
+                while let Some(row) = rows.next()? {
+                    let follows: Option<[u8; 32]> = row.get(1)?;
+                    consider(Candidate {
+                        linked: row.get::<_, String>(0)?.parse()?,
+                        jump: follows.is_some(),
+                        follows,
+                        front: false,
+                    })?;
+                }
+                Ok(())
+            })?;
+        }
+        tx.execute_batch("DROP TABLE kept; DROP TABLE candidates;")?;
+        tx.commit()?;
+        drop(db);
+        Ok(work)
     }
 }
 

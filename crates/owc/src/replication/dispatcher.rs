@@ -3,14 +3,17 @@ use super::{
     protocol::{self, FrontierRequest, HANDSHAKE, MAX_METADATA, Place},
 };
 use anyhow::{Context, Result, ensure};
-use futures::{StreamExt, stream::FuturesUnordered};
+use futures::{
+    StreamExt, TryStreamExt,
+    stream::{self, FuturesUnordered},
+};
 use iroh::{
     EndpointId,
     endpoint::{Connection, SendStream},
 };
 use owc_crawl::{
     CrawlRequest, Ending, Pattern, Report, Update,
-    frontier::{Address, Frontier},
+    frontier::{self, Address, Frontier, Handoff, Resumed},
     work::{Archive, Job, MAX_REPORT, ResultPage},
 };
 use owc_fetcher::{
@@ -214,7 +217,7 @@ impl Replication {
         progress: &mut Progress<'_>,
     ) -> Result<Report> {
         if matches!(hop, Hop::Link(_)) {
-            return self.collect_want(request, hop, progress).await;
+            return self.collect_want(request, hop, progress, None).await;
         }
         let (updates, mut rx) = mpsc::channel(32);
         let (done, result) = tokio::sync::oneshot::channel();
@@ -272,6 +275,7 @@ impl Replication {
             limit: request.limit,
             began: dispatcher_date(self.site_clock(&site).await?.as_ref()),
         };
+        let _frontier = self.keep.frontier(&site)?;
         let mut receipts = self.keep.receipts(&site);
         let file = self
             .keep
@@ -299,7 +303,7 @@ impl Replication {
         let _ = updates.try_send(receipt(1, true));
         self.keep.written(&site);
         let mut observer = Progress::Observer(Some(updates.clone()));
-        let collect = self.collect_want(&request, Hop::Start, &mut observer);
+        let collect = self.run_saved(&saved, &request, &mut observer, None);
         tokio::pin!(collect);
         let mut confirmed = std::collections::BTreeSet::from([own]);
         loop {
@@ -312,11 +316,7 @@ impl Replication {
                         }
                     }
                 }
-                result=&mut collect=>{
-                    let report=result?;
-                    self.end_want(&saved,&report).await?;
-                    return Ok(report);
-                }
+                result=&mut collect=>return result,
             }
         }
     }
@@ -346,11 +346,51 @@ impl Replication {
         Ok(())
     }
 
+    pub(super) async fn resume_wants(&self, work: Vec<Resumed>) -> Result<()> {
+        stream::iter(work)
+            .map(Ok)
+            .try_for_each_concurrent(super::routes::MAX_ROOTS, |item| async move {
+                self.run_saved(
+                    &item.saved,
+                    &item.request,
+                    &mut Progress::Observer(None),
+                    Some((item.want, item.links)),
+                )
+                .await?;
+                Ok(())
+            })
+            .await
+    }
+
+    async fn run_saved(
+        &self,
+        saved: &owc_store::SavedWant,
+        request: &CrawlRequest,
+        progress: &mut Progress<'_>,
+        rebuilt: Option<(frontier::Want, Vec<Handoff>)>,
+    ) -> Result<Report> {
+        let site = saved.site()?;
+        let mut role = self.keep.dispatch(&site).subscribe();
+        let run = async {
+            let report = self
+                .collect_want(request, Hop::Start, progress, rebuilt)
+                .await?;
+            self.end_want(saved, &report).await?;
+            Ok(report)
+        };
+        tokio::select! {
+            biased;
+            _=role.changed()=>anyhow::bail!("dispatcher stopped for {site}"),
+            result=run=>result.inspect_err(|_|self.keep.failed(&site)),
+        }
+    }
+
     async fn collect_want(
         &self,
         request: &CrawlRequest,
         hop: Hop,
         progress: &mut Progress<'_>,
+        rebuilt: Option<(frontier::Want, Vec<Handoff>)>,
     ) -> Result<Report> {
         ensure!(
             matches!(hop, Hop::Start) || request.limit == 1,
@@ -359,17 +399,35 @@ impl Replication {
         let keep = &self.keep;
         let name = start(request)?;
         let own = self.endpoint.id();
-        ensure!(
-            keep.dispatcher(&name)? == own,
-            "not the dispatcher of {name}"
-        );
+        keep.may_write(&name, own)?;
         let frontier = keep.frontier(&name)?;
-        let mut want = frontier.register(request, matches!(hop, Hop::Start))?;
+        let (mut want, mut links) = match rebuilt {
+            Some(pair) => pair,
+            None => (
+                frontier.register(request, matches!(hop, Hop::Start))?,
+                Vec::new(),
+            ),
+        };
         let mut captured = 0;
         let mut changes = want.changes();
         let mut pending = FuturesUnordered::new();
-        let mut links = Vec::new();
         loop {
+            if pending.is_empty() {
+                for link in links.drain(..) {
+                    let destination = site(&link.linked).context("link has no site")?;
+                    let child = CrawlRequest {
+                        name: None,
+                        pattern: request.pattern.clone(),
+                        from: Some(link.linked),
+                        limit: 1,
+                    };
+                    let handoff = self.route_want(&child, Hop::Link(link.follows), progress);
+                    let report = Box::pin(handoff).await.with_context(|| {
+                        format!("partial want: {captured} captured; could not confirm the handoff to {destination}")
+                    })?;
+                    captured += report.captured;
+                }
+            }
             changes.borrow_and_update();
             while links.is_empty() && pending.len() < super::routes::CONTACTS {
                 let Some(address) = want.next_address()? else {
@@ -391,23 +449,6 @@ impl Replication {
                 progress
                     .update(Update::Page(Box::new(page.capture)))
                     .await?;
-            }
-            if !pending.is_empty() {
-                continue;
-            }
-            for link in links.drain(..) {
-                let destination = site(&link.linked).context("link has no site")?;
-                let child = CrawlRequest {
-                    name: None,
-                    pattern: request.pattern.clone(),
-                    from: Some(link.linked),
-                    limit: 1,
-                };
-                let handoff = self.route_want(&child, Hop::Link(link.follows), progress);
-                let report = Box::pin(handoff).await.with_context(|| {
-                    format!("partial want: {captured} captured; could not confirm the handoff to {destination}")
-                })?;
-                captured += report.captured;
             }
         }
         Ok(Report {
@@ -462,7 +503,7 @@ impl Replication {
         let name = site(&job.address).context("no site")?;
         let clock = self.site_clock(&name).await?;
         let pace = keep.pace(&name, self.policy.site_requests_per_second);
-        let still_dispatcher = || keep.dispatcher(&name).ok() == Some(self.endpoint.id());
+        let still_dispatcher = || keep.may_write(&name, self.endpoint.id()).is_ok();
         let mut candidates: Vec<_> = self
             .neighbours
             .lock()

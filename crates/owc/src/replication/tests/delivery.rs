@@ -3,6 +3,7 @@ use super::*;
 
 mod ends;
 mod pace;
+mod resume;
 use crate::discovery::Discovery;
 use crate::{parse_program, test_server};
 use owc_crawl::{CrawlRequest, Pattern};

@@ -402,3 +402,11 @@ class Rates:
             return Response(429, [("Retry-After", "1")], page("Too many requests", text="Slow down."), HTML)
         seen.append(now)
         return self._page(request, "One client at a time")
+
+
+async def resume(request, conn):
+    if request.target == "/":
+        return Response(body=page("Start", [("/next", "Next")]), content_type=HTML)
+    if request.target == "/next":
+        return Response(body=page("Next"), content_type=HTML)
+    return not_found(request)

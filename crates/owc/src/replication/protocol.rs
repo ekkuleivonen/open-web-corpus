@@ -47,6 +47,7 @@ pub(super) enum Session {
 pub(super) enum Request {
     Frontier(Box<FrontierRequest>),
     FindWant(String, String),
+    Resume(String, Option<(String, i64)>),
     CanAnswer(Vec<String>),
     AdmitGossip,
     ConfirmGossip([u8; 16], [u8; 32]),
@@ -331,6 +332,7 @@ impl Replication {
             || matches!(
                 request,
                 Request::FindWant(..)
+                    | Request::Resume(..)
                     | Request::CanAnswer(_)
                     | Request::AdmitGossip
                     | Request::ConfirmGossip(..)
@@ -612,6 +614,13 @@ impl Replication {
         }
         Ok(match request {
             Request::Frontier(_) => Reply::Refused,
+            Request::Resume(site, missing) => {
+                if self.accept_site(peer, &site, missing).await? {
+                    Reply::Ready
+                } else {
+                    Reply::Refused
+                }
+            }
             Request::FindWant(site, name) => self.read_want(site, name).await?,
             Request::BoardDigest(known) => self.board_digest(peer, known)?,
             Request::CanAnswer(sites) => self.can_answer(sites),

@@ -1,5 +1,6 @@
 mod end;
 mod feed;
+mod resume;
 use super::{
     Replication, Reservation, Segment, Session,
     protocol::{FrontierRequest, HANDSHAKE, Place, TRANSFER, blocking},
@@ -13,6 +14,7 @@ use iroh::{
 };
 use iroh_blobs::Hash;
 use owc_store::{ArchiveFile, SignedCapture};
+use resume::{Action, Dispatch};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io,
@@ -62,6 +64,7 @@ fn the_same_board_in_any_order_names_the_same_holders_in_order() {
 
 #[derive(Default)]
 struct Piece {
+    dispatch: watch::Sender<Dispatch>,
     receipts: watch::Sender<BTreeMap<EndpointId, ArchiveFile>>,
     pace: Option<Arc<owc_fetcher::rate::FrontierPace>>,
     frontier: Weak<owc_crawl::frontier::Frontier>,
@@ -71,6 +74,8 @@ struct Piece {
 
 #[derive(Default)]
 struct Announcements {
+    recovery: Mutex<BTreeSet<(String, Action)>>,
+    recover: tokio::sync::Notify,
     changed: watch::Sender<()>,
     pending: Mutex<BTreeMap<(String, Option<EndpointId>), bool>>,
     ready: tokio::sync::Notify,
@@ -269,7 +274,11 @@ impl Keep {
     }
 
     pub(super) fn may_write(&self, site: &str, dispatcher: EndpointId) -> io::Result<()> {
-        if self.dispatcher(site)? != dispatcher {
+        if !self
+            .dispatch(site)
+            .borrow()
+            .allows(&self.holders(site), dispatcher)
+        {
             return Err(io::Error::other(format!("dispatcher changed for {site}")));
         }
         Ok(())
@@ -346,11 +355,13 @@ impl Keep {
         let used = peer.used.clone();
         let view = self.view.subscribe();
         let own = peer.endpoint.id();
+        let site = saved.site()?;
+        let dispatch = self.dispatch(&site);
         blocking(move || {
             let board = view.borrow();
-            let site = saved.site()?;
+            let role = dispatch.borrow();
             ensure!(
-                holders(&board, &site).first() == Some(&own),
+                role.allows(&holders(&board, &site), own),
                 "dispatcher changed for {site}"
             );
             writer.with_store(|store| -> Result<_> {
@@ -425,12 +436,16 @@ impl Keep {
             let used = peer.used.clone();
             let view = self.view.subscribe();
             let own = peer.endpoint.id();
+            let mut groups = BTreeMap::<_, Vec<_>>::new();
+            for item in pending {
+                groups.entry(item.site.clone()).or_default().push(item);
+            }
+            let groups = groups
+                .into_iter()
+                .map(|(site, group)| (self.dispatch(&site), site, group))
+                .collect::<Vec<_>>();
             if let Err(e) = blocking(move || {
-                let mut groups = BTreeMap::<_, Vec<_>>::new();
-                for item in pending {
-                    groups.entry(item.site.clone()).or_default().push(item);
-                }
-                for (site, group) in groups {
+                for (dispatch, site, group) in groups {
                     let bytes = group.iter().map(|item| item.bytes).sum();
                     let (captures, replies): (Vec<_>, Vec<_>) = group
                         .into_iter()
@@ -440,8 +455,9 @@ impl Keep {
                         let space = Reservation::new(&used, &dir, bytes)?;
                         ensure!(space.fits_capture(&dir), "insufficient contribution");
                         let board = view.borrow();
+                        let role = dispatch.borrow();
                         ensure!(
-                            holders(&board, &site).first() == Some(&own),
+                            role.allows(&holders(&board, &site), own),
                             "dispatcher changed for {site}"
                         );
                         let (kept, opened) = writer.with_store(|store| {
@@ -605,6 +621,7 @@ impl Keep {
             }
         };
         tokio::join!(
+            self.recovery(peer),
             collecting,
             self.groups(peer),
             self.events(peer),

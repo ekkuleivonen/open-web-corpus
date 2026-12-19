@@ -139,6 +139,11 @@ fn found(record: &CaptureRecord, page: &Url, rows: Option<Rows>) -> Found {
             LinkKind::Other => found.links.push(row.resolved),
         }
     }
+    found.jumps.extend(jumps(record, page));
+    found
+}
+
+pub(crate) fn jumps(record: &CaptureRecord, page: &Url) -> impl Iterator<Item = Url> {
     let redirect = record
         .redirect_url
         .as_deref()
@@ -148,8 +153,7 @@ fn found(record: &CaptureRecord, page: &Url, rows: Option<Rows>) -> Found {
         .as_deref()
         .and_then(refresh_address)
         .and_then(|address| resolve(page, address));
-    found.jumps.extend(redirect.into_iter().chain(refreshed));
-    found
+    redirect.into_iter().chain(refreshed)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

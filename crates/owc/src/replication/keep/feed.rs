@@ -22,6 +22,7 @@ pub(super) struct Feed {
 
 #[derive(Default)]
 struct Sites {
+    following: BTreeSet<String>,
     queue: VecDeque<String>,
     attached: BTreeMap<String, State>,
 }
@@ -42,7 +43,11 @@ struct Cursor {
 
 impl Drop for Feed {
     fn drop(&mut self) {
-        for site in self.sites.get_mut().unwrap().attached.keys() {
+        let sites = self.sites.get_mut().unwrap();
+        for site in &sites.following {
+            self.announcements.schedule(site, Action::FromTop);
+        }
+        for site in sites.attached.keys() {
             self.announcements.announce(site, true, Some(self.id));
         }
     }
@@ -228,7 +233,11 @@ impl Replication {
                         continue;
                     }
                     Frame::Site(site, file, hash) => {
-                        self.attach_site(id, site, file, Some(hash)).await
+                        let result = self.attach_site(id, site.clone(), file, Some(hash)).await;
+                        if matches!(result, Ok(Reply::Ready(_))) {
+                            feed.sites.lock().unwrap().following.insert(site);
+                        }
+                        result
                     }
                     Frame::Position(site, file) => self.position(id, site, file).await,
                     Frame::Data(site, file, offset, sealed) => {
@@ -449,9 +458,11 @@ impl Replication {
         let name = site.to_owned();
         let view = self.keep.view.subscribe();
         let own = self.endpoint.id();
+        let dispatch = self.keep.dispatch(site);
         blocking(move || {
             let board = view.borrow();
-            ensure!(holders(&board, &name).first() == Some(&own));
+            let role = dispatch.borrow();
+            ensure!(role.allows(&holders(&board, &name), own));
             writer.with_store(|s| {
                 if !s.following(&name) && s.open_archive(&name).map(|f| f.id) == current {
                     s.seal_site(&name)?;
