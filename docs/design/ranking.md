@@ -6,7 +6,23 @@ The aim is for every peer to compute the same ranking from the same board. A pee
 
 ## What we hold to
 
-The principles are in [principles](../principles.md). They were settled with the maintainer, and nothing that goes against one of them is built without asking him first.
+These were settled with the maintainer. Nothing that goes against one of them is built without asking him first.
+
+- **The three [principles](../principles.md) come first.** Nothing circumvents the ranking. A failure falls back onto the next in the ranking. Data is durable when the next rank has saved it.
+- **One peer is a whole network.** Nothing is special for small networks.
+- **The algorithm decides what a peer does.** An owner sets what the peer offers: storage, CPU and memory. There are no roles and no switches. Section 17 would add the sites the peer contributes to.
+- **Joining is the consent.**
+- **Every peer computes the same answer from the same board.** Wherever it can be, a decision is worked out from the board and nothing else.
+- **Nothing records who was chosen, and the network depends on nothing outside its peers.**
+- **The program asks the ranking one question for each job.** Who keeps a site’s files, who keeps its tables, who dispatches it and who fetches for it are separate questions, and a peer can do each job without the others. Changing who does what is then a change to the ranking, released as a version. Once this branch has landed, most work on OWC is on the board and the ranking: watching real networks, putting the facts the ranking needs on the board and improving the ranking. Anything else is the exception. In the first build one answer still serves the first three jobs.
+- **There is one program version.** A peer works only with peers on its own version.
+- **Nobody uses this yet.** There is no migration and no path kept for older data, and hostile peers are not yet a concern.
+- **Captures are the truth.** Tables, crawls and the board can be rebuilt or asked for again.
+- **Repeated work is fine. Repeated results are not.**
+- **A question may miss captures.** About 1 in 100 is acceptable. An answer says honestly what it covers, and does not prove that nothing is missing.
+- **A tool is judged on what it does,** not on which versions line up, and it is run before it is chosen. What `main` already has counts as a candidate.
+- **A fault found in `main` is fixed in place.**
+- **Fewer things that must agree, fewer timers, fewer states.**
 
 ## When something does not fit
 
@@ -32,14 +48,14 @@ The principles are in [principles](../principles.md). They were settled with the
 | Which holder a holder catches up from | Each round a holder compares its files with one other holder and takes what it is missing. It picks that holder by turning the ranked list round to start after itself, and reversing it every other round, before any transfer has failed | The first holder the ranking names other than itself. If the transfer fails, the next. Decided 19 December 2026 |
 | A board that names no holder | The asking peer reads its own captures | Not decided |
 
-The four rows decided on 19 December 2026 follow from one line of “What we hold to”: a failure goes to the next in line. The same line settles four more things that were open:
+The four rows decided on 19 December 2026 follow from the second [principle](../principles.md): a failure falls back onto the next in the ranking. The same principle settles four more things that were open:
 
 - **Never knowingly down to one copy.** When the writer cannot deliver a file to a holder, it delivers to the next peer the ranking names. Section 10 planned a temporary holder and a check of who is answering. Neither is needed.
 - **A holder whose disk is full.** Refusing a file is a failure, and the next peer the ranking names takes it.
 - **A link to another site whose dispatcher does not answer.** The next holder in that site’s ranking takes the link.
 - **A question that loses a peer part-way.** That part goes to the next holder the ranking names. Whether the query library can do this without starting the question again has not been measured.
 
-Two plans further down rest on a fact that is not on the board. The rule in “What we hold to” puts each in question, and neither has been decided again:
+Two plans further down rest on a fact that is not on the board. The first [principle](../principles.md) puts each in question, and neither has been decided again:
 
 - **Section 6, how many pieces a site is in.** The number is kept by the site’s holders and asked from them, and it decides whose holders are asked for the site’s data.
 - **Section 12, a site too busy for its holders.** It calls picking the least busy holder a defence that is already there. That is replaced by the row above: the first holder the ranking names answers, and the next when it is busy. Section 12 also has holders count refusals for each site and raise the copies wanted from that count, which the board does not carry.
