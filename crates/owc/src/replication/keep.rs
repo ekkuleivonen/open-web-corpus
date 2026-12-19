@@ -1,7 +1,7 @@
 mod end;
 use super::{
     ARCHIVE, INDEX, Replication, Reservation, Segment, Session,
-    protocol::{FrontierRequest, HANDSHAKE, Place, TRANSFER, blocking},
+    protocol::{Follow, FrontierRequest, HANDSHAKE, Place, TRANSFER, blocking},
     transfer::receive_blob,
 };
 use anyhow::{Context, Result, ensure};
@@ -627,7 +627,7 @@ impl Replication {
         conn: Connection,
         mut tx: SendStream,
         site: String,
-        offered: Option<u64>,
+        offered: Option<Follow>,
         inventory_hash: Hash,
         mut offset: Option<(u64, u64)>,
     ) -> Result<()> {
@@ -647,15 +647,23 @@ impl Replication {
             let writer = self.archive_writer()?;
             let name = site.clone();
             let first = replies.is_none();
-            let (mut sealed, open) = blocking(move || {
+            let (mut sealed, open, closed) = blocking(move || {
                 writer.with_store(|s| {
-                    let open = if offered.is_some()
-                        && !s.following(&name)
-                        && s.open_archive(&name).map(|f| f.id) == offered
-                    {
-                        s.open_bytes(&name)?
-                    } else {
-                        None
+                    let mut closed = false;
+                    let open = match (offered, s.open_archive(&name)) {
+                        (Some(Follow::Open(id)), Some(file))
+                            if file.id == id && !s.following(&name) =>
+                        {
+                            s.open_bytes(&name)?
+                        }
+                        (Some(Follow::Seal(id)), Some(file))
+                            if file.id == id && !s.following(&name) =>
+                        {
+                            s.seal_site(&name)?;
+                            closed = true;
+                            None
+                        }
+                        _ => None,
                     };
                     let same_file = offset
                         .is_some_and(|(id, _)| open.as_ref().is_some_and(|(f, _)| f.id == id));
@@ -664,10 +672,13 @@ impl Replication {
                     } else {
                         Vec::new()
                     };
-                    Ok::<_, io::Error>((sealed, open))
+                    Ok::<_, io::Error>((sealed, open, closed))
                 })
             })
             .await??;
+            if closed {
+                keep.changed(&site);
+            }
             if first {
                 let same = inventory(&sealed) == inventory_hash;
                 tx.write_all(&[u8::from(same)]).await?;
@@ -785,7 +796,13 @@ impl Replication {
             .with_store(|s| Ok::<_, io::Error>((s.sealed_archives(site)?, s.open_archive(site))))?;
         let request = Session::Follow(
             site.to_owned(),
-            offered,
+            offered.map(|id| {
+                if sealed.iter().any(|file| file.id == id) {
+                    Follow::Seal(id)
+                } else {
+                    Follow::Open(id)
+                }
+            }),
             inventory(&sealed),
             open.map(|f| (f.id, f.end)),
         );

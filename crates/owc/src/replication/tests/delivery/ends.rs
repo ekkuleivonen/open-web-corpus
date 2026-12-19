@@ -156,6 +156,47 @@ async fn wait_for(store: &CrawlStore, test: impl Fn(&mut Store) -> bool) -> Resu
 }
 
 #[tokio::test]
+async fn a_holder_returns_to_the_same_dispatcher_before_file_age() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    let c = Peer::new(&net, &lookup).await;
+    let left = [a.id(), c.id()];
+    let right = [b.id(), c.id()];
+    let a = with_board(a, &left, &net, &lookup).await?;
+    let b = with_board(b, &right, &net, &lookup).await?;
+    let c = with_board(c, &left, &net, &lookup).await?;
+    let first = a.attach()?;
+    let second = b.attach()?;
+    let copy = c.attach()?;
+    let keep = c.service.keep.as_ref().unwrap();
+    let append = |store: &CrawlStore, n| {
+        let page = prepare_capture(store, TERMS, n);
+        store.with_store(|s| s.archive_group(&[page]))?;
+        Ok::<_, std::io::Error>(store.with_store(|s| s.open_archive(SITE)).unwrap())
+    };
+    let x = append(&first, 1)?;
+    offer_open(&a, &c).await?;
+    wait_for(&copy, |s| s.open_archive(SITE) == Some(x)).await?;
+    keep.refresh(offers(&right));
+    let y = append(&second, 2)?;
+    offer_open(&b, &c).await?;
+    wait_for(&copy, |s| s.open_archive(SITE) == Some(y)).await?;
+    assert_eq!(copy.with_store(|s| s.sealed_archives(SITE))?, [x]);
+    let longer = append(&first, 3)?;
+    keep.refresh(offers(&left));
+    offer_open(&a, &c).await?;
+    wait_for(&copy, |s| s.verify().unwrap() == 3).await?;
+    assert_eq!(first.with_store(|s| s.sealed_archives(SITE))?, [longer]);
+    let next = append(&first, 4)?;
+    offer_open(&a, &c).await?;
+    wait_for(&copy, |s| s.open_archive(SITE) == Some(next)).await?;
+    assert_eq!(copy.with_store(|s| s.verify())?, 4);
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_queued_write_cannot_replace_the_new_dispatchers_file() -> Result<()> {
     let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
