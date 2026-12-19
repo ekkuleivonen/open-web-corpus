@@ -7,7 +7,7 @@ export type Contribution = {
   ip_country: string | null;
 };
 
-export type ContributionReport = {
+export type PeerReport = {
   peer_id: string;
   fleet_id: string;
   published: number;
@@ -23,7 +23,7 @@ export type NetworkView = {
   connected_peer: string;
   neighbours: boolean;
   catching_up: boolean;
-  reports: ContributionReport[];
+  reports: PeerReport[];
 };
 
 export type PeerStatus = {

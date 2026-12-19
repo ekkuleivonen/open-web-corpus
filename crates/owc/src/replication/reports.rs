@@ -11,7 +11,7 @@ use anyhow::{Result, ensure};
 use iroh::{EndpointId, SecretKey, Signature};
 use owc_control::{
     Contribution,
-    reports::{ContributionReport, NetworkView, Usage},
+    reports::{NetworkView, PeerReport, Usage},
 };
 use rand::seq::SliceRandom;
 use serde::{Deserialize, Serialize};
@@ -183,14 +183,14 @@ impl Replication {
 
     fn report_time(&self) -> u64 {
         #[cfg(test)]
-        if let Some(at) = self.contribution_reports.lock().unwrap().time {
+        if let Some(at) = self.peer_reports.lock().unwrap().time {
             return at;
         }
         now()
     }
 
     fn current_reports(&self, at: u64) -> MutexGuard<'_, Reports> {
-        let mut reports = self.contribution_reports.lock().unwrap();
+        let mut reports = self.peer_reports.lock().unwrap();
         let count = reports.latest.len();
         reports.latest.retain(|_, report| {
             report.fresh(at, self.stay_up()) && self.fleets.accepts_report(&report.author)
@@ -202,7 +202,7 @@ impl Replication {
     }
 
     pub(super) fn same_version(&self, peer: EndpointId) -> bool {
-        self.contribution_reports
+        self.peer_reports
             .lock()
             .unwrap()
             .latest
@@ -258,7 +258,7 @@ impl Replication {
             reports: reports
                 .latest
                 .values()
-                .map(|report| ContributionReport {
+                .map(|report| PeerReport {
                     peer_id: report.author.peer.to_string(),
                     fleet_id: report.author.binding.fleet_id.to_string(),
                     published: report.published,
@@ -271,14 +271,14 @@ impl Replication {
     }
 
     pub(crate) fn revise_report(&self) {
-        self.contribution_reports.lock().unwrap().revised = true;
+        self.peer_reports.lock().unwrap().revised = true;
         self.report_changed.notify_one();
     }
 
     fn next_counter(&self) -> Result<u64> {
         let path = self.dir.join(COUNTER);
         let saved: u64 = disk::read(&path)?;
-        let previous = self.contribution_reports.lock().unwrap().counter.max(saved);
+        let previous = self.peer_reports.lock().unwrap().counter.max(saved);
         let floor = SystemTime::UNIX_EPOCH
             .elapsed()
             .unwrap_or_default()
@@ -302,7 +302,7 @@ impl Replication {
             Ok(counter) => counter,
             Err(error) => {
                 eprintln!("owc: cannot save peer report counter: {error}");
-                self.contribution_reports.lock().unwrap().revised = true;
+                self.peer_reports.lock().unwrap().revised = true;
                 return;
             }
         };
@@ -373,7 +373,7 @@ impl Replication {
             missing.shuffle(&mut rand::rng());
         }
         let batch = missing.into_iter().take(BATCH).cloned().collect();
-        Ok(Reply::ContributionReports(
+        Ok(Reply::PeerReports(
             batch,
             more || reports.latest.len() == LIMIT,
         ))
@@ -396,7 +396,7 @@ impl Replication {
                         .verify(network, report.published, self.stay_up())
                         .is_ok()
                 {
-                    let mut reports = self.contribution_reports.lock().unwrap();
+                    let mut reports = self.peer_reports.lock().unwrap();
                     if report.counter > reports.counter {
                         reports.counter = report.counter;
                         reports.revised = true;
@@ -463,15 +463,11 @@ impl Replication {
             .map(|(&id, report)| (id, report.counter))
             .collect();
         let mut bytes = BATCH * (MAX_REPORT + 1) + 64;
-        let Reply::ContributionReports(batch, more) = self
-            .ask_bounded(
-                peer.into(),
-                Request::ContributionReports(inventory),
-                &mut bytes,
-            )
+        let Reply::PeerReports(batch, more) = self
+            .ask_bounded(peer.into(), Request::PeerReports(inventory), &mut bytes)
             .await?
         else {
-            anyhow::bail!("contribution reports unavailable");
+            anyhow::bail!("peer reports unavailable");
         };
         let replication = self.clone();
         tokio::task::spawn_blocking(move || {
@@ -621,7 +617,7 @@ impl Discovery {
                 replication.compare_board_now.notify_one();
             }
             let (published, due) = {
-                let mut reports = replication.contribution_reports.lock().unwrap();
+                let mut reports = replication.peer_reports.lock().unwrap();
                 let published = reports
                     .latest
                     .get(&replication.endpoint.id())

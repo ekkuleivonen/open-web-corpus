@@ -53,7 +53,7 @@ pub(crate) struct Replication {
     dir: PathBuf,
     endpoint: Endpoint,
     requests: protocol::Requests,
-    contribution_reports: Mutex<reports::Reports>,
+    peer_reports: Mutex<reports::Reports>,
     pub(crate) compare_board_now: Notify,
     pub(crate) board_changed: Notify,
     report_changed: Notify,
@@ -112,7 +112,7 @@ impl Replication {
     ) -> Result<Self> {
         Ok(Self {
             dir: dir.to_owned(),
-            contribution_reports: Mutex::default(),
+            peer_reports: Mutex::default(),
             compare_board_now: Notify::new(),
             board_changed: Notify::new(),
             report_changed: Notify::new(),

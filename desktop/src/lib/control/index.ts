@@ -118,7 +118,7 @@ export const control = {
   status,
   reports: (scope: Scope) => {
     if (scope.generation !== generation) throw new Error("The connection changed.");
-    return workspace<NetworkView>("contribution_reports", { networkId: scope.networkId });
+    return workspace<NetworkView>("peer_reports", { networkId: scope.networkId });
   },
   chooseSetupFile: (recovery: boolean) => invoke<string | null>("choose_setup_file", { recovery }),
   reviewSetup: (input: SetupInput) => workspace<SetupReview>("review_setup", { input }),

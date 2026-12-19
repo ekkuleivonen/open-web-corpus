@@ -1,4 +1,4 @@
-import type { Amounts, ContributionReport as Report } from "@/lib/control";
+import type { Amounts, PeerReport as Report } from "@/lib/control";
 import { amount, formatNumber } from "@/lib/text";
 import world from "./world.json";
 

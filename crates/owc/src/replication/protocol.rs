@@ -55,7 +55,7 @@ pub(super) enum Request {
     AdmitGossip,
     ConfirmGossip([u8; 16], [u8; 32]),
     BoardDigest(Option<u64>),
-    ContributionReports(Vec<(EndpointId, u64)>),
+    PeerReports(Vec<(EndpointId, u64)>),
     CheckFleetUpdates(Vec<(EndpointId, EndpointId, bool)>),
     FleetUpdates(Vec<super::fleet::FleetUpdate>),
     Recommend,
@@ -68,7 +68,7 @@ pub(super) enum Reply {
     Answering(super::sql::Progress),
     GossipApproval([u8; 16]),
     BoardDigest(String, Option<Vec<u8>>),
-    ContributionReports(Vec<super::reports::Signed>, bool),
+    PeerReports(Vec<super::reports::Signed>, bool),
     MissingFleetUpdates(Vec<EndpointId>),
     FleetUpdated,
     SqlError(super::sql::Failure),
@@ -222,7 +222,7 @@ async fn start(
 impl Request {
     fn decode_reply(&self, bytes: &[u8]) -> Result<Reply> {
         let reply = serde_json::from_slice(bytes)?;
-        if matches!(self, Self::ContributionReports(..)) {
+        if matches!(self, Self::PeerReports(..)) {
             ensure!(serde_json::to_vec(&reply)? == bytes);
         }
         Ok(reply)
@@ -335,7 +335,7 @@ impl Replication {
                     | Request::AdmitGossip
                     | Request::ConfirmGossip(..)
                     | Request::BoardDigest(..)
-                    | Request::ContributionReports(..)
+                    | Request::PeerReports(..)
             );
         ensure!(
             discovery || !self.unreachable.lock().unwrap().contains(&id),
@@ -352,10 +352,7 @@ impl Replication {
         let mut rx = timeout_at(deadline, async {
             let (mut tx, rx) = conn.open_bi().await?;
             ensure!(!self.fleets.removed(id), "removed peer ID");
-            if matches!(
-                request,
-                Request::BoardDigest(..) | Request::ContributionReports(..)
-            ) {
+            if matches!(request, Request::BoardDigest(..) | Request::PeerReports(..)) {
                 ensure!(self.report_neighbour(id));
             }
             send(&mut tx, &request).await?;
@@ -373,10 +370,7 @@ impl Replication {
         .unwrap()
         .push((id, serde_json::to_vec(&request)?.len() + bytes.len()));
         #[cfg(test)]
-        if matches!(
-            request,
-            Request::BoardDigest(..) | Request::ContributionReports(..)
-        ) {
+        if matches!(request, Request::BoardDigest(..) | Request::PeerReports(..)) {
             self.requests.report_bytes.fetch_add(
                 (serde_json::to_vec(&request)?.len() + bytes.len()) as u64,
                 super::Ordering::Relaxed,
@@ -582,7 +576,7 @@ impl Replication {
         #[cfg(test)]
         if matches!(
             request,
-            Request::FleetUpdates(..) | Request::ContributionReports(..)
+            Request::FleetUpdates(..) | Request::PeerReports(..)
         ) {
             self.reached_gate.notify_one();
             drop(self.reply_gate.lock().await);
@@ -604,7 +598,7 @@ impl Replication {
             Request::BoardDigest(known) => self.board_digest(peer, known)?,
             Request::Length(site, id) => self.archive_length(peer, &site, id)?,
             Request::CanAnswer(sites) => self.can_answer(sites),
-            Request::ContributionReports(entries) => self.report_reply(peer, entries)?,
+            Request::PeerReports(entries) => self.report_reply(peer, entries)?,
             Request::CheckFleetUpdates(entries) => {
                 ensure!(self.neighbours.lock().unwrap().direct(&peer));
                 Reply::MissingFleetUpdates(self.fleets.missing(entries)?)
@@ -681,9 +675,9 @@ impl ProtocolHandler for Replication {
 }
 
 #[test]
-fn a_contribution_report_reply_cannot_carry_extra_bytes() {
-    let request = Request::ContributionReports(vec![]);
-    let mut bytes = serde_json::to_vec(&Reply::ContributionReports(vec![], false)).unwrap();
+fn a_peer_report_reply_cannot_carry_extra_bytes() {
+    let request = Request::PeerReports(vec![]);
+    let mut bytes = serde_json::to_vec(&Reply::PeerReports(vec![], false)).unwrap();
     assert!(request.decode_reply(&bytes).is_ok());
     bytes.push(b' ');
     assert!(request.decode_reply(&bytes).is_err());

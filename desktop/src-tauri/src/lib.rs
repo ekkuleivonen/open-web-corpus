@@ -243,7 +243,7 @@ async fn status(state: State<'_, Connections>) -> Result<NetworkStatus, String> 
 }
 
 #[tauri::command]
-async fn contribution_reports(
+async fn peer_reports(
     state: State<'_, Connections>,
     generation: u64,
     network_id: String,
@@ -515,7 +515,7 @@ pub fn run() {
             cancel_crawl,
             logs,
             status,
-            contribution_reports,
+            peer_reports,
             connection::peer_action,
             connection::local::choose_setup_file,
             connection::local::review_setup,

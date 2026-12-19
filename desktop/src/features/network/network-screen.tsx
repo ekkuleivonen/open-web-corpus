@@ -4,7 +4,7 @@ import { useState } from "react";
 import { Screen, EmptyState } from "@/components/layout/screen";
 import { Button, RefreshButton } from "@/components/ui/button";
 import { useStatus } from "@/features/peer/queries";
-import { control, type ContributionReport as Report, type NetworkView, type Scope } from "@/lib/control";
+import { control, type PeerReport as Report, type NetworkView, type Scope } from "@/lib/control";
 import { amount, count, formatNumber } from "@/lib/text";
 import {
   byPlace, countries, display, distribution, median, names, placeName, readings, resources, unknown, usage,
@@ -23,7 +23,7 @@ export function NetworkScreen() {
 
 function Network({ scope, name, removed }: { scope: Scope; name: string; removed: string[] }) {
   const query = useQuery({
-    queryKey: ["contribution-reports", scope],
+    queryKey: ["peer-reports", scope],
     queryFn: () => control.reports(scope),
     gcTime: 0,
     networkMode: "always",

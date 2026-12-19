@@ -128,10 +128,10 @@ impl Client {
         match response.kind {
             crate::protocol::RESPONSE_REPORTS => response
                 .reports
-                .ok_or_else(|| ClientError::Protocol("missing contribution reports".into())),
+                .ok_or_else(|| ClientError::Protocol("missing peer reports".into())),
             RESPONSE_ERROR => Err(remote_error(response)),
             other => Err(ClientError::Protocol(format!(
-                "unexpected response kind {other} for contribution reports"
+                "unexpected response kind {other} for peer reports"
             ))),
         }
     }
