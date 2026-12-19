@@ -447,7 +447,7 @@ A fetcher learns only the addresses it was given.
 
 ## 8. Asking a question
 
-**Decided 17 December 2026. Revised the same day.** A question goes to the peers that keep what it asks about. The asker decides which peer answers for what, and the answer always says how many of those peers answered.
+**Decided 17 December 2026. Revised 19 December 2026.** A question goes to the peers that keep what it asks about. The asker decides which peer answers for what, and the answer always says how many of those peers answered.
 
 ```
  about one site
@@ -465,12 +465,13 @@ A holder learns what was asked. Nobody else does, unless the question goes to ev
 
 | The question | Peers it should touch |
 |---|---|
+| Reads no collection data, such as `SHOW TABLES` | Only the peer asked |
 | Names one address | One holder of its piece |
 | Names one site | One holder of each of its pieces. For most sites that is one peer |
 | Names several sites | The same, for each site |
-| Names no site | Every peer on the board |
+| Reads the collection without limiting every input to named sites | Every peer on the asker’s board |
 
-Part of an address names its site. A crawl does too, if the crawl’s name carries its site. A date, a capture ID or words in the text do not, so those questions go to everyone.
+An exact address identifies its site. A date, a capture ID, a crawl ID or words in the text do not, so those questions go to everyone.
 
 Asking for one page’s history is expected to be common. An address names its site and its piece, so that question goes to one peer. A holder keeps a piece’s captures in order of address and then date, so it reads one page’s history without touching the rest.
 
@@ -478,7 +479,9 @@ Asking for one page’s history is expected to be common. An address names its s
 
 The asker works out from its own board which peer answers for which piece, and sends that along with the question. A peer answers only for what the asker gave it. It does not use its own board to decide what to count.
 
-Boards can differ for a moment. If two holders of a piece each decided for themselves, both could count it, or neither. With one view, every piece is counted once or is named as missing.
+Boards can differ for a moment. If two holders of a piece each decided for themselves, both could count it, or neither. For a question about everything, the asker sends the same list of available peers and their storage offers to each of them. Each peer ranks that list for every site it holds and reads the site only if it comes first. A peer alone ranks first for every site it holds.
+
+This counts a site at most once. If the first peer has not yet received the site, nobody counts it. There is no list of sites to check against, so even an answer from every peer can miss captures.
 
 ### How it is answered
 
@@ -487,13 +490,13 @@ Boards can differ for a moment. If two holders of a piece each decided for thems
 - **If a peer stops halfway, the question starts again without it.**
 - **For one piece, one holder answers.** The asker picks the least busy from the replies. There is no second holder to check against.
 - **The holder says what its answer covers:** whether its tables include everything it holds, and when it last agreed with the piece’s other holders. A holder that has just woken up says it cannot tell yet, and the asker picks another.
-- **For a question about everything, the asker sends the list of peers it is asking.** Each peer works out from that list, not from its own board, which pieces it counts. No page is counted twice.
+- **A fresh attempt uses a fresh list.** The asker discards the previous rows and the remaining peers rank again.
 
 Holders follow the open file of whoever is collecting, as section 9 sets out. So every holder has the newest captures within seconds. An answer covers what the holder’s tables include so far, and says so.
 
 ### What a tool does
 
-DataFusion gives the question’s conditions, so the site it names can be read from the plan. DataFusion Distributed takes the list of peers, runs one task on each and reports how each task ended. This was read in its documentation and in the code on `main`, not run.
+OWC reads the site restrictions from DataFusion’s plan. It groups the work into one assignment per answering peer. DataFusion Distributed carries the inputs from those peers. DataFusion on the asker finishes any work the holders cannot do, even when that means sending whole columns back.
 
 ### What this costs
 
@@ -507,9 +510,7 @@ Text search is for later. However it is done, it needs its own index. Where that
 
 ### Still to decide
 
-- How a peer works out, from the asker’s list alone, which pieces it counts in a question about everything.
 - How asking every peer holds up in a large network.
-- Whether a crawl’s name carries its site.
 - Whether the library can carry on past a peer that stops, so the question need not start again.
 
 ## 9. Keeping copies the same

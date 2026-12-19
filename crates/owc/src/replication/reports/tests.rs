@@ -9,6 +9,12 @@ use iroh::{Endpoint, endpoint::presets};
 use owc_keys::FleetSecret;
 use tokio::time::timeout;
 
+impl Replication {
+    pub(in crate::replication) fn post_for_test(&self) {
+        self.publish(now(), Contribution::default(), Usage::default());
+    }
+}
+
 async fn peer(dir: &std::path::Path, network: Network) -> Arc<Discovery> {
     let builder = Endpoint::builder(presets::Minimal)
         .clear_ip_transports()

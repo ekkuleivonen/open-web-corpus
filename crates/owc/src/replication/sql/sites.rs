@@ -1,5 +1,5 @@
 use super::*;
-use crate::replication::{Request, protocol::blocking};
+use crate::replication::{Request, protocol::blocking, reports};
 use owc_store::{Part, PartFiles, ReadView, ReaderGuard};
 
 #[derive(Debug, Default, Serialize, Deserialize, Clone)]
@@ -73,13 +73,12 @@ impl Replication {
                 Work::Sites { sites } => sites,
                 Work::All { peers } => {
                     ensure!(
-                        peers.len() <= crate::replication::reports::LIMIT
-                            && peers.contains_key(&own),
+                        peers.len() <= reports::LIMIT && peers.contains_key(&own),
                         "invalid SQL peer list"
                     );
                     let board: Vec<_> = peers
-                        .into_iter()
-                        .map(|(id, weight)| owc_ranking::Peer {
+                        .iter()
+                        .map(|(id, &weight)| owc_ranking::Peer {
                             id: id.to_string(),
                             weight,
                         })
@@ -152,6 +151,7 @@ impl Replication {
                     }
                 }
                 ensure!(!peers.is_empty(), "0 of {expected} peers answered");
+                let peers = Arc::new(peers);
                 let assigned = peers
                     .keys()
                     .map(|&id| {
@@ -187,7 +187,7 @@ impl Replication {
             return Ok((answer, vec![], status));
         }
         ensure!(
-            assigned.len() <= crate::replication::reports::LIMIT,
+            assigned.len() <= reports::LIMIT,
             "SQL worker limit exceeded"
         );
         let mut work = BTreeMap::new();

@@ -925,13 +925,31 @@ async fn asking_a_holder_counts_only_assigned_sites_and_reports_the_ready_prefix
             .starts_with("1 of 2 peers answered. Missing sites: missing.test.")
     );
     assert_eq!(collect(run).await?.0, vec![vec![Value::Integer(1)]]);
-    fails(&reader, "SELECT count(*) FROM captures", "name a site").await;
     fails(
         &reader,
         "SELECT count(*) FROM captures WHERE site='missing.test'",
         "0 of 1",
     )
     .await;
+    for peer in [&a, &b] {
+        peer.service.post_for_test();
+        reader
+            .service
+            .fleets
+            .admit(peer.id(), peer.service.fleets.own)?;
+        reader
+            .service
+            .neighbours
+            .lock()
+            .unwrap()
+            .set_contribution(peer.id(), Contribution::default());
+        reader
+            .service
+            .receive_peer_report(peer.id(), &peer.service.own_peer_report().unwrap())?;
+    }
+    let run = start(&reader, "SELECT count(*) FROM captures").await?;
+    assert!(run.status.to_string().starts_with("2 of 2 peers answered"));
+    assert_eq!(collect(run).await?.0, vec![vec![Value::Integer(2)]]);
     Ok(())
 }
 

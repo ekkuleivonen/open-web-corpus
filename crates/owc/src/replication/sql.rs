@@ -41,8 +41,12 @@ const SHARED: &str = "network-shared";
 #[serde(untagged)]
 pub(super) enum Work {
     Published(Vec<Assignment>),
-    Sites { sites: BTreeSet<String> },
-    All { peers: BTreeMap<EndpointId, u64> },
+    Sites {
+        sites: BTreeSet<String>,
+    },
+    All {
+        peers: Arc<BTreeMap<EndpointId, u64>>,
+    },
 }
 
 struct Tasks<'a> {
@@ -650,7 +654,9 @@ impl Replication {
                             .map_err(|_| Reply::Stale)?;
                         (parts, version, None)
                     }
-                    work if !job.check_crawls && self.keep.is_some() => {
+                    work @ (Work::Sites { .. } | Work::All { .. })
+                        if !job.check_crawls && self.keep.is_some() =>
+                    {
                         let (parts, progress) = self
                             .site_inputs(work, &guard, deadline)
                             .await
