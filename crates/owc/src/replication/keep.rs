@@ -25,6 +25,7 @@ use tokio::{
 
 const WINDOW: Duration = Duration::from_millis(50);
 const MAX_FILE: u64 = (256 << 20) + owc_store::MAX_CAPTURE;
+type Offer = (String, Option<u64>);
 type Board = Vec<owc_ranking::Peer<String>>;
 
 fn holders(board: &[owc_ranking::Peer<String>], site: &str) -> Vec<EndpointId> {
@@ -51,6 +52,7 @@ fn the_same_board_in_any_order_names_the_same_holders_in_order() {
 
 #[derive(Default)]
 struct Piece {
+    receipts: watch::Sender<BTreeMap<EndpointId, ArchiveFile>>,
     pace: Option<Arc<owc_fetcher::rate::FrontierPace>>,
     frontier: Weak<owc_crawl::frontier::Frontier>,
     following: Weak<(EndpointId, u64)>,
@@ -69,8 +71,10 @@ struct Pending {
 pub(super) struct Keep {
     view: watch::Sender<Board>,
     pieces: Mutex<BTreeMap<String, Piece>>,
-    sealed: mpsc::UnboundedSender<String>,
-    seals: Mutex<Option<mpsc::UnboundedReceiver<String>>>,
+    pub(super) submit: mpsc::Sender<super::dispatcher::Submission>,
+    submissions: Mutex<Option<mpsc::Receiver<super::dispatcher::Submission>>>,
+    sealed: mpsc::UnboundedSender<Offer>,
+    seals: Mutex<Option<mpsc::UnboundedReceiver<Offer>>>,
     send: mpsc::Sender<Pending>,
     receive: Mutex<Option<mpsc::Receiver<Pending>>>,
     changed: watch::Sender<()>,
@@ -79,10 +83,13 @@ pub(super) struct Keep {
 impl Keep {
     pub(super) fn new() -> Self {
         let (send, receive) = mpsc::channel(1024);
+        let (submit, submissions) = mpsc::channel(super::routes::MAX_ROOTS);
         let (sealed, seals) = mpsc::unbounded_channel();
         Self {
             view: watch::Sender::new(Vec::new()),
             pieces: Mutex::default(),
+            submit,
+            submissions: Mutex::new(Some(submissions)),
             sealed,
             seals: Mutex::new(Some(seals)),
             send,
@@ -170,6 +177,7 @@ impl Keep {
                 if before != after {
                     piece.agreed = None;
                     piece.confirmed.clear();
+                    piece.receipts.send_replace(BTreeMap::new());
                 }
             }
             *old = view;
@@ -183,7 +191,25 @@ impl Keep {
 
     pub(super) fn changed(&self, site: &str) {
         self.changed.send_replace(());
-        let _ = self.sealed.send(site.into());
+        let _ = self.sealed.send((site.into(), None));
+    }
+
+    pub(super) fn receipts(
+        &self,
+        site: &str,
+    ) -> watch::Receiver<BTreeMap<EndpointId, ArchiveFile>> {
+        self.pieces
+            .lock()
+            .unwrap()
+            .entry(site.to_owned())
+            .or_default()
+            .receipts
+            .subscribe()
+    }
+
+    pub(super) fn written(&self, site: &str, id: u64) {
+        self.changed.send_replace(());
+        let _ = self.sealed.send((site.into(), Some(id)));
     }
 
     pub(super) fn may_write(&self, site: &str, dispatcher: EndpointId) -> io::Result<()> {
@@ -375,8 +401,8 @@ impl Keep {
         let announce = stream::unfold(seals, |mut seals| async move {
             seals.recv().await.map(|site| (site, seals))
         })
-        .for_each_concurrent(8, |site| async move {
-            self.tell(peer, &site, None, None).await;
+        .for_each_concurrent(8, |(site, open)| async move {
+            self.tell(peer, &site, open, None).await;
         });
         tokio::pin!(announce);
         let mut view = self.view.subscribe();
@@ -451,7 +477,17 @@ impl Keep {
     }
 
     pub(super) async fn run(&self, peer: &Replication) {
-        tokio::join!(self.groups(peer), self.events(peer), self.slow_round(peer));
+        let submissions = self.submissions.lock().unwrap().take().unwrap();
+        let collecting = stream::unfold(submissions, |mut rx| async move {
+            rx.recv().await.map(|item| (item, rx))
+        })
+        .for_each_concurrent(super::routes::MAX_ROOTS, |item| peer.run_submission(item));
+        tokio::join!(
+            collecting,
+            self.groups(peer),
+            self.events(peer),
+            self.slow_round(peer),
+        );
     }
 
     pub(super) async fn confirm(
@@ -612,7 +648,7 @@ impl Replication {
                 .await??;
                 keep.changed(&site);
             }
-            let _ = keep.sealed.send(site.clone());
+            let _ = keep.sealed.send((site.clone(), None));
             Some(permit)
         } else {
             None
@@ -756,6 +792,11 @@ impl Replication {
                 let mut ack = [0; 48];
                 timeout(TRANSFER, replies.read_exact(&mut ack)).await??;
                 ensure!(ack == header[1..]);
+                if let Some(piece) = keep.pieces.lock().unwrap().get(&site) {
+                    piece.receipts.send_modify(|receipts| {
+                        receipts.insert(conn.remote_id(), file);
+                    });
+                }
                 if sealed {
                     known.insert(segment(file).hash);
                     offset = None;

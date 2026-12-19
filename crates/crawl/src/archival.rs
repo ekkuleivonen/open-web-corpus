@@ -7,7 +7,7 @@ pub trait Archival: Send + Sync {
     fn register<'a>(
         &'a self,
         request: &'a crate::CrawlRequest,
-        progress: tokio::sync::mpsc::Sender<crate::work::CaptureReport>,
+        progress: tokio::sync::mpsc::Sender<crate::Update>,
     ) -> Pending<'a, anyhow::Result<crate::Report>>;
     fn country(&self) -> Option<(String, String)>;
 }

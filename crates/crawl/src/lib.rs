@@ -9,6 +9,6 @@ pub mod work;
 mod parse_program;
 
 pub use crawl::{
-    CEILING, CrawlOutcome, CrawlRequest, CrawlStore, Ending, Report, Signal, crawl_shared,
+    CEILING, CrawlOutcome, CrawlRequest, CrawlStore, Ending, Report, Signal, Update, crawl_shared,
 };
 pub use pattern::{BadPattern, Pattern, split_scheme};

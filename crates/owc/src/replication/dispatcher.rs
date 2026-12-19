@@ -1,5 +1,5 @@
 use super::{
-    Replication, Request,
+    Replication, Reply, Request,
     protocol::{self, FrontierRequest, HANDSHAKE, MAX_METADATA, Place},
 };
 use anyhow::{Context, Result, ensure};
@@ -9,9 +9,9 @@ use iroh::{
     endpoint::{Connection, SendStream},
 };
 use owc_crawl::{
-    CrawlRequest, Ending, Pattern, Report,
+    CrawlRequest, Ending, Pattern, Report, Update,
     frontier::{Address, Frontier},
-    work::{Archive, CaptureReport, Job, MAX_REPORT, ResultPage},
+    work::{Archive, Job, MAX_REPORT, ResultPage},
 };
 use owc_fetcher::{rate::Outcome, site};
 use owc_store::SignedCapture;
@@ -26,6 +26,7 @@ pub(super) type Visit = (ResultPage, SignedCapture, Outcome);
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct Want {
+    name: Option<String>,
     pattern: String,
     from: Option<Url>,
     limit: u64,
@@ -40,12 +41,13 @@ enum Hop {
 
 #[derive(Serialize, Deserialize)]
 enum Event {
-    Page(Box<CaptureReport>),
+    Update(Update),
     End(Result<Report, String>),
 }
 
 enum Progress<'a> {
-    Here(mpsc::Sender<CaptureReport>),
+    Here(mpsc::Sender<Update>),
+    Observer(Option<mpsc::Sender<Update>>),
     Remote(&'a mut SendStream),
 }
 
@@ -61,15 +63,29 @@ async fn send(tx: &mut SendStream, event: Event) -> Result<()> {
 }
 
 impl Progress<'_> {
-    async fn page(&mut self, report: CaptureReport) -> Result<()> {
+    async fn update(&mut self, update: Update) -> Result<()> {
         match self {
             Self::Here(tx) => tx
-                .send(report)
+                .send(update)
                 .await
-                .map_err(|_| anyhow::anyhow!("want cancelled")),
-            Self::Remote(tx) => send(tx, Event::Page(Box::new(report))).await,
+                .map_err(|_| anyhow::anyhow!("observer disconnected")),
+            Self::Remote(tx) => send(tx, Event::Update(update)).await,
+            Self::Observer(slot) => {
+                if let Some(tx) = slot
+                    && tx.try_send(update).is_err()
+                {
+                    *slot = None;
+                }
+                Ok(())
+            }
         }
     }
+}
+
+pub(super) struct Submission {
+    request: CrawlRequest,
+    updates: mpsc::Sender<Update>,
+    done: tokio::sync::oneshot::Sender<Result<Report>>,
 }
 
 fn start(request: &CrawlRequest) -> Result<String> {
@@ -83,10 +99,63 @@ fn start(request: &CrawlRequest) -> Result<String> {
 }
 
 impl Replication {
+    pub(super) async fn read_want(&self, site: String, name: String) -> Result<Reply> {
+        ensure!(self.may_share());
+        let writer = self.archive_writer()?;
+        let found = protocol::blocking(move || writer.with_store(|s| s.wants(&site)))
+            .await??
+            .into_iter()
+            .find(|want| want.name == name);
+        Ok(found.map_or(Reply::Missing, Reply::Want))
+    }
+
+    pub(crate) async fn want_status(&self, key: &str) -> Result<String> {
+        let (site, name) = key.split_once('/').context("use the printed SITE/NAME")?;
+        ensure!(
+            !site.is_empty() && !name.is_empty(),
+            "use the printed SITE/NAME"
+        );
+        let holders = self.keep.holders(site);
+        let mut replies = holders
+            .iter()
+            .map(|&id| async move {
+                if id == self.endpoint.id() {
+                    self.read_want(site.into(), name.into()).await
+                } else {
+                    self.ask(
+                        self.address(id).await,
+                        Request::FindWant(site.into(), name.into()),
+                    )
+                    .await
+                }
+            })
+            .collect::<FuturesUnordered<_>>();
+        let mut wants = Vec::new();
+        while let Some(result) = replies.next().await {
+            if let Ok(Reply::Want(want)) = result
+                && want.name == name
+                && want.site().ok().as_deref() == Some(site)
+            {
+                wants.push(want);
+            }
+        }
+        let Some(want) = wants.first() else {
+            return Ok(format!("want {key}: progress unknown"));
+        };
+        Ok(format!(
+            "want {key}: {} from {}, limit {}; saved on {} of {} holders",
+            want.pattern,
+            want.from,
+            want.limit,
+            wants.iter().filter(|w| *w == want).count(),
+            holders.len()
+        ))
+    }
+
     pub(super) async fn register(
         &self,
         request: &CrawlRequest,
-        progress: mpsc::Sender<CaptureReport>,
+        progress: mpsc::Sender<Update>,
     ) -> Result<Report> {
         self.route_want(request, Hop::Start, &mut Progress::Here(progress))
             .await
@@ -101,9 +170,10 @@ impl Replication {
         let name = start(request)?;
         let dispatcher = self.keep.dispatcher(&name)?;
         if dispatcher == self.endpoint.id() {
-            return self.collect_want(request, hop, progress).await;
+            return self.dispatch(request, hop, progress).await;
         }
         let session = FrontierRequest::Want(Want {
+            name: request.name.clone(),
             pattern: request.pattern.to_string(),
             from: request.from.clone(),
             limit: request.limit,
@@ -133,10 +203,25 @@ impl Replication {
             let mut bytes = vec![0; size];
             timeout(HANDSHAKE, rx.read_exact(&mut bytes)).await??;
             match serde_json::from_slice(&bytes)? {
-                Event::Page(report) => {
-                    count += 1;
-                    ensure!(count <= request.limit);
-                    progress.page(*report).await?;
+                Event::Update(mut update) => {
+                    match &mut update {
+                        Update::Page(_) => {
+                            count += 1;
+                            ensure!(count <= request.limit);
+                        }
+                        Update::Saved {
+                            local,
+                            copies,
+                            holders,
+                            ..
+                        } => {
+                            ensure!(
+                                matches!(hop, Hop::Start) && *copies > 0 && *copies <= *holders
+                            );
+                            *local = false;
+                        }
+                    }
+                    progress.update(update).await?;
                 }
                 Event::End(result) => {
                     let report = result.map_err(anyhow::Error::msg)?;
@@ -151,11 +236,12 @@ impl Replication {
         tx.write_all(&[1]).await?;
         let result = async {
             let request = CrawlRequest {
+                name: want.name,
                 pattern: Pattern::parse(&want.pattern)?,
                 from: want.from,
                 limit: want.limit,
             };
-            self.collect_want(&request, want.hop, &mut Progress::Remote(&mut tx))
+            self.dispatch(&request, want.hop, &mut Progress::Remote(&mut tx))
                 .await
         }
         .await;
@@ -163,6 +249,129 @@ impl Replication {
         tx.finish()?;
         timeout(HANDSHAKE, tx.stopped()).await??;
         Ok(())
+    }
+
+    async fn dispatch(
+        &self,
+        request: &CrawlRequest,
+        hop: Hop,
+        progress: &mut Progress<'_>,
+    ) -> Result<Report> {
+        if matches!(hop, Hop::Link(_)) {
+            return self.collect_want(request, hop, progress).await;
+        }
+        let (updates, mut rx) = mpsc::channel(32);
+        let (done, result) = tokio::sync::oneshot::channel();
+        self.keep
+            .submit
+            .send(Submission {
+                request: request.clone(),
+                updates,
+                done,
+            })
+            .await
+            .map_err(|_| anyhow::anyhow!("dispatcher stopped"))?;
+        while let Some(update) = rx.recv().await {
+            progress.update(update).await?;
+        }
+        result.await?
+    }
+
+    pub(super) async fn run_submission(&self, submission: Submission) {
+        let Submission {
+            request,
+            updates,
+            done,
+        } = submission;
+        let result = self.save_and_collect(request, updates).await;
+        let _ = done.send(result);
+    }
+
+    async fn save_and_collect(
+        &self,
+        request: CrawlRequest,
+        updates: mpsc::Sender<Update>,
+    ) -> Result<Report> {
+        ensure!(
+            (1..=owc_crawl::CEILING).contains(&request.limit),
+            "invalid want limit"
+        );
+        let site = start(&request)?;
+        let own = self.endpoint.id();
+        self.keep.may_write(&site, own)?;
+        let holders = self.keep.holders(&site);
+        let name = request
+            .name
+            .clone()
+            .unwrap_or_else(|| format!("{:032x}", rand::random::<u128>()));
+        ensure!(!name.contains('/'), "a want name cannot contain /");
+        let saved = owc_store::SavedWant {
+            name: name.clone(),
+            pattern: request.pattern.to_string(),
+            from: request
+                .from
+                .clone()
+                .unwrap_or_else(|| request.pattern.start())
+                .to_string(),
+            limit: request.limit,
+            began: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_nanos()
+                .try_into()?,
+        };
+        let mut receipts = self.keep.receipts(&site);
+        let writer = self.archive_writer()?;
+        let dir = self.dir.clone();
+        let used = self.used.clone();
+        let file = protocol::blocking(move || {
+            writer.with_store(|store| -> Result<_> {
+                let site = saved.site()?;
+                if store.wants(&site)?.iter().any(|w| w.name == saved.name) {
+                    return Ok(None);
+                }
+                let bytes = saved.encode()?.len() as u64;
+                let space = super::Reservation::new(&used, &dir, bytes)?;
+                ensure!(space.fits_capture(&dir), "insufficient contribution");
+                if store.following(&site) {
+                    store.seal_site(&site)?;
+                }
+                let file = store.save_want(&saved)?;
+                space.commit(bytes);
+                Ok(Some(file))
+            })
+        })
+        .await??;
+        let receipt = |copies| Update::Saved {
+            name: format!("{site}/{name}"),
+            copies,
+            holders: holders.len(),
+            local: true,
+        };
+        let _ = updates.try_send(receipt(1));
+        let Some(file) = file else {
+            return Ok(Report {
+                captured: 0,
+                ending: Ending::Existing,
+            });
+        };
+        self.keep.written(&site, file.id);
+        let mut observer = Progress::Observer(Some(updates.clone()));
+        let collect = self.collect_want(&request, Hop::Start, &mut observer);
+        tokio::pin!(collect);
+        let mut confirmed = std::collections::BTreeSet::from([own]);
+        loop {
+            tokio::select! {
+                biased;
+                Ok(())=receipts.changed(),if confirmed.len()<holders.len()=>{
+                    for (&holder,stored) in receipts.borrow_and_update().iter() {
+                        if stored.id==file.id && stored.end>=file.end && holders.contains(&holder) && confirmed.insert(holder) {
+                            let _ = updates.try_send(receipt(confirmed.len()));
+                        }
+                    }
+                }
+                result=&mut collect=>return result,
+            }
+        }
     }
 
     async fn collect_want(
@@ -207,7 +416,9 @@ impl Replication {
             links.extend(want.accept(request, &page)?);
             if request.pattern.matches(&page.capture.address) {
                 captured += 1;
-                progress.page(page.capture).await?;
+                progress
+                    .update(Update::Page(Box::new(page.capture)))
+                    .await?;
             }
             if !pending.is_empty() {
                 continue;
@@ -215,6 +426,7 @@ impl Replication {
             for link in links.drain(..) {
                 let destination = site(&link.linked).context("link has no site")?;
                 let child = CrawlRequest {
+                    name: None,
                     pattern: request.pattern.clone(),
                     from: Some(link.linked),
                     limit: 1,

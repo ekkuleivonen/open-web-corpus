@@ -419,9 +419,9 @@ In the first build a holder runs the crawl. Section 15 sets out the coordinator 
 
 A fetcher learns only the addresses it was given.
 
-- **The request goes to the site’s holders and stays with the site.** It says what to collect and how much. The peer that asked can stop straight away.
+- **The request goes to the site’s holders and stays with the site.** It says what to collect and how much. The dispatcher saves the named want in the site’s file before it lends the first address. It replies and starts collecting without waiting for the other holders. The reply counts confirmed copies, not offers. The peer that asked can stop once another computer has a copy.
 - **One holder runs the crawl.** It hands out addresses and takes back captures. It keeps the list of what to fetch next in memory, and nobody else needs that list. It writes the captures into an open file that the other holders follow, as section 9 sets out.
-- **Automatic takeover is not in this build.** If the dispatcher changes, ask for the crawl again. The new dispatcher can lend straight away. It does not inherit the queue or rebuild it from the captures.
+- **The starter need not stay connected.** The dispatcher collects independently of the reply stream. Automatic takeover is not in this build.
 - **Each peer follows its own board.** While boards differ, several dispatchers can collect the same site. Refusing another dispatcher’s file does not stop it collecting. When the boards agree, only the dispatcher they name carries on. The holders exchange the sealed files.
 - **Repeated work is fine.** Fetching a page twice wastes a little and harms nothing. Each fetch is a real capture with its own capture ID, and no capture is counted twice in an answer.
 - **A fetcher keeps nothing.** It gets an address, fetches it, signs the capture and hands it back. If the connection breaks or the reply does not come before the deadline, the fetcher’s copy is lost and the dispatcher fetches the address itself at the site’s pace. Fetching needs almost no memory of the past, so a peer that is rarely on, or whose disk is full, can still be a good fetcher.
@@ -437,7 +437,7 @@ A fetcher learns only the addresses it was given.
 ### What this costs
 
 - A capture travels one extra step, from the fetcher to a holder, unless the fetcher is a holder.
-- If the dispatcher stops, the crawl can stay unfinished until someone asks again. The new dispatcher may fetch some pages again.
+- If the dispatcher stops before a second holder confirms, the only copy of a want may be on the stopped computer.
 
 ### Still to decide
 
@@ -906,7 +906,7 @@ A fetcher learns only the addresses it was given. A dispatcher learns the wants 
 - **The frontier covers the whole network and is kept site by site.** Each site’s part is kept by one peer, the site’s dispatcher. Any peer can work out who that is from the ranking.
 - **A crawl is a want:** addresses or a pattern, how deep, how fresh and how many. Any peer can register one. It goes to the dispatcher of the site it starts on.
 - **A link to another site is handed to that site’s dispatcher.** So a crawl can follow links across sites, and no peer fetches a site that is not its own to pace.
-- **It is working memory only.** A dispatcher holds the addresses still to fetch for open wants, and what it has handed out for them. When a want is done, its entries go. The lasting memory is the captures. If a dispatcher’s part is lost, the open wants are asked again.
+- **It is working memory only.** A dispatcher holds the addresses still to fetch for open wants, and what it has handed out for them. When a want is done, its entries go. The lasting memory is the named wants and the captures, never the queue. A want has its own WARC metadata record, separate from the captures.
 - **One place sets a site’s pace.** Every fetch of a site goes through its dispatcher, and a fetcher takes addresses for a site only from the peer its own board names as the dispatcher. The limit covers the whole network while the boards agree on the dispatcher.
 - **A want can say how fresh it needs a page.** If a capture that recent already exists, the fetch is skipped.
 - **A capture does not belong to a crawl.** It says that this address was fetched on this date. "What did my want collect?" is the captures that match its pattern between its start and its end.
@@ -925,7 +925,7 @@ Settled on 17 December 2026 from a study of how established crawlers split and p
 - **A peer can lend addresses as soon as its own board names it the site’s dispatcher.** This applies both when it starts and when it takes over. It does not wait for the previous dispatcher’s loans to expire or its connection to close. Before writing its first capture it seals any copy it was following. A holder that names a different dispatcher can refuse the new file without stopping the crawl.
 - **A peer has at most four connection attempts outstanding, and at most one to any one peer.** The rest wait in turn, and waiting does not use up a deadline. Without this, asking for 1,000 sites at once swamped the asking peer’s own connections. A want that cannot be registered is reported when that happens.
 
-Left for later: freshness, a standby that follows the dispatcher’s queue, a log of wants, a pace for each host inside a site, and robots rules. `main` does not read robots rules today, so the first build is run against test sites only.
+Left for later: freshness, a standby that follows the dispatcher’s queue, a pace for each host inside a site, and robots rules. `main` does not read robots rules today, so the first build is run against test sites only.
 
 ### What running the pace showed
 
@@ -977,7 +977,6 @@ Both dispatchers waited the same two minutes and then fetched together. Without 
 - How a want’s budget is shared between sites.
 - Whether a site’s pace also follows what the site itself says, such as its robots rules.
 - Whether the pace is for a site or for each host inside it.
-- Whether a small lasting log of wants is kept, so that "why did OWC fetch my site?" has an answer.
 - When the link between a capture and a crawl is removed from the tables.
 
 ## 17. Contributing to a site

@@ -50,6 +50,7 @@ pub(super) enum Session {
 #[derive(Serialize, Deserialize)]
 pub(super) enum Request {
     Frontier(Box<FrontierRequest>),
+    FindWant(String, String),
     CanAnswer(Vec<String>),
     Length(String, u64),
     AdmitGossip,
@@ -63,6 +64,7 @@ pub(super) enum Request {
 
 #[derive(Serialize, Deserialize)]
 pub(super) enum Reply {
+    Want(owc_store::SavedWant),
     Available(usize, Vec<String>),
     Length(u64),
     Answering(super::sql::Progress),
@@ -314,7 +316,10 @@ impl Replication {
     ) -> Result<Reply> {
         let id = peer.id;
         ensure!(!self.fleets.removed(id), "removed peer ID");
-        if matches!(request, Request::CanAnswer(_) | Request::Length(..)) {
+        if matches!(
+            request,
+            Request::FindWant(..) | Request::CanAnswer(_) | Request::Length(..)
+        ) {
             ensure!(self.same_version(id), "peer on another version");
         }
         let fleet = matches!(
@@ -588,13 +593,16 @@ impl Replication {
     }
 
     async fn reply(&self, peer: EndpointId, request: Request) -> Result<Reply> {
-        if matches!(request, Request::CanAnswer(_) | Request::Length(..))
-            && !self.same_version(peer)
+        if matches!(
+            request,
+            Request::FindWant(..) | Request::CanAnswer(_) | Request::Length(..)
+        ) && !self.same_version(peer)
         {
             return Ok(Reply::Refused);
         }
         Ok(match request {
             Request::Frontier(_) => Reply::Refused,
+            Request::FindWant(site, name) => self.read_want(site, name).await?,
             Request::BoardDigest(known) => self.board_digest(peer, known)?,
             Request::Length(site, id) => self.archive_length(peer, &site, id)?,
             Request::CanAnswer(sites) => self.can_answer(sites),

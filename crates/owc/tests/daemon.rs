@@ -88,11 +88,13 @@ async fn one_request_crawls_every_pattern_at_once_and_status_stays_responsive() 
     let crawl_data = dir.path().to_path_buf();
     let crawls = vec![
         CrawlArgs {
+            name: None,
             pattern: first_pattern.clone(),
             from: None,
             limit: Some(5),
         },
         CrawlArgs {
+            name: None,
             pattern: second_pattern.clone(),
             from: None,
             limit: Some(5),
@@ -193,6 +195,7 @@ async fn client_disconnect_leaves_crawl_running_to_completion() {
     write_frame(
         &mut raw,
         &Request::crawl(CrawlArgs {
+            name: None,
             pattern: pattern_for(&server, "big.test/*"),
             from: None,
             limit: Some(4),
@@ -201,7 +204,12 @@ async fn client_disconnect_leaves_crawl_running_to_completion() {
     .await
     .unwrap();
     let first: Response = read_frame(&mut raw).await.unwrap().unwrap();
-    assert!(first.capture.is_some());
+    assert!(
+        first
+            .want
+            .unwrap()
+            .contains("1 of 1 holders; only on this computer")
+    );
     drop(raw);
 
     wait_idle(dir.path()).await;
@@ -222,7 +230,7 @@ async fn client_disconnect_leaves_crawl_running_to_completion() {
 }
 
 #[tokio::test]
-async fn interrupting_the_crawl_request_retires_it_without_stopping_the_peer() {
+async fn interrupting_the_crawl_request_stops_watching_without_stopping_the_peer() {
     let server = TestServer::start().await;
     let dir = short_dir();
     let peer = tokio::spawn(serve(
@@ -239,6 +247,7 @@ async fn interrupting_the_crawl_request_retires_it_without_stopping_the_peer() {
         .unwrap()
         .crawls_until(
             vec![CrawlArgs {
+                name: None,
                 pattern: pattern_for(&server, "big.test/*"),
                 from: None,
                 limit: Some(10),
@@ -256,7 +265,7 @@ async fn interrupting_the_crawl_request_retires_it_without_stopping_the_peer() {
         )
         .await;
     assert!(
-        matches!(result, Err(ClientError::Remote(e)) if e.error_code() == ErrorCode::Cancelled && e.message == "crawl cancelled")
+        matches!(result, Err(ClientError::Remote(e)) if e.error_code() == ErrorCode::Cancelled && e.message == "stopped watching; saved wants continue")
     );
     stop(dir.path(), peer).await;
 }
@@ -297,6 +306,7 @@ async fn stop_cancels_active_crawl_without_faking_done() {
             .unwrap()
             .crawl(
                 CrawlArgs {
+                    name: None,
                     pattern: crawl_pattern,
                     from: None,
                     limit: Some(10),
@@ -348,6 +358,7 @@ async fn protocol_errors_fail_cleanly_without_stopping_daemon() {
         &Request {
             version: PROTOCOL_VERSION + 1,
             command: 1,
+            want: None,
             crawls: None,
             sql: None,
             logs: None,
@@ -369,6 +380,7 @@ async fn protocol_errors_fail_cleanly_without_stopping_daemon() {
         &Request {
             version: PROTOCOL_VERSION,
             command: 99,
+            want: None,
             crawls: None,
             sql: None,
             logs: None,
@@ -410,11 +422,13 @@ async fn protocol_errors_fail_cleanly_without_stopping_daemon() {
         .crawls(
             vec![
                 CrawlArgs {
+                    name: None,
                     pattern: pattern_for(&server, "big.test/*"),
                     from: None,
                     limit: Some(1),
                 },
                 CrawlArgs {
+                    name: None,
                     pattern: "ftp://example.com/*".to_owned(),
                     from: None,
                     limit: Some(1),
@@ -468,6 +482,7 @@ async fn storage_failure_reports_error_and_exits_daemon_nonzero() {
         .unwrap()
         .crawl(
             CrawlArgs {
+                name: None,
                 pattern: pattern_for(&server, "big.test/*"),
                 from: None,
                 limit: Some(1),
@@ -513,6 +528,7 @@ async fn stalled_socket_subscriber_is_disconnected_and_crawl_finishes() {
     write_frame(
         &mut stalled,
         &Request::crawl(CrawlArgs {
+            name: None,
             pattern: pattern_for(&server, "big.test/*"),
             from: None,
             limit: Some(200),
@@ -743,6 +759,7 @@ async fn a_peer_writes_its_logs_and_no_query_reaches_it() {
         .unwrap()
         .crawls(
             vec![CrawlArgs {
+                name: None,
                 pattern: pattern_for(&server, "big.test/*"),
                 from: None,
                 limit: Some(2),

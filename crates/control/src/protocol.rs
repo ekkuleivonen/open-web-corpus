@@ -4,7 +4,7 @@ use minicbor::data::Type;
 use minicbor::encode::Write;
 use minicbor::{Decode, Decoder, Encode, Encoder, decode, encode};
 
-pub const PROTOCOL_VERSION: u32 = 16;
+pub const PROTOCOL_VERSION: u32 = 17;
 
 pub const COMMAND_STATUS: u32 = 1;
 pub const COMMAND_CRAWL: u32 = 2;
@@ -17,6 +17,7 @@ pub const COMMAND_DOCTOR: u32 = 9;
 pub const COMMAND_LOGS: u32 = 10;
 pub const COMMAND_REMOVE: u32 = 11;
 pub const COMMAND_FLEET: u32 = 12;
+pub const COMMAND_WANT: u32 = 14;
 pub const COMMAND_REPORTS: u32 = 13;
 
 pub const RESPONSE_STATUS: u32 = 1;
@@ -31,6 +32,7 @@ pub const RESPONSE_DOCTOR: u32 = 11;
 pub const RESPONSE_LOGS: u32 = 12;
 pub const RESPONSE_REMOVED: u32 = 13;
 pub const RESPONSE_FLEET: u32 = 14;
+pub const RESPONSE_WANT: u32 = 16;
 pub const RESPONSE_REPORTS: u32 = 15;
 
 pub const MAX_LOG_ENTRIES: u16 = 250;
@@ -229,6 +231,8 @@ pub struct Contribution {
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
 #[cbor(map)]
 pub struct CrawlArgs {
+    #[n(3)]
+    pub name: Option<String>,
     #[n(0)]
     pub pattern: String,
     #[n(1)]
@@ -253,6 +257,8 @@ pub struct CaptureEvent {
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
 #[cbor(map)]
 pub struct CrawlReport {
+    #[n(5)]
+    pub existing: bool,
     #[n(1)]
     pub captured: u64,
     #[n(2)]
@@ -415,6 +421,8 @@ pub struct QueryAnswer {
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
 #[cbor(map)]
 pub struct Request {
+    #[n(9)]
+    pub want: Option<String>,
     #[n(0)]
     pub version: u32,
     #[n(1)]
@@ -436,6 +444,7 @@ impl Request {
         Request {
             version: PROTOCOL_VERSION,
             command,
+            want: None,
             crawls: None,
             sql: None,
             logs: None,
@@ -447,6 +456,12 @@ impl Request {
     pub fn logs(limit: u16) -> Request {
         let mut req = Request::base(COMMAND_LOGS);
         req.logs = Some(limit);
+        req
+    }
+
+    pub fn want(name: String) -> Request {
+        let mut req = Request::base(COMMAND_WANT);
+        req.want = Some(name);
         req
     }
 
@@ -525,6 +540,8 @@ pub struct RecentLogs {
 #[derive(Clone, Debug, PartialEq, Encode, Decode)]
 #[cbor(map)]
 pub struct Response {
+    #[n(15)]
+    pub want: Option<String>,
     #[n(0)]
     pub version: u32,
     #[n(1)]
@@ -559,6 +576,7 @@ impl Response {
             version: PROTOCOL_VERSION,
             kind,
             status: None,
+            want: None,
             capture: None,
             crawl_done: None,
             error: None,
@@ -599,6 +617,12 @@ impl Response {
     pub fn capture(event: CaptureEvent) -> Response {
         let mut resp = Response::base(RESPONSE_CAPTURE);
         resp.capture = Some(event);
+        resp
+    }
+
+    pub fn want(message: String) -> Response {
+        let mut resp = Response::base(RESPONSE_WANT);
+        resp.want = Some(message);
         resp
     }
 
