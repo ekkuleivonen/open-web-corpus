@@ -91,6 +91,10 @@ impl Keep {
         }
     }
 
+    pub(super) fn has_holders(&self) -> bool {
+        !self.view.borrow().is_empty()
+    }
+
     pub(super) fn holders(&self, site: &str) -> Vec<EndpointId> {
         holders(&self.view.borrow(), site)
     }

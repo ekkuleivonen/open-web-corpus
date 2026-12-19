@@ -802,7 +802,9 @@ async fn invalid_limits_on_start_withdraw_the_contribution_but_keep_local_sql_av
             .unwrap()
             .contains("no contribution available")
     );
-    let answer = peer.run(&["sql", "SELECT 0 AS n"]).await;
+    let answer = peer
+        .run(&["sql", "SELECT count(*) AS n FROM captures"])
+        .await;
     assert_eq!(answer.lines().nth(1).unwrap().trim(), "0");
     let stats = &peer.status().await["sql"];
     assert_eq!(stats[0]["outcome"], "success");

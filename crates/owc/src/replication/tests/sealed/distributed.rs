@@ -445,7 +445,7 @@ async fn a_wide_top_k_result_can_span_many_flight_messages() -> Result<()> {
     for private in ["SELECT", "wikipedia", &writer.id().to_string()] {
         assert!(!stats.contains(private));
     }
-    settings(&writer, r#"{"memory_bytes":33554432,"disk_bytes":0}"#)?;
+    settings(&writer, r#"{"memory_bytes":33554432,"disk_bytes":1}"#)?;
     fails(&charlie, sql, "worker SQL memory limit").await;
     idle(&writer).await?;
     assert!(

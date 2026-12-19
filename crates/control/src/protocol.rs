@@ -364,6 +364,8 @@ pub enum QueryStatus {
         #[n(4)]
         expected: u64,
     },
+    #[n(2)]
+    Own(#[n(0)] CaptureCoverage),
 }
 
 impl fmt::Display for QueryStatus {
@@ -390,6 +392,10 @@ impl fmt::Display for QueryStatus {
                 }
                 Ok(())
             }
+            Self::Own(captures) => write!(
+                f,
+                "1 of 1 peers answered. No holder on the board. Read only this peer’s own copies. {captures}"
+            ),
             Self::Local(Some(true)) => f.write_str("indexing pending; results may be incomplete"),
             Self::Local(Some(false)) => f.write_str("no known local indexing backlog"),
             Self::Local(None) => f.write_str("local indexing status unknown"),
