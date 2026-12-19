@@ -226,6 +226,9 @@ impl Replication {
             done,
         } = submission;
         let result = self.save_and_collect(request, updates).await;
+        if result.is_err() {
+            self.keep.recovery.failed.notify_one();
+        }
         let _ = done.send(result);
     }
 

@@ -1447,3 +1447,55 @@ async fn takeover_waits_for_indexing_and_finds_a_link_only_in_an_older_capture()
     };
     tokio::select! {_=peer.service.run()=>unreachable!(),result=timeout(Duration::from_secs(15),work)=>result?}
 }
+
+#[tokio::test]
+async fn recovery_retries_after_the_indexer_recovers() -> Result<()> {
+    let network = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let server = TestServer::start().await;
+    let a = Peer::new(&network, &lookup).await;
+    let board = [a.id()];
+    let a = with_board(a, &board, &network, &lookup).await?;
+    let store = a.attach()?;
+    a.service
+        .enable_crawling(Arc::new(server.fetcher()), Default::default());
+    let start = server.pattern("big.test/");
+    let want = owc_store::SavedWant {
+        name: "retry".into(),
+        pattern: start.clone(),
+        from: start,
+        limit: 1,
+        began: 1,
+    };
+    store.with_store(|s| s.save_want(&owc_store::WantRecord::Start(want)))?;
+    let dir = tempfile::tempdir()?;
+    fs::write(dir.path().join("parts"), b"not a directory")?;
+    let program = parse_program::parse_program(Default::default());
+    let mut changes = store.readers().changes();
+    let broken = RowsBuilder::start(
+        dir.path().into(),
+        program.clone(),
+        store.readers().clone(),
+        |_| {},
+    );
+    changes.changed().await?;
+    drop(broken);
+    assert!(store.readers().check_rows().is_err());
+    let before = store.readers().last_entered();
+    let work = async {
+        while store.readers().last_entered() == before {
+            tokio::task::yield_now().await;
+        }
+        let rows = RowsBuilder::start(
+            a.service.dir.clone(),
+            program,
+            store.readers().clone(),
+            |e| panic!("{e}"),
+        );
+        store.with_store(|s| s.tell_when_changed(rows.waker()));
+        ready(&a.service, 1).await?;
+        assert_eq!(server.log().await.len(), 1);
+        Ok::<_, anyhow::Error>(())
+    };
+    tokio::select! {_=a.service.run()=>unreachable!(),result=timeout(Duration::from_secs(15),work)=>result?}
+}

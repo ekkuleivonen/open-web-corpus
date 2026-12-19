@@ -6,6 +6,7 @@ use tokio::sync::Notify;
 #[derive(Default)]
 pub(in crate::replication) struct Recovery {
     pub wake: Notify,
+    pub failed: Notify,
     pub asleep: Arc<Mutex<BTreeSet<EndpointId>>>,
     incomplete: Mutex<BTreeSet<(String, i64)>>,
     collecting: Mutex<BTreeSet<(String, String)>>,
@@ -78,12 +79,37 @@ impl Keep {
         let own = peer.endpoint.id();
         let mut view = self.view.subscribe();
         let mut running = stream::FuturesUnordered::new();
+        let mut pending = std::collections::VecDeque::<SavedWant>::new();
+        let mut retry = false;
+        let mut changes: Option<watch::Receiver<()>> = None;
         let mut watching = stream::FuturesUnordered::new();
         let mut watched = BTreeMap::new();
         self.recovery.wake.notify_one();
         loop {
+            while running.len() < super::super::routes::MAX_ROOTS
+                && let Some(want) = pending.pop_front()
+            {
+                let Ok(site) = want.site() else { continue };
+                if self.dispatcher(&site).ok() != Some(own) {
+                    continue;
+                }
+                if let Some(guard) = self.recovery.enter(&site, &want.name) {
+                    running.push(async move {
+                        let _guard = guard;
+                        if let Err(error) = peer.resume_want(want).await {
+                            eprintln!("owc: resuming {site}: {error}");
+                            self.recovery.failed.notify_one();
+                        }
+                    });
+                }
+            }
             tokio::select! {
                 Some(())=running.next()=>(),
+                _=self.recovery.failed.notified()=>retry=true,
+                Ok(())=async {changes.as_mut().unwrap().changed().await}, if retry && changes.is_some()=>{
+                    retry=false;
+                    self.recovery.wake.notify_one();
+                }
                 Some(Ok(id))=watching.next()=>{
                     watched.remove(&id);
                     self.recovery.asleep.lock().unwrap().insert(id);
@@ -95,6 +121,8 @@ impl Keep {
                 _=self.recovery.wake.notified()=>{
                     if peer.endpoint.is_closed(){return;}
                     if peer.helper.get().is_none(){continue;}
+                    if let Ok(writer)=peer.archive_writer(){changes=Some(writer.readers().changes());}
+                    pending.clear();
                     let wants=match self.open_wants(peer).await {Ok(wants)=>wants,Err(e)=>{eprintln!("owc: reading saved wants: {e}");continue;}};
                     let mut needed=BTreeSet::new();
                     for want in wants {
@@ -107,11 +135,8 @@ impl Keep {
                                 watching.push(connection);
                                 stop
                             });
-                        } else if let Some(guard)=self.recovery.enter(&site,&want.name) {
-                            running.push(async move {
-                                let _guard=guard;
-                                if let Err(error)=peer.resume_want(want).await {eprintln!("owc: resuming {site}: {error}");}
-                            });
+                        } else {
+                            pending.push_back(want);
                         }
                     }
                     watched.retain(|id,stop| {
