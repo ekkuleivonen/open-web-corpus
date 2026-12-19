@@ -1013,10 +1013,11 @@ Every peer learns that a site exists and how many peers contribute to it. Nobody
 
 - **"What we hold to".** An owner also picks sites, where today an owner sets only what the peer offers. "A capture is not lost" is then only as strong as a site’s contributors: a site that one fleet contributes to can be lost with that fleet.
 - **Sections 5 and 6.** The ranking for a site runs over its contributors, not over every peer on the board.
-- **Section 8.** A question that names no site goes to the holders of the sites the asker contributes to, not to every peer on the board.
+- **Section 8.** A question that names no site goes to the holders of the sites the asker contributes to and to its own fleet, not to every peer on the board.
 - **Section 10.** "Never knowingly down to one copy" cannot hold for a site with one contributor.
 - **Section 11.** A newcomer is in the rankings of the sites it contributes to, not in every ranking. The second peer to join copies the sites it contributes to, not everything.
 - **Section 12.** Extra holders for a busy site come from its contributors.
+- **Sections 7, 9 and 16.** A crawl started by hand is dispatched, kept and answered inside the fleet that started it, not by the site’s dispatcher and holders. How that works is not decided.
 
 ### What this costs
 
@@ -1030,11 +1031,11 @@ Every peer learns that a site exists and how many peers contribute to it. Nobody
 - Where the list of every site comes from. Today nobody holds one, as section 8 says.
 - What else a site shows to everyone: countries, usual hours, disk and compute used, and how fresh it is.
 - What happens to a site’s copies when its contributors leave.
-- Who may register a want for a site, and how a crawl started by hand fits beside section 18.
+- Who may register a want for a site, how a crawl started by hand is kept inside one fleet, and how it fits beside section 18.
 
 ## 18. How often a page is fetched
 
-**Agreed as the direction on 19 December 2026. Not built.** A network collects the sites its peers contribute to without being asked. One network setting, the page freshness target, says how old a page may get before it is fetched again.
+**Agreed as the direction on 19 December 2026. Not built.** A network collects the sites its peers contribute to without being asked. One network setting, the page freshness target, says how old the newest capture of an address may get before the network fetches it again.
 
 ```
  small site, 100 pages   ▮ all fetched ........ 7 days ........ ▮ all fetched ........
@@ -1043,10 +1044,10 @@ Every peer learns that a site exists and how many peers contribute to it. Nobody
 
 The second line is a site with more pages than its pace can fetch in seven days.
 
-- **An address is due again when the newest capture in which the site answered is as old as the page freshness target.** An answer is the page itself, a redirect or "not found". The address is not fetched again before then.
+- **An address is due again when the newest capture in which the site answered is as old as the page freshness target.** An answer is the page itself, a redirect or "not found". The network’s own collecting does not fetch the address again before then.
 - **The target applies to every address the network has captured or found a link to,** whether or not it is a page in the glossary’s sense.
 - **The dispatcher fetches what is due, oldest first, at the site’s pace.** There are no runs, so nothing has to finish and nothing waits in between.
-- **It is a target and not a promise.** How fresh a site really is depends on how many pages it has and on its pace. A site shows both figures: the target and the age of its oldest page.
+- **It is a target and not a promise.** How fresh a site really is depends on how many pages it has and on its pace.
 - **The target is a network setting, the same for every site.** Its default is seven days. A target for each site would need someone to decide it for each site.
 - **What is due is a question over the captures a site’s holders keep.** No list of it is kept.
 
@@ -1073,7 +1074,7 @@ With a target of 7 days, a remembered address waits like this:
 ### What this changes elsewhere
 
 - **Section 7.** A site’s history is built by the schedule, not by people asking again.
-- **Section 16.** The frontier holds what is due for the sites a network collects, not only the addresses of open wants. A want can still say how fresh it needs a page, but only for a crawl started by hand, which stays on its fleet. The network’s own collecting follows the target and fetches no address sooner.
+- **Section 16.** The frontier holds what is due for the sites a network collects, not only the addresses of open wants. How a want, and the freshness it may ask for, fits beside the target is not decided.
 
 ### What this costs
 
