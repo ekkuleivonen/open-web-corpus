@@ -29,7 +29,7 @@ pub(super) const TRANSFER: Duration = Duration::from_secs(3600);
 #[derive(Serialize, Deserialize)]
 pub(super) enum FrontierRequest {
     Want(super::dispatcher::Want),
-    Borrow(Box<owc_crawl::work::Job>),
+    Borrow(Box<owc_crawl::work::Job>, i64),
     Offer(String, Option<u64>),
 }
 
@@ -44,6 +44,7 @@ pub(super) enum Session {
     End(String, u64, u64, bool),
     Follow(String, Option<Follow>, super::Hash, Option<(u64, u64)>),
     Requests,
+    Progress(owc_store::SavedWant, Option<i64>),
     SqlV2(super::sql::Job),
 }
 
@@ -64,7 +65,7 @@ pub(super) enum Request {
 
 #[derive(Serialize, Deserialize)]
 pub(super) enum Reply {
-    Want(owc_store::SavedWant),
+    Want(owc_store::SavedWant, Option<owc_store::EndNote>),
     Available(usize, Vec<String>),
     Length(u64),
     Answering(super::sql::Progress),
@@ -468,7 +469,9 @@ impl Replication {
         timeout(HANDSHAKE, async {
             ensure!(!self.fleets.removed(peer.id), "removed peer ID");
             let id = peer.id;
-            ensure!(self.same_version(id), "peer on another version");
+            if !matches!(request, Session::Progress(..)) {
+                ensure!(self.same_version(id), "peer on another version");
+            }
             let conn = match self.endpoint.connect(peer, ALPN).await {
                 Err(
                     error @ ConnectError::Connect {
@@ -505,8 +508,8 @@ impl Replication {
                     Some((FrontierRequest::Want(want), tx)) if wants.len() < routes::CONTACTS => {
                         wants.push(self.serve_want(tx, want));
                     }
-                    Some((FrontierRequest::Borrow(job), tx)) if loans.len() < routes::CONTACTS => {
-                        loans.push(self.borrow(conn.clone(), tx, *job));
+                    Some((FrontierRequest::Borrow(job,lent), tx)) if loans.len() < routes::CONTACTS => {
+                        loans.push(self.borrow(conn.clone(), tx, *job,lent,Instant::now()));
                     }
                     Some((_,mut tx)) => { let _ = tx.reset(1u8.into()); }
                     None => (),
@@ -660,6 +663,7 @@ impl Replication {
                 self.serve_follow(conn, tx, site, offered, known, offset)
                     .await
             }
+            Session::Progress(want, end) => self.serve_progress(tx, want, end).await,
             Session::Requests => self.serve_requests(conn, tx).await,
             Session::SqlV2(job) => self.serve_sql(conn, tx, job, size).await,
         }

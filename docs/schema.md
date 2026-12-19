@@ -159,7 +159,7 @@ A flagged capture never replaces a page. If the last attempt was flagged, `captu
 
 ### `captures`
 
-One row per fetch. A saved want is a separate WARC metadata record, not a capture or a row in SQL. The [WARC archive](running-a-peer.md#read-a-saved-response-offline) keeps the original body of a complete response. The SQL columns below still describe the document after content decoding. A binary response can be in the archive without a `documents` row. Refused, failed and incomplete captures remain visible here even when there is no response body.
+One row per fetch. Saved wants and end notes are separate WARC metadata records, not captures or rows in SQL. The [WARC archive](running-a-peer.md#read-a-saved-response-offline) keeps the original body of a complete response. The SQL columns below still describe the document after content decoding. A binary response can be in the archive without a `documents` row. Refused, failed and incomplete captures remain visible here even when there is no response body.
 
 | Column | Type | Meaning |
 |---|---|---|
@@ -171,7 +171,7 @@ One row per fetch. A saved want is a separate WARC metadata record, not a captur
 | `query` | text | The query part of the address |
 | `requested_url` | text | The address as it was linked or named, before it was put in its normal form |
 | `redirect_url` | text | Where this response pointed, if it was a redirect. The crawl fetches that address as a capture of its own. |
-| `observed_at` | timestamp | When the fetch was made, by the fetching peer's clock |
+| `observed_at` | timestamp | Time on the site dispatcher’s clock. If it goes back, the dispatcher reuses the newest date for that site until its clock catches up. For a loan, its time at lending plus the fetcher’s elapsed time from receipt to response |
 | `response_time` | integer | How long the answer took, in milliseconds, from sending the request to the end of the answer, or to where the fetcher stopped reading it, when it was cut off, too slow or too large. Empty when no answer came. |
 | `http_status` | integer | The status the server returned |
 | `flagged` | boolean | True when it has any flags |

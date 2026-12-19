@@ -13,9 +13,17 @@ use owc_crawl::{
     frontier::{Address, Frontier},
     work::{Archive, Job, MAX_REPORT, ResultPage},
 };
-use owc_fetcher::{rate::Outcome, site};
+use owc_fetcher::{
+    fetch::{CaptureClock, dispatcher_date},
+    rate::Outcome,
+    site,
+};
 use owc_store::SignedCapture;
 use serde::{Deserialize, Serialize};
+use std::sync::{
+    Arc,
+    atomic::{AtomicI64, Ordering},
+};
 use tokio::{
     sync::mpsc,
     time::{Instant, timeout, timeout_at},
@@ -94,71 +102,10 @@ fn start(request: &CrawlRequest) -> Result<String> {
 }
 
 impl Replication {
-    pub(super) async fn read_want(&self, site: String, name: String) -> Result<Reply> {
-        ensure!(self.may_share());
+    async fn site_clock(&self, site: &str) -> Result<Arc<AtomicI64>> {
         let writer = self.archive_writer()?;
-        let found = protocol::blocking(move || writer.with_store(|s| s.wants(&site)))
-            .await??
-            .into_iter()
-            .find(|want| want.name == name);
-        Ok(found.map_or(Reply::Missing, Reply::Want))
-    }
-
-    async fn saved_copies(
-        &self,
-        holders: &[EndpointId],
-        site: &str,
-        name: &str,
-    ) -> (Vec<owc_store::SavedWant>, usize) {
-        let mut replies = holders
-            .iter()
-            .map(|&id| async move {
-                if id == self.endpoint.id() {
-                    self.read_want(site.into(), name.into()).await
-                } else {
-                    self.ask(
-                        self.address(id).await,
-                        Request::FindWant(site.into(), name.into()),
-                    )
-                    .await
-                }
-            })
-            .collect::<FuturesUnordered<_>>();
-        let mut answered = 0;
-        let mut wants = Vec::new();
-        while let Some(result) = replies.next().await {
-            if matches!(result, Ok(Reply::Missing)) {
-                answered += 1;
-            } else if let Ok(Reply::Want(want)) = result
-                && want.name == name
-                && want.site().ok().as_deref() == Some(site)
-            {
-                answered += 1;
-                wants.push(want);
-            }
-        }
-        (wants, answered)
-    }
-
-    pub(crate) async fn want_status(&self, key: &str) -> Result<String> {
-        let (site, name) = key.split_once('/').context("use the printed SITE/NAME")?;
-        ensure!(
-            !site.is_empty() && !name.is_empty(),
-            "use the printed SITE/NAME"
-        );
-        let holders = self.keep.holders(site);
-        let (wants, _) = self.saved_copies(&holders, site, name).await;
-        let Some(want) = wants.first() else {
-            return Ok(format!("want {key}: progress unknown"));
-        };
-        Ok(format!(
-            "want {key}: {} from {}, limit {}; saved on {} of {} holders",
-            want.pattern,
-            want.from,
-            want.limit,
-            wants.iter().filter(|w| *w == want).count(),
-            holders.len()
-        ))
+        let site = site.to_owned();
+        Ok(protocol::blocking(move || writer.with_store(|s| s.site_clock(&site))).await??)
     }
 
     pub(super) async fn register(
@@ -323,13 +270,13 @@ impl Replication {
                 .unwrap_or_else(|| request.pattern.start())
                 .to_string(),
             limit: request.limit,
-            began: std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)?
-                .as_nanos()
-                .try_into()?,
+            began: dispatcher_date(self.site_clock(&site).await?.as_ref()),
         };
         let mut receipts = self.keep.receipts(&site);
-        let file = self.keep.save_record(self, saved).await?;
+        let file = self
+            .keep
+            .save_record(self, owc_store::WantRecord::Start(saved.clone()))
+            .await?;
         let receipt = |copies, local| Update::Saved {
             name: format!("{site}/{name}"),
             copies,
@@ -337,12 +284,12 @@ impl Replication {
             local,
         };
         let Some(file) = file else {
-            let Reply::Want(original) = self.read_want(site.clone(), name.clone()).await? else {
+            let Reply::Want(original, _) = self.read_want(site.clone(), name.clone()).await? else {
                 anyhow::bail!("saved want disappeared")
             };
             let others: Vec<_> = holders.iter().copied().filter(|id| *id != own).collect();
             let (wants, answered) = self.saved_copies(&others, &site, &name).await;
-            let copies = wants.into_iter().filter(|w| w == &original).count();
+            let copies = wants.into_iter().filter(|(w, _)| w == &original).count();
             let _ = updates.try_send(receipt(1 + copies, answered == others.len()));
             return Ok(Report {
                 captured: 0,
@@ -365,9 +312,37 @@ impl Replication {
                         }
                     }
                 }
-                result=&mut collect=>return result,
+                result=&mut collect=>{
+                    let report=result?;
+                    self.end_want(&saved,&report).await?;
+                    return Ok(report);
+                }
             }
         }
+    }
+
+    pub(super) async fn end_want(
+        &self,
+        saved: &owc_store::SavedWant,
+        report: &Report,
+    ) -> Result<()> {
+        let site = saved.site()?;
+        let name = &saved.name;
+        let note = owc_store::EndNote {
+            site: site.clone(),
+            name: name.clone(),
+            began: saved.began,
+            ended: dispatcher_date(self.site_clock(&site).await?.as_ref()),
+            capped: report.ending == Ending::Capped,
+        };
+        if let Some(file) = self
+            .keep
+            .save_record(self, owc_store::WantRecord::End(note))
+            .await?
+        {
+            self.keep.written(&site, file.id);
+        }
+        Ok(())
     }
 
     async fn collect_want(
@@ -479,11 +454,12 @@ impl Replication {
         Ok(page)
     }
 
-    async fn visit(&self, mut job: Job) -> Result<Visit> {
+    pub(super) async fn visit(&self, mut job: Job) -> Result<Visit> {
         let helper = self.helper.get().context("fetcher not running")?;
         let store = self.archive_writer()?;
         let keep = &self.keep;
         let name = site(&job.address).context("no site")?;
+        let clock = self.site_clock(&name).await?;
         let pace = keep.pace(&name, self.policy.site_requests_per_second);
         let still_dispatcher = || keep.dispatcher(&name).ok() == Some(self.endpoint.id());
         let mut candidates: Vec<_> = self
@@ -507,13 +483,17 @@ impl Replication {
             if let Ok(Ok((place, (conn, mut tx, mut rx)))) = opened {
                 ensure!(still_dispatcher(), "dispatcher changed for {name}");
                 slot.lent(until);
-                let request =
-                    Request::Frontier(Box::new(FrontierRequest::Borrow(Box::new(job.clone()))));
+                let lent = dispatcher_date(&clock);
+                let started = Instant::now();
+                let request = Request::Frontier(Box::new(FrontierRequest::Borrow(
+                    Box::new(job.clone()),
+                    lent,
+                )));
                 let address = job.address.clone();
                 let reply = timeout_at(until, async move {
                     let _held = (place, conn);
                     timeout(HANDSHAKE, protocol::send(&mut tx, &request)).await??;
-                    let visit = Self::loan_reply(&mut rx, id).await?;
+                    let visit = Self::loan_reply(&mut rx, id, lent, started).await?;
                     if let Some((page, signed, _)) = &visit {
                         ensure!(
                             page.capture.address == address
@@ -526,6 +506,7 @@ impl Replication {
                 .await;
                 match reply {
                     Ok(Ok(Some(visit))) => {
+                        clock.fetch_max(visit.1.record().observed_at, Ordering::Relaxed);
                         slot.finish(visit.2);
                         return Ok(visit);
                     }
@@ -539,14 +520,18 @@ impl Replication {
             }
         }
         ensure!(still_dispatcher(), "dispatcher changed for {name}");
-        let visit = helper.borrow(&store, job).await?;
+        let visit = helper
+            .borrow(&store, job, CaptureClock::Dispatcher(clock))
+            .await?;
         slot.finish(visit.2);
         Ok(visit)
     }
 
-    async fn loan_reply(
+    pub(super) async fn loan_reply(
         rx: &mut iroh::endpoint::RecvStream,
         id: EndpointId,
+        lent: i64,
+        started: Instant,
     ) -> Result<Option<Visit>> {
         let mut size = [0; 4];
         rx.read_exact(&mut size).await?;
@@ -569,6 +554,7 @@ impl Replication {
         rx.read_exact(&mut outcome).await?;
         let outcome = serde_json::from_slice(&outcome)?;
         let bytes = bytes::Bytes::from(rx.read_to_end(64 + record + body).await?);
+        let received = lent.saturating_add(started.elapsed().as_nanos().try_into()?);
         ensure!(bytes.len() == 64 + record + body);
         let signed = SignedCapture::from_peer(
             id,
@@ -577,6 +563,12 @@ impl Replication {
             bytes.slice(64 + record..),
             None,
         )?;
+        let observed = signed.record().observed_at;
+        ensure!(
+            (lent..=received).contains(&observed)
+                && page.capture.observed_at_millis == observed as u64 / 1_000_000,
+            "capture outside loan"
+        );
         Ok(Some((page, signed, outcome)))
     }
 
@@ -585,6 +577,8 @@ impl Replication {
         conn: Connection,
         mut tx: SendStream,
         job: Job,
+        lent: i64,
+        received: Instant,
     ) -> Result<()> {
         let name = site(&job.address).context("no site")?;
         let keep = &self.keep;
@@ -599,7 +593,11 @@ impl Replication {
         } else {
             let store = self.archive_writer()?;
             let fetch = async {
-                let visit = helper.borrow(&store, job).await?;
+                let clock = CaptureClock::Loan {
+                    lent: std::time::UNIX_EPOCH + std::time::Duration::from_nanos(lent.try_into()?),
+                    received,
+                };
+                let visit = helper.borrow(&store, job, clock).await?;
                 #[cfg(test)]
                 {
                     self.reached_gate.notify_one();

@@ -265,7 +265,7 @@ impl Keep {
     pub(super) async fn save_record(
         &self,
         peer: &Replication,
-        saved: owc_store::SavedWant,
+        saved: owc_store::WantRecord,
     ) -> Result<Option<ArchiveFile>> {
         let writer = peer.archive_writer()?;
         let dir = peer.dir.clone();
@@ -280,7 +280,9 @@ impl Keep {
                 "dispatcher changed for {site}"
             );
             writer.with_store(|store| -> Result<_> {
-                if store.wants(&site)?.iter().any(|w| w.name == saved.name) {
+                if let owc_store::WantRecord::Start(want) = &saved
+                    && store.wants(&site)?.iter().any(|(w, _)| w.name == want.name)
+                {
                     return Ok(None);
                 }
                 let bytes = saved.encode()?.len() as u64;

@@ -100,6 +100,21 @@ impl Pattern {
         Url::parse(&self.start_text()).expect("checked when the pattern was read")
     }
 
+    pub fn single_site(&self) -> Option<String> {
+        let start = self.start();
+        let site = owc_fetcher::site(&start)?;
+        if self.any_subdomain {
+            let mut example = start.clone();
+            example
+                .set_host(Some(&format!("www.{}", start.host_str()?)))
+                .ok()?;
+            if owc_fetcher::site(&example).as_ref() != Some(&site) {
+                return None;
+            }
+        }
+        Some(site)
+    }
+
     pub fn has_wildcard(&self) -> bool {
         self.any_subdomain || self.text.contains('*')
     }

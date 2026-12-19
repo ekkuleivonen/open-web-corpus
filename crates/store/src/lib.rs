@@ -21,7 +21,10 @@ pub use streams::{RowsFile, RowsFormat, RowsPolicy};
 mod writer;
 pub use writer::ArchivePolicy;
 
-pub use archive::{Bodies, MAX_CAPTURE, Records, SavedWant, read_warc, scan_warc, signed_capture};
+pub use archive::{
+    Bodies, EndNote, MAX_CAPTURE, Records, SavedWant, WantRecord, read_warc, scan_warc,
+    signed_capture,
+};
 pub use documents::{DocumentBatches, read_document_batches};
 pub use parsed::{Key as ParsedKey, ParsedRange, Published, parsed_source};
 pub use part::Part;
