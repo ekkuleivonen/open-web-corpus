@@ -125,3 +125,168 @@ async fn ends(split: bool) -> Result<()> {
     }
     Ok(())
 }
+
+const SITE: &str = "example.com";
+
+async fn offer_open(from: &Peer, to: &Peer) -> Result<()> {
+    let file = from
+        .service
+        .archive_writer()?
+        .with_store(|s| s.open_archive(SITE))
+        .unwrap();
+    let (_conn, mut rx) = from
+        .service
+        .frontier_request(
+            to.id().into(),
+            protocol::FrontierRequest::Offer(SITE.into(), Some(file.id)),
+        )
+        .await?;
+    assert_eq!(rx.read_to_end(1).await?, [1]);
+    Ok(())
+}
+
+async fn wait_for(store: &CrawlStore, test: impl Fn(&mut Store) -> bool) -> Result<()> {
+    timeout(Duration::from_secs(5), async {
+        while !store.with_store(&test) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_holder_returns_to_the_same_dispatcher_before_file_age() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    let c = Peer::new(&net, &lookup).await;
+    let left = [a.id(), c.id()];
+    let right = [b.id(), c.id()];
+    let a = with_board(a, &left, &net, &lookup).await?;
+    let b = with_board(b, &right, &net, &lookup).await?;
+    let c = with_board(c, &left, &net, &lookup).await?;
+    let first = a.attach()?;
+    let second = b.attach()?;
+    let copy = c.attach()?;
+    let keep = c.service.keep.as_ref().unwrap();
+    let append = |store: &CrawlStore, n| {
+        let page = prepare_capture(store, TERMS, n);
+        store.with_store(|s| s.archive_group(&[page]))?;
+        Ok::<_, std::io::Error>(store.with_store(|s| s.open_archive(SITE)).unwrap())
+    };
+    let x = append(&first, 1)?;
+    offer_open(&a, &c).await?;
+    wait_for(&copy, |s| s.open_archive(SITE) == Some(x)).await?;
+    keep.refresh(offers(&right));
+    let y = append(&second, 2)?;
+    offer_open(&b, &c).await?;
+    wait_for(&copy, |s| s.open_archive(SITE) == Some(y)).await?;
+    assert_eq!(copy.with_store(|s| s.sealed_archives(SITE))?, [x]);
+    let longer = append(&first, 3)?;
+    keep.refresh(offers(&left));
+    offer_open(&a, &c).await?;
+    wait_for(&copy, |s| s.verify().unwrap() == 3).await?;
+    assert_eq!(first.with_store(|s| s.sealed_archives(SITE))?, [longer]);
+    let next = append(&first, 4)?;
+    offer_open(&a, &c).await?;
+    wait_for(&copy, |s| s.open_archive(SITE) == Some(next)).await?;
+    assert_eq!(copy.with_store(|s| s.verify())?, 4);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_queued_write_cannot_replace_the_new_dispatchers_file() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    let board = [b.id(), a.id()];
+    let a = with_board(a, &[board[1]], &net, &lookup).await?;
+    let b = with_board(b, &board, &net, &lookup).await?;
+    let copy = a.attach()?;
+    let source = b.attach()?;
+    let keep = a.service.keep.as_ref().unwrap();
+    let stale = prepare_capture(&copy, TERMS, 1);
+    let mut write = std::pin::pin!(keep.write(&a.service, &stale, 4096));
+    assert!(futures::poll!(&mut write).is_pending());
+    keep.refresh(offers(&board));
+    let current = prepare_capture(&source, TERMS, 2);
+    source.with_store(|s| s.archive_group(&[current]))?;
+    let open = source.with_store(|s| s.open_archive(SITE)).unwrap();
+    offer_open(&b, &a).await?;
+    wait_for(&copy, |s| s.open_archive(SITE) == Some(open)).await?;
+    tokio::select! {
+        _ = keep.run(&a.service) => unreachable!(),
+        result = write => assert!(result.is_err()),
+    }
+    assert_eq!(copy.with_store(|s| s.open_archive(SITE)), Some(open));
+    assert_eq!(copy.with_store(|s| s.verify())?, 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_switch_keeps_the_longer_copy_without_the_first_dispatcher() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    let c = Peer::new(&net, &lookup).await;
+    let before = [a.id(), b.id(), c.id()];
+    let after = [b.id(), c.id()];
+    let a = with_board(a, &before, &net, &lookup).await?;
+    let b = with_board(b, &before, &net, &lookup).await?;
+    let c = with_board(c, &before, &net, &lookup).await?;
+    let source = a.attach()?;
+    let short = b.attach()?;
+    let long = c.attach()?;
+    let mut ends = Vec::new();
+    let mut expected = BTreeSet::new();
+    for (n, holder, store) in [(1, &b, &short), (2, &c, &long)] {
+        let page = prepare_capture(&source, TERMS, n);
+        expected.insert(page.id());
+        source.with_store(|s| s.archive_group(&[page]))?;
+        let file = source.with_store(|s| s.open_archive(SITE)).unwrap();
+        offer_open(&a, holder).await?;
+        wait_for(store, |s| s.open_archive(SITE) == Some(file)).await?;
+        ends.push(file);
+    }
+    a.router.shutdown().await?;
+    drop((a, source));
+    let kb = b.service.keep.as_ref().unwrap();
+    let kc = c.service.keep.as_ref().unwrap();
+    kb.refresh(offers(&after));
+    kc.refresh(offers(&after));
+    let page = prepare_capture(&short, TERMS, 3);
+    expected.insert(page.id());
+    let check = async {
+        kb.write(&b.service, &page, 4096).await?;
+        assert!(
+            short
+                .with_store(|s| s.sealed_archives(SITE))?
+                .contains(&ends[0])
+        );
+        wait_for(&long, |s| {
+            s.sealed_archives(SITE).unwrap().contains(&ends[1])
+        })
+        .await?;
+        for store in [&short, &long] {
+            wait_for(store, |s| s.verify().unwrap() == 3).await?;
+            let rows = store.with_store(|s| s.captures(&Part::whole_site(SITE)))?;
+            assert_eq!(rows.len(), 3);
+            assert_eq!(
+                rows.into_iter()
+                    .map(|row| row.capture_id)
+                    .collect::<BTreeSet<_>>(),
+                expected
+            );
+        }
+        Ok::<_, anyhow::Error>(())
+    };
+    tokio::select! {
+        _ = kb.run(&b.service) => unreachable!(),
+        _ = kc.run(&c.service) => unreachable!(),
+        result = check => result,
+    }
+}

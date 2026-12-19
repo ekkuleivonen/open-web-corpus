@@ -1036,7 +1036,7 @@ impl Store {
             if writer.following().then_some(*id) != followed {
                 return Err(io::Error::new(
                     io::ErrorKind::AlreadyExists,
-                    format!("another peer is collecting {site}"),
+                    format!("a different archive file is open for {site}"),
                 ));
             }
         }
@@ -1195,6 +1195,17 @@ impl Store {
         }
         self.follow(site, file, 0, bytes)?;
         self.seal_followed(site, file)?;
+        Ok(())
+    }
+
+    pub fn seal_site(&mut self, site: &str) -> io::Result<()> {
+        if let Some(file) = self.open_archive(site) {
+            if self.following(site) {
+                self.seal_followed(site, file)?;
+            } else {
+                self.seal_writer(file.id)?;
+            }
+        }
         Ok(())
     }
 

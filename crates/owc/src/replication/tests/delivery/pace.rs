@@ -1,6 +1,5 @@
 use super::*;
 use futures::{StreamExt, stream};
-use owc_fetcher::rate::FrontierPace;
 use tokio::time::{Instant, sleep};
 
 async fn arrivals(server: &TestServer, host: &str) -> Vec<i64> {
@@ -88,31 +87,42 @@ async fn frontier_retry_after_delays_one_site_but_not_another() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test(start_paused = true)]
-async fn frontier_takeover_respects_the_last_loan_even_after_the_keeper_pause() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    fs::write(dir.path().join("ranking"), [])?;
-    let keep = keep::Keep::read(dir.path())?.unwrap();
-    let old = SecretKey::from_bytes(&[1; 32]).public();
-    let new = SecretKey::from_bytes(&[2; 32]).public();
-    let loan = owc_crawl::work::SILENCE;
-    keep.refresh(offers(&[old]));
-    tokio::time::advance(loan).await;
-    let limit = 1.try_into()?;
-    let previous = FrontierPace::new(limit);
-    let mut place = previous.start().await;
-    place.lent(Instant::now() + loan);
-    keep.refresh(offers(&[new]));
-    tokio::time::advance(loan - Duration::from_millis(10)).await;
-    let last = Instant::now();
-    place.finish(owc_fetcher::rate::Outcome::Answered(Duration::ZERO));
-    tokio::time::sleep_until(keep.pause("status.test").unwrap()).await;
-    assert!(keep.pause("status.test").is_none());
-    let next = keep.pace("status.test", limit);
-    next.start()
-        .await
-        .finish(owc_fetcher::rate::Outcome::Answered(Duration::ZERO));
-
-    assert!(last.elapsed() >= Duration::from_secs(1));
+#[tokio::test]
+async fn a_new_dispatcher_can_lend_as_soon_as_the_board_changes() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let server = TestServer::start().await;
+    let old = Peer::new(&net, &lookup).await;
+    let new = Peer::new(&net, &lookup).await;
+    let new = with_board(new, &[old.id()], &net, &lookup).await?;
+    let old = with_board(old, &[new.id()], &net, &lookup).await?;
+    let _fetcher = old.attach()?;
+    let store = new.attach()?;
+    for peer in [&old, &new] {
+        assert!(
+            peer.service
+                .capacity
+                .set(Capacity::controlled(8000, 4 << 30))
+                .is_ok()
+        );
+        peer.service
+            .enable_crawling(Arc::new(server.fetcher()), Default::default());
+    }
+    set_contribution(&new.service, old.id(), "compute:crawl", 1 << 30);
+    let request = CrawlRequest {
+        pattern: Pattern::parse(&format!("http://status.test:{}/", server.main))?,
+        from: None,
+        limit: 1,
+    };
+    let (tx, _rx) = tokio::sync::mpsc::channel(1);
+    let keep = new.service.keep.as_ref().unwrap();
+    assert_eq!(keep.keeper("status.test")?, old.id());
+    keep.refresh(offers(&[new.id()]));
+    tokio::select! {
+        _ = keep.run(&new.service) => unreachable!(),
+        result = timeout(Duration::from_secs(1), new.service.register(&request, tx)) => assert_eq!(result??.captured, 1),
+    }
+    let pages = store.with_store(|s| s.captures(&Part::whole_site("status.test")))?;
+    assert_eq!(*pages[0].record.peer, *old.id().as_bytes());
     Ok(())
 }
