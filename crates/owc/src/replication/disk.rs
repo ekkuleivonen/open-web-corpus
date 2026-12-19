@@ -7,7 +7,7 @@ use anyhow::{Result, ensure};
 use serde::{Serialize, de::DeserializeOwned};
 use tempfile::NamedTempFile;
 
-use super::{Arc, AtomicU64, BTreeSet, Hash, Limits, Ordering, Segment};
+use super::{Arc, AtomicU64, BTreeSet, Hash, Limits, Ordering, Segment, Settings};
 
 pub(crate) struct Reservation {
     used: Arc<AtomicU64>,
@@ -15,24 +15,24 @@ pub(crate) struct Reservation {
 }
 
 impl Reservation {
-    pub(super) fn new(used: &Arc<AtomicU64>, dir: &Path, bytes: u64) -> Result<Self> {
+    pub(super) fn new(used: &Arc<AtomicU64>, settings: &Settings, bytes: u64) -> Result<Self> {
         let mut reservation = Self {
             used: Arc::clone(used),
             bytes: 0,
         };
-        reservation.grow(dir, bytes)?;
+        reservation.grow(settings, bytes)?;
         Ok(reservation)
     }
 
-    pub(super) fn grow(&mut self, dir: &Path, bytes: u64) -> Result<()> {
+    pub(super) fn grow(&mut self, settings: &Settings, bytes: u64) -> Result<()> {
         if bytes <= self.bytes {
             return Ok(());
         }
         let extra = bytes - self.bytes;
-        let limits = Limits::read(dir).map_err(anyhow::Error::msg)?;
+        let limits = settings.read().map_err(anyhow::Error::msg)?;
         self.used
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
-                let space = limits.clone().after_storing(current).space(dir)?;
+                let space = limits.clone().after_storing(current).space(&settings.dir)?;
                 (extra <= space).then(|| current.checked_add(extra))?
             })
             .map_err(|_| anyhow::anyhow!("not enough storage space"))?;
@@ -48,8 +48,10 @@ impl Reservation {
             .is_some_and(|n| n >= self.bytes)
     }
 
-    pub(super) fn fits_capture(&self, dir: &Path) -> bool {
-        Limits::read(dir).is_ok_and(|limits| limits.can_build(self.bytes) && self.fits(dir, limits))
+    pub(super) fn fits_capture(&self, settings: &Settings) -> bool {
+        settings.read().is_ok_and(|limits| {
+            limits.fits_in_memory(self.bytes) && self.fits(&settings.dir, limits)
+        })
     }
 
     pub(super) fn commit(mut self, written: u64) {

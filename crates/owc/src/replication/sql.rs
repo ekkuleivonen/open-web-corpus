@@ -25,7 +25,7 @@ use tokio::time::{Instant, timeout, timeout_at};
 use url::Url;
 
 use super::{
-    Limits, Replication, Reply, Session,
+    Replication, Reply, Session,
     protocol::{HANDSHAKE, MAX_METADATA, send},
 };
 use stats::Report;
@@ -393,10 +393,9 @@ impl Replication {
     }
 
     pub(super) fn worker_limits(&self) -> Result<QueryLimits> {
-        let contribution = Limits::read(&self.dir).map_err(anyhow::Error::msg)?;
-        ensure!(contribution.disk_bytes != Some(0));
+        let contribution = self.settings.read().map_err(anyhow::Error::msg)?;
         let contribution = contribution.after_storing(self.used());
-        ensure!(contribution.can_build(MIN_MEMORY));
+        ensure!(contribution.fits_in_memory(MIN_MEMORY));
         let mut limits = QueryLimits::of_this_machine().map_err(anyhow::Error::msg)?;
         limits.memory =
             limits.memory.min(contribution.memory_allowance() as usize) / stats::CAPACITY;

@@ -151,7 +151,7 @@ pub(crate) struct Discovery {
     router: Router,
     gossip: Gossip,
     contacts: Arc<tokio::sync::Mutex<Contacts>>,
-    initial_limits: Result<Limits, String>,
+    initial_limits: Limits,
 }
 
 fn next_refresh() -> Instant {
@@ -258,12 +258,14 @@ impl Discovery {
                 .map_err(|e| e.to_string())?,
         );
         admission.attach(&replication);
-        let limits = Limits::read(dir);
-        if let Err(error) = &limits {
-            eprintln!("owc: {error}; no contribution available");
+        let limits = replication.settings.read()?;
+        let capacity = contribution::Capacity::measure(dir);
+        capacity.check()?;
+        if limits.storage_offered(dir).is_none_or(|n| n == 0) {
+            return Err("cannot measure storage for the board".into());
         }
-        let own = replication.local_contribution(
-            &limits.clone().map(|l| l.after_storing(replication.used())),
+        let own = capacity.contribution(
+            &limits.clone().after_storing(replication.used()),
             contribution::country(&endpoint.addr()),
         );
         *replication.own_contribution.lock().unwrap() = own;
@@ -496,15 +498,15 @@ impl Discovery {
                     self.refresh_contacts(dir).await;
                     continue;
                 }
+                error = self.replication.settings.failed() => anyhow::bail!(error),
                 _ = self.replication.limits_changed.notified() => {
-                    let updated = Limits::read(dir);
+                    let updated = self.replication.settings.read().map_err(anyhow::Error::msg)?;
                     revised = updated != limits;
                     limits = updated;
                 }
                 _ = config.tick() => {
-                    let updated = Limits::read(dir);
+                    let updated = self.replication.settings.read().map_err(anyhow::Error::msg)?;
                     if updated == limits { continue; }
-                    if let Err(error) = &updated { eprintln!("owc: {error}; no contribution available"); }
                     revised = true;
                     limits = updated;
                 }
@@ -519,14 +521,10 @@ impl Discovery {
                 }
             }
             let mut own = self.replication.local_contribution(
-                &limits
-                    .clone()
-                    .map(|l| l.after_storing(self.replication.used())),
+                &limits.clone().after_storing(self.replication.used()),
                 country.clone(),
             );
-            if limits.is_ok() {
-                own.outbound_bytes_per_second = self.replication.resources().0;
-            }
+            own.outbound_bytes_per_second = self.replication.resources().0;
             self.replication.changed.notify_one();
             *self.replication.own_contribution.lock().unwrap() = own.clone();
             if revised {

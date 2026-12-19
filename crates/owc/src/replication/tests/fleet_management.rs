@@ -83,16 +83,31 @@ async fn non_neighbours_read_and_edit_the_selected_peer_only() -> Result<()> {
             .profile,
         profile
     );
-    let info = details(&laptop, &server, edit(Limit::At(0))).await;
+    let info = details(&laptop, &server, edit(Limit::At(1))).await;
     timeout(
         Duration::from_secs(1),
         server.service.limits_changed.notified(),
     )
     .await?;
     assert_eq!(info.stored_bytes, server.service.used());
-    assert_eq!(info.contribution.memory_bytes, Some(0));
+    assert_eq!(info.contribution.memory_bytes, Some(1));
     assert_eq!(info.limits.unwrap().disk_bytes, Some(17));
     let before = fs::read(&settings)?;
+    for (name, cpu_millicores, memory_bytes, disk_bytes) in [
+        ("CPU", Limit::At(0), Limit::Keep, Limit::Keep),
+        ("Memory", Limit::Keep, Limit::At(0), Limit::Keep),
+        ("Storage", Limit::Keep, Limit::Keep, Limit::At(0)),
+    ] {
+        let op = Operation::Edit {
+            cpu_millicores,
+            memory_bytes,
+            disk_bytes,
+        };
+        assert!(
+            matches!(laptop.service.manage(server.id(), op).await, Reply::Failed(error) if error.contains(name) && error.contains("greater than zero"))
+        );
+        assert_eq!(fs::read(&settings)?, before);
+    }
     assert!(matches!(
         desktop
             .service
@@ -104,7 +119,7 @@ async fn non_neighbours_read_and_edit_the_selected_peer_only() -> Result<()> {
     let server = server.restart(&net, &lookup).await;
     let info = details(&desktop, &server, Operation::Inspect).await;
     assert_eq!(info.profile, profile);
-    assert_eq!(info.limits.unwrap().memory_bytes, Some(0));
+    assert_eq!(info.limits.unwrap().memory_bytes, Some(1));
     let info = details(&desktop, &server, edit(Limit::Recommended)).await;
     assert_eq!(info.limits.unwrap().memory_bytes, None);
     assert_eq!(info.limits.unwrap().cpu_millicores, Some(1));
@@ -124,7 +139,7 @@ async fn network_membership_never_grants_private_reads_or_writes_and_removal_clo
     let server = laptop.in_fleet(&net, &lookup).await?;
     let alice = Peer::new(&net, &lookup).await;
     let stranger = Peer::new(&Network::new(None).unwrap(), &lookup).await;
-    let change = edit(Limit::At(0));
+    let change = edit(Limit::At(1));
     for other in [&alice, &stranger] {
         for op in [&Operation::Inspect, &change] {
             assert!(unchecked(other, &server, op).await.is_err());

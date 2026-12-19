@@ -17,7 +17,7 @@ const MAX_BYTES: usize = ROW * owc_crawl::CEILING as usize * 3 + 1;
 
 impl Replication {
     pub(super) async fn read_want(&self, site: String, name: String) -> Result<Reply> {
-        ensure!(self.may_share());
+        self.settings.read().map_err(anyhow::Error::msg)?;
         let writer = self.archive_writer()?;
         let found = blocking(move || writer.with_store(|s| s.wants(&site)))
             .await??
@@ -32,7 +32,7 @@ impl Replication {
         end: Option<i64>,
         max_bytes: usize,
     ) -> Result<Vec<u8>> {
-        ensure!(self.may_share());
+        self.settings.read().map_err(anyhow::Error::msg)?;
         let _slot = self.inspections.try_acquire()?;
         let pattern = Pattern::parse(&want.pattern)?;
         let site = want.site()?;
