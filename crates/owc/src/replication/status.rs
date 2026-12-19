@@ -32,6 +32,7 @@ impl Replication {
         let writer = self.archive_writer()?;
         let dir = self.dir.clone();
         let own = self.endpoint.id();
+        let incomplete = self.keep.recovery.incomplete(&want);
         let parts = writer
             .with_store(|s| s.parts())
             .into_iter()
@@ -42,7 +43,9 @@ impl Replication {
             .collect::<Vec<_>>();
         blocking(move || {
             let guard = writer.readers().enter();
-            let mut data = vec![u8::from(writer.readers().check_rows().is_err())];
+            let mut data = vec![u8::from(
+                incomplete || writer.readers().check_rows().is_err(),
+            )];
             for part in parts {
                 let Some(snapshot) = writer.with_store(|s| s.part_snapshot(&part))? else {
                     continue;

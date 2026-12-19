@@ -182,36 +182,61 @@ impl Want {
         Ok(handoffs)
     }
 
-    pub fn rebuild(
+    pub fn mark_kept(&mut self, addresses: impl IntoIterator<Item = Url>) -> Result<()> {
+        let mut db = self.frontier.db.lock().unwrap();
+        let tx = db.transaction()?;
+        let mut kept=tx.prepare("INSERT INTO interests(want,address,keep,done) VALUES(?,?,1,1) ON CONFLICT(want,address) DO UPDATE SET done=1")?;
+        for address in addresses {
+            kept.execute(params![self.id, address.as_str()])?;
+        }
+        drop(kept);
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn restart(&mut self, request: &CrawlRequest, flagged: bool) -> Result<Vec<Handoff>> {
+        let frontier = self.frontier.clone();
+        let db = frontier.db.lock().unwrap();
+        let start = normal_form(
+            &request
+                .from
+                .clone()
+                .unwrap_or_else(|| request.pattern.start()),
+        );
+        let kept = db.query_row(
+            "SELECT count(*) FROM interests WHERE want=? AND keep AND done=1",
+            [self.id],
+            |row| row.get::<_, u64>(0),
+        )?;
+        if kept >= request.limit {
+            self.capped = true;
+            self.left = 0;
+            db.execute("UPDATE interests SET done=1 WHERE want=?", [self.id])?;
+            return Ok(Vec::new());
+        }
+        let started = db.query_row(
+            "SELECT done FROM interests WHERE want=? AND address=?",
+            params![self.id, start.as_str()],
+            |row| row.get::<_, bool>(0),
+        )?;
+        let front = if started {
+            self.front.take().filter(|_| flagged)
+        } else {
+            None
+        };
+        self.left = request.limit - kept - u64::from(!started && request.pattern.matches(&start));
+        self.discover(&db, request, front, |_| Ok(()))
+    }
+
+    pub fn replay(
         &mut self,
         request: &CrawlRequest,
-        kept: std::collections::HashSet<Url>,
-        flagged: bool,
         links: Vec<(Url, Option<[u8; 32]>)>,
     ) -> Result<Vec<Handoff>> {
         let frontier = self.frontier.clone();
         let mut db = frontier.db.lock().unwrap();
         let tx = db.transaction()?;
-        let start = request
-            .from
-            .clone()
-            .unwrap_or_else(|| request.pattern.start());
-        let start = normal_form(&start);
-        let mut front = None;
-        if kept.contains(&start) {
-            front = self.front.take().filter(|_| flagged);
-        }
-        for address in kept {
-            tx.execute("INSERT INTO interests(want,address,keep,done) VALUES(?,?,1,1) ON CONFLICT(want,address) DO UPDATE SET done=1",params![self.id,address.as_str()])?;
-        }
-        let spent = tx.query_row(
-            "SELECT count(*) FROM interests WHERE want=? AND keep",
-            [self.id],
-            |row| row.get::<_, u64>(0),
-        )?;
-        self.left = request.limit.saturating_sub(spent);
-        self.capped = spent >= request.limit;
-        let handoffs = self.discover(&tx, request, front, |consider| {
+        let handoffs = self.discover(&tx, request, None, |consider| {
             for (linked, follows) in links {
                 consider(linked, follows.is_some(), false, follows)?;
             }

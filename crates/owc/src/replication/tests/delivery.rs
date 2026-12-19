@@ -1260,3 +1260,111 @@ async fn alone_after_a_restart_only_unfinished_wants_resume() -> Result<()> {
     };
     tokio::select! {_=a.service.run()=>unreachable!(),result=timeout(Duration::from_secs(15),work)=>result?}
 }
+
+#[tokio::test]
+async fn two_separate_dispatchers_resume_the_same_want_and_count_the_excess() -> Result<()> {
+    let network = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let server = TestServer::start().await;
+    let a = Peer::new(&network, &lookup).await;
+    let b = Peer::new(&network, &lookup).await;
+    let board = [a.id(), b.id()];
+    let a = with_board(a, &board[..1], &network, &lookup).await?;
+    let b = with_board(b, &board[1..], &network, &lookup).await?;
+    let (left, _rows) = writer(&a.service, None)?;
+    let (right, _tables) = writer(&b.service, None)?;
+    let pattern = Pattern::parse(&server.pattern("big.test/*"))?;
+    let want = owc_store::WantRecord::Start(owc_store::SavedWant {
+        name: "split".into(),
+        pattern: pattern.to_string(),
+        from: pattern.start().to_string(),
+        limit: 2,
+        began: 1,
+    });
+    for (peer, store) in [(&a, &left), (&b, &right)] {
+        peer.service
+            .enable_crawling(Arc::new(server.fetcher()), Default::default());
+        store.with_store(|s| s.save_want(&want))?;
+    }
+    let work = async {
+        for store in [&left, &right] {
+            loop {
+                if store.with_store(|s| s.wants("big.test"))?[0].1.is_some() {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+            assert_eq!(store.with_store(|s| s.verify())?, 2);
+        }
+        assert_eq!(server.log().await.len(), 4);
+        a.service.keep.refresh(offers(&board));
+        b.service.keep.refresh(offers(&board));
+        let answer = a.service.want_status("big.test/split").await?;
+        assert!(
+            answer.contains("limit reached, 4 pages, 2 over limit"),
+            "{answer}"
+        );
+        Ok::<_, anyhow::Error>(())
+    };
+    tokio::select! {_=a.service.run()=>unreachable!(),_=b.service.run()=>unreachable!(),result=timeout(Duration::from_secs(15),work)=>result?}
+}
+
+#[tokio::test]
+async fn takeover_waits_for_indexing_and_finds_a_link_only_in_an_older_capture() -> Result<()> {
+    let network = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let server = TestServer::start().await;
+    let peer = Peer::new(&network, &lookup).await;
+    let board = [peer.id()];
+    let peer = with_board(peer, &board, &network, &lookup).await?;
+    let program = parse_program::parse_program(Default::default());
+    let store = Arc::new(CrawlStore::new(
+        Store::open(&peer.service.dir)?,
+        program.clone(),
+        Readers::new(),
+    ));
+    peer.service.writer.set(Arc::downgrade(&store)).unwrap();
+    peer.service
+        .enable_crawling(Arc::new(server.fetcher()), Default::default());
+    let start = server.pattern("big.test/");
+    let saved = owc_store::SavedWant {
+        name: "older".into(),
+        from: start.clone(),
+        pattern: server.pattern("big.test/*"),
+        limit: 3,
+        began: 1,
+    };
+    store.with_store(|s| s.save_want(&owc_store::WantRecord::Start(saved)))?;
+    for (when, html) in [
+        (2, "<a href='/older'>Earlier</a>"),
+        (3, "<p>No links now</p>"),
+    ] {
+        let mut record = CaptureRecord::new(&start, when, "test");
+        record.http_status = Some(200);
+        record.format = Some("html".into());
+        let page = store
+            .with_store(|s| s.prepare(record, Some(html.as_bytes()), Some(html.as_bytes())))?;
+        store.with_store(|s| s.archive_group(&[page]))?;
+    }
+    let work = async {
+        while store.readers().last_entered() == 0 {
+            tokio::task::yield_now().await;
+        }
+        let status = peer.service.want_status("big.test/older").await?;
+        assert!(status.contains("2 awaiting indexing"), "{status}");
+        assert!(server.log().await.is_empty());
+        let rows = RowsBuilder::start(
+            peer.service.dir.clone(),
+            program,
+            store.readers().clone(),
+            |e| panic!("{e}"),
+        );
+        store.with_store(|s| s.tell_when_changed(rows.waker()));
+        ready(&peer.service, 3).await?;
+        let log = server.log().await;
+        assert_eq!(log.len(), 1);
+        assert_eq!(log[0]["target"], "/older");
+        Ok::<_, anyhow::Error>(())
+    };
+    tokio::select! {_=peer.service.run()=>unreachable!(),result=timeout(Duration::from_secs(15),work)=>result?}
+}

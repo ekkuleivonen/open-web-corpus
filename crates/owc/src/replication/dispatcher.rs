@@ -399,8 +399,8 @@ impl Replication {
                     };
                     let handoff = self.route_want(&child, Hop::Link(link.follows), progress);
                     let report = Box::pin(handoff).await.with_context(|| {
-                    format!("partial want: {captured} captured; could not confirm the handoff to {destination}")
-                })?;
+                        format!("partial want: {captured} captured; could not confirm the handoff to {destination}")
+                    })?;
                     captured += report.captured;
                 }
             }
@@ -424,9 +424,6 @@ impl Replication {
                 progress
                     .update(Update::Page(Box::new(page.capture)))
                     .await?;
-            }
-            if !pending.is_empty() {
-                continue;
             }
         }
         Ok(Report {

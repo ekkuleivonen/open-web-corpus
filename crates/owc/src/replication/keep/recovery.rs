@@ -7,6 +7,7 @@ use tokio::sync::Notify;
 pub(in crate::replication) struct Recovery {
     pub wake: Notify,
     pub asleep: Arc<Mutex<BTreeSet<EndpointId>>>,
+    incomplete: Mutex<BTreeSet<(String, i64)>>,
     collecting: Mutex<BTreeSet<(String, String)>>,
 }
 
@@ -19,6 +20,13 @@ impl Drop for Collecting<'_> {
 }
 
 impl Recovery {
+    pub(in crate::replication) fn incomplete(&self, want: &SavedWant) -> bool {
+        self.incomplete
+            .lock()
+            .unwrap()
+            .contains(&(want.name.clone(), want.began))
+    }
+
     pub(in crate::replication) fn enter(&self, site: &str, name: &str) -> Option<Collecting<'_>> {
         let key = (site.to_owned(), name.to_owned());
         self.collecting
@@ -71,12 +79,12 @@ impl Keep {
         let mut view = self.view.subscribe();
         let mut running = stream::FuturesUnordered::new();
         let mut watching = stream::FuturesUnordered::new();
-        let mut watched = BTreeSet::new();
+        let mut watched = BTreeMap::new();
         self.recovery.wake.notify_one();
         loop {
             tokio::select! {
                 Some(())=running.next()=>(),
-                Some(id)=watching.next()=>{
+                Some(Ok(id))=watching.next()=>{
                     watched.remove(&id);
                     self.recovery.asleep.lock().unwrap().insert(id);
                     self.recovery.wake.notify_one();
@@ -85,13 +93,20 @@ impl Keep {
                     self.recovery.wake.notify_one();
                 }
                 _=self.recovery.wake.notified()=>{
+                    if peer.endpoint.is_closed(){return;}
                     if peer.helper.get().is_none(){continue;}
                     let wants=match self.open_wants(peer).await {Ok(wants)=>wants,Err(e)=>{eprintln!("owc: reading saved wants: {e}");continue;}};
+                    let mut needed=BTreeSet::new();
                     for want in wants {
                         let Ok(site)=want.site() else {continue};
                         let Ok(first)=self.dispatcher(&site) else {continue};
                         if first!=own {
-                            if watched.insert(first) {watching.push(peer.watch_dispatcher(first));}
+                            needed.insert(first);
+                            watched.entry(first).or_insert_with(|| {
+                                let (connection,stop)=futures::future::abortable(peer.watch_dispatcher(first));
+                                watching.push(connection);
+                                stop
+                            });
                         } else if let Some(guard)=self.recovery.enter(&site,&want.name) {
                             running.push(async move {
                                 let _guard=guard;
@@ -99,6 +114,11 @@ impl Keep {
                             });
                         }
                     }
+                    watched.retain(|id,stop| {
+                        if needed.contains(id) {return true;}
+                        stop.abort();
+                        false
+                    });
                 }
             }
         }
@@ -128,11 +148,13 @@ impl Replication {
             from: Some(want.from.parse()?),
             limit: want.limit,
         };
+        let key = (want.name.clone(), want.began);
         let mut changes = writer.readers().changes();
         let part = owc_store::Part::whole_site(&site);
-        let guard = writer.readers().enter();
-        let (files, until) = loop {
+        let (files, until, guard) = loop {
+            let guard = writer.readers().enter();
             changes.borrow_and_update();
+            ensure!(!self.endpoint.is_closed(), "peer stopped");
             self.keep.may_write(&site, self.endpoint.id())?;
             writer.readers().check_rows().map_err(anyhow::Error::msg)?;
             let path = self.dir.clone();
@@ -151,56 +173,78 @@ impl Replication {
                 Ok(Some((read.ready_files(&pin, deadline)?, deadline)))
             })
             .await??;
-            if let Some(files) = ready {
-                break files;
+            if let Some((files, until)) = ready {
+                break (files, until, guard);
             }
+            drop(guard);
             changes.changed().await?;
         };
+        let mut queue = self.keep.frontier(&site)?.register(&request, true)?;
+        let limits = owc_query::QueryLimits::of_this_machine().map_err(anyhow::Error::msg)?;
         let sql = format!(
-            "SELECT c.url, c.capture_id, c.redirect_url, c.flagged, l.target_url, d.parse_error FROM captures c LEFT JOIN links l USING (capture_id) LEFT JOIN documents d USING (capture_id) WHERE c.observed_at >= to_timestamp_nanos({})",
+            "SELECT c.url, c.flagged, d.parse_error FROM captures c LEFT JOIN documents d USING (capture_id) WHERE c.observed_at >= to_timestamp_nanos({})",
             want.began
         );
-        let limits = owc_query::QueryLimits::of_this_machine().map_err(anyhow::Error::msg)?;
-        let mut rows = owc_query::ask_snapshot(vec![files], &sql, limits, until.into(), guard)
-            .await
-            .map_err(anyhow::Error::msg)?;
-        let mut kept = std::collections::HashSet::new();
-        let mut links = Vec::new();
+        let mut rows = owc_query::ask_snapshot(
+            vec![files.clone()],
+            &sql,
+            limits,
+            until.into(),
+            guard.clone(),
+        )
+        .await
+        .map_err(anyhow::Error::msg)?;
         let mut flagged = false;
+        use owc_query::Value::*;
         while let Some(batch) = rows.next_rows().await {
+            let mut kept = Vec::new();
             for row in batch.map_err(anyhow::Error::msg)? {
-                use owc_query::Value::*;
-                let [
-                    Text(address),
-                    Text(id),
-                    redirect,
-                    Boolean(failed),
-                    link,
-                    problem,
-                ] = row.as_slice()
-                else {
+                let [Text(address), Boolean(failed), problem] = row.as_slice() else {
                     anyhow::bail!("incomplete capture rows")
                 };
                 let url = address.parse()?;
                 if !request.pattern.matches(&url) {
                     continue;
                 }
-                ensure!(matches!(problem, Null), "incomplete links for {address}");
+                if !matches!(problem, Null) {
+                    self.keep.recovery.incomplete.lock().unwrap().insert(key);
+                    anyhow::bail!("incomplete links for {address}");
+                }
                 if Some(&url) == request.from.as_ref() {
                     flagged |= *failed;
                 }
-                kept.insert(url);
+                kept.push(url);
+            }
+            queue.mark_kept(kept)?;
+        }
+        drop(rows);
+        self.keep.recovery.incomplete.lock().unwrap().remove(&key);
+        let mut handoffs = queue.restart(&request, flagged)?;
+        let sql = format!(
+            "SELECT c.url, c.capture_id, c.redirect_url, l.target_url FROM captures c LEFT JOIN links l USING (capture_id) WHERE c.observed_at >= to_timestamp_nanos({}) ORDER BY c.observed_at, c.capture_id, l.node_index",
+            want.began
+        );
+        let mut rows = owc_query::ask_snapshot(vec![files], &sql, limits, until.into(), guard)
+            .await
+            .map_err(anyhow::Error::msg)?;
+        while let Some(batch) = rows.next_rows().await {
+            let mut links = Vec::new();
+            for row in batch.map_err(anyhow::Error::msg)? {
+                let [Text(address), Text(id), redirect, link] = row.as_slice() else {
+                    anyhow::bail!("incomplete link rows")
+                };
+                if !request.pattern.matches(&address.parse()?) {
+                    continue;
+                }
                 if let Text(target) = redirect {
-                    let mut follows = [0; 32];
-                    for (byte, pair) in follows.iter_mut().zip(id.as_bytes().as_chunks::<2>().0) {
-                        *byte = u8::from_str_radix(std::str::from_utf8(pair)?, 16)?;
-                    }
+                    let follows = *id.parse::<iroh_blobs::Hash>()?.as_bytes();
                     links.push((target.parse()?, Some(follows)));
                 }
                 if let Text(target) = link {
                     links.push((target.parse()?, None));
                 }
             }
+            handoffs.extend(queue.replay(&request, links)?);
         }
         drop(rows);
         if writer
@@ -210,9 +254,8 @@ impl Replication {
         {
             return Ok(());
         }
+        ensure!(!self.endpoint.is_closed(), "peer stopped");
         self.keep.may_write(&site, self.endpoint.id())?;
-        let mut queue = self.keep.frontier(&site)?.register(&request, true)?;
-        let handoffs = queue.rebuild(&request, kept, flagged, links)?;
         self.helper
             .get()
             .context("fetcher not running")?
