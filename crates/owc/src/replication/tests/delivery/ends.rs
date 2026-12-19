@@ -190,6 +190,9 @@ async fn ahead(n: i64) -> Result<()> {
         p.service.keep.refresh(offers(&[b.id(), c.id()]));
     }
     counted(&c, &long, 9).await?;
+    set_contribution(&b.service, c.id(), 1);
+    set_contribution(&c.service, b.id(), 1);
+    b.service.compare_board(c.id()).await?;
     b.service.seal_followed_due().await?;
     assert_eq!(
         short.with_store(|s| s.sealed_archives(SITE))?,
@@ -443,5 +446,112 @@ async fn empty_takeover_discards_only_the_returning_writers_file() -> Result<()>
         assert_ne!(files[0].id, old.id);
         assert_eq!(files[0].hash, old.hash);
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_disconnected_returning_follower_does_not_take_over() -> Result<()> {
+    returning_follower(Return::Disconnected).await
+}
+
+#[tokio::test]
+async fn a_partitioned_follower_cannot_shorten_a_confirmed_archive() -> Result<()> {
+    returning_follower(Return::Partitioned).await
+}
+
+#[tokio::test]
+async fn a_returning_follower_with_only_its_own_report_does_not_take_over() -> Result<()> {
+    returning_follower(Return::Starting).await
+}
+
+enum Return {
+    Starting,
+    Disconnected,
+    Partitioned,
+}
+
+async fn returning_follower(state: Return) -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    let c = Peer::new(&net, &lookup).await;
+    let board = [a.id(), b.id(), c.id()];
+    for p in [&a, &b, &c] {
+        p.service.keep.refresh(offers(&board));
+    }
+    let (b, c) = if a.service.keep.holders(SITE)[1] == b.id() {
+        (b, c)
+    } else {
+        (c, b)
+    };
+    let source = a.attach()?;
+    let middle = b.attach()?;
+    let last = c.attach()?;
+    let prefix = append(&source, 1)?;
+    copy_open(&source, &last)?;
+    drop(last);
+    c.router.shutdown().await?;
+    let full = append(&source, 2)?;
+    source.with_store(|s| s.seal())?;
+    let mut receipts = a.service.keep.receipts(SITE);
+    b.service.follow(SITE, a.id(), false).await?;
+    drop(
+        timeout(
+            Duration::from_secs(5),
+            receipts.wait_for(|r| r.get(&b.id()) == Some(&full)),
+        )
+        .await??,
+    );
+    let isolated = MemoryLookup::new();
+    let c = with_board(c, &board, &net, &isolated).await?;
+    let (last, _builder) = writer_with_policy(
+        &c.service,
+        None,
+        owc_store::ArchivePolicy {
+            max_age: Duration::ZERO,
+            ..Default::default()
+        },
+    )?;
+    assert_eq!(
+        last.with_store(|s| s.followed_due()),
+        [(SITE.to_owned(), prefix)]
+    );
+    if matches!(state, Return::Starting) {
+        c.service.post_for_test();
+        assert_eq!(c.service.keep.holders(SITE), [c.id()]);
+    }
+    if matches!(state, Return::Partitioned) {
+        last.with_store(|s| s.seal_site(SITE))?;
+    } else {
+        c.service.seal_followed_due().await?;
+        assert!(!last.with_store(|s| s.took_over(prefix))?);
+    }
+    c.service.keep.refresh(offers(&board));
+    lookup.add_endpoint_info(c.service.endpoint.addr());
+    let (a, source) = if matches!(state, Return::Partitioned) {
+        assert!(!a.service.follow(SITE, c.id(), false).await?);
+        assert_eq!(source.with_store(|s| s.sealed_archives(SITE))?, [full]);
+        drop(source);
+        let a = with_board(a, &board, &net, &lookup).await?;
+        let source = a.attach()?;
+        (a, source)
+    } else {
+        (a, source)
+    };
+    for p in [&a, &b] {
+        isolated.add_endpoint_info(p.service.endpoint.addr());
+    }
+    c.service.follow(SITE, a.id(), false).await?;
+    assert_eq!(source.with_store(|s| s.sealed_archives(SITE))?, [full]);
+    c.service.follow(SITE, b.id(), false).await?;
+    for store in [&source, &middle] {
+        assert_eq!(store.with_store(|s| s.sealed_archives(SITE))?, [full]);
+    }
+    assert!(
+        last.with_store(|s| s.sealed_archives(SITE))?
+            .iter()
+            .any(|f| f.hash == full.hash)
+    );
     Ok(())
 }

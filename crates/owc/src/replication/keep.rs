@@ -264,21 +264,6 @@ impl Keep {
             .subscribe()
     }
 
-    fn saved(&self, site: &str, own: EndpointId, holder: EndpointId, file: ArchiveFile) {
-        let board = self.view.borrow();
-        if downstream(&holders(&board, site), own, holder) {
-            self.pieces
-                .lock()
-                .unwrap()
-                .entry(site.into())
-                .or_default()
-                .receipts
-                .send_modify(|receipts| {
-                    receipts.insert(holder, file);
-                });
-        }
-    }
-
     pub(super) fn written(&self, site: &str) {
         self.announcements.committed(site, true);
     }
@@ -829,9 +814,9 @@ impl Replication {
                 && remote.end < local.end
                 && !known.contains(&segment(local).hash)
             {
-                self.take_seal(&site, conn.remote_id(), local, remote)
+                replaced |= self
+                    .take_seal(&site, conn.remote_id(), local, remote)
                     .await?;
-                replaced = true;
             }
         }
         if replaced {
@@ -887,7 +872,7 @@ impl Replication {
             let mut ack = [0; 48];
             timeout(TRANSFER, stream.read_exact(&mut ack)).await??;
             ensure!(ack == header[1..]);
-            keep.saved(&site, self.endpoint.id(), conn.remote_id(), file);
+            self.saved(&site, conn.remote_id(), file).await?;
             known.insert(segment(file).hash);
         }
         let mut end = [3; 49];
@@ -959,7 +944,9 @@ impl Replication {
                     .or_else(|| sealed.iter().find(|f| f.id == file.id).copied())
                     .context("missing longer archive")?;
                 ensure!(old.end > file.end);
-                self.take_seal(site, writer, old, file).await?;
+                if !self.take_seal(site, writer, old, file).await? {
+                    return Ok(false);
+                }
                 if previous.is_some() {
                     open = None;
                 }

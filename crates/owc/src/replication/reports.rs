@@ -491,7 +491,7 @@ impl Replication {
         ))
     }
 
-    async fn compare_board(self: &Arc<Self>, peer: EndpointId) -> Result<bool> {
+    pub(super) async fn compare_board(self: &Arc<Self>, peer: EndpointId) -> Result<bool> {
         let known = self.neighbours.lock().unwrap().contribution_digest(peer);
         let Reply::BoardDigest(digest, missing) = self
             .ask_bounded(

@@ -484,7 +484,7 @@ impl Replication {
             match exchange(turns, Frame::Position(site.into(), file.id), Vec::new()).await? {
                 Reply::Ready(open) => prefix = open,
                 Reply::Saved(saved) if saved == file && sealed => {
-                    self.keep.saved(site, self.endpoint.id(), id, file);
+                    self.saved(site, id, file).await?;
                     return Ok(true);
                 }
                 Reply::Saved(saved) if saved.id == file.id && !sealed => {
@@ -523,7 +523,7 @@ impl Replication {
             }
             if offset == file.end {
                 ensure!(matches!(reply, Reply::Saved(saved) if saved == file));
-                self.keep.saved(site, self.endpoint.id(), id, file);
+                self.saved(site, id, file).await?;
                 return Ok(true);
             }
             ensure!(matches!(reply, Reply::More));
@@ -633,17 +633,20 @@ impl Replication {
                     s.open_archive(&site) == previous && (s.following(&site) || file.is_some())
                 }))
         {
-            self.take_seal(
-                &site,
-                id,
-                old,
-                ArchiveFile {
-                    id: old.id,
-                    end: 0,
-                    hash: *blake3::hash(&[]).as_bytes(),
-                },
-            )
-            .await?;
+            ensure!(
+                self.take_seal(
+                    &site,
+                    id,
+                    old,
+                    ArchiveFile {
+                        id: old.id,
+                        end: 0,
+                        hash: *blake3::hash(&[]).as_bytes(),
+                    },
+                )
+                .await?,
+                "cannot discard confirmed captures"
+            );
         }
         if previous.is_some_and(|f| Some(f.id) != file) {
             let writer = self.archive_writer()?;

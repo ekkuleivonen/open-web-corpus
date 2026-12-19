@@ -89,6 +89,7 @@ pub(super) fn finish(root: &Path) -> io::Result<()> {
             remove(&sealed(root, old.id, old.hash.into()))?;
         }
         remove(&writer::written(root, old.id))?;
+        remove(&writer::receipts(root, old.id))?;
         if let Some(file) = prefix {
             mark(root, file.id, &file.hash)?;
         } else {
@@ -260,6 +261,47 @@ impl Change {
 }
 
 impl Store {
+    fn receipts(&self, id: u64) -> io::Result<BTreeMap<[u8; 32], u64>> {
+        let path = writer::receipts(&self.dir, id);
+        if !path.try_exists()? {
+            return Ok(BTreeMap::new());
+        }
+        minicbor::decode(&crate::parsed::checked(&path)?).map_err(io::Error::other)
+    }
+
+    pub fn record_receipt(
+        &mut self,
+        site: &str,
+        file: ArchiveFile,
+        holder: EndpointId,
+    ) -> io::Result<()> {
+        if !self.written_here(site, file.id)? {
+            return Ok(());
+        }
+        let mut receipts = self.receipts(file.id)?;
+        let end = receipts.entry(*holder.as_bytes()).or_default();
+        if *end >= file.end {
+            return Ok(());
+        }
+        *end = file.end;
+        let path = writer::receipts(&self.dir, file.id);
+        let dir = path.parent().unwrap();
+        make_dirs(dir)?;
+        let tmp = dir.join("receipts.tmp");
+        crate::parsed::write(&tmp, receipts)?;
+        fs::rename(tmp, &path)?;
+        sync_dir(dir)
+    }
+
+    pub fn confirmed_past(&self, file: ArchiveFile, holders: &[EndpointId]) -> io::Result<bool> {
+        let receipts = self.receipts(file.id)?;
+        Ok(holders.iter().any(|id| {
+            receipts
+                .get(id.as_bytes())
+                .is_some_and(|&end| end > file.end)
+        }))
+    }
+
     pub fn written_here(&self, site: &str, id: u64) -> io::Result<bool> {
         if self.open_archive(site).is_some_and(|f| f.id == id) {
             Ok(!self.following(site))

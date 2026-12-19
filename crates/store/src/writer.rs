@@ -112,6 +112,10 @@ pub(crate) fn takeover(root: &Path, id: u64) -> PathBuf {
     root.join("locations").join(format!("takeover-{id}"))
 }
 
+pub(crate) fn receipts(root: &Path, id: u64) -> PathBuf {
+    root.join("locations").join(format!("receipts-{id}"))
+}
+
 pub(crate) fn written(root: &Path, id: u64) -> PathBuf {
     root.join("locations").join(format!("written-{id}"))
 }

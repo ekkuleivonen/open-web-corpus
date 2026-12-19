@@ -9,9 +9,12 @@ impl Replication {
             .map(Ok)
             .try_for_each_concurrent(8, |(site, file)| async move {
                 let ranks = self.keep.holders(&site);
-                let mut takeover =
-                    ranks.contains(&self.endpoint.id()) && !self.network_view().catching_up;
-                for id in ranks {
+                let ready = || {
+                    let view = self.network_view();
+                    view.neighbours && !view.catching_up
+                };
+                let mut takeover = ranks.contains(&self.endpoint.id()) && ready();
+                for &id in &ranks {
                     if id == self.endpoint.id() {
                         break;
                     }
@@ -20,12 +23,15 @@ impl Replication {
                         break;
                     }
                 }
+                let takeover = takeover && ready();
+                let board = self.keep.view.subscribe();
                 let store = self.archive_writer().map_err(io::Error::other)?;
                 let announcements = self.keep.announcements.clone();
                 blocking(move || {
+                    let current = board.borrow();
                     store.with_store(|s| {
                         if s.open_archive(&site) == Some(file) && s.following(&site) {
-                            if takeover {
+                            if takeover && holders(&current, &site) == ranks {
                                 s.seal_site(&site)?;
                             } else {
                                 s.seal_followed(&site, file)?;
@@ -41,13 +47,46 @@ impl Replication {
             .await
     }
 
+    pub(super) async fn saved(
+        &self,
+        site: &str,
+        holder: EndpointId,
+        file: ArchiveFile,
+    ) -> Result<()> {
+        let own = self.endpoint.id();
+        let view = self.keep.view.subscribe();
+        let store = self.archive_writer()?;
+        let name = site.to_owned();
+        let receipts = self
+            .keep
+            .pieces
+            .lock()
+            .unwrap()
+            .entry(name.clone())
+            .or_default()
+            .receipts
+            .clone();
+        blocking(move || {
+            let board = view.borrow();
+            if downstream(&holders(&board, &name), own, holder) {
+                store.with_store(|s| s.record_receipt(&name, file, holder))?;
+                receipts.send_modify(|r| {
+                    r.insert(holder, file);
+                });
+            }
+            Ok::<_, io::Error>(())
+        })
+        .await??;
+        Ok(())
+    }
+
     pub(super) async fn take_seal(
         &self,
         site: &str,
         peer: EndpointId,
         old: ArchiveFile,
         file: ArchiveFile,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         ensure!(old.id == file.id && old.end <= MAX_FILE && file.end <= old.end);
         let store = self.archive_writer()?;
         let view = self.keep.view.subscribe();
@@ -76,15 +115,22 @@ impl Replication {
                         .into_iter()
                         .find(|f| f.id == file.id));
                     if current == Some(file) && s.open_archive(&name) != current {
-                        return Ok(Ok(0));
+                        return Ok(Some(Ok(0)));
                     }
                     ensure!(current == Some(old));
-                    ensure!(downstream(&ranks, peer, own) || s.written_here(&name, file.id)?);
-                    Ok(s.take_seal(&name, file))
+                    if s.written_here(&name, file.id)? {
+                        if s.confirmed_past(file, &ranks)? {
+                            return Ok(None);
+                        }
+                    } else if !downstream(&ranks, peer, own) {
+                        return Ok(None);
+                    }
+                    Ok(Some(s.take_seal(&name, file)))
                 })?;
                 match result {
-                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => continue,
-                    result => {
+                    None => return Ok(false),
+                    Some(Err(e)) if e.kind() == io::ErrorKind::WouldBlock => continue,
+                    Some(result) => {
                         let freed = result?;
                         used.update(
                             super::super::Ordering::Relaxed,
@@ -92,12 +138,11 @@ impl Replication {
                             |n| n.saturating_sub(freed),
                         );
                         announcements.committed(&name, false);
-                        return Ok::<_, anyhow::Error>(());
+                        return Ok::<_, anyhow::Error>(true);
                     }
                 }
             }
         })
-        .await??;
-        Ok(())
+        .await?
     }
 }

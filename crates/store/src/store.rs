@@ -345,6 +345,7 @@ fn finish_retirement(dir: &Path) -> io::Result<()> {
             file.path,
             crate::writer::manifest(dir, file.id),
             crate::writer::written(dir, file.id),
+            crate::writer::receipts(dir, file.id),
             crate::writer::takeover(dir, file.id),
             file.location,
         ] {
