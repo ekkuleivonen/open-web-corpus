@@ -1,5 +1,5 @@
 use super::{
-    Replication, Reply, Request,
+    Replication, Request,
     protocol::{self, FrontierRequest, HANDSHAKE, MAX_METADATA, Place},
 };
 use anyhow::{Context, Result, ensure};
@@ -99,59 +99,6 @@ fn start(request: &CrawlRequest) -> Result<String> {
 }
 
 impl Replication {
-    pub(super) async fn read_want(&self, site: String, name: String) -> Result<Reply> {
-        ensure!(self.may_share());
-        let writer = self.archive_writer()?;
-        let found = protocol::blocking(move || writer.with_store(|s| s.wants(&site)))
-            .await??
-            .into_iter()
-            .find(|want| want.name == name);
-        Ok(found.map_or(Reply::Missing, Reply::Want))
-    }
-
-    pub(crate) async fn want_status(&self, key: &str) -> Result<String> {
-        let (site, name) = key.split_once('/').context("use the printed SITE/NAME")?;
-        ensure!(
-            !site.is_empty() && !name.is_empty(),
-            "use the printed SITE/NAME"
-        );
-        let holders = self.keep.holders(site);
-        let mut replies = holders
-            .iter()
-            .map(|&id| async move {
-                if id == self.endpoint.id() {
-                    self.read_want(site.into(), name.into()).await
-                } else {
-                    self.ask(
-                        self.address(id).await,
-                        Request::FindWant(site.into(), name.into()),
-                    )
-                    .await
-                }
-            })
-            .collect::<FuturesUnordered<_>>();
-        let mut wants = Vec::new();
-        while let Some(result) = replies.next().await {
-            if let Ok(Reply::Want(want)) = result
-                && want.name == name
-                && want.site().ok().as_deref() == Some(site)
-            {
-                wants.push(want);
-            }
-        }
-        let Some(want) = wants.first() else {
-            return Ok(format!("want {key}: progress unknown"));
-        };
-        Ok(format!(
-            "want {key}: {} from {}, limit {}; saved on {} of {} holders",
-            want.pattern,
-            want.from,
-            want.limit,
-            wants.iter().filter(|w| *w == want).count(),
-            holders.len()
-        ))
-    }
-
     pub(super) async fn register(
         &self,
         request: &CrawlRequest,
@@ -320,7 +267,10 @@ impl Replication {
                 .try_into()?,
         };
         let mut receipts = self.keep.receipts(&site);
-        let file = self.keep.save_record(self, saved).await?;
+        let file = self
+            .keep
+            .save_record(self, owc_store::WantRecord::Start(saved.clone()))
+            .await?;
         let receipt = |copies| Update::Saved {
             name: format!("{site}/{name}"),
             copies,
@@ -349,7 +299,12 @@ impl Replication {
                         }
                     }
                 }
-                result=&mut collect=>return result,
+                result=&mut collect=>{
+                    let report=result?;
+                    let note=owc_store::EndNote {site:site.clone(),name:name.clone(),began:saved.began,ended:std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos().try_into()?,capped:report.ending==Ending::Capped};
+                    if let Some(file)=self.keep.save_record(self,owc_store::WantRecord::End(note)).await? {self.keep.written(&site,file.id);}
+                    return Ok(report);
+                }
             }
         }
     }

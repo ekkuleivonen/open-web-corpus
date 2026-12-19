@@ -1030,7 +1030,7 @@ async fn losing_the_reply_does_not_stop_or_repeat_a_saved_want() -> Result<()> {
                             assert_eq!(name,key);
                             assert_eq!((copies,holders,local),(n,2,false));
                             let store=if n==1 {&source} else {&copy};
-                            assert_eq!(store.with_store(|s|s.wants("big.test"))?[0].name,"news");
+                            assert_eq!(store.with_store(|s|s.wants("big.test"))?[0].0.name,"news");
                             break;
                         }
                     }
@@ -1044,10 +1044,95 @@ async fn losing_the_reply_does_not_stop_or_repeat_a_saved_want() -> Result<()> {
             b.service.register(&request, tx).await?.ending,
             owc_crawl::Ending::Existing
         );
-        assert!(b.service.want_status(key).await?.contains("2 of 2"));
+        assert!(b.service.want_status(key).await?.contains("2 pages"));
         assert_eq!(server.log().await.len(), 2);
         assert_eq!(copy.with_store(|s| s.wants("big.test"))?.len(), 1);
         Ok::<_, anyhow::Error>(())
     };
     tokio::select! {_=a.service.run()=>unreachable!(),_=b.service.run()=>unreachable!(),result=timeout(Duration::from_secs(15),work)=>result?}
+}
+
+#[tokio::test]
+async fn status_uses_the_later_end_and_counts_each_capture_once() -> Result<()> {
+    use owc_store::{EndNote, SavedWant, WantRecord};
+    let network = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&network, &lookup).await;
+    let b = Peer::new(&network, &lookup).await;
+    let board = [a.id(), b.id()];
+    let a = with_board(a, &board, &network, &lookup).await?;
+    let b = with_board(b, &board, &network, &lookup).await?;
+    let left = a.attach()?;
+    let right = b.attach()?;
+    let key = "example.com/news";
+    let want = SavedWant {
+        name: "news".into(),
+        pattern: "https://example.com/*".into(),
+        from: TERMS.into(),
+        limit: 2,
+        began: 10,
+    };
+    for store in [&left, &right] {
+        store.with_store(|s| s.save_want(&WantRecord::Start(want.clone())))?;
+    }
+    assert!(
+        a.service
+            .want_status(key)
+            .await?
+            .contains("still collecting")
+    );
+    let empty = SavedWant {
+        name: "empty".into(),
+        pattern: "https://example.com/missing".into(),
+        ..want.clone()
+    };
+    left.with_store(|s| s.save_want(&WantRecord::Start(empty.clone())))?;
+    left.with_store(|s| {
+        s.save_want(&WantRecord::End(EndNote {
+            site: "example.com".into(),
+            name: empty.name,
+            began: empty.began,
+            ended: 12,
+            capped: false,
+        }))
+    })?;
+    assert!(
+        a.service
+            .want_status("example.com/empty")
+            .await?
+            .contains("finished, 0 pages")
+    );
+    let common = prepare_capture(&left, TERMS, 11);
+    for (store, ended, capped) in [(&left, 15, false), (&right, 20, true)] {
+        let captures = [
+            prepare_capture(store, TERMS, 9),
+            common.clone(),
+            prepare_capture(store, TERMS, ended - 1),
+            prepare_capture(store, TERMS, 21),
+        ];
+        store.with_store(|s| s.archive_group(&captures))?;
+        store.with_store(|s| {
+            s.save_want(&WantRecord::End(EndNote {
+                site: "example.com".into(),
+                name: want.name.clone(),
+                began: want.began,
+                ended,
+                capped,
+            }))
+        })?;
+    }
+    let answer = a.service.want_status(key).await?;
+    assert_eq!(
+        answer,
+        "want example.com/news: limit reached, 3 pages, 1 over limit, 3 awaiting indexing; captures on 1 of 2 holders"
+    );
+    b.router.shutdown().await?;
+    let answer = a.service.want_status(key).await?;
+    assert!(answer.contains("finished, 2 pages"), "{answer}");
+    a.service.keep.refresh(offers(&[b.id()]));
+    assert_eq!(
+        a.service.want_status(key).await?,
+        "want example.com/news: progress unknown"
+    );
+    Ok(())
 }

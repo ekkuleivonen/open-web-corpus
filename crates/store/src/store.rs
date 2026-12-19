@@ -773,7 +773,31 @@ impl Store {
         Ok((dir, file))
     }
 
-    pub fn wants(&self, site: &str) -> io::Result<Vec<crate::SavedWant>> {
+    pub fn wants(&self, site: &str) -> io::Result<Vec<(crate::SavedWant, Option<crate::EndNote>)>> {
+        let mut starts = BTreeMap::new();
+        let mut ends = BTreeMap::new();
+        for record in self.want_records(site)? {
+            match record {
+                crate::WantRecord::Start(want) => {
+                    starts.insert((want.name.clone(), want.began), want);
+                }
+                crate::WantRecord::End(note) => {
+                    let entry = ends
+                        .entry((note.name.clone(), note.began))
+                        .or_insert_with(|| note.clone());
+                    if (note.ended, note.capped) > (entry.ended, entry.capped) {
+                        *entry = note;
+                    }
+                }
+            }
+        }
+        Ok(starts
+            .into_iter()
+            .map(|(key, want)| (want, ends.remove(&key)))
+            .collect())
+    }
+
+    fn want_records(&self, site: &str) -> io::Result<Vec<crate::WantRecord>> {
         let mut wants = Vec::new();
         let mut read = |path: PathBuf, offsets: &[u64]| -> io::Result<()> {
             if offsets.is_empty() {
@@ -782,7 +806,7 @@ impl Store {
             let mut file = io::BufReader::new(File::open(path)?);
             for &offset in offsets {
                 file.seek(io::SeekFrom::Start(offset))?;
-                let want = crate::SavedWant::read(&mut file)?;
+                let want = crate::WantRecord::read(&mut file)?;
                 if want.site()? != site {
                     return Err(corrupt("wrong site for want".into()));
                 }
@@ -808,7 +832,7 @@ impl Store {
         Ok(wants)
     }
 
-    pub fn save_want(&mut self, want: &crate::SavedWant) -> io::Result<crate::ArchiveFile> {
+    pub fn save_want(&mut self, want: &crate::WantRecord) -> io::Result<crate::ArchiveFile> {
         let site = want.site()?;
         self.check_writer(&site, None)?;
         self.append_want(&site, None, &want.encode()?)
@@ -1642,10 +1666,10 @@ fn a_want_survives_following_and_sealing_without_becoming_a_capture() -> io::Res
         began: 42,
     };
     let mut writer = Store::open(a.path())?;
-    let file = writer.save_want(&want)?;
+    let file = writer.save_want(&crate::WantRecord::Start(want.clone()))?;
     drop(writer);
     let mut writer = Store::open(a.path())?;
-    assert_eq!(writer.wants(site)?, std::slice::from_ref(&want));
+    assert_eq!(writer.wants(site)?, [(want.clone(), None)]);
     let mut holder = Store::open(b.path())?;
     let bytes = fs::read(crate::writer::opened(a.path(), file.id))?;
     assert!(holder.follow("example.org", file, 0, &bytes).is_err());
@@ -1657,10 +1681,10 @@ fn a_want_survives_following_and_sealing_without_becoming_a_capture() -> io::Res
         None,
     )?;
     writer.archive(&part, &capture)?;
-    writer.save_want(&crate::SavedWant {
+    writer.save_want(&crate::WantRecord::Start(crate::SavedWant {
         name: "more".into(),
         ..want.clone()
-    })?;
+    }))?;
     let next = writer.open_archive(site).unwrap();
     let bytes = fs::read(crate::writer::opened(a.path(), file.id))?;
     holder.follow(site, next, file.end, &bytes[file.end as usize..])?;

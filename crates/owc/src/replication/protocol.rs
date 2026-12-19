@@ -44,6 +44,7 @@ pub(super) enum Session {
     End(String, u64, u64, bool),
     Follow(String, Option<Follow>, super::Hash, Option<(u64, u64)>),
     Requests,
+    Progress(owc_store::SavedWant, Option<i64>),
     SqlV2(super::sql::Job),
 }
 
@@ -64,7 +65,7 @@ pub(super) enum Request {
 
 #[derive(Serialize, Deserialize)]
 pub(super) enum Reply {
-    Want(owc_store::SavedWant),
+    Want(owc_store::SavedWant, Option<owc_store::EndNote>),
     Available(usize, Vec<String>),
     Length(u64),
     Answering(super::sql::Progress),
@@ -662,6 +663,7 @@ impl Replication {
                 self.serve_follow(conn, tx, site, offered, known, offset)
                     .await
             }
+            Session::Progress(want, end) => self.serve_progress(tx, want, end).await,
             Session::Requests => self.serve_requests(conn, tx).await,
             Session::SqlV2(job) => self.serve_sql(conn, tx, job, size).await,
         }
