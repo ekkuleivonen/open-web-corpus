@@ -38,7 +38,7 @@ pub(super) enum Session {
     End(String, u64, u64, bool),
     #[serde(skip)]
     Feed,
-    Follow(String, super::Hash, Option<(u64, u64)>),
+    Follow(String, super::Hash, Option<owc_store::ArchiveFile>),
     Requests,
     Progress(owc_store::SavedWant, Option<i64>),
     SqlV2(super::sql::Job),
@@ -689,8 +689,8 @@ impl Replication {
                 self.serve_end(conn, tx, site, id, offset, decide).await
             }
             Session::Feed => self.accept_feed(conn, tx, rx).await,
-            Session::Follow(site, known, offset) => {
-                self.serve_follow(conn, tx, site, known, offset).await
+            Session::Follow(site, known, prefix) => {
+                self.serve_follow(conn, tx, site, known, prefix).await
             }
             Session::Progress(want, end) => self.serve_progress(tx, want, end).await,
             Session::Requests => self.serve_requests(conn, tx).await,

@@ -42,10 +42,8 @@ struct Cursor {
 
 impl Drop for Feed {
     fn drop(&mut self) {
-        for (site, state) in &self.sites.get_mut().unwrap().attached {
-            if !matches!(state, State::Idle) {
-                self.announcements.announce(site, true, Some(self.id));
-            }
+        for site in self.sites.get_mut().unwrap().attached.keys() {
+            self.announcements.announce(site, true, Some(self.id));
         }
     }
 }
@@ -124,6 +122,7 @@ impl Keep {
 #[derive(Serialize, Deserialize)]
 enum Frame {
     Site(String, Option<u64>, Hash),
+    Position(String, u64),
     Data(String, ArchiveFile, u64, bool),
     Reply(Reply),
 }
@@ -231,6 +230,7 @@ impl Replication {
                     Frame::Site(site, file, hash) => {
                         self.attach_site(id, site, file, Some(hash)).await
                     }
+                    Frame::Position(site, file) => self.position(id, site, file).await,
                     Frame::Data(site, file, offset, sealed) => {
                         ensure!(
                             offset <= file.end
@@ -239,6 +239,10 @@ impl Replication {
                         );
                         let mut bytes = vec![0; CHUNK.min((file.end - offset) as usize)];
                         rx.read_exact(&mut bytes).await?;
+                        #[cfg(test)]
+                        self.keep
+                            .received
+                            .fetch_add(bytes.len() as u64, Ordering::Relaxed);
                         let result = self
                             .receive_chunk(
                                 id,
@@ -252,6 +256,14 @@ impl Replication {
                                 &mut partial,
                             )
                             .await;
+                        #[cfg(test)]
+                        if matches!(result, Ok(Reply::More))
+                            && let Some(done) = self.keep.break_after_chunk.lock().unwrap().take()
+                        {
+                            conn.close(0u32.into(), b"interrupted");
+                            let _ = done.send(());
+                            return Ok(());
+                        }
                         if result.is_err() {
                             partial.remove(&site);
                         }
@@ -387,7 +399,8 @@ impl Replication {
                 Transfer {
                     file,
                     input,
-                    start: old.end,
+                    previous: Some(old),
+                    attached: true,
                     sealed: true,
                 },
                 turns,
@@ -399,8 +412,7 @@ impl Replication {
             self.keep.offer_sealed(self, id, site).await?;
         }
         if let Some((file, input)) = open {
-            let start = previous.map_or(0, |f| f.end);
-            if previous != Some(file)
+            if (first || previous != Some(file))
                 && !self
                     .send_file(
                         id,
@@ -408,7 +420,8 @@ impl Replication {
                         Transfer {
                             file,
                             input: tokio::fs::File::from_std(input),
-                            start,
+                            previous,
+                            attached: !first,
                             sealed: false,
                         },
                         turns,
@@ -462,9 +475,31 @@ impl Replication {
         let Transfer {
             file,
             mut input,
-            start,
+            previous,
+            attached,
             sealed,
         } = transfer;
+        let mut prefix = previous;
+        if attached && self.keep.holders(site).get(1) != Some(&id) {
+            match exchange(turns, Frame::Position(site.into(), file.id), Vec::new()).await? {
+                Reply::Ready(open) => prefix = open,
+                Reply::Saved(saved) if saved == file && sealed => {
+                    self.keep.saved(site, self.endpoint.id(), id, file);
+                    return Ok(true);
+                }
+                Reply::Saved(saved) if saved.id == file.id && !sealed => {
+                    self.seal_for_holder(site, id, Some(file.id)).await?;
+                    return Ok(false);
+                }
+                _ => anyhow::bail!("holder refused position"),
+            }
+        }
+        if let Some(saved) = prefix
+            && (!attached || prefix != previous)
+        {
+            input = check_prefix(input, file, saved).await?;
+        }
+        let start = prefix.map_or(0, |f| f.end);
         ensure!(start <= file.end);
         input.seek(io::SeekFrom::Start(start)).await?;
         let mut offset = start;
@@ -492,7 +527,8 @@ impl Replication {
 struct Transfer {
     file: ArchiveFile,
     input: tokio::fs::File,
-    start: u64,
+    previous: Option<ArchiveFile>,
+    attached: bool,
     sealed: bool,
 }
 
@@ -518,6 +554,23 @@ impl Replication {
         downstream(&ranks, id, self.endpoint.id())
             && self.fleets.fleet_id(id).is_some()
             && !self.fleets.removed(id)
+    }
+
+    async fn position(&self, id: EndpointId, site: String, file: u64) -> Result<Reply> {
+        ensure!(self.receives_from(id, &site));
+        let writer = self.archive_writer()?;
+        blocking(move || {
+            writer.with_store(|s| {
+                let open = s.open_archive(&site);
+                if open.is_none_or(|f| f.id != file)
+                    && let Some(seal) = s.sealed_archives(&site)?.into_iter().find(|f| f.id == file)
+                {
+                    return Ok(Reply::Saved(seal));
+                }
+                Ok(Reply::Ready(open))
+            })
+        })
+        .await?
     }
 
     async fn attach_site(
@@ -551,7 +604,7 @@ impl Replication {
         })
         .await??;
         if previous.is_some_and(|f| Some(f.id) != file) {
-            let _ = self.follow(&site, id, true).await;
+            self.follow(&site, id, true).await?;
             let writer = self.archive_writer()?;
             let name = site.clone();
             let view = self.keep.view.subscribe();
@@ -614,6 +667,15 @@ impl Replication {
         {
             return self.attach_site(id, site.into(), Some(file.id), None).await;
         }
+        if bytes.is_empty() && !sealed {
+            ensure!(
+                !partial.contains_key(site)
+                    && self
+                        .archive_writer()?
+                        .with_store(|s| s.open_archive(site) == Some(file))
+            );
+            return Ok(Reply::Saved(file));
+        }
         let (offset, space, mut staged) = if let Some(mut part) = partial.remove(site) {
             ensure!(part.file == file && part.offset == offset && part.sealed == sealed);
             part.temp.write_all(&bytes).await?;
@@ -665,6 +727,7 @@ impl Replication {
         let view = self.keep.view.subscribe();
         let own = self.endpoint.id();
         let name = site.to_owned();
+        let announcements = self.keep.announcements.clone();
         blocking(move || {
             let _permit = permit;
             let board = view.borrow();
@@ -679,15 +742,12 @@ impl Replication {
                     s.seal_followed(&name, file)?;
                 }
                 Ok::<_, anyhow::Error>(())
-            })
+            })?;
+            space.commit(length);
+            announcements.committed(&name, !sealed);
+            Ok::<_, anyhow::Error>(())
         })
         .await??;
-        space.commit(file.end - offset);
-        if sealed {
-            self.keep.changed(site);
-        } else {
-            self.keep.written(site);
-        }
         Ok(Reply::Saved(file))
     }
 }

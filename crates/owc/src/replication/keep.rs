@@ -71,11 +71,17 @@ struct Piece {
 
 #[derive(Default)]
 struct Announcements {
+    changed: watch::Sender<()>,
     pending: Mutex<BTreeMap<(String, Option<EndpointId>), bool>>,
     ready: tokio::sync::Notify,
 }
 
 impl Announcements {
+    fn committed(&self, site: &str, live: bool) {
+        self.changed.send_replace(());
+        self.announce(site, live, None);
+    }
+
     fn announce(&self, site: &str, live: bool, failed: Option<EndpointId>) {
         *self
             .pending
@@ -100,6 +106,10 @@ pub(super) struct Keep {
     pub(super) feeds: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
     pub(super) offers: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    break_after_chunk: Mutex<Option<oneshot::Sender<()>>>,
+    #[cfg(test)]
+    pub(super) received: std::sync::atomic::AtomicU64,
     links: Mutex<BTreeMap<EndpointId, Weak<feed::Feed>>>,
     dial: mpsc::Sender<Opening>,
     openings: Mutex<Option<mpsc::Receiver<Opening>>>,
@@ -110,7 +120,6 @@ pub(super) struct Keep {
     announcements: Arc<Announcements>,
     send: mpsc::Sender<Pending>,
     receive: Mutex<Option<mpsc::Receiver<Pending>>>,
-    changed: watch::Sender<()>,
 }
 
 impl Keep {
@@ -123,6 +132,10 @@ impl Keep {
             feeds: Default::default(),
             #[cfg(test)]
             offers: Default::default(),
+            #[cfg(test)]
+            break_after_chunk: Default::default(),
+            #[cfg(test)]
+            received: Default::default(),
             links: Mutex::default(),
             dial,
             openings: Mutex::new(Some(openings)),
@@ -133,8 +146,14 @@ impl Keep {
             announcements: Arc::default(),
             send,
             receive: Mutex::new(Some(receive)),
-            changed: watch::Sender::new(()),
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn interrupt_after_chunk(&self) -> oneshot::Receiver<()> {
+        let (send, received) = oneshot::channel();
+        *self.break_after_chunk.lock().unwrap() = Some(send);
+        received
     }
 
     pub(super) fn has_holders(&self) -> bool {
@@ -229,8 +248,7 @@ impl Keep {
     }
 
     pub(super) fn changed(&self, site: &str) {
-        self.changed.send_replace(());
-        self.announcements.announce(site, false, None);
+        self.announcements.committed(site, false);
     }
 
     pub(super) fn receipts(
@@ -262,8 +280,7 @@ impl Keep {
     }
 
     pub(super) fn written(&self, site: &str) {
-        self.changed.send_replace(());
-        self.announcements.announce(site, true, None);
+        self.announcements.committed(site, true);
     }
 
     pub(super) fn may_write(&self, site: &str, dispatcher: EndpointId) -> io::Result<()> {
@@ -467,7 +484,7 @@ impl Keep {
                 eprintln!("owc: confirming captures: {e}");
                 return;
             }
-            self.changed.send_replace(());
+            self.announcements.changed.send_replace(());
         }
     }
 
@@ -667,6 +684,31 @@ impl Keep {
     }
 }
 
+async fn check_prefix(
+    input: tokio::fs::File,
+    file: ArchiveFile,
+    prefix: ArchiveFile,
+) -> Result<tokio::fs::File> {
+    ensure!(prefix.id == file.id && prefix.end <= file.end);
+    if prefix.end == file.end {
+        ensure!(prefix.hash == file.hash);
+        return Ok(input);
+    }
+    let mut input = input.into_std().await;
+    blocking(move || {
+        use std::io::Read;
+        let mut hash = blake3::Hasher::new();
+        let mut bytes = (&mut input).take(prefix.end);
+        hash.update_reader(&mut bytes)?;
+        ensure!(
+            bytes.limit() == 0 && hash.finalize().as_bytes() == &prefix.hash,
+            "different archive prefix"
+        );
+        Ok(tokio::fs::File::from_std(input))
+    })
+    .await?
+}
+
 fn inventory(files: &[ArchiveFile]) -> Hash {
     let mut hash = blake3::Hasher::new();
     let mut hashes: Vec<_> = files.iter().map(|file| file.hash).collect();
@@ -731,7 +773,7 @@ impl Replication {
         mut tx: SendStream,
         site: String,
         inventory_hash: Hash,
-        mut offset: Option<(u64, u64)>,
+        mut prefix: Option<ArchiveFile>,
     ) -> Result<()> {
         let keep = &self.keep;
         let holders = keep.holders(&site);
@@ -767,51 +809,41 @@ impl Replication {
         })
         .await??;
         let files = sealed.clone();
-        if let Some((id, _)) = offset {
-            sealed.sort_by_key(|f| f.id != id);
+        if let Some(open) = prefix {
+            sealed.sort_by_key(|f| f.id != open.id);
         }
         sealed.retain(|f| !known.contains(&segment(*f).hash));
         for file in sealed {
-            let start = match offset {
-                Some((id, n)) if id == file.id => {
-                    ensure!(n <= file.end);
-                    n
-                }
-                _ => 0,
-            };
-            let blob = start == 0;
-            let mut header = vec![if blob { 2 } else { 1 }];
+            let resume = prefix.take().filter(|f| f.id == file.id);
+            let mut header = vec![if resume.is_some() { 1 } else { 2 }];
             header.extend(file.id.to_le_bytes());
             header.extend(file.end.to_le_bytes());
             header.extend(file.hash);
             tx.write_all(&header).await?;
-            if blob {
-                timeout(TRANSFER, self.provide(&conn, segment(file))).await??;
-            } else if start < file.end {
-                use tokio::io::{AsyncReadExt, AsyncSeekExt};
-                let mut input = tokio::fs::File::open(segment(file).path(&self.dir)).await?;
-                input.seek(io::SeekFrom::Start(start)).await?;
+            if let Some(open) = resume {
+                use tokio::io::AsyncReadExt;
+                let input = tokio::fs::File::open(segment(file).path(&self.dir)).await?;
+                let input = check_prefix(input, file, open).await?;
+                let length = file.end - open.end;
                 ensure!(
                     timeout(
                         TRANSFER,
                         tokio::io::copy_buf(
-                            &mut tokio::io::BufReader::with_capacity(
-                                256 << 10,
-                                input.take(file.end - start)
-                            ),
+                            &mut tokio::io::BufReader::with_capacity(256 << 10, input.take(length)),
                             &mut tx
                         )
                     )
                     .await??
-                        == file.end - start
+                        == length
                 );
+            } else {
+                timeout(TRANSFER, self.provide(&conn, segment(file))).await??;
             }
             let mut ack = [0; 48];
             timeout(TRANSFER, stream.read_exact(&mut ack)).await??;
             ensure!(ack == header[1..]);
             keep.saved(&site, self.endpoint.id(), conn.remote_id(), file);
             known.insert(segment(file).hash);
-            offset = None;
         }
         let mut end = [3; 49];
         end[17..].copy_from_slice(inventory(&files).as_bytes());
@@ -835,11 +867,7 @@ impl Replication {
         let (sealed, mut open) = self
             .archive_writer()?
             .with_store(|s| Ok::<_, io::Error>((s.sealed_archives(site)?, s.open_archive(site))))?;
-        let request = Session::Follow(
-            site.to_owned(),
-            inventory(&sealed),
-            open.map(|f| (f.id, f.end)),
-        );
+        let request = Session::Follow(site.to_owned(), inventory(&sealed), open);
         let (conn, mut rx) = self.begin(self.address(writer).await, &request).await?;
         let mut ready = [0];
         timeout(HANDSHAKE, rx.read_exact(&mut ready)).await??;
@@ -880,6 +908,9 @@ impl Replication {
                 return Ok(false);
             }
             let start = open.filter(|f| f.id == file.id).map_or(0, |f| f.end);
+            if finish_previous && header[0] == 1 && start > file.end {
+                return Ok(false);
+            }
             ensure!(
                 matches!(header[0], 1 | 2)
                     && file.id <= i64::MAX as u64
@@ -887,7 +918,7 @@ impl Replication {
                     && start <= file.end
             );
             let blob = header[0] == 2;
-            let mut changes = keep.changed.subscribe();
+            let mut changes = keep.announcements.changed.subscribe();
             while self.archive_writer()?.with_store(|s| {
                 (!blob || s.following(site))
                     && s.open_archive(site).is_some_and(|f| f.id != file.id)
@@ -912,16 +943,19 @@ impl Replication {
                 timeout(TRANSFER, rx.read_exact(&mut bytes)).await??;
                 bytes
             };
+            #[cfg(test)]
+            keep.received.fetch_add(length, super::Ordering::Relaxed);
             ensure!(reservation.fits_capture(&self.dir));
             let name = site.to_owned();
             let holder = self.archive_writer()?;
 
             let own = self.endpoint.id();
             let view = keep.view.subscribe();
-            let kept = blocking(move || {
+            let announcements = keep.announcements.clone();
+            blocking(move || {
                 let board = view.borrow();
                 ensure!(holders(&board, &name).contains(&own));
-                holder.with_store(|s| -> Result<bool> {
+                let kept = holder.with_store(|s| -> Result<bool> {
                     if s.sealed_archives(&name)?
                         .iter()
                         .any(|f| f.hash == file.hash)
@@ -940,13 +974,14 @@ impl Replication {
                     }
                     s.seal_followed(&name, file)?;
                     Ok(true)
-                })
+                })?;
+                if kept {
+                    reservation.commit(length);
+                    announcements.committed(&name, false);
+                }
+                Ok::<_, anyhow::Error>(())
             })
             .await??;
-            if kept {
-                reservation.commit(length);
-                keep.changed(site);
-            }
             open = None;
             ack.write_all(&header[1..]).await?;
             if finish_previous {

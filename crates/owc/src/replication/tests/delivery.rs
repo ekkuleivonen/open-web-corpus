@@ -1493,6 +1493,162 @@ async fn each_holder_confirms_before_the_next_saves() -> Result<()> {
     tokio::select! { _=a.service.run()=>unreachable!(),_=b.service.run()=>unreachable!(), result=timeout(Duration::from_secs(10),check)=>result? }
 }
 
+fn large_capture(store: &CrawlStore, at: i64) -> Result<SignedCapture> {
+    let mut record = CaptureRecord::new(TERMS, at, "terms");
+    record.http_status = Some(200);
+    let mut body = vec![0; 700_000];
+    blake3::Hasher::new().finalize_xof().fill(&mut body);
+    Ok(store.with_store(|s| s.prepare(record, Some(&body), Some(&body)))?)
+}
+
+#[tokio::test]
+async fn a_broken_feed_discards_the_staged_chunk_before_the_seal() -> Result<()> {
+    interrupted_forwarding(false).await
+}
+
+#[tokio::test]
+async fn a_holder_stops_after_confirming_but_before_finishing_the_next_copy() -> Result<()> {
+    interrupted_forwarding(true).await
+}
+
+async fn interrupted_forwarding(stop: bool) -> Result<()> {
+    use std::sync::atomic::Ordering::Relaxed;
+    let [a, b, c] = chain().await?;
+    let site = "example.com";
+    let source = a.attach()?;
+    let _middle = b.attach()?;
+    let last = c.attach()?;
+    let keep = &a.service.keep;
+    let mut first = keep.receipts(site);
+    let mut second = b.service.keep.receipts(site);
+    let check = async {
+        keep.write(&a.service, &prepare_capture(&source, TERMS, 12))
+            .await?;
+        let prefix = source.with_store(|s| s.open_archive(site)).unwrap();
+        drop(second.wait_for(|r| r.get(&c.id()) == Some(&prefix)).await?);
+        let used = c.service.used.load(Relaxed);
+        let files = fs::read_dir(c.dir.path())?.count();
+        let interrupted = c.service.keep.interrupt_after_chunk();
+        keep.write(&a.service, &large_capture(&source, 13)?).await?;
+        let file = source.with_store(|s| s.open_archive(site)).unwrap();
+        interrupted.await?;
+        assert_eq!(last.with_store(|s| s.open_archive(site)), Some(prefix));
+        assert_eq!(c.service.used.load(Relaxed), used);
+        assert_eq!(
+            c.service.live_bytes.available_permits(),
+            crate::replication::LIVE_BYTES
+        );
+        assert_eq!(fs::read_dir(c.dir.path())?.count(), files);
+        assert_eq!(
+            c.service.keep.received.swap(0, Relaxed),
+            prefix.end + (256 << 10)
+        );
+        if stop {
+            drop(first.wait_for(|r| r.get(&b.id()) == Some(&file)).await?);
+            b.router.shutdown().await?;
+            drop(first.wait_for(|r| r.get(&c.id()) == Some(&file)).await?);
+            assert_eq!(last.with_store(|s| s.open_archive(site)), Some(file));
+        } else {
+            source.with_store(|s| s.seal())?;
+            keep.changed(site);
+            drop(second.wait_for(|r| r.get(&c.id()) == Some(&file)).await?);
+            assert_eq!(last.with_store(|s| s.sealed_archives(site))?, [file]);
+        }
+        assert_eq!(c.service.keep.received.load(Relaxed), file.end - prefix.end);
+        assert_eq!(last.with_store(|s| s.verify())?, 2);
+        Ok(())
+    };
+    tokio::select! { _=a.service.run()=>unreachable!(),_=b.service.run()=>unreachable!(), result=timeout(Duration::from_secs(8),check)=>result? }
+}
+
+#[tokio::test]
+async fn a_different_prefix_gets_no_suffix_open_or_sealed() -> Result<()> {
+    use owc_store::{ArchiveFile, WantRecord};
+    use std::sync::atomic::Ordering::Relaxed;
+    let [a, b, c] = chain().await?;
+    let site = "example.com";
+    let source = a.attach()?;
+    let middle = b.attach()?;
+    let _last = c.attach()?;
+    let keep = &a.service.keep;
+    let mut first = keep.receipts(site);
+    let mut want = unfinished_want();
+    let file = keep
+        .save_record(&a.service, WantRecord::Start(want.clone()))
+        .await?
+        .unwrap();
+    want.name = "else".into();
+    let bytes = WantRecord::Start(want).encode()?;
+    let wrong = ArchiveFile {
+        id: file.id,
+        end: bytes.len() as u64,
+        hash: *blake3::hash(&bytes).as_bytes(),
+    };
+    middle.with_store(|s| s.follow(site, wrong, 0, &bytes))?;
+    let check = async {
+        keep.write(&a.service, &prepare_capture(&source, TERMS, 12))
+            .await?;
+        let next = source.with_store(|s| s.open_archive(site)).unwrap();
+        drop(first.wait_for(|r| r.get(&c.id()) == Some(&next)).await?);
+        assert_eq!(b.service.keep.received.load(Relaxed), 0);
+        source.with_store(|s| s.seal())?;
+        assert!(b.service.follow(site, a.id(), true).await.is_err());
+        assert_eq!(b.service.keep.received.load(Relaxed), 0);
+        assert_eq!(middle.with_store(|s| s.open_archive(site)), Some(wrong));
+        Ok(())
+    };
+    tokio::select! { _=a.service.run()=>unreachable!(), result=timeout(Duration::from_secs(8),check)=>result? }
+}
+
+#[tokio::test]
+async fn a_broken_feed_resumes_at_each_holders_saved_end() -> Result<()> {
+    use std::sync::atomic::Ordering::Relaxed;
+    let [a, b, c] = chain().await?;
+    let site = "example.com";
+    let source = a.attach()?;
+    let middle = b.attach()?;
+    let last = c.attach()?;
+    let keep = &a.service.keep;
+    let mut first = keep.receipts(site);
+    let mut second = b.service.keep.receipts(site);
+    let check = async {
+        keep.write(&a.service, &prepare_capture(&source, TERMS, 12))
+            .await?;
+        let prefix = source.with_store(|s| s.open_archive(site)).unwrap();
+        drop(second.wait_for(|r| r.get(&c.id()) == Some(&prefix)).await?);
+        let used = b.service.used.load(Relaxed);
+        let interrupted = b.service.keep.interrupt_after_chunk();
+        let page = large_capture(&source, 13)?;
+        keep.write(&a.service, &page).await?;
+        let file = source.with_store(|s| s.open_archive(site)).unwrap();
+        interrupted.await?;
+        drop(first.wait_for(|r| r.get(&c.id()) == Some(&file)).await?);
+        assert_eq!(middle.with_store(|s| s.open_archive(site)), Some(prefix));
+        assert_eq!(b.service.used.load(Relaxed), used);
+        assert_eq!(
+            b.service.live_bytes.available_permits(),
+            crate::replication::LIVE_BYTES
+        );
+        assert_eq!(
+            b.service.keep.received.swap(0, Relaxed),
+            prefix.end + (256 << 10)
+        );
+        assert_eq!(last.with_store(|s| s.open_archive(site)), Some(file));
+        assert_eq!(c.service.keep.received.load(Relaxed), file.end);
+        assert_eq!(last.with_store(|s| s.verify())?, 2);
+        keep.write(&a.service, &prepare_capture(&source, TERMS, 14))
+            .await?;
+        let next = source.with_store(|s| s.open_archive(site)).unwrap();
+        drop(first.wait_for(|r| r.get(&b.id()) == Some(&next)).await?);
+        assert_eq!(b.service.keep.received.load(Relaxed), next.end - prefix.end);
+        drop(second.wait_for(|r| r.get(&c.id()) == Some(&next)).await?);
+        assert_eq!(c.service.keep.received.load(Relaxed), next.end);
+        assert_eq!(last.with_store(|s| s.verify())?, 3);
+        Ok(())
+    };
+    tokio::select! { _=a.service.run()=>unreachable!(),_=b.service.run()=>unreachable!(), result=timeout(Duration::from_secs(8),check)=>result? }
+}
+
 #[tokio::test]
 async fn a_refusal_passes_the_write_to_the_next_holder() -> Result<()> {
     fallback(false).await
