@@ -699,6 +699,25 @@ class WorldTest(unittest.TestCase):
         prefix = os.environ.get("WORLD_PREFIX", "")
         self.world.up(prefix + name, range(59, -1, -1) if prefix else range(60))
 
+    def board(self, ids, offer=None):
+        deadline = time.monotonic() + 90
+        while True:
+            boards = [json.loads(self.world.owc(p, 'board', '--json'))['board'] for p in ids]
+            offers = {r['peerId']: r['storageOffered'] for r in boards[0]}
+            if (len(offers) == len(ids) and all(b == boards[0] for b in boards)
+                    and (offer is None or offer in offers.items())):
+                break
+            self.assertLess(time.monotonic(), deadline, [len(b) for b in boards])
+            time.sleep(0.2)
+        return boards[0]
+
+    def ranking(self, first, board, sites):
+        lines = [f"peer {row['peerId']} {row['storageOffered']}" for row in board]
+        lines += [f'key {site}' for site in sites]
+        result = run('docker', 'exec', '-i', self.world.container(first), '/target/debug/owc-ranking',
+                     input='\n'.join(lines) + '\ntake 3\n')
+        return {site: group for site, *group in (line.split() for line in result.splitlines()[1:])}
+
     def wait_for_count(self, peer, query, expected):
         deadline = time.monotonic() + 5
         while True:
