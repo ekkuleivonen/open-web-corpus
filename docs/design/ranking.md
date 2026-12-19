@@ -40,15 +40,15 @@ These were settled with the maintainer. Nothing that goes against one of them is
 
 | Where | What the program does | What the maintainer has said |
 |---|---|---|
-| Peers on another version | It ranks them as holders and then skips them, so a site can have two working holders | The ranking leaves them out |
-| A question about everything | The asker does not ask the ranking who to send it to. It sends it to every peer on the board that offers storage, and each answers for the sites it holds and ranks first for | The ranking names the peers likely to hold anything |
+| Peers on another version | It ranks them as holders and then skips them, so a site can have two working holders | Such a peer stays in the ranking as a holder that does not answer. That is a failure, so the next in line takes its place for each delivery and each question, and it catches up once it has upgraded. An upgrade moves no data. Decided 19 December 2026. Leaving such peers out of the ranking was considered first and not taken: every site with a holder that had not upgraded yet would have been copied to a stand-in and deleted again |
+| A question about everything | The asker does not ask the ranking who to send it to. It sends it to every peer on the board that offers storage, and each answers for the sites it holds and ranks first for | The ranking names the peers to ask. For now it names every peer that offers storage, since each could be a holder of some site. For each site, the first holder in line that answers then answers for it. Decided 19 December 2026. To revisit soon after the integration: naming only the peers whose report says they hold data |
 | A writer that stops in an open file | The longest copy among the holders stands | The next holder the ranking names carries on from its own copy, with the site’s unfinished wants. What other holders hold of the file beyond that is dropped and fetched again. Decided 19 December 2026 |
 | Which holder answers a question | Of a site’s holders, the one with the most free SQL workers | The first holder the ranking names. If it is busy or cannot be reached, the next. Decided 19 December 2026 |
 | Whether a holder may answer for a site | A holder leaves a site out of what it can answer until it has compared its files with another holder. What it has compared is known to that holder alone and is not on the board | It answers with what it holds and says what that covers. If it cannot answer, the asker goes to the next. Decided 19 December 2026 |
 | Which holder a holder catches up from | Each round a holder compares its files with one other holder and takes what it is missing. It picks that holder by turning the ranked list round to start after itself, and reversing it every other round, before any transfer has failed | The first holder the ranking names other than itself. If the transfer fails, the next. Decided 19 December 2026 |
-| A board that names no holder | The asking peer reads its own captures | Not decided |
+| A board that names no holder | The asking peer reads its own captures | It cannot happen on a running peer. A peer whose contribution cannot be read, or is set to 0, raises an error. Every running peer then offers storage, the ranking names at least that peer, and nothing is read outside the ranking. Decided 19 December 2026 |
 
-The four rows decided on 19 December 2026 follow from the second [principle](../principles.md): a failure falls back onto the next in the ranking. The same principle settles four more things that were open:
+Five rows follow from the second [principle](../principles.md), a failure falls back onto the next in the ranking: peers on another version, a writer that stops, which holder answers, whether a holder may answer, and which holder a holder catches up from. The rows on a question about everything and on a board that names no holder follow from the first: the ranking is asked, and what it needs is on the board. The second principle also settles four more things that were open:
 
 - **Never knowingly down to one copy.** When the writer cannot deliver a file to a holder, it delivers to the next peer the ranking names. Section 10 planned a temporary holder and a check of who is answering. Neither is needed.
 - **A holder whose disk is full.** Refusing a file is a failure, and the next peer the ranking names takes it.
@@ -689,7 +689,7 @@ A long time is safe because of the rule above. The slow clock applies only while
 ```
 
 - **An invitation carries three things:** where the board is, one peer to contact, and the network’s settings.
-- **The owner chooses what to offer: storage, CPU and memory.** The program suggests all three from the computer’s hardware. An owner who knows what they want can change them.
+- **The owner chooses what to offer: storage, CPU and memory.** The program suggests all three from the computer’s hardware. An owner who knows what they want can change them. A contribution that cannot be read, or that is set to 0, is an error, so every running peer offers storage.
 - **Storage for tables is capped by the CPU and memory offered.** Building tables and answering questions need both. The ratio is not known yet. Rough guesses range from 512 MiB of memory for every 100 GiB to 512 MiB for every 10 GiB, and measuring will settle it. In the first build a holder does everything, so the cap applies to all the storage it offers. Once the jobs are split as section 15 sets out, the rest of a peer’s storage counts for the archive with no cap.
 - **Joining is the consent.** A peer that joins fetches, keeps captures, builds tables and answers as the algorithm decides. There is no switch for any of these. The program says so before a person joins, and someone who does not want that does not join.
 - **The peer does nothing until it has the whole board.** Then it posts its report, and from that moment it is in every ranking.
@@ -807,7 +807,7 @@ Changing which settings exist, or what one of them means, is a change to the pro
 
 - **A peer upgrades itself.** It looks for a new release, checks the signature, installs it and restarts. Its owner does nothing.
 - **A peer works only with peers on its own version.** Same version means same behaviour, so nothing has to be translated between versions.
-- **A peer on another version is treated as asleep.** It still counts as a holder, so nothing is copied because of it. It is not asked to fetch, keep or answer.
+- **A peer on another version is treated as asleep.** It still counts as a holder, so nothing is copied because of it. It does not fetch, keep or answer, and the next in line takes its place for each delivery and each question, as the second [principle](../principles.md) says.
 - **An upgrade moves no captures.** A peer report stays up for three days by default, and a release reaches every peer in hours.
 - **A peer that never upgrades is treated like any peer that went quiet.** After the stay-up time, section 10 applies and others take over its sites. When it does upgrade, it catches up without losing its disk.
 - **While a release spreads, a question may reach fewer peers.** It says so, as section 8 sets out.
