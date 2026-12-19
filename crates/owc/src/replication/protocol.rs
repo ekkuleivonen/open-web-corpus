@@ -28,7 +28,7 @@ pub(super) const TRANSFER: Duration = Duration::from_secs(3600);
 
 #[derive(Serialize, Deserialize)]
 pub(super) enum FrontierRequest {
-    Want(super::keeper::Want),
+    Want(super::dispatcher::Want),
     Borrow(Box<owc_crawl::work::Job>),
     Offer(String, Option<u64>),
 }
@@ -444,7 +444,7 @@ impl Replication {
             if want {
                 let mut ready = [0];
                 rx.read_exact(&mut ready).await?;
-                ensure!(ready == [1], "keeper refused want");
+                ensure!(ready == [1], "dispatcher refused want");
             }
             Ok::<_, anyhow::Error>(())
         })

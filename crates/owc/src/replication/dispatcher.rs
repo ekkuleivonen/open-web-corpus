@@ -99,8 +99,8 @@ impl Replication {
         progress: &mut Progress<'_>,
     ) -> Result<Report> {
         let name = start(request)?;
-        let keeper = self.keep.keeper(&name)?;
-        if keeper == self.endpoint.id() {
+        let dispatcher = self.keep.dispatcher(&name)?;
+        if dispatcher == self.endpoint.id() {
             return self.collect_want(request, hop, progress).await;
         }
         let session = FrontierRequest::Want(Want {
@@ -112,7 +112,7 @@ impl Replication {
         let _place = self
             .requests
             .place(
-                keeper,
+                dispatcher,
                 match hop {
                     Hop::Start => Place::Want,
                     Hop::Link(_) => Place::Link,
@@ -120,14 +120,14 @@ impl Replication {
             )
             .await;
         let (_conn, mut rx) = self
-            .frontier_request(self.address(keeper).await, session)
+            .frontier_request(self.address(dispatcher).await, session)
             .await?;
         let mut count = 0;
         loop {
             let mut size = [0; 4];
             rx.read_exact(&mut size)
                 .await
-                .context("keeper stopped; want incomplete")?;
+                .context("dispatcher stopped; want incomplete")?;
             let size = u32::from_le_bytes(size) as usize;
             ensure!(size <= MAX_METADATA);
             let mut bytes = vec![0; size];
@@ -178,7 +178,10 @@ impl Replication {
         let keep = &self.keep;
         let name = start(request)?;
         let own = self.endpoint.id();
-        ensure!(keep.keeper(&name)? == own, "not the keeper of {name}");
+        ensure!(
+            keep.dispatcher(&name)? == own,
+            "not the dispatcher of {name}"
+        );
         let frontier = keep.frontier(&name)?;
         let mut want = frontier.register(request, matches!(hop, Hop::Start))?;
         let mut captured = 0;
@@ -275,7 +278,7 @@ impl Replication {
         let keep = &self.keep;
         let name = site(&job.address).context("no site")?;
         let pace = keep.pace(&name, self.policy.site_requests_per_second);
-        let still_keeper = || keep.keeper(&name).ok() == Some(self.endpoint.id());
+        let still_dispatcher = || keep.dispatcher(&name).ok() == Some(self.endpoint.id());
         let mut candidates: Vec<_> = self
             .neighbours
             .lock()
@@ -290,7 +293,7 @@ impl Replication {
             let _place = self.requests.place(id, Place::Borrow).await;
             if let Ok((_conn, mut tx, mut rx)) = self.frontier_stream(self.address(id).await).await
             {
-                ensure!(still_keeper(), "keeper changed for {name}");
+                ensure!(still_dispatcher(), "dispatcher changed for {name}");
                 let until = Instant::now() + SILENCE;
                 slot.lent(until);
                 let request = Request::Frontier(Box::new(FrontierRequest::Borrow(Box::new(job))));
@@ -327,7 +330,7 @@ impl Replication {
                 }
             }
         }
-        ensure!(still_keeper(), "keeper changed for {name}");
+        ensure!(still_dispatcher(), "dispatcher changed for {name}");
         let visit = helper.borrow(&store, job).await?;
         slot.finish(visit.2);
         Ok(visit)
@@ -381,7 +384,7 @@ impl Replication {
         let permit = self.fetching.try_lock();
         if permit.is_err()
             || !helper.ready(&name)
-            || keep.keeper(&name).ok() != Some(conn.remote_id())
+            || keep.dispatcher(&name).ok() != Some(conn.remote_id())
             || !super::crawl::willing(&self.capacity())
         {
             tx.write_all(&[0; 4]).await?;
