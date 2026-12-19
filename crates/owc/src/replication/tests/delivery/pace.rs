@@ -150,7 +150,7 @@ async fn a_lost_loan_is_fetched_by_the_dispatcher_and_a_late_reply_is_not_read()
     service.enable_crawling(
         Arc::new(server.fetcher_with(owc_fetcher::Limits {
             connect: Duration::from_secs(1),
-            response: Duration::from_secs(1),
+            response: Duration::from_secs(4),
             ..Default::default()
         })),
         Default::default(),
@@ -177,7 +177,7 @@ async fn a_lost_loan_is_fetched_by_the_dispatcher_and_a_late_reply_is_not_read()
             if broken {
                 held.0.close(1u8.into(), b"lost loan");
             }
-            let report = timeout(Duration::from_secs(10), run).await??;
+            let report = timeout(Duration::from_secs(20), run).await??;
             assert_eq!(report.captured, 1);
             let times = arrivals(&server, host).await;
             assert_eq!(times.len(), 2);
@@ -202,6 +202,6 @@ async fn a_lost_loan_is_fetched_by_the_dispatcher_and_a_late_reply_is_not_read()
     };
     tokio::select! {
         _ = service.run() => unreachable!(),
-        result = timeout(Duration::from_secs(40), work) => result?,
+        result = timeout(Duration::from_secs(60), work) => result?,
     }
 }

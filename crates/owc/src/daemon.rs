@@ -66,7 +66,6 @@ struct CrawlSubmission {
     progress: mpsc::Sender<Result<Response, ControlError>>,
     wants: bool,
     done: mpsc::UnboundedSender<Result<CrawlReport, ControlError>>,
-    drop_subscriber: Arc<watch::Sender<bool>>,
     signal: watch::Sender<owc_crawl::Signal>,
 }
 
@@ -371,18 +370,15 @@ async fn run_crawl_worker(
     submission: CrawlSubmission,
 ) {
     let _active = ActiveCrawl::enter(active_crawls, &submission.pattern);
-    let mut progress = Some(submission.progress);
-    let mut done = Some(submission.done);
-    let mut drop_subscriber = Some(submission.drop_subscriber);
+    let progress = submission.progress;
+    let done = submission.done;
+    let mut shown = 0;
     let signal = submission.signal;
     let crawl = crawl_shared(
         &crawl_store,
         &submission.request,
         signal.subscribe(),
         |capture| {
-            let Some(sender) = progress.as_ref() else {
-                return;
-            };
             let response = match capture {
                 owc_crawl::Update::Page(page) => Response::capture(capture_event(page)),
                 owc_crawl::Update::Saved {
@@ -401,12 +397,10 @@ async fn run_crawl_worker(
                     ))
                 }
             };
-            if sender.try_send(Ok(response)).is_err() {
-                progress = None;
-                done = None;
-                if let Some(notify) = drop_subscriber.take() {
-                    let _ = notify.send(true);
-                }
+            if progress.try_send(Ok(response)).is_ok()
+                && matches!(capture, owc_crawl::Update::Page(_))
+            {
+                shown += 1;
             }
         },
     );
@@ -421,38 +415,33 @@ async fn run_crawl_worker(
 
     match result {
         Ok(CrawlOutcome::Finished(report)) => {
-            if let Some(done) = done {
-                let _ = done.send(Ok(CrawlReport {
-                    existing: report.ending == Ending::Existing,
-                    captured: report.captured,
-                    capped: report.ending == Ending::Capped,
-                    pattern: submission.pattern,
-                }));
-            }
+            let _ = done.send(Ok(CrawlReport {
+                not_shown: report.captured - shown,
+                existing: report.ending == Ending::Existing,
+                captured: report.captured,
+                capped: report.ending == Ending::Capped,
+                pattern: submission.pattern,
+            }));
         }
         Ok(CrawlOutcome::Cancelled) => {
-            if let Some(done) = done {
-                let _ = done.send(Err(ControlError::new(
-                    ErrorCode::Cancelled,
-                    if *signal.borrow() == owc_crawl::Signal::Cancel {
-                        "stopped watching; saved wants continue"
-                    } else {
-                        "peer is stopping"
-                    },
-                )));
-            }
+            let _ = done.send(Err(ControlError::new(
+                ErrorCode::Cancelled,
+                if *signal.borrow() == owc_crawl::Signal::Cancel {
+                    "stopped watching; saved wants continue"
+                } else {
+                    "peer is stopping"
+                },
+            )));
         }
         Err(error) => {
             let message = error.to_string();
             if crawl_store.is_broken() {
-                if let Some(done) = done {
-                    let _ = done.send(Err(ControlError::new(
-                        ErrorCode::StorageFailed,
-                        message.clone(),
-                    )));
-                }
+                let _ = done.send(Err(ControlError::new(
+                    ErrorCode::StorageFailed,
+                    message.clone(),
+                )));
                 let _ = fatal_tx.send(message);
-            } else if let Some(done) = done {
+            } else {
                 let code = ErrorCode::Internal;
                 report_failure(
                     submission.wants,
@@ -470,11 +459,11 @@ async fn run_crawl_worker(
 async fn report_failure(
     wants: bool,
     pattern: String,
-    progress: Option<mpsc::Sender<Result<Response, ControlError>>>,
+    progress: mpsc::Sender<Result<Response, ControlError>>,
     done: mpsc::UnboundedSender<Result<CrawlReport, ControlError>>,
     mut error: ControlError,
 ) {
-    if wants && let Some(progress) = progress {
+    if wants {
         error.message = format!("want for {pattern}: {}", error.message);
         let _ = progress.send(Err(error)).await;
     } else {
@@ -491,10 +480,6 @@ async fn write_bounded(
         timeout(limit, write_frame(writer, response)).await,
         Ok(Ok(()))
     )
-}
-
-async fn wait_dropped(rx: &mut watch::Receiver<bool>) -> bool {
-    rx.wait_for(|dropped| *dropped).await.is_ok()
 }
 
 async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
@@ -682,8 +667,6 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
             };
             let (progress_tx, mut progress_rx) = mpsc::channel(progress_capacity.max(1));
             let (done_tx, mut done_rx) = mpsc::unbounded_channel();
-            let (drop_tx, mut drop_rx) = watch::channel(false);
-            let drop_tx = Arc::new(drop_tx);
             let (signal, _) = watch::channel(owc_crawl::Signal::Running);
             let wants = crawls.len() > 1;
             for (pattern, crawl_request) in crawls {
@@ -693,7 +676,6 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
                     wants,
                     progress: progress_tx.clone(),
                     done: done_tx.clone(),
-                    drop_subscriber: Arc::clone(&drop_tx),
                     signal: signal.clone(),
                 });
                 if submitted.is_err() {
@@ -709,18 +691,10 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
             drop(progress_tx);
             drop(done_tx);
 
-            let mut drop_closed = false;
             let mut listening = true;
             loop {
                 let next = tokio::select! {
                     biased;
-                    dropped = wait_dropped(&mut drop_rx), if !drop_closed => {
-                        if dropped {
-                            return;
-                        }
-                        drop_closed = true;
-                        continue;
-                    }
                     byte = stream.read_u8(), if listening => {
                         listening = false;
                         if matches!(byte, Ok(owc_control::protocol::CANCEL_CRAWLS)) {
@@ -734,18 +708,7 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
                     break;
                 };
                 let response = event.unwrap_or_else(Response::want_failed);
-                let written = tokio::select! {
-                    biased;
-                    dropped = wait_dropped(&mut drop_rx), if !drop_closed => {
-                        if dropped {
-                            return;
-                        }
-                        drop_closed = true;
-                        write_bounded(&mut stream, &response, write_timeout).await
-                    }
-                    ok = write_bounded(&mut stream, &response, write_timeout) => ok,
-                };
-                if !written {
+                if write_frame(&mut stream, &response).await.is_err() {
                     return;
                 }
             }
@@ -755,7 +718,7 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
                     Ok(report) => Response::crawl_done(report),
                     Err(error) => Response::error(error.error_code(), error.message),
                 };
-                if !write_bounded(&mut stream, &response, write_timeout).await {
+                if write_frame(&mut stream, &response).await.is_err() {
                     return;
                 }
             }
@@ -1092,7 +1055,7 @@ mod tests {
             report_failure(
                 true,
                 "other.test".into(),
-                Some(progress.clone()),
+                progress.clone(),
                 done,
                 ControlError::new(ErrorCode::Internal, error.to_string()),
             )
@@ -1106,6 +1069,7 @@ mod tests {
             write_frame(
                 &mut peer,
                 &Response::crawl_done(CrawlReport {
+                    not_shown: 0,
                     existing: false,
                     pattern: "status.test".into(),
                     captured: 1,

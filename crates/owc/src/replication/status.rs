@@ -114,14 +114,12 @@ impl Replication {
         Ok(data)
     }
 
-    pub(crate) async fn want_status(&self, key: &str) -> Result<String> {
-        let (site, name) = key.split_once('/').context("use the printed SITE/NAME")?;
-        ensure!(
-            !site.is_empty() && !name.is_empty(),
-            "use the printed SITE/NAME"
-        );
-        let unknown = || format!("want {key}: progress unknown");
-        let holders = self.keep.holders(site);
+    pub(super) async fn saved_copies(
+        &self,
+        holders: &[EndpointId],
+        site: &str,
+        name: &str,
+    ) -> (Vec<(SavedWant, Option<owc_store::EndNote>)>, usize) {
         let mut replies = stream::iter(holders.iter().copied())
             .map(|id| async move {
                 if id == self.endpoint.id() {
@@ -135,15 +133,31 @@ impl Replication {
                 }
             })
             .buffer_unordered(3);
+        let mut answered = 0;
         let mut found = Vec::new();
         while let Some(result) = replies.next().await {
-            if let Ok(Reply::Want(want, note)) = result
+            if matches!(result, Ok(Reply::Missing)) {
+                answered += 1;
+            } else if let Ok(Reply::Want(want, note)) = result
                 && want.name == name
                 && want.site().ok().as_deref() == Some(site)
             {
+                answered += 1;
                 found.push((want, note));
             }
         }
+        (found, answered)
+    }
+
+    pub(crate) async fn want_status(&self, key: &str) -> Result<String> {
+        let (site, name) = key.split_once('/').context("use the printed SITE/NAME")?;
+        ensure!(
+            !site.is_empty() && !name.is_empty(),
+            "use the printed SITE/NAME"
+        );
+        let unknown = || format!("want {key}: progress unknown");
+        let holders = self.keep.holders(site);
+        let (found, _) = self.saved_copies(&holders, site, name).await;
         let Some((want, _)) = found.iter().min_by_key(|(want, _)| want.began) else {
             return Ok(unknown());
         };
