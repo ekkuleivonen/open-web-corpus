@@ -918,6 +918,23 @@ Settled on 17 December 2026 from a study of how established crawlers split and p
 
 Left for later: freshness, a standby that follows the dispatcher’s queue, a log of wants, a pace for each host inside a site, and robots rules. `main` does not read robots rules today, so the first build is run against test sites only.
 
+### What running the pace showed
+
+One site of 1,000 pages and ten peers, in the test world. Five rounds each, medians, measured by an evaluator that built none of it.
+
+| | `main` | Pace of 10 | Pace of 100 |
+|---|---:|---:|---:|
+| Seconds from the first request until every page is on three peers | 108 | 102 | 12 |
+| The same, counted from a fresh start | 108 | 216 | 126 |
+| MB sent by all peers | 2,186 | 77 | 67 |
+| Most requests the site got in any one second | 10 | 10 | 91 |
+
+- **No second went over the pace** in any round.
+- **After a fresh start the first request waits about 114 seconds.** A peer that has just started lends nothing for two minutes. Counted from a fresh start, a site this size is collected sooner on `main`.
+- **At a pace of 100, tables trail the copies.** The slowest holder had about 420 captures still to index when the last copy landed, and caught up in about 8 seconds.
+- **With 1,000 small sites, every round kept all 1,000 captures.** `main` kept a median of 615 and completed no round.
+- **With 50 peers and 200 pages, all eight rounds that started completed.** `main` completed none and left pages unvisited. The machine was heavily loaded in these rounds, so the rates are less sure than on the big site.
+
 ### What this replaces
 
 - One crawl per site at a time. A site has one queue that serves many wants.
