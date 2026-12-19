@@ -258,7 +258,7 @@ impl Discovery {
                 .map_err(|e| e.to_string())?,
         );
         admission.attach(&replication);
-        let limits = replication.settings.read()?;
+        let limits = replication.settings.read().map_err(|e| e.to_string())?;
         let capacity = contribution::Capacity::measure(dir);
         capacity.check()?;
         if limits.storage_offered(dir).is_none_or(|n| n == 0) {
@@ -398,7 +398,8 @@ impl Discovery {
                 .await
                 .unwrap_or(None)
         });
-        tokio::pin!(countries);
+        let failed = self.replication.settings.failed();
+        tokio::pin!(countries, failed);
         let mut config = interval(Duration::from_secs(2));
         let mut limits = self.initial_limits.clone();
         let mut country = self.country();
@@ -498,14 +499,14 @@ impl Discovery {
                     self.refresh_contacts(dir).await;
                     continue;
                 }
-                error = self.replication.settings.failed() => anyhow::bail!(error),
+                error = &mut failed => anyhow::bail!(error),
                 _ = self.replication.limits_changed.notified() => {
-                    let updated = self.replication.settings.read().map_err(anyhow::Error::msg)?;
+                    let updated = self.replication.settings.read()?;
                     revised = updated != limits;
                     limits = updated;
                 }
                 _ = config.tick() => {
-                    let updated = self.replication.settings.read().map_err(anyhow::Error::msg)?;
+                    let updated = self.replication.settings.read()?;
                     if updated == limits { continue; }
                     revised = true;
                     limits = updated;

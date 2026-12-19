@@ -29,7 +29,7 @@ impl Reservation {
             return Ok(());
         }
         let extra = bytes - self.bytes;
-        let limits = settings.read().map_err(anyhow::Error::msg)?;
+        let limits = settings.read()?;
         self.used
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
                 let space = limits.clone().after_storing(current).space(&settings.dir)?;

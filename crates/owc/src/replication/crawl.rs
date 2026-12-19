@@ -62,7 +62,7 @@ impl Replication {
     }
 
     pub(super) fn capacity(&self) -> Result<Contribution> {
-        let limits = self.settings.read().map_err(anyhow::Error::msg)?;
+        let limits = self.settings.read()?;
         Ok(self.local_contribution(&limits, None))
     }
 }

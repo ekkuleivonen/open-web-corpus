@@ -686,7 +686,7 @@ impl Replication {
         let mut replies = None;
         loop {
             changes.borrow_and_update();
-            self.settings.read().map_err(anyhow::Error::msg)?;
+            self.settings.read()?;
             ensure!(keep.holders(&site) == holders && !self.fleets.removed(conn.remote_id()));
             let writer = self.archive_writer()?;
             let name = site.clone();

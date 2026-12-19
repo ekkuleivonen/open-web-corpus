@@ -791,22 +791,25 @@ async fn the_network_age_seals_idle_tables_without_an_open_archive() {
 async fn contribution_flags_must_be_positive() {
     for flag in ["--cpu-millicores", "--memory-bytes", "--disk-bytes"] {
         let dir = short_dir();
-        let output = run_cli(&[
-            "--data",
-            dir.path().to_str().unwrap(),
-            "network",
-            "create",
-            "--yes",
-            "--no-start",
-            flag,
-            "0",
-        ])
-        .await;
-        let error = String::from_utf8_lossy(&output.stderr);
-        assert!(
-            !output.status.success() && error.contains(flag) && error.contains("1.."),
-            "{output:?}"
-        );
+        let data = dir.path().to_str().unwrap();
+        for [command, option] in [["network", "create"], ["join", "--stdin"]] {
+            let output = run_cli(&[
+                "--data",
+                data,
+                command,
+                option,
+                "--yes",
+                "--no-start",
+                flag,
+                "0",
+            ])
+            .await;
+            let error = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                !output.status.success() && error.contains(flag) && error.contains("1.."),
+                "{output:?}"
+            );
+        }
         assert!(!peer_dir(dir.path()).exists());
     }
 }

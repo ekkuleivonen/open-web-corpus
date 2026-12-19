@@ -159,10 +159,12 @@ impl Settings {
         }
     }
 
-    pub fn read(&self) -> Result<Limits, String> {
-        Limits::read(&self.dir).inspect_err(|error| {
-            self.failure.send_replace(Some(error.clone()));
-        })
+    pub fn read(&self) -> anyhow::Result<Limits> {
+        Limits::read(&self.dir)
+            .inspect_err(|error| {
+                self.failure.send_replace(Some(error.clone()));
+            })
+            .map_err(anyhow::Error::msg)
     }
 
     pub async fn failed(&self) -> String {

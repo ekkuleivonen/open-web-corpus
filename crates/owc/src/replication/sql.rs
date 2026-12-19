@@ -389,7 +389,7 @@ impl Replication {
     }
 
     pub(super) fn worker_limits(&self) -> Result<QueryLimits> {
-        let contribution = self.settings.read().map_err(anyhow::Error::msg)?;
+        let contribution = self.settings.read()?;
         let contribution = contribution.after_storing(self.used());
         ensure!(contribution.fits_in_memory(MIN_MEMORY));
         let mut limits = QueryLimits::of_this_machine().map_err(anyhow::Error::msg)?;
