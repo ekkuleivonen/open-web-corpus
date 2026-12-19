@@ -34,10 +34,16 @@ pub(super) enum FrontierRequest {
     Offer(String, Option<u64>),
 }
 
+#[derive(Clone, Copy, Serialize, Deserialize)]
+pub(super) enum Follow {
+    Open(u64),
+    Seal(u64),
+}
+
 #[derive(Serialize, Deserialize)]
 pub(super) enum Session {
     End(String, u64, u64, bool),
-    Follow(String, Option<u64>, super::Hash, Option<(u64, u64)>),
+    Follow(String, Option<Follow>, super::Hash, Option<(u64, u64)>),
     Requests,
     PinViews(Vec<(super::Hash, super::Hash)>),
     SqlV2(super::sql::Job),

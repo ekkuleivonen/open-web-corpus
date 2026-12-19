@@ -454,21 +454,6 @@ impl<L: Lookup, C: AddressCheck, S: StoreLock> Worker<'_, L, C, S> {
         };
         match local {
             Ok(true) => Ok(Archive::Confirmed(own)),
-            Err(error)
-                if error.kind() == io::ErrorKind::AlreadyExists
-                    && network.as_ref().is_some_and(|n| n.follows_pieces()) =>
-            {
-                page.capture.archive = Archive::Confirmed(own);
-                log_archive(self.logs, own, &page.capture);
-                if let Some(queue) = self.queue {
-                    ensure!(queue.lock().unwrap().accept(own, page)?);
-                }
-                Err(ArchiveError {
-                    retire: true,
-                    message: error.to_string(),
-                }
-                .into())
-            }
             Err(error) if self.store.with_state(|s, _, _| s.unconfirmed()) => {
                 self.logs
                     .write(Line::new("archive_error").text("problem", error));
@@ -519,11 +504,9 @@ impl<L: Lookup, C: AddressCheck, S: StoreLock> Worker<'_, L, C, S> {
         if self.queue.is_none() {
             ensure!(keep && crate::file::valid_id(&job.crawl) && job.crawl.len() <= 64);
         }
-        let _collecting = if keep && let Some(network) = self.store.network() {
-            network.collecting(&Part::of(&job.address)?.site)?
-        } else {
-            None
-        };
+        if keep && let Some(network) = self.store.network() {
+            network.collecting(&Part::of(&job.address)?.site)?;
+        }
         let (mut page, signed, _) = self.visit(job, &site, Some(&pattern), keep).await?;
         if let Some(mut signed) = signed {
             let outcome = self

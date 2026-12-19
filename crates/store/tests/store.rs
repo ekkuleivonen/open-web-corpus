@@ -987,7 +987,11 @@ fn a_second_writer_cannot_displace_a_followed_file() -> std::io::Result<()> {
     assert!(!holder.is_broken(), "{refused}; {conflict}");
     for error in [refused, conflict] {
         assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
-        assert!(error.to_string().contains("another peer is collecting"));
+        assert!(
+            error
+                .to_string()
+                .contains("a different archive file is open for")
+        );
     }
     assert_eq!(fs::read(open_warc(h.path()).unwrap())?, before);
     record_pages(&mut first, &[("/next", 1)]);

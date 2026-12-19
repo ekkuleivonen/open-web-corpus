@@ -43,7 +43,7 @@ pub struct Protection {
         skip_serializing_if = "is_default_stay_up"
     )]
     pub report_stay_up_seconds: NonZeroU32,
-    #[arg(long, default_value_t = default_site_requests(), help = "Maximum frontier requests per site in any second")]
+    #[arg(long, default_value_t = default_site_requests(), help = "Maximum requests per site in any second, per dispatcher")]
     #[serde(
         default = "default_site_requests",
         skip_serializing_if = "is_default_site_requests"
