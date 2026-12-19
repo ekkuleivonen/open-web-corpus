@@ -1039,11 +1039,19 @@ async fn losing_the_reply_does_not_stop_or_repeat_a_saved_want() -> Result<()> {
         }
         starter.router.shutdown().await?;
         ready(&a.service, 2).await?;
-        let (tx, _rx) = tokio::sync::mpsc::channel(8);
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
         assert_eq!(
             b.service.register(&request, tx).await?.ending,
             owc_crawl::Ending::Existing
         );
+        assert!(matches!(
+            rx.try_recv()?,
+            owc_crawl::Update::Saved {
+                copies: 2,
+                holders: 2,
+                ..
+            }
+        ));
         assert!(b.service.want_status(key).await?.contains("2 of 2"));
         assert_eq!(server.log().await.len(), 2);
         assert_eq!(copy.with_store(|s| s.wants("big.test"))?.len(), 1);

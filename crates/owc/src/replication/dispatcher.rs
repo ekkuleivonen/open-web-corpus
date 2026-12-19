@@ -104,13 +104,12 @@ impl Replication {
         Ok(found.map_or(Reply::Missing, Reply::Want))
     }
 
-    pub(crate) async fn want_status(&self, key: &str) -> Result<String> {
-        let (site, name) = key.split_once('/').context("use the printed SITE/NAME")?;
-        ensure!(
-            !site.is_empty() && !name.is_empty(),
-            "use the printed SITE/NAME"
-        );
-        let holders = self.keep.holders(site);
+    async fn saved_copies(
+        &self,
+        holders: &[EndpointId],
+        site: &str,
+        name: &str,
+    ) -> (Vec<owc_store::SavedWant>, usize) {
         let mut replies = holders
             .iter()
             .map(|&id| async move {
@@ -125,15 +124,30 @@ impl Replication {
                 }
             })
             .collect::<FuturesUnordered<_>>();
+        let mut answered = 0;
         let mut wants = Vec::new();
         while let Some(result) = replies.next().await {
-            if let Ok(Reply::Want(want)) = result
+            if matches!(result, Ok(Reply::Missing)) {
+                answered += 1;
+            } else if let Ok(Reply::Want(want)) = result
                 && want.name == name
                 && want.site().ok().as_deref() == Some(site)
             {
+                answered += 1;
                 wants.push(want);
             }
         }
+        (wants, answered)
+    }
+
+    pub(crate) async fn want_status(&self, key: &str) -> Result<String> {
+        let (site, name) = key.split_once('/').context("use the printed SITE/NAME")?;
+        ensure!(
+            !site.is_empty() && !name.is_empty(),
+            "use the printed SITE/NAME"
+        );
+        let holders = self.keep.holders(site);
+        let (wants, _) = self.saved_copies(&holders, site, name).await;
         let Some(want) = wants.first() else {
             return Ok(format!("want {key}: progress unknown"));
         };
@@ -316,19 +330,26 @@ impl Replication {
         };
         let mut receipts = self.keep.receipts(&site);
         let file = self.keep.save_record(self, saved).await?;
-        let receipt = |copies| Update::Saved {
+        let receipt = |copies, local| Update::Saved {
             name: format!("{site}/{name}"),
             copies,
             holders: holders.len(),
-            local: true,
+            local,
         };
-        let _ = updates.try_send(receipt(1));
         let Some(file) = file else {
+            let Reply::Want(original) = self.read_want(site.clone(), name.clone()).await? else {
+                anyhow::bail!("saved want disappeared")
+            };
+            let others: Vec<_> = holders.iter().copied().filter(|id| *id != own).collect();
+            let (wants, answered) = self.saved_copies(&others, &site, &name).await;
+            let copies = wants.into_iter().filter(|w| w == &original).count();
+            let _ = updates.try_send(receipt(1 + copies, answered == others.len()));
             return Ok(Report {
                 captured: 0,
                 ending: Ending::Existing,
             });
         };
+        let _ = updates.try_send(receipt(1, true));
         self.keep.written(&site, file.id);
         let mut observer = Progress::Observer(Some(updates.clone()));
         let collect = self.collect_want(&request, Hop::Start, &mut observer);
@@ -340,7 +361,7 @@ impl Replication {
                 Ok(())=receipts.changed(),if confirmed.len()<holders.len()=>{
                     for (&holder,stored) in receipts.borrow_and_update().iter() {
                         if stored.id==file.id && stored.end>=file.end && holders.contains(&holder) && confirmed.insert(holder) {
-                            let _ = updates.try_send(receipt(confirmed.len()));
+                            let _ = updates.try_send(receipt(confirmed.len(),true));
                         }
                     }
                 }

@@ -71,7 +71,7 @@ owc crawl status example.com/news
 
 Keep the printed `site/name`. Without `--name` OWC makes a name. A name belongs to the starting site. Give it up to 256 bytes without slashes or control characters. Repeating a name the dispatcher already has starts nothing. Use a new name for a fresh crawl. If the reply was lost, use `status`, not a fresh crawl. It reads the saved request without visiting the site. If no holder can show it, progress is unknown.
 
-The dispatcher saves the want before fetching. The first reply counts the dispatcher. Further confirmations appear as the other holders store the want, while the command is connected. If the reply says **only on this computer**, switching it off can leave no copy available. Neither collection nor the reply waits for the other holders. The queue is temporary. This build does not yet resume work on a new dispatcher.
+The dispatcher saves the want before fetching. For a new want the first reply counts the dispatcher. Asking again checks the same saved request on the current holders without starting another crawl. Further confirmations appear as the other holders store the want, while the command is connected. If the reply says **only on this computer**, switching it off can leave no copy available. Neither collection nor the reply waits for the other holders. The queue is temporary. This build does not yet resume work on a new dispatcher.
 
 ## Ask from any peer
 
