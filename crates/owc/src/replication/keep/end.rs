@@ -108,7 +108,7 @@ impl Replication {
             .acquire_many_owned(old.end.min(super::super::LIVE_BYTES as u64) as u32)
             .await?;
         let space = self.reserve(old.end + owc_store::fingerprint::INPUT_BYTES)?;
-        ensure!(space.fits_capture(&self.dir));
+        ensure!(space.fits_capture(&self.settings));
         blocking(move || {
             let _permit = permit;
             let _space = space;

@@ -1438,7 +1438,6 @@ async fn each_holder_confirms_before_the_next_saves() -> Result<()> {
         keep.written(site);
         drop(first.wait_for(|r| r.get(&b.id()) == Some(&file)).await?);
         assert_eq!(middle.with_store(|s| s.open_archive(site)), Some(file));
-        b.service.keep.agreement(site, b.id())?;
         assert!(last.with_store(|s| s.open_archive(site)).is_none());
         assert!(second.borrow().is_empty());
         drop(hold);

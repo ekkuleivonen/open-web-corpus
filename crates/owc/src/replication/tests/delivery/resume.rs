@@ -145,13 +145,13 @@ async fn carry(fail: bool, full_second: bool) -> Result<()> {
                             .await?,
                     );
                     Limits {
-                        disk_bytes: Some(0),
+                        disk_bytes: Some(1),
                         ..Default::default()
                     }
                     .save(b.dir.path())?;
                 }
                 Limits {
-                    disk_bytes: Some(0),
+                    disk_bytes: Some(1),
                     ..Default::default()
                 }
                 .save(a.dir.path())?;

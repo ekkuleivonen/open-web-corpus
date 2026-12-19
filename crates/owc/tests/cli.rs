@@ -788,38 +788,79 @@ async fn the_network_age_seals_idle_tables_without_an_open_archive() {
 }
 
 #[tokio::test]
-async fn invalid_limits_on_start_withdraw_the_contribution_but_keep_local_sql_available() {
-    let peer = Computer(short_dir());
-    create_stopped(peer.0.path().to_str().unwrap()).await;
-    let dir = peer_dir(peer.0.path());
-    let limits = dir.join("contribution.json");
-    fs::write(&limits, r#"{"memory_bytes":"unknown"}"#).unwrap();
-    peer.run(&["peer", "start"]).await;
-    let status = peer.status().await;
-    assert!(status["contribution"]["cpu_millicores"].is_null());
-    assert!(
-        fs::read_to_string(dir.join("run/peer.log"))
+async fn contribution_flags_must_be_positive() {
+    for flag in ["--cpu-millicores", "--memory-bytes", "--disk-bytes"] {
+        let dir = short_dir();
+        let data = dir.path().to_str().unwrap();
+        for [command, option] in [["network", "create"], ["join", "--stdin"]] {
+            let output = run_cli(&[
+                "--data",
+                data,
+                command,
+                option,
+                "--yes",
+                "--no-start",
+                flag,
+                "0",
+            ])
+            .await;
+            let error = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                !output.status.success() && error.contains(flag) && error.contains("1.."),
+                "{output:?}"
+            );
+        }
+        assert!(!peer_dir(dir.path()).exists());
+    }
+}
+
+#[tokio::test]
+async fn broken_contributions_stop_the_peer_and_prevent_restart() {
+    let dir = short_dir();
+    let data = dir.path().to_str().unwrap();
+    create_stopped(data).await;
+    let folder = peer_dir(dir.path());
+    let path = folder.join("contribution.json");
+    for (contents, expected) in [
+        (Some("{"), "invalid contribution"),
+        (Some(r#"{"cpu_millicores":0}"#), "cpu_millicores"),
+        (Some(r#"{"memory_bytes":0}"#), "memory_bytes"),
+        (Some(r#"{"disk_bytes":0}"#), "disk_bytes"),
+        (None, "cannot read"),
+    ] {
+        let mut peer = Command::new(owc_bin())
+            .args(["--data", data, "peer", "run"])
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        wait_for_status(&mut peer, dir.path()).await;
+        if let Some(contents) = contents {
+            fs::write(&path, contents).unwrap();
+        } else {
+            fs::create_dir(&path).unwrap();
+        }
+        let stopped = tokio::time::timeout(Duration::from_secs(10), peer.wait_with_output())
+            .await
             .unwrap()
-            .contains("no contribution available")
-    );
-    let answer = peer
-        .run(&["sql", "SELECT count(*) AS n FROM captures"])
-        .await;
-    assert_eq!(answer.lines().nth(1).unwrap().trim(), "0");
-    let stats = &peer.status().await["sql"];
-    assert_eq!(stats[0]["outcome"], "success");
-    assert_eq!(stats[0]["workers"], 0);
-    assert_eq!(stats[0]["rows"], 1);
-    assert!(!stats.to_string().contains("captures"));
-    fs::write(limits, r#"{"cpu_millicores":1}"#).unwrap();
-    tokio::time::timeout(
-        Duration::from_secs(10),
-        wait::until("the corrected contribution", || async {
-            (peer.status().await["contribution"]["cpu_millicores"] == 1).then_some(())
-        }),
-    )
-    .await
-    .unwrap();
+            .unwrap();
+        assert!(!socket_path(&folder).exists());
+        let restart = run_cli(&["--data", data, "peer", "start"]).await;
+        for output in [stopped, restart] {
+            let error = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                !output.status.success()
+                    && error.contains("contribution.json")
+                    && error.contains(expected),
+                "{output:?}"
+            );
+        }
+        if contents.is_some() {
+            fs::remove_file(&path).unwrap();
+        } else {
+            fs::remove_dir(&path).unwrap();
+        }
+    }
 }
 
 #[tokio::test]

@@ -20,13 +20,13 @@ const VERSION: u8 = 1;
 #[derive(Clone, Default, Deserialize, Serialize, PartialEq, clap::Args)]
 #[serde(deny_unknown_fields)]
 pub struct Limits {
-    #[arg(long, help = "Limit the CPU contribution (1,000 millicores per core)")]
+    #[arg(long, value_parser = clap::value_parser!(u64).range(1..), help = "Limit the CPU contribution (1,000 millicores per core)")]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cpu_millicores: Option<u64>,
-    #[arg(long, help = "Limit the memory contribution in bytes")]
+    #[arg(long, value_parser = clap::value_parser!(u64).range(1..), help = "Limit the memory contribution in bytes")]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub memory_bytes: Option<u64>,
-    #[arg(long, help = "Limit the storage contribution in bytes")]
+    #[arg(long, value_parser = clap::value_parser!(u64).range(1..), help = "Limit the storage contribution in bytes")]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub disk_bytes: Option<u64>,
 }
@@ -63,6 +63,11 @@ impl Limits {
         memory: Limit,
         storage: Limit,
     ) -> Result<(), String> {
+        for (name, limit) in [("CPU", cpu), ("Memory", memory), ("Storage", storage)] {
+            if matches!(limit, Limit::At(0)) {
+                return Err(format!("{name} must be greater than zero."));
+            }
+        }
         for (field, limit, max) in [
             (&mut self.cpu_millicores, cpu, recommended.cpu_millicores),
             (&mut self.memory_bytes, memory, recommended.memory_bytes),
@@ -91,10 +96,6 @@ impl Limits {
         self
     }
 
-    pub fn can_build(&self, bytes: u64) -> bool {
-        self.cpu_millicores != Some(0) && self.fits_in_memory(bytes)
-    }
-
     fn share_of(&self, available: Option<u64>) -> u64 {
         self.memory_bytes
             .unwrap_or(u64::MAX)
@@ -119,14 +120,61 @@ impl Limits {
 
     pub fn read(dir: &Path) -> Result<Self, String> {
         let path = dir.join("contribution.json");
-        let invalid = || format!("invalid contribution settings in {}", path.display());
         let bytes = match fs::read(&path) {
             Ok(bytes) => bytes,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && !path.is_symlink() => {
+                return Ok(Self::default());
+            }
             Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
         };
-        let limits: Self = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+        let limits: Self = serde_json::from_slice(&bytes)
+            .map_err(|e| format!("invalid contribution settings in {}: {e}", path.display()))?;
+        for (name, value) in [
+            ("cpu_millicores", limits.cpu_millicores),
+            ("memory_bytes", limits.memory_bytes),
+            ("disk_bytes", limits.disk_bytes),
+        ] {
+            if value == Some(0) {
+                return Err(format!(
+                    "{}: {name} must be greater than zero",
+                    path.display()
+                ));
+            }
+        }
         Ok(limits)
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct Settings {
+    pub dir: std::path::PathBuf,
+    failure: tokio::sync::watch::Sender<Option<String>>,
+}
+
+impl Settings {
+    pub fn new(dir: &Path) -> Self {
+        Self {
+            dir: dir.to_owned(),
+            failure: tokio::sync::watch::Sender::new(None),
+        }
+    }
+
+    pub fn read(&self) -> anyhow::Result<Limits> {
+        Limits::read(&self.dir)
+            .inspect_err(|error| {
+                self.failure.send_replace(Some(error.clone()));
+            })
+            .map_err(anyhow::Error::msg)
+    }
+
+    pub async fn failed(&self) -> String {
+        let mut failures = self.failure.subscribe();
+        failures
+            .wait_for(Option::is_some)
+            .await
+            .unwrap()
+            .clone()
+            .unwrap()
     }
 }
 
@@ -157,6 +205,21 @@ impl Capacity {
             memory: memory(),
             disk: disk(dir),
         }
+    }
+
+    pub fn check(&self) -> Result<(), String> {
+        for (name, available) in [
+            ("CPU", self.cpu),
+            ("memory", self.memory),
+            ("storage", self.disk),
+        ] {
+            if available.is_none_or(|n| n / 2 == 0) {
+                return Err(format!(
+                    "cannot measure enough {name} for a positive contribution"
+                ));
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn readings(&self, dir: &Path) -> (Amounts, Amounts) {
@@ -255,6 +318,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn capacity_must_allow_a_positive_share_of_each_resource() {
+        for value in [None, Some(0), Some(1)] {
+            for name in ["CPU", "memory", "storage"] {
+                let mut capacity = Capacity::controlled(1000, 1024);
+                match name {
+                    "CPU" => capacity.cpu = value,
+                    "memory" => capacity.memory = value,
+                    _ => capacity.disk = value,
+                }
+                assert!(capacity.check().unwrap_err().contains(name));
+            }
+        }
+    }
+
+    #[test]
     fn lowering_a_saved_limit_can_exceed_the_recommendation_and_storage_includes_existing_data() {
         let gib = 1 << 30;
         let capacity = Capacity {
@@ -295,7 +373,7 @@ mod tests {
         println!("4000 millicores, 8 GiB, 320 GiB, FI: {} bytes", bytes.len());
         assert_eq!(decode(&bytes), Some(default));
         let limits = serde_json::from_str(
-            r#"{"cpu_millicores":500,"memory_bytes":0,"disk_bytes":999999999999}"#,
+            r#"{"cpu_millicores":500,"memory_bytes":1,"disk_bytes":999999999999}"#,
         )
         .unwrap();
         let mut contribution = capacity.contribution(&limits, None);
@@ -303,7 +381,7 @@ mod tests {
             decode(&encode(&contribution)),
             Some(Contribution {
                 cpu_millicores: Some(500),
-                memory_bytes: Some(0),
+                memory_bytes: Some(1),
                 disk_bytes: Some(320 << 30),
                 ..Default::default()
             })

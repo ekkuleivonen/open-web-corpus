@@ -87,7 +87,6 @@ struct Piece {
     receipts: watch::Sender<BTreeMap<EndpointId, ArchiveFile>>,
     pace: Option<Arc<owc_fetcher::rate::FrontierPace>>,
     frontier: Weak<owc_crawl::frontier::Frontier>,
-    agreed: Option<Instant>,
     confirmed: BTreeMap<EndpointId, BTreeSet<Hash>>,
 }
 
@@ -196,6 +195,13 @@ impl Keep {
         holders(&self.view.borrow(), site)
     }
 
+    pub(super) fn peers_for_everything(&self) -> BTreeMap<EndpointId, u64> {
+        owc_ranking::peers_for_everything(&self.view.borrow())
+            .into_iter()
+            .map(|peer| (peer.id.parse().unwrap(), peer.weight))
+            .collect()
+    }
+
     pub(super) fn dispatcher(&self, site: &str) -> io::Result<EndpointId> {
         self.holders(site)
             .first()
@@ -229,33 +235,6 @@ impl Keep {
         Ok(frontier)
     }
 
-    pub(super) fn compared(&self, site: &str, other: EndpointId) {
-        if self.holders(site).contains(&other) {
-            self.pieces
-                .lock()
-                .unwrap()
-                .entry(site.into())
-                .or_default()
-                .agreed = Some(Instant::now());
-        }
-    }
-
-    pub(super) fn agreement(&self, site: &str, own: EndpointId) -> Result<Option<u64>> {
-        let holders = self.holders(site);
-        ensure!(holders.contains(&own), "not a holder of {site}");
-        if holders.len() == 1 {
-            return Ok(None);
-        }
-        let agreed = self
-            .pieces
-            .lock()
-            .unwrap()
-            .get(site)
-            .and_then(|piece| piece.agreed)
-            .context("cannot tell yet: holder has not compared sealed files")?;
-        Ok(Some(agreed.elapsed().as_secs()))
-    }
-
     pub(super) fn refresh(&self, view: Board) {
         self.view.send_if_modified(|old| {
             if *old == view {
@@ -276,7 +255,6 @@ impl Keep {
                             false
                         });
                     }
-                    piece.agreed = None;
                     piece.confirmed.clear();
                     piece.receipts.send_replace(BTreeMap::new());
                 }
@@ -415,7 +393,7 @@ impl Keep {
         saved: owc_store::WantRecord,
     ) -> Result<Option<ArchiveFile>> {
         let writer = peer.archive_writer()?;
-        let dir = peer.dir.clone();
+        let settings = peer.settings.clone();
         let used = peer.used.clone();
         let view = self.view.subscribe();
         let own = peer.endpoint.id();
@@ -437,8 +415,8 @@ impl Keep {
                     return Ok(None);
                 }
                 let bytes = saved.encode()?.len() as u64;
-                let space = super::Reservation::new(&used, &dir, bytes)?;
-                ensure!(space.fits_capture(&dir), "insufficient contribution");
+                let space = super::Reservation::new(&used, &settings, bytes)?;
+                ensure!(space.fits_capture(&settings), "insufficient contribution");
                 if store.following(&site) {
                     store.seal_site(&site)?;
                 }
@@ -501,7 +479,7 @@ impl Keep {
             let Some(writer) = peer.writer.get().and_then(|w| w.upgrade()) else {
                 return;
             };
-            let dir = peer.dir.clone();
+            let settings = peer.settings.clone();
             let used = peer.used.clone();
             let view = self.view.subscribe();
             let own = peer.endpoint.id();
@@ -521,8 +499,8 @@ impl Keep {
                         .map(|item| (item.capture, (item.permit, item.reply)))
                         .unzip();
                     let result = (|| -> Result<bool> {
-                        let space = Reservation::new(&used, &dir, bytes)?;
-                        ensure!(space.fits_capture(&dir), "insufficient contribution");
+                        let space = Reservation::new(&used, &settings, bytes)?;
+                        ensure!(space.fits_capture(&settings), "insufficient contribution");
                         let board = view.borrow();
                         let role = dispatch.borrow();
                         ensure!(
@@ -906,7 +884,7 @@ impl Replication {
         ensure!(
             holders.contains(&conn.remote_id())
                 && !self.fleets.removed(conn.remote_id())
-                && self.may_share()
+                && self.settings.read().is_ok()
         );
         let mut known = BTreeSet::new();
         let mut ends = BTreeMap::new();
@@ -1010,9 +988,6 @@ impl Replication {
         }
         let mut end = [3; 49];
         end[17..].copy_from_slice(inventory(&files).as_bytes());
-        if holders.contains(&self.endpoint.id()) && known.len() == files.len() {
-            keep.compared(&site, conn.remote_id());
-        }
         tx.write_all(&end).await?;
         tx.finish()?;
         let _ = timeout(HANDSHAKE, tx.stopped()).await;
@@ -1051,9 +1026,6 @@ impl Replication {
         let mut ready = [0];
         timeout(HANDSHAKE, rx.read_exact(&mut ready)).await??;
         ensure!(ready[0] <= 1);
-        if !finish_previous && ready == [1] {
-            keep.compared(site, writer);
-        }
         let mut ack = conn.open_uni().await?;
         let missing = if ready == [0] { sealed.as_slice() } else { &[] };
         ack.write_all(&(missing.len() as u64).to_le_bytes()).await?;
@@ -1080,7 +1052,6 @@ impl Replication {
                         .archive_writer()?
                         .with_store(|s| s.sealed_archives(site))?;
                     if inventory(&files).as_bytes() == &header[17..] {
-                        keep.compared(site, writer);
                         return Ok(Comparison::Same);
                     }
                 }
@@ -1148,7 +1119,7 @@ impl Replication {
             };
             #[cfg(test)]
             keep.received.fetch_add(length, super::Ordering::Relaxed);
-            ensure!(reservation.fits_capture(&self.dir));
+            ensure!(reservation.fits_capture(&self.settings));
             let name = site.to_owned();
             let holder = self.archive_writer()?;
 

@@ -13,3 +13,9 @@ module.exports = function peer(t) {
   });
   return owc;
 };
+
+module.exports.empty = function empty(query) {
+  const tables = ["captures", "pages", "documents", "dom", "json", "csv"];
+  const inputs = tables.map((table) => `${table} AS (SELECT * FROM ${table} LIMIT 0)`);
+  return `WITH ${inputs.join(", ")} ${query}`;
+};

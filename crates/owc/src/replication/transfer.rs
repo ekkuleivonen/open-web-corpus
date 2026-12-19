@@ -34,7 +34,7 @@ pub(super) async fn cache(dir: &Path, interval: Duration) -> Result<FsStore> {
 
 impl Replication {
     pub(super) async fn provide(&self, connection: &Connection, segment: Segment) -> Result<()> {
-        ensure!(self.may_share());
+        self.settings.read()?;
         self.serve(connection, segment).await?;
         Ok(())
     }
@@ -53,7 +53,7 @@ impl Replication {
         let hash = request.hash;
         ensure!(request == GetRequest::blob(segment.hash));
         let (path, size) = self.local(segment).await?;
-        ensure!(self.may_share());
+        self.settings.read()?;
         let cache = self
             .cache
             .get_or_try_init(|| cache(&self.dir, Duration::from_secs(3600)))

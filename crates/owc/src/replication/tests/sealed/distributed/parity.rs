@@ -18,16 +18,6 @@ async fn saved_questions_match_local_answers_with_site_holders() -> Result<()> {
     for fetch in FETCHES.iter().chain([&UNSEALED]) {
         let site = owc_fetcher::site(&fetch.url.parse().unwrap()).unwrap();
         let holder = reader.service.keep.holders(&site)[0];
-        for peer in [&first, &second].into_iter().filter(|p| p.id() == holder) {
-            peer.service.keep.compared(
-                &site,
-                if peer.id() == first.id() {
-                    second.id()
-                } else {
-                    first.id()
-                },
-            );
-        }
         stores[usize::from(holder == second.id())].with_store(|store| record(store, fetch));
     }
     for (peer, store) in [&first, &second].into_iter().zip(&stores) {

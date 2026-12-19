@@ -189,36 +189,44 @@ assert prefix and any((root / name).read_bytes().startswith(prefix) for name in 
         self.assertNotIn('\n40\n', answer)
 
 
-class OwnCaptures(RankedWorld):
+class SingleHolder(RankedWorld):
     world = World(peers=0, open_peers=1, auto_start=False)
 
-    def test_the_first_queries_still_read_the_saved_page_without_a_storage_offer(self):
+    def test_the_first_queries_read_the_saved_page_through_the_ranking_after_repair(self):
         peer, = self.world.peers
         self.world.owc(peer, 'network', 'create', '--yes')
         self.world.owc(peer, 'crawl', 'http://big.test/', '--limit', '1')
         self.wait_for_count(peer, 'SELECT count(*) FROM pages', 1)
-        for limits in [{'memory_bytes': 'unknown'}, {'disk_bytes': 0}]:
-            self.world.owc(peer, 'peer', 'stop')
+        self.world.owc(peer, 'peer', 'stop')
+        for limit in [0, 1]:
             run('docker', 'exec', '-i', self.world.container(peer), 'tee', f'{self.root}/contribution.json',
-                input=json.dumps(limits))
-            self.world.owc(peer, 'peer', 'start')
-            for sql in ['SELECT url, http_status, flags FROM captures LIMIT 10',
-                        'SELECT site, host, pages, captures FROM hosts',
-                        'SELECT url FROM pages LIMIT 10',
-                        "SELECT p.url, d.text FROM dom d JOIN pages p USING (capture_id) WHERE d.name = 'h1' LIMIT 10",
-                        "SELECT url FROM captures WHERE site='big.test'"]:
-                answer = self.world.owc(peer, 'sql', sql)
-                self.assertIn('big.test', answer.splitlines()[1])
-                self.assertIn('No holder', answer)
-                self.assertIn('Coverage: 1 of 1 archived capture.', answer)
-            self.assertIn('captures', self.world.owc(peer, 'sql', 'SHOW TABLES'))
-            self.assertIn('capture_id', self.world.owc(peer, 'sql', 'DESCRIBE captures'))
+                input=json.dumps({'cpu_millicores': limit}))
+            if not limit:
+                code, error = self.world.run_owc(peer, ['peer', 'start'])
+                self.assertNotEqual(code, 0, error)
+                self.assertIn('cpu_millicores', error)
+        self.world.owc(peer, 'peer', 'start')
+        identity = json.loads(self.world.owc(peer, 'status', '--json'))['peer']['peerId']
+        self.board([peer])
+        for sql in ['SELECT url, http_status, flags FROM captures LIMIT 10',
+                    'SELECT site, host, pages, captures FROM hosts',
+                    'SELECT url FROM pages LIMIT 10',
+                    "SELECT p.url, d.text FROM dom d JOIN pages p USING (capture_id) WHERE d.name = 'h1' LIMIT 10",
+                    "SELECT url FROM captures WHERE site='big.test'"]:
+            answer = self.world.owc(peer, 'sql', sql)
+            self.assertIn('big.test', answer.splitlines()[1])
+            self.assertIn('1 of 1 peers answered', answer)
+            if "site='big.test'" in sql:
+                self.assertIn(identity, answer)
+            self.assertIn('Coverage: 1 of 1 archived capture.', answer)
+        self.assertIn('captures', self.world.owc(peer, 'sql', 'SHOW TABLES'))
+        self.assertIn('capture_id', self.world.owc(peer, 'sql', 'DESCRIBE captures'))
 
 
 class FourPeers(RankedWorld):
     world = World(peers=0, open_peers=4, auto_start=False)
 
-    def test_a_peer_with_invalid_limits_never_answers_in_place_of_stopped_holders(self):
+    def test_a_displaced_peer_never_answers_in_place_of_stopped_holders(self):
         ids, pieces = self.predict(['big.test'], age=3)
         replacement, = [p for p in ids if ids[p] not in pieces['big.test']]
         asker = next(p for p in ids if ids[p] == pieces['big.test'][-1])
@@ -232,12 +240,12 @@ class FourPeers(RankedWorld):
             time.sleep(0.2)
         self.world.cut([asker], [replacement])
         run('docker', 'exec', '-i', self.world.container(asker), 'tee', f'{self.root}/contribution.json',
-            input=json.dumps({'memory_bytes': 'unknown'}))
-        self.board(ids, (ids[asker], None))
+            input=json.dumps({'memory_bytes': 1, 'disk_bytes': 1}))
+        self.board(ids, (ids[asker], 1))
         for peer in others:
             self.wait_for_count(peer, query, 1)
             answer = self.world.owc(peer, 'sql', 'SELECT count(*) FROM captures')
-            self.assertIn('3 of 3 peers answered', answer)
+            self.assertIn('3 of 4 peers answered', answer)
             self.assertEqual(int(answer.splitlines()[1]), 1)
         self.world.owc(others[0], 'crawl', 'http://big.test/*', '--limit', '4')
         clients = {r['client'].rsplit(':', 1)[0] for r in self.world.requests()[1:]}
@@ -247,7 +255,7 @@ class FourPeers(RankedWorld):
         self.assertTrue(self.files(asker))
         code, answer = self.world.run_owc(asker, ['sql', query])
         self.assertNotEqual(code, 0, answer)
-        self.assertEqual(answer.strip(), 'owc: 0 of 1 peers answered; no ready holder for big.test')
+        self.assertEqual(answer.strip(), 'owc: 0 of 1 peers answered; no holder could be read for big.test')
 
     def test_only_the_three_predicted_holders_keep_the_same_files(self):
         ids, pieces = self.predict(['big.test'], age=3, stay_up=32)
@@ -293,7 +301,7 @@ class FourPeers(RankedWorld):
         self.wait_for_count(returning, query, 2)
         displaced = next(p for p in ids if p != writer)
         run('docker', 'exec', '-i', self.world.container(displaced), 'tee', f'{self.root}/contribution.json',
-            input=json.dumps({'disk_bytes': 0}))
+            input=json.dumps({'disk_bytes': 1}))
         self.assertEqual(settled(displaced, 2), before)
 
 
@@ -417,7 +425,7 @@ for file in pathlib.Path(sys.argv[1]).rglob('*.warc.gz'):
         replacement, = set(self.ranking(first, rest, [site])[site]) - set(after[site])
         self.world.cut([displaced], [peers[replacement]])
         run('docker', 'exec', '-i', self.world.container(displaced), 'tee', f'{self.root}/contribution.json',
-            input=json.dumps({'disk_bytes': 0}))
+            input=json.dumps({'disk_bytes': 1}))
         deadline = time.monotonic() + 30
         while True:
             entries = json.loads(self.world.owc(displaced, 'logs', '--json', '--limit', '100'))['entries']

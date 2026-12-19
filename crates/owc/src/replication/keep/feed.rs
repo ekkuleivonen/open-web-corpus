@@ -348,7 +348,7 @@ impl Replication {
     fn sends_to(&self, id: EndpointId, site: &str) -> bool {
         downstream(&self.keep.holders(site), self.endpoint.id(), id)
             && !self.fleets.removed(id)
-            && self.may_share()
+            && self.settings.read().is_ok()
     }
 
     async fn send_site(
@@ -678,8 +678,6 @@ impl Replication {
             })
             .await??;
             self.keep.changed(&site);
-        } else if hash == Some(known) {
-            self.keep.compared(&site, id);
         }
         if hash.is_some_and(|h| h != known)
             && previous.is_none_or(|f| Some(f.id) != file)
@@ -781,7 +779,7 @@ impl Replication {
             input.read_exact(&mut bytes).await?;
         }
         drop(staged);
-        ensure!(space.fits_capture(&self.dir) && !self.fleets.removed(id));
+        ensure!(space.fits_capture(&self.settings) && !self.fleets.removed(id));
         let writer = self.archive_writer()?;
         let view = self.keep.view.subscribe();
         let own = self.endpoint.id();

@@ -77,13 +77,13 @@ The dispatcher saves the want before fetching. For a new want the first reply co
 
 ## Ask from any peer
 
-Try `owc sql "SELECT count(*) FROM captures WHERE site = 'example.com'"` on any peer. It asks one available holder per site. Use `WHERE site IN ('example.com', 'example.org')` for several sites. One peer can answer for both. For named sites, a peer that has just restarted waits for a match with a fellow holder’s list of sealed files before answering, unless it is the only holder.
+Try `owc sql "SELECT count(*) FROM captures WHERE site = 'example.com'"` on any peer. It tries the first holder in the site’s ranking. If that holder is busy, unreachable or has none of the site’s files, it tries the next, and so on. Your peer uses its own copy only when its turn comes. Use `WHERE site IN ('example.com', 'example.org')` for several sites. One peer can answer for both. A holder can answer straight after restarting, even while it is catching up.
 
-Read the line below the rows. **1 of 1 peers answered. Coverage: 97 of 100 archived captures. 3 awaiting indexing.** means the answering holder has 100 captures and the question used the 97 already in its tables. The time since a match refers to sealed files, not the newest capture. If a holder stops during the question, the asking peer tries again without it. **Missing sites** names sites left out of the result, including totals. If none can be answered, you get no rows, not a count of zero.
+Read the line below the rows. **1 of 1 peers answered. Coverage: 97 of 100 archived captures. 3 awaiting indexing.** means the answering holder has 100 captures and the question used the 97 already in its tables. For each named site that was read, **Holder for** gives the peer ID that answered. If a holder stops during the question, the asking peer tries again without it. **Missing sites** names sites left out of the result, including totals. If none can be answered, you get no rows, not a count of zero.
 
 Try `owc sql "SELECT count(*) FROM captures"` for all sites. The peer checks which peers offering storage on its [board](#read-the-board) are available. Everyone available gets the same list of peers and storage offers. Each counts only the sites it holds for which it ranks first on that list. **3 of 4 peers answered** means the fourth peer’s rows are unknown, not zero. Even **4 of 4** can miss a site if the peer that ranks first hasn’t received it yet. A peer alone counts all its own sites.
 
-If no peer on the board offers storage, the ranking names no holder. The peer you ask reads only its own copies and says so below the rows. This also applies to named sites. It never uses its own copy in place of an unavailable holder.
+The peer you ask reads its own captures only when the ranking names it. If the board names no holder, a question about the collection fails, even if the peer has a local copy. `SHOW TABLES` and `DESCRIBE captures` still work locally.
 
 `SHOW TABLES` and `DESCRIBE captures` stay on the peer you ask.
 
@@ -170,7 +170,7 @@ Iroh authenticates the peer ID, tries direct connections and can use relays. Eve
 
 Connecting can reveal network addresses to peers and services. Members can pass on your signed [peer report](glossary.md), including your fleet, contribution, IP country when known and software version. A dispatcher sees the pattern, starting address and limit. A helper learns the address it fetches. Holders can read the signed captures, including the fetcher’s identity.
 
-**Questions can reveal what you’re investigating.** The peer you ask sees the full SQL and answer. A holder doing work sees the assigned parts, columns, aliases, operations and conditions it executes, including literal URLs or search terms. It can infer the question and see matching rows.
+**Questions can reveal what you’re investigating.** The peer you ask sees the full SQL and answer. Each holder it tries for a named site learns that site’s name. A holder doing work sees the assigned parts, columns, aliases, operations and conditions it executes, including literal URLs or search terms. It can infer the question and see matching rows.
 
 A holder checks network membership, capacity and its assignment. It accepts limited read-only operations over those tables, not SQL text, file paths or instructions to contact a third peer. The peers use authenticated Iroh connections, not a public SQL server.
 
@@ -198,7 +198,9 @@ To cap CPU, memory and storage, save limits like these in `peer/contribution.jso
 }
 ```
 
-Limits can only reduce the recommended contribution. They apply to your own requests too. Open and sealed WARCs and saved SQL inputs count against `disk_bytes`. Leave room for tables, bookkeeping and temporary files. Omit a field to use its default. Invalid settings withdraw the contribution. You can still ask questions, including [reading your own captures](#ask-from-any-peer) when no peer offers storage. Correct the file and check `owc board`.
+Limits can only reduce the recommended contribution. They apply to your own requests too. Open and sealed WARCs and saved SQL inputs count against `disk_bytes`. Leave room for tables, bookkeeping and temporary files. Omit a field to use its default. Each limit must be greater than zero. This also applies to `--cpu-millicores`, `--memory-bytes`, `--disk-bytes` and **Edit contribution**.
+
+The peer won’t start if it can’t measure enough CPU, memory or storage to offer a share of each. If `contribution.json` exists but is unreadable or invalid, the peer tells you what’s wrong and refuses to start. A running peer stops when it detects the problem. To avoid a half-written file, use **Edit contribution** or replace the file in one go. Correct the settings, run `owc peer start` and check `owc board`.
 
 ### Optional IP country
 

@@ -371,7 +371,6 @@ impl Distributed {
             .map_err(|e| limits.said(&e))?;
         let batches = execute_stream(plan.clone(), ctx.task_ctx()).map_err(|e| limits.said(&e))?;
         Ok(Answer {
-            rows_pending: false,
             columns: self.columns,
             batches,
             limits,

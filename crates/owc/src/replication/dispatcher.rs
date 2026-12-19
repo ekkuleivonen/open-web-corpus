@@ -637,7 +637,7 @@ impl Replication {
         if permit.is_err()
             || !helper.ready(&name)
             || keep.dispatcher(&name).ok() != Some(conn.remote_id())
-            || !super::crawl::willing(&self.capacity())
+            || !super::crawl::willing(&self.capacity()?)
         {
             tx.write_all(&[0; 4]).await?;
         } else {

@@ -217,10 +217,8 @@ impl Replication {
             .is_none_or(Signed::same_version)
     }
 
-    pub(super) fn board_weights(&self) -> BTreeMap<EndpointId, u64> {
-        self.current_reports(self.report_time())
-            .storage_offers()
-            .collect()
+    pub(super) fn expire_reports(&self) {
+        drop(self.current_reports(self.report_time()));
     }
 
     fn refresh_holders(&self, reports: &Reports) {
@@ -294,9 +292,10 @@ impl Replication {
     }
 
     fn publish(&self, at: u64, mut contribution: Contribution, usage: Usage) {
-        contribution.disk_bytes = contribution::Limits::read(&self.dir)
-            .ok()
-            .and_then(|limits| limits.storage_offered(&self.dir));
+        let Ok(limits) = self.settings.read() else {
+            return;
+        };
+        contribution.disk_bytes = limits.storage_offered(&self.dir);
         contribution.inbound_bytes_per_second = None;
         contribution.outbound_bytes_per_second = None;
         let counter = match self.next_counter() {
@@ -565,7 +564,7 @@ impl Replication {
                     Some(peer)
                 }
             };
-            drop(self.current_reports(self.report_time()));
+            self.expire_reports();
             for peer in self.neighbours.lock().unwrap().direct_ids() {
                 if repeat.is_some_and(|id| id != peer) {
                     continue;

@@ -114,9 +114,6 @@ async fn asking_a_holder_counts_only_assigned_sites_and_reports_the_ready_prefix
     let a = with_board(a, &board, &net, &lookup).await?;
     let b = with_board(b, &board, &net, &lookup).await?;
     let reader = with_board(reader, &board, &net, &lookup).await?;
-    a.service.keep.compared(SITE, b.id());
-    b.service.keep.compared("wikipedia.org", a.id());
-    reader.service.keep.compared(SITE, a.id());
     let stores = [attach(&a)?, attach(&b)?, attach(&reader)?];
     for (peer, store) in [&a, &b, &reader].into_iter().zip(&stores) {
         add_capture(store, 1)?;
@@ -156,7 +153,7 @@ async fn asking_a_holder_counts_only_assigned_sites_and_reports_the_ready_prefix
     let count = "SELECT count(*) FROM captures WHERE site IN ('example.com','wikipedia.org')";
     for peer in [&reader, &a] {
         let run = start(peer, count).await?;
-        assert!(run.status.to_string().contains("2 of 2 peers answered"));
+        assert!(run.status.to_string().contains("1 of 1 peers answered"));
         assert_eq!(collect(run).await?.0, vec![vec![Value::Integer(2)]]);
     }
     let run = start(&reader, &count.replace("wikipedia.org", "missing.test")).await?;
@@ -172,26 +169,25 @@ async fn asking_a_holder_counts_only_assigned_sites_and_reports_the_ready_prefix
         "0 of 1",
     )
     .await;
-    for peer in [&a, &b] {
-        post_to(peer, &reader)?;
-    }
-    for sql in ["SHOW TABLES", "DESCRIBE captures"] {
-        let run = start(&reader, sql).await?;
-        assert!(matches!(run.status, QueryStatus::Local(None)));
-        assert!(run.workers().is_empty());
-        assert!(!collect(run).await?.0.is_empty());
-    }
+    let mut offers = offers(&board);
+    offers.push(owc_ranking::Peer {
+        id: reader.id().to_string(),
+        weight: 0,
+    });
+    reader.service.keep.refresh(offers);
     let sql = "SELECT count(*) FROM captures";
     let run = start(&a, sql).await?;
-    assert!(run.status.to_string().starts_with("1 of 1 peers answered"));
+    assert!(run.status.to_string().starts_with("2 of 2 peers answered"));
     assert_eq!(collect(run).await?.0, vec![vec![Value::Integer(2)]]);
     let run = start(&reader, sql).await?;
     assert!(run.status.to_string().starts_with("2 of 2 peers answered"));
     assert_eq!(collect(run).await?.0, vec![vec![Value::Integer(2)]]);
-    settings(&b, r#"{"cpu_millicores":0}"#)?;
+    settings(&a, r#"{"memory_bytes":1}"#)?;
     let run = start(&reader, sql).await?;
     assert!(run.status.to_string().starts_with("1 of 2 peers answered"));
     assert_eq!(collect(run).await?.0, vec![vec![Value::Integer(2)]]);
+    settings(&b, r#"{"memory_bytes":1}"#)?;
+    fails(&reader, sql, "0 of 2 peers answered").await;
     Ok(())
 }
 
@@ -213,55 +209,22 @@ fn post_to(peer: &Peer, reader: &Peer) -> Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_wide_question_asks_only_peers_offering_storage() -> Result<()> {
+async fn an_empty_board_allows_metadata_but_never_reads_the_askers_captures() -> Result<()> {
     let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
     let reader = Peer::new(&net, &lookup).await;
-    let holder = Peer::new(&net, &lookup).await;
-    let other = Peer::new(&net, &lookup).await;
-    let _stores = [attach(&holder)?, attach(&other)?];
-    settings(&other, r#"{"disk_bytes":0}"#)?;
-    post_to(&holder, &reader)?;
-    post_to(&other, &reader)?;
-    let run = start(&reader, "SELECT count(*) FROM captures").await?;
-    let asked: Vec<_> = reader
-        .service
-        .traffic
-        .lock()
-        .unwrap()
-        .iter()
-        .map(|(id, _)| *id)
-        .collect();
-    assert_eq!(asked, [holder.id()]);
-    assert_eq!(run.workers(), [holder.id()]);
-    assert!(run.status.to_string().starts_with("1 of 1 peers answered"));
-    assert_eq!(collect(run).await?.0, vec![vec![Value::Integer(0)]]);
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_peer_refuses_sql_when_the_asker_still_sees_its_old_storage_offer() -> Result<()> {
-    let net = Network::new(None).unwrap();
-    let lookup = MemoryLookup::new();
-    let reader = Peer::new(&net, &lookup).await;
-    let a = Peer::new(&net, &lookup).await;
-    let b = Peer::new(&net, &lookup).await;
-    post_to(&a, &reader)?;
-    post_to(&b, &reader)?;
-    let (first, other) = if reader.service.keep.dispatcher(SITE)? == a.id() {
-        (&a, &b)
-    } else {
-        (&b, &a)
-    };
-    let store = attach(first)?;
-    let _other_store = attach(other)?;
+    let store = attach(&reader)?;
     add_capture(&store, 1)?;
-    build(first, &store, RowsPolicy::default()).await?;
-    settings(first, r#"{"disk_bytes":0}"#)?;
-    let run = start(&reader, "SELECT count(*) FROM captures").await?;
-    assert!(run.status.to_string().starts_with("1 of 2 peers answered"));
-    assert_eq!(run.workers(), [other.id()]);
-    assert_eq!(collect(run).await?.0, vec![vec![Value::Integer(0)]]);
+    build(&reader, &store, RowsPolicy::default()).await?;
+    for sql in [SQL, "SELECT count(*) FROM captures"] {
+        fails(&reader, sql, "no holder").await;
+    }
+    for sql in ["SHOW TABLES", "DESCRIBE captures"] {
+        let run = start(&reader, sql).await?;
+        assert!(matches!(run.status, QueryStatus::Local));
+        assert!(run.workers().is_empty());
+        assert!(!collect(run).await?.0.is_empty());
+    }
     Ok(())
 }
 
@@ -275,18 +238,9 @@ async fn wide_question_skips_a_missing_site_then_ranks_again_after_a_peer_stops(
         let peer = with_board(Peer::new(&net, &lookup).await, &[], &net, &lookup).await?;
         let store = attach(&peer)?;
         post_to(&peer, &reader)?;
-        peers.insert(peer.id().to_string(), (peer, store));
+        peers.insert(peer.id(), (peer, store));
     }
-    let board: Vec<_> = reader
-        .service
-        .board_weights()
-        .into_iter()
-        .map(|(id, weight)| owc_ranking::Peer {
-            id: id.to_string(),
-            weight,
-        })
-        .collect();
-    let order = owc_ranking::ranking(&board, SITE.as_bytes());
+    let order = reader.service.keep.holders(SITE);
     for id in &order[1..3] {
         let (peer, store) = &peers[id];
         add_capture(store, 1)?;
@@ -327,51 +281,33 @@ async fn wide_question_skips_a_missing_site_then_ranks_again_after_a_peer_stops(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn asking_a_holder_waits_for_comparison_and_restarts_without_a_lost_worker() -> Result<()> {
-    let net = Network::new(None).unwrap();
-    let lookup = MemoryLookup::new();
-    let a = Peer::new(&net, &lookup).await;
-    let b = Peer::new(&net, &lookup).await;
-    let reader = Peer::new(&net, &lookup).await;
-    let board = [a.id(), b.id()];
-    let a = with_board(a, &board, &net, &lookup).await?;
-    let b = with_board(b, &board, &net, &lookup).await?;
-    let reader = with_board(reader, &board, &net, &lookup).await?;
-    a.service.keep.changed(SITE);
-    let stores = [a.attach()?, b.attach()?];
-    let sql = "SELECT count(*) FROM captures WHERE site='example.com'";
-    fails(&reader, sql, "0 of 1").await;
-    tokio::select! {
-        _ = a.service.keep.run(&a.service) => unreachable!(),
-        done = timeout(Duration::from_secs(5),async {
-            while [&a,&b].iter().any(|p| p.service.keep.agreement(SITE,p.id()).is_err()) {
-                tokio::task::yield_now().await;
-            }
-        }) => done?,
-    }
-    for (peer, store) in [&a, &b].into_iter().zip(&stores) {
-        add_capture(store, 1)?;
-        build(peer, store, RowsPolicy::default()).await?;
-    }
-    let mut run = start(&reader, sql).await?;
-    let (lost, other) = if run.workers() == [a.id()] {
-        (&a, &b)
-    } else {
-        (&b, &a)
-    };
-    lost.router.shutdown().await?;
+async fn a_named_question_does_not_ask_again_after_a_refusal_and_a_disconnect() -> Result<()> {
+    let [a, b, reader] = holders(&Network::new(None).unwrap(), &MemoryLookup::new()).await;
+    let _stores = [a.attach()?, indexed(&b).await?, indexed(&reader).await?];
+    let mut run = start(&reader, COUNT_SITE).await?;
+    assert_eq!(run.workers(), [b.id()]);
+    b.router.shutdown().await?;
     let error = run.next_rows().await.unwrap_err();
     let run = run
         .restart(
             &reader.service,
-            sql,
+            COUNT_SITE,
             &Readers::new(),
             QueryLimits::of_this_machine().unwrap(),
             error,
         )
         .await
         .map_err(anyhow::Error::msg)?;
-    assert_eq!(run.workers(), [other.id()]);
+    let asked: Vec<_> = reader
+        .service
+        .traffic
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(id, _)| *id)
+        .collect();
+    assert_eq!(asked, [a.id(), b.id()]);
+    assert!(run.status.to_string().contains(&reader.id().to_string()));
     assert_eq!(collect(run).await?.0, vec![vec![Value::Integer(1)]]);
     Ok(())
 }
@@ -584,5 +520,140 @@ async fn cancelling_a_spilled_sort(charlie: &Peer, writer: &Peer) -> Result<()> 
         [vec![Value::Integer(40)], vec![Value::Integer(40)]]
     );
     idle(writer).await?;
+    Ok(())
+}
+
+const COUNT_SITE: &str = "SELECT count(*) FROM captures WHERE site='example.com'";
+
+async fn answered_by(reader: &Peer, holder: &Peer) -> Result<()> {
+    let run = start(reader, COUNT_SITE).await?;
+    assert_eq!(
+        run.workers(),
+        if reader.id() == holder.id() {
+            vec![]
+        } else {
+            vec![holder.id()]
+        }
+    );
+    assert!(
+        run.status.to_string().contains(&holder.id().to_string()),
+        "{}",
+        run.status
+    );
+    assert_eq!(collect(run).await?.0, vec![vec![Value::Integer(1)]]);
+    Ok(())
+}
+
+async fn holders(net: &Network, lookup: &MemoryLookup) -> [Peer; 3] {
+    let mut peers = [
+        Peer::new(net, lookup).await,
+        Peer::new(net, lookup).await,
+        Peer::new(net, lookup).await,
+    ];
+    let board = peers.each_ref().map(Peer::id);
+    for peer in &peers {
+        peer.service.keep.refresh(offers(&board));
+    }
+    let order = peers[0].service.keep.holders(SITE);
+    peers.sort_by_key(|p| order.iter().position(|id| *id == p.id()).unwrap());
+    peers
+}
+
+async fn indexed(peer: &Peer) -> Result<Arc<CrawlStore>> {
+    let store = peer.attach()?;
+    add_capture(&store, 1)?;
+    build(peer, &store, RowsPolicy::default()).await?;
+    Ok(store)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_named_site_uses_the_first_holder_even_with_fewer_free_workers() -> Result<()> {
+    let [first, second, asker] = holders(&Network::new(None).unwrap(), &MemoryLookup::new()).await;
+    let _stores = [
+        indexed(&first).await?,
+        indexed(&second).await?,
+        indexed(&asker).await?,
+    ];
+    let _one = first.service.sql.workers.try_acquire()?;
+    answered_by(&asker, &first).await?;
+    assert!(
+        asker
+            .service
+            .traffic
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|(id, _)| *id == first.id())
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_named_site_skips_a_busy_holder() -> Result<()> {
+    let [first, second, asker] = holders(&Network::new(None).unwrap(), &MemoryLookup::new()).await;
+    let _stores = [
+        indexed(&first).await?,
+        indexed(&second).await?,
+        indexed(&asker).await?,
+    ];
+    let _both = first.service.sql.workers.try_acquire_many(2)?;
+    answered_by(&asker, &second).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_named_site_uses_a_restarted_holder_before_it_compares() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let [first, second, asker] = holders(&net, &lookup).await;
+    let board = [first.id(), second.id(), asker.id()];
+    let a = indexed(&first).await?;
+    let _others = [indexed(&second).await?, indexed(&asker).await?];
+    first.router.shutdown().await?;
+    answered_by(&asker, &second).await?;
+    drop(a);
+    let first = with_board(first, &board, &net, &lookup).await?;
+    let _store = first.attach()?;
+    answered_by(&asker, &first).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_named_site_skips_a_holder_without_files() -> Result<()> {
+    let [first, second, asker] = holders(&Network::new(None).unwrap(), &MemoryLookup::new()).await;
+    let store = first.attach()?;
+    wikipedia(&store, 1, 3)?;
+    build(&first, &store, RowsPolicy::default()).await?;
+    let _others = [indexed(&second).await?, indexed(&asker).await?];
+    let run = start(
+        &asker,
+        "SELECT count(*) FROM captures WHERE site IN ('example.com','wikipedia.org')",
+    )
+    .await?;
+    let status = run.status.to_string();
+    assert!(
+        status.contains(&format!("Holder for {SITE}: {}", second.id())),
+        "{status}"
+    );
+    assert!(
+        status.contains(&format!("Holder for wikipedia.org: {}", first.id())),
+        "{status}"
+    );
+    assert_eq!(collect(run).await?.0, vec![vec![Value::Integer(2)]]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_named_site_on_one_holder_reports_its_own_copy() -> Result<()> {
+    let peer = Peer::new(&Network::new(None).unwrap(), &MemoryLookup::new()).await;
+    peer.service.keep.refresh(offers(&[peer.id()]));
+    let _store = indexed(&peer).await?;
+    answered_by(&peer, &peer).await
+}
+
+#[tokio::test]
+async fn a_named_site_without_any_readable_holder_is_not_an_empty_answer() -> Result<()> {
+    let peer = Peer::new(&Network::new(None).unwrap(), &MemoryLookup::new()).await;
+    peer.service.keep.refresh(offers(&[peer.id()]));
+    let _store = peer.attach()?;
+    fails(&peer, COUNT_SITE, "no holder could be read for example.com").await;
     Ok(())
 }

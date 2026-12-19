@@ -165,7 +165,7 @@ impl Replication {
             || !ranks.contains(&self.endpoint.id())
             || self.helper.get().is_none()
             || self.endpoint.is_closed()
-            || !self.may_share()
+            || !self.settings.read().is_ok()
         {
             return Ok(false);
         }
@@ -347,7 +347,7 @@ impl Replication {
             && self.helper.get().is_some()
             && !self.endpoint.is_closed()
             && !self.fleets.removed(from)
-            && self.may_share()
+            && self.settings.read().is_ok()
             && self.admits(1)
             && *self.keep.dispatch(site).borrow() != Dispatch::Failed
     }

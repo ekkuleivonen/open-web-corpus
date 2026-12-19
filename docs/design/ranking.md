@@ -36,19 +36,19 @@ These were settled with the maintainer. Nothing that goes against one of them is
 
 ## Where the program does not follow the ranking yet
 
-**Found on 19 December 2026 by reading the code. Each is a fault to remove, not an example to follow.** Sections 7, 8, 9, 10, 12, 14 and 16 still describe these as they work today. Sections 7 and 16 say a crawl has to be asked for again when its dispatcher changes, which the row on a writer that stops replaces. Sections 7, 9, 15 and 16 have holders follow the dispatcher directly. The third [principle](../principles.md) replaces that with a chain, where each holder passes the data to the next, and it settles what section 15 leaves open about who passes a capture on and when it counts as kept. So do the guides for people: [running a peer](../running-a-peer.md), [getting started](../getting-started.md), the [schema](../schema.md) and the [overview](../overview.md).
+**Found on 19 December 2026 by reading the code. Each is a fault to remove, not an example to follow.** The four rows marked fixed describe the changes in sections 8, 9, 11 and 12. Sections 7 and 16 say a crawl has to be asked for again when its dispatcher changes, which the row on a writer that stops replaces. Sections 7, 9, 15 and 16 have holders follow the dispatcher directly. The third [principle](../principles.md) replaces that with a chain, where each holder passes the data to the next, and it settles what section 15 leaves open about who passes a capture on and when it counts as kept. So do the guides for people: [running a peer](../running-a-peer.md), [getting started](../getting-started.md), the [schema](../schema.md) and the [overview](../overview.md).
 
 | Where | What the program does | What the maintainer has said |
 |---|---|---|
-| Peers on another version | It ranks them as holders and then skips them, so a site can have two working holders | The ranking leaves them out |
-| A question about everything | The asker does not ask the ranking who to send it to. It sends it to every peer on the board that offers storage, and each answers for the sites it holds and ranks first for | The ranking names the peers likely to hold anything |
+| Peers on another version | It ranks them as holders and then skips them, so a site can have two working holders | Such a peer stays in the ranking as a holder that does not answer. That is a failure, so the next in line takes its place for each delivery and each question, and it catches up once it has upgraded. An upgrade moves no data. Decided 19 December 2026. Leaving such peers out of the ranking was considered first and not taken: every site with a holder that had not upgraded yet would have been copied to a stand-in and deleted again |
+| A question about everything | **Fixed.** The asker asks the ranking which peers to contact. Each answers for the sites it holds and ranks first for among those that answered | The ranking names the peers to ask. For now it names every peer that offers storage, since each could be a holder of some site. For each site, the first holder in line that answers then answers for it. Decided 19 December 2026. To revisit soon after the integration: naming only the peers whose report says they hold data |
 | A writer that stops in an open file | The longest copy among the holders stands | The next holder the ranking names carries on from its own copy, with the site’s unfinished wants. What other holders hold of the file beyond that is dropped and fetched again. Decided 19 December 2026 |
-| Which holder answers a question | Of a site’s holders, the one with the most free SQL workers | The first holder the ranking names. If it is busy or cannot be reached, the next. Decided 19 December 2026 |
-| Whether a holder may answer for a site | A holder leaves a site out of what it can answer until it has compared its files with another holder. What it has compared is known to that holder alone and is not on the board | It answers with what it holds and says what that covers. If it cannot answer, the asker goes to the next. Decided 19 December 2026 |
+| Which holder answers a question | **Fixed.** The asker tries holders in ranking order, including itself only in turn | If a holder is busy, unreachable or cannot answer, try the next. Decided 19 December 2026 |
+| Whether a holder may answer for a site | **Fixed.** A holder answers with what it holds and says what that covers, even just after restarting | If it has none of the site’s files, try the next holder. Decided 19 December 2026 |
 | Which holder a holder catches up from | Each round a holder compares its files with one other holder and takes what it is missing. It picks that holder by turning the ranked list round to start after itself, and reversing it every other round, before any transfer has failed | The first holder the ranking names other than itself. If the transfer fails, the next. Decided 19 December 2026 |
-| A board that names no holder | The asking peer reads its own captures | Not decided |
+| A board that names no holder | **Fixed.** A collection question fails rather than reading outside the ranking | A peer whose contribution cannot be read, or has any of storage, CPU or memory set to 0, refuses to start and says what is wrong. Every running peer then offers storage, CPU and memory, the ranking names at least that peer, and nothing is read outside the ranking. Decided 19 December 2026 |
 
-The four rows decided on 19 December 2026 follow from the second [principle](../principles.md): a failure falls back onto the next in the ranking. The same principle settles four more things that were open:
+Five rows follow from the second [principle](../principles.md), a failure falls back onto the next in the ranking: peers on another version, a writer that stops, which holder answers, whether a holder may answer, and which holder a holder catches up from. The rows on a question about everything and on a board that names no holder follow from the first: the ranking is asked, and what it needs is on the board. The second principle also settles four more things that were open:
 
 - **Never knowingly down to one copy.** When the writer cannot deliver a file to a holder, it delivers to the next peer the ranking names. Section 10 planned a temporary holder and a check of who is answering. Neither is needed.
 - **A holder whose disk is full.** Refusing a file is a failure, and the next peer the ranking names takes it.
@@ -58,7 +58,7 @@ The four rows decided on 19 December 2026 follow from the second [principle](../
 Two plans further down rest on a fact that is not on the board. The first [principle](../principles.md) puts each in question, and neither has been decided again:
 
 - **Section 6, how many pieces a site is in.** The number is kept by the site’s holders and asked from them, and it decides whose holders are asked for the site’s data.
-- **Section 12, a site too busy for its holders.** It calls picking the least busy holder a defence that is already there. That is replaced by the row above: the first holder the ranking names answers, and the next when it is busy. Section 12 also has holders count refusals for each site and raise the copies wanted from that count, which the board does not carry.
+- **Section 12, a site too busy for its holders.** It proposes that holders count refusals for each site and raise the copies wanted from that count, which the board does not carry.
 
 Two things look like departures and are not:
 
@@ -481,7 +481,7 @@ A fetcher learns only the addresses it was given.
 
 ```
  about one site
- (Maya’s peer) ── "what changed on example.com this year?" ──▶ (j990), one of its holders
+ (Maya’s peer) ── "what changed on example.com this year?" ──▶ (j990), its first holder
                ◀── the answer, and what it covers ──
 
  about everything
@@ -489,7 +489,7 @@ A fetcher learns only the addresses it was given.
                ◀── each peer answers for the pieces that fall to it ──
 ```
 
-A holder learns what was asked. Nobody else does, unless the question goes to every peer offering storage.
+For a named site, each holder tried learns the site’s name. A holder doing the work sees its part of the question.
 
 ### Which peers a question should touch
 
@@ -499,7 +499,7 @@ A holder learns what was asked. Nobody else does, unless the question goes to ev
 | Names one address | One holder of its piece |
 | Names one site | One holder of each of its pieces. For most sites that is one peer |
 | Names several sites | The same, for each site |
-| Reads the collection without limiting every input to named sites | Every peer offering storage on the asker’s board |
+| Reads the collection without limiting every input to named sites | The peers the ranking names on the asker’s board, for now every peer offering storage |
 
 An exact address identifies its site. A date, a capture ID, a crawl ID or words in the text do not, so those questions go to every peer offering storage.
 
@@ -511,19 +511,19 @@ The asker works out from its own board which peer answers for which piece, and s
 
 Boards can differ for a moment. If two holders of a piece each decided for themselves, both could count it, or neither. For a question about everything, the asker sends the same list of available peers and their storage offers to each of them. Each peer ranks that list for every site it holds and reads the site only if it comes first. A lone peer offering storage ranks first for every site it holds.
 
-If no peer on the asker’s board offers storage, the ranking names no holder for any site. Only the asker then reads its own copies, whether or not the question names sites, and the answer says why. If the ranking names holders but none answers, the asker never substitutes its own copy.
+If the board names no holder, a collection question fails, whether or not it names sites. The asker never substitutes its own copy. Questions that read no collection data still run locally.
 
-This counts a site at most once. If the first peer has not yet received the site, nobody counts it. There is no list of sites to check against, so even an answer from every peer can miss captures.
+This counts a site at most once. For a question about everything, if the first peer has not yet received the site, nobody counts it. There is no list of sites to check against, so even an answer from every peer can miss captures.
 
 ### How it is answered
 
 - **First the asker asks the peers it should touch whether they are there.** The question then goes only to the ones that say yes.
 - **The answer says "8 of 10 peers answered".** Ten is the number it should have touched.
 - **If a peer stops halfway, the question starts again without it.**
-- **For a named site,** the asker picks the least busy available holder of each piece. After restarting, a holder must first match its list of sealed files with another holder’s, unless it is the only holder. Until then the asker looks for another holder. The answer says how long ago the lists matched.
-- **For a question about everything,** the asker does not check for that match or try another holder for a site. If the first peer is behind, it counts only what is already in its tables.
+- **For a named site,** the asker tries one holder at a time in ranking order. It tries the next only if the holder is busy, cannot be reached or cannot answer, including when it has none of the site’s files. The asker reads its own copy only in turn. The answer gives the peer ID for each site answered and names any missing sites. If none can be read, the question fails.
+- **For a question about everything,** the first peer in each site’s ranking among those that answered counts the site. If it is behind, it counts only what is already in its tables.
 - **For both kinds of question,** the answer says how many of the archived captures on the selected holders are in their tables.
-- **A fresh attempt uses a fresh list.** The asker discards the previous rows and the remaining peers rank again.
+- **The asker discards the previous rows on a retry.** For a named site it skips failed holders for this question only. For a question about everything the remaining peers rank again.
 
 Holders follow the open file of whoever is collecting, as section 9 sets out. So every holder has the newest captures within seconds. An answer covers what the holder’s tables include so far, and says so.
 
@@ -580,7 +580,7 @@ The writer and the holders learn which captures were collected. Nobody else does
 - **Sealed files are the same on every holder, so comparing is comparing hashes.** Two holders agree on a piece when they have the same sealed files.
 - **A holder that lacks a sealed file fetches it** and checks it against its hash.
 - **Periodic checks of sealed files are not built.** The plan is for a holder to re-read its sealed files from time to time, check each against its hash and fetch any damaged file again.
-- **Until a holder agrees with the others, it answers questions with "cannot tell",** as section 8 sets out.
+- **A holder can answer straight after restarting.** It reports how much of its own archive is in its tables. Comparing files helps it catch up, not decide whether to answer.
 - **A writer that is not a holder lets go of the site** once it has no open file for it and the holders have confirmed every sealed file, as section 10 sets out.
 
 ### When the writer stops
@@ -600,7 +600,7 @@ The holders’ copies of an open file can then be of different lengths. Each is 
 
 Two things trigger a comparison straight away:
 
-- The peer itself wakes up. It compares before it answers questions.
+- The peer itself wakes up.
 - A fellow holder comes back, or a new one appears. They compare the pieces they share.
 
 Otherwise a peer goes round its pieces one at a time, with a pause between each. That gives a steady trickle, never a burst, however much the peer holds.
@@ -690,7 +690,7 @@ A long time is safe because of the rule above. The slow clock applies only while
 ```
 
 - **An invitation carries three things:** where the board is, one peer to contact, and the network’s settings.
-- **The owner chooses what to offer: storage, CPU and memory.** The program suggests all three from the computer’s hardware. An owner who knows what they want can change them.
+- **The owner chooses what to offer: storage, CPU and memory.** The program suggests all three from the computer’s hardware. An owner who knows what they want can change them. A contribution that cannot be read, or that has any of storage, CPU or memory set to 0, is an error: the peer refuses to start and says what is wrong. The same error stops a running peer. If the computer cannot measure a positive share of each resource, the peer refuses to start.
 - **Storage for tables is capped by the CPU and memory offered.** Building tables and answering questions need both. The ratio is not known yet. Rough guesses range from 512 MiB of memory for every 100 GiB to 512 MiB for every 10 GiB, and measuring will settle it. In the first build a holder does everything, so the cap applies to all the storage it offers. Once the jobs are split as section 15 sets out, the rest of a peer’s storage counts for the archive with no cap.
 - **Joining is the consent.** A peer that joins fetches, keeps captures, builds tables and answers as the algorithm decides. There is no switch for any of these. The program says so before a person joins, and someone who does not want that does not join.
 - **The peer does nothing until it has the whole board.** Then it posts its report, and from that moment it is in every ranking.
@@ -725,10 +725,10 @@ A newcomer compares with its first neighbours straight away and fetches what it 
  the ranking now names four holders:     a120   j990   c771   b202
  (b202) ◀── pulls the captures ── (a120)
 
- the next asker picks the least busy of the four
+ the next asker tries a120, then j990 if a120 cannot answer, and so on
 ```
 
-- **The first defence is already there.** An asker picks the least busy holder, so the load spreads over all of a site’s holders.
+- **The first defence is already there.** When a holder is busy, the asker tries the next holder in the ranking.
 - **A holder counts, for each site, how often it has to say "busy".** The board cannot do this. It shows how busy a peer is, not which site is the cause.
 - **When a site has been too busy for long enough, its holders raise its copies wanted.** They keep that number next to the number of pieces, as section 6 sets out.
 - **The holders are then that many peers from the ranking,** by the same rule as always. Askers find the extra holders the way they find any holder, and a restart forgets nothing.
@@ -808,7 +808,7 @@ Changing which settings exist, or what one of them means, is a change to the pro
 
 - **A peer upgrades itself.** It looks for a new release, checks the signature, installs it and restarts. Its owner does nothing.
 - **A peer works only with peers on its own version.** Same version means same behaviour, so nothing has to be translated between versions.
-- **A peer on another version is treated as asleep.** It still counts as a holder, so nothing is copied because of it. It is not asked to fetch, keep or answer.
+- **A peer on another version is treated as asleep.** It still counts as a holder, so nothing is copied because of it. It does not fetch, keep or answer, and the next in line takes its place for each delivery and each question, as the second [principle](../principles.md) says.
 - **An upgrade moves no captures.** A peer report stays up for three days by default, and a release reaches every peer in hours.
 - **A peer that never upgrades is treated like any peer that went quiet.** After the stay-up time, section 10 applies and others take over its sites. When it does upgrade, it catches up without losing its disk.
 - **While a release spreads, a question may reach fewer peers.** It says so, as section 8 sets out.
