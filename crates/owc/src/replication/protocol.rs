@@ -29,7 +29,7 @@ pub(super) const TRANSFER: Duration = Duration::from_secs(3600);
 #[derive(Serialize, Deserialize)]
 pub(super) enum FrontierRequest {
     Want(super::dispatcher::Want),
-    Borrow(Box<owc_crawl::work::Job>),
+    Borrow(Box<owc_crawl::work::Job>, i64),
     Offer(String, Option<u64>),
 }
 
@@ -508,8 +508,8 @@ impl Replication {
                     Some((FrontierRequest::Want(want), tx)) if wants.len() < routes::CONTACTS => {
                         wants.push(self.serve_want(tx, want));
                     }
-                    Some((FrontierRequest::Borrow(job), tx)) if loans.len() < routes::CONTACTS => {
-                        loans.push(self.borrow(conn.clone(), tx, *job));
+                    Some((FrontierRequest::Borrow(job,lent), tx)) if loans.len() < routes::CONTACTS => {
+                        loans.push(self.borrow(conn.clone(), tx, *job,lent,Instant::now()));
                     }
                     Some((_,mut tx)) => { let _ = tx.reset(1u8.into()); }
                     None => (),

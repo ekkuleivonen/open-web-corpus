@@ -13,7 +13,7 @@ use owc_crawl::{
     frontier::{Address, Frontier},
     work::{Archive, Job, MAX_REPORT, ResultPage},
 };
-use owc_fetcher::{rate::Outcome, site};
+use owc_fetcher::{fetch::CaptureClock, rate::Outcome, site};
 use owc_store::SignedCapture;
 use serde::{Deserialize, Serialize};
 use tokio::{
@@ -81,6 +81,13 @@ pub(super) struct Submission {
     request: CrawlRequest,
     updates: mpsc::Sender<Update>,
     done: tokio::sync::oneshot::Sender<Result<Report>>,
+}
+
+fn now() -> Result<i64> {
+    Ok(std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_nanos()
+        .try_into()?)
 }
 
 fn start(request: &CrawlRequest) -> Result<String> {
@@ -256,10 +263,7 @@ impl Replication {
                 .unwrap_or_else(|| request.pattern.start())
                 .to_string(),
             limit: request.limit,
-            began: std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)?
-                .as_nanos()
-                .try_into()?,
+            began: now()?,
         };
         let mut receipts = self.keep.receipts(&site);
         let file = self
@@ -321,12 +325,7 @@ impl Replication {
             site: site.clone(),
             name: name.clone(),
             began: saved.began,
-            ended: i64::try_from(
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)?
-                    .as_nanos(),
-            )?
-            .max(saved.began),
+            ended: now()?.max(saved.began),
             capped: report.ending == Ending::Capped,
         };
         if let Some(file) = self
@@ -476,13 +475,16 @@ impl Replication {
             if let Ok(Ok((place, (conn, mut tx, mut rx)))) = opened {
                 ensure!(still_dispatcher(), "dispatcher changed for {name}");
                 slot.lent(until);
-                let request =
-                    Request::Frontier(Box::new(FrontierRequest::Borrow(Box::new(job.clone()))));
+                let lent = now()?;
+                let request = Request::Frontier(Box::new(FrontierRequest::Borrow(
+                    Box::new(job.clone()),
+                    lent,
+                )));
                 let address = job.address.clone();
                 let reply = timeout_at(until, async move {
                     let _held = (place, conn);
                     timeout(HANDSHAKE, protocol::send(&mut tx, &request)).await??;
-                    let visit = Self::loan_reply(&mut rx, id).await?;
+                    let visit = Self::loan_reply(&mut rx, id, lent).await?;
                     if let Some((page, signed, _)) = &visit {
                         ensure!(
                             page.capture.address == address
@@ -508,14 +510,15 @@ impl Replication {
             }
         }
         ensure!(still_dispatcher(), "dispatcher changed for {name}");
-        let visit = helper.borrow(&store, job).await?;
+        let visit = helper.borrow(&store, job, CaptureClock::Local).await?;
         slot.finish(visit.2);
         Ok(visit)
     }
 
-    async fn loan_reply(
+    pub(super) async fn loan_reply(
         rx: &mut iroh::endpoint::RecvStream,
         id: EndpointId,
+        lent: i64,
     ) -> Result<Option<Visit>> {
         let mut size = [0; 4];
         rx.read_exact(&mut size).await?;
@@ -546,6 +549,12 @@ impl Replication {
             bytes.slice(64 + record..),
             None,
         )?;
+        let observed = signed.record().observed_at;
+        ensure!(
+            (lent..=now()?).contains(&observed)
+                && page.capture.observed_at_millis == observed as u64 / 1_000_000,
+            "capture outside loan"
+        );
         Ok(Some((page, signed, outcome)))
     }
 
@@ -554,6 +563,8 @@ impl Replication {
         conn: Connection,
         mut tx: SendStream,
         job: Job,
+        lent: i64,
+        received: Instant,
     ) -> Result<()> {
         let name = site(&job.address).context("no site")?;
         let keep = &self.keep;
@@ -568,7 +579,11 @@ impl Replication {
         } else {
             let store = self.archive_writer()?;
             let fetch = async {
-                let visit = helper.borrow(&store, job).await?;
+                let clock = CaptureClock::Loan {
+                    lent: std::time::UNIX_EPOCH + std::time::Duration::from_nanos(lent.try_into()?),
+                    received,
+                };
+                let visit = helper.borrow(&store, job, clock).await?;
                 #[cfg(test)]
                 {
                     self.reached_gate.notify_one();

@@ -72,7 +72,7 @@
 
 **Element** — In Explore, a DOM node, a JSON value or a cell in a CSV or TSV row, as indexed for one capture.
 
-**Capture** — The record of one attempt to fetch a URL, including a redirect, a failure or an attempt with no response. Copies share the same **capture ID**. Fetching the same URL again creates a new capture. The `captures` table contains indexed captures.
+**Capture** — The record of one attempt to fetch a URL, including a redirect, a failure or an attempt with no response. The site’s dispatcher supplies the clock, even when another peer fetches. Copies share the same **capture ID**. Fetching the same URL again creates a new capture. The `captures` table contains indexed captures.
 
 **Capture fingerprint** — An order-independent summary of capture IDs. A holder checks its tables against its own archive using the count, fingerprint and sketch cells. The same count alone would not catch a different set of captures.
 
