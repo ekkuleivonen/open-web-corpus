@@ -294,7 +294,8 @@ impl Replication {
             remaining.retain(|site, holders| {
                 let declined = report.declined.get(site);
                 if let Some(id) = holders.find(|id| {
-                    !report.unavailable.contains(id) && !declined.is_some_and(|ids| ids.contains(id))
+                    !report.unavailable.contains(id)
+                        && !declined.is_some_and(|ids| ids.contains(id))
                 }) {
                     candidates.entry(id).or_default().push(site.clone());
                     true
