@@ -365,9 +365,10 @@ for file in pathlib.Path(sys.argv[1]).rglob('*.warc.gz'):
         self.assertEqual(len(self.world.captured(result)), 3)
         requests = arrivals()
         times = [received(r) for r in requests]
-        self.assertGreaterEqual(times[count] - changed, 120)
-        for request, a, b in zip(requests, times, times[1:]):
-            self.assertGreaterEqual(b - a, max(1, request['duration_ms'] / 1000))
+        self.assertLess(times[count] - changed, 30)
+        for group in [requests[:count], requests[count:]]:
+            for request, next_request in zip(group, group[1:]):
+                self.assertGreaterEqual(received(next_request) - received(request), max(1, request['duration_ms'] / 1000))
         self.check_unreachable_holder(keeper, ids, first, after, remaining, names)
 
     def check_unreachable_holder(self, keeper, ids, first, after, remaining, names):

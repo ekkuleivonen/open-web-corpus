@@ -240,7 +240,7 @@ impl Replication {
         ensure!(site(&address.url).as_deref() == Some(name));
         let keep = self.keep.as_ref().context("no frontier")?;
         let own = self.endpoint.id();
-        let _writer = keep.may_write(self, name, own, None)?;
+        keep.may_write(name, own)?;
         let job = Job {
             address: address.url,
             linked: address.linked,

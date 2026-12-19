@@ -1048,7 +1048,7 @@ async fn the_first_holder_alone_may_write_even_when_it_sorts_last() -> Result<()
 }
 
 #[tokio::test]
-async fn two_named_holders_start_together_stop_and_share_both_sealed_files() -> Result<()> {
+async fn two_dispatchers_start_together_and_share_both_sealed_files() -> Result<()> {
     let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
     let a = Peer::new(&net, &lookup).await;
@@ -1065,23 +1065,13 @@ async fn two_named_holders_start_together_stop_and_share_both_sealed_files() -> 
     let check = async {
         let ka = a.service.keep.as_ref().unwrap();
         let kb = b.service.keep.as_ref().unwrap();
-        let pa = ka.may_write(&a.service, site, a.id(), None)?;
-        let pb = kb.may_write(&b.service, site, b.id(), None)?;
         let one = prepare_capture(&first, "https://example.com/one", 1);
         let two = prepare_capture(&second, "https://example.com/two", 2);
         let (left, right) = tokio::join!(
             ka.write(&a.service, &one, 4096),
             kb.write(&b.service, &two, 4096)
         );
-        for result in [left, right] {
-            assert!(
-                result
-                    .unwrap_err()
-                    .to_string()
-                    .contains("another peer is collecting")
-            );
-        }
-        drop((pa, pb));
+        assert!(left? && right?);
         for (store, keep) in [(&first, ka), (&second, kb)] {
             assert_eq!(store.with_store(|s| s.verify())?, 1);
             store.with_store(|s| s.seal())?;

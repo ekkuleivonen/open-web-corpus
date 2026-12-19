@@ -70,11 +70,11 @@ impl Archival for Discovery {
     ) -> Pending<'a, Result<owc_crawl::Report>> {
         Box::pin(self.replication.register(request, progress))
     }
-    fn collecting(&self, site: &str) -> io::Result<Option<Arc<EndpointId>>> {
+    fn collecting(&self, site: &str) -> io::Result<()> {
         let peer = &self.replication;
-        peer.keep.as_ref().map_or(Ok(None), |keep| {
-            keep.may_write(peer, site, peer.endpoint.id(), None)
-        })
+        peer.keep
+            .as_ref()
+            .map_or(Ok(()), |keep| keep.may_write(site, peer.endpoint.id()))
     }
 
     fn follows_pieces(&self) -> bool {

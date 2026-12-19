@@ -38,8 +38,8 @@ pub trait Archival: Send + Sync {
         request: &'a crate::CrawlRequest,
         progress: tokio::sync::mpsc::Sender<crate::work::CaptureReport>,
     ) -> Pending<'a, anyhow::Result<crate::Report>>;
-    fn collecting(&self, _site: &str) -> io::Result<Option<std::sync::Arc<EndpointId>>> {
-        Ok(None)
+    fn collecting(&self, _site: &str) -> io::Result<()> {
+        Ok(())
     }
     fn follows_pieces(&self) -> bool {
         false

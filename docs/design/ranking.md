@@ -424,7 +424,7 @@ A fetcher learns only the addresses it was given.
 - **The holder running a crawl says so about once a minute** to the site’s other holders. After five minutes of silence the next holder in the site’s ranking takes over, and the one after it at ten minutes. Five minutes is a starting figure.
 - **Silence means no word from the holder, not no new captures.** A site can ask a crawl to slow down, and the crawl then goes quiet for a good reason.
 - **A holder that takes over starts from the request and the captures already kept.** What is left is the links found so far that match the request and have not been fetched.
-- **One peer writes for a site at a time.** If two start at the same moment, for instance when their boards differ, the holders accept one file and refuse the other. The peer higher in the site’s ranking carries on and the other stops. What the other had captured still reaches the holders once its file seals. The cost is some repeated fetching and nothing else.
+- **Each peer follows its own board.** While boards differ, two dispatchers can collect the same site. Neither can stop the other by refusing its file. When the boards agree, only the dispatcher they name carries on. The holders exchange the sealed files.
 - **Repeated work is fine.** Fetching a page twice wastes a little and harms nothing. Each fetch is a real capture with its own capture ID, and no capture is counted twice in an answer.
 - **A fetcher keeps nothing.** It gets an address, fetches it, signs the capture and hands it back. An address is lent for two minutes. If no capture comes back, it is given out again. Fetching needs almost no memory of the past, so a peer that is rarely on, or whose disk is full, can still be a good fetcher.
 - **One place sets the pace of a crawl: the holder running it.** A crawl is as fast as the number of peers fetching for it, up to what the site can take. The holder starts cautiously, adds fetchers while the site keeps answering as quickly as before, and pulls back when the site slows down or refuses. The rule is simple at first and improves with releases.
@@ -555,7 +555,7 @@ The holders’ copies of an open file can then be of different lengths. Each is 
 - **When the file reaches its age, the first holder in the piece’s ranking that is running seals it** at the longest copy among the holders it can reach, and says so. Those holders match it.
 - **A holder that was out of reach seals its own copy.** One open file can then end as two sealed files, one the beginning of the other. That is allowed. Holders exchange sealed files, so every holder ends with both, and a capture is counted once. Nothing waits for a holder that may never come back, and nothing is voted on.
 - **Captures the writer took in but never sent are still only on the writer.** If it comes back it seals its own copy, and the holders take that file too.
-- **One peer writes for a site at a time.** A holder that is following an open file for a site refuses a second writer for it, as section 7 sets out.
+- **A holder keeps one open file per site.** If it needs to write or follow a different dispatcher’s file first, it seals what it has. A longer copy can still arrive as a sealed file.
 - **A piece is a set of sealed files, in no order.** They can come from different writers over time.
 - **Each peer numbers captures for itself.** A holder keeps the writer’s bytes exactly as they are and gives each capture its own local number, so files from different writers never clash. The number shows in no answer.
 - **A capture that ends up in two sealed files is counted once,** by its capture ID.
@@ -904,7 +904,7 @@ A fetcher learns only the addresses it was given. A dispatcher learns the wants 
 - **One place sets a site’s pace.** Every fetch of a site goes through its dispatcher, and a fetcher takes addresses for a site only from the peer its own board names as the dispatcher. The limit covers the whole network while the boards agree on the dispatcher.
 - **A want can say how fresh it needs a page.** If a capture that recent already exists, the fetch is skipped.
 - **A capture does not belong to a crawl.** It says that this address was fetched on this date. "What did my want collect?" is the captures that match its pattern between its start and its end.
-- **The dispatcher is the coordinator of section 15, given a working memory.** It is also the one peer that writes for the site, which is the rule sections 7 and 9 keep room for.
+- **The dispatcher is the coordinator of section 15, given a working memory.** It writes for the site according to its own board.
 
 ### The first build
 
@@ -915,7 +915,7 @@ Settled on 17 December 2026 from a study of how established crawlers split and p
 - **A fetcher borrows one address at a time,** and returns the signed capture and the links it found. An address is lent for two minutes, as on `main`.
 - **Each dispatcher limits how many requests a site gets in any one second.** The number is a network setting, and its default is 100. The limit is counted at the site and not at the dispatcher, because requests travel for different lengths of time and can bunch up on arrival. So a site has that many places. A request takes one when its address is lent, and gives it back a second after its answer has come back. Starts are spread evenly as well. The backing off that `main` already does when a site slows down or says to wait stays, so a site that cannot take that pace is slowed down for. The first form of the frontier sent one request at a time, a second apart, and was ten times slower than `main` on one big site for that reason alone. On `main` every fetching peer keeps its own gap, so the load on a site grows with the number of peers.
 - **A link to another site is handed over with one credit from the want’s budget, and goes one step.** Budget is taken off before it is handed over, so it is never spent twice.
-- **A peer can lend addresses as soon as its own board names it the site’s dispatcher.** This applies both when it starts and when it takes over. It does not wait for the previous dispatcher’s loans to expire.
+- **A peer can lend addresses as soon as its own board names it the site’s dispatcher.** This applies both when it starts and when it takes over. It does not wait for the previous dispatcher’s loans to expire or its connection to close. Before writing its first capture it seals any copy it was following. A holder that names a different dispatcher can refuse the new file without stopping the crawl.
 - **A peer has at most four connection attempts outstanding, and at most one to any one peer.** The rest wait in turn, and waiting does not use up a deadline. Without this, asking for 1,000 sites at once swamped the asking peer’s own connections. A want that cannot be registered is reported when that happens.
 
 Left for later: freshness, a standby that follows the dispatcher’s queue, a log of wants, a pace for each host inside a site, and robots rules. `main` does not read robots rules today, so the first build is run against test sites only.

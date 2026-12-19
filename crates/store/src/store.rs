@@ -1198,6 +1198,17 @@ impl Store {
         Ok(())
     }
 
+    pub fn seal_site(&mut self, site: &str) -> io::Result<()> {
+        if let Some(file) = self.open_archive(site) {
+            if self.following(site) {
+                self.seal_followed(site, file)?;
+            } else {
+                self.seal_writer(file.id)?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn seal_followed(&mut self, site: &str, file: crate::ArchiveFile) -> io::Result<PathBuf> {
         if self.open_archive(site) != Some(file) || !self.writers[&file.id].following() {
             return Err(corrupt("wrong archive end or hash".into()));
