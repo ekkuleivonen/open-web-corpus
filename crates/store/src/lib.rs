@@ -32,9 +32,7 @@ pub use rows_folder::{
     first_header, read_rows_batches, readable,
 };
 pub use segment::{Archive, hex};
-pub use snapshot::{
-    DocumentsOf, PartFiles, ReadView, parsed_outcomes, published_part, snapshot, snapshot_part,
-};
+pub use snapshot::{DocumentsOf, PartFiles, ReadView, published_part, snapshot, snapshot_part};
 pub use store::{
     Kept, PartCheck, PartSnapshot, PreparedRows, RowPlan, Store, Stored, discovery_parts,
     index_input_bytes,

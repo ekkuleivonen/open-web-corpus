@@ -13,11 +13,10 @@ workspace = true
 [dependencies]
 rustix = { version = "1", features = ["fs"] }
 rpassword = "7.5.5"
-rusqlite = { version = "0.44.0", default-features = false, features = ["backup", "bundled", "fallible_uint"] }
+rusqlite = { version = "0.44.0", default-features = false, features = ["bundled", "fallible_uint"] }
 tempfile = "3.27.0"
 anyhow = "1"
 blake3 = "1"
-base64 = "0.23"
 bytes = "1.12.2"
 futures = "0.3"
 hyper-util = { version = "0.1", features = ["tokio"] }

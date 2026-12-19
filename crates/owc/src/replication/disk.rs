@@ -7,7 +7,7 @@ use anyhow::{Result, ensure};
 use serde::{Serialize, de::DeserializeOwned};
 use tempfile::NamedTempFile;
 
-use super::{Arc, AtomicU64, BTreeMap, Hash, Limits, Ordering, Segment};
+use super::{Arc, AtomicU64, BTreeSet, Hash, Limits, Ordering, Segment};
 
 pub(crate) struct Reservation {
     used: Arc<AtomicU64>,
@@ -120,23 +120,16 @@ pub(super) fn files(root: &Path) -> Result<Vec<PathBuf>> {
     Ok(paths)
 }
 
-pub(super) fn inventory(dir: &Path) -> Result<BTreeMap<Segment, bool>> {
-    let mut segments = BTreeMap::new();
-    for area in ["archive", "replicas", "replication"] {
-        for path in files(&dir.join(area))? {
-            let name = path.file_name().unwrap().to_string_lossy();
-            if name.starts_with('.') {
-                continue;
-            }
-            let path = if area == "replication" {
-                path.with_extension("warc.gz")
-            } else {
-                path
-            };
-            let segment = Segment::parse(&path)
-                .ok_or_else(|| anyhow::anyhow!("invalid archive path: {}", path.display()))?;
-            segments.insert(segment, area == "replication");
+pub(super) fn inventory(dir: &Path) -> Result<BTreeSet<Segment>> {
+    let mut segments = BTreeSet::new();
+    for path in files(&dir.join("archive"))? {
+        let name = path.file_name().unwrap().to_string_lossy();
+        if name.starts_with('.') {
+            continue;
         }
+        let segment = Segment::parse(&path)
+            .ok_or_else(|| anyhow::anyhow!("invalid archive path: {}", path.display()))?;
+        segments.insert(segment);
     }
     Ok(segments)
 }
@@ -152,20 +145,8 @@ pub(super) fn stored(dir: &Path) -> Result<u64> {
             }
         }
     }
-    for area in ["archive", "replicas", "index/archive", "index/checks"] {
-        for file in files(&dir.join(area))? {
-            if area == "replicas"
-                && file
-                    .file_name()
-                    .unwrap()
-                    .as_encoded_bytes()
-                    .starts_with(b".partial-")
-            {
-                fs::remove_file(file)?;
-            } else {
-                total += file.metadata()?.len();
-            }
-        }
+    for file in files(&dir.join("archive"))? {
+        total += file.metadata()?.len();
     }
     Ok(total)
 }
@@ -198,8 +179,8 @@ impl Segment {
         (stem == hash.to_hex()).then_some(Self { day, hash })
     }
 
-    pub(super) fn path(&self, dir: &Path, area: &str) -> PathBuf {
-        dir.join(area)
+    pub(super) fn path(&self, dir: &Path) -> PathBuf {
+        dir.join("archive")
             .join(self.day.to_string())
             .join(format!("{}.warc.gz", self.hash))
     }

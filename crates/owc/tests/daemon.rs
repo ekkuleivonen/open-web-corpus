@@ -824,11 +824,8 @@ async fn a_peer_writes_its_logs_and_no_query_reaches_it() {
         .collect();
     assert_eq!(what.first(), Some(&"peer_started"));
     assert_eq!(what.last(), Some(&"peer_stopped"));
-    let fetched = lines
-        .iter()
-        .filter(|line| line["what"] == "fetch" && line["crawl"] == reports[0].crawl.as_str())
-        .count();
-    assert_eq!(fetched, 2, "{logs}");
+    let fetched = lines.iter().filter(|line| line["what"] == "fetch").count();
+    assert_eq!(fetched, reports[0].captured as usize, "{logs}");
 }
 
 #[tokio::test]

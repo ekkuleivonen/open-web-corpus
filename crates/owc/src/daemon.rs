@@ -149,7 +149,7 @@ where
     let replication = Arc::clone(&discovery.replication);
     store.measure_resources(move || replication.resources());
     let replication = Arc::clone(&discovery.replication);
-    store.on_deadline(true, move |when, open, sealed| {
+    store.on_deadline(move |when, open, sealed| {
         deadline.send_replace(when);
         if replication.open.swap(open, Ordering::Relaxed) > open {
             replication.archive_sealed(sealed);
@@ -411,10 +411,8 @@ async fn run_crawl_worker(
         Ok(CrawlOutcome::Finished(report)) => {
             if let Some(done) = done {
                 let _ = done.send(Ok(CrawlReport {
-                    crawl: report.crawl,
                     captured: report.captured,
                     capped: report.ending == Ending::Capped,
-                    carried_on: report.carried_on,
                     pattern: submission.pattern,
                 }));
             }
@@ -1087,8 +1085,6 @@ mod tests {
                     pattern: "status.test".into(),
                     captured: 1,
                     capped: false,
-                    carried_on: false,
-                    crawl: String::new(),
                 }),
             )
             .await

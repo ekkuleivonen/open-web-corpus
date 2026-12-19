@@ -204,12 +204,7 @@ impl Replication {
         Limits::read(&self.dir).is_ok()
     }
     async fn local(&self, segment: Segment) -> Result<(PathBuf, u64)> {
-        let original = segment.path(&self.dir, "archive");
-        let path = if original.try_exists()? {
-            original
-        } else {
-            segment.path(&self.dir, "replicas")
-        };
+        let path = segment.path(&self.dir);
         let stamp = disk::Stamp::read(&path)?;
         if self.checked.lock().unwrap().get(&segment) == Some(&stamp) {
             return Ok((path, stamp.size()));

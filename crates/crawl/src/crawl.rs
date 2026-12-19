@@ -34,10 +34,8 @@ pub enum Ending {
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Report {
-    pub crawl: String,
     pub captured: u64,
     pub ending: Ending,
-    pub carried_on: bool,
 }
 
 struct Found {

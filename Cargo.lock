@@ -4055,7 +4055,6 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bao-tree",
- "base64 0.23.1",
  "blake3",
  "bytes",
  "chrono",
@@ -4135,7 +4134,6 @@ dependencies = [
  "owc-logs",
  "owc-parse",
  "owc-store",
- "reqwest",
  "rusqlite",
  "serde",
  "serde_json",

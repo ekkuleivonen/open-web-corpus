@@ -253,14 +253,10 @@ pub struct CaptureEvent {
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
 #[cbor(map)]
 pub struct CrawlReport {
-    #[n(0)]
-    pub crawl: String,
     #[n(1)]
     pub captured: u64,
     #[n(2)]
     pub capped: bool,
-    #[n(3)]
-    pub carried_on: bool,
     #[n(4)]
     pub pattern: String,
 }
@@ -318,10 +314,6 @@ pub struct CaptureCoverage {
     pub ready: u64,
     #[n(1)]
     pub archived: u64,
-    #[n(2)]
-    pub ready_outside: u64,
-    #[n(3)]
-    pub pending_outside: u64,
 }
 
 impl fmt::Display for CaptureCoverage {
@@ -333,34 +325,22 @@ impl fmt::Display for CaptureCoverage {
             }
             text
         }
-        if self.archived == 0 {
-            f.write_str("Published views only. No archived captures confirmed in crawl records.")?;
+        let noun = if self.archived == 1 {
+            "capture"
         } else {
-            let noun = if self.archived == 1 {
-                "capture"
-            } else {
-                "captures"
-            };
+            "captures"
+        };
+        write!(
+            f,
+            "Coverage: {} of {} archived {noun}.",
+            count(self.ready),
+            count(self.archived)
+        )?;
+        if self.ready < self.archived {
             write!(
                 f,
-                "Coverage: {} of {} archived {noun}.",
-                count(self.ready),
-                count(self.archived)
-            )?;
-            if self.ready < self.archived {
-                write!(
-                    f,
-                    " {} awaiting indexing.",
-                    count(self.archived - self.ready)
-                )?;
-            }
-        }
-        if self.ready_outside > 0 || self.pending_outside > 0 {
-            write!(
-                f,
-                " Outside these records: {} ready, {} pending.",
-                count(self.ready_outside),
-                count(self.pending_outside)
+                " {} awaiting indexing.",
+                count(self.archived - self.ready)
             )?;
         }
         Ok(())
@@ -372,10 +352,6 @@ pub enum QueryStatus {
     #[n(0)]
     Local(#[n(0)] Option<bool>),
     #[n(1)]
-    Shared(#[n(0)] CaptureCoverage),
-    #[n(2)]
-    Summaries(#[n(0)] bool),
-    #[n(3)]
     Holders {
         #[n(0)]
         answered: u64,
@@ -393,7 +369,6 @@ pub enum QueryStatus {
 impl fmt::Display for QueryStatus {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Shared(captures) => captures.fmt(f),
             Self::Holders {
                 answered,
                 missing,
@@ -414,10 +389,6 @@ impl fmt::Display for QueryStatus {
                     write!(f, " Last matched a fellow holder up to {seconds} s ago.")?;
                 }
                 Ok(())
-            }
-            Self::Summaries(false) => f.write_str("last known crawl summaries"),
-            Self::Summaries(true) => {
-                f.write_str("crawl lookup incomplete; showing last known summaries")
             }
             Self::Local(Some(true)) => f.write_str("indexing pending; results may be incomplete"),
             Self::Local(Some(false)) => f.write_str("no known local indexing backlog"),

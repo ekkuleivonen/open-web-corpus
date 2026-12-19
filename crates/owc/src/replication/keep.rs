@@ -729,9 +729,7 @@ impl Replication {
                     use tokio::io::{AsyncReadExt, AsyncSeekExt};
                     let mut input = match source {
                         Some(file) => tokio::fs::File::from_std(file),
-                        None => {
-                            tokio::fs::File::open(segment(file).path(&self.dir, "archive")).await?
-                        }
+                        None => tokio::fs::File::open(segment(file).path(&self.dir)).await?,
                     };
                     input.seek(io::SeekFrom::Start(start)).await?;
                     ensure!(

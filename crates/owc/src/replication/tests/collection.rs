@@ -7,6 +7,7 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use url::Url;
+
 impl TestServer {
     pub fn pattern(&self, text: &str) -> String {
         let (host, path) = text.split_once('/').unwrap_or((text, ""));
@@ -45,23 +46,29 @@ impl TestServer {
         let (tx, mut rx) = tokio::sync::mpsc::channel(8);
         let service = &peer.node.service;
         let result = tokio::select! {
-        result=service.register(&request,tx)=>result,
-        _ = async {while rx.recv().await.is_some(){} std::future::pending::<()>().await}=>unreachable!(),
+            result = service.register(&request, tx) => result,
+            _ = async {
+                while rx.recv().await.is_some() {}
+                std::future::pending::<()>().await
+            } => unreachable!(),
         };
         result.map_err(io::Error::other)
     }
 }
+
 struct Peer {
     node: Node,
     store: Arc<CrawlStore>,
     logs: Logs,
     task: tokio::task::JoinHandle<()>,
 }
+
 impl Drop for Peer {
     fn drop(&mut self) {
         self.task.abort();
     }
 }
+
 impl Peer {
     async fn new(server: &TestServer) -> Self {
         let net = Network::new(None).unwrap();
@@ -85,13 +92,15 @@ impl Peer {
             task,
         }
     }
+
     fn stored(&self, site: &str) -> Vec<Stored> {
         self.store
             .with_store(|s| s.captures(&Part::whole_site(site)))
             .unwrap()
     }
 }
-pub fn addresses(value: &Value) -> BTreeSet<String> {
+
+fn addresses(value: &Value) -> BTreeSet<String> {
     value["addresses"]
         .as_array()
         .unwrap()
@@ -99,6 +108,7 @@ pub fn addresses(value: &Value) -> BTreeSet<String> {
         .map(|address| address.as_str().unwrap().to_owned())
         .collect()
 }
+
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
@@ -126,14 +136,25 @@ fn requested(log: &[Value]) -> Vec<String> {
 
 #[tokio::test]
 async fn a_whole_site_is_captured_exactly_as_the_test_server_expects() {
+    whole_site("small.co.uk").await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn a_crawl_of_the_hundred_thousand_page_host_captures_every_page_once() {
+    whole_site("big.test").await;
+}
+
+async fn whole_site(site: &str) {
+    let pattern = format!("*.{site}/*");
     let server = TestServer::start().await;
     let mut peer = Peer::new(&server).await;
     let report = server
-        .crawl(&mut peer, "*.small.co.uk/*", None, CEILING)
+        .crawl(&mut peer, &pattern, None, CEILING)
         .await
         .unwrap();
-    let expected = server.expected("*.small.co.uk/*", None).await;
-    let captures = peer.stored("small.co.uk");
+    let expected = server.expected(&pattern, None).await;
+    let captures = peer.stored(site);
     assert_eq!(report.ending, Ending::Finished);
     assert_eq!(report.captured, captures.len() as u64);
     assert_eq!(unflagged(&captures), addresses(&expected));
@@ -159,6 +180,10 @@ async fn a_whole_site_is_captured_exactly_as_the_test_server_expects() {
             capture.record.url
         );
     }
+    assert_eq!(
+        peer.store.with_store(|s| s.verify()).unwrap(),
+        report.captured
+    );
     let log = server.log().await;
     let requests = requested(&log);
     assert_eq!(requests.len(), captures.len(), "each page is fetched once");

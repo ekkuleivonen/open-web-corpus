@@ -163,25 +163,14 @@ pub fn log_line(event: &CaptureEvent) -> String {
 
 pub fn crawl_summary(report: &CrawlReport) -> String {
     let how = if report.capped { "capped" } else { "finished" };
-    let carried = if report.carried_on {
-        ", carried on from an earlier run"
-    } else {
-        ""
-    };
     let pages = if report.captured == 1 {
         "page"
     } else {
         "pages"
     };
-    if report.crawl.is_empty() {
-        return format!(
-            "want for {}: {how}, {} {pages} captured",
-            report.pattern, report.captured
-        );
-    }
     format!(
-        "crawl {} of {}: {how}, {} {pages} captured{carried}",
-        report.crawl, report.pattern, report.captured
+        "want for {}: {how}, {} {pages} captured",
+        report.pattern, report.captured
     )
 }
 

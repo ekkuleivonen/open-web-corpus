@@ -322,3 +322,214 @@ async fn asking_a_holder_waits_for_comparison_and_restarts_without_a_lost_worker
     assert_eq!(collect(run).await?.0, vec![vec![Value::Integer(1)]]);
     Ok(())
 }
+
+async fn idle(peer: &Peer) -> Result<()> {
+    let readers = peer.service.readers().unwrap();
+    timeout(Duration::from_secs(10), async {
+        while peer.service.sql.workers.available_permits() != 2
+            || !readers.clear_of(readers.last_entered())
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_wide_top_k_result_can_span_many_flight_messages() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let writer = Peer::new(&net, &lookup).await;
+    let charlie = Peer::new(&net, &lookup).await;
+    post_to(&writer, &writer)?;
+    post_to(&writer, &charlie)?;
+    let _reader = attach(&charlie)?;
+    let store = attach(&writer)?;
+    let mut bytes = vec![0; 512 << 10];
+    blake3::Hasher::new().finalize_xof().fill(&mut bytes);
+    let body: String = bytes
+        .into_iter()
+        .map(|b| char::from(b'a' + b % 26))
+        .collect();
+    for n in 0..40 {
+        keep(
+            &store,
+            &format!("https://en.wikipedia.org/wiki/{n:02}"),
+            n,
+            body.as_bytes(),
+        )?;
+    }
+    build(&writer, &store, RowsPolicy::default()).await?;
+    let sql = "SELECT c.url,t.text FROM captures c JOIN documents t USING(capture_id) WHERE c.site='wikipedia.org' ORDER BY c.url LIMIT 38";
+    let (found, bytes) = collect(start(&charlie, sql).await?).await?;
+    assert_eq!(found.len(), 38);
+    assert!(bytes > 16 << 20);
+    for (i, row) in found.iter().enumerate() {
+        assert_eq!(
+            row[0],
+            Value::Text(format!("https://en.wikipedia.org/wiki/{i:02}"))
+        );
+        assert!(matches!(&row[1], Value::Text(text) if text==&body));
+    }
+    idle(&writer).await?;
+    let pair = "(SELECT text FROM documents ORDER BY capture_id LIMIT 6) UNION ALL (SELECT text FROM documents ORDER BY capture_id LIMIT 5)";
+    let run = charlie
+        .service
+        .sql(
+            pair,
+            &Readers::new(),
+            QueryLimits {
+                memory: 16 << 20,
+                ..QueryLimits::of_this_machine().unwrap()
+            },
+        )
+        .await
+        .map_err(anyhow::Error::msg)?;
+    let (rows, bytes) = collect(run).await?;
+    assert_eq!(rows.len(), 11);
+    assert!(
+        rows.iter()
+            .all(|r| matches!(&r[0], Value::Text(t) if t == &body))
+    );
+    assert!(bytes > 4 << 20);
+    idle(&writer).await?;
+    let pause = store.readers().pause();
+    drop(start(&charlie, sql).await?);
+    drop(pause);
+    idle(&writer).await?;
+    let pause = store.readers().pause();
+    writer
+        .service
+        .sql
+        .deadline_ms
+        .store(1000, Ordering::Relaxed);
+    fails(&charlie, sql, "worker SQL time limit").await;
+    writer
+        .service
+        .sql
+        .deadline_ms
+        .store(u64::MAX, Ordering::Relaxed);
+    drop(pause);
+    idle(&writer).await?;
+    repeated_scans_share_one_limit(&charlie, &writer).await?;
+    cancelling_a_spilled_sort(&charlie, &writer).await?;
+    let stats = serde_json::to_string(&charlie.service.sql_status())?;
+    for private in ["SELECT", "wikipedia", &writer.id().to_string()] {
+        assert!(!stats.contains(private));
+    }
+    settings(&writer, r#"{"memory_bytes":33554432,"disk_bytes":0}"#)?;
+    fails(&charlie, sql, "worker SQL memory limit").await;
+    idle(&writer).await?;
+    assert!(
+        writer
+            .service
+            .sql_status()
+            .iter()
+            .any(|e| e.limiting_resource.as_deref() == Some("memory"))
+    );
+    let limits = QueryLimits {
+        memory: 4 << 20,
+        scratch: 0,
+        ..QueryLimits::of_this_machine().unwrap()
+    };
+    let mut run = charlie
+        .service
+        .sql(
+            "SELECT repeat(url, 20000) AS wide FROM captures ORDER BY wide",
+            &Readers::new(),
+            limits,
+        )
+        .await
+        .map_err(anyhow::Error::msg)?;
+    let error = run.next_rows().await.unwrap_err();
+    assert!(error.contains("4 MiB of memory"), "{error}");
+    run.finish(&Err(Some(error)));
+    drop(run);
+    idle(&writer).await?;
+    Ok(())
+}
+
+async fn repeated_scans_share_one_limit(charlie: &Peer, writer: &Peer) -> Result<()> {
+    let both = "SELECT text FROM documents UNION ALL SELECT text FROM documents";
+    for (peer, role) in [(charlie, "coordinator"), (writer, "worker")] {
+        let limit = 28 << 20;
+        peer.service.sql.limit.store(limit, Ordering::Relaxed);
+        let mut run = start(charlie, both).await?;
+        let mut partial = 0;
+        let error = loop {
+            match run.next_rows().await {
+                Ok(Some(batch)) => partial += batch.len(),
+                Ok(None) => panic!("two scans evaded the shared transfer budget"),
+                Err(e) => break e,
+            }
+        };
+        println!(
+            "{role} stopped after {partial} rows, {:?} bytes: {error}",
+            run.bytes()
+        );
+        assert!((1..80).contains(&partial));
+        assert!(
+            error.contains(&format!("{role} SQL transfer limit"))
+                && error.contains("discard partial")
+        );
+        run.finish(&Err(Some(error)));
+        drop(run);
+        idle(writer).await?;
+        peer.service.sql.limit.store(usize::MAX, Ordering::Relaxed);
+        let stats = peer.service.sql_status();
+        assert!(
+            stats
+                .iter()
+                .any(|s| s.limiting_resource.as_deref() == Some("transfer")
+                    && s.sent_bytes + s.received_bytes == limit as u64
+                    && s.operations.as_ref().unwrap()["holder_scan"] == 2),
+            "{stats:?}"
+        );
+    }
+    Ok(())
+}
+
+async fn cancelling_a_spilled_sort(charlie: &Peer, writer: &Peer) -> Result<()> {
+    let sorted = "SELECT repeat(a.url, 10) AS wide FROM captures a CROSS JOIN captures b CROSS JOIN captures c ORDER BY wide";
+    for scratch in [1, 64 << 20] {
+        let limits = QueryLimits {
+            memory: 8 << 20,
+            scratch,
+            ..QueryLimits::of_this_machine().unwrap()
+        };
+        let mut run = charlie
+            .service
+            .sql(sorted, &Readers::new(), limits)
+            .await
+            .map_err(anyhow::Error::msg)?;
+        if scratch == 1 {
+            let error = run.next_rows().await.unwrap_err();
+            println!("{error}");
+            assert!(error.contains("temporary disk space"), "{error}");
+            run.finish(&Err(Some(error)));
+        } else {
+            let rows = run.next_rows().await.map_err(anyhow::Error::msg)?.unwrap();
+            assert!(!rows.is_empty());
+            let (_, peak, spills) = run.answer.cost.measurements();
+            println!("cancel after sort: peak {peak}, spilled {spills}");
+            assert!(spills > 0);
+        }
+        drop(run);
+        idle(writer).await?;
+    }
+    assert!(
+        charlie
+            .service
+            .sql_status()
+            .iter()
+            .any(|s| s.outcome == "cancelled" && s.spilled_bytes > 0)
+    );
+    let recovery = "SELECT count(*) FROM documents UNION ALL SELECT count(*) FROM documents";
+    assert_eq!(
+        collect(start(charlie, recovery).await?).await?.0,
+        [vec![Value::Integer(40)], vec![Value::Integer(40)]]
+    );
+    idle(writer).await?;
+    Ok(())
+}

@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::BTreeMap;
 use std::io;
 use std::path::Path;
 use std::sync::Arc;
@@ -131,65 +131,6 @@ impl ReadView {
         }
         files(self.part.clone(), &self.index, archives)
     }
-
-    pub fn each_record(
-        &self,
-        deadline: Instant,
-        mut take: impl FnMut(crate::Stored, bool) -> io::Result<()>,
-    ) -> io::Result<()> {
-        for of in &self.archives {
-            let mut records = crate::Records::open(&self.part, &of.archive, crate::Bodies::None)?;
-            while let Some(record) = records.read_before(Some(deadline))? {
-                let ready = record.sequence <= of.through;
-                take(record, ready)?;
-            }
-        }
-        Ok(())
-    }
-
-    pub fn ready_ids(&self, take: impl FnMut([u8; 32]) -> io::Result<()>) -> io::Result<()> {
-        self.index.each_id(take)
-    }
-
-    pub fn each_input(
-        &self,
-        deadline: Option<Instant>,
-        mut take: impl FnMut([u8; 32], bool) -> io::Result<()>,
-    ) -> io::Result<()> {
-        self.index.each_id(|id| take(id, true))?;
-        for of in self.archives.iter().filter(|a| !a.ready()) {
-            let mut records = crate::Records::open(&self.part, &of.archive, crate::Bodies::None)?;
-            while let Some(record) = records.read_before(deadline)? {
-                if record.sequence > of.through {
-                    take(record.capture_id, false)?;
-                }
-            }
-        }
-        Ok(())
-    }
-}
-
-pub fn parsed_outcomes(
-    dir: &Path,
-    part: Part,
-    ids: &[[u8; 32]],
-) -> io::Result<HashMap<[u8; 32], bool>> {
-    if !dir.join("parts").join(part.dir()).try_exists()?
-        && !dir.join("index/parsed").join(part.dir()).try_exists()?
-    {
-        return Ok(HashMap::new());
-    }
-    let mut found = HashMap::new();
-    let wanted = ids.iter().copied().collect::<HashSet<_>>();
-    ReadView::open(dir, part, None)?
-        .1
-        .each_input(None, |id, ready| {
-            if wanted.contains(&id) {
-                found.insert(id, ready);
-            }
-            Ok(())
-        })?;
-    Ok(found)
 }
 
 pub fn published_part(

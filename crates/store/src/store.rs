@@ -229,7 +229,7 @@ pub struct Store {
     policy: ArchivePolicy,
     writers: BTreeMap<u64, Writer>,
     pieces: BTreeMap<String, u64>,
-    deadline: Option<(bool, ArchiveDeadline)>,
+    deadline: Option<ArchiveDeadline>,
     changed: Option<Sender<()>>,
     publications: Option<Arc<crate::Readers>>,
     parts: BTreeMap<Part, PartState>,
@@ -251,13 +251,6 @@ pub(crate) fn corrupt(what: String) -> io::Error {
 
 const RECEIVED: &str = "received";
 
-fn progress(crawl: &str) -> Part {
-    Part {
-        site: String::new(),
-        prefix: format!("crawl-{crawl}"),
-    }
-}
-
 pub(crate) fn received(site: &str) -> Part {
     Part {
         site: site.into(),
@@ -265,16 +258,8 @@ pub(crate) fn received(site: &str) -> Part {
     }
 }
 
-fn recovery_id(part: &Part) -> Option<&str> {
-    if part.site.is_empty() {
-        part.prefix.strip_prefix("crawl-")
-    } else {
-        None
-    }
-}
-
 fn sql_input(part: &Part) -> bool {
-    part.prefix != RECEIVED && recovery_id(part).is_none()
+    part.prefix != RECEIVED
 }
 
 fn parsed(part: &Part) -> bool {
@@ -452,20 +437,16 @@ impl Store {
 
     pub fn on_deadline(
         &mut self,
-        include_followed: bool,
         tell: impl Fn(Option<SystemTime>, u64, Option<&str>) + Send + 'static,
     ) {
-        self.deadline = Some((include_followed, Box::new(tell)));
+        self.deadline = Some(Box::new(tell));
         self.notify_deadline(None);
     }
 
     fn notify_deadline(&self, sealed: Option<&str>) {
-        if let Some((include_followed, tell)) = &self.deadline {
+        if let Some(tell) = &self.deadline {
             tell(
-                self.writers
-                    .values()
-                    .find(|w| *include_followed || !w.following())
-                    .map(|w| w.deadline),
+                self.writers.values().next().map(|w| w.deadline),
                 self.writers.len() as u64,
                 sealed,
             );
@@ -1377,60 +1358,6 @@ impl Store {
 
     fn part_snapshot_existing(&self, part: &Part) -> io::Result<PartSnapshot> {
         PartSnapshot::open(&self.dir, part)
-    }
-
-    pub fn crawl_snapshot(&self, part: &Part, crawl: &str) -> io::Result<PartSnapshot> {
-        let mut sources = Vec::new();
-        let progress = progress(crawl);
-        let suffix = format!(".{}", part.site);
-        for source in self.parts.keys().filter(|p| {
-            **p == progress
-                || ((p.prefix == part.prefix || p.prefix == RECEIVED)
-                    && (p.site == part.site || p.site.ends_with(&suffix)))
-        }) {
-            if let Some(snapshot) = self.part_snapshot(source)? {
-                sources.extend(snapshot.sources);
-            }
-        }
-        Ok(PartSnapshot {
-            sources,
-            fetcher: Some(self.peer()),
-        })
-    }
-
-    pub fn retain_progress(&mut self, keep: impl Fn(&str) -> bool) -> io::Result<()> {
-        let retired: Vec<_> = self
-            .parts
-            .keys()
-            .filter_map(recovery_id)
-            .filter(|id| !keep(id))
-            .map(str::to_owned)
-            .collect();
-        for id in retired {
-            self.clear_progress(&id)?;
-        }
-        Ok(())
-    }
-
-    pub fn clear_progress(&mut self, crawl: &str) -> io::Result<()> {
-        let part = progress(crawl);
-        if let Some(state) = self.parts.get(&part) {
-            if state.latest.is_some() {
-                return Err(corrupt(
-                    "refusing to remove an archive as crawl progress".into(),
-                ));
-            }
-            let dir = self.part_dir(&part);
-            let crawls = self.dir.join("crawls");
-            make_dirs(&crawls)?;
-            let retired = crawls
-                .join(dir.file_name().unwrap())
-                .with_extension("retired");
-            fs::rename(&dir, &retired)?;
-            self.parts.remove(&part);
-            fs::remove_dir_all(retired)?;
-        }
-        Ok(())
     }
 
     pub fn original(&mut self, part: &Part, signed: &mut SignedCapture) -> io::Result<Kept> {

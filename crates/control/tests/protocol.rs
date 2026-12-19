@@ -337,11 +337,16 @@ async fn stale_socket_is_replaced_when_unbound() {
 #[tokio::test]
 async fn an_empty_answer_only_succeeds_with_its_coverage() {
     use owc_control::{CaptureCoverage, QueryStatus};
-    let status = QueryStatus::Shared(CaptureCoverage {
-        ready: 1089,
-        archived: 1100,
-        ..Default::default()
-    });
+    let status = QueryStatus::Holders {
+        answered: 1,
+        expected: 1,
+        missing: vec![],
+        agreed_seconds_ago: None,
+        captures: CaptureCoverage {
+            ready: 1089,
+            archived: 1100,
+        },
+    };
     for missing in [true, false] {
         let (client, mut server) = UnixStream::pair().unwrap();
         let coverage = status.clone();
@@ -364,7 +369,7 @@ async fn an_empty_answer_only_succeeds_with_its_coverage() {
             assert_eq!(received, status);
             assert_eq!(
                 received.to_string(),
-                "Coverage: 1,089 of 1,100 archived captures. 11 awaiting indexing."
+                "1 of 1 peers answered. Coverage: 1,089 of 1,100 archived captures. 11 awaiting indexing."
             );
         }
     }

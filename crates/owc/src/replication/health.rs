@@ -22,24 +22,18 @@ impl Replication {
 
     pub(crate) fn sealed_archives(&self, problems: &mut Vec<Problem>) -> Result<Vec<SealedFile>> {
         let mut files = Vec::new();
-        for segment in disk::inventory(&self.dir)?.into_keys() {
-            let original = segment.path(&self.dir, "archive");
-            let replica = segment.path(&self.dir, "replicas");
-            let (kind, path) = if original.try_exists()? {
-                ("archive", original)
-            } else {
-                ("replica", replica)
-            };
+        for segment in disk::inventory(&self.dir)? {
+            let path = segment.path(&self.dir);
             let intact = match segment.check(&path, self.fleets.own.binding.network_id) {
                 Ok(_) => true,
-                Err(_) if !disk::inventory(&self.dir)?.contains_key(&segment) => continue,
+                Err(_) if !disk::inventory(&self.dir)?.contains(&segment) => continue,
                 Err(error) => {
                     problems.push(damaged(&path, format!("{error:#}")));
                     false
                 }
             };
             files.push(SealedFile {
-                kind: kind.into(),
+                kind: "archive".into(),
                 path: path.display().to_string(),
                 hash: segment.hash.to_hex().to_string(),
                 bytes: path.metadata().map_or(0, |m| m.len()),

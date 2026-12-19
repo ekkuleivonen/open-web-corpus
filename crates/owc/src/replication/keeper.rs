@@ -224,14 +224,12 @@ impl Replication {
             }
         }
         Ok(Report {
-            crawl: String::new(),
             captured,
             ending: if want.capped {
                 Ending::Capped
             } else {
                 Ending::Finished
             },
-            carried_on: false,
         })
     }
 

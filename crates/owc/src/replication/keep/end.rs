@@ -173,10 +173,7 @@ impl Replication {
                 .into_iter()
                 .find(|f| f.id == id)
                 .context("no matching archive")?;
-            Ok((
-                file,
-                std::fs::File::open(segment(file).path(&self.dir, "archive"))?,
-            ))
+            Ok((file, std::fs::File::open(segment(file).path(&self.dir))?))
         })?;
         ensure!(offset <= file.end);
         let mut input = tokio::fs::File::from_std(input);
