@@ -35,17 +35,14 @@ impl Replication {
         ensure!(self.may_share());
         let _slot = self.inspections.try_acquire()?;
         let pattern = Pattern::parse(&want.pattern)?;
-        let site = pattern.single_site();
+        let site = want.site()?;
         let writer = self.archive_writer()?;
         let dir = self.dir.clone();
         let own = self.endpoint.id();
         let parts = writer
             .with_store(|s| s.parts())
             .into_iter()
-            .filter(|part| {
-                site.as_ref().is_none_or(|name| name == &part.site)
-                    && self.keep.holders(&part.site).contains(&own)
-            })
+            .filter(|part| part.site == site && self.keep.holders(&part.site).contains(&own))
             .collect::<Vec<_>>();
         blocking(move || {
             let guard = writer.readers().enter();
@@ -182,12 +179,13 @@ impl Replication {
             .filter_map(|(_, end)| end.as_ref())
             .max_by_key(|note| (note.ended, note.capped));
         let end = note.map(|note| note.ended);
-        let targets = Pattern::parse(&want.pattern)?.single_site().map_or_else(
-            || self.keep.storage_peers(),
-            |site| self.keep.holders(&site),
-        );
-        let asked = targets.len();
-        let mut results = stream::iter(targets)
+        let scope = if Pattern::parse(&want.pattern)?.single_site().as_deref() == Some(site) {
+            ""
+        } else {
+            "; other sites not counted"
+        };
+        let asked = holders.len();
+        let mut results = stream::iter(holders.iter().copied())
             .map(|id| self.holder_progress(id, want, end))
             .buffer_unordered(super::routes::FANOUT);
         let mut pages = HashMap::<[u8; 32], (usize, bool)>::new();
@@ -203,7 +201,8 @@ impl Replication {
                 *ready |= row[32] != 0;
             }
         }
-        let coverage = format!("{lookup}; {answered} of {asked} holders answered about captures");
+        let coverage =
+            format!("{lookup}; {answered} of {asked} holders answered about captures{scope}");
         if answered == 0 {
             return Ok(format!("want {key}: progress unknown; {coverage}"));
         }

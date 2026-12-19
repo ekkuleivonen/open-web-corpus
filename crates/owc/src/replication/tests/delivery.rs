@@ -1214,3 +1214,29 @@ async fn a_clock_step_backwards_still_leaves_an_end_note() -> Result<()> {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn status_counts_only_the_starting_site_even_when_a_holder_keeps_both() -> Result<()> {
+    let network = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&network, &lookup).await;
+    let board = [a.id()];
+    let a = with_board(a, &board, &network, &lookup).await?;
+    let store = a.attach()?;
+    let want = owc_store::SavedWant {
+        name: "wide".into(),
+        pattern: "https://*.test/*".into(),
+        from: "https://one.test/".into(),
+        limit: 2,
+        began: 10,
+    };
+    store.with_store(|s| s.save_want(&owc_store::WantRecord::Start(want)))?;
+    for url in ["https://one.test/", "https://two.test/"] {
+        let capture = prepare_capture(&store, url, 11);
+        store.with_store(|s| s.archive_group(&[capture]))?;
+    }
+    let answer = a.service.want_status("one.test/wide").await?;
+    assert!(answer.contains("1 pages"), "{answer}");
+    assert!(answer.contains("other sites not counted"), "{answer}");
+    Ok(())
+}
