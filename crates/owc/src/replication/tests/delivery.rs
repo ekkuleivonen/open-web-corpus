@@ -1040,6 +1040,10 @@ async fn losing_the_reply_does_not_stop_or_repeat_a_saved_want() -> Result<()> {
                 }
             }
         }
+        starter.service.unreachable.lock().unwrap().insert(a.id());
+        starter.service.note_other_version(&b.service);
+        let answer = starter.service.want_status(key).await?;
+        assert!(answer.contains("2 of 2"), "{answer}");
         starter.router.shutdown().await?;
         ready(&a.service, 2).await?;
         let (tx, mut rx) = tokio::sync::mpsc::channel(8);

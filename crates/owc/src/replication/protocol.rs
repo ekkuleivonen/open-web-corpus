@@ -317,10 +317,7 @@ impl Replication {
     ) -> Result<Reply> {
         let id = peer.id;
         ensure!(!self.fleets.removed(id), "removed peer ID");
-        if matches!(
-            request,
-            Request::FindWant(..) | Request::CanAnswer(_) | Request::Length(..)
-        ) {
+        if matches!(request, Request::CanAnswer(_) | Request::Length(..)) {
             ensure!(self.same_version(id), "peer on another version");
         }
         let fleet = matches!(
@@ -336,7 +333,8 @@ impl Replication {
         let discovery = fleet
             || matches!(
                 request,
-                Request::Length(..)
+                Request::FindWant(..)
+                    | Request::Length(..)
                     | Request::CanAnswer(_)
                     | Request::AdmitGossip
                     | Request::ConfirmGossip(..)
