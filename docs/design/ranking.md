@@ -36,7 +36,7 @@ These were settled with the maintainer. Nothing that goes against one of them is
 
 ## Where the program does not follow the ranking yet
 
-**Found on 19 December 2026 by reading the code. Each is a fault to remove, not an example to follow.** The two rows marked fixed describe the changes in sections 8, 9 and 12. Sections 7 and 16 say a crawl has to be asked for again when its dispatcher changes, which the row on a writer that stops replaces. Sections 7, 9, 15 and 16 have holders follow the dispatcher directly. The third [principle](../principles.md) replaces that with a chain, where each holder passes the data to the next, and it settles what section 15 leaves open about who passes a capture on and when it counts as kept. So do the guides for people: [running a peer](../running-a-peer.md), [getting started](../getting-started.md), the [schema](../schema.md) and the [overview](../overview.md).
+**Found on 19 December 2026 by reading the code. Each is a fault to remove, not an example to follow.** The three rows marked fixed describe the changes in sections 8, 9, 11 and 12. Sections 7 and 16 say a crawl has to be asked for again when its dispatcher changes, which the row on a writer that stops replaces. Sections 7, 9, 15 and 16 have holders follow the dispatcher directly. The third [principle](../principles.md) replaces that with a chain, where each holder passes the data to the next, and it settles what section 15 leaves open about who passes a capture on and when it counts as kept. So do the guides for people: [running a peer](../running-a-peer.md), [getting started](../getting-started.md), the [schema](../schema.md) and the [overview](../overview.md).
 
 | Where | What the program does | What the maintainer has said |
 |---|---|---|
@@ -46,7 +46,7 @@ These were settled with the maintainer. Nothing that goes against one of them is
 | Which holder answers a question | **Fixed.** The asker tries holders in ranking order, including itself only in turn | If a holder is busy, unreachable or cannot answer, try the next. Decided 19 December 2026 |
 | Whether a holder may answer for a site | **Fixed.** A holder answers with what it holds and says what that covers, even just after restarting | If it has none of the site’s files, try the next holder. Decided 19 December 2026 |
 | Which holder a holder catches up from | Each round a holder compares its files with one other holder and takes what it is missing. It picks that holder by turning the ranked list round to start after itself, and reversing it every other round, before any transfer has failed | The first holder the ranking names other than itself. If the transfer fails, the next. Decided 19 December 2026 |
-| A board that names no holder | The asking peer reads its own captures | It cannot happen on a running peer. A peer whose contribution cannot be read, or has any of storage, CPU or memory set to 0, refuses to start and says what is wrong. Every running peer then offers storage, CPU and memory, the ranking names at least that peer, and nothing is read outside the ranking. Decided 19 December 2026 |
+| A board that names no holder | **Fixed.** A collection question fails rather than reading outside the ranking | A peer whose contribution cannot be read, or has any of storage, CPU or memory set to 0, refuses to start and says what is wrong. Every running peer then offers storage, CPU and memory, the ranking names at least that peer, and nothing is read outside the ranking. Decided 19 December 2026 |
 
 Five rows follow from the second [principle](../principles.md), a failure falls back onto the next in the ranking: peers on another version, a writer that stops, which holder answers, whether a holder may answer, and which holder a holder catches up from. The rows on a question about everything and on a board that names no holder follow from the first: the ranking is asked, and what it needs is on the board. The second principle also settles four more things that were open:
 
@@ -511,7 +511,7 @@ The asker works out from its own board which peer answers for which piece, and s
 
 Boards can differ for a moment. If two holders of a piece each decided for themselves, both could count it, or neither. For a question about everything, the asker sends the same list of available peers and their storage offers to each of them. Each peer ranks that list for every site it holds and reads the site only if it comes first. A lone peer offering storage ranks first for every site it holds.
 
-If no peer on the asker’s board offers storage, the ranking names no holder for any site. Only the asker then reads its own copies, whether or not the question names sites, and the answer says why. If the ranking names holders but none answers, the asker never substitutes its own copy.
+If the board names no holder, a collection question fails, whether or not it names sites. The asker never substitutes its own copy. Questions that read no collection data still run locally.
 
 This counts a site at most once. For a question about everything, if the first peer has not yet received the site, nobody counts it. There is no list of sites to check against, so even an answer from every peer can miss captures.
 
@@ -689,7 +689,7 @@ A long time is safe because of the rule above. The slow clock applies only while
 ```
 
 - **An invitation carries three things:** where the board is, one peer to contact, and the network’s settings.
-- **The owner chooses what to offer: storage, CPU and memory.** The program suggests all three from the computer’s hardware. An owner who knows what they want can change them. A contribution that cannot be read, or that has any of storage, CPU or memory set to 0, is an error: the peer refuses to start and says what is wrong. So every running peer offers all three.
+- **The owner chooses what to offer: storage, CPU and memory.** The program suggests all three from the computer’s hardware. An owner who knows what they want can change them. A contribution that cannot be read, or that has any of storage, CPU or memory set to 0, is an error: the peer refuses to start and says what is wrong. The same error stops a running peer. If the computer cannot measure a positive share of each resource, the peer refuses to start.
 - **Storage for tables is capped by the CPU and memory offered.** Building tables and answering questions need both. The ratio is not known yet. Rough guesses range from 512 MiB of memory for every 100 GiB to 512 MiB for every 10 GiB, and measuring will settle it. In the first build a holder does everything, so the cap applies to all the storage it offers. Once the jobs are split as section 15 sets out, the rest of a peer’s storage counts for the archive with no cap.
 - **Joining is the consent.** A peer that joins fetches, keeps captures, builds tables and answers as the algorithm decides. There is no switch for any of these. The program says so before a person joins, and someone who does not want that does not join.
 - **The peer does nothing until it has the whole board.** Then it posts its report, and from that moment it is in every ranking.
