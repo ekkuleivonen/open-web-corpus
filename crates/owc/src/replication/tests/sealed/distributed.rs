@@ -325,29 +325,16 @@ async fn wide_question_skips_a_missing_site_then_ranks_again_after_a_peer_stops(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_named_question_restarts_without_a_lost_worker() -> Result<()> {
-    let net = Network::new(None).unwrap();
-    let lookup = MemoryLookup::new();
-    let a = Peer::new(&net, &lookup).await;
-    let b = Peer::new(&net, &lookup).await;
-    let reader = Peer::new(&net, &lookup).await;
-    let board = [a.id(), b.id()];
-    let a = with_board(a, &board, &net, &lookup).await?;
-    let b = with_board(b, &board, &net, &lookup).await?;
-    let reader = with_board(reader, &board, &net, &lookup).await?;
-    let stores = [a.attach()?, b.attach()?];
-    let sql = "SELECT count(*) FROM captures WHERE site='example.com'";
-    for (peer, store) in [&a, &b].into_iter().zip(&stores) {
-        add_capture(store, 1)?;
-        build(peer, store, RowsPolicy::default()).await?;
-    }
-    let mut run = start(&reader, sql).await?;
+    let [a, b, reader] = holders(&Network::new(None).unwrap(), &MemoryLookup::new()).await;
+    let _stores = [indexed(&a).await?, indexed(&b).await?];
+    let mut run = start(&reader, COUNT_SITE).await?;
     assert_eq!(run.workers(), [a.id()]);
     a.router.shutdown().await?;
     let error = run.next_rows().await.unwrap_err();
     let run = run
         .restart(
             &reader.service,
-            sql,
+            COUNT_SITE,
             &Readers::new(),
             QueryLimits::of_this_machine().unwrap(),
             error,
@@ -569,10 +556,19 @@ async fn cancelling_a_spilled_sort(charlie: &Peer, writer: &Peer) -> Result<()> 
     idle(writer).await?;
     Ok(())
 }
+
 const COUNT_SITE: &str = "SELECT count(*) FROM captures WHERE site='example.com'";
 
 async fn answered_by(reader: &Peer, holder: &Peer) -> Result<()> {
     let run = start(reader, COUNT_SITE).await?;
+    assert_eq!(
+        run.workers(),
+        if reader.id() == holder.id() {
+            vec![]
+        } else {
+            vec![holder.id()]
+        }
+    );
     assert!(
         run.status.to_string().contains(&holder.id().to_string()),
         "{}",
@@ -647,23 +643,36 @@ async fn a_named_site_uses_a_restarted_holder_before_it_compares() -> Result<()>
     let a = indexed(&first).await?;
     let _others = [indexed(&second).await?, indexed(&asker).await?];
     first.router.shutdown().await?;
-    let fallback = answered_by(&asker, &second).await;
+    answered_by(&asker, &second).await?;
     drop(a);
     let first = with_board(first, &board, &net, &lookup).await?;
     let _store = first.attach()?;
-    answered_by(&asker, &first).await?;
-    fallback
+    answered_by(&asker, &first).await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_named_site_skips_a_holder_without_files() -> Result<()> {
     let [first, second, asker] = holders(&Network::new(None).unwrap(), &MemoryLookup::new()).await;
-    let _stores = [
-        first.attach()?,
-        indexed(&second).await?,
-        indexed(&asker).await?,
-    ];
-    answered_by(&asker, &second).await
+    let store = first.attach()?;
+    wikipedia(&store, 1, 3)?;
+    build(&first, &store, RowsPolicy::default()).await?;
+    let _others = [indexed(&second).await?, indexed(&asker).await?];
+    let run = start(
+        &asker,
+        "SELECT count(*) FROM captures WHERE site IN ('example.com','wikipedia.org')",
+    )
+    .await?;
+    let status = run.status.to_string();
+    assert!(
+        status.contains(&format!("Holder for {SITE}: {}", second.id())),
+        "{status}"
+    );
+    assert!(
+        status.contains(&format!("Holder for wikipedia.org: {}", first.id())),
+        "{status}"
+    );
+    assert_eq!(collect(run).await?.0, vec![vec![Value::Integer(2)]]);
+    Ok(())
 }
 
 #[tokio::test]
@@ -671,7 +680,6 @@ async fn a_named_site_on_one_holder_reports_its_own_copy() -> Result<()> {
     let peer = Peer::new(&Network::new(None).unwrap(), &MemoryLookup::new()).await;
     peer.service.keep.refresh(offers(&[peer.id()]));
     let _store = indexed(&peer).await?;
-
     answered_by(&peer, &peer).await
 }
 
