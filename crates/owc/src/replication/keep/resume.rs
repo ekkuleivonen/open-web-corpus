@@ -46,6 +46,48 @@ fn unfinished(store: &owc_store::Store, site: &str) -> io::Result<Vec<SavedWant>
 }
 
 impl Keep {
+    pub(super) fn joining(&self, site: &str) -> Arc<tokio::sync::Mutex<()>> {
+        self.pieces
+            .lock()
+            .unwrap()
+            .entry(site.into())
+            .or_default()
+            .joining
+            .clone()
+    }
+
+    pub(super) async fn hand_back(&self, peer: &Replication, site: &str, ranks: &[EndpointId]) {
+        let own = peer.endpoint.id();
+        if !ranks.contains(&own) || ranks.first() == Some(&own) {
+            return;
+        }
+        let mut role = self.dispatch(site).subscribe();
+        if !matches!(
+            role.wait_for(|r| !matches!(r, Dispatch::Rebuilding { .. }))
+                .await
+                .as_deref(),
+            Ok(Dispatch::Active)
+        ) {
+            return;
+        }
+        for &id in ranks {
+            if id == own || self.holders(site) != ranks || *role.borrow() != Dispatch::Active {
+                return;
+            }
+            if self
+                .offer_files(peer, id, site, FrontierRequest::Handback(site.to_owned()))
+                .await
+                .is_ok()
+            {
+                return;
+            }
+            if *role.borrow() == Dispatch::Ranked {
+                self.announcements.schedule(site, Action::FromTop);
+                return;
+            }
+        }
+    }
+
     pub(in crate::replication) fn dispatch(&self, site: &str) -> watch::Sender<Dispatch> {
         self.pieces
             .lock()
@@ -127,6 +169,7 @@ impl Replication {
         {
             return Ok(false);
         }
+        let _guard = self.keep.joining(site).lock_owned().await;
         let writer = self.archive_writer()?;
         let name = site.to_string();
         let wants = blocking(move || writer.with_store(|s| s.wants(&name))).await??;
@@ -166,10 +209,11 @@ impl Replication {
     async fn recover_site(&self, site: &str, action: Action) -> Result<()> {
         let own = self.endpoint.id();
         if action == Action::Take {
-            return self
-                .rebuild(site)
-                .await
-                .inspect_err(|_| self.keep.failed(site));
+            let result = self.rebuild(site).await;
+            if result.is_err() && *self.keep.dispatch(site).borrow() == Dispatch::Ranked {
+                return Ok(());
+            }
+            return result.inspect_err(|_| self.keep.failed(site));
         }
         let (missing, followed) = if action == Action::FromTop {
             let writer = self.archive_writer()?;
@@ -213,6 +257,16 @@ impl Replication {
                 break;
             }
             if id == own {
+                if ranks.first() == Some(&own)
+                    && !followed
+                    && *self.keep.dispatch(site).borrow() == Dispatch::Ranked
+                {
+                    for &other in rest {
+                        if self.take_back(site, other).await.is_ok() {
+                            return Ok(());
+                        }
+                    }
+                }
                 if self.admits(1) && self.claim(site) {
                     break;
                 }
@@ -286,5 +340,104 @@ impl Replication {
             true
         }));
         self.resume_wants(work).await
+    }
+
+    pub(super) fn can_take_back(&self, site: &str, from: EndpointId) -> bool {
+        downstream(&self.keep.holders(site), self.endpoint.id(), from)
+            && self.helper.get().is_some()
+            && !self.endpoint.is_closed()
+            && !self.fleets.removed(from)
+            && self.may_share()
+            && self.admits(1)
+            && *self.keep.dispatch(site).borrow() != Dispatch::Failed
+    }
+
+    pub(super) async fn take_back(&self, site: &str, from: EndpointId) -> Result<()> {
+        ensure!(self.can_take_back(site, from));
+        let guard = self.keep.joining(site).lock_owned().await;
+        ensure!(self.can_take_back(site, from));
+        self.receive_files(site, from, Receive::Handback).await?;
+        self.follow(site, from, false).await?;
+        ensure!(self.can_take_back(site, from));
+        let writer = self.archive_writer()?;
+        let name = site.to_owned();
+        let unfinished = blocking(move || writer.with_store(|s| unfinished(s, &name))).await??;
+        if !unfinished.is_empty() {
+            ensure!(self.claim(site));
+        }
+        drop(guard);
+        self.keep.written(site);
+        Ok(())
+    }
+
+    pub(super) async fn pass_back(
+        &self,
+        site: &str,
+        to: EndpointId,
+        prefix: Option<ArchiveFile>,
+        tx: &mut SendStream,
+        ack: &mut iroh::endpoint::RecvStream,
+    ) -> Result<()> {
+        use tokio::io::AsyncReadExt;
+        let writer = self.archive_writer()?;
+        let dispatch = self.keep.dispatch(site);
+        let own = self.endpoint.id();
+        let open = writer.with_store(|s| {
+            if s.following(site) {
+                Ok(None)
+            } else {
+                s.open_bytes(site)
+            }
+        })?;
+        if open.is_none() && *dispatch.borrow() != Dispatch::Active {
+            return Ok(());
+        }
+        if let Some((file, input)) = open {
+            let mut input = tokio::fs::File::from_std(input);
+            let mut length = file.end;
+            if let Some(previous) = prefix.filter(|f| f.id == file.id) {
+                input = check_prefix(input, file, previous).await?;
+                length -= previous.end;
+            }
+            let mut header = vec![5];
+            header.extend(file.id.to_le_bytes());
+            header.extend(file.end.to_le_bytes());
+            header.extend(file.hash);
+            tx.write_all(&header).await?;
+            ensure!(
+                timeout(TRANSFER, tokio::io::copy(&mut input.take(length), tx)).await?? == length
+            );
+            let mut saved = [0; 48];
+            timeout(TRANSFER, ack.read_exact(&mut saved)).await??;
+            ensure!(saved == header[1..]);
+        }
+        tx.write_all(&[6; 49]).await?;
+        let mut accepted = [0];
+        timeout(HANDSHAKE, ack.read_exact(&mut accepted)).await??;
+        ensure!(accepted == [1]);
+        let view = self.keep.view.subscribe();
+        let name = site.to_owned();
+        let live = self.keep.live_wants(site);
+        blocking(move || {
+            let board = view.borrow();
+            ensure!(downstream(&holders(&board, &name), to, own));
+            dispatch.send_if_modified(|role| {
+                if *role != Dispatch::Active {
+                    return false;
+                }
+                *role = Dispatch::Ranked;
+                live.lock().unwrap().clear();
+                true
+            });
+            writer.with_store(|s| {
+                ensure!(!s.following(&name));
+                s.seal_site(&name)?;
+                Ok::<_, anyhow::Error>(())
+            })?;
+            Ok::<_, anyhow::Error>(())
+        })
+        .await??;
+        self.keep.changed(site);
+        Ok(())
     }
 }

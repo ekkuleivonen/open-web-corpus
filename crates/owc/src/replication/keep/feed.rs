@@ -613,6 +613,7 @@ impl Replication {
             );
         }
         ensure!(self.receives_from(id, &site));
+        ensure!(*self.keep.dispatch(&site).borrow() != Dispatch::Active);
         let writer = self.archive_writer()?;
         let name = site.clone();
         let (previous, known, recovered) = blocking(move || {
@@ -685,6 +686,9 @@ impl Replication {
             && !self.follow(&site, id, false).await?
         {
             let _ = self.keep.offer_sealed(self, id, &site).await;
+        }
+        if hash.is_some() && !self.join_next(&site, id).await {
+            return Ok(Reply::Seal);
         }
         let writer = self.archive_writer()?;
         blocking(move || {

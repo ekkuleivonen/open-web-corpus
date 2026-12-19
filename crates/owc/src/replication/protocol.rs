@@ -31,13 +31,14 @@ pub(super) enum FrontierRequest {
     Want(super::dispatcher::Want),
     Borrow(Box<owc_crawl::work::Job>, i64),
     Offer(String),
+    Handback(String),
 }
 
 #[derive(Serialize, Deserialize)]
 pub(super) enum Session {
     #[serde(skip)]
     Feed,
-    Follow(String, super::Hash, Option<owc_store::ArchiveFile>),
+    Follow(String, super::Hash, Option<owc_store::ArchiveFile>, bool),
     Requests,
     Progress(owc_store::SavedWant, Option<i64>),
     SqlV2(super::sql::Job),
@@ -441,7 +442,13 @@ impl Replication {
         request: FrontierRequest,
     ) -> Result<(ConnectionRef, RecvStream)> {
         let (conn, mut tx, mut rx) = self
-            .frontier_stream(peer, matches!(request, FrontierRequest::Offer(_)))
+            .frontier_stream(
+                peer,
+                matches!(
+                    request,
+                    FrontierRequest::Offer(_) | FrontierRequest::Handback(_)
+                ),
+            )
             .await?;
         let want = matches!(request, FrontierRequest::Want(_));
         timeout(HANDSHAKE, async {
@@ -516,7 +523,10 @@ impl Replication {
                 _ = conn.closed() => break,
                 Some(result) = active.next() => match result {
                     Some((FrontierRequest::Offer(site), tx)) if following.len() < routes::MAX_ROOTS => {
-                        following.push(self.offer(conn.clone(), tx, site));
+                        following.push(self.offer(conn.clone(), tx, site, false));
+                    }
+                    Some((FrontierRequest::Handback(site), tx)) if following.len() < routes::MAX_ROOTS => {
+                        following.push(self.offer(conn.clone(), tx, site, true));
                     }
                     Some((FrontierRequest::Want(want), tx)) if wants.len() < routes::CONTACTS => {
                         wants.push(self.serve_want(tx, want));
@@ -681,8 +691,9 @@ impl Replication {
         );
         match request {
             Session::Feed => self.accept_feed(conn, tx, rx).await,
-            Session::Follow(site, known, prefix) => {
-                self.serve_follow(conn, tx, site, known, prefix).await
+            Session::Follow(site, known, prefix, handback) => {
+                self.serve_follow(conn, tx, site, known, prefix, handback)
+                    .await
             }
             Session::Progress(want, end) => self.serve_progress(tx, want, end).await,
             Session::Requests => self.serve_requests(conn, tx).await,

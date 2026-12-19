@@ -62,10 +62,26 @@ fn the_same_board_in_any_order_names_the_same_holders_in_order() {
     assert_eq!(first.len(), 3);
 }
 
+#[derive(PartialEq)]
+enum Receive {
+    Sealed,
+    FinishPrevious,
+    Join,
+    Handback,
+}
+
+#[derive(PartialEq)]
+enum Comparison {
+    Same,
+    Different,
+    SealFirst,
+}
+
 type LiveWants = Arc<Mutex<BTreeSet<(String, i64)>>>;
 
 #[derive(Default)]
 struct Piece {
+    joining: Arc<tokio::sync::Mutex<()>>,
     live_wants: LiveWants,
     dispatch: watch::Sender<Dispatch>,
     receipts: watch::Sender<BTreeMap<EndpointId, ArchiveFile>>,
@@ -111,6 +127,8 @@ struct Pending {
 
 pub(super) struct Keep {
     #[cfg(test)]
+    pub(super) acceptance: tokio::sync::Mutex<()>,
+    #[cfg(test)]
     pub(super) feeds: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
     pub(super) offers: std::sync::atomic::AtomicUsize,
@@ -136,6 +154,8 @@ impl Keep {
         let (send, receive) = mpsc::channel(1024);
         let (submit, submissions) = mpsc::channel(super::routes::MAX_ROOTS);
         Self {
+            #[cfg(test)]
+            acceptance: Default::default(),
             #[cfg(test)]
             feeds: Default::default(),
             #[cfg(test)]
@@ -241,6 +261,17 @@ impl Keep {
                 let before = holders(old, site);
                 let after = holders(&view, site);
                 if before != after {
+                    if before.first() != after.first() {
+                        piece.dispatch.send_if_modified(|role| {
+                            if *role == Dispatch::Ranked
+                                && !piece.live_wants.lock().unwrap().is_empty()
+                            {
+                                *role = Dispatch::Active;
+                                return true;
+                            }
+                            false
+                        });
+                    }
                     piece.agreed = None;
                     piece.confirmed.clear();
                     piece.receipts.send_replace(BTreeMap::new());
@@ -292,6 +323,15 @@ impl Keep {
         only: Option<EndpointId>,
         failed: Option<EndpointId>,
     ) {
+        let joining = self
+            .pieces
+            .lock()
+            .unwrap()
+            .get(site)
+            .map(|p| p.joining.clone());
+        if let Some(joining) = joining {
+            drop(joining.lock().await);
+        }
         let ranks = self.holders(site);
         let Some(rest) = after(&ranks, peer.endpoint.id()) else {
             if failed.is_none() {
@@ -319,8 +359,18 @@ impl Keep {
     }
 
     async fn offer_sealed(&self, peer: &Replication, id: EndpointId, site: &str) -> Result<()> {
+        self.offer_files(peer, id, site, FrontierRequest::Offer(site.to_owned()))
+            .await
+    }
+
+    async fn offer_files(
+        &self,
+        peer: &Replication,
+        id: EndpointId,
+        site: &str,
+        request: FrontierRequest,
+    ) -> Result<()> {
         let _place = peer.requests.place(id, Place::Offer).await;
-        let request = FrontierRequest::Offer(site.to_owned());
         let reply = async {
             let (_conn, mut rx) = peer
                 .frontier_request(peer.address(id).await, request)
@@ -366,6 +416,7 @@ impl Keep {
         let view = self.view.subscribe();
         let own = peer.endpoint.id();
         let site = saved.site()?;
+        let _guard = self.joining(&site).lock_owned().await;
         let live_wants = self.live_wants(&site);
         let dispatch = self.dispatch(&site);
         blocking(move || {
@@ -533,9 +584,11 @@ impl Keep {
                 else {
                     return;
                 };
-                if has_files {
-                    self.tell(peer, &site, open, only, None).await;
+                if !has_files {
+                    return;
                 }
+                self.hand_back(peer, &site, &holders).await;
+                self.tell(peer, &site, open, only, None).await;
             })
             .await;
     }
@@ -571,53 +624,57 @@ impl Keep {
         }
     }
 
-    async fn slow_round(&self, peer: &Replication) {
+    pub(in crate::replication) async fn repair(&self, peer: &Replication, site: &str) {
         let own = peer.endpoint.id();
-        let mut reverse = true;
+        let ranks = self.holders(site);
+        if !ranks.contains(&own) {
+            return;
+        }
+        for other in ranks {
+            if other == own {
+                continue;
+            }
+            let Ok(Ok(same)) = timeout(TRANSFER, peer.follow(site, other, false)).await else {
+                continue;
+            };
+            let Ok(writer) = peer.archive_writer() else {
+                return;
+            };
+            let open = writer.with_store(|s| s.open_archive(site));
+            drop(writer);
+            if !self.holders(site).contains(&own) {
+                return;
+            }
+            if open.is_some() {
+                self.tell(peer, site, true, None, None).await;
+            } else if !same && self.offer_sealed(peer, other, site).await.is_err() {
+                continue;
+            }
+            break;
+        }
+    }
+
+    async fn slow_round(&self, peer: &Replication) {
         let mut parts = Vec::new().into_iter();
         loop {
             tokio::time::sleep(Duration::from_secs(10)).await;
+            let Ok(writer) = peer.archive_writer() else {
+                continue;
+            };
             if parts.len() == 0 {
-                let Ok(writer) = peer.archive_writer() else {
-                    continue;
-                };
                 parts = writer.with_store(|s| s.parts()).into_iter();
-                reverse = !reverse;
             }
             for part in parts.by_ref() {
                 let site = part.site;
-                let mut holders = self.holders(&site);
-                if reverse {
-                    holders.reverse();
-                }
-                let Some(index) = holders.iter().position(|id| *id == own) else {
-                    continue;
-                };
-                holders.rotate_left(index);
-                let Some(other) = holders[1..].iter().find(|id| peer.same_version(**id)) else {
-                    continue;
-                };
-                let Ok(writer) = peer.archive_writer() else {
-                    break;
-                };
-                if !writer.with_store(|s| s.has_site(&site)) {
+                let ranks = self.holders(&site);
+                if ranks.len() < 2
+                    || !ranks.contains(&peer.endpoint.id())
+                    || !writer.with_store(|s| s.has_site(&site))
+                {
                     continue;
                 }
                 drop(writer);
-                let result = timeout(TRANSFER, peer.follow(&site, *other, false)).await;
-                let Ok(writer) = peer.archive_writer() else {
-                    break;
-                };
-                let open = writer.with_store(|s| s.open_archive(&site));
-                drop(writer);
-                if !self.holders(&site).contains(&own) {
-                    break;
-                }
-                if open.is_some() {
-                    self.tell(peer, &site, true, None, None).await;
-                } else if matches!(result, Ok(Ok(false))) {
-                    let _ = self.offer_sealed(peer, *other, &site).await;
-                }
+                self.repair(peer, &site).await;
                 break;
             }
         }
@@ -762,11 +819,27 @@ impl Replication {
             .context("writer stopped")
     }
 
+    async fn join_next(&self, site: &str, sender: EndpointId) -> bool {
+        let own = self.endpoint.id();
+        let ranks = self.keep.holders(site);
+        if downstream(&ranks, sender, own) {
+            for &next in after(&ranks, own).unwrap_or_default() {
+                if let Ok(Ok(comparison)) =
+                    timeout(TRANSFER, self.receive_files(site, next, Receive::Join)).await
+                {
+                    return comparison != Comparison::SealFirst;
+                }
+            }
+        }
+        true
+    }
+
     pub(super) async fn offer(
         &self,
         conn: Connection,
         mut tx: SendStream,
         site: String,
+        handback: bool,
     ) -> Result<()> {
         let keep = &self.keep;
         #[cfg(test)]
@@ -784,11 +857,24 @@ impl Replication {
                 .await??,
             );
         }
+        if handback {
+            ensure!(downstream(&keep.holders(&site), own, writer));
+            tx.write_all(&[1]).await?;
+            if let Err(error) = self.take_back(&site, writer).await {
+                let _ = tx.reset(1u8.into());
+                return Err(error);
+            }
+            tx.finish()?;
+            return Ok(());
+        }
         let accepted = keep.holders(&site).contains(&own);
         tx.write_all(&[u8::from(accepted)]).await?;
         if accepted && let Err(error) = self.follow(&site, writer, false).await {
             let _ = tx.reset(1u8.into());
             return Err(error);
+        }
+        if accepted {
+            self.join_next(&site, writer).await;
         }
         tx.finish()?;
         let _ = timeout(HANDSHAKE, tx.stopped()).await;
@@ -802,6 +888,7 @@ impl Replication {
         site: String,
         inventory_hash: Hash,
         mut prefix: Option<ArchiveFile>,
+        handback: bool,
     ) -> Result<()> {
         let keep = &self.keep;
         let holders = keep.holders(&site);
@@ -906,6 +993,10 @@ impl Replication {
             self.saved(&site, conn.remote_id(), file).await?;
             known.insert(segment(file).hash);
         }
+        if handback && downstream(&holders, conn.remote_id(), self.endpoint.id()) {
+            self.pass_back(&site, conn.remote_id(), prefix, &mut tx, &mut stream)
+                .await?;
+        }
         let mut end = [3; 49];
         end[17..].copy_from_slice(inventory(&files).as_bytes());
         if holders.contains(&self.endpoint.id()) && known.len() == files.len() {
@@ -924,11 +1015,27 @@ impl Replication {
         writer: EndpointId,
         finish_previous: bool,
     ) -> Result<bool> {
+        let mode = if finish_previous {
+            Receive::FinishPrevious
+        } else {
+            Receive::Sealed
+        };
+        Ok(self.receive_files(site, writer, mode).await? == Comparison::Same)
+    }
+
+    async fn receive_files(
+        &self,
+        site: &str,
+        writer: EndpointId,
+        mode: Receive,
+    ) -> Result<Comparison> {
+        let finish_previous = mode == Receive::FinishPrevious;
+        let handback = mode == Receive::Handback;
         let keep = &self.keep;
         let (sealed, mut open) = self
             .archive_writer()?
             .with_store(|s| Ok::<_, io::Error>((s.sealed_archives(site)?, s.open_archive(site))))?;
-        let request = Session::Follow(site.to_owned(), inventory(&sealed), open);
+        let request = Session::Follow(site.to_owned(), inventory(&sealed), open, handback);
         let (conn, mut rx) = self.begin(self.address(writer).await, &request).await?;
         let mut ready = [0];
         timeout(HANDSHAKE, rx.read_exact(&mut ready)).await??;
@@ -949,6 +1056,13 @@ impl Replication {
         loop {
             let mut header = [0; 49];
             rx.read_exact(&mut header).await?;
+            if header[0] == 6 {
+                #[cfg(test)]
+                let _acceptance = keep.acceptance.lock().await;
+                ensure!(handback && self.can_take_back(site, writer));
+                ack.write_all(&[1]).await?;
+                continue;
+            }
             if header[0] == 3 {
                 if keep.holders(site).contains(&writer) {
                     let files = self
@@ -956,17 +1070,20 @@ impl Replication {
                         .with_store(|s| s.sealed_archives(site))?;
                     if inventory(&files).as_bytes() == &header[17..] {
                         keep.compared(site, writer);
-                        return Ok(true);
+                        return Ok(Comparison::Same);
                     }
                 }
-                return Ok(false);
+                return Ok(Comparison::Different);
+            }
+            if mode == Receive::Join && open.is_some() {
+                return Ok(Comparison::SealFirst);
             }
             ensure!(
                 keep.holders(site).contains(&self.endpoint.id()) && !self.fleets.removed(writer)
             );
             let file = archive_end(&header[1..])?;
             if finish_previous && open.is_none_or(|f| f.id != file.id) {
-                return Ok(false);
+                return Ok(Comparison::Different);
             }
             let previous = open.filter(|f| f.id == file.id);
             let start = previous.map_or(0, |f| f.end);
@@ -976,27 +1093,29 @@ impl Replication {
                     .context("missing longer archive")?;
                 ensure!(old.end > file.end);
                 if !self.take_seal(site, writer, old, file).await? {
-                    return Ok(false);
+                    ensure!(!handback, "cannot discard confirmed captures");
+                    return Ok(Comparison::Different);
                 }
                 if previous.is_some() {
                     open = None;
                 }
                 ack.write_all(&header[1..]).await?;
                 if finish_previous {
-                    return Ok(false);
+                    return Ok(Comparison::Different);
                 }
                 continue;
             }
             let takeover = header[0] & TAKEOVER != 0;
             header[0] &= !TAKEOVER;
-            ensure!(matches!(header[0], 1 | 2) && start <= file.end);
+            let live = header[0] == 5 && handback && !takeover;
+            ensure!((matches!(header[0], 1 | 2) || live) && start <= file.end);
             let blob = header[0] == 2;
             let mut changes = keep.announcements.changed.subscribe();
             while self.archive_writer()?.with_store(|s| {
-                (!blob || s.following(site))
+                (!(blob || live) || s.following(site))
                     && s.open_archive(site).is_some_and(|f| f.id != file.id)
             }) {
-                tokio::select! { _=conn.closed()=>return Ok(false), result=changes.changed()=>result? }
+                tokio::select! { _=conn.closed()=>anyhow::bail!("archive transfer interrupted"), result=changes.changed()=>result? }
             }
             let length = file.end - start;
             ensure!(!blob || start == 0);
@@ -1039,7 +1158,7 @@ impl Replication {
                         if !s.following(&name) {
                             s.seal_site(&name)?;
                         }
-                        if !takeover {
+                        if !takeover && !live {
                             s.receive_sealed(&name, file, &bytes)?;
                             return Ok(true);
                         }
@@ -1047,9 +1166,11 @@ impl Replication {
                     if !bytes.is_empty() {
                         s.follow(&name, file, start, &bytes)?;
                     }
-                    if takeover {
+                    if live || takeover {
                         ensure!(s.open_archive(&name) == Some(file) && s.following(&name));
-                        s.seal_site(&name)?;
+                        if takeover {
+                            s.seal_site(&name)?;
+                        }
                     } else {
                         s.seal_followed(&name, file)?;
                     }
@@ -1057,15 +1178,17 @@ impl Replication {
                 })?;
                 if kept {
                     reservation.commit(length);
-                    announcements.committed(&name, false);
+                    if !handback {
+                        announcements.committed(&name, false);
+                    }
                 }
                 Ok::<_, anyhow::Error>(())
             })
             .await??;
-            open = None;
+            open = live.then_some(file);
             ack.write_all(&header[1..]).await?;
             if finish_previous {
-                return Ok(false);
+                return Ok(Comparison::Different);
             }
         }
     }

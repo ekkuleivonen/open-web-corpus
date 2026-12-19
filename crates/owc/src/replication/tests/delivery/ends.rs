@@ -221,7 +221,7 @@ async fn offer_open(from: &Peer, to: &Peer) -> Result<()> {
     Ok(())
 }
 
-async fn wait_for(store: &CrawlStore, test: impl Fn(&mut Store) -> bool) -> Result<()> {
+pub(super) async fn wait_for(store: &CrawlStore, test: impl Fn(&mut Store) -> bool) -> Result<()> {
     timeout(Duration::from_secs(5), async {
         while !store.with_store(&test) {
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -655,4 +655,95 @@ async fn returning_follower(state: Return) -> Result<()> {
             .any(|f| f.hash == full.hash)
     );
     Ok(())
+}
+
+#[tokio::test]
+async fn rejoin_between_two_holders_keeps_the_last_readable() -> Result<()> {
+    let [a, b, c] = chain().await?;
+    let source = a.attach()?;
+    let middle = b.attach()?;
+    let (last, _rows) = writer(&c.service, None)?;
+    let left = append(&source, 1)?;
+    source.with_store(|s| s.seal())?;
+    let right = append(&last, 2)?;
+    last.with_store(|s| s.seal())?;
+    let open = append(&source, 3)?;
+    let hold = b
+        .service
+        .live_bytes
+        .clone()
+        .acquire_many_owned(crate::replication::LIVE_BYTES as u32)
+        .await?;
+    let mut receipts = a.service.keep.receipts(SITE);
+    let check = async {
+        while b
+            .service
+            .keep
+            .offers
+            .load(std::sync::atomic::Ordering::Relaxed)
+            == 0
+        {
+            tokio::task::yield_now().await;
+        }
+        counted(&c, &last, 1).await?;
+        drop(hold);
+        drop(receipts.wait_for(|r| r.get(&b.id()) == Some(&open)).await?);
+        let files = middle.with_store(|s| s.sealed_archives(SITE))?;
+        assert!(
+            files.contains(&left) && files.contains(&right),
+            "missing before live: {files:?}"
+        );
+        Ok(())
+    };
+    tokio::select! {_=a.service.run()=>unreachable!(),_=b.service.run()=>unreachable!(),_=c.service.run()=>unreachable!(),r=timeout(Duration::from_secs(8),check)=>r?}
+}
+
+#[tokio::test]
+async fn repair_starts_at_the_top_and_only_falls_back_on_failure() -> Result<()> {
+    let [a, b, c] = chain().await?;
+    let source = a.attach()?;
+    let middle = b.attach()?;
+    let last = c.attach()?;
+    let first = append(&source, 1)?;
+    source.with_store(|s| s.seal())?;
+    let second = append(&last, 2)?;
+    last.with_store(|s| s.seal())?;
+    b.service.note_other_version(&a.service);
+    for _ in 0..2 {
+        b.service.keep.repair(&b.service, SITE).await;
+        let files = middle.with_store(|s| s.sealed_archives(SITE))?;
+        assert!(files.contains(&first) && !files.contains(&second));
+    }
+    a.router.shutdown().await?;
+    b.service.keep.repair(&b.service, SITE).await;
+    assert!(
+        middle
+            .with_store(|s| s.sealed_archives(SITE))?
+            .contains(&second)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn rejoin_with_an_open_prefix_and_a_missing_sealed_file() -> Result<()> {
+    let [a, b, c] = chain().await?;
+    let source = a.attach()?;
+    let middle = b.attach()?;
+    let last = c.attach()?;
+    let right = append(&last, 1)?;
+    last.with_store(|s| s.seal())?;
+    append(&source, 2)?;
+    copy_open(&source, &middle)?;
+    let current = append(&source, 3)?;
+    let check = async {
+        wait_for(&middle, |s| s.verify().unwrap() == 3).await?;
+        let files = middle.with_store(|s| s.sealed_archives(SITE))?;
+        assert!(files.contains(&right));
+        assert!(
+            files.contains(&current)
+                || middle.with_store(|s| s.open_archive(SITE)) == Some(current)
+        );
+        Ok(())
+    };
+    tokio::select! {_=a.service.run()=>unreachable!(),_=b.service.run()=>unreachable!(),_=c.service.run()=>unreachable!(),r=check=>r}
 }

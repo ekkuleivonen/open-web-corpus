@@ -393,3 +393,201 @@ async fn a_restart_follows_an_html_refresh_to_https() -> Result<()> {
     };
     tokio::select! {_=a.service.run()=>unreachable!(),r=timeout(Duration::from_secs(10),check)=>r?}
 }
+
+#[tokio::test]
+async fn handback_to_the_returning_writer() -> Result<()> {
+    handback(true, Finish::Later).await
+}
+
+#[tokio::test]
+async fn handback_to_a_new_first_holder() -> Result<()> {
+    handback(false, Finish::Later).await
+}
+
+#[tokio::test]
+async fn handback_with_a_last_end_note_lends_nothing() -> Result<()> {
+    handback(true, Finish::During).await
+}
+
+#[tokio::test]
+async fn handback_after_the_last_end_note_lends_nothing() -> Result<()> {
+    handback(true, Finish::Before).await
+}
+
+#[derive(PartialEq)]
+enum Finish {
+    Before,
+    During,
+    Later,
+}
+
+async fn handback(returning: bool, finish: Finish) -> Result<()> {
+    let ended = finish != Finish::Later;
+    use owc_store::WantRecord;
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let server = TestServer::start().await;
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    let c = Peer::new(&net, &lookup).await;
+    let board = [a.id(), b.id(), c.id()];
+    a.service.keep.refresh(offers(&board));
+    let (b, c) = if a.service.keep.holders(SITE)[1] == b.id() {
+        (b, c)
+    } else {
+        (c, b)
+    };
+    let before = offers(&[b.id(), c.id()]);
+    for p in [&b, &c] {
+        p.service.keep.refresh(before.clone());
+    }
+    let (middle, _br) = enable(&b, &server)?;
+    let (last, _cr) = writer(&c.service, None)?;
+    let saved = owc_store::SavedWant {
+        name: "first".into(),
+        pattern: server.pattern("resume.test/next"),
+        from: server.pattern("resume.test/next"),
+        limit: 1,
+        began: 10,
+    };
+    let append = |store: &CrawlStore, n| {
+        let page = prepare_capture(store, &server.pattern(&format!("resume.test/{n}")), n);
+        store.with_store(|s| s.archive_group(&[page]))
+    };
+    let original = a.attach()?;
+    original.with_store(|s| s.save_want(&WantRecord::Start(saved.clone())))?;
+    for n in 11..=18 {
+        append(&original, n)?;
+    }
+    let (eight, mut input) = original.with_store(|s| s.open_bytes(SITE))?.unwrap();
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut input, &mut bytes)?;
+    middle.with_store(|s| s.follow(SITE, eight, 0, &bytes))?;
+    append(&original, 19)?;
+    drop(original);
+    a.router.shutdown().await?;
+    let hold = b
+        .service
+        .live_bytes
+        .clone()
+        .acquire_many_owned(crate::replication::LIVE_BYTES as u32)
+        .await?;
+    let check = async {
+        while server.log().await.is_empty() {
+            tokio::task::yield_now().await;
+        }
+        assert!(middle.with_store(|s| s.took_over(eight))?);
+        append(&middle, 20)?;
+        let next = middle.with_store(|s| s.open_archive(SITE)).unwrap();
+        b.service.keep.written(SITE);
+        let mut receipts = b.service.keep.receipts(SITE);
+        drop(receipts.wait_for(|r| r.get(&c.id()) == Some(&next)).await?);
+        let a = if returning {
+            with_board(a, &board, &net, &lookup).await?
+        } else {
+            let new = Peer::new(&net, &lookup).await;
+            new.service
+                .keep
+                .refresh(offers(&[new.id(), b.id(), c.id()]));
+            new
+        };
+        let (source, _ar) = enable(&a, &server)?;
+        let board = offers(&[a.id(), b.id(), c.id()]);
+        let report = owc_crawl::Report {
+            captured: 0,
+            ending: owc_crawl::Ending::Finished,
+        };
+        if finish == Finish::Before {
+            b.service.end_want(&saved, &report).await?;
+        }
+        let gate = a.service.keep.acceptance.lock().await;
+        c.service.keep.refresh(board.clone());
+        b.service.keep.refresh(board);
+        let verify = async {
+            if finish != Finish::Before {
+                while source.with_store(|s| s.open_archive(SITE)) != Some(next) {
+                    tokio::task::yield_now().await;
+                }
+                b.service.keep.may_write(SITE, b.id())?;
+                assert!(source.with_store(|s| s.wants(SITE))?[0].1.is_none());
+                if finish == Finish::During {
+                    b.service.end_want(&saved, &report).await?;
+                }
+            }
+            drop(gate);
+            finished(&source, 1).await?;
+            let sealed = |s: &mut Store| {
+                s.sealed_archives(SITE)
+                    .unwrap()
+                    .iter()
+                    .any(|f| f.id == next.id)
+            };
+            super::ends::wait_for(&source, sealed).await?;
+            assert!(b.service.keep.may_write(SITE, b.id()).is_err());
+            drop(hold);
+            finished(&last, 1).await?;
+            super::ends::wait_for(&last, sealed).await?;
+            for store in [&source, &middle, &last] {
+                let files = store.with_store(|s| s.sealed_archives(SITE))?;
+                assert!(files.contains(&eight) && files.iter().any(|f| f.id == next.id));
+                assert_eq!(
+                    store
+                        .with_store(|s| s.records(&Part::whole_site(SITE)))?
+                        .len(),
+                    if ended { 9 } else { 10 }
+                );
+            }
+            assert_eq!(server.log().await.len(), if ended { 1 } else { 2 });
+            Ok(())
+        };
+        tokio::select! {_=a.service.run()=>unreachable!(),r=verify=>r}
+    };
+    tokio::select! {_=b.service.run()=>unreachable!(),_=c.service.run()=>unreachable!(),r=timeout(Duration::from_secs(15),check)=>r?}
+}
+
+#[tokio::test]
+async fn handback_of_a_live_submission_waits_for_acceptance() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let server = TestServer::start().await;
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    let board = offers(&[a.id(), b.id()]);
+    a.service.keep.refresh(board.clone());
+    b.service.keep.refresh(offers(&[b.id()]));
+    let (first, _ar) = enable(&a, &server)?;
+    let (second, _br) = enable(&b, &server)?;
+    let (tx, mut updates) = tokio::sync::mpsc::channel(8);
+    let request = request(&server, "live")?;
+    let hold = b
+        .service
+        .live_bytes
+        .clone()
+        .acquire_many_owned(crate::replication::LIVE_BYTES as u32)
+        .await?;
+    let check = async {
+        let join = async {
+            assert!(matches!(
+                updates.recv().await,
+                Some(owc_crawl::Update::Saved { .. })
+            ));
+            let gate = a.service.keep.acceptance.lock().await;
+            b.service.keep.refresh(board);
+            b.service.keep.may_write(SITE, b.id())?;
+            while first.with_store(|s| s.wants(SITE))?.is_empty() {
+                tokio::task::yield_now().await;
+            }
+            b.service.keep.may_write(SITE, b.id())?;
+            drop(gate);
+            finished(&first, 1).await?;
+            assert!(b.service.keep.may_write(SITE, b.id()).is_err());
+            drop(hold);
+            finished(&second, 1).await
+        };
+        let (result, joined) = tokio::join!(b.service.register(&request, tx), join);
+        joined?;
+        assert!(result.is_err());
+        Ok(())
+    };
+    tokio::select! {_=a.service.run()=>unreachable!(),_=b.service.run()=>unreachable!(),r=timeout(Duration::from_secs(15),check)=>r?}
+}
