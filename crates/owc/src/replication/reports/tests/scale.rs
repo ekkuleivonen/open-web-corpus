@@ -143,7 +143,7 @@ fn record(
 
 async fn round(peers: &mut [Peer], at: u64, publish: bool) {
     for p in &mut *peers {
-        p.service().contribution_reports.lock().unwrap().time = Some(at);
+        p.service().peer_reports.lock().unwrap().time = Some(at);
         if p.published == 0
             || publish && next(p.published, p.service().report_offset(), PERIOD) <= at
         {
@@ -207,15 +207,9 @@ async fn run(n: usize, on: bool) -> Result<()> {
                 at += PERIOD / 36;
                 round(&mut peers, at, publish).await;
                 if label == "initial"
-                    && peers.iter().all(|p| {
-                        p.service()
-                            .contribution_reports
-                            .lock()
-                            .unwrap()
-                            .latest
-                            .len()
-                            == n
-                    })
+                    && peers
+                        .iter()
+                        .all(|p| p.service().peer_reports.lock().unwrap().latest.len() == n)
                 {
                     eprintln!("all in {tick} rounds");
                     break;

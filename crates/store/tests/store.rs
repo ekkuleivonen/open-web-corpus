@@ -671,21 +671,18 @@ fn a_failed_checkpoint_never_publishes_a_complete_but_unconfirmed_capture() {
 }
 
 #[test]
-fn only_the_original_signed_capture_can_be_replayed_after_a_restart() {
+fn a_dispatcher_checks_the_fetcher_signature_and_body_before_archiving() {
     use owc_store::SignedCapture;
     let a = test_peer::folder().unwrap();
     let b = test_peer::folder().unwrap();
     let fetcher = Store::open(a.path()).unwrap();
     let mut receiver = Store::open(b.path()).unwrap();
-    let capture = |at| {
-        let mut record = CaptureRecord::new("https://example.com/terms", at, "crawl-1");
-        record.http_status = Some(200);
-        record.fetch_country = Some(("FI".into(), "operator".into()));
-        fetcher
-            .prepare(record, Some(b"terms"), Some(b"terms"))
-            .unwrap()
-    };
-    let first = capture(1);
+    let mut record = CaptureRecord::new("https://example.com/terms", 1, "crawl-1");
+    record.http_status = Some(200);
+    record.fetch_country = Some(("FI".into(), "operator".into()));
+    let first = fetcher
+        .prepare(record, Some(b"terms"), Some(b"terms"))
+        .unwrap();
     let decode = |peer, signature, body: &'static [u8]| {
         SignedCapture::from_peer(peer, first.encoded().into(), signature, body.into(), None)
     };
@@ -699,38 +696,17 @@ fn only_the_original_signed_capture_can_be_replayed_after_a_restart() {
     assert!(decode(fetcher.peer(), changed, b"terms").is_err());
     assert!(decode(fetcher.peer(), sig, b"Terms").is_err());
     let original = decode(fetcher.peer(), sig, b"terms").unwrap();
-    assert!(receiver.receive("example.com", &original).unwrap() > 0);
-    assert_eq!(receiver.receive("example.com", &original).unwrap(), 0);
-    let part = receiver.parts().pop().unwrap();
-    receiver.finish_index(&part).unwrap();
-    let path = receiver.seal().unwrap().unwrap();
+    receiver.archive_group(&[original]).unwrap();
     drop(receiver);
-    let mut receiver = Store::open(b.path()).unwrap();
-    assert_eq!(receiver.receive("example.com", &original).unwrap(), 0);
-    assert!(receiver.receive("example.com", &capture(2)).unwrap() > 0);
-    assert_eq!(receiver.receive("example.com", &original).unwrap(), 0);
-    assert_eq!(receiver.verify().unwrap(), 2);
-    let captures = receiver.captures(&part).unwrap();
+    let receiver = Store::open(b.path()).unwrap();
+    let captures = receiver.captures(&part()).unwrap();
     assert_eq!(captures[0].signature, sig);
     assert_eq!(captures[0].record, *first.record());
-    assert_ne!(captures[0].capture_id, captures[1].capture_id);
-    assert!(owc_store::snapshot(b.path()).unwrap().is_empty());
-    let mut damaged = fs::read(&path).unwrap();
-    let crc = damaged.len() - 8;
-    damaged[crc] ^= 1;
-    fs::write(path, damaged).unwrap();
-    assert!(receiver.receive("example.com", &original).is_err());
-    assert!(
-        receiver
-            .has_received("example.com", fetcher.peer(), capture(2).id())
-            .unwrap()
-    );
-    assert!(receiver.verify().is_err());
 }
 
 #[cfg(target_os = "linux")]
 #[test]
-fn receiving_many_sites_does_not_keep_a_file_open_for_each_site() {
+fn archiving_many_sites_does_not_keep_a_file_open_for_each_site() {
     let a = test_peer::folder().unwrap();
     let b = test_peer::folder().unwrap();
     let fetcher = Store::open(a.path()).unwrap();
@@ -739,7 +715,7 @@ fn receiving_many_sites_does_not_keep_a_file_open_for_each_site() {
         let site = format!("company{n}.test");
         let record = CaptureRecord::new(&format!("https://{site}/terms"), n, "terms");
         let capture = fetcher.prepare(record, None, None).unwrap();
-        receiver.receive(&site, &capture).unwrap();
+        receiver.archive_group(&[capture]).unwrap();
     }
     let open_files = || {
         fs::read_dir("/proc/self/fd")
@@ -841,30 +817,6 @@ fn a_stale_replay_check_cannot_duplicate_a_capture_or_stop_the_next_archive() {
     assert_eq!(store.records(&part()).unwrap().len(), 1);
     store.keep_rows(&part(), &next).unwrap();
     assert_eq!(store.records(&part()).unwrap().len(), 2);
-}
-
-#[test]
-fn a_local_write_after_restart_cannot_hide_a_later_dated_remote_original_from_replay_checks() {
-    let dir = test_peer::folder().unwrap();
-    let partner = test_peer::folder().unwrap();
-    let capture = |store: &Store, at| {
-        store
-            .prepare(
-                CaptureRecord::new("https://example.com/terms", at, "r1"),
-                None,
-                None,
-            )
-            .unwrap()
-    };
-    let remote = capture(&Store::open(partner.path()).unwrap(), 2);
-    let mut store = Store::open(dir.path()).unwrap();
-    assert!(store.receive("example.com", &remote).unwrap() > 0);
-    drop(store);
-    let mut store = Store::open(dir.path()).unwrap();
-    let mut local = capture(&store, 1);
-    store.original(&part(), &mut local).unwrap();
-    assert_eq!(store.receive("example.com", &remote).unwrap(), 0);
-    assert_eq!(store.verify().unwrap(), 2);
 }
 
 #[test]

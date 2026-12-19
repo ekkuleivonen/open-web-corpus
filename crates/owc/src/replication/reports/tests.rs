@@ -60,8 +60,8 @@ fn peer_report_keeps_unknown_signed_fields_and_signs_the_counter() -> Result<()>
         &report.usage,
         &report.fields,
     ));
-    let bytes = serde_json::to_vec(&Reply::ContributionReports(vec![report], false))?;
-    let Reply::ContributionReports(mut batch, false) = serde_json::from_slice(&bytes)? else {
+    let bytes = serde_json::to_vec(&Reply::PeerReports(vec![report], false))?;
+    let Reply::PeerReports(mut batch, false) = serde_json::from_slice(&bytes)? else {
         unreachable!()
     };
     let mut forwarded = batch.pop().unwrap();
@@ -127,7 +127,7 @@ async fn only_the_latest_valid_report_can_be_passed_on_and_it_never_admits_an_au
         &fleet,
         at,
         Contribution {
-            roles: vec!["X".repeat(MAX_REPORT)],
+            ip_country: Some("X".repeat(MAX_REPORT)),
             ..Default::default()
         },
     );
@@ -163,7 +163,7 @@ async fn only_the_latest_valid_report_can_be_passed_on_and_it_never_admits_an_au
     assert!(service.fleets.fleet_id(id).is_none());
     assert!(service.network_view().reports.is_empty());
     assert!(
-        matches!(service.report_reply(other, vec![])?, Reply::ContributionReports(sent, _) if sent.is_empty())
+        matches!(service.report_reply(other, vec![])?, Reply::PeerReports(sent, _) if sent.is_empty())
     );
     service.fleets.admit(id, good.author)?;
     receive(good.clone())?;
@@ -190,7 +190,7 @@ async fn only_the_latest_valid_report_can_be_passed_on_and_it_never_admits_an_au
         signed(at + 3600),
     ] {
         receive(report)?;
-        let Reply::ContributionReports(sent, more) = service.report_reply(other, vec![])? else {
+        let Reply::PeerReports(sent, more) = service.report_reply(other, vec![])? else {
             unreachable!()
         };
         assert!(!more);
@@ -219,7 +219,7 @@ async fn only_the_latest_valid_report_can_be_passed_on_and_it_never_admits_an_au
     assert!(service.network_view().reports.is_empty());
     receive(signed(at))?;
     assert!(
-        matches!(service.report_reply(other, vec![])?,Reply::ContributionReports(sent, _) if sent.is_empty())
+        matches!(service.report_reply(other, vec![])?,Reply::PeerReports(sent, _) if sent.is_empty())
     );
     service.fleets.remove(other)?;
     assert!(service.report_reply(other, vec![]).is_err());
@@ -270,7 +270,7 @@ async fn catch_up_continues_after_a_full_reply_but_does_not_displace_the_local_p
     assert!(service.network_view().catching_up);
     service.receive_reports(other, vec![known()], false, at)?;
     assert!(service.network_view().catching_up);
-    let Reply::ContributionReports(first, true) = service.report_reply(other, vec![])? else {
+    let Reply::PeerReports(first, true) = service.report_reply(other, vec![])? else {
         panic!()
     };
     assert_eq!(first.len(), BATCH);
@@ -279,7 +279,7 @@ async fn catch_up_continues_after_a_full_reply_but_does_not_displace_the_local_p
         .map(|r| (r.author.peer, r.counter))
         .collect();
     assert!(
-        matches!(service.report_reply(other,inventory)?,Reply::ContributionReports(sent,false) if sent.len()==1)
+        matches!(service.report_reply(other,inventory)?,Reply::PeerReports(sent,false) if sent.len()==1)
     );
     for _ in 0..LIMIT / BATCH {
         service.receive_reports(other, batch(), false, at)?;
@@ -307,7 +307,13 @@ async fn catch_up_continues_after_a_full_reply_but_does_not_displace_the_local_p
         .iter()
         .find(|r| r.peer_id == view.connected_peer)
         .unwrap();
-    assert_eq!(local.contribution, Contribution::default());
+    assert_eq!(
+        local.contribution,
+        Contribution {
+            disk_bytes: crate::Limits::default().storage_offered(dir.path()),
+            ..Default::default()
+        }
+    );
     assert!(view.reports.iter().any(|r| r.peer_id == other.to_string()));
     assert_eq!(view.reports.len(), LIMIT);
     assert!(service.current_reports(at + FRESH).latest.is_empty());
@@ -411,7 +417,7 @@ async fn a_late_joiner_gets_the_stopped_authors_report_and_rechecks_after_waking
     assert_eq!(service.traffic.lock().unwrap().len(), before);
     let time = now() + FRESH;
     for p in [&c, &middle] {
-        p.replication.contribution_reports.lock().unwrap().time = Some(time);
+        p.replication.peer_reports.lock().unwrap().time = Some(time);
     }
     wait(|| {
         service
@@ -520,7 +526,7 @@ async fn an_unchanged_peer_renews_on_schedule_and_after_its_clock_steps_back() -
     let offset = service.report_offset() % PERIOD;
     let start = PERIOD + offset + 60;
     let advance = |at| {
-        service.contribution_reports.lock().unwrap().time = Some(at);
+        service.peer_reports.lock().unwrap().time = Some(at);
         service.report_changed.notify_one();
     };
     advance(start);
@@ -536,7 +542,7 @@ async fn an_unchanged_peer_renews_on_schedule_and_after_its_clock_steps_back() -
         advance(at);
         wait(|| {
             service
-                .contribution_reports
+                .peer_reports
                 .lock()
                 .unwrap()
                 .latest
@@ -550,12 +556,12 @@ async fn an_unchanged_peer_renews_on_schedule_and_after_its_clock_steps_back() -
         );
         assert!(service.traffic.lock().unwrap().is_empty());
     }
-    service.contribution_reports.lock().unwrap().time = Some(start - 600);
+    service.peer_reports.lock().unwrap().time = Some(start - 600);
     timeout(
         Duration::from_secs(3),
         wait(|| {
             service
-                .contribution_reports
+                .peer_reports
                 .lock()
                 .unwrap()
                 .latest
@@ -575,7 +581,7 @@ async fn edits_and_a_late_ip_country_replace_the_startup_report_before_the_next_
     let local = peer(dir.path(), Network::new(None).unwrap()).await;
     let service = &local.replication;
     let start = PERIOD + service.report_offset() % PERIOD + 60;
-    service.contribution_reports.lock().unwrap().time = Some(start);
+    service.peer_reports.lock().unwrap().time = Some(start);
     let running = local.clone();
     let task = tokio::spawn(async move {
         tokio::select! {
@@ -586,11 +592,17 @@ async fn edits_and_a_late_ip_country_replace_the_startup_report_before_the_next_
     wait(|| !service.network_view().reports.is_empty()).await;
     std::fs::write(
         dir.path().join("contribution.json"),
-        br#"{"roles":["compute:sql"],"cpu_millicores":1}"#,
+        br#"{"cpu_millicores":1}"#,
     )?;
     service.limits_changed.notify_one();
-    wait(|| local.contribution().roles == ["compute:sql"]).await;
-    wait(|| service.network_view().reports[0].contribution == local.contribution()).await;
+    wait(|| local.contribution().cpu_millicores == Some(1)).await;
+    wait(|| {
+        service.network_view().reports[0]
+            .contribution
+            .cpu_millicores
+            == Some(1)
+    })
+    .await;
     assert_eq!(service.network_view().reports[0].published, start);
     assert!(local.country().is_none());
     service
@@ -598,7 +610,7 @@ async fn edits_and_a_late_ip_country_replace_the_startup_report_before_the_next_
         .add_external_addr("8.8.8.8:1234".parse()?)
         .await;
     wait(|| local.country().is_some()).await;
-    wait(|| service.network_view().reports[0].contribution == local.contribution()).await;
+    wait(|| service.network_view().reports[0].contribution.ip_country == local.country()).await;
     assert_eq!(service.network_view().reports[0].published, start);
     assert!(service.traffic.lock().unwrap().is_empty());
     task.abort();
@@ -757,7 +769,7 @@ async fn a_higher_signed_counter_wins_even_if_the_clock_steps_back() -> Result<(
         service.receive_reports(id, vec![report], false, at + 1)?;
     }
     assert_eq!(service.current_reports(at + 1).latest[&id].counter, 3);
-    let Reply::ContributionReports(batch, false) = service.report_reply(id, vec![(id, 2)])? else {
+    let Reply::PeerReports(batch, false) = service.report_reply(id, vec![(id, 2)])? else {
         panic!()
     };
     assert_eq!(batch[0].published, at - 10);
@@ -918,7 +930,7 @@ async fn broadcasting_peer_reports_keeps_contributions_reaching_every_neighbour(
 #[tokio::test]
 async fn stored_bytes_do_not_change_a_holders_offer() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    std::fs::write(dir.path().join("ranking"), [])?;
+
     let local = peer(dir.path(), Network::new(None).unwrap()).await;
     let service = &local.replication;
     let at = now();
@@ -952,13 +964,13 @@ async fn stored_bytes_do_not_change_a_holders_offer() -> Result<()> {
 #[tokio::test]
 async fn the_ranking_changes_on_arrival_expiry_and_return_but_not_before_expiry() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    std::fs::write(dir.path().join("ranking"), [])?;
+
     let mut network = Network::new(None).unwrap();
     network.protection.report_stay_up_seconds = 20.try_into()?;
     let local = peer(dir.path(), network).await;
     let service = &local.replication;
     let fleet = FleetSecret::load(dir.path())?;
-    let keep = service.keep.as_ref().unwrap();
+    let keep = &service.keep;
     let report = |n, when, at| -> Result<()> {
         let key = SecretKey::from_bytes(&[n; 32]);
         let id = key.public();

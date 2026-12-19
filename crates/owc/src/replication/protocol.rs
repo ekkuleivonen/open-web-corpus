@@ -1,6 +1,5 @@
 use std::{
     collections::{BTreeMap, VecDeque},
-    path::Path,
     sync::{Arc, Mutex, Weak},
     time::Duration,
 };
@@ -20,7 +19,7 @@ use tokio::{
     time::{Instant, timeout, timeout_at},
 };
 
-use super::{Replication, Segment, Servers, Statement, Statements, fleet::Fleets, routes};
+use super::{Replication, fleet::Fleets, routes};
 
 pub(crate) const ALPN: &[u8] = b"owc/archive/3";
 pub(super) const MAX_METADATA: usize = 512 << 10;
@@ -45,16 +44,7 @@ pub(super) enum Session {
     End(String, u64, u64, bool),
     Follow(String, Option<Follow>, super::Hash, Option<(u64, u64)>),
     Requests,
-    PinViews(Vec<(super::Hash, super::Hash)>),
     SqlV2(super::sql::Job),
-    Capture(usize, usize),
-    LiveV2(usize, usize, super::capture::Live),
-    ForwardV1(usize, usize, super::capture::Live, iroh::EndpointId),
-    CrawlV1(String),
-    KeepRecord(Box<super::records::Signed>, Statements),
-    RefreshPart(super::Hash, u64, super::Hash),
-    KeepPart(super::parsed::PartKey, Statements),
-    Keep(Segment, u64, Statements, Servers),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -65,28 +55,10 @@ pub(super) enum Request {
     AdmitGossip,
     ConfirmGossip([u8; 16], [u8; 32]),
     BoardDigest(Option<u64>),
-    ContributionReports(Vec<(EndpointId, u64)>),
+    PeerReports(Vec<(EndpointId, u64)>),
     CheckFleetUpdates(Vec<(EndpointId, EndpointId, bool)>),
     FleetUpdates(Vec<super::fleet::FleetUpdate>),
-    Routes,
-    ParsedV1(Box<super::parsed::Operation>),
-    FindArchive(u64),
-    Confirm(String, [u8; 32]),
-    ConfirmForV1(String, [u8; 32], iroh::EndpointId, iroh::Signature),
-    RecommendV1(String),
-    Index(Segment, Statements),
-    AnnounceRecord(Box<super::records::Notice>),
-    ListRecords(super::records::List),
-    CheckCrawls(
-        Option<String>,
-        Vec<super::parsed::Assignment>,
-        Option<super::Hash>,
-    ),
-    Membership(String, super::Hash, u64, super::records::Membership),
-    ReadMembers(String, super::Hash, u64, u64),
-    CheckRecord(Box<super::records::Signed>),
-    Check(Segment),
-    CheckPart(super::parsed::PartKey),
+    Recommend,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -96,47 +68,15 @@ pub(super) enum Reply {
     Answering(super::sql::Progress),
     GossipApproval([u8; 16]),
     BoardDigest(String, Option<Vec<u8>>),
-    ContributionReports(Vec<super::reports::Signed>, bool),
+    PeerReports(Vec<super::reports::Signed>, bool),
     MissingFleetUpdates(Vec<EndpointId>),
     FleetUpdated,
-    Routes(Servers),
-    ParsedHeads {
-        claims: Vec<super::parsed::Claim>,
-        #[serde(default)]
-        expired: Vec<super::parsed::Claim>,
-        damaged: bool,
-        limited: bool,
-    },
-    Records(Vec<super::records::Notice>, bool),
-    CrawlCoverage(super::Hash, Option<u64>),
-    Fingerprint(super::Hash),
-    Sketch(String, Option<String>),
-    Membership(Vec<bool>),
-    SqlCrawls(Vec<String>),
     SqlError(super::sql::Failure),
-    Members(Vec<super::Hash>),
-    NewerRecord(Box<super::records::Signed>),
     Stale,
-    Outcomes(Vec<super::parsed::Outcome>),
-    Writers(Vec<Option<iroh::EndpointId>>),
-    Staged {
-        fresh: bool,
-    },
-    Superseded(Box<super::parsed::Head>),
-    Checked(Vec<super::parsed::Availability>),
-    ParsedPage(super::parsed::Page),
-    Published,
-    Index(EndpointAddr, Statements),
-    State(Statement),
-    Replacement(super::parsed::PartKey, Statement),
-    Candidate(EndpointAddr),
     Recommendations(Vec<super::recommend::Suggestion>),
     Ready,
-    Saved([u8; 32]),
-    Accepted([u8; 32]),
     Missing,
     Busy,
-    Claimed(u64),
     Refused,
 }
 
@@ -181,8 +121,6 @@ pub(super) struct Requests {
     pub(super) report_bytes: std::sync::atomic::AtomicU64,
     #[cfg(test)]
     pub(super) fleet_attempts: std::sync::atomic::AtomicU64,
-    #[cfg(test)]
-    pub(super) coverage_ids: std::sync::atomic::AtomicUsize,
     hints: MemoryLookup,
     recent: Mutex<VecDeque<EndpointId>>,
     pub(super) sessions: Semaphore,
@@ -190,20 +128,13 @@ pub(super) struct Requests {
 }
 
 impl Requests {
-    pub(super) fn new(
-        endpoint: &Endpoint,
-        fleets: Arc<Fleets>,
-        secret: [u8; 32],
-        dir: &Path,
-    ) -> Result<Self> {
+    pub(super) fn new(endpoint: &Endpoint, fleets: Arc<Fleets>, secret: [u8; 32]) -> Result<Self> {
         let hints = MemoryLookup::new();
         endpoint.address_lookup()?.add(hints.clone());
-        let dir = dir.to_owned();
         let mut options = Options::default().with_on_connected(move |_, conn| {
             let fleets = fleets.clone();
-            let dir = dir.clone();
             async move {
-                let mut rx = start(&conn, &fleets, &secret, &dir, &Session::Requests)
+                let mut rx = start(&conn, &fleets, &secret, &Session::Requests)
                     .await
                     .map_err(std::io::Error::other)?;
                 let bytes = rx.read_to_end(32).await.map_err(std::io::Error::other)?;
@@ -224,8 +155,6 @@ impl Requests {
             report_bytes: Default::default(),
             #[cfg(test)]
             fleet_attempts: Default::default(),
-            #[cfg(test)]
-            coverage_ids: Default::default(),
             hints,
             recent: Mutex::default(),
             sessions: Semaphore::new(routes::MAX_ROOTS),
@@ -282,12 +211,10 @@ async fn start(
     conn: &Connection,
     fleets: &Arc<Fleets>,
     secret: &[u8; 32],
-    dir: &Path,
     request: &Session,
 ) -> Result<RecvStream> {
     let (mut tx, mut rx) = conn.open_bi().await?;
     fleets.authenticate(conn, &mut tx, &mut rx, secret).await?;
-    Replication::mark_shared(dir)?;
     send(&mut tx, request).await?;
     Ok(rx)
 }
@@ -295,18 +222,10 @@ async fn start(
 impl Request {
     fn decode_reply(&self, bytes: &[u8]) -> Result<Reply> {
         let reply = serde_json::from_slice(bytes)?;
-        if matches!(self, Self::ContributionReports(..)) {
+        if matches!(self, Self::PeerReports(..)) {
             ensure!(serde_json::to_vec(&reply)? == bytes);
         }
         Ok(reply)
-    }
-
-    fn wait(&self) -> Duration {
-        match self {
-            Self::Confirm(..) | Self::ConfirmForV1(..) => super::capture::CAPTURE,
-            Self::CheckCrawls(..) => Duration::from_secs(120),
-            _ => HANDSHAKE,
-        }
     }
 }
 
@@ -416,12 +335,10 @@ impl Replication {
                     | Request::AdmitGossip
                     | Request::ConfirmGossip(..)
                     | Request::BoardDigest(..)
-                    | Request::ContributionReports(..)
+                    | Request::PeerReports(..)
             );
         ensure!(
-            discovery
-                || matches!(request, Request::Confirm(..) | Request::ConfirmForV1(..))
-                || !self.unreachable.lock().unwrap().contains(&id),
+            discovery || !self.unreachable.lock().unwrap().contains(&id),
             "peer unreachable this round"
         );
         let deadline = Instant::now() + HANDSHAKE;
@@ -429,25 +346,22 @@ impl Replication {
             .request_connection(
                 peer,
                 deadline,
-                !discovery && !matches!(request, Request::RecommendV1(..)),
+                !discovery && !matches!(request, Request::Recommend),
             )
             .await?;
         let mut rx = timeout_at(deadline, async {
             let (mut tx, rx) = conn.open_bi().await?;
             ensure!(!self.fleets.removed(id), "removed peer ID");
-            if matches!(
-                request,
-                Request::BoardDigest(..) | Request::ContributionReports(..)
-            ) {
+            if matches!(request, Request::BoardDigest(..) | Request::PeerReports(..)) {
                 ensure!(self.report_neighbour(id));
             }
             send(&mut tx, &request).await?;
             Ok::<_, anyhow::Error>(rx)
         })
         .await??;
-        let bytes = timeout(request.wait(), read_reply(&mut rx, remaining)).await??;
+        let bytes = timeout(HANDSHAKE, read_reply(&mut rx, remaining)).await??;
         #[cfg(test)]
-        if matches!(request, Request::RecommendV1(..)) {
+        if matches!(request, Request::Recommend) {
             &self.lookups
         } else {
             &self.traffic
@@ -456,33 +370,13 @@ impl Replication {
         .unwrap()
         .push((id, serde_json::to_vec(&request)?.len() + bytes.len()));
         #[cfg(test)]
-        if matches!(
-            request,
-            Request::BoardDigest(..) | Request::ContributionReports(..)
-        ) {
+        if matches!(request, Request::BoardDigest(..) | Request::PeerReports(..)) {
             self.requests.report_bytes.fetch_add(
                 (serde_json::to_vec(&request)?.len() + bytes.len()) as u64,
                 super::Ordering::Relaxed,
             );
         }
         let reply = request.decode_reply(&bytes)?;
-        #[cfg(test)]
-        {
-            let ids = match (&request, &reply) {
-                (_, Reply::Members(ids)) => ids.len(),
-                (Request::Membership(_, _, _, super::records::Membership::Candidates(ids)), _) => {
-                    ids.len()
-                }
-                (Request::ParsedV1(op), _) => match op.as_ref() {
-                    super::parsed::Operation::SnapshotOutcomes(_, _, _, ids) => ids.len(),
-                    _ => 0,
-                },
-                _ => 0,
-            };
-            self.requests
-                .coverage_ids
-                .fetch_add(ids, super::Ordering::Relaxed);
-        }
         Ok(reply)
     }
 
@@ -563,12 +457,11 @@ impl Replication {
         peer: EndpointAddr,
         request: &Session,
     ) -> Result<(Connection, RecvStream)> {
-        let _opening =
-            if self.keep.is_some() && matches!(request, Session::Follow(..) | Session::End(..)) {
-                Some(self.requests.opening(peer.id).await)
-            } else {
-                None
-            };
+        let _opening = if matches!(request, Session::Follow(..) | Session::End(..)) {
+            Some(self.requests.opening(peer.id).await)
+        } else {
+            None
+        };
         timeout(HANDSHAKE, async {
             ensure!(!self.fleets.removed(peer.id), "removed peer ID");
             let id = peer.id;
@@ -579,69 +472,16 @@ impl Replication {
                         source: ConnectWithOptsError::NoAddress { .. },
                         ..
                     },
-                ) if self.keep.is_some()
-                    && matches!(request, Session::End(..) | Session::Follow(..)) =>
-                {
+                ) if matches!(request, Session::End(..) | Session::Follow(..)) => {
                     let addr = self.holder_address(id).await.ok_or(error)?;
                     self.endpoint.connect(addr, ALPN).await?
                 }
                 result => result?,
             };
-            let rx = start(&conn, &self.fleets, &self.secret, &self.dir, request).await?;
+            let rx = start(&conn, &self.fleets, &self.secret, request).await?;
             Ok((conn, rx))
         })
         .await?
-    }
-
-    pub(super) async fn exchange(&self, peer: EndpointAddr, request: Session) -> Result<Reply> {
-        let mut remaining = MAX_METADATA;
-        Ok(self.ask_connected(peer, request, &mut remaining).await?.0)
-    }
-
-    pub(super) async fn ask_connected(
-        &self,
-        peer: EndpointAddr,
-        request: Session,
-        remaining: &mut usize,
-    ) -> Result<(Reply, Connection)> {
-        let id = peer.id;
-        ensure!(
-            !self.unreachable.lock().unwrap().contains(&id),
-            "peer unreachable this round"
-        );
-        let (conn, mut rx) = self.begin(peer, &request).await.inspect_err(|_| {
-            self.unreachable.lock().unwrap().insert(id);
-        })?;
-        let read = read_reply(&mut rx, remaining);
-        tokio::pin!(read);
-        let bytes = if matches!(
-            request,
-            Session::Keep(..) | Session::KeepPart(..) | Session::KeepRecord(..)
-        ) {
-            let serving = async {
-                match &request {
-                    Session::KeepRecord(signed, ..) => self.provide_record(&conn, signed).await,
-                    Session::Keep(segment, ..) => self.provide(&conn, *segment).await,
-                    Session::KeepPart(key, ..) => self.provide_part(&conn, *key).await,
-                    _ => unreachable!(),
-                }
-            };
-            tokio::select! {
-                result = timeout(TRANSFER, serving) => {
-                    result??;
-                    timeout(TRANSFER, read).await??
-                },
-                bytes = &mut read => bytes?,
-            }
-        } else {
-            timeout(HANDSHAKE, read).await??
-        };
-        #[cfg(test)]
-        self.traffic
-            .lock()
-            .unwrap()
-            .push((id, serde_json::to_vec(&request)?.len() + bytes.len()));
-        Ok((serde_json::from_slice(&bytes)?, conn))
     }
 
     async fn serve_requests(&self, conn: Connection, mut tx: SendStream) -> Result<()> {
@@ -701,13 +541,7 @@ impl Replication {
         let handle = async {
             let slot = match slot {
                 Some(slot) => slot,
-                None if self.keep.is_some() => {
-                    self.requests.streams.clone().acquire_owned().await?
-                }
-                None => {
-                    timeout(HANDSHAKE, send(&mut tx, &Reply::Busy)).await??;
-                    return Ok(None);
-                }
+                None => self.requests.streams.clone().acquire_owned().await?,
             };
             let slot = Arc::new(slot);
             let bytes = timeout(HANDSHAKE, rx.read_to_end(MAX_METADATA)).await??;
@@ -716,7 +550,7 @@ impl Replication {
             let peer = conn.remote_id();
             ensure!(!self.fleets.removed(peer), "removed peer ID");
             if let Request::Frontier(request) = request {
-                ensure!(self.keep.is_some() && self.same_version(peer));
+                ensure!(self.same_version(peer));
                 return Ok(Some(*request));
             }
             let reply = tokio::select! {
@@ -742,16 +576,14 @@ impl Replication {
         #[cfg(test)]
         if matches!(
             request,
-            Request::FleetUpdates(..) | Request::ContributionReports(..)
+            Request::FleetUpdates(..) | Request::PeerReports(..)
         ) {
             self.reached_gate.notify_one();
             drop(self.reply_gate.lock().await);
         }
+        let reply = timeout(HANDSHAKE, self.reply(peer, request)).await??;
         #[cfg(test)]
-        let head = matches!(&request, Request::ParsedV1(op) if matches!(**op, super::parsed::Operation::Put(super::parsed::Update::Head(_))));
-        let reply = timeout(request.wait(), self.reply(peer, request)).await??;
-        #[cfg(test)]
-        let reply = self.before_reply(conn, reply, head).await;
+        let reply = self.before_reply(conn, reply).await;
         Ok(reply)
     }
 
@@ -761,29 +593,12 @@ impl Replication {
         {
             return Ok(Reply::Refused);
         }
-        if self.keep.is_some()
-            && !matches!(
-                request,
-                Request::Length(..)
-                    | Request::CanAnswer(_)
-                    | Request::AdmitGossip
-                    | Request::ConfirmGossip(..)
-                    | Request::BoardDigest(..)
-                    | Request::ContributionReports(..)
-                    | Request::CheckFleetUpdates(..)
-                    | Request::FleetUpdates(..)
-                    | Request::Routes
-                    | Request::RecommendV1(_)
-            )
-        {
-            return Ok(Reply::Refused);
-        }
         Ok(match request {
             Request::Frontier(_) => Reply::Refused,
             Request::BoardDigest(known) => self.board_digest(peer, known)?,
             Request::Length(site, id) => self.archive_length(peer, &site, id)?,
             Request::CanAnswer(sites) => self.can_answer(sites),
-            Request::ContributionReports(entries) => self.report_reply(peer, entries)?,
+            Request::PeerReports(entries) => self.report_reply(peer, entries)?,
             Request::CheckFleetUpdates(entries) => {
                 ensure!(self.neighbours.lock().unwrap().direct(&peer));
                 Reply::MissingFleetUpdates(self.fleets.missing(entries)?)
@@ -796,92 +611,19 @@ impl Replication {
             Request::ConfirmGossip(code, binding) => {
                 self.fleets.confirm_gossip(peer, code, binding).await?
             }
-            Request::FindArchive(bytes) => {
-                if self.admits(super::ARCHIVE, bytes) {
-                    Reply::Candidate(self.endpoint.addr())
-                } else if let Some(id) = self.preferred(peer, bytes) {
-                    Reply::Candidate(self.address(id).await)
-                } else {
-                    Reply::Refused
-                }
-            }
-            Request::RecommendV1(role) => self.recommend(peer, &role).await,
-            Request::ConfirmForV1(site, id, fetcher, permission) => {
-                self.check_for(peer, site, id, fetcher, permission).await?
-            }
-            Request::Confirm(site, id) => self.confirm(peer, site, id).await?,
-            Request::ParsedV1(op) => self
-                .parsed_request(peer, *op)
-                .await
-                .unwrap_or(Reply::Refused),
-            Request::Routes => Reply::Routes(self.roots()),
-            Request::Index(segment, statements) => match self.index(segment, statements) {
-                Ok(found) => Reply::Index(self.endpoint.addr(), found),
-                Err(_) => Reply::Refused,
-            },
-            Request::CheckPart(key) => self.check_part(key).await,
-            Request::CheckCrawls(site, work, expected) => self
-                .record_scope(site, work, None, expected)
-                .await
-                .unwrap_or(Reply::Refused),
-            Request::Membership(crawl, digest, count, check) => self
-                .membership(crawl, digest, count, check, false)
-                .await
-                .unwrap_or(Reply::Refused),
-            Request::ListRecords(query) => self.serve_records(&query).unwrap_or(Reply::Refused),
-            Request::ReadMembers(crawl, digest, through, from) => self
-                .read_members(&crawl, digest, through, from)
-                .unwrap_or(Reply::Refused),
-            Request::AnnounceRecord(n) => self.announce(peer, *n).await.unwrap_or(Reply::Refused),
-            Request::CheckRecord(signed) => {
-                self.check_record(&signed).await.unwrap_or(Reply::Refused)
-            }
-            Request::Check(segment) => {
-                let stored = self.local(segment).await.is_ok();
-                Reply::State(self.statement(segment, stored))
-            }
+            Request::Recommend => self.recommend(peer).await,
         })
     }
 
     #[cfg(test)]
-    async fn before_reply(&self, conn: &Connection, reply: Reply, head: bool) -> Reply {
-        let reply = match reply {
-            Reply::Sketch(_, ready)
-                if self.oversized_sketch.swap(false, super::Ordering::Relaxed) =>
-            {
-                Reply::Sketch("A".repeat(8193), ready)
-            }
-            Reply::Sketch(mut bytes, ready)
-                if self.short_reply.swap(false, super::Ordering::Relaxed) =>
-            {
-                bytes.pop();
-                Reply::Sketch(bytes, ready)
-            }
-            Reply::Outcomes(mut statuses)
-                if self.short_reply.swap(false, super::Ordering::Relaxed) =>
-            {
-                statuses.pop();
-                Reply::Outcomes(statuses)
-            }
-            reply => reply,
-        };
-        if (head
-            || matches!(
-                reply,
-                Reply::Accepted(_) | Reply::State(_) | Reply::Saved(_) | Reply::FleetUpdated
-            ))
+    async fn before_reply(&self, conn: &Connection, reply: Reply) -> Reply {
+        if matches!(reply, Reply::FleetUpdated)
             && self.lose_acceptance.swap(false, super::Ordering::Relaxed)
         {
             conn.close(1u8.into(), b"lost acceptance");
             return reply;
         }
-        if matches!(
-            reply,
-            Reply::ParsedHeads { .. }
-                | Reply::Accepted(_)
-                | Reply::Recommendations(_)
-                | Reply::CrawlCoverage(..)
-        ) {
+        if matches!(reply, Reply::Recommendations(_)) {
             self.reached_gate.notify_one();
             drop(self.reply_gate.lock().await);
         }
@@ -889,114 +631,32 @@ impl Replication {
     }
 
     async fn respond(&self, conn: Connection) -> Result<()> {
-        let (mut tx, request, size) = timeout(HANDSHAKE, async {
+        let (tx, request, size) = timeout(HANDSHAKE, async {
             let (mut tx, mut rx) = conn.accept_bi().await?;
             self.fleets
                 .authenticate(&conn, &mut tx, &mut rx, &self.secret)
                 .await?;
-            Self::mark_shared(&self.dir)?;
             let bytes = rx.read_to_end(MAX_METADATA).await?;
             let request = serde_json::from_slice(&bytes)?;
             Ok::<_, anyhow::Error>((tx, request, bytes.len()))
         })
         .await??;
         ensure!(!self.fleets.removed(conn.remote_id()), "removed peer ID");
-        if self.keep.is_some() {
-            ensure!(
-                matches!(request, Session::Requests) || self.same_version(conn.remote_id()),
-                "peer on another version"
-            );
-            ensure!(
-                matches!(
-                    request,
-                    Session::End(..) | Session::Follow(..) | Session::Requests | Session::SqlV2(_)
-                ),
-                "old placement disabled"
-            );
-        }
-        let reply = match request {
+        ensure!(
+            matches!(request, Session::Requests) || self.same_version(conn.remote_id()),
+            "peer on another version"
+        );
+        match request {
             Session::End(site, id, offset, decide) => {
-                return self.serve_end(conn, tx, site, id, offset, decide).await;
+                self.serve_end(conn, tx, site, id, offset, decide).await
             }
             Session::Follow(site, offered, known, offset) => {
-                return self
-                    .serve_follow(conn, tx, site, offered, known, offset)
-                    .await;
+                self.serve_follow(conn, tx, site, offered, known, offset)
+                    .await
             }
-            Session::Requests => return self.serve_requests(conn, tx).await,
-            Session::PinViews(views) => return self.hold_views(conn, tx, views, size).await,
-            Session::SqlV2(job) => return self.serve_sql(conn, tx, job, size).await,
-            Session::Capture(record, body) => {
-                self.receive_capture(&conn, &mut tx, record, body, None, None)
-                    .await?
-            }
-            Session::LiveV2(record, body, live) => {
-                self.receive_capture(&conn, &mut tx, record, body, Some(live), None)
-                    .await?
-            }
-            Session::ForwardV1(record, body, job, signer) => {
-                self.receive_capture(&conn, &mut tx, record, body, Some(job), Some(signer))
-                    .await?
-            }
-            Session::CrawlV1(site) => return self.help(&conn, &mut tx, site).await,
-            Session::RefreshPart(source, generation, lower) => {
-                match self.replacement(source, generation, lower)? {
-                    Some(key) => match self.check_part(key).await {
-                        Reply::State(receipt) if receipt.stored => Reply::Replacement(key, receipt),
-                        other => other,
-                    },
-                    None => Reply::Missing,
-                }
-            }
-            Session::KeepPart(key, statements) => {
-                ensure!(statements.get(&conn.remote_id()).is_some_and(|s| s.stored));
-                self.verify(key, &statements)?;
-                match timeout(TRANSFER, self.receive_part(&conn, key, statements, None)).await? {
-                    Ok(reply) => reply,
-                    Err(error) => {
-                        eprintln!("owc: refusing parsed part: {error:#}");
-                        Reply::Refused
-                    }
-                }
-            }
-            Session::KeepRecord(signed, statements) => {
-                timeout(TRANSFER, self.receive_record(&conn, *signed, statements))
-                    .await?
-                    .unwrap_or(Reply::Refused)
-            }
-            Session::Keep(segment, size, statements, servers) => {
-                ensure!(
-                    servers.len() <= super::INDEX_COPIES
-                        && servers.iter().all(|(id, addr)| *id == addr.id)
-                );
-                ensure!(statements.get(&conn.remote_id()).is_some_and(|s| s.stored));
-                self.verify(segment, &statements)?;
-                if self.local(segment).await.is_ok() {
-                    Reply::State(self.statement(segment, true))
-                } else {
-                    match timeout(
-                        TRANSFER,
-                        self.receive(conn.clone(), segment, size, statements, servers),
-                    )
-                    .await?
-                    {
-                        Ok(()) => Reply::State(self.statement(segment, true)),
-                        Err(_) => Reply::Refused,
-                    }
-                }
-            }
-        };
-        #[cfg(test)]
-        let reply = self.before_reply(&conn, reply, false).await;
-        send(&mut tx, &reply).await?;
-        timeout(HANDSHAKE, tx.stopped()).await??;
-        if let Reply::Replacement(key, _) = reply {
-            tokio::select! {
-                result = timeout(TRANSFER, self.provide_part(&conn, key)) => result??,
-                _ = conn.closed() => (),
-            }
+            Session::Requests => self.serve_requests(conn, tx).await,
+            Session::SqlV2(job) => self.serve_sql(conn, tx, job, size).await,
         }
-        Ok(())
     }
 }
 
@@ -1015,9 +675,9 @@ impl ProtocolHandler for Replication {
 }
 
 #[test]
-fn a_contribution_report_reply_cannot_carry_extra_bytes() {
-    let request = Request::ContributionReports(vec![]);
-    let mut bytes = serde_json::to_vec(&Reply::ContributionReports(vec![], false)).unwrap();
+fn a_peer_report_reply_cannot_carry_extra_bytes() {
+    let request = Request::PeerReports(vec![]);
+    let mut bytes = serde_json::to_vec(&Reply::PeerReports(vec![], false)).unwrap();
     assert!(request.decode_reply(&bytes).is_ok());
     bytes.push(b' ');
     assert!(request.decode_reply(&bytes).is_err());

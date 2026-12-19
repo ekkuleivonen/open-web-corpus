@@ -21,7 +21,6 @@ prost = "0.14"
 serde = { version = "1", features = ["derive"] }
 futures = "0.3"
 owc-address = { path = "../address" }
-owc-crawl = { path = "../crawl" }
 owc-flagger = { path = "../flagger" }
 owc-store = { path = "../store" }
 rustix = { version = "1", features = ["fs", "process"] }
@@ -31,6 +30,7 @@ tokio = { version = "1.54.1", features = ["rt", "sync", "time"] }
 url = "2.5.9"
 
 [dev-dependencies]
+owc-crawl = { path = "../crawl" }
 owc-keys = { path = "../keys" }
 owc-parse = { path = "../parse" }
 rusqlite = { version = "0.44.0", default-features = false, features = ["bundled", "column_decltype"] }

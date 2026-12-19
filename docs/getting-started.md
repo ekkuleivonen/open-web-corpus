@@ -1,6 +1,6 @@
 # Your first query
 
-This guide uses a build of `main` on Linux or macOS. Start a network, collect a few pages and query them. If someone has already invited you, see [how to join](running-a-peer.md#invite-another-person) instead. If you invite someone or join a network, the default settings **share sealed archives automatically**. A peer can also [keep the first copy of a capture](running-a-peer.md#where-the-first-copy-goes) for you. Another peer can [index new captures](running-a-peer.md#where-to-query-a-capture). Ask from either peer. The selected peer coordinates the [network query](running-a-peer.md#ask-from-any-peer); there’s no need to copy the collection. [Check what you’ll share](running-a-peer.md#invite-another-computer) first.
+Start a network on Linux or macOS, collect a few pages and query them. If someone has already invited you, see [how to join](running-a-peer.md#invite-another-person). **Members share captures automatically.** The [dispatcher](glossary.md) writes each site’s archive and the other holders follow it. You can [ask from any peer](running-a-peer.md#ask-from-any-peer). [Check what you’ll share](running-a-peer.md#invite-another-computer) first.
 
 ## Build owc
 
@@ -26,7 +26,7 @@ owc --data "$owc_data" status
 
 Review the recommended [contribution](glossary.md) to Nordic news. Press `e` to edit the limits, `c` at an amount to cancel an edit or `r` at the review to restore the recommendations. Confirm with `y` to start. Until then, you can cancel without creating a peer.
 
-In `status`, look for three different IDs (network, fleet and peer), `status running`, `neighbours 0` and a contribution with five roles. **Looking for other peers** means the peer is running but has no neighbours yet. No relay, country database or invitation is needed. A `null` value means unknown, not zero. The peer runs in the background after the terminal closes.
+In `status`, look for three different IDs (network, fleet and peer), `status running`, `neighbours 0` and your CPU, memory and storage contribution. **Looking for other peers** means the peer is running but has no neighbours yet. No relay, country database or invitation is needed. A `null` value means unknown, not zero. The peer runs in the background after the terminal closes.
 
 If you plan to keep this fleet, run `owc --data "$owc_data" fleet backup my-fleet.key`. Save the file somewhere safe on a different device. Anyone with the fleet secret can act as your fleet and OWC cannot recover it for you.
 
@@ -40,9 +40,9 @@ Choose a site you have permission to crawl. The crawler does not check `robots.t
 owc --data "$owc_data" crawl 'https://example.com/*' --limit 3
 ```
 
-The command prints requests and a final summary. The summary counts confirmed captures, not backups. On your own, `owc --data "$owc_data" status` will show an open archive, then a shortfall when it seals. You can query it straight away. The limit is a ceiling, not a promise of three pages: a crawl follows matching links, so it can finish with fewer. Quote patterns so the shell does not expand `*`. To use your own site, replace the pattern with its public HTTP or HTTPS address. Localhost and private network addresses are refused.
+The command prints requests and a final summary. The summary counts confirmed captures, not backups. Check the coverage below each SQL answer to see how many archived captures are ready. The limit is a ceiling, not a promise of three pages: a crawl follows matching links, so it can finish with fewer. Quote patterns so the shell does not expand `*`. To use your own site, replace the pattern with its public HTTP or HTTPS address. Localhost and private network addresses are refused.
 
-OWC lets you query text, not browser screenshots. Builds from `main` also [archive complete responses](running-a-peer.md#read-a-saved-response-offline), including binary files. OWC does not execute page JavaScript or get past bot challenges. A request can therefore succeed without producing the page you expected. Inspect captures rather than treating a small result as evidence that a site has little content.
+OWC lets you query text, not browser screenshots. OWC also [archives complete responses](running-a-peer.md#read-a-saved-response-offline), including binary files. OWC does not execute page JavaScript or get past bot challenges. A request can therefore succeed without producing the page you expected. Inspect captures rather than treating a small result as evidence that a site has little content.
 
 ## Query the captures
 
@@ -62,7 +62,7 @@ owc --data "$owc_data" sql "SHOW TABLES"
 owc --data "$owc_data" sql "DESCRIBE captures"
 ```
 
-In the ranking experiment these examples also work without naming a site. `SHOW TABLES` and `DESCRIBE` stay on the peer you ask. The other examples ask every peer on its board, including itself. Check [how many peers answered](running-a-peer.md#ask-from-any-peer) before interpreting the rows.
+These examples also work without naming a site. `SHOW TABLES` and `DESCRIBE` stay on the peer you ask. The other examples ask every peer on its board, including itself. Check [how many peers answered](running-a-peer.md#ask-from-any-peer) before interpreting the rows.
 
 The [schema](schema.md) explains the tables and columns. Queries are read-only. Their limits are half the memory the peer may use, two minutes and 80 MiB of answer; a query that exceeds a limit fails. See [running a peer](running-a-peer.md#use-the-command-line) for common commands.
 

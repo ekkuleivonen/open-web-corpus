@@ -81,7 +81,7 @@ test("the homepage shows SQL the desktop peer can run", { skip: !process.env.OWC
   click("match");
   check();
   const actions = all(".qside button").map((button) => button.dataset.action);
-  assert.equal(actions.length, 9);
+  assert.equal(actions.length, 8);
   for (const action of actions) {
     click(action);
     check();

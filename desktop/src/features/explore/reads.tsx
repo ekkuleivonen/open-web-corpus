@@ -32,8 +32,8 @@ export function Status({ query, label, children }: { query: ReturnType<typeof us
   const parent = useContext(Coverage);
   const result = query.isSuccess ? query.data : undefined;
   const repeated = parent && result && result.coverage === parent.coverage
-    && result.indexingUncertain === parent.indexingUncertain && result.incompleteSummaries === parent.incompleteSummaries;
-  const colour = result?.indexingUncertain || result?.incompleteSummaries ? "text-warning-foreground" : "text-muted-foreground";
+    && result.indexingUncertain === parent.indexingUncertain;
+  const colour = result?.indexingUncertain ? "text-warning-foreground" : "text-muted-foreground";
   return (
     <Coverage.Provider value={result}>
       {query.isError && <div role="alert" className="flex flex-wrap items-center gap-2 py-1 text-xs wrap-anywhere text-destructive-foreground select-text">

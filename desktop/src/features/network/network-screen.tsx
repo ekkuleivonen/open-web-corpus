@@ -4,7 +4,7 @@ import { useState } from "react";
 import { Screen, EmptyState } from "@/components/layout/screen";
 import { Button, RefreshButton } from "@/components/ui/button";
 import { useStatus } from "@/features/peer/queries";
-import { control, type ContributionReport as Report, type NetworkView, type Scope } from "@/lib/control";
+import { control, type PeerReport as Report, type NetworkView, type Scope } from "@/lib/control";
 import { amount, count, formatNumber } from "@/lib/text";
 import {
   byPlace, countries, display, distribution, median, names, placeName, readings, resources, unknown, usage,
@@ -23,7 +23,7 @@ export function NetworkScreen() {
 
 function Network({ scope, name, removed }: { scope: Scope; name: string; removed: string[] }) {
   const query = useQuery({
-    queryKey: ["contribution-reports", scope],
+    queryKey: ["peer-reports", scope],
     queryFn: () => control.reports(scope),
     gcTime: 0,
     networkMode: "always",
@@ -35,8 +35,8 @@ function Network({ scope, name, removed }: { scope: Scope; name: string; removed
     <Screen title="Network" subtitle={name} actions={
       <RefreshButton busy={query.isFetching} onClick={() => void query.refetch()} />
     }>
-      {query.isError ? <EmptyState><p role="alert">Cannot read contribution reports from the connected peer. {String(query.error)}</p></EmptyState>
-        : !query.data ? <EmptyState>Reading contribution reports…</EmptyState>
+      {query.isError ? <EmptyState><p role="alert">Cannot read peer reports from the connected peer. {String(query.error)}</p></EmptyState>
+        : !query.data ? <EmptyState>Reading peer reports…</EmptyState>
         : <Overview view={{ ...query.data, reports: query.data.reports.filter((report) => !excluded.has(report.peer_id)) }} />}
     </Screen>
   );
@@ -62,7 +62,7 @@ function Overview({ view }: { view: NetworkView }) {
       <div className="@container space-y-3 px-5 py-3">
         <section className="space-y-2">
           <h2 className="text-sm font-semibold">
-            {reports.length ? `${statement(reports)} reported in the last 6 hours` : "No reports from the last 6 hours yet"}
+            {reports.length ? `${statement(reports)} reported on the board` : "No peer reports yet"}
           </h2>
           <p className={note} role="status">
             {!view.neighbours && "Looking for other peers. "}
@@ -86,7 +86,7 @@ function Overview({ view }: { view: NetworkView }) {
         <section className="space-y-2 border-y py-3" aria-label="Map of contributions">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div role="group" aria-label="Map metric" className="flex flex-wrap rounded-md border bg-accent p-0.5">
-              {(["peers", "fetching", ...resources] as const).map((key) => (
+              {(["peers", ...resources] as const).map((key) => (
                 <Button key={key} size="xs" variant="segment" aria-pressed={key === metric} onClick={() => map(key)}>
                   {names[key]}
                 </Button>
@@ -121,7 +121,7 @@ function Overview({ view }: { view: NetworkView }) {
             {place && <Button variant="outline" size="sm" onClick={() => choose("")}>Whole network</Button>}
           </div>
           {selected.length ? <>
-            <p>{statement(selected)} · {readings(selected, "fetching").total} with fetching enabled</p>
+            <p>{statement(selected)}</p>
             <Contributions reports={selected} />
             <Usage reports={selected} />
             <Distribution reports={selected} connected={view.connected_peer} />
@@ -211,7 +211,7 @@ function Usage({ reports }: { reports: Report[] }) {
         <p className={note}>{values.durations.length} of {reports.length} peers · {period(values.durations)}</p>
       </div>
     ))}
-    <p><strong>Storage</strong> · {amount("disk_bytes", stored)} stored · {amount("disk_bytes", readings(reports, "disk_bytes").total)} additional storage</p>
+    <p><strong>Storage</strong> · {amount("disk_bytes", stored)} stored · {amount("disk_bytes", readings(reports, "disk_bytes").total)} storage offered</p>
   </section>;
 }
 

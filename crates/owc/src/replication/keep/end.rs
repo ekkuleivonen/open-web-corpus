@@ -5,7 +5,7 @@ use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
 impl Replication {
     fn check_holders(&self, peer: EndpointId, site: &str) -> Result<()> {
-        let holders = self.keep.as_ref().context("not following")?.holders(site);
+        let holders = self.keep.holders(site);
         ensure!(holders.contains(&peer) && holders.contains(&self.endpoint.id()));
         Ok(())
     }
@@ -29,10 +29,8 @@ impl Replication {
     }
 
     pub(crate) async fn seal_followed_due(&self) -> io::Result<()> {
-        let Some(keep) = &self.keep else {
-            return Ok(());
-        };
         let store = self.archive_writer().map_err(io::Error::other)?;
+        let keep = &self.keep;
         let due = store.with_store(|s| s.followed_due());
         stream::iter(due)
             .map(Ok)
@@ -51,7 +49,7 @@ impl Replication {
     }
 
     async fn longest(&self, site: &str, file: ArchiveFile) -> io::Result<()> {
-        let keep = self.keep.as_ref().unwrap();
+        let keep = &self.keep;
         let others = keep
             .holders(site)
             .into_iter()
@@ -108,7 +106,7 @@ impl Replication {
         .await
         .map_err(io::Error::other)??;
         if sealed {
-            self.keep.as_ref().unwrap().changed(site);
+            self.keep.changed(site);
         }
         Ok(sealed)
     }
@@ -131,7 +129,7 @@ impl Replication {
             .live_bytes
             .acquire_many(n.min(super::super::LIVE_BYTES as u64) as u32)
             .await?;
-        ensure!(self.admits(ARCHIVE, n) && self.admits(INDEX, n));
+        ensure!(self.admits(n));
         let space = self.reserve(n)?;
         let bytes = timeout(TRANSFER, rx.read_to_end(n as usize)).await??;
         ensure!(bytes.len() as u64 == n);
@@ -140,7 +138,7 @@ impl Replication {
             end,
             hash: header[8..].try_into()?,
         };
-        ensure!(space.fits_capture(&self.dir, ARCHIVE) && space.fits_capture(&self.dir, INDEX));
+        ensure!(space.fits_capture(&self.dir));
         if self.finish_end(site, from, file, bytes).await? {
             space.commit(n);
         }
@@ -175,10 +173,7 @@ impl Replication {
                 .into_iter()
                 .find(|f| f.id == id)
                 .context("no matching archive")?;
-            Ok((
-                file,
-                std::fs::File::open(segment(file).path(&self.dir, "archive"))?,
-            ))
+            Ok((file, std::fs::File::open(segment(file).path(&self.dir))?))
         })?;
         ensure!(offset <= file.end);
         let mut input = tokio::fs::File::from_std(input);

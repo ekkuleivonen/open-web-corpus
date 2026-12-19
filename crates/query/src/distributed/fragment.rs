@@ -203,7 +203,6 @@ impl Fragment {
 #[derive(PartialEq)]
 enum Key {
     Capture,
-    Crawl,
     Site,
 }
 
@@ -211,14 +210,10 @@ fn locality(plan: &LogicalPlan) -> Option<Key> {
     match plan {
         LogicalPlan::TableScan(s) if s.skip.unwrap_or_default() == 0 && s.filters.is_empty() => {
             let name = s.table_name.table();
-            if name == "crawls" {
-                Some(Key::Crawl)
-            } else {
-                empty_tables()
-                    .iter()
-                    .any(|(n, _)| *n == name)
-                    .then_some(Key::Capture)
-            }
+            empty_tables()
+                .iter()
+                .any(|(n, _)| *n == name)
+                .then_some(Key::Capture)
         }
         LogicalPlan::Join(j)
             if matches!(
@@ -236,8 +231,7 @@ fn locality(plan: &LogicalPlan) -> Option<Key> {
             let right = locality(&j.right)?;
             match a.name.as_str() {
                 "capture_id" if left == Key::Capture && right == Key::Capture => Some(Key::Capture),
-                "capture_id" if left != Key::Crawl && right != Key::Crawl => Some(Key::Site),
-                "crawl" if left == Key::Crawl || right == Key::Crawl => Some(Key::Site),
+                "capture_id" => Some(Key::Site),
                 _ => None,
             }
         }

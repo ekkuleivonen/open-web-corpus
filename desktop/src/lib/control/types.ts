@@ -1,5 +1,4 @@
 export type Contribution = {
-  roles: string[];
   cpu_millicores: number | null;
   memory_bytes: number | null;
   disk_bytes: number | null;
@@ -8,7 +7,7 @@ export type Contribution = {
   ip_country: string | null;
 };
 
-export type ContributionReport = {
+export type PeerReport = {
   peer_id: string;
   fleet_id: string;
   published: number;
@@ -24,7 +23,7 @@ export type NetworkView = {
   connected_peer: string;
   neighbours: boolean;
   catching_up: boolean;
-  reports: ContributionReport[];
+  reports: PeerReport[];
 };
 
 export type PeerStatus = {
@@ -71,7 +70,6 @@ export type TableInfo = {
 export type Value = string | number | boolean | null;
 
 export type QueryResult = {
-  incompleteSummaries: boolean;
   indexingUncertain: boolean;
   coverage: string;
   columns: string[];

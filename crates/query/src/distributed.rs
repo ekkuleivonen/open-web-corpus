@@ -36,9 +36,6 @@ pub struct Question {
 
 pub async fn question(sql: &str, limits: QueryLimits) -> Result<Question, String> {
     let context = context_over(session(limits, 0)?, empty_tables()).await?;
-    context
-        .register_table("crawls", super::crawls::table(&[])?)
-        .map_err(|e| e.to_string())?;
     let frame = context
         .sql_with_options(sql, only_questions())
         .await
@@ -141,9 +138,6 @@ fn observe(plan: &LogicalPlan, holder: bool, totals: &mut Operations) -> Result<
                 "holder_like"
             }
             (true, LogicalPlan::Filter(_)) => "holder_filter",
-            (false, LogicalPlan::TableScan(s)) if s.table_name.table() == "crawls" => {
-                "coordinator_crawls"
-            }
             (false, LogicalPlan::Join(_)) => "coordinator_join",
             (false, LogicalPlan::Filter(_)) => "coordinator_filter",
             (false, LogicalPlan::Sort(_)) => "coordinator_sort",
@@ -241,11 +235,7 @@ impl Question {
         scans_collection(&self.plan)
     }
 
-    pub fn distribute(
-        self,
-        summaries: &[owc_crawl::index::Summary],
-    ) -> Result<Distributed, String> {
-        let crawls = provider_as_source(super::crawls::table(summaries)?);
+    pub fn distribute(self) -> Result<Distributed, String> {
         let columns = self
             .plan
             .schema()
@@ -255,13 +245,7 @@ impl Question {
             .collect();
         let mut fragments = Vec::new();
         let mut operations = Operations::new();
-        let replace = |mut node: LogicalPlan| -> Result<Transformed<LogicalPlan>> {
-            if let LogicalPlan::TableScan(scan) = &mut node
-                && scan.table_name.table() == "crawls"
-            {
-                scan.source = crawls.clone();
-                return Ok(Transformed::yes(node));
-            }
+        let replace = |node: LogicalPlan| -> Result<Transformed<LogicalPlan>> {
             assign(node, &mut fragments, &mut operations)
         };
         let upper = self

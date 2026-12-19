@@ -25,12 +25,12 @@ export function ContributionReview({ name, recommended, limits, save }: Props) {
   const custom = Object.keys(limits).length > 0;
   return (
     <div className="space-y-3">
-      <p>Help fetch and index public pages, answer queries, and store and share pages and indexes.</p>
+      <p>Help fetch and index public pages, answer queries, and store and share archives.</p>
       <details className="text-xs leading-relaxed text-muted-foreground">
         <summary className="cursor-default font-medium">What gets shared?</summary>
         <p className="mt-1">
-          Members can pass on signed reports of your peer and fleet IDs, roles, contribution, IP country when known
-          and OWC CPU, memory and storage usage for six hours. They can also see crawl activity and parts of
+          Members can pass on signed reports of your peer and fleet IDs, software version, contribution, IP country when known
+          and OWC CPU, memory and storage usage. They can also see crawl activity and parts of
           your queries. They can keep copies of
           pages and headers, including cookies, even after you stop sharing.
         </p>

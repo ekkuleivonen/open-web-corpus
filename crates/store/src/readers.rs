@@ -6,14 +6,12 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 #[derive(Debug, Default)]
 struct State {
     last: u64,
-    changed: BTreeSet<crate::Part>,
     active: BTreeSet<u64>,
     pinned: BTreeMap<PathBuf, usize>,
     wake: Option<Sender<()>>,
     waiting_on: Option<u64>,
     paused: bool,
     build_error: Option<String>,
-    coverage: Option<([u8; 32], bool)>,
 }
 
 impl State {
@@ -102,31 +100,8 @@ impl Readers {
         (state.active.is_empty() && state.pinned.is_empty()).then(work)
     }
 
-    pub fn take_changes(&self) -> BTreeSet<crate::Part> {
-        std::mem::take(&mut self.state().changed)
-    }
-
-    pub(crate) fn changed(&self, part: &crate::Part) {
-        self.state().changed.insert(part.clone());
-    }
-
     pub(crate) fn set_build_error(&self, error: Option<String>) {
         self.state().build_error = error;
-    }
-
-    pub fn crawl_coverage<E>(
-        &self,
-        key: [u8; 32],
-        check: impl FnOnce() -> Result<bool, E>,
-    ) -> Result<bool, E> {
-        if let Some((previous, covered)) = self.state().coverage
-            && key == previous
-        {
-            return Ok(covered);
-        }
-        let covered = check()?;
-        self.state().coverage = Some((key, covered));
-        Ok(covered)
     }
 
     pub fn check_rows(&self) -> Result<(), String> {

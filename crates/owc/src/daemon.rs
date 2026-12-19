@@ -11,7 +11,7 @@ use owc_control::{
     MAX_FRAME_BYTES, MAX_LOG_ENTRIES, MAX_REQUEST_FRAME_BYTES, PROTOCOL_VERSION, QueryAnswer,
     RecentLogs, Request, Response, Value, read_frame_with_limit, write_frame,
 };
-use owc_crawl::{CrawlOutcome, CrawlRequest, CrawlStore, Ending, archival::Archival, crawl_shared};
+use owc_crawl::{CrawlOutcome, CrawlRequest, CrawlStore, Ending, crawl_shared};
 use owc_fetcher::{AddressCheck, Fetcher, Lookup};
 use owc_logs::{Line, Logs};
 use owc_parse::ParseProgram;
@@ -117,9 +117,6 @@ where
         write_timeout,
     } = options;
     let (saved, key, mut store) = Membership::open_store(&data)?;
-    if let Err(error) = owc_crawl::file::CrawlFile::recover(&data, &mut store) {
-        eprintln!("owc: clearing completed crawl progress: {error}");
-    }
     let peer_id = store.peer().to_string();
     let max_age = saved.network.protection.max_age();
     let discovery = Arc::new(Discovery::start(&data, saved.network, key).await?);
@@ -152,7 +149,7 @@ where
     let replication = Arc::clone(&discovery.replication);
     store.measure_resources(move || replication.resources());
     let replication = Arc::clone(&discovery.replication);
-    store.on_deadline(discovery.follows_pieces(), move |when, open, sealed| {
+    store.on_deadline(move |when, open, sealed| {
         deadline.send_replace(when);
         if replication.open.swap(open, Ordering::Relaxed) > open {
             replication.archive_sealed(sealed);
@@ -200,7 +197,6 @@ where
     let exchange = discovery.exchange(&data);
     let mut replicate = Box::pin(discovery.replicate());
     let mut reporting = Box::pin(discovery.reporting());
-    let mut catch_up = Box::pin(discovery.replication.check_sealed_warcs(logs.clone()));
     let mut sealing = Box::pin(seal_when_due(
         Arc::clone(&crawl_store),
         due.clone(),
@@ -216,7 +212,6 @@ where
             }
             _ = &mut reporting => unreachable!(),
             _ = &mut replicate => unreachable!(),
-            _ = &mut catch_up => unreachable!(),
             result = &mut exchange => {
                 fatal_error = Some(match result {
                     Err(error) => format!("contribution exchange stopped: {error}"),
@@ -236,22 +231,16 @@ where
                 break;
             }
             Some(submission) = crawl_req_rx.recv() => {
-                let fetcher = Arc::clone(&fetcher);
                 let crawl_store = Arc::clone(&crawl_store);
-                let data = Arc::clone(&data);
                 let active_crawls = Arc::clone(&active_crawls);
                 let cancel = cancel_rx.clone();
                 let fatal_tx = fatal_tx.clone();
-                let logs = logs.clone();
                 crawl_tasks.spawn(async move {
                     run_crawl_worker(
-                        fetcher,
                         crawl_store,
-                        data,
                         active_crawls,
                         cancel,
                         fatal_tx,
-                        logs,
                         submission,
                     )
                     .await;
@@ -280,7 +269,6 @@ where
     drop(reporting);
     drop(conn_ctx);
     drop(sealing);
-    drop(catch_up);
     crawl_req_rx.close();
     while let Some(submission) = crawl_req_rx.recv().await {
         let _ = submission.done.send(Err(ControlError::new(
@@ -375,32 +363,22 @@ async fn close_logs(
     let _ = tokio::task::spawn_blocking(move || logs.close()).await;
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn run_crawl_worker<L, C>(
-    fetcher: Arc<Fetcher<L, C>>,
+async fn run_crawl_worker(
     crawl_store: Arc<CrawlStore>,
-    data: Arc<PathBuf>,
     active_crawls: ActiveCrawls,
     mut cancel: watch::Receiver<owc_crawl::Signal>,
     fatal_tx: mpsc::UnboundedSender<String>,
-    logs: Logs,
     submission: CrawlSubmission,
-) where
-    L: Lookup + Send + Sync + 'static,
-    C: AddressCheck + Send + Sync + 'static,
-{
+) {
     let _active = ActiveCrawl::enter(active_crawls, &submission.pattern);
     let mut progress = Some(submission.progress);
     let mut done = Some(submission.done);
     let mut drop_subscriber = Some(submission.drop_subscriber);
     let signal = submission.signal;
     let crawl = crawl_shared(
-        &fetcher,
         &crawl_store,
-        &data,
         &submission.request,
         signal.subscribe(),
-        &logs,
         |capture| {
             let Some(sender) = progress.as_ref() else {
                 return;
@@ -433,10 +411,8 @@ async fn run_crawl_worker<L, C>(
         Ok(CrawlOutcome::Finished(report)) => {
             if let Some(done) = done {
                 let _ = done.send(Ok(CrawlReport {
-                    crawl: report.crawl,
                     captured: report.captured,
                     capped: report.ending == Ending::Capped,
-                    carried_on: report.carried_on,
                     pattern: submission.pattern,
                 }));
             }
@@ -464,14 +440,7 @@ async fn run_crawl_worker<L, C>(
                 }
                 let _ = fatal_tx.send(message);
             } else if let Some(done) = done {
-                let code = if error
-                    .get_ref()
-                    .is_some_and(|e| e.is::<owc_crawl::archival::ArchiveError>())
-                {
-                    ErrorCode::StorageFailed
-                } else {
-                    ErrorCode::Internal
-                };
+                let code = ErrorCode::Internal;
                 report_failure(
                     submission.wants,
                     submission.pattern,
@@ -577,24 +546,6 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
         owc_control::protocol::COMMAND_REPORTS => {
             let response = Response::reports(discovery.replication.network_view());
             let _ = write_bounded(&mut stream, &response, write_timeout).await;
-        }
-        owc_control::protocol::COMMAND_PARSED => {
-            let (mut reader, mut writer) = stream.split();
-            let lookup = async {
-                let response = match request.parsed {
-                    None => Response::error(ErrorCode::InvalidRequest, "missing parsed selection"),
-                    Some((selection, local)) => {
-                        match discovery.replication.parsed(selection, local).await {
-                            Ok(plan) => Response::parsed(plan),
-                            Err(error) => {
-                                Response::error(ErrorCode::InvalidRequest, error.to_string())
-                            }
-                        }
-                    }
-                };
-                write_bounded(&mut writer, &response, write_timeout).await
-            };
-            let _ = unless_hung_up(&mut reader, lookup).await;
         }
         owc_control::protocol::COMMAND_FLEET => {
             let (mut reader, mut writer) = stream.split();
@@ -710,7 +661,7 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
             let (drop_tx, mut drop_rx) = watch::channel(false);
             let drop_tx = Arc::new(drop_tx);
             let (signal, _) = watch::channel(owc_crawl::Signal::Running);
-            let wants = crawls.len() > 1 && discovery.follows_pieces();
+            let wants = crawls.len() > 1;
             for (pattern, crawl_request) in crawls {
                 let submitted = crawl_req_tx.send(CrawlSubmission {
                     pattern,
@@ -997,30 +948,8 @@ impl Framer {
 
 #[cfg(test)]
 mod tests {
-    use std::io;
-    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-    use std::time::Duration;
-
-    use owc_crawl::Pattern;
-    use owc_fetcher::{AddressCheck, Limits, Lookup, Pace};
 
     use super::*;
-
-    struct NoLookup;
-
-    impl Lookup for NoLookup {
-        async fn lookup(&self, _name: &str, _port: u16) -> io::Result<Vec<SocketAddr>> {
-            Ok(vec![SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 9)])
-        }
-    }
-
-    struct RefuseAll;
-
-    impl AddressCheck for RefuseAll {
-        fn allows(&self, _address: SocketAddr) -> bool {
-            false
-        }
-    }
 
     #[tokio::test]
     async fn a_query_is_dropped_when_its_client_hangs_up() {
@@ -1156,8 +1085,6 @@ mod tests {
                     pattern: "status.test".into(),
                     captured: 1,
                     capped: false,
-                    carried_on: false,
-                    crawl: String::new(),
                 }),
             )
             .await
@@ -1187,71 +1114,5 @@ mod tests {
             seen,
             [(5, "want for other.test: deadline has elapsed".into())]
         );
-    }
-
-    #[tokio::test]
-    async fn slow_subscriber_channel_overflow_drops_subscriber_and_finishes_crawl() {
-        let dir = tempfile::Builder::new()
-            .prefix("owc")
-            .tempdir_in("/tmp")
-            .unwrap();
-        crate::network::Network::new(None)
-            .unwrap()
-            .initialise(dir.path())
-            .unwrap();
-        let store = owc_store::Store::open(dir.path()).unwrap();
-        let program = ParseProgram::new("owc", Default::default());
-        let crawl_store = Arc::new(CrawlStore::new(store, program, Readers::new()));
-        let fetcher = Arc::new(Fetcher::with(
-            NoLookup,
-            RefuseAll,
-            Limits::default(),
-            Pace {
-                interval: Duration::from_millis(1),
-                longest_wait: Duration::from_secs(1),
-            },
-        ));
-        let active_crawls = ActiveCrawls::default();
-        let (_cancel_tx, cancel_rx) = watch::channel(owc_crawl::Signal::Running);
-        let (fatal_tx, mut fatal_rx) = mpsc::unbounded_channel();
-        let (progress_tx, mut progress_rx) = mpsc::channel(1);
-        let (done_tx, mut done_rx) = mpsc::unbounded_channel();
-        let (drop_tx, drop_rx) = watch::channel(false);
-        let request = CrawlRequest {
-            pattern: Pattern::parse("http://example.test/a/*").unwrap(),
-            from: None,
-            limit: 5,
-        };
-
-        run_crawl_worker(
-            fetcher,
-            Arc::clone(&crawl_store),
-            Arc::new(dir.path().to_path_buf()),
-            Arc::clone(&active_crawls),
-            cancel_rx,
-            fatal_tx,
-            Logs::default(),
-            CrawlSubmission {
-                pattern: "http://example.test/a/*".to_owned(),
-                request,
-                wants: false,
-                progress: progress_tx,
-                done: done_tx,
-                drop_subscriber: Arc::new(drop_tx),
-                signal: watch::channel(owc_crawl::Signal::Running).0,
-            },
-        )
-        .await;
-
-        assert_eq!(active_crawls.lock().unwrap().len() as u32, 0);
-        assert!(fatal_rx.try_recv().is_err());
-        assert!(progress_rx.recv().await.is_some());
-        assert!(progress_rx.recv().await.is_none());
-        assert!(done_rx.recv().await.is_none());
-        assert!(*drop_rx.borrow());
-
-        let files = owc_crawl::file::CrawlFile::all(dir.path()).unwrap();
-        assert_eq!(files.len(), 1);
-        assert_eq!(files[0].state, owc_crawl::file::State::Finished);
     }
 }

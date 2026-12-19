@@ -23,7 +23,7 @@ pub use writer::ArchivePolicy;
 
 pub use archive::{Bodies, MAX_CAPTURE, Records, read_warc, scan_warc, signed_capture};
 pub use documents::{DocumentBatches, read_document_batches};
-pub use parsed::{Key as ParsedKey, ParsedRange, Published, parsed_source, sealed};
+pub use parsed::{Key as ParsedKey, ParsedRange, Published, parsed_source};
 pub use part::Part;
 pub use readers::{FilePin, Pause, ReaderGuard, Readers};
 pub use record::{CaptureRecord, header};
@@ -32,9 +32,7 @@ pub use rows_folder::{
     first_header, read_rows_batches, readable,
 };
 pub use segment::{Archive, hex};
-pub use snapshot::{
-    DocumentsOf, PartFiles, ReadView, parsed_outcomes, published_part, snapshot, snapshot_part,
-};
+pub use snapshot::{DocumentsOf, PartFiles, ReadView, published_part, snapshot, snapshot_part};
 pub use store::{
     Kept, PartCheck, PartSnapshot, PreparedRows, RowPlan, Store, Stored, discovery_parts,
     index_input_bytes,

@@ -32,7 +32,7 @@ pub struct Usage {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, Serialize)]
-pub struct ContributionReport {
+pub struct PeerReport {
     #[n(0)]
     pub peer_id: String,
     #[n(1)]
@@ -57,7 +57,7 @@ pub struct NetworkView {
     #[n(2)]
     pub catching_up: bool,
     #[n(3)]
-    pub reports: Vec<ContributionReport>,
+    pub reports: Vec<PeerReport>,
     #[n(4)]
     #[serde(skip)]
     pub last_board_match: Option<u64>,

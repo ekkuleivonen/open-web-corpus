@@ -22,7 +22,6 @@ class RankedWorld(WorldTest):
         for peer in self.world.peers:
             container = self.world.container(peer)
             ids[peer] = json.loads(run('docker', 'exec', container, 'cat', f'{self.root}/network.json'))['peer']
-            run('docker', 'exec', container, 'touch', f'{self.root}/ranking')
         return ids
 
     def predict(self, sites, age=8, stay_up=None):

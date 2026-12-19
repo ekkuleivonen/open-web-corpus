@@ -41,18 +41,15 @@ pub struct Stored {
 
 #[derive(Clone, Debug)]
 pub struct PartSnapshot {
-    sources: Vec<(Part, Vec<Archive>)>,
-    fetcher: Option<EndpointId>,
+    part: Part,
+    archives: Vec<Archive>,
 }
 
 impl PartSnapshot {
     fn open(dir: &Path, part: &Part) -> io::Result<Self> {
         Ok(Self {
-            sources: vec![(
-                part.clone(),
-                archives_in(&dir.join("parts").join(part.dir()))?,
-            )],
-            fetcher: None,
+            part: part.clone(),
+            archives: archives_in(&dir.join("parts").join(part.dir()))?,
         })
     }
 
@@ -60,16 +57,12 @@ impl PartSnapshot {
         &self,
         peer: EndpointId,
         id: [u8; 32],
-        received: bool,
         mut observe: impl FnMut(&[u8; 32]),
     ) -> io::Result<(Option<Kept>, Option<i64>)> {
         let mut found = None;
         let mut newest = None;
         self.each_stored(Bodies::Only(id), |stored| {
             observe(&stored.capture_id);
-            if received && !stored.archived {
-                return Err(corrupt("received capture has no archive".into()));
-            }
             if stored.capture_id == id && *stored.record.peer == *peer.as_bytes() {
                 found = Some(Kept {
                     capture_id: id,
@@ -98,35 +91,27 @@ impl PartSnapshot {
         mut take: impl FnMut(Stored) -> io::Result<()>,
     ) -> io::Result<u64> {
         let mut count = 0;
-        let mut captures = HashSet::new();
-        for (part, archives) in &self.sources {
-            let mut seen = HashSet::new();
-            let mut sequence = 0;
-            for archive in archives {
-                let mut records = Records::open(part, archive, bodies)?;
-                while let Some(stored) = records.read()? {
-                    sequence += 1;
-                    if stored.sequence != sequence {
-                        return Err(corrupt(format!(
-                            "{part} holds capture {} where {sequence} belongs",
-                            stored.sequence
-                        )));
-                    }
-                    if !seen.insert(stored.capture_id) {
-                        return Err(corrupt(format!(
-                            "{part} holds capture {} twice",
-                            hex(&stored.capture_id)
-                        )));
-                    }
-                    if self.fetcher.is_some_and(|peer| {
-                        *stored.record.peer != *peer.as_bytes()
-                            || !captures.insert(stored.capture_id)
-                    }) {
-                        continue;
-                    }
-                    count += 1;
-                    take(stored)?;
+        let part = &self.part;
+        let mut seen = HashSet::new();
+        let mut sequence = 0;
+        for archive in &self.archives {
+            let mut records = Records::open(part, archive, bodies)?;
+            while let Some(stored) = records.read()? {
+                sequence += 1;
+                if stored.sequence != sequence {
+                    return Err(corrupt(format!(
+                        "{part} holds capture {} where {sequence} belongs",
+                        stored.sequence
+                    )));
                 }
+                if !seen.insert(stored.capture_id) {
+                    return Err(corrupt(format!(
+                        "{part} holds capture {} twice",
+                        hex(&stored.capture_id)
+                    )));
+                }
+                count += 1;
+                take(stored)?;
             }
         }
         Ok(count)
@@ -174,7 +159,7 @@ impl<'a> RowPlan<'a> {
             let snapshot = PartSnapshot::open(&self.dir, &self.part)?;
             let mut filter = Sbbf::new_with_num_of_bytes(256 << 10);
             (existing, self.newest) =
-                snapshot.find(peer, signed.id(), false, |id| filter.insert(id.as_slice()))?;
+                snapshot.find(peer, signed.id(), |id| filter.insert(id.as_slice()))?;
             scanned = Some(filter);
         }
         let text = if existing.is_none() && signed.reference(&self.part, self.peer).is_none() {
@@ -229,7 +214,7 @@ pub struct Store {
     policy: ArchivePolicy,
     writers: BTreeMap<u64, Writer>,
     pieces: BTreeMap<String, u64>,
-    deadline: Option<(bool, ArchiveDeadline)>,
+    deadline: Option<ArchiveDeadline>,
     changed: Option<Sender<()>>,
     publications: Option<Arc<crate::Readers>>,
     parts: BTreeMap<Part, PartState>,
@@ -251,13 +236,6 @@ pub(crate) fn corrupt(what: String) -> io::Error {
 
 const RECEIVED: &str = "received";
 
-fn progress(crawl: &str) -> Part {
-    Part {
-        site: String::new(),
-        prefix: format!("crawl-{crawl}"),
-    }
-}
-
 pub(crate) fn received(site: &str) -> Part {
     Part {
         site: site.into(),
@@ -265,16 +243,8 @@ pub(crate) fn received(site: &str) -> Part {
     }
 }
 
-fn recovery_id(part: &Part) -> Option<&str> {
-    if part.site.is_empty() {
-        part.prefix.strip_prefix("crawl-")
-    } else {
-        None
-    }
-}
-
 fn sql_input(part: &Part) -> bool {
-    part.prefix != RECEIVED && recovery_id(part).is_none()
+    part.prefix != RECEIVED
 }
 
 fn parsed(part: &Part) -> bool {
@@ -452,20 +422,16 @@ impl Store {
 
     pub fn on_deadline(
         &mut self,
-        include_followed: bool,
         tell: impl Fn(Option<SystemTime>, u64, Option<&str>) + Send + 'static,
     ) {
-        self.deadline = Some((include_followed, Box::new(tell)));
+        self.deadline = Some(Box::new(tell));
         self.notify_deadline(None);
     }
 
     fn notify_deadline(&self, sealed: Option<&str>) {
-        if let Some((include_followed, tell)) = &self.deadline {
+        if let Some(tell) = &self.deadline {
             tell(
-                self.writers
-                    .values()
-                    .find(|w| *include_followed || !w.following())
-                    .map(|w| w.deadline),
+                self.writers.values().next().map(|w| w.deadline),
                 self.writers.len() as u64,
                 sealed,
             );
@@ -721,48 +687,6 @@ impl Store {
         self.commit_rows(self.plan_rows(part, signed).prepare()?)
     }
 
-    fn replay(&mut self, part: &Part, signed: &SignedCapture) -> io::Result<Option<Kept>> {
-        if self.parts.get(part).is_none_or(|state| {
-            state
-                .newest
-                .is_some_and(|time| signed.record.observed_at > time)
-        }) {
-            return Ok(None);
-        }
-        let peer = EndpointId::from_bytes(&signed.record.peer).map_err(io::Error::other)?;
-        self.find(part, peer, signed.id())
-    }
-
-    fn find(&mut self, part: &Part, peer: EndpointId, id: [u8; 32]) -> io::Result<Option<Kept>> {
-        if self.broken {
-            return Err(io::Error::other("the store must be opened again"));
-        }
-        if !self.parts.contains_key(part) {
-            return Ok(None);
-        }
-        let (found, newest) = self
-            .part_snapshot_existing(part)?
-            .find(peer, id, true, |_| {})?;
-        self.parts.get_mut(part).unwrap().newest = newest;
-        Ok(found)
-    }
-
-    pub fn has_original(&mut self, part: &Part, id: [u8; 32]) -> io::Result<bool> {
-        Ok(self.find(part, self.peer(), id)?.is_some())
-    }
-
-    pub fn has_received(&mut self, site: &str, peer: EndpointId, id: [u8; 32]) -> io::Result<bool> {
-        Ok(self.find(&received(site), peer, id)?.is_some())
-    }
-
-    pub fn receive(&mut self, site: &str, signed: &SignedCapture) -> io::Result<u64> {
-        let part = received(site);
-        if self.replay(&part, signed)?.is_some() {
-            return Ok(0);
-        }
-        Ok(self.archive(&part, signed)?.warc_bytes)
-    }
-
     fn commit(
         &mut self,
         part: &Part,
@@ -1013,12 +937,6 @@ impl Store {
             }
         }
         self.unconfirmed = false;
-        if confirm
-            && parsed(part)
-            && let Some(readers) = &self.publications
-        {
-            readers.changed(part);
-        }
         if confirm && parsed(part) {
             self.tell();
         }
@@ -1292,9 +1210,6 @@ impl Store {
         self.parts.remove(&part);
         self.broken_rows.remove(&part);
         self.replay_filter = None;
-        if let Some(readers) = &self.publications {
-            readers.changed(&part);
-        }
         Ok(confirmed.iter().map(|f| f.end).sum())
     }
 
@@ -1377,60 +1292,6 @@ impl Store {
 
     fn part_snapshot_existing(&self, part: &Part) -> io::Result<PartSnapshot> {
         PartSnapshot::open(&self.dir, part)
-    }
-
-    pub fn crawl_snapshot(&self, part: &Part, crawl: &str) -> io::Result<PartSnapshot> {
-        let mut sources = Vec::new();
-        let progress = progress(crawl);
-        let suffix = format!(".{}", part.site);
-        for source in self.parts.keys().filter(|p| {
-            **p == progress
-                || ((p.prefix == part.prefix || p.prefix == RECEIVED)
-                    && (p.site == part.site || p.site.ends_with(&suffix)))
-        }) {
-            if let Some(snapshot) = self.part_snapshot(source)? {
-                sources.extend(snapshot.sources);
-            }
-        }
-        Ok(PartSnapshot {
-            sources,
-            fetcher: Some(self.peer()),
-        })
-    }
-
-    pub fn retain_progress(&mut self, keep: impl Fn(&str) -> bool) -> io::Result<()> {
-        let retired: Vec<_> = self
-            .parts
-            .keys()
-            .filter_map(recovery_id)
-            .filter(|id| !keep(id))
-            .map(str::to_owned)
-            .collect();
-        for id in retired {
-            self.clear_progress(&id)?;
-        }
-        Ok(())
-    }
-
-    pub fn clear_progress(&mut self, crawl: &str) -> io::Result<()> {
-        let part = progress(crawl);
-        if let Some(state) = self.parts.get(&part) {
-            if state.latest.is_some() {
-                return Err(corrupt(
-                    "refusing to remove an archive as crawl progress".into(),
-                ));
-            }
-            let dir = self.part_dir(&part);
-            let crawls = self.dir.join("crawls");
-            make_dirs(&crawls)?;
-            let retired = crawls
-                .join(dir.file_name().unwrap())
-                .with_extension("retired");
-            fs::rename(&dir, &retired)?;
-            self.parts.remove(&part);
-            fs::remove_dir_all(retired)?;
-        }
-        Ok(())
     }
 
     pub fn original(&mut self, part: &Part, signed: &mut SignedCapture) -> io::Result<Kept> {
@@ -1574,7 +1435,7 @@ fn a_full_disk_stops_recording_before_the_next_capture_is_confirmed() {
     let lost = fetcher
         .prepare(record(2), Some(b"lost"), Some(b"lost"))
         .unwrap();
-    let error = store.receive("example.com", &lost).unwrap_err();
+    let error = store.archive_group(&[lost]).unwrap_err();
     fs::rename(saved, path).unwrap();
     assert_eq!(error.kind(), io::ErrorKind::StorageFull);
     assert!(!store.unconfirmed());
@@ -1582,11 +1443,6 @@ fn a_full_disk_stops_recording_before_the_next_capture_is_confirmed() {
     drop(store);
     let mut store = Store::open(dir.path()).unwrap();
     assert_eq!(store.verify().unwrap(), 1);
-    assert!(
-        !store
-            .has_received("example.com", fetcher.peer(), lost.id())
-            .unwrap()
-    );
     assert_eq!(
         store.captures(&part).unwrap()[0].capture_id,
         first.capture_id

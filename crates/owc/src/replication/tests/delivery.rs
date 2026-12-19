@@ -1,28 +1,20 @@
+const TERMS: &str = "https://example.com/terms";
 use super::*;
 
 mod ends;
 mod pace;
-mod repair;
 use crate::discovery::Discovery;
 use crate::{parse_program, test_server};
-use capture::Live;
-use live::Choices;
-use owc_control::parsed::Selection;
-use owc_crawl::{CrawlOutcome, CrawlRequest, Pattern, archival::WriteResult, crawl_shared};
+use owc_crawl::{CrawlRequest, Pattern};
 use owc_logs::Logs;
 use owc_query::{QueryLimits, Value, ask};
-use owc_store::{CaptureRecord, Part, Readers, RowsBuilder, SignedCapture, Store, hex};
+use owc_store::{CaptureRecord, Part, Readers, RowsBuilder, SignedCapture, Store};
 use test_server::TestServer;
 
-fn settings(peer: &Replication, limits: &str) {
-    fs::write(peer.dir.join("contribution.json"), limits).unwrap();
-}
-
-fn set_contribution(peer: &Replication, id: EndpointId, role: &str, bytes: u64) {
+fn set_contribution(peer: &Replication, id: EndpointId, bytes: u64) {
     peer.neighbours.lock().unwrap().set_contribution(
         id,
         Contribution {
-            roles: vec![role.into()],
             disk_bytes: Some(bytes),
             ..Default::default()
         },
@@ -111,829 +103,6 @@ async fn query(peer: &Replication, writer: &CrawlStore, sql: &str) -> Vec<Vec<Va
 }
 
 #[tokio::test]
-async fn the_gzip_heading_is_live_before_sealing_here_or_at_the_history_writer() -> Result<()> {
-    terms(false, Stall::None).await?;
-    terms(true, Stall::None).await?;
-    terms(true, Stall::Lookup).await?;
-    terms(true, Stall::Writer).await
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Stall {
-    None,
-    Lookup,
-    Writer,
-}
-
-async fn terms(remote: bool, stall: Stall) -> Result<()> {
-    let server = TestServer::start().await;
-    let url = format!("http://size.test:{}/terms", server.main);
-    let network = Network::new(None).unwrap();
-    let lookup = MemoryLookup::new();
-    let dir = tempfile::tempdir()?;
-    let endpoint = Endpoint::builder(presets::Minimal).address_lookup(lookup.clone());
-    let b = Peer::new(&network, &lookup).await;
-    let c = Peer::new(&network, &lookup).await;
-    let discovery = Arc::new(
-        Discovery::with_builder(dir.path(), network, endpoint)
-            .await
-            .unwrap(),
-    );
-    let a = &discovery.replication;
-    let (fetcher, _a) = writer(a, Some(discovery.clone()))?;
-    let (history, _b) = writer(&b.service, None)?;
-    let archive = c.attach()?;
-    let part = Part::whole_site("size.test");
-    let (index, rows, originals) = if remote {
-        settings(a, r#"{"roles":["storage:index"]}"#);
-        settings(&c.service, r#"{"roles":["storage:archive"]}"#);
-        set_contribution(a, b.id(), INDEX, 1 << 30);
-        set_contribution(a, c.id(), ARCHIVE, 1 << 30);
-        let prior = prepare_capture(&history, &url, 1);
-        history.with_store(|s| s.keep_rows(&part, &prior))?;
-        ready(&b.service, 1).await?;
-        b.service
-            .publish_parsed(&mut parsed::Publications::default())
-            .await?;
-        (&b.service, &history, &archive)
-    } else {
-        (a, &fetcher, &fetcher)
-    };
-    let held = match stall {
-        Stall::Lookup => Some(index.reply_gate.lock().await),
-        Stall::Writer => Some(index.live_write.lock().await),
-        Stall::None => None,
-    };
-    let logs = Logs::open(dir.path());
-    let (_send, cancel) = tokio::sync::watch::channel(owc_crawl::Signal::Running);
-    let started = chrono::Utc::now();
-    let result = timeout(
-        Duration::from_secs(3),
-        crawl_shared(
-            &server.fetcher(),
-            &fetcher,
-            dir.path(),
-            &CrawlRequest {
-                pattern: Pattern::parse(&url)?,
-                from: None,
-                limit: 1,
-            },
-            cancel,
-            &logs,
-            |_| {},
-        ),
-    )
-    .await??;
-    let CrawlOutcome::Finished(report) = result else {
-        panic!("cancelled")
-    };
-    assert_eq!(report.captured, 1);
-
-    let original = originals
-        .with_store(|store| {
-            let part = store
-                .parts()
-                .into_iter()
-                .find(|p| p.prefix == "received")
-                .unwrap();
-            store.captures(&part)
-        })?
-        .remove(0);
-    let id = hex(&original.capture_id);
-    let log = || written(dir.path());
-    if stall != Stall::None {
-        timeout(Duration::from_secs(2), async {
-            if stall == Stall::Lookup {
-                index.reached_gate.notified().await;
-                assert!(a.attempts.lock().unwrap().is_empty());
-            } else {
-                while a.attempts.lock().unwrap().is_empty() {
-                    tokio::task::yield_now().await;
-                }
-            }
-            while !log().contains("\"confirmed\"") {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await?;
-        assert!(!log().contains("\"accepted\""));
-        assert!(headings(index, rows, &report.crawl).await.is_empty());
-    }
-    drop(held);
-    ready(index, if remote { 2 } else { 1 }).await?;
-    assert_eq!(
-        headings(index, rows, &report.crawl).await,
-        [vec![
-            Value::Text(id.clone()),
-            Value::Text(a.endpoint.id().to_string()),
-            Value::Text("Cancellation".into())
-        ]]
-    );
-    let queried = chrono::Utc::now() - started;
-    let mut jobs = std::mem::take(&mut *discovery.indexing.lock().unwrap());
-    jobs.join_next().await.unwrap()?;
-    logs.close();
-    assert!(log().contains("\"accepted\""));
-    assert_eq!(
-        originals.with_store(|s| s.pending(original.capture_id)),
-        Some(true)
-    );
-    let parsed = rows.with_store(|s| s.captures(&part))?.pop().unwrap();
-    assert_eq!(parsed.record, original.record);
-    assert_eq!(parsed.signature, original.signature);
-    assert_eq!(parsed.capture_id, original.capture_id);
-    assert_eq!(
-        original.document.as_deref(),
-        Some(b"<h2>Cancellation</h2>".as_slice())
-    );
-    assert_eq!(server.log().await.len(), 1);
-    if remote {
-        assert!(fetcher.with_store(|s| s.parts()).is_empty());
-        assert!(!dir.path().join("archive").exists());
-        assert!(!b.dir.path().join("archive").exists());
-        assert!(owc_store::snapshot(c.dir.path())?.is_empty());
-        assert!(!dir.path().join("index/parsed").exists());
-        assert_eq!(a.attempts.lock().unwrap().as_slice(), [b.id()]);
-    } else {
-        assert_eq!(
-            owc_store::index_input_bytes(dir.path())?,
-            40 + owc_store::fingerprint::INPUT_BYTES
-        );
-        assert_eq!(fetcher.with_store(|s| s.verify())?, 1);
-    }
-    let log = log();
-    let line = log
-        .lines()
-        .find(|line| line.contains("\"confirmed\""))
-        .unwrap();
-    let event: serde_json::Value = serde_json::from_str(line)?;
-    let confirmed =
-        chrono::DateTime::parse_from_rfc3339(event["time"].as_str().unwrap())?.to_utc() - started;
-    let (confirmed, queried) = (confirmed.to_std()?, queried.to_std()?);
-    let payloads = a.payloads.lock().unwrap();
-    let bytes = if remote {
-        let size = original.record.encode().len() + 64 + 40;
-        assert_eq!(payloads.as_slice(), [(c.id(), size), (b.id(), size)]);
-        size
-    } else {
-        assert!(payloads.is_empty());
-        0
-    };
-    let metadata: usize = a.traffic.lock().unwrap().iter().map(|(_, n)| n).sum();
-    println!(
-        "/terms remote={remote}, stalled={stall:?}: {bytes} signed bytes per destination, {metadata} discovery bytes, archive confirmed by {confirmed:?}, SQL answered by {queried:?}"
-    );
-    Ok(())
-}
-
-const TERMS: &str = "https://example.com/terms";
-
-pub(super) async fn submit(
-    a: &Peer,
-    choices: &Choices,
-    capture: &SignedCapture,
-) -> (Option<EndpointId>, WriteResult) {
-    let live = Live::new(capture);
-    let space = live
-        .space(capture.encoded().len(), capture.body().len())
-        .unwrap();
-    a.service
-        .index_capture(choices, capture, live, space, &Logs::default())
-        .await
-}
-
-fn attempts(peer: &Peer) -> Vec<EndpointId> {
-    std::mem::take(&mut *peer.service.attempts.lock().unwrap())
-}
-
-#[tokio::test]
-async fn a_second_crawl_can_look_up_a_writer_while_the_first_creates_the_directory() -> Result<()> {
-    let peer = Peer::new(&Network::new(None).unwrap(), &MemoryLookup::new()).await;
-    let (store, _rows) = writer(&peer.service, None)?;
-    let first = prepare_capture(&store, TERMS, 1);
-    let second = prepare_capture(&store, "https://example.org/news", 2);
-    let path = peer.dir.path().join(parsed::DATABASE);
-    fs::create_dir_all(path.parent().unwrap())?;
-    let opening = peer.service.database.lock().await;
-    let _db = rusqlite::Connection::open(path)?;
-    let assign = peer.service.parsed_request(
-        peer.id(),
-        parsed::Operation::Assign(owc_parse::PARSER_VERSION, Hash::new(first.encoded())),
-    );
-    let choices = Choices::default();
-    let (assigned, delivered, ()) = tokio::join!(
-        biased;
-        assign,
-        submit(&peer, &choices, &second),
-        async { drop(opening) },
-    );
-    assert!(matches!(assigned?, Reply::Published));
-    assert_eq!(delivered, (Some(peer.id()), WriteResult::Confirmed));
-    Ok(())
-}
-
-#[tokio::test]
-async fn at_most_three_writers_and_no_fallback_on_an_uncertain_reply() -> Result<()> {
-    let network = Network::new(None).unwrap();
-    let lookup = MemoryLookup::new();
-    let a = Peer::new(&network, &lookup).await;
-    let index = Peer::new(&network, &lookup).await;
-    let b = Peer::new(&network, &lookup).await;
-    let c = Peer::new(&network, &lookup).await;
-    let d = Peer::new(&network, &lookup).await;
-    let offline = SecretKey::generate().public();
-    let (fetcher, _a) = writer(&a.service, None)?;
-    let _b = b.attach()?;
-    let (rows, _c) = writer(&c.service, None)?;
-    let spare = d.attach()?;
-    settings(&a.service, r#"{"roles":["storage:archive"]}"#);
-    a.service
-        .routes([(index.id(), index.service.endpoint.addr())].into())?;
-    for (i, id) in [offline, b.id(), c.id(), d.id()].into_iter().enumerate() {
-        set_contribution(&a.service, id, INDEX, (4 - i as u64) << 20);
-    }
-    settings(&b.service, r#"{"disk_bytes":0}"#);
-    let first = prepare_capture(&fetcher, TERMS, 1);
-    let public_id = parsed::Operation::Assign(owc_parse::PARSER_VERSION, first.id().into());
-    index.service.parsed_request(d.id(), public_id).await?;
-    let choices = Choices::default();
-    let confirmed = (Some(c.id()), WriteResult::Confirmed);
-    assert_eq!(submit(&a, &choices, &first).await, confirmed);
-    assert_eq!(attempts(&a), [offline, b.id(), c.id()]);
-    let next = prepare_capture(&fetcher, TERMS, 2);
-    c.service.lose_acceptance.store(true, Ordering::Relaxed);
-    assert_eq!(
-        submit(&a, &choices, &next).await,
-        (Some(c.id()), WriteResult::Unconfirmed)
-    );
-    assert_eq!(attempts(&a), [c.id()]);
-    let used = c.service.used();
-    drop(_c);
-    drop(rows);
-    let c = c.restart(&network, &lookup).await;
-    assert!(used > 0);
-    assert_eq!(c.service.used(), used);
-    let (rows, _c) = writer(&c.service, None)?;
-    assert_eq!(submit(&a, &choices, &next).await, confirmed);
-    assert_eq!(attempts(&a), [c.id()]);
-    assert_eq!(c.service.used(), used);
-    let third = prepare_capture(&fetcher, TERMS, 3);
-    assert_eq!(submit(&a, &choices, &third).await, confirmed);
-    assert_eq!(attempts(&a), [c.id()]);
-    ready(&c.service, 3).await?;
-    let answer = headings(&c.service, &rows, "terms").await;
-    assert_eq!(answer.len(), 3);
-    assert_eq!(answer[0][0], Value::Text(hex(&first.id())));
-    assert_eq!(answer[1][0], Value::Text(hex(&next.id())));
-    assert_eq!(answer[2][0], Value::Text(hex(&third.id())));
-    let full = Peer::new(&network, &lookup).await;
-    let _full = full.attach()?;
-    set_contribution(&a.service, offline, INDEX, 0);
-    set_contribution(&a.service, full.id(), INDEX, 4 << 20);
-    settings(&full.service, r#"{"memory_bytes":0}"#);
-    settings(&c.service, r#"{"roles":[]}"#);
-    let result = submit(&a, &choices, &prepare_capture(&fetcher, TERMS, 4)).await;
-    assert!(matches!(result.1, WriteResult::Failed(_)));
-    assert_eq!(attempts(&a), [c.id(), full.id(), b.id()]);
-    assert!(spare.with_store(|s| s.parts()).is_empty());
-    assert_eq!(headings(&c.service, &rows, "terms").await, answer);
-    Ok(())
-}
-
-#[tokio::test]
-async fn live_input_needs_membership_verified_bytes_the_right_version_and_current_capacity()
--> Result<()> {
-    let network = Network::new(None).unwrap();
-    let lookup = MemoryLookup::new();
-    let a = Peer::new(&network, &lookup).await;
-    let b = Peer::new(&network, &lookup).await;
-    let other = Peer::new(&Network::new(None).unwrap(), &lookup).await;
-    let (fetcher, _builder) = writer(&a.service, None)?;
-    let rows = b.attach()?;
-    let capture = prepare_capture(&fetcher, TERMS, 1);
-    let job = Live::new(&capture).with_indexes(&[b.service.endpoint.addr()]);
-    let space = job.space(capture.encoded().len(), capture.body().len())?;
-    let (_permit, local, reservation) = a.service.admit(INDEX, space).await.unwrap();
-    settings(&a.service, r#"{"roles":[]}"#);
-    assert!(matches!(
-        live::accept(
-            &a.service.dir,
-            &local,
-            "example.com",
-            &capture,
-            reservation,
-            None
-        )?,
-        Reply::Refused
-    ));
-    assert!(local.with_store(|s| s.parts()).is_empty());
-    assert_eq!(a.service.used(), 0);
-    let request = |job| Session::LiveV2(capture.encoded().len(), capture.body().len(), job);
-    assert!(
-        other
-            .service
-            .exchange(b.id().into(), request(job))
-            .await
-            .is_err()
-    );
-    assert!(matches!(
-        a.service
-            .exchange(
-                b.id().into(),
-                request(Live {
-                    parser: job.parser + 1,
-                    ..job
-                })
-            )
-            .await?,
-        Reply::Refused
-    ));
-    let forwarder = Peer::new(&network, &lookup).await;
-    let forward =
-        |signer| Session::ForwardV1(capture.encoded().len(), capture.body().len(), job, signer);
-    assert!(
-        other
-            .service
-            .exchange(b.id().into(), forward(a.id()))
-            .await
-            .is_err()
-    );
-    for change in [
-        "id",
-        "length",
-        "body",
-        "wrong fetcher",
-        "wrong signer",
-        "forwarded body",
-        "space",
-    ] {
-        let mut declared = job;
-        if change == "id" {
-            declared.id[0] ^= 1;
-        } else if change == "length" {
-            declared.document -= 1;
-        }
-        let (sender, header) = match change {
-            "wrong fetcher" => (&forwarder, request(declared)),
-            "wrong signer" => (&forwarder, forward(b.id())),
-            "forwarded body" => (&forwarder, forward(a.id())),
-            _ => (&a, request(declared)),
-        };
-        let (conn, mut ready) = sender.service.begin(b.id().into(), &header).await?;
-        assert!(matches!(
-            serde_json::from_slice(&ready.read_to_end(256).await?)?,
-            Reply::Ready
-        ));
-        let mut body = capture.body().to_vec();
-        if change.ends_with("body") {
-            body[0] ^= 1;
-        }
-        if change == "space" {
-            settings(&b.service, r#"{"disk_bytes":0}"#);
-        }
-        let (mut tx, mut rx) = conn.open_bi().await?;
-        tx.write_all(capture.signature()).await?;
-        tx.write_all(capture.encoded()).await?;
-        tx.write_all(&body).await?;
-        tx.finish()?;
-        assert!(matches!(
-            serde_json::from_slice(&rx.read_to_end(256).await?)?,
-            Reply::Refused
-        ));
-        assert!(rows.with_store(|s| s.parts()).is_empty());
-        assert_eq!(b.service.used(), 0);
-    }
-    settings(&b.service, "{}");
-    let (_stalled, mut ready) = forwarder
-        .service
-        .begin(b.id().into(), &forward(a.id()))
-        .await?;
-    assert!(matches!(
-        serde_json::from_slice(&ready.read_to_end(256).await?)?,
-        Reply::Ready
-    ));
-    assert!(b.service.live_write.try_lock().is_ok());
-    assert_eq!(
-        a.service
-            .deliver(
-                b.id().into(),
-                &capture,
-                Some(live::Delivery {
-                    job,
-                    source: live::Source::Fetcher(&Logs::default())
-                })
-            )
-            .await,
-        WriteResult::Confirmed
-    );
-    let plan = b.service.parsed(Selection::Url(TERMS.into()), true).await?;
-    assert!(plan.incomplete);
-    assert_eq!((plan.views[0].committed, plan.views[0].parsed), (1, 0));
-    assert!(plan.views[0].parts.is_empty());
-    Ok(())
-}
-
-#[tokio::test]
-async fn twenty_first_arrivals_share_a_writer_but_independent_histories_survive_a_split()
--> Result<()> {
-    let network = Network::new(None).unwrap();
-    let lookup = MemoryLookup::new();
-    let a = Peer::new(&network, &lookup).await;
-    let other = Peer::new(&network, &lookup).await;
-    let b = Peer::new(&network, &lookup).await;
-    let c = Peer::new(&network, &lookup).await;
-    let index = Peer::new(&network, &lookup).await;
-    let (fetcher, _a) = writer(&a.service, None)?;
-    let (second, _other) = writer(&other.service, None)?;
-    let (rows, builder) = writer(&b.service, None)?;
-    let (other_rows, _c) = writer(&c.service, None)?;
-    for peer in [&a, &other, &b, &c] {
-        peer.service
-            .routes([(index.id(), index.service.endpoint.addr())].into())?;
-    }
-    for peer in [&a, &other] {
-        settings(&peer.service, r#"{"roles":[]}"#);
-    }
-    set_contribution(&a.service, b.id(), INDEX, 2 << 20);
-    set_contribution(&a.service, c.id(), INDEX, 1 << 20);
-    set_contribution(&other.service, c.id(), INDEX, 1 << 20);
-    let choices = Choices::default();
-    let arrivals = (1..=20)
-        .map(|i| prepare_capture(&fetcher, &format!("{TERMS}/{i:02}"), i))
-        .collect::<Vec<_>>();
-    let results =
-        futures::future::join_all(arrivals.iter().map(|capture| submit(&a, &choices, capture)))
-            .await;
-    assert!(
-        results
-            .iter()
-            .all(|r| *r == (Some(b.id()), WriteResult::Confirmed)),
-        "{results:?}"
-    );
-    assert_eq!(a.service.traffic.lock().unwrap().len(), 2);
-    assert_eq!(b.service.traffic.lock().unwrap().len(), arrivals.len());
-    set_contribution(&a.service, c.id(), INDEX, 10 << 20);
-    let overlap = format!("{TERMS}/01");
-    assert_eq!(
-        submit(&a, &choices, &prepare_capture(&fetcher, &overlap, 21)).await,
-        (Some(b.id()), WriteResult::Confirmed)
-    );
-    assert_eq!(
-        submit(
-            &other,
-            &Choices::default(),
-            &prepare_capture(&second, &overlap, 22)
-        )
-        .await,
-        (Some(c.id()), WriteResult::Confirmed)
-    );
-    ready(&b.service, 21).await?;
-    ready(&c.service, 1).await?;
-    let publish = async |peer: &Peer| {
-        peer.service
-            .publish_parsed(&mut parsed::Publications::default())
-            .await
-    };
-    publish(&b).await?;
-    let heads = async || {
-        a.service
-            .writer_heads("example.com", a.service.roots(), true)
-            .await
-    };
-    let parent = heads().await?.writers(&a.service, &overlap).await?;
-    assert_eq!(parent.len(), 1);
-    drop(builder);
-    let split = RowsBuilder::start_with(
-        b.dir.path().into(),
-        parse_program::parse_program(Default::default()),
-        rows.readers().clone(),
-        owc_store::RowsPolicy {
-            split_bytes: 1,
-            ..Default::default()
-        },
-        |e| panic!("{e}"),
-    );
-    timeout(Duration::from_secs(15), async {
-        while !split.is_waiting() {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await?;
-    rows.with_store(|store| store.tell_when_changed(split.waker()));
-    publish(&b).await?;
-    let children = heads().await?;
-    let left = children.writers(&a.service, &overlap).await?;
-    let right = children.writers(&a.service, &format!("{TERMS}/20")).await?;
-    assert_ne!(left[0].0, parent[0].0);
-    assert_ne!(left[0].0, right[0].0);
-    publish(&c).await?;
-    let plan = a
-        .service
-        .parsed(Selection::Url(overlap.clone()), false)
-        .await?;
-    assert!(!plan.incomplete, "{plan:?}");
-    assert_eq!(plan.views.len(), 2);
-    assert_eq!(
-        plan.views
-            .iter()
-            .flat_map(|v| &v.parts)
-            .map(|p| p.captures)
-            .sum::<u64>(),
-        3
-    );
-    a.service.reliable.lock().unwrap().insert(c.id());
-    let left = prepare_capture(&fetcher, &overlap, 23);
-    let right = prepare_capture(&fetcher, &format!("{TERMS}/20"), 24);
-    let (one, two) = tokio::join!(submit(&a, &choices, &left), submit(&a, &choices, &right));
-    assert_eq!(one, (Some(c.id()), WriteResult::Confirmed));
-    assert_eq!(two, (Some(b.id()), WriteResult::Confirmed));
-    ready(&b.service, 22).await?;
-    ready(&c.service, 2).await?;
-    for (peer, store, expected) in [(&b, &rows, right.id()), (&c, &other_rows, left.id())] {
-        assert_eq!(
-            headings(&peer.service, store, "terms")
-                .await
-                .last()
-                .unwrap()[0],
-            Value::Text(hex(&expected))
-        );
-    }
-    Ok(())
-}
-
-#[tokio::test]
-async fn no_writer_a_full_queue_and_a_failed_lookup_leave_an_archived_capture_pending() -> Result<()>
-{
-    let server = TestServer::start().await;
-    let network = Network::new(None).unwrap();
-    let dir = tempfile::tempdir()?;
-    let endpoint = Endpoint::builder(presets::Minimal);
-    let discovery = Arc::new(
-        Discovery::with_builder(dir.path(), network, endpoint)
-            .await
-            .unwrap(),
-    );
-    let a = &discovery.replication;
-    let (fetcher, _builder) = writer(a, Some(discovery.clone()))?;
-    let logs = Logs::open(dir.path());
-    let (_send, cancel) = tokio::sync::watch::channel(owc_crawl::Signal::Running);
-    let request = CrawlRequest {
-        pattern: Pattern::parse(&format!("http://size.test:{}/terms", server.main))?,
-        from: None,
-        limit: 1,
-    };
-    let crawl = async || {
-        let outcome = crawl_shared(
-            &server.fetcher(),
-            &fetcher,
-            dir.path(),
-            &request,
-            cancel.clone(),
-            &logs,
-            |_| {},
-        )
-        .await?;
-        let CrawlOutcome::Finished(report) = outcome else {
-            panic!("cancelled")
-        };
-        assert_eq!(report.captured, 1);
-        let mut jobs = std::mem::take(&mut *discovery.indexing.lock().unwrap());
-        while let Some(job) = jobs.join_next().await {
-            job?;
-        }
-        Ok::<_, anyhow::Error>(report.crawl)
-    };
-    settings(a, r#"{"roles":["storage:archive"]}"#);
-    let no_writer = crawl().await?;
-    settings(a, "{}");
-    let space = a
-        .live_bytes
-        .try_acquire_many(a.live_bytes.available_permits() as u32)?;
-    let full = crawl().await?;
-    drop(space);
-    let missing = SecretKey::generate().public();
-    a.routes([(missing, missing.into())].into())?;
-    a.unreachable.lock().unwrap().insert(missing);
-    let unavailable = crawl().await?;
-    logs.close();
-    let log = written(dir.path());
-    for (id, reason) in [
-        (no_writer, "no willing index writer"),
-        (full, "live queue full"),
-        (unavailable, "incomplete or unverified parsed directory"),
-    ] {
-        assert!(
-            log.lines()
-                .any(|line| line.contains(&id) && line.contains("\"confirmed\""))
-        );
-        assert!(
-            log.lines().any(|line| line.contains(&id)
-                && line.contains("\"pending\"")
-                && line.contains(reason)),
-            "{log}"
-        );
-    }
-    assert!(a.attempts.lock().unwrap().is_empty());
-    assert!(owc_store::snapshot(dir.path())?.is_empty());
-    assert_eq!(fetcher.with_store(|store| store.verify())?, 3);
-    assert_eq!(server.log().await.len(), 3);
-    Ok(())
-}
-
-#[tokio::test]
-async fn one_refusal_does_not_displace_the_history_writer_for_the_rest_of_the_crawl() -> Result<()>
-{
-    let net = Network::new(None).unwrap();
-    let lookup = MemoryLookup::new();
-    let a = Peer::new(&net, &lookup).await;
-    let b = Peer::new(&net, &lookup).await;
-    let (fetcher, _a) = writer(&a.service, None)?;
-    let (history, _b) = writer(&b.service, None)?;
-    let prior = prepare_capture(&history, TERMS, 1);
-    history.with_store(|s| s.keep_rows(&Part::whole_site("example.com"), &prior))?;
-    ready(&b.service, 1).await?;
-    b.service
-        .publish_parsed(&mut parsed::Publications::default())
-        .await?;
-    set_contribution(&a.service, b.id(), INDEX, 1 << 30);
-    let choices = Choices::default();
-    settings(&b.service, r#"{"disk_bytes":0}"#);
-    assert_eq!(
-        submit(&a, &choices, &prepare_capture(&fetcher, TERMS, 2)).await,
-        (Some(a.id()), WriteResult::Confirmed)
-    );
-    assert_eq!(attempts(&a), [b.id(), a.id()]);
-    settings(&b.service, "{}");
-    assert_eq!(
-        submit(&a, &choices, &prepare_capture(&fetcher, TERMS, 3)).await,
-        (Some(b.id()), WriteResult::Confirmed)
-    );
-    assert_eq!(attempts(&a), [b.id()]);
-    Ok(())
-}
-
-#[tokio::test]
-async fn a_new_member_waiting_for_contributions_does_not_assume_a_missing_inviter_has_no_history()
--> Result<()> {
-    let net = Network::new(None).unwrap();
-    let lookup = MemoryLookup::new();
-    let b = Peer::new(&net, &lookup).await;
-    let joining = Network::join(&net.invite(&b.service.endpoint))
-        .unwrap()
-        .network;
-    let a = Peer::new(&joining, &lookup).await;
-    let (fetcher, _a) = writer(&a.service, None)?;
-    a.service.unreachable.lock().unwrap().insert(b.id());
-    let result = submit(
-        &a,
-        &Choices::default(),
-        &prepare_capture(&fetcher, TERMS, 1),
-    )
-    .await;
-    assert_eq!(
-        result,
-        (
-            None,
-            WriteResult::Failed("incomplete or unverified parsed directory")
-        )
-    );
-    assert!(attempts(&a).is_empty());
-    Ok(())
-}
-
-#[tokio::test]
-async fn stopping_after_the_writer_commits_reports_an_uncertain_receipt() -> Result<()> {
-    use owc_crawl::archival::Archival;
-    let net = Network::new(None).unwrap();
-    let lookup = MemoryLookup::new();
-    let b = Peer::new(&net, &lookup).await;
-    let rows = b.attach()?;
-    let endpoint = Endpoint::builder(presets::Minimal).address_lookup(lookup);
-    let dir = tempfile::tempdir()?;
-    let peer = Arc::new(
-        Discovery::with_builder(dir.path(), net, endpoint)
-            .await
-            .unwrap(),
-    );
-    let a = &peer.replication;
-    let (fetcher, _a) = writer(a, Some(peer.clone()))?;
-    settings(a, r#"{"roles":[]}"#);
-    set_contribution(a, b.id(), INDEX, 1 << 30);
-    let capture = prepare_capture(&fetcher, TERMS, 1);
-    let id = hex(&capture.id());
-    let logs = Logs::open(dir.path());
-    let _held = b.service.reply_gate.lock().await;
-    peer.clone().indexing().submit(capture, &logs);
-    timeout(Duration::from_secs(3), b.service.reached_gate.notified()).await?;
-    assert_eq!(
-        rows.with_store(|store| store.records(&Part::whole_site("example.com")))?
-            .len(),
-        1
-    );
-    peer.shutdown().await;
-    logs.close();
-    let log = written(dir.path());
-    assert!(
-        log.lines().any(|line| line.contains(&id)
-            && line.contains(&b.id().to_string())
-            && line.contains("unconfirmed")),
-        "{log}"
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn overlapping_publications_during_discovery_still_lead_to_one_verified_delivery()
--> Result<()> {
-    let net = Network::new(None).unwrap();
-    let lookup = MemoryLookup::new();
-    let fetch = Peer::new(&net, &lookup).await;
-    let holder = Peer::new(&net, &lookup).await;
-    let directory = Peer::new(&net, &lookup).await;
-    let (fetcher, _a) = writer(&fetch.service, None)?;
-    let (rows, _b) = writer(&holder.service, None)?;
-    for peer in [&fetch, &holder] {
-        peer.service
-            .routes([(directory.id(), directory.service.endpoint.addr())].into())?;
-    }
-    settings(&fetch.service, r#"{"roles":[]}"#);
-    set_contribution(&fetch.service, holder.id(), INDEX, 1 << 30);
-    let part = Part::whole_site("example.com");
-    let publish = async |n| {
-        let capture = prepare_capture(&fetcher, TERMS, n);
-        rows.with_store(|s| s.keep_rows(&part, &capture))?;
-        ready(&holder.service, n as u64).await?;
-        holder
-            .service
-            .publish_parsed(&mut parsed::Publications::default())
-            .await
-    };
-    publish(1).await?;
-    let db = rusqlite::Connection::open(directory.dir.path().join(parsed::DATABASE))?;
-    let old: Vec<u8> = db.query_row("SELECT data FROM entries WHERE level=0", [], |r| r.get(0))?;
-    let head = || {
-        db.query_row("SELECT data FROM entries WHERE level=-1", [], |r| {
-            r.get::<_, Vec<u8>>(0)
-        })
-    };
-    let previous = head()?;
-    let gate = directory.service.reply_gate.lock().await;
-    let choices = Choices::default();
-    let capture = prepare_capture(&fetcher, TERMS, 4);
-    let delivery = submit(&fetch, &choices, &capture);
-    tokio::pin!(delivery);
-    tokio::select! {
-        reached = timeout(Duration::from_secs(3), directory.service.reached_gate.notified()) => reached?,
-        result = &mut delivery => panic!("did not look up the head: {result:?}"),
-    }
-    publish(2).await?;
-    let current = head()?;
-    assert_eq!(
-        db.execute("UPDATE entries SET data=? WHERE level=-1", [previous])?,
-        1
-    );
-    drop(gate);
-    tokio::select! {
-        reached = timeout(Duration::from_secs(3), directory.service.reached_gate.notified()) => reached?,
-        result = &mut delivery => panic!("did not refresh the head: {result:?}"),
-    }
-    assert!(attempts(&fetch).is_empty());
-    assert_eq!(
-        db.execute("UPDATE entries SET data=? WHERE level=-1", [current])?,
-        1
-    );
-    tokio::select! {
-        reached = timeout(Duration::from_secs(3), directory.service.reached_gate.notified()) => reached?,
-        result = &mut delivery => panic!("did not wait for the new head: {result:?}"),
-    }
-    publish(3).await?;
-    assert!(attempts(&fetch).is_empty());
-    assert_eq!(
-        timeout(Duration::from_secs(5), delivery).await?,
-        (Some(holder.id()), WriteResult::Confirmed)
-    );
-    assert_eq!(attempts(&fetch), [holder.id()]);
-    let stored = rows.with_store(|s| s.records(&part))?;
-    assert_eq!(stored.len(), 4);
-    assert_eq!(stored[3].capture_id, capture.id());
-    assert_eq!(
-        db.execute("UPDATE entries SET data=? WHERE level=0", [old])?,
-        1
-    );
-    let failed = prepare_capture(&fetcher, TERMS, 5);
-    assert_eq!(
-        timeout(Duration::from_secs(5), submit(&fetch, &choices, &failed)).await?,
-        (
-            None,
-            WriteResult::Failed("parsed branch digest mismatch after fresh lookup")
-        )
-    );
-    assert!(attempts(&fetch).is_empty());
-    assert_eq!(rows.with_store(|s| s.records(&part))?.len(), 4);
-    Ok(())
-}
-
-#[tokio::test]
 async fn a_named_holder_catches_up_then_answers_before_the_next_seal() -> Result<()> {
     let network = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
@@ -944,7 +113,7 @@ async fn a_named_holder_catches_up_then_answers_before_the_next_seal() -> Result
     let b = with_board(b, &board, &network, &lookup).await?;
     let (source, _a_rows) = writer(&a.service, None)?;
     let (copy, _b_rows) = writer(&b.service, None)?;
-    let keep = a.service.keep.as_ref().unwrap();
+    let keep = &a.service.keep;
     let write = |at| {
         let capture = prepare_capture(&source, "https://example.com/terms", at);
         let peer = &a.service;
@@ -962,7 +131,7 @@ async fn a_named_holder_catches_up_then_answers_before_the_next_seal() -> Result
         source.with_store(|s| s.seal())?;
         write(2).await?;
         tokio::select! {
-            _ = b.service.run(Default::default) => unreachable!(),
+            _ = b.service.run() => unreachable!(),
             result = async {
                 ready(&b.service, 2).await?;
                 write(3).await?;
@@ -980,7 +149,7 @@ async fn a_named_holder_catches_up_then_answers_before_the_next_seal() -> Result
             } => result
         }
     };
-    tokio::select! { _ = a.service.run(Default::default) => unreachable!(), result=check => result }
+    tokio::select! { _ = a.service.run() => unreachable!(), result=check => result }
 }
 
 #[tokio::test]
@@ -995,7 +164,7 @@ async fn a_named_holder_must_confirm_every_file_before_the_writer_lets_go() -> R
     let store = a.attach()?;
     let _other = c.attach()?;
     let site = "example.com";
-    let keep = a.service.keep.as_ref().unwrap();
+    let keep = &a.service.keep;
     for n in 1..=2 {
         let capture = prepare_capture(&store, "https://example.com/terms", n);
         store.with_store(|s| s.archive_group(&[capture]))?;
@@ -1039,7 +208,7 @@ async fn the_first_holder_alone_may_write_even_when_it_sorts_last() -> Result<()
     let holders = [a.id(), b.id()];
     let b = with_board(b, &holders, &net, &lookup).await?;
     let store = b.attach()?;
-    let keep = b.service.keep.as_ref().unwrap();
+    let keep = &b.service.keep;
     assert_eq!(keep.keeper("example.com")?, a.id());
     let capture = prepare_capture(&store, TERMS, 1);
     assert!(keep.write(&b.service, &capture, 4096).await.is_err());
@@ -1063,8 +232,8 @@ async fn two_dispatchers_start_together_and_share_both_sealed_files() -> Result<
     let third = c.attach()?;
     let site = "example.com";
     let check = async {
-        let ka = a.service.keep.as_ref().unwrap();
-        let kb = b.service.keep.as_ref().unwrap();
+        let ka = &a.service.keep;
+        let kb = &b.service.keep;
         let one = prepare_capture(&first, "https://example.com/one", 1);
         let two = prepare_capture(&second, "https://example.com/two", 2);
         let (left, right) = tokio::join!(
@@ -1102,7 +271,7 @@ async fn two_dispatchers_start_together_and_share_both_sealed_files() -> Result<
         }
         Ok::<_, anyhow::Error>(())
     };
-    tokio::select! { _=a.service.run(Default::default)=>unreachable!(),_=b.service.run(Default::default)=>unreachable!(), result=check=>result }
+    tokio::select! { _=a.service.run()=>unreachable!(),_=b.service.run()=>unreachable!(), result=check=>result }
 }
 
 #[tokio::test]
@@ -1166,7 +335,7 @@ async fn recover_from_holder(running: bool) -> Result<()> {
         };
         tokio::select! {
             biased;
-            _ = b.service.keep.as_ref().unwrap().run(&b.service) => unreachable!(),
+            _ = b.service.keep.run(&b.service) => unreachable!(),
             result = check => return result,
         }
     }
@@ -1175,7 +344,7 @@ async fn recover_from_holder(running: bool) -> Result<()> {
     a.router.shutdown().await?;
     drop((a, source));
     assert!(late.with_store(|s| s.sealed_archives(site))?.is_empty());
-    tokio::select! { _=b.service.run(Default::default)=>unreachable!(), _=c.service.run(Default::default)=>unreachable!(), result=caught_up(late.clone())=>result }
+    tokio::select! { _=b.service.run()=>unreachable!(), _=c.service.run()=>unreachable!(), result=caught_up(late.clone())=>result }
 }
 
 #[tokio::test]
@@ -1242,7 +411,7 @@ async fn frontier_start(pattern: &str, from: bool) -> Result<Vec<(String, u16)>>
     };
     let (tx, _rx) = tokio::sync::mpsc::channel(4);
     tokio::select! {
-        _ = peer.service.run(Default::default) => unreachable!(),
+        _ = peer.service.run() => unreachable!(),
         result = timeout(Duration::from_secs(10), peer.service.register(&request, tx)) => assert_eq!(result??.captured, 3),
     }
     let pages = store.with_store(|s| s.captures(&Part::whole_site("small.co.uk")))?;
@@ -1287,6 +456,48 @@ async fn frontier_start_reads_the_front_page_without_keeping_it_or_spending_a_pl
 }
 
 #[tokio::test]
+async fn a_large_list_of_links_caps_discovery_without_losing_the_capture() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let server = TestServer::start().await;
+    let peer = Peer::new(&net, &lookup).await;
+    let id = peer.id();
+    let peer = with_board(peer, &[id], &net, &lookup).await?;
+    let (store, _rows) = writer(&peer.service, None)?;
+    peer.service
+        .enable_crawling(Arc::new(server.fetcher()), Default::default());
+    let root = format!("http://size.test:{}/", server.main);
+    let mut service = std::pin::pin!(peer.service.run());
+    for kind in ["count", "bytes"] {
+        let list = format!("{root}links/{kind}").parse::<url::Url>()?;
+        let request = CrawlRequest {
+            pattern: Pattern::parse(&format!("{root}*"))?,
+            from: Some(list.clone()),
+            limit: 5,
+        };
+        let (tx, mut rx) = tokio::sync::mpsc::channel(5);
+        let report = tokio::select! {
+            _ = &mut service => unreachable!(),
+            result = timeout(Duration::from_secs(30), peer.service.register(&request, tx)) => result??,
+        };
+        assert_eq!(
+            (report.captured, report.ending),
+            (5, owc_crawl::Ending::Capped)
+        );
+        let first = rx.recv().await.unwrap();
+        assert_eq!(first.address, list);
+        assert!(first.truncated, "{kind}");
+        let saved = store.with_store(|s| s.captures(&Part::whole_site("size.test")))?;
+        assert!(
+            saved
+                .iter()
+                .any(|page| page.capture_id == first.id.unwrap())
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn frontier_shares_a_site_between_wants_and_spaces_ten_fetchers() -> Result<()> {
     let mut net = Network::new(None).unwrap();
     net.protection.site_requests_per_second = 1.try_into()?;
@@ -1309,7 +520,7 @@ async fn frontier_shares_a_site_between_wants_and_spaces_ten_fetchers() -> Resul
         peer.service
             .enable_crawling(Arc::new(server.fetcher()), Default::default());
         if let Some(first) = peers.first() {
-            set_contribution(&first.service, peer.id(), "compute:crawl", 1 << 30);
+            set_contribution(&first.service, peer.id(), 1 << 30);
         }
         peers.push(peer);
     }
@@ -1318,7 +529,6 @@ async fn frontier_shares_a_site_between_wants_and_spaces_ten_fetchers() -> Resul
     let refused = protocol::FrontierRequest::Borrow(Box::new(owc_crawl::work::Job {
         address: url.parse()?,
         linked: url.parse()?,
-        pattern: String::new(),
         crawl: String::new(),
         follows: None,
         attempt: 1,
@@ -1372,7 +582,7 @@ async fn frontier_shares_a_site_between_wants_and_spaces_ten_fetchers() -> Resul
         }
         Ok::<_, anyhow::Error>(())
     };
-    tokio::select! {_=keeper.run(Default::default)=>unreachable!(),result=timeout(Duration::from_secs(20),work)=>result?}
+    tokio::select! {_=keeper.run()=>unreachable!(),result=timeout(Duration::from_secs(20),work)=>result?}
 }
 
 #[tokio::test]
@@ -1384,7 +594,6 @@ async fn frontier_hands_a_redirect_to_the_other_keeper_and_reports_an_unreachabl
     let mut peers = Vec::new();
     for i in [1, 2] {
         let dir = tempfile::tempdir()?;
-        fs::write(dir.path().join("ranking"), [])?;
         peers.push(Peer::open(&net, &lookup, dir, SecretKey::from_bytes(&[i; 32])).await);
     }
     let [a, b] = peers.as_slice() else {
@@ -1393,7 +602,7 @@ async fn frontier_hands_a_redirect_to_the_other_keeper_and_reports_an_unreachabl
     let mut board = offers(&[a.id(), b.id()]);
     board[0].weight = 1;
     for peer in [a, b] {
-        peer.service.keep.as_ref().unwrap().refresh(board.clone());
+        peer.service.keep.refresh(board.clone());
     }
     let (sa, _ra) = writer(&a.service, None)?;
     let (sb, _rb) = writer(&b.service, None)?;
@@ -1437,7 +646,7 @@ async fn frontier_hands_a_redirect_to_the_other_keeper_and_reports_an_unreachabl
         assert_eq!(server.log().await.len(), 4);
         Ok::<_, anyhow::Error>(())
     };
-    tokio::select! {_=a.service.run(Default::default)=>unreachable!(),_=b.service.run(Default::default)=>unreachable!(),result=timeout(Duration::from_secs(20),work)=>result?}
+    tokio::select! {_=a.service.run()=>unreachable!(),_=b.service.run()=>unreachable!(),result=timeout(Duration::from_secs(20),work)=>result?}
 }
 
 #[tokio::test]
@@ -1460,7 +669,7 @@ async fn a_recommendation_reaches_only_the_ranked_holder_missing_from_address_lo
     source.with_store(|s| s.seal())?;
     let offer = || protocol::FrontierRequest::Offer(site.into(), None);
     let service = &displaced.service;
-    set_contribution(service, neighbour.id(), ARCHIVE, 1 << 30);
+    set_contribution(service, neighbour.id(), 1 << 30);
     lookup.remove_endpoint_info(newcomer.id());
     assert!(
         service
@@ -1472,9 +681,9 @@ async fn a_recommendation_reaches_only_the_ranked_holder_missing_from_address_lo
     service.lookups.lock().unwrap().clear();
     neighbour
         .service
-        .ask(newcomer.service.endpoint.addr(), Request::Routes)
+        .ask(newcomer.service.endpoint.addr(), Request::CanAnswer(vec![]))
         .await?;
-    set_contribution(&neighbour.service, newcomer.id(), ARCHIVE, 1 << 30);
+    set_contribution(&neighbour.service, newcomer.id(), 1 << 30);
     let (conn, mut rx) = service
         .frontier_request(newcomer.id().into(), offer())
         .await?;
@@ -1524,7 +733,7 @@ async fn missed_seal(held: bool) -> Result<()> {
     source.with_store(|s| s.archive_group(&[capture]))?;
     source.with_store(|s| s.seal())?;
     let service = &sender.service;
-    set_contribution(service, neighbour.id(), ARCHIVE, 1 << 30);
+    set_contribution(service, neighbour.id(), 1 << 30);
     lookup.remove_endpoint_info(holder.id());
     let check = async {
         timeout(Duration::from_secs(10), async {
@@ -1551,7 +760,7 @@ async fn missed_seal(held: bool) -> Result<()> {
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert_eq!(source.with_store(|s| s.verify())?, 1);
         assert_eq!(target.with_store(|s| s.verify())?, 0);
-        set_contribution(service, holder.id(), ARCHIVE, 1 << 30);
+        set_contribution(service, holder.id(), 1 << 30);
         service.changed.notify_one();
         timeout(Duration::from_secs(10), async {
             while source.with_store(|s| s.has_site("example.com")) {
@@ -1562,34 +771,21 @@ async fn missed_seal(held: bool) -> Result<()> {
         assert_eq!(target.with_store(|s| s.verify())?, 1);
         Ok(())
     };
-    tokio::select! { _ = service.run(Default::default) => unreachable!(), result = check => result }
+    tokio::select! { _ = service.run() => unreachable!(), result = check => result }
 }
 
 #[tokio::test]
 async fn the_slow_round_spaces_open_files_even_after_a_long_pause() -> Result<()> {
-    quiet_open_files(true).await
-}
-
-#[tokio::test]
-async fn without_the_ranking_the_slow_round_never_offers_open_files() -> Result<()> {
-    quiet_open_files(false).await
-}
-
-async fn quiet_open_files(ranking: bool) -> Result<()> {
     let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
     let a = Peer::new(&net, &lookup).await;
     let b = Peer::new(&net, &lookup).await;
     let holders = [a.id(), b.id()];
-    let a = if ranking {
-        with_board(a, &holders, &net, &lookup).await?
-    } else {
-        a
-    };
+    let a = with_board(a, &holders, &net, &lookup).await?;
     let b = with_board(b, &holders, &net, &lookup).await?;
     let source = a.attach()?;
     let copy = b.attach()?;
-    let run = a.service.run(Default::default);
+    let run = a.service.run();
     tokio::pin!(run);
     assert!(futures::poll!(&mut run).is_pending());
     for i in 0..12 {
@@ -1601,11 +797,6 @@ async fn quiet_open_files(ranking: bool) -> Result<()> {
             tokio::time::pause();
             tokio::time::advance(Duration::from_secs(seconds)).await;
             tokio::time::resume();
-            if !ranking {
-                tokio::time::sleep(Duration::from_millis(200)).await;
-                assert!(copy.with_store(|s| s.parts().is_empty()));
-                return Ok(());
-            }
             timeout(Duration::from_secs(5), async {
                 while copy.with_store(|s| s.parts().len()) < count {
                     tokio::task::yield_now().await;
@@ -1644,7 +835,7 @@ async fn frontier_wants_share_one_session_while_another_keeper_is_silent() -> Re
     lookup.add_endpoint_info(EndpointAddr::new(silent).with_ip_addr(socket.local_addr()?));
     let mut board = offers(&[b.id(), silent]);
     board[0].weight = 1;
-    let keep = a.service.keep.as_ref().unwrap();
+    let keep = &a.service.keep;
     keep.refresh(board);
     let (tx, mut rx) = tokio::sync::mpsc::channel(32);
     let submit = |id, count| {
@@ -1701,7 +892,7 @@ async fn frontier_wants_share_one_session_while_another_keeper_is_silent() -> Re
         rx.close();
         Ok::<_, anyhow::Error>(())
     };
-    tokio::select! {_=b.service.run(Default::default)=>unreachable!(),result=work=>result}
+    tokio::select! {_=b.service.run()=>unreachable!(),result=work=>result}
 }
 
 #[tokio::test]
@@ -1747,7 +938,7 @@ async fn a_warm_connection_does_not_hide_an_unanswered_want_or_offer() -> Result
         assert_eq!(store.with_store(|s| s.verify())?, 1);
         Ok::<_, anyhow::Error>(())
     };
-    tokio::select! {_=a.service.run(Default::default)=>unreachable!(),result=timeout(Duration::from_secs(9),check)=>result?}
+    tokio::select! {_=a.service.run()=>unreachable!(),result=timeout(Duration::from_secs(9),check)=>result?}
 }
 
 #[tokio::test]
@@ -1778,7 +969,7 @@ async fn a_sealed_offer_can_arrive_before_the_replacement_holders_board() -> Res
             .is_err()
     );
     assert_eq!(replacement.with_store(|s| s.verify())?, 0);
-    b.service.keep.as_ref().unwrap().refresh(offers(&[b.id()]));
+    b.service.keep.refresh(offers(&[b.id()]));
     assert_eq!(timeout(protocol::HANDSHAKE, reply).await??, [1]);
     timeout(protocol::HANDSHAKE, async {
         while source.with_store(|s| s.has_site("example.com")) {

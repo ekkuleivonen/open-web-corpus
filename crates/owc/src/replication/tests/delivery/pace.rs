@@ -20,12 +20,10 @@ async fn arrivals(server: &TestServer, host: &str) -> Vec<i64> {
 
 #[tokio::test]
 async fn frontier_limits_bunched_arrivals_in_every_sliding_second() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    fs::write(dir.path().join("ranking"), [])?;
     let server = TestServer::start().await;
     let fetcher = server.fetcher();
     for n in [1u32, 10, 100] {
-        let keep = keep::Keep::read(dir.path())?.unwrap();
+        let keep = keep::Keep::new();
         let host = format!("{n}.test");
         let url = format!("http://{host}:{}/", server.main).parse()?;
         let sent = n + 2;
@@ -57,9 +55,7 @@ async fn frontier_limits_bunched_arrivals_in_every_sliding_second() -> Result<()
 
 #[tokio::test]
 async fn frontier_retry_after_delays_one_site_but_not_another() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    fs::write(dir.path().join("ranking"), [])?;
-    let keep = keep::Keep::read(dir.path())?.unwrap();
+    let keep = keep::Keep::new();
     let server = TestServer::start().await;
     let fetcher = server.fetcher();
     let request = |host: &'static str, path: &'static str| {
@@ -108,14 +104,14 @@ async fn a_new_dispatcher_can_lend_as_soon_as_the_board_changes() -> Result<()> 
         peer.service
             .enable_crawling(Arc::new(server.fetcher()), Default::default());
     }
-    set_contribution(&new.service, old.id(), "compute:crawl", 1 << 30);
+    set_contribution(&new.service, old.id(), 1 << 30);
     let request = CrawlRequest {
         pattern: Pattern::parse(&format!("http://status.test:{}/", server.main))?,
         from: None,
         limit: 1,
     };
     let (tx, _rx) = tokio::sync::mpsc::channel(1);
-    let keep = new.service.keep.as_ref().unwrap();
+    let keep = &new.service.keep;
     assert_eq!(keep.keeper("status.test")?, old.id());
     keep.refresh(offers(&[new.id()]));
     tokio::select! {

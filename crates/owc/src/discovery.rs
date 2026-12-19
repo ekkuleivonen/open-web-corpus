@@ -1,10 +1,10 @@
 mod contacts;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures::StreamExt;
@@ -120,7 +120,7 @@ impl Neighbours {
             .chain(self.recommended.values().map(|c| c.addr.clone()))
     }
 
-    pub(crate) fn candidates(&mut self, role: &str) -> impl Iterator<Item = Candidate> {
+    pub(crate) fn candidates(&mut self) -> impl Iterator<Item = Candidate> {
         self.expire(Instant::now());
         self.direct
             .iter()
@@ -133,15 +133,9 @@ impl Neighbours {
                 })
             })
             .chain(self.recommended.values().cloned())
-            .filter(move |c| c.contribution.roles.iter().any(|s| s == role))
     }
 
-    pub(crate) fn unheard(&self) -> impl Iterator<Item = EndpointId> + '_ {
-        self.direct
-            .iter()
-            .filter_map(|(id, contribution)| contribution.is_none().then_some(*id))
-    }
-
+    #[cfg(test)]
     pub(crate) fn contributions(&mut self) -> BTreeMap<EndpointId, Contribution> {
         self.expire(Instant::now());
         self.direct
@@ -154,7 +148,6 @@ impl Neighbours {
 pub(crate) struct Discovery {
     network: Network,
     pub replication: Arc<Replication>,
-    pub(crate) indexing: Mutex<tokio::task::JoinSet<()>>,
     router: Router,
     gossip: Gossip,
     contacts: Arc<tokio::sync::Mutex<Contacts>>,
@@ -267,7 +260,7 @@ impl Discovery {
         admission.attach(&replication);
         let limits = Limits::read(dir);
         if let Err(error) = &limits {
-            eprintln!("owc: {error}; no roles enabled");
+            eprintln!("owc: {error}; no contribution available");
         }
         let own = replication.local_contribution(
             &limits.clone().map(|l| l.after_storing(replication.used())),
@@ -287,7 +280,6 @@ impl Discovery {
         Ok(Self {
             network,
             replication,
-            indexing: Mutex::default(),
             router,
             gossip,
             contacts: Arc::new(tokio::sync::Mutex::new(contacts)),
@@ -320,8 +312,6 @@ impl Discovery {
             network_id: self.network.id(),
             name: self.network.name.clone(),
             contribution: self.contribution(),
-            archives: self.replication.status(Instant::now()),
-            parsed: self.replication.parsed_status(Instant::now()),
             sql: Some(self.replication.sql_status()),
             neighbours: self.neighbours().current(Instant::now()),
         }
@@ -329,27 +319,12 @@ impl Discovery {
 
     pub async fn shutdown(&self) {
         self.replication.live_bytes.close();
-        let mut jobs = std::mem::take(&mut *self.indexing.lock().unwrap());
-        let _ = tokio::time::timeout(Duration::from_secs(1), async {
-            while jobs.join_next().await.is_some() {}
-        })
-        .await;
-        jobs.shutdown().await;
         let _ = self.router.shutdown().await;
         self.save_contacts(self.replication.dir(), Vec::new()).await;
     }
 
     fn neighbours(&self) -> std::sync::MutexGuard<'_, Neighbours> {
         self.replication.neighbours.lock().unwrap()
-    }
-
-    pub(crate) fn neighbour(&self, skip: &BTreeSet<EndpointId>) -> Option<EndpointId> {
-        self.neighbours()
-            .direct
-            .iter()
-            .filter(|(id, _)| !skip.contains(*id))
-            .max_by_key(|(_, contribution)| contribution.as_ref().map(|(seen, _)| *seen))
-            .map(|(id, _)| *id)
     }
 
     pub(crate) fn contribution(&self) -> Contribution {
@@ -366,13 +341,7 @@ impl Discovery {
     }
 
     pub async fn replicate(&self) {
-        self.replication
-            .run(|| {
-                let mut contributions = self.neighbours().contributions();
-                contributions.insert(self.router.endpoint().id(), self.contribution());
-                contributions
-            })
-            .await;
+        self.replication.run().await;
     }
 
     async fn refresh_contacts(&self, dir: &Path) {
@@ -535,7 +504,7 @@ impl Discovery {
                 _ = config.tick() => {
                     let updated = Limits::read(dir);
                     if updated == limits { continue; }
-                    if let Err(error) = &updated { eprintln!("owc: {error}; no roles enabled"); }
+                    if let Err(error) = &updated { eprintln!("owc: {error}; no contribution available"); }
                     revised = true;
                     limits = updated;
                 }

@@ -126,12 +126,13 @@ class ComparisonWorld(World):
     def write(self, peer, path, text):
         run('docker', 'exec', '-i', self.container(peer), 'tee', path, input=text)
 
-    def membership(self):
+    def membership(self, way):
         fixture = self.fixture
         directory = fixture.parent
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         if not fixture.exists():
-            self.owc(self.writer, 'network', 'create', '--yes', '--copies', '3', '--max-age-seconds', '8')
+            options = ['--copies', '3'] if way == 'origin-main' else []
+            self.owc(self.writer, 'network', 'create', '--yes', *options, '--max-age-seconds', '8')
             ticket = self.owc(self.writer, 'network', 'invite').strip()
             for peer in self.others:
                 self.join(peer, ticket, '--no-start')
@@ -153,18 +154,24 @@ class ComparisonWorld(World):
                 with (fixture / peer).open('rb') as source:
                     subprocess.run(['docker', 'exec', '-i', self.container(peer), 'tar', 'xf', '-', '-C', DATA],
                                    stdin=source, check=True)
-        return self.each(lambda p: json.loads(run('docker', 'exec', self.container(p), 'cat',
-                                                  f'{DATA}/network.json'))['peer'])
+        def identity(peer):
+            path = f'{DATA}/network.json'
+            member = json.loads(run('docker', 'exec', self.container(peer), 'cat', path))
+            settings = member['network']['protection']
+            if way == 'origin-main' and 'copies' not in settings:
+                settings.update(copies=3, offline_grace_seconds=86400)
+                self.write(peer, path, json.dumps(member))
+            return member['peer']
+
+        return self.each(identity)
 
     def placement(self, way, ids, pages):
         self.wants = way == 'holders'
-        if self.wants:
-            self.each(lambda p: self.write(p, f'{DATA}/ranking', ''))
         self.start()
         status = self.status_of(self.writer)
-        if status['protection']['copies'] != 3 or status['protection']['max_age_seconds'] != 8:
+        if status['protection'].get('copies', 3) != 3 or status['protection']['max_age_seconds'] != 8:
             raise ValueError('Expected three copies and an eight-second sealing age')
-        if (status['archives'] is None) != self.wants:
+        if ('archives' in status) == self.wants:
             raise ValueError('The peer did not start with the requested placement')
         if not self.wants:
             return {}

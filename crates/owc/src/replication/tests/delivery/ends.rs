@@ -71,14 +71,14 @@ async fn ends(split: bool) -> Result<()> {
     stores.push(writer(&late.service, None)?);
     let peers = [&c, &a, &b, &late];
     for p in [&a, &b, &c] {
-        p.service.keep.as_ref().unwrap().refresh(offers(&all));
+        p.service.keep.refresh(offers(&all));
     }
     for p in [&a, &c] {
         p.service.follow(site, b.id(), None, false).await?;
     }
     b.service.follow(site, a.id(), None, false).await?;
     for p in [&a, &b] {
-        p.service.keep.as_ref().unwrap().refresh(offers(&joined));
+        p.service.keep.refresh(offers(&joined));
     }
     late.service.follow(site, a.id(), None, false).await?;
     for (p, (store, _)) in peers.iter().zip(&stores) {
@@ -101,12 +101,7 @@ async fn ends(split: bool) -> Result<()> {
     let returned = files(&original)[0];
     for (p, (store, _)) in peers.iter().zip(&stores) {
         if p.id() == a.id() {
-            source
-                .service
-                .keep
-                .as_ref()
-                .unwrap()
-                .refresh(offers(&joined));
+            source.service.keep.refresh(offers(&joined));
         }
         p.service.follow(site, source.id(), None, false).await?;
         let hashes: BTreeSet<_> = files(store).iter().map(|f| f.hash).collect();
@@ -170,7 +165,7 @@ async fn a_holder_returns_to_the_same_dispatcher_before_file_age() -> Result<()>
     let first = a.attach()?;
     let second = b.attach()?;
     let copy = c.attach()?;
-    let keep = c.service.keep.as_ref().unwrap();
+    let keep = &c.service.keep;
     let append = |store: &CrawlStore, n| {
         let page = prepare_capture(store, TERMS, n);
         store.with_store(|s| s.archive_group(&[page]))?;
@@ -207,7 +202,7 @@ async fn a_queued_write_cannot_replace_the_new_dispatchers_file() -> Result<()> 
     let b = with_board(b, &board, &net, &lookup).await?;
     let copy = a.attach()?;
     let source = b.attach()?;
-    let keep = a.service.keep.as_ref().unwrap();
+    let keep = &a.service.keep;
     let stale = prepare_capture(&copy, TERMS, 1);
     let mut write = std::pin::pin!(keep.write(&a.service, &stale, 4096));
     assert!(futures::poll!(&mut write).is_pending());
@@ -254,8 +249,8 @@ async fn a_switch_keeps_the_longer_copy_without_the_first_dispatcher() -> Result
     }
     a.router.shutdown().await?;
     drop((a, source));
-    let kb = b.service.keep.as_ref().unwrap();
-    let kc = c.service.keep.as_ref().unwrap();
+    let kb = &b.service.keep;
+    let kc = &c.service.keep;
     kb.refresh(offers(&after));
     kc.refresh(offers(&after));
     let page = prepare_capture(&short, TERMS, 3);

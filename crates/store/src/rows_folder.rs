@@ -532,15 +532,13 @@ impl Builder {
         });
     }
 
-    fn maintain(&mut self, part: &Part, index: &mut Index, stop: &AtomicBool) -> io::Result<()> {
+    fn maintain(&mut self, index: &mut Index, stop: &AtomicBool) -> io::Result<()> {
         if let Some(retired) = index.seal(&self.policy, stop)? {
             self.retire(retired);
-            self.readers.changed(part);
         }
         let retired = index.split(&self.policy, stop)?;
         if !retired.is_empty() {
             self.retire(retired);
-            self.readers.changed(part);
         }
         Ok(())
     }
@@ -557,10 +555,8 @@ impl Builder {
             self.retire(index.recover()?);
             self.collect(report);
         }
-        if index.describe(&self.dir, part, stop)? {
-            self.readers.changed(part);
-        }
-        self.maintain(part, &mut index, stop)?;
+        index.describe(&self.dir, part, stop)?;
+        self.maintain(&mut index, stop)?;
         if let Some(deadline) = index.deadline(&self.policy) {
             self.deadline = Some(
                 self.deadline
@@ -587,7 +583,6 @@ impl Builder {
                 self.readers.set_build_error(Some(error.to_string()));
                 report(error);
             }
-            self.readers.changed(part);
             return Ok(true);
         }
         if !self.upgraded.contains(root)
@@ -668,8 +663,7 @@ impl Builder {
                 {
                     break;
                 }
-                self.readers.changed(part);
-                self.maintain(part, index, stop)?;
+                self.maintain(index, stop)?;
             }
         }
         if records.cursor.next <= archive.name.last || archive.length.is_some() {
