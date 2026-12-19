@@ -901,7 +901,7 @@ A fetcher learns only the addresses it was given. A dispatcher learns the wants 
 - **A crawl is a want:** addresses or a pattern, how deep, how fresh and how many. Any peer can register one. It goes to the dispatcher of the site it starts on.
 - **A link to another site is handed to that site’s dispatcher.** So a crawl can follow links across sites, and no peer fetches a site that is not its own to pace.
 - **It is working memory only.** A dispatcher holds the addresses still to fetch for open wants, and what it has handed out for them. When a want is done, its entries go. The lasting memory is the captures. If a dispatcher’s part is lost, the open wants are asked again.
-- **One place sets a site’s pace.** Every fetch of a site goes through its dispatcher, and a fetcher takes addresses for a site only from the peer its own board names as the dispatcher. That makes a limit on a site a limit for the whole network, which a site’s owner can be told plainly.
+- **One place sets a site’s pace.** Every fetch of a site goes through its dispatcher, and a fetcher takes addresses for a site only from the peer its own board names as the dispatcher. The limit covers the whole network while the boards agree on the dispatcher.
 - **A want can say how fresh it needs a page.** If a capture that recent already exists, the fetch is skipped.
 - **A capture does not belong to a crawl.** It says that this address was fetched on this date. "What did my want collect?" is the captures that match its pattern between its start and its end.
 - **The dispatcher is the coordinator of section 15, given a working memory.** It is also the one peer that writes for the site, which is the rule sections 7 and 9 keep room for.
@@ -913,10 +913,9 @@ Settled on 17 December 2026 from a study of how established crawlers split and p
 - **The dispatcher is the first holder in the site’s ranking.** It already writes for the site, so no capture travels an extra step. A dispatcher ranked by bandwidth and CPU, as section 15 has it, comes when a measurement asks for it.
 - **One queue for a site, shared by every want.** It is an SQLite file on the dispatcher, as `main` keeps one for each crawl today. An address wanted by two wants is fetched once.
 - **A fetcher borrows one address at a time,** and returns the signed capture and the links it found. An address is lent for two minutes, as on `main`.
-- **A site gets at most a set number of requests a second from the whole network.** The number is a network setting, and its default is 100. The limit is counted at the site and not at the dispatcher, because requests travel for different lengths of time and can bunch up on arrival. So a site has that many places. A request takes one when its address is lent, and gives it back a second after its answer has come back. Starts are spread evenly as well. The backing off that `main` already does when a site slows down or says to wait stays, so a site that cannot take that pace is slowed down for. The first form of the frontier sent one request at a time, a second apart, and was ten times slower than `main` on one big site for that reason alone. On `main` every fetching peer keeps its own gap, so the load on a site grows with the number of peers.
+- **Each dispatcher limits how many requests a site gets in any one second.** The number is a network setting, and its default is 100. The limit is counted at the site and not at the dispatcher, because requests travel for different lengths of time and can bunch up on arrival. So a site has that many places. A request takes one when its address is lent, and gives it back a second after its answer has come back. Starts are spread evenly as well. The backing off that `main` already does when a site slows down or says to wait stays, so a site that cannot take that pace is slowed down for. The first form of the frontier sent one request at a time, a second apart, and was ten times slower than `main` on one big site for that reason alone. On `main` every fetching peer keeps its own gap, so the load on a site grows with the number of peers.
 - **A link to another site is handed over with one credit from the want’s budget, and goes one step.** Budget is taken off before it is handed over, so it is never spent twice.
-- **A peer lends addresses for a site only if it has been that site’s dispatcher, by its own board, for the whole of the last two minutes.** Two minutes is how long an address is lent, so anything the last dispatcher lent out has come back or run out by then. A dispatcher that stays dispatcher is not delayed when other peers join or leave. A peer that has just started waits two minutes before lending for any site.
-
+- **A peer can lend addresses as soon as its own board names it the site’s dispatcher.** This applies both when it starts and when it takes over. It does not wait for the previous dispatcher’s loans to expire.
 - **A peer has at most four connection attempts outstanding, and at most one to any one peer.** The rest wait in turn, and waiting does not use up a deadline. Without this, asking for 1,000 sites at once swamped the asking peer’s own connections. A want that cannot be registered is reported when that happens.
 
 Left for later: freshness, a standby that follows the dispatcher’s queue, a log of wants, a pace for each host inside a site, and robots rules. `main` does not read robots rules today, so the first build is run against test sites only.
@@ -933,10 +932,23 @@ One site of 1,000 pages and ten peers, in the test world. Five rounds each, medi
 | Most requests the site got in any one second | 10 | 10 | 91 |
 
 - **No second went over the pace** in any round.
-- **After a fresh start the first request waits about 114 seconds.** A peer that has just started lends nothing for two minutes. Counted from a fresh start, a site this size is collected sooner on `main`.
+- **The first request took about 114 seconds after a fresh start in these rounds.** The dispatcher then waited two minutes from startup, part of which passed before the want arrived. We removed that wait on 19 December 2026.
 - **At a pace of 100, tables trail the copies.** The slowest holder had about 420 captures still to index when the last copy landed, and caught up in about 8 seconds.
 - **With 1,000 small sites, every round kept all 1,000 captures.** `main` kept a median of 615 and completed no round.
 - **With 50 peers and 200 pages, all eight rounds that started completed.** `main` completed none and left pages unvisited. The machine was heavily loaded in these rounds, so the rates are less sure than on the big site.
+
+### What the wait did
+
+On 18 and 19 December 2026 we compared the two-minute wait (plus one second when the dispatcher changed) with no wait. Ten peers, one site of 1,000 pages, 100 requests a second. Three rounds of each case with each rule, no trials replaced.
+
+| | With the wait | Without the wait |
+|---|---:|---:|
+| Fresh start: seconds from a want to the first request, median | 118.4 | 0.04 |
+| Network cut with two dispatchers: most requests in any one second | 180 | 91 |
+| Same cut: seconds above 100 requests a second, median | 4.5 | 0 |
+| Same cut: seconds above 100 requests a second, worst | 6.8 | 0 |
+
+Both dispatchers waited the same two minutes and then fetched together. Without the wait, the two bursts happened to fall about 109 seconds apart. That does not show the pace holds when both dispatchers fetch at once. In every cut, with or without the wait, the site served every page twice.
 
 ### What this replaces
 
@@ -950,7 +962,7 @@ One site of 1,000 pages and ten peers, in the test world. Five rounds each, medi
 - **Dispatchers of popular sites get the most work.**
 - **A want that goes deep across sites can queue a lot** before its budget ends.
 - **Once a want is done, nothing says who asked for a fetch.**
-- **A site’s pace can be exceeded for a few seconds.** While boards differ, two peers can both believe they are a site’s dispatcher, and the site then sees up to twice its pace. Fetchers take addresses only from the dispatcher their own board names, holders accept one writer, and a new dispatcher starts with a pause. Together those keep it short. Nothing makes it impossible.
+- **A site can see duplicate requests and up to twice its pace.** While boards disagree, two peers can each believe they are the dispatcher. Each allows the full pace independently. There is no fixed time by which their boards must agree. Even after a handover, requests the previous dispatcher lent out can still arrive.
 
 ### Still to decide
 
