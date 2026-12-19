@@ -1,5 +1,5 @@
 use super::{
-    Replication, Request,
+    Replication, Reply, Request,
     protocol::{self, FrontierRequest, HANDSHAKE, MAX_METADATA, Place},
 };
 use anyhow::{Context, Result, ensure};
@@ -54,11 +54,8 @@ enum Progress<'a> {
 async fn send(tx: &mut SendStream, event: Event) -> Result<()> {
     let bytes = serde_json::to_vec(&event)?;
     ensure!(bytes.len() <= MAX_METADATA);
-    timeout(HANDSHAKE, async {
-        tx.write_all(&(bytes.len() as u32).to_le_bytes()).await?;
-        tx.write_all(&bytes).await
-    })
-    .await??;
+    tx.write_all(&(bytes.len() as u32).to_le_bytes()).await?;
+    tx.write_all(&bytes).await?;
     Ok(())
 }
 
@@ -71,10 +68,8 @@ impl Progress<'_> {
                 .map_err(|_| anyhow::anyhow!("observer disconnected")),
             Self::Remote(tx) => send(tx, Event::Update(update)).await,
             Self::Observer(slot) => {
-                if let Some(tx) = slot
-                    && tx.try_send(update).is_err()
-                {
-                    *slot = None;
+                if let Some(tx) = slot {
+                    let _ = tx.try_send(update);
                 }
                 Ok(())
             }
@@ -172,7 +167,7 @@ impl Replication {
                 }
                 Event::End(result) => {
                     let report = result.map_err(anyhow::Error::msg)?;
-                    ensure!(count == report.captured);
+                    ensure!(count <= report.captured && report.captured <= request.limit);
                     return Ok(report);
                 }
             }
@@ -272,19 +267,26 @@ impl Replication {
             .keep
             .save_record(self, owc_store::WantRecord::Start(saved.clone()))
             .await?;
-        let receipt = |copies| Update::Saved {
+        let receipt = |copies, local| Update::Saved {
             name: format!("{site}/{name}"),
             copies,
             holders: holders.len(),
-            local: true,
+            local,
         };
-        let _ = updates.try_send(receipt(1));
         let Some(file) = file else {
+            let Reply::Want(original, _) = self.read_want(site.clone(), name.clone()).await? else {
+                anyhow::bail!("saved want disappeared")
+            };
+            let others: Vec<_> = holders.iter().copied().filter(|id| *id != own).collect();
+            let (wants, answered) = self.saved_copies(&others, &site, &name).await;
+            let copies = wants.into_iter().filter(|(w, _)| w == &original).count();
+            let _ = updates.try_send(receipt(1 + copies, answered == others.len()));
             return Ok(Report {
                 captured: 0,
                 ending: Ending::Existing,
             });
         };
+        let _ = updates.try_send(receipt(1, true));
         self.keep.written(&site, file.id);
         let mut observer = Progress::Observer(Some(updates.clone()));
         let collect = self.collect_want(&request, Hop::Start, &mut observer);
@@ -296,7 +298,7 @@ impl Replication {
                 Ok(())=receipts.changed(),if confirmed.len()<holders.len()=>{
                     for (&holder,stored) in receipts.borrow_and_update().iter() {
                         if stored.id==file.id && stored.end>=file.end && holders.contains(&holder) && confirmed.insert(holder) {
-                            let _ = updates.try_send(receipt(confirmed.len()));
+                            let _ = updates.try_send(receipt(confirmed.len(),true));
                         }
                     }
                 }
@@ -309,17 +311,23 @@ impl Replication {
         }
     }
 
-    async fn end_want(&self, saved: &owc_store::SavedWant, report: &Report) -> Result<()> {
+    pub(super) async fn end_want(
+        &self,
+        saved: &owc_store::SavedWant,
+        report: &Report,
+    ) -> Result<()> {
         let site = saved.site()?;
         let name = &saved.name;
         let note = owc_store::EndNote {
             site: site.clone(),
             name: name.clone(),
             began: saved.began,
-            ended: std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)?
-                .as_nanos()
-                .try_into()?,
+            ended: i64::try_from(
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)?
+                    .as_nanos(),
+            )?
+            .max(saved.began),
             capped: report.ending == Ending::Capped,
         };
         if let Some(file) = self
@@ -619,4 +627,22 @@ impl Replication {
         timeout(HANDSHAKE, tx.stopped()).await??;
         Ok(())
     }
+}
+
+#[tokio::test]
+async fn a_full_observer_can_catch_up() -> Result<()> {
+    let (tx, mut rx) = mpsc::channel(1);
+    let mut observer = Progress::Observer(Some(tx));
+    let update = |copies| Update::Saved {
+        name: "site/news".into(),
+        copies,
+        holders: 3,
+        local: true,
+    };
+    observer.update(update(1)).await?;
+    observer.update(update(2)).await?;
+    assert!(matches!(rx.try_recv()?, Update::Saved { copies: 1, .. }));
+    observer.update(update(3)).await?;
+    assert!(matches!(rx.try_recv()?, Update::Saved { copies: 3, .. }));
+    Ok(())
 }

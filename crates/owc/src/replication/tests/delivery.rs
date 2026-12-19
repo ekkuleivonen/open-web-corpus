@@ -1039,12 +1039,20 @@ async fn losing_the_reply_does_not_stop_or_repeat_a_saved_want() -> Result<()> {
         }
         starter.router.shutdown().await?;
         ready(&a.service, 2).await?;
-        let (tx, _rx) = tokio::sync::mpsc::channel(8);
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
         assert_eq!(
             b.service.register(&request, tx).await?.ending,
             owc_crawl::Ending::Existing
         );
         assert!(b.service.want_status(key).await?.contains("2 pages"));
+        assert!(matches!(
+            rx.try_recv()?,
+            owc_crawl::Update::Saved {
+                copies: 2,
+                holders: 2,
+                ..
+            }
+        ));
         assert_eq!(server.log().await.len(), 2);
         assert_eq!(copy.with_store(|s| s.wants("big.test"))?.len(), 1);
         Ok::<_, anyhow::Error>(())
@@ -1124,15 +1132,82 @@ async fn status_uses_the_later_end_and_counts_each_capture_once() -> Result<()> 
     let answer = a.service.want_status(key).await?;
     assert_eq!(
         answer,
-        "want example.com/news: limit reached, 3 pages, 1 over limit, 3 awaiting indexing; captures on 1 of 2 holders"
+        "want example.com/news: limit reached, 3 pages, 1 over limit, 3 awaiting indexing; captures on 1 of 2 holders; 2 of 2 holders answered about the want; 2 of 2 holders answered about captures"
     );
     b.router.shutdown().await?;
     let answer = a.service.want_status(key).await?;
-    assert!(answer.contains("finished, 2 pages"), "{answer}");
+    assert!(
+        answer.contains("answering holders: finished, at least 2 pages"),
+        "{answer}"
+    );
+    assert!(answer.contains("1 of 2 holders answered"), "{answer}");
+    let empty = a.service.want_status("example.com/empty").await?;
+    assert!(empty.contains("at least 0 pages"), "{empty}");
     a.service.keep.refresh(offers(&[b.id()]));
     assert_eq!(
         a.service.want_status(key).await?,
-        "want example.com/news: progress unknown"
+        "want example.com/news: progress unknown; 0 of 1 holders answered about the want"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn status_keeps_whole_rows_up_to_the_bound() -> Result<()> {
+    let network = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&network, &lookup).await;
+    let board = [a.id()];
+    let a = with_board(a, &board, &network, &lookup).await?;
+    let store = a.attach()?;
+    let captures = [
+        prepare_capture(&store, TERMS, 11),
+        prepare_capture(&store, TERMS, 12),
+    ];
+    store.with_store(|s| s.archive_group(&captures))?;
+    let want = owc_store::SavedWant {
+        name: "limited".into(),
+        pattern: TERMS.into(),
+        from: TERMS.into(),
+        limit: 2,
+        began: 10,
+    };
+    let bytes = a.service.progress(want, None, 34).await?;
+    assert_eq!((bytes.len(), bytes[0]), (34, 2));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_clock_step_backwards_still_leaves_an_end_note() -> Result<()> {
+    let network = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&network, &lookup).await;
+    let board = [a.id()];
+    let a = with_board(a, &board, &network, &lookup).await?;
+    let store = a.attach()?;
+    let want = owc_store::SavedWant {
+        name: "future".into(),
+        pattern: TERMS.into(),
+        from: TERMS.into(),
+        limit: 2,
+        began: i64::MAX,
+    };
+    store.with_store(|s| s.save_want(&owc_store::WantRecord::Start(want.clone())))?;
+    a.service
+        .end_want(
+            &want,
+            &owc_crawl::Report {
+                captured: 0,
+                ending: owc_crawl::Ending::Finished,
+            },
+        )
+        .await?;
+    assert_eq!(
+        store.with_store(|s| s.wants("example.com"))?[0]
+            .1
+            .as_ref()
+            .unwrap()
+            .ended,
+        want.began
     );
     Ok(())
 }

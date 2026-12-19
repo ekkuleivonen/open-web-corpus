@@ -30,25 +30,6 @@ class RankedWorld(WorldTest):
             self.world.owc(peer, 'peer', 'start')
         return ids, self.ranking(self.world.peers[0], self.board(ids), sites)
 
-    def board(self, ids, offer=None):
-        deadline = time.monotonic() + 90
-        while True:
-            boards = [json.loads(self.world.owc(p, 'board', '--json'))['board'] for p in ids]
-            offers = {r['peerId']: r['storageOffered'] for r in boards[0]}
-            if (len(offers) == len(ids) and all(b == boards[0] for b in boards)
-                    and (offer is None or offer in offers.items())):
-                break
-            self.assertLess(time.monotonic(), deadline, [len(b) for b in boards])
-            time.sleep(0.2)
-        return boards[0]
-
-    def ranking(self, first, board, sites):
-        lines = [f"peer {row['peerId']} {row['storageOffered']}" for row in board]
-        lines += [f'key {site}' for site in sites]
-        result = run('docker', 'exec', '-i', self.world.container(first), '/target/debug/owc-ranking',
-                     input='\n'.join(lines) + '\ntake 3\n')
-        return {site: group for site, *group in (line.split() for line in result.splitlines()[1:])}
-
     def files(self, peer):
         return sorted(run('docker', 'exec', self.world.container(peer), 'find', self.root,
                           '-name', '*.warc.gz', '-printf', '%P\n').splitlines())

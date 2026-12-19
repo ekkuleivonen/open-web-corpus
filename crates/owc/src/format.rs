@@ -174,8 +174,12 @@ pub fn crawl_summary(report: &CrawlReport) -> String {
     } else {
         "pages"
     };
+    let missed = match report.not_shown {
+        0 => String::new(),
+        n => format!("; {} not shown", counted(n, "page", "pages")),
+    };
     format!(
-        "want for {}: {how}, {} {pages} captured",
+        "want for {}: {how}, {} {pages} captured{missed}",
         report.pattern, report.captured
     )
 }
