@@ -13,7 +13,7 @@ use iroh::{
 use iroh_blobs::Hash;
 use owc_store::{ArchiveFile, SignedCapture};
 use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
+    collections::{BTreeMap, BTreeSet},
     io,
     path::Path,
     sync::{Arc, Mutex, Weak},
@@ -70,7 +70,6 @@ struct Pending {
 
 pub(super) struct Keep {
     view: watch::Sender<Board>,
-    history: Mutex<VecDeque<(Instant, Board)>>,
     pieces: Mutex<BTreeMap<String, Piece>>,
     sealed: mpsc::UnboundedSender<String>,
     seals: Mutex<Option<mpsc::UnboundedReceiver<String>>>,
@@ -89,7 +88,6 @@ impl Keep {
         let (sealed, seals) = mpsc::unbounded_channel();
         Ok(Some(Self {
             view: watch::Sender::new(Vec::new()),
-            history: Mutex::default(),
             pieces: Mutex::default(),
             sealed,
             seals: Mutex::new(Some(seals)),
@@ -115,19 +113,14 @@ impl Keep {
         site: &str,
         limit: std::num::NonZeroU32,
     ) -> Arc<owc_fetcher::rate::FrontierPace> {
-        let pace = self
-            .pieces
+        self.pieces
             .lock()
             .unwrap()
             .entry(site.into())
             .or_default()
             .pace
             .get_or_insert_with(|| Arc::new(owc_fetcher::rate::FrontierPace::new(limit)))
-            .clone();
-        if let Some(until) = self.previous(site, true) {
-            pace.wait_until(until + Duration::from_secs(1));
-        }
-        pace
+            .clone()
     }
 
     pub(super) fn frontier(&self, site: &str) -> Result<Arc<owc_crawl::frontier::Frontier>> {
@@ -139,33 +132,6 @@ impl Keep {
         let frontier = owc_crawl::frontier::Frontier::open()?;
         piece.frontier = Arc::downgrade(&frontier);
         Ok(frontier)
-    }
-
-    fn history(&self) -> std::sync::MutexGuard<'_, VecDeque<(Instant, Board)>> {
-        let mut history = self.history.lock().unwrap();
-        let now = Instant::now();
-        while history
-            .front()
-            .is_some_and(|(until, _)| *until + Duration::from_secs(1) <= now)
-        {
-            history.pop_front();
-        }
-        history
-    }
-
-    pub(super) fn pause(&self, site: &str) -> Option<Instant> {
-        self.previous(site, false)
-            .filter(|until| *until > Instant::now())
-    }
-
-    fn previous(&self, site: &str, require_keeper: bool) -> Option<Instant> {
-        let view = self.view.borrow();
-        let current = holders(&view, site);
-        self.history().iter().rev().find_map(|(until, board)| {
-            let before = holders(board, site);
-            (before.first() != current.first() && (!require_keeper || !before.is_empty()))
-                .then_some(*until)
-        })
     }
 
     pub(super) fn compared(&self, site: &str, other: EndpointId) {
@@ -208,10 +174,7 @@ impl Keep {
                     piece.confirmed.clear();
                 }
             }
-            self.history().push_back((
-                Instant::now() + owc_crawl::work::SILENCE,
-                std::mem::replace(old, view),
-            ));
+            *old = view;
             true
         });
     }

@@ -240,10 +240,6 @@ impl Replication {
         ensure!(site(&address.url).as_deref() == Some(name));
         let keep = self.keep.as_ref().context("no frontier")?;
         let own = self.endpoint.id();
-        while let Some(until) = keep.pause(name) {
-            ensure!(keep.keeper(name)? == own, "not the keeper of {name}");
-            sleep_until(until).await;
-        }
         let _writer = keep.may_write(self, name, own, None)?;
         let job = Job {
             address: address.url,
@@ -269,8 +265,7 @@ impl Replication {
         let keep = self.keep.as_ref().context("no frontier")?;
         let name = site(&job.address).context("no site")?;
         let pace = keep.pace(&name, self.policy.site_requests_per_second);
-        let still_keeper =
-            || keep.keeper(&name).ok() == Some(self.endpoint.id()) && keep.pause(&name).is_none();
+        let still_keeper = || keep.keeper(&name).ok() == Some(self.endpoint.id());
         let mut candidates: Vec<_> = self
             .neighbours
             .lock()

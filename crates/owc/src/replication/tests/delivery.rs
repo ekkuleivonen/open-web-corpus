@@ -1261,9 +1261,6 @@ async fn frontier_shares_a_site_between_wants_and_spaces_ten_fetchers() -> Resul
         }
         peers.push(peer);
     }
-    tokio::time::pause();
-    tokio::time::advance(owc_crawl::work::SILENCE).await;
-    tokio::time::resume();
     let keeper = &peers[0].service;
     let url = format!("http://big.test:{}/", server.main);
     let refused = protocol::FrontierRequest::Borrow(Box::new(owc_crawl::work::Job {
@@ -1326,42 +1323,6 @@ async fn frontier_shares_a_site_between_wants_and_spaces_ten_fetchers() -> Resul
     tokio::select! {_=keeper.run(Default::default)=>unreachable!(),result=timeout(Duration::from_secs(20),work)=>result?}
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_frontier_change_waits_out_the_previous_loan_without_delaying_unchanged_sites()
--> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let old = SecretKey::from_bytes(&[1; 32]).public();
-    let new = SecretKey::from_bytes(&[2; 32]).public();
-    fs::write(dir.path().join("ranking"), [])?;
-    let keep = keep::Keep::read(dir.path())?.unwrap();
-    let mut board = offers(&[old, new]);
-    board[0].weight = 1;
-    keep.refresh(board.clone());
-    let moving = "status.test";
-    let stable = "other.test";
-    assert_eq!(keep.keeper(moving)?, old);
-    assert_eq!(keep.keeper(stable)?, new);
-    let loan = owc_crawl::work::SILENCE;
-    assert_eq!(keep.pause(moving), Some(tokio::time::Instant::now() + loan));
-    tokio::time::advance(loan).await;
-    assert!(keep.pause(moving).is_none());
-    keep.refresh(offers(&[new]));
-    let deadline = tokio::time::Instant::now() + owc_crawl::work::SILENCE;
-    assert_eq!(keep.keeper(moving)?, new);
-    assert_eq!(keep.pause(moving), Some(deadline));
-    tokio::time::advance(Duration::from_secs(1)).await;
-    keep.refresh(offers(&[new]));
-    assert_eq!(keep.pause(moving), Some(deadline));
-    assert!(keep.pause(stable).is_none());
-    keep.refresh(board);
-    let last = tokio::time::Instant::now() + loan;
-    assert_eq!(keep.pause(moving), Some(last));
-    assert!(keep.pause(stable).is_none());
-    tokio::time::advance(loan).await;
-    assert!(keep.pause(moving).is_none());
-    Ok(())
-}
-
 #[tokio::test]
 async fn frontier_hands_a_redirect_to_the_other_keeper_and_reports_an_unreachable_keeper()
 -> Result<()> {
@@ -1382,9 +1343,6 @@ async fn frontier_hands_a_redirect_to_the_other_keeper_and_reports_an_unreachabl
     for peer in [a, b] {
         peer.service.keep.as_ref().unwrap().refresh(board.clone());
     }
-    tokio::time::pause();
-    tokio::time::advance(owc_crawl::work::SILENCE).await;
-    tokio::time::resume();
     let (sa, _ra) = writer(&a.service, None)?;
     let (sb, _rb) = writer(&b.service, None)?;
     for peer in [&a, &b] {
@@ -1636,9 +1594,6 @@ async fn frontier_wants_share_one_session_while_another_keeper_is_silent() -> Re
     board[0].weight = 1;
     let keep = a.service.keep.as_ref().unwrap();
     keep.refresh(board);
-    tokio::time::pause();
-    tokio::time::advance(owc_crawl::work::SILENCE).await;
-    tokio::time::resume();
     let (tx, mut rx) = tokio::sync::mpsc::channel(32);
     let submit = |id, count| {
         let names = (0..)
