@@ -249,7 +249,8 @@ async fn the_dispatcher_dates_loans_and_rejects_dates_outside_them() -> Result<(
             .service
             .frontier_request(fetcher.id().into(), request)
             .await?;
-        let result = Replication::loan_reply(&mut rx, fetcher.id(), earliest).await;
+        let result =
+            Replication::loan_reply(&mut rx, fetcher.id(), earliest, &earliest.into()).await;
         if sent == earliest {
             let (page, signed, _) = result?.unwrap();
             let observed = signed.record().observed_at;

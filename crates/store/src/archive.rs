@@ -105,11 +105,15 @@ impl WantRecord {
         }
     }
 
-    fn header(&self, bytes: &[u8]) -> RawRecordHeader {
-        let at = match self {
+    pub(crate) fn date(&self) -> i64 {
+        match self {
             Self::Start(want) => want.began,
             Self::End(note) => note.ended,
-        };
+        }
+    }
+
+    fn header(&self, bytes: &[u8]) -> RawRecordHeader {
+        let at = self.date();
         let id =
             uuid::Builder::from_custom_bytes(sha256(bytes)[..16].try_into().unwrap()).into_uuid();
         RawRecordHeader {
@@ -149,7 +153,7 @@ impl WantRecord {
 
 pub(crate) enum Entry {
     Capture(Box<Stored>),
-    Want,
+    Want(i64),
 }
 
 struct FullWrites<W>(W);
@@ -745,7 +749,7 @@ impl Records {
         let mut stored = read_entry(source, Some(expected), self.bodies, limit)
             .and_then(|entry| match entry {
                 Entry::Capture(row) => Ok(*row),
-                Entry::Want => Err(corrupt("expected a capture".into())),
+                Entry::Want(_) => Err(corrupt("expected a capture".into())),
             })
             .map_err(|error| {
                 corrupt(format!(
@@ -826,7 +830,7 @@ pub(crate) fn read_entry(
         {
             return Err(corrupt("want for a different site".into()));
         }
-        return Ok(Entry::Want);
+        return Ok(Entry::Want(want.date()));
     }
     let (meta, record, end) = metadata(member, reader, expected, limit)?;
     let document = if bodies.includes(meta.capture_id) {
