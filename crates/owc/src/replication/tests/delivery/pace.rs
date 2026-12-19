@@ -124,7 +124,7 @@ async fn a_new_dispatcher_can_lend_as_soon_as_the_board_changes() -> Result<()> 
 }
 
 #[tokio::test]
-async fn a_lost_loan_retries_at_the_next_place_and_a_late_reply_is_also_kept() -> Result<()> {
+async fn a_lost_loan_is_fetched_by_the_dispatcher_and_a_late_reply_is_not_read() -> Result<()> {
     let mut net = Network::new(None).unwrap();
     net.protection.site_requests_per_second = 1.try_into()?;
     let lookup = MemoryLookup::new();
@@ -180,23 +180,19 @@ async fn a_lost_loan_retries_at_the_next_place_and_a_late_reply_is_also_kept() -
             let times = arrivals(&server, host).await;
             assert_eq!(times.len(), 2);
             assert!(times[1] - times[0] >= 1_000_000);
+            let mut places = Vec::new();
+            for _ in 0..routes::FANOUT {
+                let place = service
+                    .requests
+                    .place(fetcher.id(), protocol::Place::Borrow);
+                places.push(timeout(Duration::from_secs(1), place).await?);
+            }
+            drop(places);
             drop(gate);
-            let part = Part::whole_site(host);
-            timeout(Duration::from_secs(2), async {
-                loop {
-                    let pages = store.with_store(|s| s.captures(&part)).unwrap();
-                    if pages.len() == if broken { 1 } else { 2 } {
-                        assert!(
-                            pages
-                                .iter()
-                                .any(|p| *p.record.peer == *dispatcher.id().as_bytes())
-                        );
-                        break;
-                    }
-                    tokio::task::yield_now().await;
-                }
-            })
-            .await?;
+            drop(timeout(Duration::from_secs(5), fetcher.service.fetching.lock()).await?);
+            let pages = store.with_store(|s| s.captures(&Part::whole_site(host)))?;
+            assert_eq!(pages.len(), 1);
+            assert_eq!(*pages[0].record.peer, *dispatcher.id().as_bytes());
             assert!(!remote.with_store(|s| s.has_site(host)));
         }
         Ok(())

@@ -24,8 +24,6 @@ use url::Url;
 
 pub(super) type Visit = (ResultPage, SignedCapture, Outcome);
 
-pub(super) type Late = futures::future::BoxFuture<'static, Result<Option<Visit>>>;
-
 #[derive(Serialize, Deserialize)]
 pub(super) struct Want {
     pattern: String,
@@ -262,7 +260,7 @@ impl Replication {
             attempt: 1,
             crawl: String::new(),
         };
-        let (mut page, signed, _) = self.visit(job, address.keep).await?;
+        let (mut page, signed, _) = self.visit(job).await?;
         if !address.keep && !frontier.needs_capture(&page.capture.address)? {
             page.capture.id = None;
             page.capture.archive = Archive::NotKept;
@@ -273,7 +271,7 @@ impl Replication {
         Ok(page)
     }
 
-    async fn visit(&self, mut job: Job, keep_capture: bool) -> Result<Visit> {
+    async fn visit(&self, mut job: Job) -> Result<Visit> {
         let helper = self.helper.get().context("fetcher not running")?;
         let store = self.archive_writer()?;
         let keep = &self.keep;
@@ -289,21 +287,23 @@ impl Replication {
             .collect();
         candidates.retain(|id| self.same_version(*id));
         let mut slot = pace.start().await;
-        if !candidates.is_empty()
-            && let Ok(late) = keep.late.try_reserve()
-        {
+        if !candidates.is_empty() {
             let id = candidates[rand::random_range(0..candidates.len())];
-            let place = self.requests.place(id, Place::Borrow).await;
-            if let Ok((conn, mut tx, mut rx)) = self.frontier_stream(self.address(id).await).await {
+            let until = Instant::now() + helper.fetch_timeout();
+            let opened = timeout_at(until, async {
+                let place = self.requests.place(id, Place::Borrow).await;
+                let stream = self.frontier_stream(self.address(id).await).await?;
+                anyhow::Ok((place, stream))
+            })
+            .await;
+            if let Ok(Ok((place, (conn, mut tx, mut rx)))) = opened {
                 ensure!(still_dispatcher(), "dispatcher changed for {name}");
-                let until = Instant::now() + helper.fetch_timeout();
                 slot.lent(until);
                 let request =
                     Request::Frontier(Box::new(FrontierRequest::Borrow(Box::new(job.clone()))));
                 let address = job.address.clone();
-                let mut reply: Late = Box::pin(async move {
-                    let _place = place;
-                    let _conn = conn;
+                let reply = timeout_at(until, async move {
+                    let _held = (place, conn);
                     timeout(HANDSHAKE, protocol::send(&mut tx, &request)).await??;
                     let visit = Self::loan_reply(&mut rx, id).await?;
                     if let Some((page, signed, _)) = &visit {
@@ -313,19 +313,17 @@ impl Replication {
                                 && page.capture.id == Some(signed.id())
                         );
                     }
-                    Ok(visit)
-                });
-                match timeout_at(until, &mut reply).await {
+                    anyhow::Ok(visit)
+                })
+                .await;
+                match reply {
                     Ok(Ok(Some(visit))) => {
                         slot.finish(visit.2);
                         return Ok(visit);
                     }
                     Ok(Ok(None)) => (),
-                    result => {
+                    _ => {
                         slot.lost();
-                        if result.is_err() && keep_capture {
-                            late.send(reply);
-                        }
                         slot = pace.start().await;
                         job.attempt += 1;
                     }
