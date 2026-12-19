@@ -236,7 +236,7 @@ def trial(world, way, result):
     if world.scenario.load == 'history':
         pages = {'http://sample.test/set/0': pages['http://sample.test/set/0']}
     result['pages'] = pages
-    ids = world.membership()
+    ids = world.membership(way)
     result['peers'] = ids
     holders = world.placement(way, ids, pages)
     result['holders'] = holders

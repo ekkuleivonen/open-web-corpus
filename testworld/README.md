@@ -95,7 +95,7 @@ make world-compare SCENARIO=count WAY=holders WORLD=evening OWC_BIN=/absolute/pa
 | `WAY` | Program and placement |
 |---|---|
 | `origin-main` | Build the local Git reference `origin/main` with Cargo in a temporary source directory. This doesn’t fetch or change your checkout. Refresh the reference first if necessary. Requires a Linux build host. |
-| `holders` | Build this checkout with the `ranking` marker in each peer’s data folder. The ranking names each site’s holders. |
+| `holders` | Build this checkout. The ranking names each site’s holders. |
 
 For `holders` you can build a different local Git reference with `OWC_REF` instead of checking it out, or supply a **trusted Linux release executable** with `OWC_BIN`. For `holders`, supply the matching release `owc-ranking` beside `OWC_BIN`. The report records its SHA-256; it cannot tell how an arbitrary binary was compiled. Use the same Cargo release settings for the baseline and the integration build.
 
@@ -122,7 +122,7 @@ Docker containers do not inherit the build’s memory limit. On a systemd Docker
 | `change` | 4 → 5 | Start the fifth peer after collection. Measure until all four know its fleet binding. For `holders`, also check the new placement. |
 | `down` | 5 | Kill a peer with an observed WARC copy, ask for the count, then restart it. |
 
-Before collecting pages, `holders` waits for all running peers’ `owc board --json` reports to agree on the peer IDs and storage offered. It passes those weights and site names to the same build’s `owc-ranking` with `take 3`. The first holder is the keeper. The report saves the weights and predicted holders. A capture must reach the predicted peers, not just any three. With fewer than three peers, all must have it. `join` sets the storage limits before startup so the board reflects the unequal offers. `change` predicts again from the enlarged board and records when the predicted holders have the captures. The `join` counters stop when all original peers know the newcomer’s fleet binding in every column. The additional `join_holders` counters cover the whole interval from startup of the newcomer to observing the predicted copies. A new peer need not displace any holder.
+Before collecting pages, `holders` waits for all running peers’ `owc board --json` reports to agree on the peer IDs and storage offered. It passes those weights and site names to the same build’s `owc-ranking` with `take 3`. The first holder is the dispatcher. The report saves the weights and predicted holders. A capture must reach the predicted peers, not just any three. With fewer than three peers, all must have it. `join` sets the storage limits before startup so the board reflects the unequal offers. `change` predicts again from the enlarged board and records when the predicted holders have the captures. The `join` counters stop when all original peers know the newcomer’s fleet binding in every column. The additional `join_holders` counters cover the whole interval from startup of the newcomer to observing the predicted copies. A new peer need not displace any holder.
 
 For remote questions the reader is neither a holder nor the crawl starter. It must have no WARC copy and the answer must report one of one peers answering. `down` stops the predicted keeper in `holders`. For `cross` the two sites may rank different keepers or the same one. The crawl command must succeed and its final want counts must add up. A partial handoff fails the trial. Look in the command log for both output streams.
 

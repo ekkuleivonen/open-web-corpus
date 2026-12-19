@@ -7,7 +7,6 @@ use flate2::{Compression, write::GzEncoder};
 use iroh_base::EndpointId;
 use owc_parse::normal_form;
 use serde::{Deserialize, Serialize};
-use tokio::sync::oneshot;
 use url::Url;
 
 use crate::Pattern;
@@ -58,14 +57,6 @@ pub struct ResultPage {
     pub(crate) links: Vec<u8>,
 }
 
-pub struct Pull {
-    pub peer: EndpointId,
-    pub page: Option<ResultPage>,
-    pub ready: bool,
-    pub decode: Option<Duration>,
-    pub reply: oneshot::Sender<Option<Job>>,
-}
-
 impl ResultPage {
     pub fn encode(&self) -> Result<Vec<u8>> {
         let mut bytes = serde_json::to_vec(&self.capture)?;
@@ -99,21 +90,7 @@ impl ResultPage {
         })
     }
 
-    pub fn from_helper(bytes: &[u8]) -> Result<Self> {
-        let mut page = Self::decode(bytes)?;
-        ensure!(page.capture.id.is_some() && !matches!(page.capture.archive, Archive::NotKept));
-        ensure!(i64::try_from(page.capture.attempt).is_ok());
-        if let Err(problem) = page.candidates(|_, _| Ok(())) {
-            if matches!(page.capture.archive, Archive::Confirmed(_)) {
-                return Err(problem);
-            }
-            page.capture.truncated = true;
-            page.capture.count = 0;
-            page.links.clear();
-        }
-        Ok(page)
-    }
-
+    #[cfg(test)]
     pub(crate) fn new(
         capture: CaptureReport,
         pattern: &Pattern,

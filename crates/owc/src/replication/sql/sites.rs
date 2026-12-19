@@ -35,9 +35,7 @@ impl Progress {
 
 impl Replication {
     pub(in crate::replication) fn can_answer(&self, mut sites: Vec<String>) -> Reply {
-        let Some(keep) = &self.keep else {
-            return Reply::Refused;
-        };
+        let keep = &self.keep;
         let free = self.sql.workers.available_permits();
         if free == 0 || self.worker_limits().is_err() || self.readers().is_none() {
             return Reply::Busy;
@@ -52,7 +50,7 @@ impl Replication {
         guard: &Arc<ReaderGuard>,
         deadline: Instant,
     ) -> Result<(Vec<PartFiles>, Progress)> {
-        let keep = self.keep.as_ref().context("not following pieces")?;
+        let keep = &self.keep;
         let own = self.endpoint.id();
         let mut progress = Progress::default();
         if let Work::Sites { sites } = &work {
@@ -94,7 +92,6 @@ impl Replication {
                         })
                         .collect()
                 }
-                Work::Published(_) => anyhow::bail!("not a site assignment"),
             };
             let mut parts = Vec::new();
             for site in sites {
@@ -122,10 +119,6 @@ impl Replication {
         let question = distributed::question(sql, limits)
             .await
             .map_err(anyhow::Error::msg)?;
-        ensure!(
-            owc_query::references(sql).map_err(anyhow::Error::msg)? == owc_query::Tables::Pages,
-            "crawl summaries are not available from site holders"
-        );
         if !question.reads_collection {
             let answer = owc_query::ask_snapshot(vec![], sql, limits, deadline, readers.enter())
                 .await
@@ -194,14 +187,13 @@ impl Replication {
         for (id, assignment) in assigned {
             work.insert(id, (self.address(id).await, assignment));
         }
-        let plan = question.distribute(&[]).map_err(anyhow::Error::msg)?;
+        let plan = question.distribute().map_err(anyhow::Error::msg)?;
         self.execute_tasks(
             Tasks {
                 plan,
                 parts,
                 guard,
                 work,
-                keys: None,
                 status,
             },
             limits,
@@ -236,7 +228,7 @@ impl Replication {
         report: &Report,
     ) -> Result<(BTreeMap<EndpointId, Work>, Vec<String>)> {
         let own = self.endpoint.id();
-        let keep = self.keep.as_ref().unwrap();
+        let keep = &self.keep;
         let mut candidates = BTreeMap::<_, Vec<_>>::new();
         for site in &sites {
             for id in keep

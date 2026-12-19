@@ -15,42 +15,31 @@ pub(crate) async fn examine(
 ) -> Result<DoctorReport, String> {
     let mut report = DoctorReport {
         peer_id,
-        copies_goal: replication.copies_goal(),
         ..Default::default()
     };
     let files = Arc::clone(&replication);
     let dir = replication.dir().to_owned();
-    let (captures, sql_parts, sealed, databases, problems) =
-        tokio::task::spawn_blocking(move || {
-            let _one = one;
-            let mut problems = Vec::new();
-            let captures = captures(&store, &mut problems);
-            let sql_parts = {
-                let _reading = readers.enter();
-                match owc_store::snapshot(&dir) {
-                    Ok(parts) => parts.len() as u64,
-                    Err(error) => {
-                        problems.push(damaged(&dir.join("parts"), error));
-                        0
-                    }
+    let (captures, sql_parts, sealed, problems) = tokio::task::spawn_blocking(move || {
+        let _one = one;
+        let mut problems = Vec::new();
+        let captures = captures(&store, &mut problems);
+        let sql_parts = {
+            let _reading = readers.enter();
+            match owc_store::snapshot(&dir) {
+                Ok(parts) => parts.len() as u64,
+                Err(error) => {
+                    problems.push(damaged(&dir.join("parts"), error));
+                    0
                 }
-            };
-            let mut sealed = files
-                .sealed_archives(&mut problems)
-                .map_err(|error| format!("listing sealed archives: {error:#}"))?;
-            sealed.extend(
-                files
-                    .sealed_parts(&mut problems)
-                    .map_err(|error| format!("listing sealed parsed files: {error:#}"))?,
-            );
-            let databases = files
-                .check_databases(&mut problems)
-                .map_err(|error| format!("checking SQLite files: {error:#}"))?;
-            Ok::<_, String>((captures, sql_parts, sealed, databases, problems))
-        })
-        .await
-        .map_err(|error| error.to_string())??;
-    report.databases = databases;
+            }
+        };
+        let sealed = files
+            .sealed_archives(&mut problems)
+            .map_err(|error| format!("listing sealed archives: {error:#}"))?;
+        Ok::<_, String>((captures, sql_parts, sealed, problems))
+    })
+    .await
+    .map_err(|error| error.to_string())??;
     report.captures = captures;
     report.sql_parts = sql_parts;
     report.sealed = sealed;

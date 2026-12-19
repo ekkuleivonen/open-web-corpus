@@ -100,10 +100,6 @@ impl Pattern {
         Url::parse(&self.start_text()).expect("checked when the pattern was read")
     }
 
-    pub(crate) fn any_subdomain(&self) -> bool {
-        self.any_subdomain
-    }
-
     pub fn has_wildcard(&self) -> bool {
         self.any_subdomain || self.text.contains('*')
     }

@@ -190,7 +190,6 @@ fn counted(count: u64, one: &str, many: &str) -> String {
 }
 
 pub fn doctor_report(report: &DoctorReport) -> String {
-    let goal = report.copies_goal;
     let mut lines = vec![
         format!("peer {}", report.peer_id),
         format!(
@@ -203,46 +202,14 @@ pub fn doctor_report(report: &DoctorReport) -> String {
         ),
         format!(
             "checked {}",
-            counted(report.databases, "SQLite file", "SQLite files")
-        ),
-        format!(
-            "checked {}; copy target {goal} including this one",
             counted(report.sealed.len() as u64, "sealed file", "sealed files")
         ),
     ];
-    let mut short = 0;
-    let mut unchecked = 0;
     for file in &report.sealed {
         let state = if file.intact { "intact" } else { "damaged" };
-        let copies = match &file.copies {
-            None => {
-                unchecked += 1;
-                "copies unknown".to_owned()
-            }
-            Some(copies) => {
-                short += u64::from(copies.confirmed < goal);
-                let mut text = format!("{} confirmed", copies.confirmed);
-                if copies.unknown > 0 {
-                    text.push_str(&format!(", {} unknown", copies.unknown));
-                }
-                text
-            }
-        };
         lines.push(format!(
-            "  {} {} {} bytes {state}, {copies}",
+            "  {} {} {} bytes {state}",
             file.kind, file.hash, file.bytes
-        ));
-    }
-    if short > 0 {
-        lines.push(format!(
-            "shortfall: {} below the copy target; this is not damage, and peers contributing storage fill it",
-            counted(short, "sealed file is", "sealed files are")
-        ));
-    }
-    if unchecked > 0 {
-        lines.push(format!(
-            "{} no recent copy check yet; unreachable holders count as unknown, not lost",
-            counted(unchecked, "sealed file has", "sealed files have")
         ));
     }
     if report.healthy() {

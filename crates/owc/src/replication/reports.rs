@@ -202,14 +202,12 @@ impl Replication {
     }
 
     pub(super) fn same_version(&self, peer: EndpointId) -> bool {
-        self.keep.is_none()
-            || self
-                .contribution_reports
-                .lock()
-                .unwrap()
-                .latest
-                .get(&peer)
-                .is_none_or(Signed::same_version)
+        self.contribution_reports
+            .lock()
+            .unwrap()
+            .latest
+            .get(&peer)
+            .is_none_or(Signed::same_version)
     }
 
     pub(super) fn board_weights(&self) -> BTreeMap<EndpointId, u64> {
@@ -221,21 +219,19 @@ impl Replication {
     }
 
     fn refresh_holders(&self, reports: &Reports) {
-        if let Some(keep) = &self.keep {
-            keep.refresh(
-                reports
-                    .latest
-                    .iter()
-                    .filter_map(|(id, report)| {
-                        let weight = report.contribution.disk_bytes?;
-                        (weight > 0).then(|| owc_ranking::Peer {
-                            id: id.to_string(),
-                            weight,
-                        })
+        self.keep.refresh(
+            reports
+                .latest
+                .iter()
+                .filter_map(|(id, report)| {
+                    let weight = report.contribution.disk_bytes?;
+                    (weight > 0).then(|| owc_ranking::Peer {
+                        id: id.to_string(),
+                        weight,
                     })
-                    .collect(),
-            );
-        }
+                })
+                .collect(),
+        );
     }
 
     fn matches_neighbour(&self, reports: &Reports) -> bool {
@@ -297,11 +293,9 @@ impl Replication {
     }
 
     fn publish(&self, at: u64, mut contribution: Contribution, usage: Usage) {
-        if self.keep.is_some() {
-            contribution.disk_bytes = contribution::Limits::read(&self.dir)
-                .ok()
-                .and_then(|limits| limits.storage_offered(&self.dir));
-        }
+        contribution.disk_bytes = contribution::Limits::read(&self.dir)
+            .ok()
+            .and_then(|limits| limits.storage_offered(&self.dir));
         contribution.inbound_bytes_per_second = None;
         contribution.outbound_bytes_per_second = None;
         let counter = match self.next_counter() {
@@ -452,8 +446,8 @@ impl Replication {
         }
         if progress {
             self.refresh_holders(&reports);
-            if upgraded && let Some(keep) = &self.keep {
-                keep.reconnected();
+            if upgraded {
+                self.keep.reconnected();
             }
             self.board_changed.notify_one();
         }
@@ -572,9 +566,7 @@ impl Replication {
                     Some(peer)
                 }
             };
-            if self.keep.is_some() {
-                drop(self.current_reports(self.report_time()));
-            }
+            drop(self.current_reports(self.report_time()));
             for peer in self.neighbours.lock().unwrap().direct_ids() {
                 if repeat.is_some_and(|id| id != peer) {
                     continue;

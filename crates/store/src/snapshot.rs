@@ -291,11 +291,5 @@ pub fn snapshot(dir: &Path) -> io::Result<Vec<PartFiles>> {
         let archives = coverage(dir, &part, &index)?;
         parts.push(files(part, &index, archives)?);
     }
-    for folder in crate::sealed::folders(dir, false)? {
-        let catalog = crate::sealed::Catalog::read(&folder)?;
-        for entry in catalog.active {
-            parts.push(entry.view.files(&folder)?);
-        }
-    }
     Ok(parts)
 }

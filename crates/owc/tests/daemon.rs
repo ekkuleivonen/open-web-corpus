@@ -4,7 +4,6 @@ mod test_server;
 #[allow(dead_code)]
 mod wait;
 
-use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 use std::time::Duration;
@@ -15,7 +14,6 @@ use owc_control::{
     Client, ClientError, CrawlArgs, ErrorCode, PROTOCOL_VERSION, Request, Response, Value,
     prepare_run_dir, read_frame, socket_path, write_frame,
 };
-use owc_crawl::file::{CrawlFile, State};
 use owc_fetcher::{Fetcher, Limits, Pace};
 use owc_parse::{ParseLimits, ParseProgram};
 use owc_store::{Part, Store, snapshot};
@@ -62,25 +60,10 @@ fn paced_fetcher(server: &TestServer, interval: Duration) -> Fetcher<TestLookup,
     )
 }
 
-async fn wait_capped(data: &Path) {
-    wait::until("the crawl to end capped", || async {
+async fn wait_idle(data: &Path) {
+    wait::until("the crawl to finish", || async {
         let status = Client::connect(data).await.unwrap().status().await.unwrap();
-        let files = CrawlFile::all(data).unwrap();
-        (status.active_crawls == 0 && files.len() == 1 && files[0].state == State::Capped)
-            .then_some(())
-    })
-    .await
-}
-
-async fn local_inputs(data: &Path, site: &str, count: u64) -> owc_control::parsed::Plan {
-    wait::until("the captures to reach the local index", || async {
-        let plan = Client::connect(data)
-            .await
-            .unwrap()
-            .parsed(owc_control::parsed::Selection::Site(site.into()), true)
-            .await
-            .unwrap();
-        (plan.views.iter().map(|v| v.committed).sum::<u64>() >= count).then_some(plan)
+        (status.active_crawls == 0).then_some(())
     })
     .await
 }
@@ -158,7 +141,6 @@ async fn one_request_crawls_every_pattern_at_once_and_status_stays_responsive() 
             .collect::<Vec<_>>(),
         patterns
     );
-    assert_ne!(reports[0].crawl, reports[1].crawl);
     assert!(reports.iter().all(|report| report.captured == 5));
     assert_eq!(events.len(), 10);
 
@@ -169,28 +151,6 @@ async fn one_request_crawls_every_pattern_at_once_and_status_stays_responsive() 
         .await
         .unwrap();
     assert_eq!(idle.active_crawls, 0);
-    let plan = local_inputs(dir.path(), "small.co.uk", 5).await;
-    assert!(plan.indexes.is_empty());
-    assert_eq!(plan.views.len(), 1);
-    assert_eq!(plan.views[0].committed, 5);
-    assert_eq!(plan.views[0].available, [idle.peer_id]);
-    let shared = wait::until("parsed heads to be served", || async {
-        let plan = Client::connect(dir.path())
-            .await
-            .unwrap()
-            .parsed(
-                owc_control::parsed::Selection::Site("small.co.uk".into()),
-                false,
-            )
-            .await
-            .unwrap();
-        (!plan.incomplete
-            && !plan.indexes.is_empty()
-            && plan.views.first().is_some_and(|view| view.parsed == 5))
-        .then_some(plan)
-    })
-    .await;
-    assert_eq!(shared.views[0].parsed, 5);
 
     Client::connect(dir.path())
         .await
@@ -212,76 +172,6 @@ async fn one_request_crawls_every_pattern_at_once_and_status_stays_responsive() 
         store.captures(&Part::whole_site("big.test")).unwrap().len(),
         5
     );
-}
-
-#[tokio::test]
-async fn same_pattern_concurrent_crawl_does_not_resume_active_crawl() {
-    let server = TestServer::start().await;
-    let dir = short_dir();
-    let (_shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
-    let data = dir.path().to_path_buf();
-    let fetcher = paced_fetcher(&server, Duration::from_millis(30));
-    let daemon = tokio::spawn(async move {
-        serve(data, fetcher, parse_program(), async {
-            let _ = shutdown_rx.await;
-        })
-        .await
-    });
-    wait::peer_answers(dir.path(), &daemon).await;
-
-    let pattern = pattern_for(&server, "big.test/*");
-    let data_a = dir.path().to_path_buf();
-    let pattern_a = pattern.clone();
-    let crawl_a = tokio::spawn(async move {
-        Client::connect(&data_a)
-            .await
-            .unwrap()
-            .crawl(
-                CrawlArgs {
-                    pattern: pattern_a,
-                    from: None,
-                    limit: Some(4),
-                },
-                |_| {},
-            )
-            .await
-            .unwrap()
-    });
-    let data_b = dir.path().to_path_buf();
-    let crawl_b = tokio::spawn(async move {
-        Client::connect(&data_b)
-            .await
-            .unwrap()
-            .crawl(
-                CrawlArgs {
-                    pattern,
-                    from: None,
-                    limit: Some(4),
-                },
-                |_| {},
-            )
-            .await
-            .unwrap()
-    });
-
-    let (report_a, report_b) = tokio::time::timeout(Duration::from_secs(20), async {
-        (crawl_a.await.unwrap(), crawl_b.await.unwrap())
-    })
-    .await
-    .expect("both crawls should take turns on the same site");
-    assert_ne!(report_a.crawl, report_b.crawl);
-    assert!(!report_a.carried_on);
-    assert!(!report_b.carried_on);
-    assert_eq!(report_a.captured, 4);
-    assert_eq!(report_b.captured, 4);
-
-    Client::connect(dir.path())
-        .await
-        .unwrap()
-        .stop()
-        .await
-        .unwrap();
-    daemon.await.unwrap().unwrap();
 }
 
 #[tokio::test]
@@ -314,7 +204,7 @@ async fn client_disconnect_leaves_crawl_running_to_completion() {
     assert!(first.capture.is_some());
     drop(raw);
 
-    wait_capped(dir.path()).await;
+    wait_idle(dir.path()).await;
 
     Client::connect(dir.path())
         .await
@@ -368,24 +258,14 @@ async fn interrupting_the_crawl_request_retires_it_without_stopping_the_peer() {
     assert!(
         matches!(result, Err(ClientError::Remote(e)) if e.error_code() == ErrorCode::Cancelled && e.message == "crawl cancelled")
     );
-    let db = owc_crawl::index::Index::read(dir.path()).unwrap().unwrap();
-    let summary = &db.summaries().unwrap()[0];
-    assert_eq!(summary.status(), "cancelled");
-    assert!((1..10).contains(&summary.archived));
-    assert!(summary.finished_at.is_some());
-    assert!(
-        fs::read_dir(dir.path().join("crawls"))
-            .unwrap()
-            .next()
-            .is_none()
-    );
     stop(dir.path(), peer).await;
 }
 
 #[tokio::test]
-async fn stop_cancels_active_crawl_without_faking_done_and_resumes_on_restart() {
+async fn stop_cancels_active_crawl_without_faking_done() {
     let server = TestServer::start().await;
     let dir = peer_dir(Protection {
+        site_requests_per_second: 1.try_into().unwrap(),
         max_age_seconds: 1.try_into().unwrap(),
         ..Default::default()
     });
@@ -445,71 +325,6 @@ async fn stop_cancels_active_crawl_without_faking_done_and_resumes_on_restart() 
         Err(ClientError::Remote(error)) if error.error_code() == ErrorCode::Cancelled
     ));
     daemon.await.unwrap().unwrap();
-
-    let files = CrawlFile::all(dir.path()).unwrap();
-    assert_eq!(files.len(), 1);
-    assert_eq!(files[0].state, State::Running);
-
-    let (_shutdown_tx2, shutdown_rx2) = oneshot::channel::<()>();
-    let data2 = dir.path().to_path_buf();
-    let fetcher2 = server.fetcher();
-    let daemon2 = tokio::spawn(async move {
-        serve(data2, fetcher2, parse_program(), async {
-            let _ = shutdown_rx2.await;
-        })
-        .await
-    });
-    wait::peer_answers(dir.path(), &daemon2).await;
-
-    let after = Client::connect(dir.path())
-        .await
-        .unwrap()
-        .status()
-        .await
-        .unwrap();
-    assert_eq!(before.peer_id, after.peer_id);
-    assert_eq!(before.network_id, after.network_id);
-    let resumed = Client::connect(dir.path())
-        .await
-        .unwrap()
-        .crawl(
-            CrawlArgs {
-                pattern,
-                from: None,
-                limit: Some(10),
-            },
-            |_| {},
-        )
-        .await
-        .unwrap();
-    assert!(resumed.carried_on);
-    assert_eq!(resumed.crawl, files[0].id);
-    assert_eq!(resumed.captured, 10);
-    local_inputs(dir.path(), "big.test", 10).await;
-
-    Client::connect(dir.path())
-        .await
-        .unwrap()
-        .stop()
-        .await
-        .unwrap();
-    daemon2.await.unwrap().unwrap();
-
-    let store = Store::open(dir.path()).unwrap();
-    let stored = store.captures(&Part::whole_site("big.test")).unwrap();
-    let endpoint: iroh::EndpointId = after.peer_id.parse().unwrap();
-    assert!(
-        stored
-            .iter()
-            .all(|c| &*c.record.peer == endpoint.as_bytes())
-    );
-    assert_eq!(store.verify().unwrap(), 10);
-    let unique: BTreeSet<&str> = stored
-        .iter()
-        .map(|entry| entry.record.url.as_str())
-        .collect();
-    assert_eq!(stored.len(), 10);
-    assert_eq!(unique.len(), 10);
 }
 
 #[tokio::test]
@@ -535,7 +350,6 @@ async fn protocol_errors_fail_cleanly_without_stopping_daemon() {
             command: 1,
             crawls: None,
             sql: None,
-            parsed: None,
             logs: None,
             peer_id: None,
             fleet: None,
@@ -557,7 +371,6 @@ async fn protocol_errors_fail_cleanly_without_stopping_daemon() {
             command: 99,
             crawls: None,
             sql: None,
-            parsed: None,
             logs: None,
             peer_id: None,
             fleet: None,
@@ -615,7 +428,6 @@ async fn protocol_errors_fail_cleanly_without_stopping_daemon() {
         invalid,
         Err(ClientError::Remote(error)) if error.error_code() == ErrorCode::InvalidRequest
     ));
-    assert!(CrawlFile::all(dir.path()).unwrap().is_empty());
 
     let status = Client::connect(dir.path())
         .await
@@ -709,7 +521,7 @@ async fn stalled_socket_subscriber_is_disconnected_and_crawl_finishes() {
     .await
     .unwrap();
 
-    wait_capped(dir.path()).await;
+    wait_idle(dir.path()).await;
 
     let mut saw_eof = false;
     let read_deadline = Instant::now() + Duration::from_secs(2);
@@ -798,11 +610,11 @@ async fn links_counted(data: &Path) -> (i64, Option<bool>) {
         })
         .await
         .unwrap();
-    let owc_control::QueryStatus::Local(pending) = status else {
-        panic!("unexpected shared coverage")
+    let owc_control::QueryStatus::Holders { captures, .. } = status else {
+        panic!("unexpected local coverage")
     };
     match rows[0][0] {
-        Value::Integer(count) => (count, pending),
+        Value::Integer(count) => (count, Some(captures.ready < captures.archived)),
         ref other => panic!("{other:?}"),
     }
 }
@@ -1042,201 +854,6 @@ async fn a_peer_that_fails_to_start_says_why_in_its_logs() {
     assert_eq!(lines[1]["problem"], error.as_str());
 }
 
-async fn running(server: &TestServer, data: &Path) -> JoinHandle<Result<(), String>> {
-    let peer = tokio::spawn(serve(
-        data.to_owned(),
-        server.fetcher(),
-        parse_program(),
-        std::future::pending(),
-    ));
-    wait::peer_answers(data, &peer).await;
-    peer
-}
-
-#[tokio::test]
-async fn an_unconfirmed_crawl_checks_the_same_capture_instead_of_fetching_again() {
-    use owc::network::Membership;
-    let server = TestServer::start().await;
-    let b = short_dir();
-    let a = tempfile::tempdir_in("/tmp").unwrap();
-    let client = async |path: &Path| Client::connect(path).await.unwrap();
-    let receiver = running(&server, b.path()).await;
-    let ticket = client(b.path()).await.invite().await.unwrap();
-    let alice = Network::join(&ticket)
-        .unwrap()
-        .network
-        .initialise(a.path())
-        .unwrap()
-        .peer;
-    let bob = Membership::load(b.path()).unwrap().0.peer;
-    fs::write(
-        a.path().join("contribution.json"),
-        r#"{"roles":["compute:sql","storage:index"]}"#,
-    )
-    .unwrap();
-    let args = CrawlArgs {
-        pattern: pattern_for(&server, "size.test/terms"),
-        from: Some(pattern_for(&server, "size.test/terms")),
-        limit: Some(1),
-    };
-    let fetcher = running(&server, a.path()).await;
-    let connected = async || {
-        wait::until("B’s contribution", || async {
-            let status = client(a.path()).await.status().await.unwrap();
-            status.neighbours.get(&bob.to_string())?.clone()
-        })
-        .await
-    };
-    connected().await;
-    let report = client(a.path())
-        .await
-        .crawl(args.clone(), |_| {})
-        .await
-        .unwrap();
-    assert_eq!(report.captured, 1);
-    assert_eq!(server.log().await.len(), 1);
-    for peer in [a.path(), b.path()] {
-        let headings = wait::until("published heading", || async {
-            let mut rows = Vec::new();
-            let sql = "SELECT c.peer, d.text FROM captures c JOIN dom d USING (capture_id) WHERE d.name = 'h2'";
-            if let Err(e) = client(peer).await.sql(sql.into(), |batch| rows.extend(batch.rows)).await {
-                assert!(e.to_string().contains("incomplete") || e.to_string().contains("stale"),"{e}");
-                return None;
-            }
-            (!rows.is_empty()).then_some(rows)
-        }).await;
-        assert_eq!(
-            headings,
-            [vec![
-                Value::Text(alice.to_string()),
-                Value::Text("Cancellation".into())
-            ]]
-        );
-    }
-    assert_eq!(
-        client(b.path())
-            .await
-            .status()
-            .await
-            .unwrap()
-            .archives
-            .unwrap()
-            .open,
-        1
-    );
-    assert!(!a.path().join("archive").exists());
-    stop(a.path(), fetcher).await;
-    stop(b.path(), receiver).await;
-    let local = Store::open(a.path()).unwrap();
-    let input = local
-        .captures(&Part::whole_site("size.test"))
-        .unwrap()
-        .pop()
-        .unwrap();
-    assert!(!input.archived);
-    drop(local);
-    let original = Store::open(b.path()).unwrap();
-    let saved = original
-        .captures(&original.parts()[0])
-        .unwrap()
-        .pop()
-        .unwrap();
-    assert_eq!(input.capture_id, saved.capture_id);
-    assert_eq!(input.signature, saved.signature);
-    assert_eq!(input.record, saved.record);
-    assert_eq!(saved.record.crawl, report.crawl);
-    assert_eq!(*saved.record.peer, *alice.as_bytes());
-    assert_eq!(
-        saved.document.as_deref(),
-        Some(b"<h2>Cancellation</h2>".as_slice())
-    );
-    println!(
-        "{} signed payload bytes ({} metadata, 64 signature, 40 gzip)",
-        saved.record.encode().len() + 104,
-        saved.record.encode().len()
-    );
-    drop(original);
-    let mut interrupted = CrawlFile::all(a.path()).unwrap().pop().unwrap();
-    interrupted.state = State::Unconfirmed {
-        peer: iroh_tickets::endpoint::EndpointTicket::new(bob.into()),
-        id: input.capture_id,
-    };
-    fs::remove_file(a.path().join(owc_crawl::index::DATABASE)).unwrap();
-    interrupted.write(a.path()).unwrap();
-    let fetcher = running(&server, a.path()).await;
-    let unknown = client(a.path())
-        .await
-        .crawl(args.clone(), |_| panic!("refetched"))
-        .await
-        .unwrap_err();
-    assert!(
-        unknown.to_string().contains("archive unconfirmed"),
-        "{unknown}"
-    );
-    stop(a.path(), fetcher).await;
-    let receiver = running(&server, b.path()).await;
-    let fetcher = running(&server, a.path()).await;
-    connected().await;
-    let resumed = client(a.path())
-        .await
-        .crawl(args.clone(), |_| panic!("refetched"))
-        .await
-        .unwrap();
-    assert_eq!(resumed.crawl, report.crawl);
-    assert_eq!(resumed.captured, 1);
-    assert!(resumed.carried_on);
-    assert_eq!(server.log().await.len(), 1);
-    let again = client(a.path()).await.crawl(args, |_| {}).await.unwrap();
-    assert_ne!(again.crawl, report.crawl);
-    assert_eq!(server.log().await.len(), 2);
-    stop(a.path(), fetcher).await;
-    stop(b.path(), receiver).await;
-    assert_eq!(Store::open(b.path()).unwrap().verify().unwrap(), 2);
-}
-
-#[tokio::test]
-async fn without_an_archive_contribution_the_capture_is_fetched_but_not_counted_as_saved() {
-    let server = TestServer::start().await;
-    let dir = short_dir();
-    let data = dir.path();
-    let contribution = data.join("contribution.json");
-    fs::write(&contribution, r#"{"roles":["compute:crawl"]}"#).unwrap();
-    let peer = running(&server, data).await;
-    let crawl = async || {
-        Client::connect(data)
-            .await
-            .unwrap()
-            .crawl(
-                CrawlArgs {
-                    pattern: pattern_for(&server, "size.test/terms"),
-                    from: None,
-                    limit: Some(1),
-                },
-                |_| {},
-            )
-            .await
-    };
-    let error = crawl().await.unwrap_err();
-    assert!(matches!(&error, ClientError::Remote(e) if e.error_code() == ErrorCode::StorageFailed));
-    assert!(error.to_string().contains("archive failed"), "{error}");
-    assert_eq!(server.log().await.len(), 1);
-    assert!(!data.join("archive").exists());
-    fs::remove_file(contribution).unwrap();
-    assert_eq!(crawl().await.unwrap().captured, 1);
-    stop(data, peer).await;
-    assert_eq!(Store::open(data).unwrap().verify().unwrap(), 1);
-    let writes: Vec<serde_json::Value> = written(data)
-        .into_iter()
-        .filter(|entry: &serde_json::Value| entry["what"] == "archive")
-        .collect();
-    assert_eq!(writes[0]["outcome"], "failed");
-    assert_eq!(writes[1]["outcome"], "confirmed");
-    assert_eq!(
-        writes[1]["peer"],
-        Store::open(data).unwrap().peer().to_string()
-    );
-}
-
 fn written(folder: &Path) -> Vec<serde_json::Value> {
     let mut entries = owc_logs::recent(folder, usize::MAX).unwrap();
     entries.reverse();
@@ -1270,7 +887,6 @@ async fn network_reads_the_connected_peer_without_a_desktop_or_neighbours() {
     let report = &view.reports[0];
     assert_eq!(report.peer_id, status.peer_id);
     assert_eq!(report.fleet_id, status.fleet_id);
-    assert_eq!(report.contribution.roles, status.contribution.roles);
     assert_eq!(report.usage.stored_bytes, 0);
     finish.send(()).unwrap();
     daemon.await.unwrap().unwrap();

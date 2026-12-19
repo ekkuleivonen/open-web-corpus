@@ -126,12 +126,13 @@ class ComparisonWorld(World):
     def write(self, peer, path, text):
         run('docker', 'exec', '-i', self.container(peer), 'tee', path, input=text)
 
-    def membership(self):
+    def membership(self, way):
         fixture = self.fixture
         directory = fixture.parent
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         if not fixture.exists():
-            self.owc(self.writer, 'network', 'create', '--yes', '--copies', '3', '--max-age-seconds', '8')
+            options = ['--copies', '3'] if way == 'origin-main' else []
+            self.owc(self.writer, 'network', 'create', '--yes', *options, '--max-age-seconds', '8')
             ticket = self.owc(self.writer, 'network', 'invite').strip()
             for peer in self.others:
                 self.join(peer, ticket, '--no-start')
@@ -158,13 +159,11 @@ class ComparisonWorld(World):
 
     def placement(self, way, ids, pages):
         self.wants = way == 'holders'
-        if self.wants:
-            self.each(lambda p: self.write(p, f'{DATA}/ranking', ''))
         self.start()
         status = self.status_of(self.writer)
-        if status['protection']['copies'] != 3 or status['protection']['max_age_seconds'] != 8:
+        if status['protection'].get('copies', 3) != 3 or status['protection']['max_age_seconds'] != 8:
             raise ValueError('Expected three copies and an eight-second sealing age')
-        if (status['archives'] is None) != self.wants:
+        if ('archives' in status) == self.wants:
             raise ValueError('The peer did not start with the requested placement')
         if not self.wants:
             return {}

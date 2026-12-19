@@ -4070,7 +4070,6 @@ dependencies = [
  "iroh-tickets",
  "iroh-util",
  "isocountry",
- "libtest-mimic",
  "maxminddb",
  "minicbor",
  "owc-control",
@@ -4128,15 +4127,11 @@ name = "owc-crawl"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "blake3",
  "flate2",
  "iroh-base",
- "iroh-tickets",
- "libtest-mimic",
  "minicbor",
  "owc-body",
  "owc-fetcher",
- "owc-keys",
  "owc-logs",
  "owc-parse",
  "owc-store",

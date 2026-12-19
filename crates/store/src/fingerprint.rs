@@ -113,14 +113,6 @@ impl Builder {
         Ok(())
     }
 
-    pub(crate) fn merge(&mut self, evidence: &Evidence) -> io::Result<()> {
-        let mut sketch = Sketch::default();
-        sketch.extend(&evidence.cells, LIMIT)?;
-        self.fingerprint.combine(evidence.value, evidence.count)?;
-        self.cells.add(&sketch.0);
-        Ok(())
-    }
-
     pub fn value(&self) -> Id {
         self.fingerprint.value()
     }

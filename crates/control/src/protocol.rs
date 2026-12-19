@@ -13,7 +13,6 @@ pub const COMMAND_STOP: u32 = 3;
 pub const COMMAND_SQL: u32 = 4;
 pub const COMMAND_CHECK_TARGET: u32 = 5;
 pub const COMMAND_INVITE: u32 = 6;
-pub const COMMAND_PARSED: u32 = 8;
 pub const COMMAND_DOCTOR: u32 = 9;
 pub const COMMAND_LOGS: u32 = 10;
 pub const COMMAND_REMOVE: u32 = 11;
@@ -28,7 +27,6 @@ pub const RESPONSE_ERROR: u32 = 5;
 pub const RESPONSE_ANSWER: u32 = 6;
 pub const RESPONSE_ANSWER_DONE: u32 = 7;
 pub const RESPONSE_INVITATION: u32 = 8;
-pub const RESPONSE_PARSED: u32 = 10;
 pub const RESPONSE_DOCTOR: u32 = 11;
 pub const RESPONSE_LOGS: u32 = 12;
 pub const RESPONSE_REMOVED: u32 = 13;
@@ -123,10 +121,6 @@ pub struct StatusInfo {
     pub contribution: Contribution,
     #[n(7)]
     pub neighbours: std::collections::BTreeMap<String, Option<Contribution>>,
-    #[n(8)]
-    pub archives: Option<ArchiveStatus>,
-    #[n(9)]
-    pub parsed: Option<ParsedStatus>,
     #[n(10)]
     pub sql: Option<Vec<SqlStats>>,
     #[n(11)]
@@ -171,44 +165,6 @@ pub struct SqlStats {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Encode, Decode, serde::Serialize)]
-pub struct ParsedStatus {
-    #[n(0)]
-    pub open_captures: u64,
-    #[n(1)]
-    pub protected: u64,
-    #[n(2)]
-    pub under_replicated: u64,
-    #[n(3)]
-    pub unknown: u64,
-    #[n(4)]
-    pub offline_copies: u64,
-    #[n(5)]
-    pub confirmed_copies: u64,
-    #[n(6)]
-    pub ready_copies: u64,
-    #[n(7)]
-    pub local_captures: u64,
-    #[n(8)]
-    pub reachable_copies: u64,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, Encode, Decode, serde::Serialize)]
-pub struct ArchiveStatus {
-    #[n(0)]
-    pub open: u64,
-    #[n(1)]
-    pub protected: u64,
-    #[n(2)]
-    pub under_replicated: u64,
-    #[n(3)]
-    pub unknown: u64,
-    #[n(4)]
-    pub offline_copies: u64,
-    #[n(5)]
-    pub oldest_check_seconds: Option<u64>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, Encode, Decode, serde::Serialize)]
 pub struct DoctorReport {
     #[n(0)]
     pub peer_id: String,
@@ -216,10 +172,6 @@ pub struct DoctorReport {
     pub captures: u64,
     #[n(2)]
     pub sql_parts: u64,
-    #[n(3)]
-    pub databases: u64,
-    #[n(4)]
-    pub copies_goal: u64,
     #[n(5)]
     pub sealed: Vec<SealedFile>,
     #[n(6)]
@@ -244,16 +196,6 @@ pub struct SealedFile {
     pub bytes: u64,
     #[n(4)]
     pub intact: bool,
-    #[n(5)]
-    pub copies: Option<Copies>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, Encode, Decode, serde::Serialize)]
-pub struct Copies {
-    #[n(0)]
-    pub confirmed: u64,
-    #[n(1)]
-    pub unknown: u64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Encode, Decode, serde::Serialize)]
@@ -270,8 +212,6 @@ pub struct Problem {
     Clone, Debug, Default, PartialEq, Eq, Encode, Decode, serde::Serialize, serde::Deserialize,
 )]
 pub struct Contribution {
-    #[n(0)]
-    pub roles: Vec<String>,
     #[n(1)]
     pub cpu_millicores: Option<u64>,
     #[n(2)]
@@ -506,8 +446,6 @@ pub struct Request {
     pub crawls: Option<Vec<CrawlArgs>>,
     #[n(3)]
     pub sql: Option<String>,
-    #[n(5)]
-    pub parsed: Option<(crate::parsed::Selection, bool)>,
     #[n(6)]
     pub logs: Option<u16>,
     #[n(7)]
@@ -523,7 +461,6 @@ impl Request {
             command,
             crawls: None,
             sql: None,
-            parsed: None,
             logs: None,
             peer_id: None,
             fleet: None,
@@ -534,12 +471,6 @@ impl Request {
         let mut req = Request::base(COMMAND_LOGS);
         req.logs = Some(limit);
         req
-    }
-
-    pub fn parsed(selection: crate::parsed::Selection, local: bool) -> Self {
-        let mut request = Self::base(COMMAND_PARSED);
-        request.parsed = Some((selection, local));
-        request
     }
 
     pub fn reports() -> Request {
@@ -633,8 +564,6 @@ pub struct Response {
     pub answer: Option<QueryAnswer>,
     #[n(7)]
     pub invitation: Option<String>,
-    #[n(9)]
-    pub parsed: Option<crate::parsed::Plan>,
     #[n(10)]
     pub query_status: Option<QueryStatus>,
     #[n(11)]
@@ -658,7 +587,6 @@ impl Response {
             error: None,
             answer: None,
             invitation: None,
-            parsed: None,
             query_status: None,
             doctor: None,
             reports: None,
@@ -707,12 +635,6 @@ impl Response {
         let mut resp = Response::base(RESPONSE_CRAWL_DONE);
         resp.crawl_done = Some(report);
         resp
-    }
-
-    pub fn parsed(plan: crate::parsed::Plan) -> Self {
-        let mut response = Self::base(RESPONSE_PARSED);
-        response.parsed = Some(plan);
-        response
     }
 
     pub fn invitation(ticket: String) -> Response {

@@ -127,7 +127,7 @@ async fn only_the_latest_valid_report_can_be_passed_on_and_it_never_admits_an_au
         &fleet,
         at,
         Contribution {
-            roles: vec!["X".repeat(MAX_REPORT)],
+            ip_country: Some("X".repeat(MAX_REPORT)),
             ..Default::default()
         },
     );
@@ -307,7 +307,13 @@ async fn catch_up_continues_after_a_full_reply_but_does_not_displace_the_local_p
         .iter()
         .find(|r| r.peer_id == view.connected_peer)
         .unwrap();
-    assert_eq!(local.contribution, Contribution::default());
+    assert_eq!(
+        local.contribution,
+        Contribution {
+            disk_bytes: crate::Limits::default().storage_offered(dir.path()),
+            ..Default::default()
+        }
+    );
     assert!(view.reports.iter().any(|r| r.peer_id == other.to_string()));
     assert_eq!(view.reports.len(), LIMIT);
     assert!(service.current_reports(at + FRESH).latest.is_empty());
@@ -586,11 +592,17 @@ async fn edits_and_a_late_ip_country_replace_the_startup_report_before_the_next_
     wait(|| !service.network_view().reports.is_empty()).await;
     std::fs::write(
         dir.path().join("contribution.json"),
-        br#"{"roles":["compute:sql"],"cpu_millicores":1}"#,
+        br#"{"cpu_millicores":1}"#,
     )?;
     service.limits_changed.notify_one();
-    wait(|| local.contribution().roles == ["compute:sql"]).await;
-    wait(|| service.network_view().reports[0].contribution == local.contribution()).await;
+    wait(|| local.contribution().cpu_millicores == Some(1)).await;
+    wait(|| {
+        service.network_view().reports[0]
+            .contribution
+            .cpu_millicores
+            == Some(1)
+    })
+    .await;
     assert_eq!(service.network_view().reports[0].published, start);
     assert!(local.country().is_none());
     service
@@ -598,7 +610,7 @@ async fn edits_and_a_late_ip_country_replace_the_startup_report_before_the_next_
         .add_external_addr("8.8.8.8:1234".parse()?)
         .await;
     wait(|| local.country().is_some()).await;
-    wait(|| service.network_view().reports[0].contribution == local.contribution()).await;
+    wait(|| service.network_view().reports[0].contribution.ip_country == local.country()).await;
     assert_eq!(service.network_view().reports[0].published, start);
     assert!(service.traffic.lock().unwrap().is_empty());
     task.abort();
@@ -918,7 +930,7 @@ async fn broadcasting_peer_reports_keeps_contributions_reaching_every_neighbour(
 #[tokio::test]
 async fn stored_bytes_do_not_change_a_holders_offer() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    std::fs::write(dir.path().join("ranking"), [])?;
+
     let local = peer(dir.path(), Network::new(None).unwrap()).await;
     let service = &local.replication;
     let at = now();
@@ -952,13 +964,13 @@ async fn stored_bytes_do_not_change_a_holders_offer() -> Result<()> {
 #[tokio::test]
 async fn the_ranking_changes_on_arrival_expiry_and_return_but_not_before_expiry() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    std::fs::write(dir.path().join("ranking"), [])?;
+
     let mut network = Network::new(None).unwrap();
     network.protection.report_stay_up_seconds = 20.try_into()?;
     let local = peer(dir.path(), network).await;
     let service = &local.replication;
     let fleet = FleetSecret::load(dir.path())?;
-    let keep = service.keep.as_ref().unwrap();
+    let keep = &service.keep;
     let report = |n, when, at| -> Result<()> {
         let key = SecretKey::from_bytes(&[n; 32]);
         let id = key.public();

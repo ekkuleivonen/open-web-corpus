@@ -99,7 +99,7 @@ impl Replication {
         progress: &mut Progress<'_>,
     ) -> Result<Report> {
         let name = start(request)?;
-        let keeper = self.keep.as_ref().context("no frontier")?.keeper(&name)?;
+        let keeper = self.keep.keeper(&name)?;
         if keeper == self.endpoint.id() {
             return self.collect_want(request, hop, progress).await;
         }
@@ -175,7 +175,7 @@ impl Replication {
             matches!(hop, Hop::Start) || request.limit == 1,
             "a handed link needs one credit"
         );
-        let keep = self.keep.as_ref().context("no frontier")?;
+        let keep = &self.keep;
         let name = start(request)?;
         let own = self.endpoint.id();
         ensure!(keep.keeper(&name)? == own, "not the keeper of {name}");
@@ -246,7 +246,7 @@ impl Replication {
             return Ok(page);
         }
         ensure!(site(&address.url).as_deref() == Some(name));
-        let keep = self.keep.as_ref().context("no frontier")?;
+        let keep = &self.keep;
         let own = self.endpoint.id();
         keep.may_write(name, own)?;
         let job = Job {
@@ -275,7 +275,7 @@ impl Replication {
     async fn visit(&self, mut job: Job) -> Result<Visit> {
         let helper = self.helper.get().context("fetcher not running")?;
         let store = self.archive_writer()?;
-        let keep = self.keep.as_ref().context("no frontier")?;
+        let keep = &self.keep;
         let name = site(&job.address).context("no site")?;
         let pace = keep.pace(&name, self.policy.site_requests_per_second);
         let still_keeper = || keep.keeper(&name).ok() == Some(self.endpoint.id());
@@ -379,7 +379,7 @@ impl Replication {
         job: Job,
     ) -> Result<()> {
         let name = site(&job.address).context("no site")?;
-        let keep = self.keep.as_ref().context("no frontier")?;
+        let keep = &self.keep;
         let helper = self.helper.get().context("fetcher not running")?;
         let permit = self.fetching.try_lock();
         if permit.is_err()

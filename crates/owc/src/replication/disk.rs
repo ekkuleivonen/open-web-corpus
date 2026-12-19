@@ -48,13 +48,8 @@ impl Reservation {
             .is_some_and(|n| n >= self.bytes)
     }
 
-    pub(super) fn fits_segment(&self, dir: &Path) -> bool {
-        Limits::read(dir).is_ok_and(|l| l.allows(super::ARCHIVE) && self.fits(dir, l))
-    }
-
-    pub(super) fn fits_capture(&self, dir: &Path, role: &str) -> bool {
-        Limits::read(dir)
-            .is_ok_and(|limits| limits.allows_capture(role, self.bytes) && self.fits(dir, limits))
+    pub(super) fn fits_capture(&self, dir: &Path) -> bool {
+        Limits::read(dir).is_ok_and(|limits| limits.can_build(self.bytes) && self.fits(dir, limits))
     }
 
     pub(super) fn commit(mut self, written: u64) {
@@ -147,20 +142,7 @@ pub(super) fn inventory(dir: &Path) -> Result<BTreeMap<Segment, bool>> {
 }
 
 pub(super) fn stored(dir: &Path) -> Result<u64> {
-    let mut total = dir
-        .join(super::parsed::DATABASE)
-        .metadata()
-        .map_or(0, |m| m.len());
-    total += dir
-        .join(owc_crawl::index::DATABASE)
-        .metadata()
-        .map_or(0, |m| m.len());
-    total += dir
-        .join(super::records::DIRECTORY)
-        .metadata()
-        .map_or(0, |m| m.len());
-    total += owc_store::index_input_bytes(dir)?;
-    total += super::parsed::stored(dir)?;
+    let mut total = owc_store::index_input_bytes(dir)?;
     let archive = dir.join("archive");
     if archive.try_exists()? {
         for file in fs::read_dir(archive)? {
@@ -220,12 +202,6 @@ impl Segment {
         dir.join(area)
             .join(self.day.to_string())
             .join(format!("{}.warc.gz", self.hash))
-    }
-
-    pub(super) fn index(&self, dir: &Path) -> PathBuf {
-        dir.join("index/archive")
-            .join(self.day.to_string())
-            .join(self.hash.to_hex())
     }
 
     pub(super) fn check(&self, path: &Path, network_id: [u8; 32]) -> Result<Stamp> {

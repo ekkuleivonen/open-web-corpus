@@ -49,10 +49,7 @@ async fn non_neighbours_read_and_edit_the_selected_peer_only() -> Result<()> {
     }
     let folder = server.dir.path();
     let settings = folder.join("contribution.json");
-    fs::write(
-        &settings,
-        r#"{"roles":["compute:sql"],"cpu_millicores":1,"disk_bytes":17}"#,
-    )?;
+    fs::write(&settings, r#"{"cpu_millicores":1,"disk_bytes":17}"#)?;
     fs::write(
         folder.join("logs.jsonl"),
         "{\"time\":\"now\",\"what\":\"private\"}\n".repeat(25),
@@ -93,7 +90,6 @@ async fn non_neighbours_read_and_edit_the_selected_peer_only() -> Result<()> {
     )
     .await?;
     assert_eq!(info.stored_bytes, server.service.used());
-    assert_eq!(info.contribution.roles, ["compute:sql"]);
     assert_eq!(info.contribution.memory_bytes, Some(0));
     assert_eq!(info.limits.unwrap().disk_bytes, Some(17));
     let before = fs::read(&settings)?;
@@ -112,7 +108,6 @@ async fn non_neighbours_read_and_edit_the_selected_peer_only() -> Result<()> {
     let info = details(&desktop, &server, edit(Limit::Recommended)).await;
     assert_eq!(info.limits.unwrap().memory_bytes, None);
     assert_eq!(info.limits.unwrap().cpu_millicores, Some(1));
-    assert_eq!(info.contribution.roles, ["compute:sql"]);
     assert_eq!(
         details(&laptop, &laptop, Operation::Inspect).await.profile,
         Profile::default()

@@ -68,7 +68,7 @@ pub fn board(view: owc_control::reports::NetworkView, json: bool) -> String {
     lines.join("\n")
 }
 
-fn describe(info: &StatusInfo, copies: u8) -> String {
+fn describe(info: &StatusInfo) -> String {
     let mut lines = vec![format!("network {}", info.network_id)];
     if let Some(name) = &info.name {
         lines.push(format!("name {name}"));
@@ -83,25 +83,6 @@ fn describe(info: &StatusInfo, copies: u8) -> String {
     ]);
     if info.neighbours.is_empty() {
         lines.push("Looking for other peers".into());
-    }
-    lines.push(format!("archive target {copies} including the original"));
-    match &info.archives {
-        Some(a) => lines.push(format!(
-            "archives: {} open (pending), {} protected, {} under-replicated, {} unknown; {} offline copies",
-            a.open, a.protected, a.under_replicated, a.unknown, a.offline_copies
-        )),
-        None => lines.push("archives: protection unknown".into()),
-    }
-    if let Some(age) = info.archives.as_ref().and_then(|a| a.oldest_check_seconds) {
-        lines.push(format!("oldest protection check: {age}s ago"));
-    }
-    match &info.parsed {
-        Some(p) => lines.push(format!(
-            "parsed parts (target {copies}): {} protected, {} under-replicated, {} unknown; {} sealed captures here, {} newer captures not sealed; {} confirmed copies, {} reachable, {} SQL-ready now, {} offline in grace",
-            p.protected, p.under_replicated, p.unknown, p.local_captures, p.open_captures,
-            p.confirmed_copies, p.reachable_copies, p.ready_copies, p.offline_copies
-        )),
-        None => lines.push("parsed parts: protection unknown".into()),
     }
     let removed: HashSet<_> = info.removed.iter().collect();
     for (id, fleet) in &info.fleet_ids {
@@ -146,7 +127,7 @@ pub async fn status(folder: &Path, data: Option<&Path>, json: bool) -> Result<St
     };
     if !json {
         if let Some(info) = status {
-            return Ok(describe(&info, saved.network.protection.copies.get()));
+            return Ok(describe(&info));
         }
         let hint = if state == "stopped" {
             format!("; start it with `{}`", start_command_hint(data))
@@ -171,8 +152,6 @@ pub async fn status(folder: &Path, data: Option<&Path>, json: bool) -> Result<St
         "removed": status.as_ref().map(|s| &s.removed),
         "activeCrawls": status.as_ref().map(|s| s.active_crawls),
         "protection": saved.network.protection,
-        "archives": status.as_ref().and_then(|s| s.archives.as_ref()),
-        "parsed": status.as_ref().and_then(|s| s.parsed.as_ref()),
         "sql": status.as_ref().and_then(|s| s.sql.as_ref()),
         "contribution": status.as_ref().map(|s| &s.contribution),
         "neighbourCount": status.as_ref().map(|s| s.neighbours.len()),

@@ -1,6 +1,6 @@
 mod end;
 use super::{
-    ARCHIVE, INDEX, Replication, Reservation, Segment, Session,
+    Replication, Reservation, Segment, Session,
     protocol::{Follow, FrontierRequest, HANDSHAKE, Place, TRANSFER, blocking},
     transfer::receive_blob,
 };
@@ -15,7 +15,6 @@ use owc_store::{ArchiveFile, SignedCapture};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io,
-    path::Path,
     sync::{Arc, Mutex, Weak},
     time::Duration,
 };
@@ -78,14 +77,10 @@ pub(super) struct Keep {
 }
 
 impl Keep {
-    pub(super) fn read(dir: &Path) -> Result<Option<Self>> {
-        let path = dir.join("ranking");
-        if !path.try_exists()? {
-            return Ok(None);
-        }
+    pub(super) fn new() -> Self {
         let (send, receive) = mpsc::channel(1024);
         let (sealed, seals) = mpsc::unbounded_channel();
-        Ok(Some(Self {
+        Self {
             view: watch::Sender::new(Vec::new()),
             pieces: Mutex::default(),
             sealed,
@@ -93,7 +88,7 @@ impl Keep {
             send,
             receive: Mutex::new(Some(receive)),
             changed: watch::Sender::new(()),
-        }))
+        }
     }
 
     pub(super) fn holders(&self, site: &str) -> Vec<EndpointId> {
@@ -302,10 +297,7 @@ impl Keep {
                         .unzip();
                     let result = (|| -> Result<Option<u64>> {
                         let space = Reservation::new(&used, &dir, bytes)?;
-                        ensure!(
-                            space.fits_capture(&dir, ARCHIVE) && space.fits_capture(&dir, INDEX),
-                            "insufficient contribution"
-                        );
+                        ensure!(space.fits_capture(&dir), "insufficient contribution");
                         let board = view.borrow();
                         ensure!(
                             holders(&board, &site).first() == Some(&own),
@@ -546,7 +538,7 @@ impl Replication {
         site: String,
         file: Option<u64>,
     ) -> Result<()> {
-        let keep = self.keep.as_ref().context("not following")?;
+        let keep = &self.keep;
         let writer = conn.remote_id();
         let own = self.endpoint.id();
         let current = keep.holders(&site);
@@ -631,7 +623,7 @@ impl Replication {
         inventory_hash: Hash,
         mut offset: Option<(u64, u64)>,
     ) -> Result<()> {
-        let keep = self.keep.as_ref().context("not following")?;
+        let keep = &self.keep;
         let holders = keep.holders(&site);
         ensure!(holders.contains(&conn.remote_id()));
         let mut changes = keep.changed.subscribe();
@@ -642,7 +634,7 @@ impl Replication {
             ensure!(
                 keep.holders(&site) == holders
                     && !self.fleets.removed(conn.remote_id())
-                    && self.allows(ARCHIVE, 0)
+                    && self.may_share()
             );
             let writer = self.archive_writer()?;
             let name = site.clone();
@@ -790,7 +782,7 @@ impl Replication {
         offered: Option<u64>,
         finish_previous: bool,
     ) -> Result<bool> {
-        let keep = self.keep.as_ref().context("not following")?;
+        let keep = &self.keep;
         let (sealed, mut open) = self
             .archive_writer()?
             .with_store(|s| Ok::<_, io::Error>((s.sealed_archives(site)?, s.open_archive(site))))?;
@@ -864,7 +856,7 @@ impl Replication {
             let length = file.end - start;
             ensure!(!blob || start == 0);
             let space = length * (if blob { 2 } else { 1 }) + owc_store::fingerprint::INPUT_BYTES;
-            ensure!(self.admits(ARCHIVE, space) && self.admits(INDEX, space));
+            ensure!(self.admits(space));
             let reservation = self.reserve(space)?;
             let _permit = self
                 .live_bytes
@@ -879,10 +871,7 @@ impl Replication {
                 timeout(TRANSFER, rx.read_exact(&mut bytes)).await??;
                 bytes
             };
-            ensure!(
-                reservation.fits_capture(&self.dir, ARCHIVE)
-                    && reservation.fits_capture(&self.dir, INDEX)
-            );
+            ensure!(reservation.fits_capture(&self.dir));
             let name = site.to_owned();
             let holder = self.archive_writer()?;
             let sealed = header[0] != 0;
