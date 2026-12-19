@@ -43,6 +43,7 @@ async fn saved_questions_match_local_answers_with_site_holders() -> Result<()> {
         explore = explore.replace(&format!("'{page}'"), &format!("'{id}'"));
     }
     let extra = [
+        "SELECT url, capture_id FROM captures ORDER BY observed_at DESC, capture_id LIMIT 7 OFFSET 9",
         "SELECT a.url FROM captures a JOIN captures b ON a.url=b.url ORDER BY a.url",
         "SELECT url FROM captures WHERE observed_at = (SELECT max(observed_at) FROM captures)",
         "SELECT url FROM captures UNION ALL SELECT url FROM captures",
