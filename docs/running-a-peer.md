@@ -30,7 +30,7 @@ Use `owc --help` and `owc <command> --help` to check your installed version. See
 
 One data folder holds one peer in one network. The default is `~/.local/share/owc`. Use `owc --data /path/to/folder` before each command to run a separate peer. OWC won’t replace a peer or convert older collections. Keep old data with its original program and use a fresh folder for this build. A name is a display label, not a way to select a folder or join a network.
 
-Quote patterns so your shell leaves `*` alone. Use `example.com/a` for one address, `example.com/docs/*` for a path or `*.example.com/*` to include subdomains. A crawl follows matching links. It may miss unlinked pages or finish below the limit. Closing the terminal doesn’t stop an accepted crawl. Press **Ctrl-C** to stop watching. A saved want continues on its dispatcher.
+Quote patterns so your shell leaves `*` alone. Use `example.com/a` for one address, `example.com/docs/*` for a path or `*.example.com/*` to include subdomains. A crawl follows matching links. It may miss unlinked pages or finish below the limit. Closing the terminal doesn’t stop an accepted crawl. Press **Ctrl-C** to stop watching. A saved want continues on its dispatcher. If the display falls behind, collection continues. The final line counts all captures and says how many page lines you missed.
 
 ### Read the logs
 

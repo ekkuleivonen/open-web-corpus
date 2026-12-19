@@ -54,11 +54,8 @@ enum Progress<'a> {
 async fn send(tx: &mut SendStream, event: Event) -> Result<()> {
     let bytes = serde_json::to_vec(&event)?;
     ensure!(bytes.len() <= MAX_METADATA);
-    timeout(HANDSHAKE, async {
-        tx.write_all(&(bytes.len() as u32).to_le_bytes()).await?;
-        tx.write_all(&bytes).await
-    })
-    .await??;
+    tx.write_all(&(bytes.len() as u32).to_le_bytes()).await?;
+    tx.write_all(&bytes).await?;
     Ok(())
 }
 
@@ -71,10 +68,8 @@ impl Progress<'_> {
                 .map_err(|_| anyhow::anyhow!("observer disconnected")),
             Self::Remote(tx) => send(tx, Event::Update(update)).await,
             Self::Observer(slot) => {
-                if let Some(tx) = slot
-                    && tx.try_send(update).is_err()
-                {
-                    *slot = None;
+                if let Some(tx) = slot {
+                    let _ = tx.try_send(update);
                 }
                 Ok(())
             }
@@ -225,7 +220,7 @@ impl Replication {
                 }
                 Event::End(result) => {
                     let report = result.map_err(anyhow::Error::msg)?;
-                    ensure!(count == report.captured);
+                    ensure!(count <= report.captured && report.captured <= request.limit);
                     return Ok(report);
                 }
             }
@@ -611,4 +606,22 @@ impl Replication {
         timeout(HANDSHAKE, tx.stopped()).await??;
         Ok(())
     }
+}
+
+#[tokio::test]
+async fn a_full_observer_can_catch_up() -> Result<()> {
+    let (tx, mut rx) = mpsc::channel(1);
+    let mut observer = Progress::Observer(Some(tx));
+    let update = |copies| Update::Saved {
+        name: "site/news".into(),
+        copies,
+        holders: 3,
+        local: true,
+    };
+    observer.update(update(1)).await?;
+    observer.update(update(2)).await?;
+    assert!(matches!(rx.try_recv()?, Update::Saved { copies: 1, .. }));
+    observer.update(update(3)).await?;
+    assert!(matches!(rx.try_recv()?, Update::Saved { copies: 3, .. }));
+    Ok(())
 }

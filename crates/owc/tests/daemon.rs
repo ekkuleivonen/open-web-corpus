@@ -21,7 +21,6 @@ use test_server::{OnlyThis, TestLookup, TestServer};
 use tokio::net::UnixStream;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
-use tokio::time::Instant;
 
 fn parse_program() -> ParseProgram {
     ParseProgram::new(env!("CARGO_BIN_EXE_owc"), ParseLimits::default())
@@ -501,7 +500,7 @@ async fn storage_failure_reports_error_and_exits_daemon_nonzero() {
 }
 
 #[tokio::test]
-async fn stalled_socket_subscriber_is_disconnected_and_crawl_finishes() {
+async fn stalled_socket_subscriber_receives_the_end() {
     let server = TestServer::start().await;
     let dir = short_dir();
     let (_shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
@@ -539,28 +538,23 @@ async fn stalled_socket_subscriber_is_disconnected_and_crawl_finishes() {
 
     wait_idle(dir.path()).await;
 
-    let mut saw_eof = false;
-    let read_deadline = Instant::now() + Duration::from_secs(2);
-    while Instant::now() < read_deadline {
-        match tokio::time::timeout(
-            Duration::from_millis(200),
-            read_frame::<_, Response>(&mut stalled),
-        )
-        .await
-        {
-            Ok(Ok(None)) => {
-                saw_eof = true;
-                break;
+    let mut shown = 0;
+    let end = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let response = read_frame::<_, Response>(&mut stalled)
+                .await
+                .unwrap()
+                .unwrap();
+            shown += u64::from(response.capture.is_some());
+            if let Some(end) = response.crawl_done {
+                break end;
             }
-            Ok(Ok(Some(_))) => {}
-            Ok(Err(_)) => {
-                saw_eof = true;
-                break;
-            }
-            Err(_) => break,
         }
-    }
-    assert!(saw_eof, "stalled subscriber socket was never closed");
+    })
+    .await
+    .unwrap();
+    assert_eq!(end.captured, 200);
+    assert_eq!(end.not_shown, 200 - shown);
 
     Client::connect(dir.path())
         .await
