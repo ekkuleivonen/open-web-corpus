@@ -1,4 +1,5 @@
 use super::*;
+use iroh::endpoint::RecvStream;
 use owc_crawl::{CrawlRequest, Pattern};
 use owc_store::SavedWant;
 use tokio::sync::Notify;
@@ -199,25 +200,30 @@ impl Replication {
         Ok(())
     }
 
+    async fn ask_ahead(&self, site: &str) -> (Vec<EndpointId>, Option<(Connection, RecvStream)>) {
+        let mut skipped = Vec::new();
+        let mut answer = None;
+        for id in self.keep.holders(site) {
+            if id == self.endpoint.id() {
+                break;
+            }
+            if let Ok(stream) = self
+                .begin(self.address(id).await, &Session::Watch(site.to_owned()))
+                .await
+            {
+                answer = Some(stream);
+                break;
+            }
+            skipped.push(id);
+        }
+        (skipped, answer)
+    }
+
     async fn watch_dispatcher(&self, site: String) {
         let recovery = &self.keep.recovery;
         loop {
             let recheck = recovery.recheck.notified();
-            let mut skipped = Vec::new();
-            let mut answer = None;
-            for id in self.keep.holders(&site) {
-                if id == self.endpoint.id() {
-                    break;
-                }
-                if let Ok(stream) = self
-                    .begin(self.address(id).await, &Session::Watch(site.clone()))
-                    .await
-                {
-                    answer = Some(stream);
-                    break;
-                }
-                skipped.push(id);
-            }
+            let (skipped, answer) = self.ask_ahead(&site).await;
             if recovery.skipped.send_if_modified(|sites| {
                 if sites
                     .get(&site)
@@ -249,13 +255,10 @@ impl Replication {
             .into_iter()
             .take_while(|id| *id != self.endpoint.id())
             .collect();
-        if !ahead.is_empty()
-            && self
-                .saved_copies(&ahead, &site, &want.name)
-                .await
-                .0
-                .iter()
-                .any(|(other, note)| other == &want && note.is_some())
+        let (copies, answered) = self.saved_copies(&ahead, &site, &want.name).await;
+        if copies
+            .iter()
+            .any(|(other, note)| other == &want && note.is_some())
         {
             return Ok(());
         }
@@ -390,6 +393,15 @@ impl Replication {
             return Ok(());
         }
         ensure!(!self.endpoint.is_closed(), "peer stopped");
+        if answered > 0
+            && let (skipped, Some(_)) = self.ask_ahead(&site).await
+        {
+            self.keep.recovery.skipped.send_modify(|sites| {
+                sites.insert(site.clone(), skipped);
+            });
+            self.keep.recovery.recheck.notify_waiters();
+            return Ok(());
+        }
         self.keep.may_write(&site, self.endpoint.id())?;
         self.helper
             .get()

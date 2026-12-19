@@ -6,8 +6,16 @@ from datetime import datetime
 from testworld.world import World, WorldTest, run
 
 
+def received(request):
+    return datetime.fromisoformat(request['time'].replace('Z', '+00:00')).timestamp()
+
+
 class RankedWorld(WorldTest):
     root = '/root/.local/share/owc/peer'
+
+    def check_pace(self, requests):
+        for request, next_request in zip(requests, requests[1:]):
+            self.assertGreaterEqual(received(next_request) - received(request), max(1, request['duration_ms'] / 1000))
 
     def prepare(self, age, stay_up=None):
         first = self.world.peers[0]
@@ -81,6 +89,7 @@ class FollowingAnArchive(RankedWorld):
             self.assertLess(time.monotonic(), deadline, answer)
             time.sleep(0.5)
         self.assertIn('40 pages', answer)
+        self.check_pace(self.world.requests())
         for peer in holders:
             answer = self.world.owc(peer, 'sql', query)
             count, distinct = map(int, answer.splitlines()[1].split())
@@ -355,9 +364,6 @@ for file in pathlib.Path(sys.argv[1]).rglob('*.warc.gz'):
         def arrivals():
             return [r for r in self.world.requests() if r['host'].split(':')[0].split('.')[-2:] == ['big', 'test']]
 
-        def received(request):
-            return datetime.fromisoformat(request['time'].replace('Z', '+00:00')).timestamp()
-
         started = time.time()
         with ThreadPoolExecutor(1) as pool:
             crawl = pool.submit(self.world.run_owc, dispatcher, ['crawl', 'http://big.test/*', '--name', 'moving', '--limit', '100'])
@@ -404,8 +410,8 @@ for file in pathlib.Path(sys.argv[1]).rglob('*.warc.gz'):
             time.sleep(0.2)
         after_change = [r for r in requests if received(r) >= resumed[0]]
         self.assertLess(received(after_change[0]) - changed, 30)
-        for request, next_request in zip(requests, requests[1:]):
-            self.assertGreaterEqual(received(next_request) - received(request), max(1, request['duration_ms'] / 1000))
+        self.check_pace([r for r in requests if received(r) < resumed[0]])
+        self.check_pace(after_change)
         self.check_unreachable_holder(dispatcher, ids, first, after, remaining, names)
 
     def check_unreachable_holder(self, dispatcher, ids, first, after, remaining, names):
