@@ -125,3 +125,62 @@ async fn ends(split: bool) -> Result<()> {
     }
     Ok(())
 }
+
+const SITE: &str = "example.com";
+
+async fn offer_open(from: &Peer, to: &Peer) -> Result<()> {
+    let file = from
+        .service
+        .archive_writer()?
+        .with_store(|s| s.open_archive(SITE))
+        .unwrap();
+    let (_conn, mut rx) = from
+        .service
+        .frontier_request(
+            to.id().into(),
+            protocol::FrontierRequest::Offer(SITE.into(), Some(file.id)),
+        )
+        .await?;
+    assert_eq!(rx.read_to_end(1).await?, [1]);
+    Ok(())
+}
+
+async fn wait_for(store: &CrawlStore, test: impl Fn(&mut Store) -> bool) -> Result<()> {
+    timeout(Duration::from_secs(5), async {
+        while !store.with_store(&test) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_queued_write_cannot_replace_the_new_dispatchers_file() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    let board = [b.id(), a.id()];
+    let a = with_board(a, &[board[1]], &net, &lookup).await?;
+    let b = with_board(b, &board, &net, &lookup).await?;
+    let copy = a.attach()?;
+    let source = b.attach()?;
+    let keep = a.service.keep.as_ref().unwrap();
+    let stale = prepare_capture(&copy, TERMS, 1);
+    let mut write = std::pin::pin!(keep.write(&a.service, &stale, 4096));
+    assert!(futures::poll!(&mut write).is_pending());
+    keep.refresh(offers(&board));
+    let current = prepare_capture(&source, TERMS, 2);
+    source.with_store(|s| s.archive_group(&[current]))?;
+    let open = source.with_store(|s| s.open_archive(SITE)).unwrap();
+    offer_open(&b, &a).await?;
+    wait_for(&copy, |s| s.open_archive(SITE) == Some(open)).await?;
+    tokio::select! {
+        _ = keep.run(&a.service) => unreachable!(),
+        result = write => assert!(result.is_err()),
+    }
+    assert_eq!(copy.with_store(|s| s.open_archive(SITE)), Some(open));
+    assert_eq!(copy.with_store(|s| s.verify())?, 1);
+    Ok(())
+}

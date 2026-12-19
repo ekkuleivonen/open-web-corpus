@@ -287,6 +287,8 @@ impl Keep {
             };
             let dir = peer.dir.clone();
             let used = peer.used.clone();
+            let view = self.view.subscribe();
+            let own = peer.endpoint.id();
             if let Err(e) = blocking(move || {
                 let mut groups = BTreeMap::<_, Vec<_>>::new();
                 for item in pending {
@@ -303,6 +305,11 @@ impl Keep {
                         ensure!(
                             space.fits_capture(&dir, ARCHIVE) && space.fits_capture(&dir, INDEX),
                             "insufficient contribution"
+                        );
+                        let board = view.borrow();
+                        ensure!(
+                            holders(&board, &site).first() == Some(&own),
+                            "keeper changed for {site}"
                         );
                         let (kept, opened) = writer.with_store(|store| {
                             if store.following(&site) {
