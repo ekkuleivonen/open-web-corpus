@@ -80,7 +80,7 @@ const lookup = (format) => new Map([
   [sql.hostsSql(site, 0), [[site]]],
   [sql.branchSql(site, site, "/", 0), [["products/", null]]],
   [sql.branchSql(site, site, "/products/", 0), [[null, url]]],
-  [sql.historySql(site, url, 0), [["id", "2026-05-28T20:27:00Z", 200, "[]", null, `text/${format}`, format, "crawl", "peer", true]]],
+  [sql.historySql(site, url, 0), [["id", "2026-05-28T20:27:00Z", 200, "[]", null, `text/${format}`, format, "peer", true]]],
   [sql.documentSql(site, "id"), [[null]]],
 ]);
 

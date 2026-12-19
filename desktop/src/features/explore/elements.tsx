@@ -18,7 +18,7 @@ export function Elements({ site, url, item }: { site: string; url: string; item:
       <div className="mb-4 border-b pb-4">
         <PropertyList rows={[
           ["URL", url], ["Observed", <Timestamp value={item.time} />], ["Outcome", item.outcome], ["Flags", item.flags || "None"],
-          ["Content type", item.media || "Not recorded"], ["Capture ID", item.id], ["Crawl", item.crawl], ["Fetcher", item.peer],
+          ["Content type", item.media || "Not recorded"], ["Capture ID", item.id], ["Fetcher", item.peer],
         ]} />
       </div>
       {item.redirect ? <p className="wrap-anywhere select-text">Redirect to {item.redirect}</p> : null}

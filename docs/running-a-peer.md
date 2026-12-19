@@ -38,7 +38,7 @@ Quote patterns so your shell leaves `*` alone. Use `example.com/a` for one addre
 
 Lines that involve another peer name it, so you can follow a capture across computers by reading each peer’s logs. `--limit` chooses how many events, from 1 to 250 (default 250). `--json` prints the same events newest first, as `{"version":1,"peerId":…,"entries":[{"id":…,"fields":{…}}]}`. Each entry’s `id` stays the same while the entry is kept. If the peer is stopped, start it first; the logs are read through its private control socket.
 
-The peer keeps its logs in `peer/logs.jsonl` and `peer/logs.older.jsonl`, readable only by you. Each file holds at most 16 MiB; when the newest is full it replaces the older one. A long value is cut to 4 KiB. Peers upgraded from a build that kept a diary carry `diary.jsonl` and `diary.older.jsonl` over on first start.
+The peer keeps its logs in `peer/logs.jsonl` and `peer/logs.older.jsonl`, readable only by you. Each file holds at most 16 MiB; when the newest is full it replaces the older one. A long value is cut to 4 KiB.
 
 ## Share a crawl
 
@@ -251,7 +251,7 @@ Choose **Restart via SSH** only if needed. Enter a trusted alias or `user@comput
 
 ### Start a crawl
 
-Choose **New crawl**, enter `example.org/*`, set the capture limit and choose **Request crawl**. Use **Explore** or **Query** to check the saved pages.
+Choose **File → New Crawl Request…** (Ctrl+N or Command+N), enter `example.org/*`, set the capture limit and choose **Request crawl**. Use **Explore** or **Query** to check the saved pages.
 
 ### Explore indexed pages
 
