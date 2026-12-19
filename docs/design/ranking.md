@@ -12,11 +12,14 @@ These were settled with the maintainer. Nothing that goes against one of them is
 - **The algorithm decides what a peer does.** An owner sets what the peer offers: storage, CPU and memory. There are no roles and no switches.
 - **Joining is the consent.**
 - **Every peer computes the same answer from the same board.** Wherever it can be, a decision is worked out from the board and nothing else.
+- **The ranking is the truth about where a capture is.** A capture goes to the holders the ranking names, and a question goes to the holders the ranking names. Nothing records who was chosen, and the network depends on nothing outside its peers.
+- **The program asks the ranking one question for each job.** Who keeps a site’s files, who keeps its tables, who dispatches it and who fetches for it are separate questions, and a peer can do each job without the others. Changing who does what is then a change to the ranking, released as a version. The aim is that most work on OWC becomes watching real networks and improving the ranking. In the first build one answer still serves the first three jobs.
 - **There is one program version.** A peer works only with peers on its own version.
 - **Nobody uses this yet.** There is no migration and no path kept for older data, and hostile peers are not yet a concern.
 - **Captures are the truth.** Tables, crawls and the board can be rebuilt or asked for again.
 - **Repeated work is fine. Repeated results are not.**
-- **An answer says honestly what it covers.**
+- **A question may miss captures.** About 1 in 100 is acceptable. An answer says honestly what it covers, and does not prove that nothing is missing.
+- **A capture is not lost.** How many holders that takes is the network’s choice, set by the fewest holders of a piece in section 6.
 - **A tool is judged on what it does,** not on which versions line up, and it is run before it is chosen. What `main` already has counts as a candidate.
 - **A fault found in `main` is fixed in place.**
 - **Fewer things that must agree, fewer timers, fewer states.**
