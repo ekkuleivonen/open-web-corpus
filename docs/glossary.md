@@ -14,23 +14,23 @@
 
 **Board** — The latest peer report from every known peer in one network. Each peer keeps a copy, and connected peers bring their copies into line. A report stays up for a set time after it was posted. Unless the peer renews it, it is then off the board. Different peers can see different boards while reports spread. On the ranking trial each peer keeps up to 1,024 reports in memory, for three days by default.
 
-**Ranking** — An ordering of the peers on the board for one job, such as keeping a site’s captures or fetching a site. Every peer computes it the same way, so peers with the same board get the same ranking without asking each other. Not built yet.
+**Ranking** — An ordering of the peers on the board for one job, such as keeping a site’s captures or fetching a site. Every peer computes it the same way, so peers with the same board get the same ranking without asking each other.
 
 **Piece** — A fixed part of one site’s captures that is kept, copied and compared as a whole. A small site is one piece. A bigger site is cut into 2, 4, 8 or more pieces by a hash of the address, so any peer can work out a capture’s piece and one address’s captures stay together. This build writes separate archive files by site. Cutting a site into pieces is not built yet.
 
-**Holder** — A peer that the ranking names to keep a piece. A holder keeps the piece’s captures, builds its tables and answers questions about it. Not built yet.
+**Holder** — A peer that the ranking names to keep a piece. A holder keeps the piece’s captures, builds its tables and answers questions about it. In the ranking trial the piece is a whole site.
 
-**Archive holder** — A holder that keeps a piece’s files. Not built yet.
+**Archive holder** — A holder that keeps a piece’s files. In the ranking trial the same holder also builds the tables.
 
 **Index holder** — A holder that builds a piece’s tables and answers questions about it. It reads the piece’s files and does not keep them. Not built yet.
 
 **Coordinator** — The peer that runs a crawl. It hands out addresses to fetchers, sets the pace and passes captures on to the holders in one order. It keeps nothing lasting. Not built yet.
 
-**Frontier** — The addresses the network still means to fetch. It covers the whole network and is kept site by site, each site’s part by that site’s dispatcher. It is working memory, not a record. Not built yet.
+**Frontier** — The addresses the network still means to fetch. It covers the whole network and is kept site by site, each site’s part by that site’s dispatcher. It is working memory, not a record. In the ranking trial the queue is lost if the dispatcher stops.
 
-**Want** — A request to the frontier: addresses or a pattern, how deep, how fresh and how many. Any peer can register one. Not built yet.
+**Want** — A request to the frontier: a pattern, a starting address and a limit on how many pages to fetch. Any peer can register one. Choosing how deep to follow links or how fresh the pages must be is not built yet.
 
-**Dispatcher** — The peer the ranking names to keep one site’s part of the frontier. It hands out addresses at the site’s pace and writes the captures for the site’s holders. Not built yet.
+**Dispatcher** — The peer the ranking names to keep one site’s part of the frontier. It hands out addresses at the site’s pace and writes the captures for the site’s holders. In the ranking trial this is the site’s first holder.
 
 **Fleet** — One or more peers you manage within a single network. You have a separate fleet in each network. Every peer belongs to one fleet and shares its fleet secret.
 

@@ -1,6 +1,6 @@
 # Ranking and algorithms rework
 
-**Draft, started 17 December 2026.** This describes proposed behaviour. Nothing here is built. For how OWC works today, see [Running a peer](../running-a-peer.md). Words are used as in the [glossary](../glossary.md).
+**Draft, started 17 December 2026.** The ranking trial on this branch uses signed peer reports, the board and the ranking. Holders keep whole sites and answer SQL questions. A dispatcher runs a temporary frontier for each site. Some parts are still proposals, including cutting large sites into pieces, separating archive and index holders and running a crawl through a coordinator. For how OWC works today, see [Running a peer](../running-a-peer.md). Words are used as in the [glossary](../glossary.md).
 
 The aim is for every peer to compute the same ranking from the same board. A peer then knows which peers should fetch, keep or answer something without asking around, and without a record of who was chosen.
 
@@ -488,8 +488,9 @@ This counts a site at most once. If the first peer has not yet received the site
 - **First the asker asks the peers it should touch whether they are there.** The question then goes only to the ones that say yes.
 - **The answer says "8 of 10 peers answered".** Ten is the number it should have touched.
 - **If a peer stops halfway, the question starts again without it.**
-- **For one piece, one holder answers.** The asker picks the least busy from the replies. There is no second holder to check against.
-- **The holder says what its answer covers:** whether its tables include everything it holds, and when it last agreed with the piece’s other holders. A holder that has just woken up says it cannot tell yet, and the asker picks another.
+- **For a named site,** the asker picks the least busy available holder of each piece. After restarting, a holder must first match its list of sealed files with another holder’s, unless it is the only holder. Until then the asker looks for another holder. The answer says how long ago the lists matched.
+- **For a question about everything,** the asker does not check for that match or try another holder for a site. If the first peer is behind, it counts only what is already in its tables.
+- **For both kinds of question,** the answer says how many of the archived captures on the selected holders are in their tables.
 - **A fresh attempt uses a fresh list.** The asker discards the previous rows and the remaining peers rank again.
 
 Holders follow the open file of whoever is collecting, as section 9 sets out. So every holder has the newest captures within seconds. An answer covers what the holder’s tables include so far, and says so.
@@ -502,7 +503,7 @@ OWC reads the site restrictions from DataFusion’s plan. It groups the work int
 
 - Nobody has a list of every site. If all the holders of a site are off, a question about everything cannot know that site is missing. It can only say how many peers answered. Having several holders keeps that rare.
 - A question about a big site goes to one holder of each piece.
-- A question that names no site asks every peer.
+- A question that reads the collection without limiting every input to named sites asks every peer on the asker’s board. A question that reads no collection data stays local.
 
 ### Later
 
