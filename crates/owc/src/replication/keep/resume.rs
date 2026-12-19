@@ -111,16 +111,29 @@ impl Keep {
         });
     }
 
-    pub(in crate::replication) fn failed(&self, site: &str) {
-        if self.dispatch(site).send_if_modified(|role| {
-            if *role == Dispatch::Failed {
+    pub(super) fn idle(&self, site: &str) -> bool {
+        let live = self.live_wants(site);
+        *self.dispatch(site).borrow() == Dispatch::Ranked && live.lock().unwrap().is_empty()
+    }
+
+    pub(in crate::replication) fn fail_if_writer(&self, site: &str, own: EndpointId) -> bool {
+        let board = self.view.borrow();
+        let ranks = holders(&board, site);
+        self.fail_if(site, |role| role.allows(&ranks, own))
+    }
+
+    fn fail_if(&self, site: &str, applies: impl FnOnce(Dispatch) -> bool) -> bool {
+        let failed = self.dispatch(site).send_if_modified(|role| {
+            if !applies(*role) {
                 return false;
             }
             *role = Dispatch::Failed;
             true
-        }) {
+        });
+        if failed {
             self.announcements.schedule(site, Action::Pass);
         }
+        failed
     }
 
     pub(super) async fn recovery(&self, peer: &Replication) {
@@ -173,13 +186,16 @@ impl Replication {
         let writer = self.archive_writer()?;
         let name = site.to_string();
         let wants = blocking(move || writer.with_store(|s| s.wants(&name))).await??;
+        if self.keep.holders(site) != ranks {
+            return Ok(false);
+        }
         let ended = missing.is_some_and(|(key, began)| {
             wants
                 .iter()
                 .any(|(w, e)| w.name == key && w.began == began && e.is_some())
         });
         let accepted = if wants.iter().any(|(_, end)| end.is_none()) {
-            self.admits(1) && self.claim(site)
+            self.claim(site)
         } else {
             ended
         };
@@ -190,10 +206,11 @@ impl Replication {
     }
 
     fn claim(&self, site: &str) -> bool {
+        let admitted = self.admits(1);
         let mut pieces = self.keep.pieces.lock().unwrap();
         let piece = pieces.entry(site.into()).or_default();
         if piece.dispatch.send_if_modified(|role| {
-            if *role != Dispatch::Ranked {
+            if *role != Dispatch::Ranked || !admitted {
                 return false;
             }
             *role = Dispatch::Rebuilding {
@@ -203,7 +220,10 @@ impl Replication {
         }) {
             self.keep.announcements.schedule(site, Action::Take);
         }
-        *piece.dispatch.borrow() != Dispatch::Failed
+        matches!(
+            *piece.dispatch.borrow(),
+            Dispatch::Active | Dispatch::Rebuilding { .. }
+        )
     }
 
     async fn recover_site(&self, site: &str, action: Action) -> Result<()> {
@@ -213,7 +233,10 @@ impl Replication {
             if result.is_err() && *self.keep.dispatch(site).borrow() == Dispatch::Ranked {
                 return Ok(());
             }
-            return result.inspect_err(|_| self.keep.failed(site));
+            return result.inspect_err(|_| {
+                self.keep
+                    .fail_if(site, |role| matches!(role, Dispatch::Rebuilding { .. }));
+            });
         }
         let (missing, followed) = if action == Action::FromTop {
             let writer = self.archive_writer()?;
@@ -223,16 +246,24 @@ impl Replication {
                     .with_store(|s| Ok::<_, io::Error>((unfinished(s, &name)?, s.following(&name))))
             })
             .await??;
-            let Some(want) = wants.into_iter().next() else {
+            let live = self.keep.live_wants(site);
+            let running = live.lock().unwrap();
+            let Some(want) = wants
+                .into_iter()
+                .map(|w| (w.name, w.began))
+                .find(|w| !running.contains(w))
+            else {
                 return Ok(());
             };
-            (Some((want.name, want.began)), followed)
+            (Some(want), followed)
         } else {
             (None, false)
         };
         let mut view = self.keep.view.subscribe();
         let ranks = loop {
             let matched = self.board_matched.notified();
+            tokio::pin!(matched);
+            matched.as_mut().enable();
             let ranks = holders(&view.borrow_and_update(), site);
             let network = self.network_view();
             if !ranks.is_empty()
@@ -247,8 +278,7 @@ impl Replication {
         let Some(rest) = after(&ranks, own) else {
             return Ok(());
         };
-        let targets = if action == Action::Pass { rest } else { &ranks };
-        for &id in targets {
+        for &id in &ranks {
             if self.keep.holders(site) != ranks {
                 self.keep.announcements.schedule(site, action);
                 break;
@@ -257,17 +287,26 @@ impl Replication {
                 break;
             }
             if id == own {
-                if ranks.first() == Some(&own)
-                    && !followed
-                    && *self.keep.dispatch(site).borrow() == Dispatch::Ranked
-                {
+                if action == Action::Pass {
+                    continue;
+                }
+                if ranks.first() == Some(&own) && !followed && self.keep.idle(site) {
                     for &other in rest {
                         if self.take_back(site, other).await.is_ok() {
                             return Ok(());
                         }
                     }
                 }
-                if self.admits(1) && self.claim(site) {
+                let _guard = self.keep.joining(site).lock_owned().await;
+                if self.keep.holders(site) != ranks {
+                    self.keep.announcements.schedule(site, action);
+                    break;
+                }
+                if missing
+                    .as_ref()
+                    .is_some_and(|want| self.keep.live_wants(site).lock().unwrap().contains(want))
+                    || self.claim(site)
+                {
                     break;
                 }
             } else if matches!(
@@ -349,7 +388,7 @@ impl Replication {
             && !self.fleets.removed(from)
             && self.settings.read().is_ok()
             && self.admits(1)
-            && *self.keep.dispatch(site).borrow() != Dispatch::Failed
+            && self.keep.idle(site)
     }
 
     pub(super) async fn take_back(&self, site: &str, from: EndpointId) -> Result<()> {

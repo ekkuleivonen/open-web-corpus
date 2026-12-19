@@ -705,3 +705,111 @@ async fn split_dispatchers_both_finish_and_status_counts_the_shared_front_page_o
     assert!(answer.contains("3 captures, 1 over limit"), "{answer}");
     Ok(())
 }
+
+#[tokio::test]
+async fn returning_to_first_place_resumes_a_sealed_want() -> Result<()> {
+    return_to_first(true).await
+}
+
+#[tokio::test]
+async fn returning_to_first_place_resumes_a_followed_want() -> Result<()> {
+    return_to_first(false).await
+}
+
+async fn return_to_first(seal: bool) -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let server = TestServer::start().await;
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    let peer = &a.service;
+    peer.keep.refresh(offers(&[b.id()]));
+    let (store, _rows) = enable(&a, &server)?;
+    let running = peer.keep.run(peer);
+    tokio::pin!(running);
+    assert!(futures::poll!(&mut running).is_pending());
+    let saved = owc_store::SavedWant {
+        name: "first".into(),
+        pattern: server.pattern("resume.test/*"),
+        from: server.pattern("resume.test/"),
+        limit: 3,
+        began: 10,
+    };
+    let old = Peer::new(&net, &lookup).await;
+    let source = old.attach()?;
+    source.with_store(|s| s.save_want(&owc_store::WantRecord::Start(saved)))?;
+    let (file, mut input) = source.with_store(|s| s.open_bytes(SITE))?.unwrap();
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut input, &mut bytes)?;
+    store.with_store(|s| s.follow(SITE, file, 0, &bytes))?;
+    if seal {
+        store.with_store(|s| s.seal_site(SITE))?;
+    }
+    let _copy = b.attach()?;
+    let board = offers(&[a.id(), b.id()]);
+    b.service.keep.refresh(board.clone());
+    peer.keep.refresh(board);
+    tokio::select! {_=running=>unreachable!(),r=timeout(Duration::from_secs(10),finished(&store,1))=>r??}
+    once(&server).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_rejected_write_after_handback_does_not_pass_the_site_on() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let server = TestServer::start().await;
+    let b = Peer::new(&net, &MemoryLookup::new()).await;
+    let peer = &b.service;
+    peer.keep
+        .refresh(offers(&[SecretKey::generate().public(), b.id()]));
+    let request = request(&server, "first")?;
+    let work = owc_crawl::frontier::Resumed {
+        saved: owc_store::SavedWant {
+            name: "first".into(),
+            pattern: server.pattern("resume.test/*"),
+            from: server.pattern("resume.test/"),
+            limit: 2,
+            began: 10,
+        },
+        want: peer.keep.frontier(SITE)?.register(&request, true)?,
+        request,
+        links: Vec::new(),
+    };
+    assert!(peer.keep.may_write(SITE, b.id()).is_err());
+    assert!(peer.resume_wants(vec![work]).await.is_err());
+    peer.keep.refresh(offers(&[b.id()]));
+    peer.keep.may_write(SITE, b.id())?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_failing_second_holder_offers_the_site_to_the_first() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let server = TestServer::start().await;
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    let (first, _ar) = enable(&a, &server)?;
+    let (_second, _br) = enable(&b, &server)?;
+    let saved = owc_store::WantRecord::Start(owc_store::SavedWant {
+        name: "first".into(),
+        pattern: server.pattern("resume.test/*"),
+        from: server.pattern("resume.test/"),
+        limit: 2,
+        began: 10,
+    });
+    first.with_store(|s| s.save_want(&saved))?;
+    let peer = &b.service;
+    peer.keep.refresh(offers(&[b.id()]));
+    let running = peer.run();
+    tokio::pin!(running);
+    assert!(futures::poll!(&mut running).is_pending());
+    peer.keep.save_record(peer, saved).await?;
+    let board = offers(&[a.id(), b.id()]);
+    a.service.keep.refresh(board.clone());
+    peer.keep.refresh(board);
+    let mut role = a.service.keep.dispatch(SITE).subscribe();
+    assert!(peer.keep.fail_if_writer(SITE, b.id()));
+    tokio::select! {_=running=>unreachable!(),r=timeout(Duration::from_secs(5),role.changed())=>r??}
+    Ok(())
+}

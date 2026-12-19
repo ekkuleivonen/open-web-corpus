@@ -196,12 +196,16 @@ impl Replication {
         now()
     }
 
-    fn current_reports(&self, at: u64) -> MutexGuard<'_, Reports> {
-        let mut reports = self.peer_reports.lock().unwrap();
-        let count = reports.latest.len();
+    fn retain_reports(&self, reports: &mut Reports, at: u64) {
         reports.latest.retain(|_, report| {
             report.fresh(at, self.stay_up()) && self.fleets.accepts_report(&report.author)
         });
+    }
+
+    fn current_reports(&self, at: u64) -> MutexGuard<'_, Reports> {
+        let mut reports = self.peer_reports.lock().unwrap();
+        let count = reports.latest.len();
+        self.retain_reports(&mut reports, at);
         if count != reports.latest.len() {
             self.refresh_holders(&reports);
         }
@@ -319,10 +323,11 @@ impl Replication {
             .is_ok()
             && self.fleets.accepts_report(&signed.author)
         {
-            let mut reports = self.current_reports(at);
+            let mut reports = self.peer_reports.lock().unwrap();
             if reports.counter >= counter {
                 return;
             }
+            self.retain_reports(&mut reports, at);
             reports.counter = counter;
             reports.latest.insert(self.endpoint.id(), signed);
             self.peer_report_posted.notify_one();
@@ -615,9 +620,6 @@ impl Discovery {
             let wake = at.abs_diff(clock.0 + clock.1.elapsed().as_secs()) > 5
                 || at.saturating_sub(clock.0) > 120;
             clock = (at, Instant::now());
-            if wake {
-                replication.compare_board_now.notify_one();
-            }
             let (published, due) = {
                 let mut reports = replication.peer_reports.lock().unwrap();
                 let published = reports
@@ -649,6 +651,9 @@ impl Discovery {
                     let usage = totals.take(replication.used());
                     replication.publish(at, contribution, usage);
                 }
+            }
+            if wake {
+                replication.compare_board_now.notify_one();
             }
             tokio::select! {
                 _ = tokio::time::sleep(Duration::from_secs(1)) => (),

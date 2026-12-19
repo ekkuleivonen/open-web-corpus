@@ -557,13 +557,13 @@ impl Keep {
                     return;
                 };
                 let name = site.clone();
-                let Ok((open, has_files)) = blocking(move || {
+                let Ok((open, unfinished, has_files)) = blocking(move || {
                     writer.with_store(|s| {
                         let open = s.open_archive(&name).is_some();
-                        let unfinished = !open
-                            && s.wants(&name)
-                                .is_ok_and(|w| w.iter().any(|(_, end)| end.is_none()));
-                        (open || unfinished, s.has_site(&name))
+                        let unfinished = s
+                            .wants(&name)
+                            .is_ok_and(|w| w.iter().any(|(_, end)| end.is_none()));
+                        (open, unfinished, s.has_site(&name))
                     })
                 })
                 .await
@@ -573,8 +573,14 @@ impl Keep {
                 if !has_files {
                     return;
                 }
-                self.hand_back(peer, &site, &holders).await;
-                self.tell(peer, &site, open, only, None).await;
+                if holders.first() == Some(&peer.endpoint.id()) {
+                    if unfinished && peer.helper.get().is_some() && self.idle(&site) {
+                        self.announcements.schedule(&site, Action::FromTop);
+                    }
+                } else {
+                    self.hand_back(peer, &site, &holders).await;
+                }
+                self.tell(peer, &site, open || unfinished, only, None).await;
             })
             .await;
     }

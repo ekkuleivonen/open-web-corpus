@@ -386,11 +386,15 @@ impl Replication {
                 }
             }
         };
-        tokio::select! {
+        let result = tokio::select! {
             biased;
             _=stopped=>anyhow::bail!("dispatcher stopped for {site}"),
-            result=run=>result.inspect_err(|_|self.keep.failed(&site)),
+            result=run=>result,
+        };
+        if result.is_err() && !self.keep.fail_if_writer(&site, self.endpoint.id()) {
+            anyhow::bail!("dispatcher stopped for {site}");
         }
+        result
     }
 
     async fn collect_want(
