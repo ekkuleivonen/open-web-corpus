@@ -53,6 +53,28 @@ pub struct SavedWant {
     pub began: i64,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, serde::Serialize, serde::Deserialize)]
+pub struct EndNote {
+    #[n(0)]
+    pub site: String,
+    #[n(1)]
+    pub name: String,
+    #[n(2)]
+    pub began: i64,
+    #[n(3)]
+    pub ended: i64,
+    #[n(4)]
+    pub capped: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
+pub enum WantRecord {
+    #[n(0)]
+    Start(#[n(0)] SavedWant),
+    #[n(1)]
+    End(#[n(0)] EndNote),
+}
+
 const WANT: &[u8] = b"application/vnd.owc.want+cbor";
 
 impl SavedWant {
@@ -68,8 +90,30 @@ impl SavedWant {
         }
         Ok(Part::of(&url)?.site)
     }
+}
+
+impl WantRecord {
+    pub fn site(&self) -> io::Result<String> {
+        match self {
+            Self::Start(want) => want.site(),
+            Self::End(note)
+                if note.ended >= note.began && !note.name.is_empty() && !note.site.is_empty() =>
+            {
+                Ok(note.site.clone())
+            }
+            _ => Err(corrupt("invalid end note".into())),
+        }
+    }
+
+    pub(crate) fn date(&self) -> i64 {
+        match self {
+            Self::Start(want) => want.began,
+            Self::End(note) => note.ended,
+        }
+    }
 
     fn header(&self, bytes: &[u8]) -> RawRecordHeader {
+        let at = self.date();
         let id =
             uuid::Builder::from_custom_bytes(sha256(bytes)[..16].try_into().unwrap()).into_uuid();
         RawRecordHeader {
@@ -79,7 +123,7 @@ impl SavedWant {
                 (H::RecordID, format!("<urn:uuid:{id}>").into_bytes()),
                 (
                     H::Date,
-                    DateTime::from_timestamp_nanos(self.began)
+                    DateTime::from_timestamp_nanos(at)
                         .to_rfc3339_opts(SecondsFormat::Nanos, true)
                         .into_bytes(),
                 ),
@@ -109,7 +153,7 @@ impl SavedWant {
 
 pub(crate) enum Entry {
     Capture(Box<Stored>),
-    Want,
+    Want(i64),
 }
 
 struct FullWrites<W>(W);
@@ -378,8 +422,8 @@ struct Member {
 }
 
 impl Member {
-    fn want(self) -> io::Result<SavedWant> {
-        let want: SavedWant = minicbor::decode(&self.block).map_err(io::Error::other)?;
+    fn want(self) -> io::Result<WantRecord> {
+        let want: WantRecord = minicbor::decode(&self.block).map_err(io::Error::other)?;
         if want.header(&self.block) != self.header
             || minicbor::to_vec(&want).map_err(io::Error::other)? != self.block
         {
@@ -705,7 +749,7 @@ impl Records {
         let mut stored = read_entry(source, Some(expected), self.bodies, limit)
             .and_then(|entry| match entry {
                 Entry::Capture(row) => Ok(*row),
-                Entry::Want => Err(corrupt("expected a capture".into())),
+                Entry::Want(_) => Err(corrupt("expected a capture".into())),
             })
             .map_err(|error| {
                 corrupt(format!(
@@ -786,7 +830,7 @@ pub(crate) fn read_entry(
         {
             return Err(corrupt("want for a different site".into()));
         }
-        return Ok(Entry::Want);
+        return Ok(Entry::Want(want.date()));
     }
     let (meta, record, end) = metadata(member, reader, expected, limit)?;
     let document = if bodies.includes(meta.capture_id) {

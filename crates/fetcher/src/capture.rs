@@ -46,10 +46,10 @@ pub struct Capture {
 }
 
 impl Capture {
-    pub(crate) fn new(url: &Url, request_headers: HeaderMap) -> Capture {
+    pub(crate) fn new(url: &Url, request_headers: HeaderMap, observed_at: SystemTime) -> Capture {
         Capture {
             url: url.clone(),
-            observed_at: SystemTime::now(),
+            observed_at,
             request_headers,
             http_status: None,
             response_headers: HeaderMap::new(),

@@ -416,7 +416,7 @@ impl Writer {
                 Entry::Capture(row) => {
                     self.pending.insert(row.capture_id);
                 }
-                Entry::Want => self.wants.push(offset),
+                Entry::Want(_) => self.wants.push(offset),
             }
         }
         Ok(())
