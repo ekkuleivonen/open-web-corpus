@@ -38,7 +38,7 @@ These were settled with the maintainer. Nothing that goes against one of them is
 
 ## Where the program does not follow the ranking yet
 
-**Found on 19 December 2026 by reading the code. Each is a fault to remove, not an example to follow.** Sections 8, 9 and 14 still describe these as they work today.
+**Found on 19 December 2026 by reading the code. Each is a fault to remove, not an example to follow.** Sections 8, 9, 12 and 14 still describe these as they work today. So do the guides for people: [running a peer](../running-a-peer.md), [getting started](../getting-started.md), the [schema](../schema.md) and the [overview](../overview.md).
 
 | Where | What the program does | What the maintainer has said |
 |---|---|---|
@@ -46,12 +46,20 @@ These were settled with the maintainer. Nothing that goes against one of them is
 | A question about everything | The asker does not ask the ranking who to send it to. It sends it to every peer on the board that offers storage, and each answers for the sites it holds and ranks first for | The ranking names the peers likely to hold anything |
 | A writer that stops in an open file | The longest copy among the holders stands | Likely that the unfinished writes are dropped and the next holder the ranking names carries on. Not decided |
 | Which holder answers a question | Of a site’s holders, the one with the most free SQL workers | Not decided |
+| Whether a holder may answer for a site | A holder leaves a site out of what it can answer until it has compared its files with another holder. What it has compared is known to that holder alone and is not on the board | Not decided |
+| Which holder a holder catches up from | Each round a holder compares its files with one other holder and takes what it is missing. It picks that holder by turning the ranked list round to start after itself, and reversing it every other round, before any transfer has failed | Not decided |
 | A board that names no holder | The asking peer reads its own captures | Not decided |
+
+Three plans further down rest on a fact that is not on the board. The rule in “What we hold to” puts each in question, and none has been decided again:
+
+- **Section 6, how many pieces a site is in.** The number is kept by the site’s holders and asked from them, and it decides whose holders are asked for the site’s data.
+- **Section 10, never knowingly down to one copy.** A temporary holder is brought in when only one holder is answering, and who is answering is not on the board.
+- **Section 12, a site too busy for its holders.** It calls picking the least busy holder a defence that is already there, which is the fault in the table. It also has holders count refusals for each site and raise the copies wanted from that count, which the board does not carry.
 
 Two things look like departures and are not:
 
 - **Who fetches.** The dispatcher lends each address to a direct neighbour picked at random. A fetcher keeps nothing, so this is not placement. Section 15 gives fetching a ranking of its own.
-- **A peer that is no longer a holder keeps a site’s files until a holder confirms it has them.** That is a move that has not finished.
+- **A peer that is no longer a holder keeps a site’s files until every current holder has confirmed it has them.** That is a move that has not finished.
 
 ## 1. Facts a peer could announce
 
