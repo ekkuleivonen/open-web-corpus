@@ -395,6 +395,7 @@ async fn frontier_start(pattern: &str, from: bool) -> Result<Vec<(String, u16)>>
         .enable_crawling(Arc::new(server.fetcher()), Default::default());
     let root = format!("http://news.small.co.uk:{}/", server.main);
     let request = CrawlRequest {
+        name: None,
         pattern: Pattern::parse(&format!("{root}{pattern}"))?,
         from: from.then(|| root.parse()).transpose()?,
         limit: 3,
@@ -461,11 +462,12 @@ async fn a_large_list_of_links_caps_discovery_without_losing_the_capture() -> Re
     for kind in ["count", "bytes"] {
         let list = format!("{root}links/{kind}").parse::<url::Url>()?;
         let request = CrawlRequest {
+            name: None,
             pattern: Pattern::parse(&format!("{root}*"))?,
             from: Some(list.clone()),
             limit: 5,
         };
-        let (tx, mut rx) = tokio::sync::mpsc::channel(5);
+        let (tx, mut rx) = tokio::sync::mpsc::channel(6);
         let report = tokio::select! {
             _ = &mut service => unreachable!(),
             result = timeout(Duration::from_secs(30), peer.service.register(&request, tx)) => result??,
@@ -474,7 +476,7 @@ async fn a_large_list_of_links_caps_discovery_without_losing_the_capture() -> Re
             (report.captured, report.ending),
             (5, owc_crawl::Ending::Capped)
         );
-        let first = rx.recv().await.unwrap();
+        let first = next_page(&mut rx);
         assert_eq!(first.address, list);
         assert!(first.truncated, "{kind}");
         let saved = store.with_store(|s| s.captures(&Part::whole_site("size.test")))?;
@@ -530,6 +532,7 @@ async fn frontier_shares_a_site_between_wants_and_spaces_ten_fetchers() -> Resul
     assert_eq!(rx.read_to_end(4).await?, [0; 4]);
     assert!(server.log().await.is_empty());
     let request = CrawlRequest {
+        name: None,
         pattern: Pattern::parse(&format!("{url}*"))?,
         from: None,
         limit: 4,
@@ -601,6 +604,7 @@ async fn frontier_hands_a_redirect_to_the_other_dispatcher_and_reports_an_unreac
             .enable_crawling(Arc::new(server.fetcher()), Default::default());
     }
     let mut request = CrawlRequest {
+        name: None,
         pattern: Pattern::parse("http://*.test/*")?,
         from: Some(format!("http://status.test:{}/redirect/other-site", server.main).parse()?),
         limit: 1,
@@ -618,10 +622,10 @@ async fn frontier_hands_a_redirect_to_the_other_dispatcher_and_reports_an_unreac
         );
         let landing = sb.with_store(|s| s.captures(&Part::whole_site("other.test")))?;
         assert_eq!(landing.len(), 1);
-        assert_eq!(rx.try_recv()?.status, Some(302));
-        let parent = rx.try_recv()?.id.unwrap();
+        assert_eq!(next_page(&mut rx).status, Some(302));
+        let parent = next_page(&mut rx).id.unwrap();
         assert_eq!(landing[0].record.follows.as_deref(), Some(&parent));
-        assert_eq!(rx.try_recv()?.address.path(), "/landing");
+        assert_eq!(next_page(&mut rx).address.path(), "/landing");
         b.router.shutdown().await?;
         let error = a
             .service
@@ -827,7 +831,7 @@ async fn frontier_wants_share_one_session_while_another_dispatcher_is_silent() -
     board[0].weight = 1;
     let keep = &a.service.keep;
     keep.refresh(board);
-    let (tx, mut rx) = tokio::sync::mpsc::channel(32);
+    let (tx, mut rx) = tokio::sync::mpsc::channel(128);
     let submit = |id, count| {
         let names = (0..)
             .map(|i| format!("site-{i}.test"))
@@ -842,6 +846,7 @@ async fn frontier_wants_share_one_session_while_another_dispatcher_is_silent() -
                     service
                         .register(
                             &CrawlRequest {
+                                name: None,
                                 pattern,
                                 from: None,
                                 limit: 1,
@@ -864,7 +869,12 @@ async fn frontier_wants_share_one_session_while_another_dispatcher_is_silent() -
         for report in reports {
             assert_eq!(report?.captured, 1);
         }
-        assert_eq!(rx.len(), 24);
+        assert_eq!(
+            (0..rx.len())
+                .filter(|_| matches!(rx.try_recv(), Ok(owc_crawl::Update::Page(_))))
+                .count(),
+            24
+        );
         assert_eq!(server.log().await.len(), 24);
         assert_eq!(
             b.service.requests.sessions.available_permits(),
@@ -906,6 +916,7 @@ async fn a_warm_connection_does_not_hide_an_unanswered_want_or_offer() -> Result
     let _held = slots.acquire_many(slots.available_permits() as u32).await?;
     let (tx, _rx) = tokio::sync::mpsc::channel(1);
     let request = CrawlRequest {
+        name: None,
         pattern: Pattern::parse("http://other.test/")?,
         from: None,
         limit: 1,
@@ -969,4 +980,86 @@ async fn a_sealed_offer_can_arrive_before_the_replacement_holders_board() -> Res
     .await?;
     assert_eq!(replacement.with_store(|s| s.verify())?, 1);
     Ok(())
+}
+
+fn next_page(
+    rx: &mut tokio::sync::mpsc::Receiver<owc_crawl::Update>,
+) -> Box<owc_crawl::work::CaptureReport> {
+    loop {
+        if let owc_crawl::Update::Page(page) = rx.try_recv().unwrap() {
+            return page;
+        }
+    }
+}
+
+#[tokio::test]
+async fn losing_the_reply_does_not_stop_or_repeat_a_saved_want() -> Result<()> {
+    let mut net = Network::new(None).unwrap();
+    net.protection.site_requests_per_second = 1.try_into()?;
+    let lookup = MemoryLookup::new();
+    let server = TestServer::start().await;
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    let board = [a.id(), b.id()];
+    let a = with_board(a, &board, &net, &lookup).await?;
+    let b = with_board(b, &board, &net, &lookup).await?;
+    let starter = with_board(Peer::new(&net, &lookup).await, &board, &net, &lookup).await?;
+    let (source, _rows) = writer(&a.service, None)?;
+    let copy = b.attach()?;
+    a.service
+        .enable_crawling(Arc::new(server.fetcher()), Default::default());
+    let request = CrawlRequest {
+        name: Some("news".into()),
+        pattern: Pattern::parse(&server.pattern("big.test/*"))?,
+        from: None,
+        limit: 2,
+    };
+    let work = async {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        let key = "big.test/news";
+        assert!(starter.service.want_status(key).await?.contains("unknown"));
+        assert!(server.log().await.is_empty());
+        {
+            let run = starter.service.register(&request, tx);
+            tokio::pin!(run);
+            for n in [1, 2] {
+                loop {
+                    tokio::select! {
+                        result=&mut run=>panic!("finished before receipt: {result:?}"),
+                        update=rx.recv()=>if let owc_crawl::Update::Saved{name,copies,holders,local}=update.unwrap(){
+                            assert_eq!(name,key);
+                            assert_eq!((copies,holders,local),(n,2,false));
+                            let store=if n==1 {&source} else {&copy};
+                            assert_eq!(store.with_store(|s|s.wants("big.test"))?[0].name,"news");
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        starter.service.unreachable.lock().unwrap().insert(a.id());
+        starter.service.note_other_version(&b.service);
+        let answer = starter.service.want_status(key).await?;
+        assert!(answer.contains("2 of 2"), "{answer}");
+        starter.router.shutdown().await?;
+        ready(&a.service, 2).await?;
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        assert_eq!(
+            b.service.register(&request, tx).await?.ending,
+            owc_crawl::Ending::Existing
+        );
+        assert!(matches!(
+            rx.try_recv()?,
+            owc_crawl::Update::Saved {
+                copies: 2,
+                holders: 2,
+                ..
+            }
+        ));
+        assert!(b.service.want_status(key).await?.contains("2 of 2"));
+        assert_eq!(server.log().await.len(), 2);
+        assert_eq!(copy.with_store(|s| s.wants("big.test"))?.len(), 1);
+        Ok::<_, anyhow::Error>(())
+    };
+    tokio::select! {_=a.service.run()=>unreachable!(),_=b.service.run()=>unreachable!(),result=timeout(Duration::from_secs(15),work)=>result?}
 }

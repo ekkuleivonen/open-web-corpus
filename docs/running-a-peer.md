@@ -30,7 +30,7 @@ Use `owc --help` and `owc <command> --help` to check your installed version. See
 
 One data folder holds one peer in one network. The default is `~/.local/share/owc`. Use `owc --data /path/to/folder` before each command to run a separate peer. OWC won’t replace a peer or convert older collections. Keep old data with its original program and use a fresh folder for this build. A name is a display label, not a way to select a folder or join a network.
 
-Quote patterns so your shell leaves `*` alone. Use `example.com/a` for one address, `example.com/docs/*` for a path or `*.example.com/*` to include subdomains. A crawl follows matching links. It may miss unlinked pages or finish below the limit. Closing the terminal doesn’t stop an accepted crawl. To cancel, press **Ctrl-C** while `owc crawl` is still connected. With `--file`, this cancels the unfinished crawls from that command, not other people’s work.
+Quote patterns so your shell leaves `*` alone. Use `example.com/a` for one address, `example.com/docs/*` for a path or `*.example.com/*` to include subdomains. A crawl follows matching links. It may miss unlinked pages or finish below the limit. Closing the terminal doesn’t stop an accepted crawl. Press **Ctrl-C** to stop watching. A saved want continues on its dispatcher. If the display falls behind, collection continues. The final line counts all captures and says how many page lines you missed.
 
 ### Read the logs
 
@@ -60,9 +60,18 @@ Wants, loans and offers to the same peer share a connection. A peer starts at mo
 
 Each request occupies one of N places until a second after the dispatcher receives its answer, or a second after the stream fails or the fetch deadline passes (10 seconds for lookup plus 30 for the response). The dispatcher then gives the loan up and fetches the address itself at the next free place. The fetcher’s copy is lost, and a reply after the deadline is not read. The fetcher stops work on a loan that has been given up and is free for the next one. A page that takes a fetcher longer than the deadline to fetch and send back, such as a large page over a slow uplink, is fetched a second time by the dispatcher. At 50 ms from admission to answer, 100 places allow about 95 requests a second (100 / 1.05), before other costs. Slow replies and errors increase the delay. A `Retry-After` on a 429 or server error can hold new starts for up to 15 minutes. This cannot recall work already lent.
 
-**Exceptions.** A fetch made after its stream failed or its loan expired can add one request per late loan. There is no fixed bound on how many such requests could arrive together. A peer can lend addresses as soon as its board names it the site’s dispatcher, even at startup or while loans from the previous dispatcher are still out. A helper refuses work from a dispatcher its own board does not name. Each dispatcher keeps the pace by itself. For as long as groups of peers disagree, a site can get N requests in a sliding second from each group that names its own dispatcher. There is no fixed bound on the total, and several groups may ask for the same page. If the dispatcher changes or stops, ask again: the queue and wants are not backed up. Check captures by address and time, not by crawl ID.
+**Exceptions.** A fetch made after its stream failed or its loan expired can add one request per late loan. There is no fixed bound on how many such requests could arrive together. A peer can lend addresses as soon as its board names it the site’s dispatcher, even at startup or while loans from the previous dispatcher are still out. A helper refuses work from a dispatcher its own board does not name. Each dispatcher keeps the pace by itself. For as long as groups of peers disagree, a site can get N requests in a sliding second from each group that names its own dispatcher. There is no fixed bound on the total, and several groups may ask for the same page.
 
-The queue is temporary. If the dispatcher stops, submit a new request. It can fetch the same pages again. There is no history or progress report by crawl.
+### Find a saved want
+
+```sh
+owc crawl 'example.com/*' --name news --limit 100
+owc crawl status example.com/news
+```
+
+Keep the printed `site/name`. Without `--name` OWC makes a name. A name belongs to the starting site. Give it up to 256 bytes without slashes or control characters. Repeating a name the dispatcher already has starts nothing. Use a new name for a fresh crawl. If the reply was lost, use `status`, not a fresh crawl. It reads the saved request without visiting the site. If no holder can show it, progress is unknown.
+
+The dispatcher saves the want before fetching. For a new want the first reply counts the dispatcher. Neither collection nor this first reply waits for the other holders. Further confirmations appear as the other holders store the want, while the command is connected. If the reply says **only on this computer**, switching it off can leave no copy available. Asking again by the same name starts no new crawl. It waits for each current holder to confirm the saved request or for the check to fail. Connecting and waiting for a reply each have a five-second deadline. The queue is temporary. This build does not yet resume work on a new dispatcher.
 
 ## Ask from any peer
 

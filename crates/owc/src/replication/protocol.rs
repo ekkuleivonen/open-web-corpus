@@ -50,6 +50,7 @@ pub(super) enum Session {
 #[derive(Serialize, Deserialize)]
 pub(super) enum Request {
     Frontier(Box<FrontierRequest>),
+    FindWant(String, String),
     CanAnswer(Vec<String>),
     Length(String, u64),
     AdmitGossip,
@@ -63,6 +64,7 @@ pub(super) enum Request {
 
 #[derive(Serialize, Deserialize)]
 pub(super) enum Reply {
+    Want(owc_store::SavedWant),
     Available(usize, Vec<String>),
     Length(u64),
     Answering(super::sql::Progress),
@@ -330,7 +332,8 @@ impl Replication {
         let discovery = fleet
             || matches!(
                 request,
-                Request::Length(..)
+                Request::FindWant(..)
+                    | Request::Length(..)
                     | Request::CanAnswer(_)
                     | Request::AdmitGossip
                     | Request::ConfirmGossip(..)
@@ -588,13 +591,16 @@ impl Replication {
     }
 
     async fn reply(&self, peer: EndpointId, request: Request) -> Result<Reply> {
-        if matches!(request, Request::CanAnswer(_) | Request::Length(..))
-            && !self.same_version(peer)
+        if matches!(
+            request,
+            Request::FindWant(..) | Request::CanAnswer(_) | Request::Length(..)
+        ) && !self.same_version(peer)
         {
             return Ok(Reply::Refused);
         }
         Ok(match request {
             Request::Frontier(_) => Reply::Refused,
+            Request::FindWant(site, name) => self.read_want(site, name).await?,
             Request::BoardDigest(known) => self.board_digest(peer, known)?,
             Request::Length(site, id) => self.archive_length(peer, &site, id)?,
             Request::CanAnswer(sites) => self.can_answer(sites),

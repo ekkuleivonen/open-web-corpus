@@ -106,11 +106,12 @@ async fn a_new_dispatcher_can_lend_as_soon_as_the_board_changes() -> Result<()> 
     }
     set_contribution(&new.service, old.id(), 1 << 30);
     let request = CrawlRequest {
+        name: None,
         pattern: Pattern::parse(&format!("http://status.test:{}/", server.main))?,
         from: None,
         limit: 1,
     };
-    let (tx, _rx) = tokio::sync::mpsc::channel(1);
+    let (tx, _rx) = tokio::sync::mpsc::channel(2);
     let keep = &new.service.keep;
     assert_eq!(keep.dispatcher("status.test")?, old.id());
     keep.refresh(offers(&[new.id()]));
@@ -159,12 +160,13 @@ async fn a_lost_loan_is_fetched_by_the_dispatcher_and_a_late_reply_is_not_read()
         for broken in [true, false] {
             let host = if broken { "status.test" } else { "other.test" };
             let request = CrawlRequest {
+                name: None,
                 pattern: Pattern::parse(&server.pattern(host))?,
                 from: None,
                 limit: 1,
             };
             let gate = fetcher.service.reply_gate.lock().await;
-            let (tx, _rx) = tokio::sync::mpsc::channel(1);
+            let (tx, _rx) = tokio::sync::mpsc::channel(2);
             let run = service.register(&request, tx);
             tokio::pin!(run);
             tokio::select! {

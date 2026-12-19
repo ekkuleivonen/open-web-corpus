@@ -38,6 +38,7 @@ impl TestServer {
         limit: u64,
     ) -> io::Result<Report> {
         let request = CrawlRequest {
+            name: None,
             pattern: Pattern::parse(&self.pattern(pattern)).unwrap(),
             from: from.map(|from| self.url(from)),
             limit,

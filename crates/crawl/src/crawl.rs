@@ -21,6 +21,7 @@ pub const CEILING: u64 = 1_000_000;
 
 #[derive(Clone, Debug)]
 pub struct CrawlRequest {
+    pub name: Option<String>,
     pub pattern: Pattern,
     pub from: Option<Url>,
     pub limit: u64,
@@ -28,6 +29,7 @@ pub struct CrawlRequest {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Ending {
+    Existing,
     Finished,
     Capped,
 }
@@ -36,6 +38,17 @@ pub enum Ending {
 pub struct Report {
     pub captured: u64,
     pub ending: Ending,
+}
+
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub enum Update {
+    Page(Box<CaptureReport>),
+    Saved {
+        name: String,
+        copies: usize,
+        holders: usize,
+        local: bool,
+    },
 }
 
 struct Found {
@@ -287,7 +300,7 @@ pub async fn crawl_shared(
     store: &CrawlStore,
     request: &CrawlRequest,
     cancel: watch::Receiver<Signal>,
-    log: impl FnMut(&CaptureReport),
+    log: impl FnMut(&Update),
 ) -> io::Result<CrawlOutcome> {
     let network = store
         .network

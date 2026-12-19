@@ -22,7 +22,7 @@
 
 **Frontier** — The addresses the network still means to fetch. It covers the whole network and is kept site by site, each site’s part by that site’s dispatcher. It is working memory, not a record. The queue is lost if the dispatcher stops.
 
-**Want** — A request to the frontier: a pattern, a starting address and a limit on how many pages to fetch. Any peer can register one. Choosing how deep to follow links or how fresh the pages must be is not built yet.
+**Want** — A named request to the frontier. The dispatcher saves its name, pattern, starting address, page limit and start time in the site’s file before lending the first address. Any peer can register one or look it up by the printed `site/name`. Choosing how deep to follow links or how fresh the pages must be is not built yet.
 
 **Dispatcher** — The peer the ranking names to keep one site’s part of the frontier. It hands out addresses at the site’s pace and writes the captures for the site’s holders. This is the site’s first holder.
 

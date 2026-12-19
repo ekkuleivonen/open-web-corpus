@@ -10,6 +10,22 @@ use owc_keys::FleetSecret;
 use tokio::time::timeout;
 
 impl Replication {
+    pub(in crate::replication) fn note_other_version(&self, peer: &Replication) {
+        let id = peer.endpoint.id();
+        let mut report = Signed::new(
+            peer.endpoint.secret_key(),
+            peer.fleets.own,
+            1,
+            now(),
+            Contribution::default(),
+            Usage::default(),
+        );
+        report
+            .fields
+            .insert("software_version".into(), "other".into());
+        self.peer_reports.lock().unwrap().latest.insert(id, report);
+    }
+
     pub(in crate::replication) fn post_for_test(&self) {
         self.publish(now(), Contribution::default(), Usage::default());
     }
