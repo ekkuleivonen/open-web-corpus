@@ -421,10 +421,8 @@ A fetcher learns only the addresses it was given.
 
 - **The request goes to the site’s holders and stays with the site.** It says what to collect and how much. The peer that asked can stop straight away.
 - **One holder runs the crawl.** It hands out addresses and takes back captures. It keeps the list of what to fetch next in memory, and nobody else needs that list. It writes the captures into an open file that the other holders follow, as section 9 sets out.
-- **The holder running a crawl says so about once a minute** to the site’s other holders. After five minutes of silence the next holder in the site’s ranking takes over, and the one after it at ten minutes. Five minutes is a starting figure.
-- **Silence means no word from the holder, not no new captures.** A site can ask a crawl to slow down, and the crawl then goes quiet for a good reason.
-- **A holder that takes over starts from the request and the captures already kept.** What is left is the links found so far that match the request and have not been fetched.
-- **Each peer follows its own board.** While boards differ, two dispatchers can collect the same site. Neither can stop the other by refusing its file. When the boards agree, only the dispatcher they name carries on. The holders exchange the sealed files.
+- **Automatic takeover is not in this build.** If the dispatcher changes, ask for the crawl again. The new dispatcher can lend straight away. It does not inherit the queue or rebuild it from the captures.
+- **Each peer follows its own board.** While boards differ, several dispatchers can collect the same site. Refusing another dispatcher’s file does not stop it collecting. When the boards agree, only the dispatcher they name carries on. The holders exchange the sealed files.
 - **Repeated work is fine.** Fetching a page twice wastes a little and harms nothing. Each fetch is a real capture with its own capture ID, and no capture is counted twice in an answer.
 - **A fetcher keeps nothing.** It gets an address, fetches it, signs the capture and hands it back. An address is lent for two minutes. If no capture comes back, it is given out again. Fetching needs almost no memory of the past, so a peer that is rarely on, or whose disk is full, can still be a good fetcher.
 - **One place sets the pace of a crawl: the holder running it.** A crawl is as fast as the number of peers fetching for it, up to what the site can take. The holder starts cautiously, adds fetchers while the site keeps answering as quickly as before, and pulls back when the site slows down or refuses. The rule is simple at first and improves with releases.
@@ -439,7 +437,7 @@ A fetcher learns only the addresses it was given.
 ### What this costs
 
 - A capture travels one extra step, from the fetcher to a holder, unless the fetcher is a holder.
-- The crawl pauses for about five minutes when the holder running it stops, until another holder takes over. That holder may fetch some pages again.
+- If the dispatcher stops, the crawl can stay unfinished until someone asks again. The new dispatcher may fetch some pages again.
 
 ### Still to decide
 
@@ -537,9 +535,9 @@ Section 15 adds index holders, which read the same files to build tables and do 
 The writer and the holders learn which captures were collected. Nobody else does.
 
 - **One peer writes an open file.** It is the peer collecting the site. That is one of the holders, or a peer that hands the piece to its holders.
-- **The writer tells the holders.** When it starts a file for a site, it works out the site’s holders from its own board and tells each one. A peer follows only if its own board also says it is a holder. If it refuses, the writer asks again after the next board comparison. Nothing about this is recorded, so after a restart the writer says it again.
+- **The writer tells the holders.** When it starts a file for a site, it works out the site’s holders from its own board and tells each one. A peer follows only if its own board names it as a holder and the writer as dispatcher. If it refuses, the writer asks again after the next board comparison. Nothing about this is recorded, so after a restart the writer says it again.
 - **The holders follow the open file as it grows.** Each appends the same bytes in the same order and builds its own tables from them.
-- **A capture’s bytes are on every holder within seconds.** It does not sit on one peer until a file is full.
+- **Holders following the file normally get a capture’s bytes within seconds.** A holder whose board names another dispatcher can refuse the file for as long as the boards differ.
 - **Its tables follow as fast as a holder can build them.** In the first build that is about 27 captures a second. During a faster crawl a holder’s tables fall behind, and its answers say how far.
 - **An open file is sealed when it reaches a set size or age.** The writer says where the file ends and what its hash is. The holders seal at the same point and check the hash. A sealed file never changes.
 - **Sealed files are the same on every holder, so comparing is comparing hashes.** Two holders agree on a piece when they have the same sealed files.
@@ -555,7 +553,8 @@ The holders’ copies of an open file can then be of different lengths. Each is 
 - **When the file reaches its age, the first holder in the piece’s ranking that is running seals it** at the longest copy among the holders it can reach, and says so. Those holders match it.
 - **A holder that was out of reach seals its own copy.** One open file can then end as two sealed files, one the beginning of the other. That is allowed. Holders exchange sealed files, so every holder ends with both, and a capture is counted once. Nothing waits for a holder that may never come back, and nothing is voted on.
 - **Captures the writer took in but never sent are still only on the writer.** If it comes back it seals its own copy, and the holders take that file too.
-- **A holder keeps one open file per site.** If it needs to write or follow a different dispatcher’s file first, it seals what it has. A longer copy can still arrive as a sealed file.
+- **A holder keeps one open file per site.** If it needs to write or follow a different dispatcher’s file first, it seals what it has. A longer copy can still arrive as a sealed file. The dispatcher seals its own open file to make room for a missing sealed file.
+- **If a holder returns to a file it has already sealed,** it tells the dispatcher when it asks for the file. If the dispatcher is still writing that file, it seals it straight away. The holder can then fetch the whole file by hash and follow the next one from the start.
 - **A piece is a set of sealed files, in no order.** They can come from different writers over time.
 - **Each peer numbers captures for itself.** A holder keeps the writer’s bytes exactly as they are and gives each capture its own local number, so files from different writers never clash. The number shows in no answer.
 - **A capture that ends up in two sealed files is counted once,** by its capture ID.
@@ -586,6 +585,8 @@ Capture fingerprints and difference sketches are not used between holders, becau
 ### What this costs
 
 - One request of our own, for following an open file.
+- While boards differ, a capture can have fewer copies, sometimes only the dispatcher’s. If that peer stops before it sends the capture, the others cannot recover it until the peer returns.
+- Frequent changes of dispatcher can mean more, smaller sealed files and sending the same bytes again.
 - Every holder parses every capture, so the parsing is done once for each holder.
 - During a fast crawl, questions about the newest captures wait for the tables. At full speed, holders had tables for 77 of 4,000 captures when the archive finished, and needed two and a half minutes more. The maintainer accepted this. If it comes to matter, the parser can be made faster, or the ranking can spread the building of tables over more index holders, as section 15 sets out.
 - A rule for a writer that stops, set out above. After a split, the same captures can sit in two sealed files until the shorter one is cleaned up. Cleaning up is for later.
@@ -962,7 +963,7 @@ Both dispatchers waited the same two minutes and then fetched together. Without 
 - **Dispatchers of popular sites get the most work.**
 - **A want that goes deep across sites can queue a lot** before its budget ends.
 - **Once a want is done, nothing says who asked for a fetch.**
-- **A site can see duplicate requests and up to twice its pace.** While boards disagree, two peers can each believe they are the dispatcher. Each allows the full pace independently. There is no fixed time by which their boards must agree. Even after a handover, requests the previous dispatcher lent out can still arrive.
+- **A site can see duplicate requests and more than its set pace.** Each dispatcher keeps the pace by itself. The site can get the full pace once for each group of peers that names its own dispatcher, for as long as the groups stay apart. There is no fixed bound on the total. Even after a change, requests the previous dispatcher lent out can still arrive.
 
 ### Still to decide
 
