@@ -453,11 +453,11 @@ A fetcher learns only the addresses it was given.
                ◀── the answer, and what it covers ──
 
  about everything
- (Maya’s peer) ── "how many sites mention arbitration?", and who it is asking ──▶ every peer on the board
+ (Maya’s peer) ── "how many sites mention arbitration?", and who it is asking ──▶ every peer offering storage
                ◀── each peer answers for the pieces that fall to it ──
 ```
 
-A holder learns what was asked. Nobody else does, unless the question goes to everyone.
+A holder learns what was asked. Nobody else does, unless the question goes to every peer offering storage.
 
 ### Which peers a question should touch
 
@@ -467,9 +467,9 @@ A holder learns what was asked. Nobody else does, unless the question goes to ev
 | Names one address | One holder of its piece |
 | Names one site | One holder of each of its pieces. For most sites that is one peer |
 | Names several sites | The same, for each site |
-| Reads the collection without limiting every input to named sites | Every peer on the asker’s board |
+| Reads the collection without limiting every input to named sites | Every peer offering storage on the asker’s board |
 
-An exact address identifies its site. A date, a capture ID, a crawl ID or words in the text do not, so those questions go to everyone.
+An exact address identifies its site. A date, a capture ID, a crawl ID or words in the text do not, so those questions go to every peer offering storage.
 
 Asking for one page’s history is expected to be common. An address names its site and its piece, so that question goes to one peer. A holder keeps a piece’s captures in order of address and then date, so it reads one page’s history without touching the rest.
 
@@ -477,7 +477,9 @@ Asking for one page’s history is expected to be common. An address names its s
 
 The asker works out from its own board which peer answers for which piece, and sends that along with the question. A peer answers only for what the asker gave it. It does not use its own board to decide what to count.
 
-Boards can differ for a moment. If two holders of a piece each decided for themselves, both could count it, or neither. For a question about everything, the asker sends the same list of available peers and their storage offers to each of them. Each peer ranks that list for every site it holds and reads the site only if it comes first. A peer alone ranks first for every site it holds.
+Boards can differ for a moment. If two holders of a piece each decided for themselves, both could count it, or neither. For a question about everything, the asker sends the same list of available peers and their storage offers to each of them. Each peer ranks that list for every site it holds and reads the site only if it comes first. A lone peer offering storage ranks first for every site it holds.
+
+If no peer on the asker’s board offers storage, the ranking names no holder for any site. Only the asker then reads its own copies, whether or not the question names sites, and the answer says why. If the ranking names holders but none answers, the asker never substitutes its own copy.
 
 This counts a site at most once. If the first peer has not yet received the site, nobody counts it. There is no list of sites to check against, so even an answer from every peer can miss captures.
 
@@ -501,7 +503,7 @@ OWC reads the site restrictions from DataFusion’s plan. It groups the work int
 
 - Nobody has a list of every site. If all the holders of a site are off, a question about everything cannot know that site is missing. It can only say how many peers answered. Having several holders keeps that rare.
 - A question about a big site goes to one holder of each piece.
-- A question that reads the collection without limiting every input to named sites asks every peer on the asker’s board. A question that reads no collection data stays local.
+- A question that reads the collection without limiting every input to named sites asks every peer offering storage on the asker’s board. A question that reads no collection data stays local.
 
 ### Later
 
