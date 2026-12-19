@@ -4,7 +4,7 @@ Use `owc sql` or the desktop app for read-only questions. The selected peer [ask
 
 ## Coverage and remote work
 
-`SHOW TABLES`, `DESCRIBE` and other questions that read no collection data run locally. To ask one holder per site, limit every input to named sites, directly or through a join on `capture_id`. Examples include `WHERE c.site IN ('example.org', 'example.com')` and equality on `host` or `url`.
+`SHOW TABLES`, `DESCRIBE` and other questions that read no collection data run locally. To ask one holder per site, limit every input to named sites, directly or through a join on `capture_id`. Examples include `WHERE c.site IN ('example.org', 'example.com')` and equality on `host` or `url`. For each site the asker tries one holder at a time in ranking order until one answers. A holder with none of the site’s files cannot answer.
 
 Otherwise the asking peer checks which peers offering storage on its board are available. This applies to partial site names, unrestricted inputs and subqueries it cannot narrow to named sites. Only the first peer in each site’s ranking among those answering counts that site.
 
@@ -36,7 +36,7 @@ The requester and each holder separately limit SQL traffic in both directions co
 
 If a query runs out of memory, temporary space, transfer allowance or time, try a narrower question. **Discard any partial answer after an error.** For errors building or reading parsed rows, [check the saved data](running-a-peer.md#recover-a-damaged-parsed-index). Zero matches describe only the rows covered by this query.
 
-For Rust clients, `Client::sql` returns `QueryStatus` only after the last batch. Discard earlier batches if the call fails. `Holders` reports the replies expected and received, missing sites, ready and archived captures and the age of the last match when known. `Own` reports ready and archived captures from the asking peer’s own copies when the ranking names no holder. `Local` describes local indexing status, which can be unknown.
+For Rust clients, `Client::sql` returns `QueryStatus` only after the last batch. Discard earlier batches if the call fails. `Holders` reports the replies expected and received, missing sites, ready and archived captures and, for named sites, the answering peer ID by site in `holders`. `Own` reports ready and archived captures from the asking peer’s own copies when the ranking names no holder. `Local` describes local indexing status, which can be unknown.
 
 ## Reading the tables
 
