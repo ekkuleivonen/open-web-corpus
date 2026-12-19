@@ -4,6 +4,8 @@
 
 **Contribution** — The work a peer is willing to do for its network and the resources it makes available for that work. OWC recommends a contribution based on the computer’s hardware. The amounts are estimates, not reservations.
 
+**Contributor** — A peer whose owner has picked a site for its contribution to go to. The ranking for a site would run over its contributors. Not built yet.
+
 **Contribution report** — The name used for the peer report on `main`, where it stays fresh for six hours. The ranking trial adds the software version and a signed counter and makes the stay-up time a network setting.
 
 **IP country** — A country estimated from the peer’s public direct IP addresses, when they agree. It need not be where a person lives or where a capture was made.
@@ -31,6 +33,8 @@
 **Want** — A request to the frontier: a pattern, a starting address and a limit on how many pages to fetch. Any peer can register one. Choosing how deep to follow links or how fresh the pages must be is not built yet.
 
 **Dispatcher** — The peer the ranking names to keep one site’s part of the frontier. It hands out addresses at the site’s pace and writes the captures for the site’s holders. In the ranking trial this is the site’s first holder.
+
+**Page freshness target** — A network setting for how old the newest capture of an address may get before the network fetches it again. A capture that ended in a timeout or a server error does not count as the newest. An address that no page links to any more and that keeps answering "not found" waits longer. Not built yet.
 
 **Fleet** — One or more peers you manage within a single network. You have a separate fleet in each network. Every peer belongs to one fleet and shares its fleet secret.
 
