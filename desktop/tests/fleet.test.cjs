@@ -209,8 +209,9 @@ test("the editor can reduce a saved cap above the recommendation and includes ex
   const html = renderToStaticMarkup(createElement(Editor, {
     name: "Nordic news", recommended, storedBytes: 50 * GiB, limits, save() {}, cancel() {},
   }));
-  for (const [name, max] of [["memory_bytes", 3072], ["disk_bytes", 71680]]) {
+  for (const [name, max] of [["cpu_millicores", 2000], ["memory_bytes", 3072], ["disk_bytes", 71680]]) {
     const field = html.match(new RegExp(`<input[^>]*id="${name}"[^>]*>`))[0];
+    assert.match(field, /min="1"/);
     assert.match(field, new RegExp(`max="${max}"`));
   }
   const draft = new FormData();
