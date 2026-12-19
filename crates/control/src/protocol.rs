@@ -4,7 +4,7 @@ use minicbor::data::Type;
 use minicbor::encode::Write;
 use minicbor::{Decode, Decoder, Encode, Encoder, decode, encode};
 
-pub const PROTOCOL_VERSION: u32 = 19;
+pub const PROTOCOL_VERSION: u32 = 20;
 
 pub const COMMAND_STATUS: u32 = 1;
 pub const COMMAND_CRAWL: u32 = 2;
@@ -358,7 +358,7 @@ impl fmt::Display for CaptureCoverage {
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
 pub enum QueryStatus {
     #[n(0)]
-    Local(#[n(0)] Option<bool>),
+    Local,
     #[n(1)]
     Holders {
         #[n(0)]
@@ -372,8 +372,6 @@ pub enum QueryStatus {
         #[n(4)]
         expected: u64,
     },
-    #[n(2)]
-    Own(#[n(0)] CaptureCoverage),
 }
 
 impl fmt::Display for QueryStatus {
@@ -400,13 +398,7 @@ impl fmt::Display for QueryStatus {
                 }
                 Ok(())
             }
-            Self::Own(captures) => write!(
-                f,
-                "1 of 1 peers answered. No holder on the board. Read only this peer’s own copies. {captures}"
-            ),
-            Self::Local(Some(true)) => f.write_str("indexing pending; results may be incomplete"),
-            Self::Local(Some(false)) => f.write_str("no known local indexing backlog"),
-            Self::Local(None) => f.write_str("local indexing status unknown"),
+            Self::Local => f.write_str("No collection data read."),
         }
     }
 }

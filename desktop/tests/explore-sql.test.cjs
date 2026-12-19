@@ -64,7 +64,7 @@ test("each branch selects only immediate children and keeps overlapping URLs, wi
   for (const query of [sql.siteSql("shop.test"), sql.suggestionsSql("shop"), sql.hostsSql("shop.test", 0),
     sql.historySql("shop.test", "https://shop.test/", 0), sql.documentSql("shop.test", "id"),
     sql.nodesSql("shop.test", "id", "dom", null, 0), sql.nodesSql("shop.test", "id", "json", 3, 0),
-    sql.cellsSql("shop.test", "id", 1, 0)]) assert.deepEqual(ask(query), []);
+    sql.cellsSql("shop.test", "id", 1, 0)]) assert.deepEqual(ask(require("./peer.cjs").empty(query)), []);
 });
 
 test("history keeps failed attempts, breaks time ties and compares adjacent hashes across portions", sidecar, (t) => {

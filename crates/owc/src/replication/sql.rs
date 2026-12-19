@@ -234,11 +234,7 @@ impl Replication {
             Ok(Ok((answer, remotes, status))) => {
                 report.costs.push(answer.cost.clone());
                 Ok(Running {
-                    status: if answer.rows_pending && matches!(status, QueryStatus::Local(_)) {
-                        QueryStatus::Local(Some(true))
-                    } else {
-                        status
-                    },
+                    status,
                     answer,
                     remotes,
                     report,
