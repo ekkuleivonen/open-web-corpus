@@ -21,7 +21,7 @@ These were settled with the maintainer. Nothing that goes against one of them is
 - **Captures are the truth.** Tables, crawls and the board can be rebuilt or asked for again.
 - **Repeated work is fine. Repeated results are not.**
 - **A question may miss captures.** About 1 in 100 is acceptable. An answer says honestly what it covers, and does not prove that nothing is missing.
-- **A capture is not lost.** How many holders that takes is the network’s choice, set by the fewest holders of a piece in section 6.
+- **A capture is not lost once the next holder in line has it.** Until then it can be given up and fetched again, as happens to the last few captures of a file whose writer stops. How many holders keep it after that is the network’s choice, set by the fewest holders of a piece in section 6.
 - **A tool is judged on what it does,** not on which versions line up, and it is run before it is chosen. What `main` already has counts as a candidate.
 - **A fault found in `main` is fixed in place.**
 - **Fewer things that must agree, fewer timers, fewer states.**
