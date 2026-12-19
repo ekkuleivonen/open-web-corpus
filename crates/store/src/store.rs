@@ -1036,7 +1036,7 @@ impl Store {
             if writer.following().then_some(*id) != followed {
                 return Err(io::Error::new(
                     io::ErrorKind::AlreadyExists,
-                    format!("another peer is collecting {site}"),
+                    format!("a different archive file is open for {site}"),
                 ));
             }
         }
