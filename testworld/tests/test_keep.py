@@ -246,7 +246,7 @@ class FourPeers(RankedWorld):
         self.assertTrue(self.files(asker))
         code, answer = self.world.run_owc(asker, ['sql', query])
         self.assertNotEqual(code, 0, answer)
-        self.assertEqual(answer.strip(), 'owc: 0 of 1 peers answered; no ready holder for big.test')
+        self.assertEqual(answer.strip(), 'owc: 0 of 1 peers answered; no holder could be read for big.test')
 
     def test_only_the_three_predicted_holders_keep_the_same_files(self):
         ids, pieces = self.predict(['big.test'], age=3, stay_up=32)

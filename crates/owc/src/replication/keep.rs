@@ -56,7 +56,6 @@ struct Piece {
     pace: Option<Arc<owc_fetcher::rate::FrontierPace>>,
     frontier: Weak<owc_crawl::frontier::Frontier>,
     following: Weak<(EndpointId, u64)>,
-    agreed: Option<Instant>,
     confirmed: BTreeMap<EndpointId, BTreeSet<Hash>>,
 }
 
@@ -139,33 +138,6 @@ impl Keep {
         Ok(frontier)
     }
 
-    pub(super) fn compared(&self, site: &str, other: EndpointId) {
-        if self.holders(site).contains(&other) {
-            self.pieces
-                .lock()
-                .unwrap()
-                .entry(site.into())
-                .or_default()
-                .agreed = Some(Instant::now());
-        }
-    }
-
-    pub(super) fn agreement(&self, site: &str, own: EndpointId) -> Result<Option<u64>> {
-        let holders = self.holders(site);
-        ensure!(holders.contains(&own), "not a holder of {site}");
-        if holders.len() == 1 {
-            return Ok(None);
-        }
-        let agreed = self
-            .pieces
-            .lock()
-            .unwrap()
-            .get(site)
-            .and_then(|piece| piece.agreed)
-            .context("cannot tell yet: holder has not compared sealed files")?;
-        Ok(Some(agreed.elapsed().as_secs()))
-    }
-
     pub(super) fn refresh(&self, view: Board) {
         self.view.send_if_modified(|old| {
             if *old == view {
@@ -175,7 +147,6 @@ impl Keep {
                 let before = holders(old, site);
                 let after = holders(&view, site);
                 if before != after {
-                    piece.agreed = None;
                     piece.confirmed.clear();
                     piece.receipts.send_replace(BTreeMap::new());
                 }
@@ -847,9 +818,6 @@ impl Replication {
             if let Some(files) = complete {
                 let mut end = [3; 49];
                 end[17..].copy_from_slice(inventory(&files).as_bytes());
-                if holders.contains(&self.endpoint.id()) && known.len() == files.len() {
-                    keep.compared(&site, conn.remote_id());
-                }
                 tx.write_all(&end).await?;
                 tx.finish()?;
                 let _ = timeout(HANDSHAKE, tx.stopped()).await;
@@ -887,9 +855,6 @@ impl Replication {
         let mut ready = [0];
         timeout(HANDSHAKE, rx.read_exact(&mut ready)).await??;
         ensure!(ready[0] <= 1);
-        if offered.is_none() && !finish_previous && ready == [1] {
-            keep.compared(site, writer);
-        }
         let mut ack = conn.open_uni().await?;
         let missing = if ready == [0] { sealed.as_slice() } else { &[] };
         ack.write_all(&(missing.len() as u64).to_le_bytes()).await?;
@@ -905,7 +870,6 @@ impl Replication {
                         .archive_writer()?
                         .with_store(|s| s.sealed_archives(site))?;
                     if inventory(&files).as_bytes() == &header[17..] {
-                        keep.compared(site, writer);
                         return Ok(true);
                     }
                 }

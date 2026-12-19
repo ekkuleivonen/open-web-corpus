@@ -343,7 +343,7 @@ async fn an_empty_answer_only_succeeds_with_its_coverage() {
         answered: 1,
         expected: 1,
         missing: vec![],
-        agreed_seconds_ago: None,
+        holders: Default::default(),
         captures: CaptureCoverage {
             ready: 1089,
             archived: 1100,

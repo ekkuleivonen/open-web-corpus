@@ -65,7 +65,7 @@ pub(super) enum Request {
 #[derive(Serialize, Deserialize)]
 pub(super) enum Reply {
     Want(owc_store::SavedWant),
-    Available(usize, Vec<String>),
+    Available(Vec<String>),
     Length(u64),
     Answering(super::sql::Progress),
     GossipApproval([u8; 16]),

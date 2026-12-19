@@ -139,7 +139,7 @@ async fn an_empty_answer_does_not_hide_unindexed_captures() {
                     ready: 0,
                     archived: 1,
                 },
-                agreed_seconds_ago: Some(10),
+                holders: Default::default(),
             },
             true,
         ),

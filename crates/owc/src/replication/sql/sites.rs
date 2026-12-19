@@ -6,17 +6,11 @@ use owc_store::{Part, PartFiles, ReadView, ReaderGuard};
 pub(in crate::replication) struct Progress {
     ready: u64,
     archived: u64,
-    age: Option<u64>,
 }
 
 impl Progress {
     pub(super) fn add_to(&self, status: &mut QueryStatus) -> Result<()> {
-        let QueryStatus::Holders {
-            captures,
-            agreed_seconds_ago,
-            ..
-        } = status
-        else {
+        let QueryStatus::Holders { captures, .. } = status else {
             anyhow::bail!("unexpected site coverage")
         };
         ensure!(self.ready <= self.archived, "invalid site coverage");
@@ -28,20 +22,23 @@ impl Progress {
             .archived
             .checked_add(self.archived)
             .context("invalid archive count")?;
-        *agreed_seconds_ago = (*agreed_seconds_ago).max(self.age);
         Ok(())
     }
 }
 
 impl Replication {
     pub(in crate::replication) fn can_answer(&self, mut sites: Vec<String>) -> Reply {
-        let keep = &self.keep;
-        let free = self.sql.workers.available_permits();
-        if free == 0 || self.worker_limits().is_err() || self.readers().is_none() {
+        let Ok(writer) = self.archive_writer() else {
+            return Reply::Busy;
+        };
+        if self.sql.workers.available_permits() == 0 || self.worker_limits().is_err() {
             return Reply::Busy;
         }
-        sites.retain(|site| keep.agreement(site, self.endpoint.id()).is_ok());
-        Reply::Available(free, sites)
+        let own = self.endpoint.id();
+        sites.retain(|site| {
+            self.keep.holders(site).contains(&own) && writer.with_store(|s| s.has_site(site))
+        });
+        Reply::Available(sites)
     }
 
     pub(super) async fn site_inputs(
@@ -53,14 +50,18 @@ impl Replication {
         match work {
             Work::Sites { sites } => {
                 ensure!(!sites.is_empty(), "empty SQL assignment");
-                let mut age = None;
-                for site in &sites {
-                    age = age.max(self.keep.agreement(site, self.endpoint.id())?);
-                }
-                let (parts, mut progress) = self
+                let own = self.endpoint.id();
+                ensure!(
+                    sites
+                        .iter()
+                        .all(|site| self.keep.holders(site).contains(&own)),
+                    "not a holder"
+                );
+                let expected = sites.len();
+                let (parts, progress) = self
                     .read_sites(Some(sites), |_| true, guard, deadline)
                     .await?;
-                progress.age = age;
+                ensure!(parts.len() == expected, "missing site files");
                 Ok((parts, progress))
             }
             Work::All { peers } => {
@@ -203,17 +204,25 @@ impl Replication {
                 (assigned, vec![], expected)
             }
         };
+        let mut holders = BTreeMap::new();
+        for (id, work) in &assigned {
+            if let Work::Sites { sites } = work {
+                holders.extend(sites.iter().map(|site| (site.clone(), id.to_string())));
+            }
+        }
         let mut status = QueryStatus::Holders {
             expected: expected as u64,
             answered: assigned.len() as u64,
             missing,
             captures: Default::default(),
-            agreed_seconds_ago: None,
+            holders,
         };
         let guard = readers.enter();
         let mut parts = Vec::new();
         if let Some(local) = assigned.remove(&own) {
-            let (files, progress) = self.site_inputs(local, &guard, deadline).await?;
+            let named = matches!(local, Work::Sites { .. });
+            let inputs = self.site_inputs(local, &guard, deadline).await;
+            let (files, progress) = if named { inputs.context(own)? } else { inputs? };
             progress.add_to(&mut status)?;
             parts = files;
         }
@@ -269,53 +278,52 @@ impl Replication {
     async fn named_sites(
         &self,
         sites: BTreeSet<String>,
-        report: &Report,
+        report: &mut Report,
     ) -> Result<(BTreeMap<EndpointId, Work>, Vec<String>)> {
-        let own = self.endpoint.id();
-        let keep = &self.keep;
-        let mut candidates = BTreeMap::<_, Vec<_>>::new();
-        for site in &sites {
-            for id in keep
-                .holders(site)
-                .into_iter()
-                .filter(|id| !report.unavailable.contains(id))
-            {
-                candidates.entry(id).or_default().push(site.clone());
-            }
-        }
-        let mut replies = self.sql_availability(candidates);
-        let mut choices = BTreeMap::<String, (usize, bool, EndpointId)>::new();
-        while let Some((id, names, reply)) = replies.next().await {
-            if let Reply::Available(free, available) = reply {
+        let mut remaining: BTreeMap<_, _> = sites
+            .into_iter()
+            .map(|site| {
+                let holders = self.keep.holders(&site).into_iter();
+                (site, holders)
+            })
+            .collect();
+        let mut assigned = BTreeMap::<_, BTreeSet<_>>::new();
+        let mut missing = Vec::new();
+        while !remaining.is_empty() {
+            let mut candidates = BTreeMap::<_, Vec<_>>::new();
+            remaining.retain(|site, holders| {
+                if let Some(id) = holders.find(|id| !report.unavailable.contains(id)) {
+                    candidates.entry(id).or_default().push(site.clone());
+                    true
+                } else {
+                    missing.push(site.clone());
+                    false
+                }
+            });
+            let mut replies = self.sql_availability(candidates);
+            while let Some((id, names, reply)) = replies.next().await {
+                let Reply::Available(available) = reply else {
+                    if !assigned.contains_key(&id) {
+                        report.unavailable.insert(id);
+                    }
+                    continue;
+                };
                 for site in available {
                     ensure!(
                         names.binary_search(&site).is_ok(),
                         "unassigned site in availability reply"
                     );
-                    let candidate = (free, id == own, id);
-                    let best = choices.entry(site).or_insert(candidate);
-                    *best = (*best).max(candidate);
+                    remaining.remove(&site);
+                    assigned.entry(id).or_default().insert(site);
                 }
             }
-            if choices.len() == sites.len() && choices.values().all(|c| c.0 == stats::CAPACITY) {
-                break;
-            }
         }
-        let missing: Vec<_> = sites
-            .iter()
-            .filter(|s| !choices.contains_key(*s))
-            .cloned()
-            .collect();
         ensure!(
-            !choices.is_empty(),
-            "0 of {} peers answered; no ready holder for {}",
+            !assigned.is_empty(),
+            "0 of {} peers answered; no holder could be read for {}",
             missing.len(),
             missing.join(", ")
         );
-        let mut assigned = BTreeMap::<_, BTreeSet<_>>::new();
-        for (site, (_, _, id)) in choices {
-            assigned.entry(id).or_default().insert(site);
-        }
         Ok((
             assigned
                 .into_iter()
