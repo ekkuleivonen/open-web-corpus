@@ -1040,6 +1040,10 @@ async fn losing_the_reply_does_not_stop_or_repeat_a_saved_want() -> Result<()> {
                 }
             }
         }
+        starter.service.unreachable.lock().unwrap().insert(a.id());
+        starter.service.note_other_version(&b.service);
+        let answer = starter.service.want_status(key).await?;
+        assert!(answer.contains("2 of 2"), "{answer}");
         starter.router.shutdown().await?;
         ready(&a.service, 2).await?;
         let (tx, mut rx) = tokio::sync::mpsc::channel(8);
@@ -1132,6 +1136,7 @@ async fn status_uses_the_later_end_and_counts_each_capture_once() -> Result<()> 
             }))
         })?;
     }
+    a.service.note_other_version(&b.service);
     let answer = a.service.want_status(key).await?;
     assert_eq!(
         answer,
@@ -1180,37 +1185,61 @@ async fn status_keeps_whole_rows_up_to_the_bound() -> Result<()> {
 }
 
 #[tokio::test]
-async fn a_clock_step_backwards_still_leaves_an_end_note() -> Result<()> {
+async fn a_clock_step_backwards_keeps_both_captures_inside_the_want() -> Result<()> {
     let network = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
+    let server = TestServer::start().await;
     let a = Peer::new(&network, &lookup).await;
     let board = [a.id()];
-    let a = with_board(a, &board, &network, &lookup).await?;
-    let store = a.attach()?;
+    let first = server.url("status.test/first");
+    let second = server.url("status.test/second");
     let want = owc_store::SavedWant {
         name: "future".into(),
-        pattern: TERMS.into(),
-        from: TERMS.into(),
+        pattern: server.pattern("status.test/*"),
+        from: first.to_string(),
         limit: 2,
-        began: i64::MAX,
+        began: i64::MAX - 2_000_000_000,
     };
-    store.with_store(|s| s.save_want(&owc_store::WantRecord::Start(want.clone())))?;
+    let observed = want.began + 1_000_000_000;
+    {
+        let store = a.attach()?;
+        store.with_store(|s| s.save_want(&owc_store::WantRecord::Start(want.clone())))?;
+        let capture = prepare_capture(&store, first.as_str(), observed);
+        store.with_store(|s| s.archive_group(&[capture]))?;
+    }
+    let a = with_board(a, &board, &network, &lookup).await?;
+    let (store, _rows) = writer(&a.service, None)?;
+    a.service
+        .enable_crawling(Arc::new(server.fetcher()), Default::default());
+    let job = owc_crawl::work::Job {
+        address: second.clone(),
+        linked: second,
+        crawl: String::new(),
+        follows: None,
+        attempt: 1,
+    };
+    let (_, capture, _) = a.service.visit(job).await?;
+    store.with_store(|s| s.archive_group(&[capture]))?;
     a.service
         .end_want(
             &want,
             &owc_crawl::Report {
-                captured: 0,
+                captured: 2,
                 ending: owc_crawl::Ending::Finished,
             },
         )
         .await?;
+    let answer = a.service.want_status("status.test/future").await?;
+    assert!(answer.contains("finished, 2 pages"), "{answer}");
+    let pages = store.with_store(|s| s.captures(&Part::whole_site("status.test")))?;
+    assert_eq!(pages[1].record.observed_at, observed);
     assert_eq!(
-        store.with_store(|s| s.wants("example.com"))?[0]
+        store.with_store(|s| s.wants("status.test"))?[0]
             .1
             .as_ref()
             .unwrap()
             .ended,
-        want.began
+        observed
     );
     Ok(())
 }

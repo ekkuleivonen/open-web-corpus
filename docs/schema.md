@@ -171,7 +171,7 @@ One row per fetch. Saved wants and end notes are separate WARC metadata records,
 | `query` | text | The query part of the address |
 | `requested_url` | text | The address as it was linked or named, before it was put in its normal form |
 | `redirect_url` | text | Where this response pointed, if it was a redirect. The crawl fetches that address as a capture of its own. |
-| `observed_at` | timestamp | Time on the site dispatcher’s clock. For a loan, its time at lending plus the fetcher’s elapsed time from receipt to response |
+| `observed_at` | timestamp | Time on the site dispatcher’s clock. If it goes back, the dispatcher reuses the newest date for that site until its clock catches up. For a loan, its time at lending plus the fetcher’s elapsed time from receipt to response |
 | `response_time` | integer | How long the answer took, in milliseconds, from sending the request to the end of the answer, or to where the fetcher stopped reading it, when it was cut off, too slow or too large. Empty when no answer came. |
 | `http_status` | integer | The status the server returned |
 | `flagged` | boolean | True when it has any flags |

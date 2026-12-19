@@ -1,6 +1,7 @@
 use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::{Duration, SystemTime};
 
 use bytes::Bytes;
@@ -61,17 +62,31 @@ impl Default for Fetcher {
     }
 }
 
-#[derive(Clone, Copy)]
+pub fn dispatcher_date(clock: &AtomicI64) -> i64 {
+    let now = SystemTime::UNIX_EPOCH
+        .elapsed()
+        .unwrap_or_default()
+        .as_nanos()
+        .try_into()
+        .unwrap_or(i64::MAX);
+    clock.fetch_max(now, Ordering::Relaxed).max(now)
+}
+
+#[derive(Clone)]
 pub enum CaptureClock {
+    Dispatcher(Arc<AtomicI64>),
     Local,
     Loan { lent: SystemTime, received: Instant },
 }
 
 impl CaptureClock {
-    fn now(self) -> SystemTime {
+    fn now(&self) -> SystemTime {
         match self {
             Self::Local => SystemTime::now(),
-            Self::Loan { lent, received } => lent + received.elapsed(),
+            Self::Dispatcher(clock) => {
+                SystemTime::UNIX_EPOCH + Duration::from_nanos(dispatcher_date(clock) as u64)
+            }
+            Self::Loan { lent, received } => *lent + received.elapsed(),
         }
     }
 }

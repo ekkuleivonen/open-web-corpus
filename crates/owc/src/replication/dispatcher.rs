@@ -13,9 +13,17 @@ use owc_crawl::{
     frontier::{Address, Frontier},
     work::{Archive, Job, MAX_REPORT, ResultPage},
 };
-use owc_fetcher::{fetch::CaptureClock, rate::Outcome, site};
+use owc_fetcher::{
+    fetch::{CaptureClock, dispatcher_date},
+    rate::Outcome,
+    site,
+};
 use owc_store::SignedCapture;
 use serde::{Deserialize, Serialize};
+use std::sync::{
+    Arc,
+    atomic::{AtomicI64, Ordering},
+};
 use tokio::{
     sync::mpsc,
     time::{Instant, timeout, timeout_at},
@@ -101,6 +109,12 @@ fn start(request: &CrawlRequest) -> Result<String> {
 }
 
 impl Replication {
+    async fn site_clock(&self, site: &str) -> Result<Arc<AtomicI64>> {
+        let writer = self.archive_writer()?;
+        let site = site.to_owned();
+        Ok(protocol::blocking(move || writer.with_store(|s| s.site_clock(&site))).await??)
+    }
+
     pub(super) async fn register(
         &self,
         request: &CrawlRequest,
@@ -266,7 +280,7 @@ impl Replication {
                 .unwrap_or_else(|| request.pattern.start())
                 .to_string(),
             limit: request.limit,
-            began: now()?,
+            began: dispatcher_date(self.site_clock(&site).await?.as_ref()),
         };
         let _active = self.keep.recovery.enter(&site, &name);
         let mut receipts = self.keep.receipts(&site);
@@ -329,7 +343,7 @@ impl Replication {
             site: site.clone(),
             name: name.clone(),
             began: saved.began,
-            ended: now()?.max(saved.began),
+            ended: dispatcher_date(self.site_clock(&site).await?.as_ref()),
             capped: report.ending == Ending::Capped,
         };
         if let Some(file) = self
@@ -481,11 +495,12 @@ impl Replication {
         Ok(page)
     }
 
-    async fn visit(&self, mut job: Job) -> Result<Visit> {
+    pub(super) async fn visit(&self, mut job: Job) -> Result<Visit> {
         let helper = self.helper.get().context("fetcher not running")?;
         let store = self.archive_writer()?;
         let keep = &self.keep;
         let name = site(&job.address).context("no site")?;
+        let clock = self.site_clock(&name).await?;
         let pace = keep.pace(&name, self.policy.site_requests_per_second);
         let still_dispatcher = || keep.dispatcher(&name).ok() == Some(self.endpoint.id());
         let mut candidates: Vec<_> = self
@@ -509,7 +524,8 @@ impl Replication {
             if let Ok(Ok((place, (conn, mut tx, mut rx)))) = opened {
                 ensure!(still_dispatcher(), "dispatcher changed for {name}");
                 slot.lent(until);
-                let lent = now()?;
+                let lent = dispatcher_date(&clock);
+                let loan_clock = clock.clone();
                 let request = Request::Frontier(Box::new(FrontierRequest::Borrow(
                     Box::new(job.clone()),
                     lent,
@@ -518,7 +534,7 @@ impl Replication {
                 let reply = timeout_at(until, async move {
                     let _held = (place, conn);
                     timeout(HANDSHAKE, protocol::send(&mut tx, &request)).await??;
-                    let visit = Self::loan_reply(&mut rx, id, lent).await?;
+                    let visit = Self::loan_reply(&mut rx, id, lent, &loan_clock).await?;
                     if let Some((page, signed, _)) = &visit {
                         ensure!(
                             page.capture.address == address
@@ -531,6 +547,7 @@ impl Replication {
                 .await;
                 match reply {
                     Ok(Ok(Some(visit))) => {
+                        clock.fetch_max(visit.1.record().observed_at, Ordering::Relaxed);
                         slot.finish(visit.2);
                         return Ok(visit);
                     }
@@ -544,7 +561,9 @@ impl Replication {
             }
         }
         ensure!(still_dispatcher(), "dispatcher changed for {name}");
-        let visit = helper.borrow(&store, job, CaptureClock::Local).await?;
+        let visit = helper
+            .borrow(&store, job, CaptureClock::Dispatcher(clock))
+            .await?;
         slot.finish(visit.2);
         Ok(visit)
     }
@@ -553,6 +572,7 @@ impl Replication {
         rx: &mut iroh::endpoint::RecvStream,
         id: EndpointId,
         lent: i64,
+        clock: &AtomicI64,
     ) -> Result<Option<Visit>> {
         let mut size = [0; 4];
         rx.read_exact(&mut size).await?;
@@ -585,7 +605,7 @@ impl Replication {
         )?;
         let observed = signed.record().observed_at;
         ensure!(
-            (lent..=now()?).contains(&observed)
+            (lent..=now()?.max(clock.load(Ordering::Relaxed))).contains(&observed)
                 && page.capture.observed_at_millis == observed as u64 / 1_000_000,
             "capture outside loan"
         );
