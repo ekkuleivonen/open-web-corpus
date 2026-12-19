@@ -3,7 +3,6 @@ import { RunPeerAction, type PeerAction } from "@/features/peer/peer-action";
 import { Button } from "@/components/ui/button";
 import { Outlet } from "@tanstack/react-router";
 import { ExploreScreen } from "@/features/explore/explore-screen";
-import { CrawlView } from "@/features/crawls/crawls-screen";
 import { NewCrawlDialog } from "@/features/crawls/new-crawl-dialog";
 import { useStatus } from "@/features/peer/queries";
 import { Finish, type Completion } from "@/features/network/setup";
@@ -79,9 +78,7 @@ function Workspace({ scope }: { scope: Scope }) {
       <Sidebar />
       <main className="flex min-w-0 flex-1 flex-col bg-background">
         <ExploreScreen scope={scope} />
-        <CrawlView>
-          <Outlet />
-        </CrawlView>
+        <Outlet />
         <StatusBar />
       </main>
       <MenuCommands />

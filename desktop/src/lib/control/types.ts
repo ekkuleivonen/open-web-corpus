@@ -1,5 +1,4 @@
 export type Contribution = {
-  roles: string[];
   cpu_millicores: number | null;
   memory_bytes: number | null;
   disk_bytes: number | null;
@@ -71,7 +70,6 @@ export type TableInfo = {
 export type Value = string | number | boolean | null;
 
 export type QueryResult = {
-  incompleteSummaries: boolean;
   indexingUncertain: boolean;
   coverage: string;
   columns: string[];

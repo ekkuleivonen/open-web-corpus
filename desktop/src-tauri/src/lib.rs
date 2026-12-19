@@ -93,7 +93,6 @@ impl From<Value> for Cell {
 #[derive(Serialize, Default)]
 #[serde(rename_all = "camelCase")]
 struct Answer {
-    incomplete_summaries: bool,
     indexing_uncertain: bool,
     coverage: String,
     columns: Vec<String>,
@@ -131,17 +130,14 @@ async fn collect(client: Client, sql: String) -> Result<Answer, ClientError> {
             );
         })
         .await?;
-    answer.incomplete_summaries = matches!(status, owc_control::QueryStatus::Summaries(true));
     answer.indexing_uncertain = match status {
         owc_control::QueryStatus::Local(pending) => pending != Some(false),
-        owc_control::QueryStatus::Shared(c) => c.ready < c.archived || c.pending_outside > 0,
         owc_control::QueryStatus::Holders {
             captures,
             answered,
             expected,
             ..
         } => answered < expected || captures.ready < captures.archived,
-        owc_control::QueryStatus::Summaries(_) => false,
     };
     answer.coverage = status.to_string();
     Ok(answer)
@@ -373,11 +369,10 @@ const MENU_EVENT: &str = "menu";
 const NEW_CRAWL: &str = "new-crawl";
 const REFRESH: &str = "refresh";
 
-const GO_ITEMS: [(&str, &str, &str); 6] = [
+const GO_ITEMS: [(&str, &str, &str); 5] = [
     ("go-network", "Network", "CmdOrCtrl+6"),
     ("go-explore", "Explore", "CmdOrCtrl+5"),
     ("go-query", "Query", "CmdOrCtrl+1"),
-    ("go-crawls", "Crawls", "CmdOrCtrl+2"),
     ("go-peer", "My fleet", "CmdOrCtrl+3"),
     ("go-logs", "Logs", "CmdOrCtrl+4"),
 ];

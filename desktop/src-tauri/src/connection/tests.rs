@@ -20,8 +20,6 @@ fn status(peer: &str) -> Response {
         removed: Vec::new(),
         name: None,
         contribution: Default::default(),
-        archives: None,
-        parsed: None,
         sql: None,
         neighbours: Default::default(),
     })
@@ -140,18 +138,9 @@ async fn an_empty_answer_does_not_hide_unindexed_captures() {
                 captures: CaptureCoverage {
                     ready: 0,
                     archived: 1,
-                    ..Default::default()
                 },
                 agreed_seconds_ago: Some(10),
             },
-            true,
-        ),
-        (
-            QueryStatus::Shared(CaptureCoverage {
-                ready: 97,
-                archived: 100,
-                ..Default::default()
-            }),
             true,
         ),
     ] {
@@ -478,11 +467,15 @@ async fn saved_menu_selection_rechecks_identity_and_cannot_undo_a_later_disconne
 }
 
 #[tokio::test]
-async fn a_different_network_does_not_receive_the_selected_crawl_query() {
+async fn a_different_network_does_not_receive_the_selected_query() {
     let fixture = Fixture::confirmed().await;
     let session = fixture.state.active().unwrap();
     let (result, ()) = tokio::join!(
-        crate::answer(session, "SELECT * FROM crawls".into(), Some("other".into())),
+        crate::answer(
+            session,
+            "SELECT * FROM captures".into(),
+            Some("other".into())
+        ),
         fixture.expect_no_command(status("peer"))
     );
     assert_eq!(result.err().unwrap(), CHANGED);

@@ -79,11 +79,11 @@ export function ResultsTable({ result }: { result: QueryResult }) {
           </span>
         )}
       </div>
-      <p role="status" className={`shrink-0 border-b px-4 py-1 text-[11px] ${result.indexingUncertain || result.incompleteSummaries ? "text-warning-foreground" : "text-muted-foreground"}`}>
+      <p role="status" className={`shrink-0 border-b px-4 py-1 text-[11px] ${result.indexingUncertain ? "text-warning-foreground" : "text-muted-foreground"}`}>
         {result.coverage}
       </p>
       {result.rows.length === 0 ? (
-        <NoRows incomplete={result.indexingUncertain || result.incompleteSummaries} />
+        <NoRows incomplete={result.indexingUncertain} />
       ) : (
         <DataTable
           label="Query results"
