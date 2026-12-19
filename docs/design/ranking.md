@@ -445,13 +445,13 @@ In the first build a holder runs the crawl. Section 15 sets out the coordinator 
         ── "fetch /docs"  ──▶ (k310)   next again
         ◀── signed captures ──
 
- (j990) (c771) follow a120’s open file, capture by capture      b202 and k310 keep nothing
+ (j990) (c771) follow a120’s feed for the site      b202 and k310 keep nothing
 ```
 
 A fetcher learns only the addresses it was given.
 
 - **The request goes to the site’s holders and stays with the site.** It says what to collect and how much. The dispatcher saves the named want in the site’s file before it lends the first address. It replies and starts collecting without waiting for the other holders. The reply counts confirmed copies, not offers. The peer that asked can stop once another computer has a copy.
-- **One holder runs the crawl.** It hands out addresses and takes back captures. It keeps the list of what to fetch next in memory, and nobody else needs that list. It writes the captures into an open file that the other holders follow, as section 9 sets out.
+- **One holder runs the crawl.** It hands out addresses and takes back captures. It keeps the list of what to fetch next in memory, and nobody else needs that list. It sends the saved want, captures and end note directly to each other holder on their shared feed, as section 9 sets out.
 - **The starter need not stay connected.** The dispatcher collects independently of the reply stream. Automatic takeover is not in this build.
 - **Each peer follows its own board.** While boards differ, several dispatchers can collect the same site. Refusing another dispatcher’s file does not stop it collecting. When the boards agree, only the dispatcher they name carries on. The holders exchange the sealed files.
 - **Repeated work is fine.** Fetching a page twice wastes a little and harms nothing. Each fetch is a real capture with its own capture ID, and no capture is counted twice in an answer.
@@ -571,8 +571,9 @@ Section 15 adds index holders, which read the same files to build tables and do 
 The writer and the holders learn which captures were collected. Nobody else does.
 
 - **One peer writes an open file.** It is the peer collecting the site. That is one of the holders, or a peer that hands the piece to its holders.
-- **The writer tells the holders.** When it starts a file for a site, it works out the site’s holders from its own board and tells each one. A peer follows only if its own board names it as a holder and the writer as dispatcher. If it refuses, the writer asks again after the next board comparison. Nothing about this is recorded, so after a restart the writer says it again.
-- **The holders follow the open file as it grows.** Each appends the same bytes in the same order and builds its own tables from them.
+- **Two holders share one feed for all their sites.** The dispatcher sends to each other holder. Either peer can be the dispatcher for a different site on the same feed. A peer follows only if its own board names it as a holder and the writer as dispatcher.
+- **Follow the site while a file is open or a want is unfinished.** On starting up, the dispatcher looks for both. If it seals a file with work left, the next file arrives on the same feed without another offer.
+- **Holders confirm what they have saved.** Each appends the same bytes in order, checks the hash and replies with the file number, end and hash. It builds its own tables locally.
 - **Holders following the file normally get a capture’s bytes within seconds.** A holder whose board names another dispatcher can refuse the file for as long as the boards differ.
 - **Its tables follow as fast as a holder can build them.** In the first build that is about 27 captures a second. During a faster crawl a holder’s tables fall behind, and its answers say how far.
 - **An open file is sealed when it reaches a set size or age.** The writer says where the file ends and what its hash is. The holders seal at the same point and check the hash. A sealed file never changes.
@@ -614,13 +615,13 @@ The round is not optional. Without it, a holder that missed the writer’s last 
 
 iroh-blobs fetches a sealed file by its hash and checks it on arrival.
 
-Following an open file is ours to write. iroh-blobs fetches content by its hash, and an open file has none yet. It is one request: "send me this file from this point on".
+Iroh carries the feed on one stream in both directions. OWC takes turns between sites and keeps track of how far each holder has confirmed. iroh-blobs needs a fixed hash, so it cannot follow a growing file.
 
 Capture fingerprints and difference sketches are not used between holders, because their files are identical. They wait until something needs them.
 
 ### What this costs
 
-- One request of our own, for following an open file.
+- One feed per pair, with a position per active site. Up to eight sites at a time take turns sending at most 256 KiB each. A slow peer can hold up several sites. Longer writes wait in temporary files until the holder can check and save them.
 - While boards differ, a capture can have fewer copies, sometimes only the dispatcher’s. If that peer stops before it sends the capture, the others cannot recover it until the peer returns.
 - Frequent changes of dispatcher can mean more, smaller sealed files and sending the same bytes again.
 - Every holder parses every capture, so the parsing is done once for each holder.
@@ -949,6 +950,7 @@ A fetcher learns only the addresses it was given. A dispatcher learns the wants 
 Settled on 17 December 2026 from a study of how established crawlers split and pace a frontier (Mercator, UbiCrawler, BUbiNG, Heritrix, StormCrawler and the URL Frontier work), and of what `main` already has.
 
 - **The dispatcher is the first holder in the site’s ranking.** It already writes for the site, so no capture travels an extra step. A dispatcher ranked by bandwidth and CPU, as section 15 has it, comes when a measurement asks for it.
+- **Sealing a file does not end a want.** The holders stay on the feed between files. The queue stays with the dispatcher and is not sent over the feed.
 - **One queue for a site, shared by every want.** It is an SQLite file on the dispatcher, as `main` keeps one for each crawl today. An address wanted by two wants is fetched once.
 - **Only a matching address costs a place in the want.** The dispatcher fetches a starting page outside the pattern for its links without keeping it. If the start is flagged and the pattern has a wildcard, the dispatcher also tries the starting host’s front page once, before following links. The same rule applies there. Both requests take their turn at the site’s pace. A link handed to another dispatcher is not a new start.
 - **A fetcher borrows one address at a time,** and returns the signed capture and the links it found. If the stream fails or the reply does not come before the deadline, the dispatcher gives the loan up and fetches the address itself at the next free place. A reply after that is not read, the fetcher stops work on the loan when its stream is closed, and the address costs one place in the want. The deadline is the dispatcher’s own limits for a fetch, lookup plus response, and waiting for a place at the fetcher counts inside it. A lost loan is not lent to another fetcher, so it always ends.

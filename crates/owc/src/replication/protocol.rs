@@ -30,19 +30,15 @@ pub(super) const TRANSFER: Duration = Duration::from_secs(3600);
 pub(super) enum FrontierRequest {
     Want(super::dispatcher::Want),
     Borrow(Box<owc_crawl::work::Job>, i64),
-    Offer(String, Option<u64>),
-}
-
-#[derive(Clone, Copy, Serialize, Deserialize)]
-pub(super) enum Follow {
-    Open(u64),
-    Seal(u64),
+    Offer(String),
 }
 
 #[derive(Serialize, Deserialize)]
 pub(super) enum Session {
     End(String, u64, u64, bool),
-    Follow(String, Option<Follow>, super::Hash, Option<(u64, u64)>),
+    #[serde(skip)]
+    Feed,
+    Follow(String, super::Hash, Option<(u64, u64)>),
     Requests,
     Progress(owc_store::SavedWant, Option<i64>),
     SqlV2(super::sql::Job),
@@ -137,7 +133,7 @@ impl Requests {
         let mut options = Options::default().with_on_connected(move |_, conn| {
             let fleets = fleets.clone();
             async move {
-                let mut rx = start(&conn, &fleets, &secret, &Session::Requests)
+                let (_, mut rx) = start(&conn, &fleets, &secret, &Session::Requests)
                     .await
                     .map_err(std::io::Error::other)?;
                 let bytes = rx.read_to_end(32).await.map_err(std::io::Error::other)?;
@@ -215,11 +211,15 @@ async fn start(
     fleets: &Arc<Fleets>,
     secret: &[u8; 32],
     request: &Session,
-) -> Result<RecvStream> {
+) -> Result<(SendStream, RecvStream)> {
     let (mut tx, mut rx) = conn.open_bi().await?;
     fleets.authenticate(conn, &mut tx, &mut rx, secret).await?;
-    send(&mut tx, request).await?;
-    Ok(rx)
+    if matches!(request, Session::Feed) {
+        tx.write_all(&[0]).await?;
+    } else {
+        send(&mut tx, request).await?;
+    }
+    Ok((tx, rx))
 }
 
 impl Request {
@@ -461,7 +461,19 @@ impl Replication {
         peer: EndpointAddr,
         request: &Session,
     ) -> Result<(Connection, RecvStream)> {
-        let _opening = if matches!(request, Session::Follow(..) | Session::End(..)) {
+        let (conn, _, rx) = self.open_session(peer, request).await?;
+        Ok((conn, rx))
+    }
+
+    pub(super) async fn open_session(
+        &self,
+        peer: EndpointAddr,
+        request: &Session,
+    ) -> Result<(Connection, SendStream, RecvStream)> {
+        let _opening = if matches!(
+            request,
+            Session::Feed | Session::Follow(..) | Session::End(..)
+        ) {
             Some(self.requests.opening(peer.id).await)
         } else {
             None
@@ -478,14 +490,18 @@ impl Replication {
                         source: ConnectWithOptsError::NoAddress { .. },
                         ..
                     },
-                ) if matches!(request, Session::End(..) | Session::Follow(..)) => {
+                ) if matches!(
+                    request,
+                    Session::Feed | Session::End(..) | Session::Follow(..)
+                ) =>
+                {
                     let addr = self.holder_address(id).await.ok_or(error)?;
                     self.endpoint.connect(addr, ALPN).await?
                 }
                 result => result?,
             };
-            let rx = start(&conn, &self.fleets, &self.secret, request).await?;
-            Ok((conn, rx))
+            let (tx, rx) = start(&conn, &self.fleets, &self.secret, request).await?;
+            Ok((conn, tx, rx))
         })
         .await?
     }
@@ -502,8 +518,8 @@ impl Replication {
             tokio::select! {
                 _ = conn.closed() => break,
                 Some(result) = active.next() => match result {
-                    Some((FrontierRequest::Offer(site, file), tx)) if following.len() < routes::MAX_ROOTS => {
-                        following.push(self.offer(conn.clone(), tx, site, file));
+                    Some((FrontierRequest::Offer(site), tx)) if following.len() < routes::MAX_ROOTS => {
+                        following.push(self.offer(conn.clone(), tx, site));
                     }
                     Some((FrontierRequest::Want(want), tx)) if wants.len() < routes::CONTACTS => {
                         wants.push(self.serve_want(tx, want));
@@ -640,14 +656,21 @@ impl Replication {
     }
 
     async fn respond(&self, conn: Connection) -> Result<()> {
-        let (tx, request, size) = timeout(HANDSHAKE, async {
+        let (tx, rx, request, size) = timeout(HANDSHAKE, async {
             let (mut tx, mut rx) = conn.accept_bi().await?;
             self.fleets
                 .authenticate(&conn, &mut tx, &mut rx, &self.secret)
                 .await?;
-            let bytes = rx.read_to_end(MAX_METADATA).await?;
+            let mut first = [0];
+            rx.read_exact(&mut first).await?;
+            if first == [0] {
+                return Ok((tx, rx, Session::Feed, 1));
+            }
+            let mut bytes = first.to_vec();
+            bytes.extend(rx.read_to_end(MAX_METADATA - 1).await?);
+            let size = bytes.len();
             let request = serde_json::from_slice(&bytes)?;
-            Ok::<_, anyhow::Error>((tx, request, bytes.len()))
+            Ok::<_, anyhow::Error>((tx, rx, request, size))
         })
         .await??;
         ensure!(!self.fleets.removed(conn.remote_id()), "removed peer ID");
@@ -659,9 +682,9 @@ impl Replication {
             Session::End(site, id, offset, decide) => {
                 self.serve_end(conn, tx, site, id, offset, decide).await
             }
-            Session::Follow(site, offered, known, offset) => {
-                self.serve_follow(conn, tx, site, offered, known, offset)
-                    .await
+            Session::Feed => self.accept_feed(conn, tx, rx).await,
+            Session::Follow(site, known, offset) => {
+                self.serve_follow(conn, tx, site, known, offset).await
             }
             Session::Progress(want, end) => self.serve_progress(tx, want, end).await,
             Session::Requests => self.serve_requests(conn, tx).await,

@@ -297,7 +297,7 @@ impl Replication {
             });
         };
         let _ = updates.try_send(receipt(1, true));
-        self.keep.written(&site, file.id);
+        self.keep.written(&site);
         let mut observer = Progress::Observer(Some(updates.clone()));
         let collect = self.collect_want(&request, Hop::Start, &mut observer);
         tokio::pin!(collect);
@@ -335,12 +335,13 @@ impl Replication {
             ended: dispatcher_date(self.site_clock(&site).await?.as_ref()),
             capped: report.ending == Ending::Capped,
         };
-        if let Some(file) = self
+        if self
             .keep
             .save_record(self, owc_store::WantRecord::End(note))
             .await?
+            .is_some()
         {
-            self.keep.written(&site, file.id);
+            self.keep.written(&site);
         }
         Ok(())
     }

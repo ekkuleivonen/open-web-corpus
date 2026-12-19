@@ -54,7 +54,7 @@ The dispatcher keeps a starting page and counts it towards `--limit` only if its
 
 If the starting page is flagged and the pattern contains `*`, OWC also tries the starting host’s front page once, unless it already started there. In the test world, `owc crawl 'http://news.small.co.uk/story/*' --limit 3` keeps the 404 at `/story/`, reads `/` for links and keeps two stories. If there are no matching links, the crawl finishes with just the 404. A request for links alone still counts towards the site’s pace.
 
-Wants, loans and offers to the same peer share a connection. A peer starts at most four frontier connections at once, one per destination. Queuing does not use up the time allowed to connect or lend an address. `owc crawl --file sites` reports a failed want as soon as it fails, naming the pattern. The other wants carry on. The command exits unsuccessfully if any want failed.
+Wants, loans and offers of sealed files to the same peer share a connection. A peer starts at most four frontier connections at once, one per destination. Queuing does not use up the time allowed to connect or lend an address. `owc crawl --file sites` reports a failed want as soon as it fails, naming the pattern. The other wants carry on. The command exits unsuccessfully if any want failed.
 
 **What a site owner can expect.** With one dispatcher, all wants and fetchers together send a site at most **N requests in any sliding second** for loans answered or expired normally. Set N when creating the network, for example `owc network create --site-requests-per-second 10`. Invitations carry the setting. The default is 100. Check `peer.protection.site_requests_per_second` in `owc status --json`; a missing field means 100. Separate sites have separate limits. At 1, requests cannot overlap. At higher settings the dispatcher spaces starts out, but requests can overlap or arrive together on different connections.
 
@@ -283,7 +283,9 @@ Each lookup has its own [coverage and limits](schema.md#coverage-and-remote-work
 
 ## How holders keep a site
 
-Other holders follow the dispatcher’s open archive and build tables locally. Holders check one site at a time, waiting ten seconds between sites. With 1,000 sites and reachable holders, expect the last match shown with an answer to be about three hours old at most on a quiet network. A failed check or a long transfer can make it older.
+Other holders follow the dispatcher’s open archive and build tables locally. Two holders share one feed for all their sites. It carries changes and confirmations in both directions. If a file seals while a want is unfinished, the next file arrives on the same feed. A slow connection can delay several sites. A feed does not transfer the crawl queue or restart a stopped crawl.
+
+Holders compare sealed files one site at a time, waiting ten seconds between sites. With 1,000 sites and reachable holders, expect the last match shown with an answer to be about three hours old at most on a quiet network. A failed check or a long transfer can make it older.
 
 When the ranking changes, a displaced peer keeps the whole site until there is no open file and every current holder has confirmed every sealed file by hash. If Iroh has no address for a holder, the peer can ask for [recommendations](#what-others-learn). A recommendation can supply an address, never a different holder. If the connection fails, look for `keeping site until holder confirms` in `owc logs`. On a quiet site the extra copy can stay until the holder reconnects or the ranking changes.
 
