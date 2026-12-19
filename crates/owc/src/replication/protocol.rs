@@ -387,6 +387,7 @@ impl Replication {
     pub(super) async fn frontier_stream(
         &self,
         peer: EndpointAddr,
+        offer: bool,
     ) -> Result<(ConnectionRef, SendStream, RecvStream)> {
         let id = peer.id;
         self.requests.hint(peer);
@@ -395,7 +396,7 @@ impl Replication {
         loop {
             let opening = self.requests.opening(id).await;
             ensure!(
-                !self.fleets.removed(id) && self.same_version(id),
+                !self.fleets.removed(id) && (offer || self.same_version(id)),
                 "unavailable frontier peer"
             );
             let deadline = Instant::now() + HANDSHAKE;
@@ -429,7 +430,7 @@ impl Replication {
             };
             let (tx, rx) = timeout_at(deadline, conn.open_bi()).await??;
             ensure!(
-                !self.fleets.removed(id) && self.same_version(id),
+                !self.fleets.removed(id) && (offer || self.same_version(id)),
                 "unavailable frontier peer"
             );
             return Ok((conn, tx, rx));
@@ -441,7 +442,9 @@ impl Replication {
         peer: EndpointAddr,
         request: FrontierRequest,
     ) -> Result<(ConnectionRef, RecvStream)> {
-        let (conn, mut tx, mut rx) = self.frontier_stream(peer).await?;
+        let (conn, mut tx, mut rx) = self
+            .frontier_stream(peer, matches!(request, FrontierRequest::Offer(_)))
+            .await?;
         let want = matches!(request, FrontierRequest::Want(_));
         timeout(HANDSHAKE, async {
             send(&mut tx, &Request::Frontier(Box::new(request))).await?;
@@ -481,7 +484,10 @@ impl Replication {
         timeout(HANDSHAKE, async {
             ensure!(!self.fleets.removed(peer.id), "removed peer ID");
             let id = peer.id;
-            if !matches!(request, Session::Progress(..)) {
+            if !matches!(
+                request,
+                Session::Progress(..) | Session::Feed | Session::Follow(..)
+            ) {
                 ensure!(self.same_version(id), "peer on another version");
             }
             let conn = match self.endpoint.connect(peer, ALPN).await {

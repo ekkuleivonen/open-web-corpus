@@ -232,19 +232,16 @@ async fn a_switch_keeps_the_longer_copy_without_the_first_dispatcher() -> Result
     let long = c.attach()?;
     let mut ends = Vec::new();
     let mut expected = BTreeSet::new();
-    let check = async {
-        for (n, holder, store) in [(1, &b, &short), (2, &c, &long)] {
-            let page = prepare_capture(&source, TERMS, n);
-            expected.insert(page.id());
-            source.with_store(|s| s.archive_group(&[page]))?;
-            let file = source.with_store(|s| s.open_archive(SITE)).unwrap();
-            offer_open(&a, holder).await?;
-            wait_for(store, |s| s.open_archive(SITE) == Some(file)).await?;
-            ends.push(file);
-        }
-        Ok::<_, anyhow::Error>(())
-    };
-    tokio::select! {_=a.service.keep.dial_feeds(&a.service)=>unreachable!(),result=check=>result?}
+    for (n, store) in [(1, &short), (2, &long)] {
+        let page = prepare_capture(&source, TERMS, n);
+        expected.insert(page.id());
+        source.with_store(|s| s.archive_group(&[page]))?;
+        let (file, mut input) = source.with_store(|s| s.open_bytes(SITE))?.unwrap();
+        let mut bytes = Vec::new();
+        input.read_to_end(&mut bytes)?;
+        store.with_store(|s| s.follow(SITE, file, 0, &bytes))?;
+        ends.push(file);
+    }
     a.router.shutdown().await?;
     drop((a, source));
     let kb = &b.service.keep;

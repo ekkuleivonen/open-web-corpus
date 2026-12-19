@@ -212,14 +212,11 @@ async fn two_dispatchers_start_together_and_share_both_sealed_files() -> Result<
     let lookup = MemoryLookup::new();
     let a = Peer::new(&net, &lookup).await;
     let b = Peer::new(&net, &lookup).await;
-    let c = Peer::new(&net, &lookup).await;
-    let holders = [a.id(), b.id(), c.id()];
+    let holders = [a.id(), b.id()];
     let a = with_board(a, &holders, &net, &lookup).await?;
-    let b = with_board(b, &[holders[1], holders[0], holders[2]], &net, &lookup).await?;
-    let c = with_board(c, &holders, &net, &lookup).await?;
+    let b = with_board(b, &[holders[1], holders[0]], &net, &lookup).await?;
     let first = a.attach()?;
     let second = b.attach()?;
-    let third = c.attach()?;
     let site = "example.com";
     let check = async {
         let ka = &a.service.keep;
@@ -235,7 +232,7 @@ async fn two_dispatchers_start_together_and_share_both_sealed_files() -> Result<
         }
         timeout(Duration::from_secs(10), async {
             loop {
-                if [&first, &second, &third]
+                if [&first, &second]
                     .iter()
                     .all(|store| store.with_store(|s| s.sealed_archives(site)).unwrap().len() == 2)
                 {
@@ -246,7 +243,7 @@ async fn two_dispatchers_start_together_and_share_both_sealed_files() -> Result<
         })
         .await?;
         let expected = first.with_store(|s| s.sealed_archives(site))?;
-        for store in [&first, &second, &third] {
+        for store in [&first, &second] {
             assert_eq!(store.with_store(|s| s.sealed_archives(site))?, expected);
             assert_eq!(store.with_store(|s| s.verify())?, 2);
             let ids: std::collections::BTreeSet<_> = store
@@ -709,7 +706,7 @@ async fn missed_seal(held: bool) -> Result<()> {
     let sender = Peer::new(&net, &lookup).await;
     let mut holders = vec![holder.id()];
     if held {
-        holders.push(sender.id());
+        holders.insert(0, sender.id());
     }
     let holder = with_board(holder, &holders, &net, &lookup).await?;
     let sender = with_board(sender, &holders, &net, &lookup).await?;
@@ -1396,4 +1393,191 @@ async fn simultaneous_dispatchers_share_a_feed_in_both_directions() -> Result<()
         Ok(())
     };
     tokio::select! { _=a.service.run()=>unreachable!(),_=b.service.run()=>unreachable!(), result=timeout(Duration::from_secs(10),check)=>result? }
+}
+
+async fn chain() -> Result<[Peer; 3]> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    let c = Peer::new(&net, &lookup).await;
+    let board = [a.id(), b.id(), c.id()];
+    let a = with_board(a, &board, &net, &lookup).await?;
+    let b = with_board(b, &board, &net, &lookup).await?;
+    let c = with_board(c, &board, &net, &lookup).await?;
+    let ranks = a.service.keep.holders("example.com");
+    Ok(if ranks[1] == b.id() {
+        [a, b, c]
+    } else {
+        [a, c, b]
+    })
+}
+
+#[tokio::test]
+async fn each_holder_confirms_before_the_next_saves() -> Result<()> {
+    use owc_store::{EndNote, WantRecord};
+    let [a, b, c] = chain().await?;
+    let site = "example.com";
+    let source = a.attach()?;
+    let middle = b.attach()?;
+    let last = c.attach()?;
+    let hold = c
+        .service
+        .live_bytes
+        .acquire_many(crate::replication::LIVE_BYTES as u32)
+        .await?;
+    let keep = &a.service.keep;
+    let mut first = keep.receipts(site);
+    let mut second = b.service.keep.receipts(site);
+    let check = async {
+        let file = keep
+            .save_record(&a.service, WantRecord::Start(unfinished_want()))
+            .await?
+            .unwrap();
+        keep.written(site);
+        drop(first.wait_for(|r| r.get(&b.id()) == Some(&file)).await?);
+        assert_eq!(middle.with_store(|s| s.open_archive(site)), Some(file));
+        b.service.keep.agreement(site, b.id())?;
+        assert!(last.with_store(|s| s.open_archive(site)).is_none());
+        assert!(second.borrow().is_empty());
+        drop(hold);
+        tokio::select! {
+            _ = first.wait_for(|r| r.contains_key(&c.id())) => panic!("A sent directly to C"),
+            result = second.wait_for(|r| r.get(&c.id()) == Some(&file)) => drop(result?),
+        }
+        source.with_store(|s| s.seal())?;
+        keep.changed(site);
+        while last.with_store(|s| s.open_archive(site)).is_some() {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(last.with_store(|s| s.sealed_archives(site))?, [file]);
+        keep.write(&a.service, &prepare_capture(&source, TERMS, 12))
+            .await?;
+        let page = source.with_store(|s| s.open_archive(site)).unwrap();
+        drop(second.wait_for(|r| r.get(&c.id()) == Some(&page)).await?);
+        let end = keep
+            .save_record(
+                &a.service,
+                WantRecord::End(EndNote {
+                    site: site.into(),
+                    name: "news".into(),
+                    began: 10,
+                    ended: 13,
+                    capped: false,
+                }),
+            )
+            .await?
+            .unwrap();
+        keep.written(site);
+        drop(second.wait_for(|r| r.get(&c.id()) == Some(&end)).await?);
+        drop(first.wait_for(|r| r.get(&b.id()) == Some(&end)).await?);
+        assert_eq!(first.borrow().len(), 1);
+        assert_eq!(
+            c.service
+                .keep
+                .feeds
+                .load(std::sync::atomic::Ordering::Relaxed),
+            1
+        );
+        assert_eq!(last.with_store(|s| s.verify())?, 1);
+        assert_eq!(
+            last.with_store(|s| s.wants(site))?[0]
+                .1
+                .as_ref()
+                .unwrap()
+                .ended,
+            13
+        );
+        Ok(())
+    };
+    tokio::select! { _=a.service.run()=>unreachable!(),_=b.service.run()=>unreachable!(), result=timeout(Duration::from_secs(10),check)=>result? }
+}
+
+#[tokio::test]
+async fn a_refusal_passes_the_write_to_the_next_holder() -> Result<()> {
+    fallback(false).await
+}
+
+#[tokio::test]
+async fn a_failed_dial_passes_the_write_to_the_next_holder() -> Result<()> {
+    fallback(true).await
+}
+
+async fn fallback(offline: bool) -> Result<()> {
+    let [a, b, c] = chain().await?;
+    if offline {
+        b.router.shutdown().await?;
+    } else {
+        a.service.note_other_version(&b.service);
+    }
+    let source = a.attach()?;
+    let last = c.attach()?;
+    let site = "example.com";
+    let keep = &a.service.keep;
+    let mut receipts = keep.receipts(site);
+    let check = async {
+        keep.write(&a.service, &prepare_capture(&source, TERMS, 12))
+            .await?;
+        let file = source.with_store(|s| s.open_archive(site)).unwrap();
+        drop(receipts.wait_for(|r| r.get(&c.id()) == Some(&file)).await?);
+        assert_eq!(last.with_store(|s| s.open_archive(site)), Some(file));
+        if !offline {
+            assert!(
+                b.service
+                    .keep
+                    .offers
+                    .load(std::sync::atomic::Ordering::Relaxed)
+                    > 0
+            );
+        }
+        assert_eq!(receipts.borrow().len(), 1);
+        Ok(())
+    };
+    tokio::select! { _=a.service.run()=>unreachable!(), result=timeout(Duration::from_secs(10),check)=>result? }
+}
+
+#[tokio::test]
+async fn a_lone_holder_writes_without_a_second_copy() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    a.service.keep.refresh(offers(&[a.id()]));
+    let source = a.attach()?;
+    let keep = &a.service.keep;
+    let receipts = keep.receipts("example.com");
+    let check = async {
+        keep.write(&a.service, &prepare_capture(&source, TERMS, 12))
+            .await?;
+        assert_eq!(source.with_store(|s| s.verify())?, 1);
+        assert!(receipts.borrow().is_empty());
+        Ok(())
+    };
+    tokio::select! { _=a.service.run()=>unreachable!(), result=timeout(Duration::from_secs(5),check)=>result? }
+}
+
+#[tokio::test]
+async fn accepting_an_offer_without_saving_the_seal_is_a_failure() -> Result<()> {
+    let [a, b, c] = chain().await?;
+    let source = a.attach()?;
+    let last = c.attach()?;
+    let site = "example.com";
+    let page = prepare_capture(&source, TERMS, 12);
+    source.with_store(|s| s.archive_group(&[page]))?;
+    source.with_store(|s| s.seal())?;
+    let file = source.with_store(|s| s.sealed_archives(site))?[0];
+    let mut receipts = a.service.keep.receipts(site);
+    let check = async {
+        drop(receipts.wait_for(|r| r.get(&c.id()) == Some(&file)).await?);
+        assert_eq!(last.with_store(|s| s.sealed_archives(site))?, [file]);
+        assert!(
+            b.service
+                .keep
+                .offers
+                .load(std::sync::atomic::Ordering::Relaxed)
+                > 0
+        );
+        assert_eq!(receipts.borrow().len(), 1);
+        Ok(())
+    };
+    tokio::select! { _=a.service.run()=>unreachable!(), result=timeout(Duration::from_secs(5),check)=>result? }
 }

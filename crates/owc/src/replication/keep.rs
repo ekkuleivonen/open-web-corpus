@@ -37,6 +37,15 @@ fn holders(board: &[owc_ranking::Peer<String>], site: &str) -> Vec<EndpointId> {
         .collect()
 }
 
+fn after(ranks: &[EndpointId], id: EndpointId) -> Option<&[EndpointId]> {
+    let rank = ranks.iter().position(|p| *p == id)?;
+    Some(&ranks[rank + 1..])
+}
+
+fn downstream(ranks: &[EndpointId], from: EndpointId, to: EndpointId) -> bool {
+    after(ranks, from).is_some_and(|rest| rest.contains(&to))
+}
+
 #[test]
 fn the_same_board_in_any_order_names_the_same_holders_in_order() {
     let mut board: Board = (1..=6)
@@ -60,6 +69,24 @@ struct Piece {
     confirmed: BTreeMap<EndpointId, BTreeSet<Hash>>,
 }
 
+#[derive(Default)]
+struct Announcements {
+    pending: Mutex<BTreeMap<(String, Option<EndpointId>), bool>>,
+    ready: tokio::sync::Notify,
+}
+
+impl Announcements {
+    fn announce(&self, site: &str, live: bool, failed: Option<EndpointId>) {
+        *self
+            .pending
+            .lock()
+            .unwrap()
+            .entry((site.into(), failed))
+            .or_default() |= live;
+        self.ready.notify_one();
+    }
+}
+
 struct Pending {
     capture: SignedCapture,
     bytes: u64,
@@ -80,8 +107,7 @@ pub(super) struct Keep {
     pieces: Mutex<BTreeMap<String, Piece>>,
     pub(super) submit: mpsc::Sender<super::dispatcher::Submission>,
     submissions: Mutex<Option<mpsc::Receiver<super::dispatcher::Submission>>>,
-    announcements: Mutex<BTreeMap<String, (bool, Option<EndpointId>)>>,
-    announced: tokio::sync::Notify,
+    announcements: Arc<Announcements>,
     send: mpsc::Sender<Pending>,
     receive: Mutex<Option<mpsc::Receiver<Pending>>>,
     changed: watch::Sender<()>,
@@ -104,8 +130,7 @@ impl Keep {
             pieces: Mutex::default(),
             submit,
             submissions: Mutex::new(Some(submissions)),
-            announcements: Mutex::default(),
-            announced: Default::default(),
+            announcements: Arc::default(),
             send,
             receive: Mutex::new(Some(receive)),
             changed: watch::Sender::new(()),
@@ -205,7 +230,7 @@ impl Keep {
 
     pub(super) fn changed(&self, site: &str) {
         self.changed.send_replace(());
-        self.announce(site, false, None);
+        self.announcements.announce(site, false, None);
     }
 
     pub(super) fn receipts(
@@ -221,24 +246,24 @@ impl Keep {
             .subscribe()
     }
 
-    pub(super) fn written(&self, site: &str) {
-        self.changed.send_replace(());
-        self.announce(site, true, None);
+    fn saved(&self, site: &str, own: EndpointId, holder: EndpointId, file: ArchiveFile) {
+        let board = self.view.borrow();
+        if downstream(&holders(&board, site), own, holder) {
+            self.pieces
+                .lock()
+                .unwrap()
+                .entry(site.into())
+                .or_default()
+                .receipts
+                .send_modify(|receipts| {
+                    receipts.insert(holder, file);
+                });
+        }
     }
 
-    fn announce(&self, site: &str, live: bool, source: Option<EndpointId>) {
-        self.announcements
-            .lock()
-            .unwrap()
-            .entry(site.into())
-            .and_modify(|(open, from)| {
-                *open |= live;
-                if *from != source {
-                    *from = None;
-                }
-            })
-            .or_insert((live, source));
-        self.announced.notify_one();
+    pub(super) fn written(&self, site: &str) {
+        self.changed.send_replace(());
+        self.announcements.announce(site, true, None);
     }
 
     pub(super) fn may_write(&self, site: &str, dispatcher: EndpointId) -> io::Result<()> {
@@ -254,27 +279,35 @@ impl Keep {
         site: &str,
         live: bool,
         only: Option<EndpointId>,
-        source: Option<EndpointId>,
+        failed: Option<EndpointId>,
     ) {
-        stream::iter(self.holders(site))
-            .filter(|id| {
-                futures::future::ready(
-                    *id != peer.endpoint.id()
-                        && Some(*id) != source
-                        && peer.same_version(*id)
-                        && only.is_none_or(|other| other == *id),
-                )
-            })
-            .for_each_concurrent(8, |id| async move {
-                if self.queue_site(peer, id, site, live).await {
-                    return;
+        let ranks = self.holders(site);
+        let Some(rest) = after(&ranks, peer.endpoint.id()) else {
+            if failed.is_none() {
+                for id in ranks {
+                    if only.is_none_or(|other| other == id) {
+                        let _ = self.offer_sealed(peer, id, site).await;
+                    }
                 }
-                self.offer_sealed(peer, id, site).await;
-            })
-            .await;
+            }
+            return;
+        };
+        let rest = match failed {
+            Some(id) => after(rest, id).unwrap_or_default(),
+            None => rest,
+        };
+        let Some(&id) = rest.first() else { return };
+        if only.is_some_and(|other| other != id) {
+            return;
+        }
+        if !self.queue_site(id, site, live).await
+            && self.offer_sealed(peer, id, site).await.is_err()
+        {
+            self.announcements.announce(site, false, Some(id));
+        }
     }
 
-    async fn offer_sealed(&self, peer: &Replication, id: EndpointId, site: &str) {
+    async fn offer_sealed(&self, peer: &Replication, id: EndpointId, site: &str) -> Result<()> {
         let _place = peer.requests.place(id, Place::Offer).await;
         let request = FrontierRequest::Offer(site.to_owned());
         let reply = async {
@@ -284,9 +317,10 @@ impl Keep {
             let mut answer = [0];
             timeout(HANDSHAKE, rx.read_exact(&mut answer)).await??;
             ensure!(answer[0] != 0, "holder refused offer");
+            rx.read_to_end(0).await?;
             Ok::<_, anyhow::Error>(())
         };
-        let _ = reply.await.inspect_err(|error| {
+        reply.await.inspect_err(|error| {
             if !self.holders(site).contains(&peer.endpoint.id())
                 && let Some(helper) = peer.helper.get()
             {
@@ -297,7 +331,7 @@ impl Keep {
                         .text("reason", error),
                 );
             }
-        });
+        })
     }
 
     pub(super) async fn save_record(
@@ -456,10 +490,7 @@ impl Keep {
                 let name = site.clone();
                 let Ok((open, has_files)) = blocking(move || {
                     writer.with_store(|s| {
-                        let open = s
-                            .open_archive(&name)
-                            .filter(|_| !s.following(&name))
-                            .is_some();
+                        let open = s.open_archive(&name).is_some();
                         let unfinished = !open
                             && s.wants(&name)
                                 .is_ok_and(|w| w.iter().any(|(_, end)| end.is_none()));
@@ -480,11 +511,11 @@ impl Keep {
     async fn events(&self, peer: &Replication) {
         let announce = async {
             loop {
-                self.announced.notified().await;
-                let sites = std::mem::take(&mut *self.announcements.lock().unwrap());
+                self.announcements.ready.notified().await;
+                let sites = std::mem::take(&mut *self.announcements.pending.lock().unwrap());
                 stream::iter(sites)
-                    .for_each_concurrent(8, |(site, (live, source))| async move {
-                        self.tell(peer, &site, live, None, source).await;
+                    .for_each_concurrent(8, |((site, failed), live)| async move {
+                        self.tell(peer, &site, live, None, failed).await;
                     })
                     .await;
             }
@@ -545,16 +576,15 @@ impl Keep {
                 let Ok(writer) = peer.archive_writer() else {
                     break;
                 };
-                let open =
-                    writer.with_store(|s| s.open_archive(&site).filter(|_| !s.following(&site)));
+                let open = writer.with_store(|s| s.open_archive(&site));
                 drop(writer);
                 if !self.holders(&site).contains(&own) {
                     break;
                 }
-                if open.is_some() && self.dispatcher(&site).ok() == Some(own) {
+                if open.is_some() {
                     self.tell(peer, &site, true, None, None).await;
                 } else if matches!(result, Ok(Ok(false))) {
-                    self.tell(peer, &site, false, Some(*other), None).await;
+                    let _ = self.offer_sealed(peer, *other, &site).await;
                 }
                 break;
             }
@@ -686,12 +716,13 @@ impl Replication {
         }
         let accepted = keep.holders(&site).contains(&own);
         tx.write_all(&[u8::from(accepted)]).await?;
-        tx.finish()?;
-        if !accepted {
-            let _ = timeout(HANDSHAKE, tx.stopped()).await;
-            return Ok(());
+        if accepted && let Err(error) = self.follow(&site, writer, false).await {
+            let _ = tx.reset(1u8.into());
+            return Err(error);
         }
-        self.follow(&site, writer, false).await.map(drop)
+        tx.finish()?;
+        let _ = timeout(HANDSHAKE, tx.stopped()).await;
+        Ok(())
     }
 
     pub(super) async fn serve_follow(
@@ -778,11 +809,7 @@ impl Replication {
             let mut ack = [0; 48];
             timeout(TRANSFER, stream.read_exact(&mut ack)).await??;
             ensure!(ack == header[1..]);
-            if let Some(piece) = keep.pieces.lock().unwrap().get(&site) {
-                piece.receipts.send_modify(|receipts| {
-                    receipts.insert(conn.remote_id(), file);
-                });
-            }
+            keep.saved(&site, self.endpoint.id(), conn.remote_id(), file);
             known.insert(segment(file).hash);
             offset = None;
         }

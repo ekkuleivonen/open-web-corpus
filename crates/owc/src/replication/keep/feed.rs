@@ -12,8 +12,9 @@ const CHUNK: usize = 256 << 10;
 const TRANSFERS: usize = 8;
 const HEADER: usize = 2048;
 
-#[derive(Default)]
 pub(super) struct Feed {
+    id: EndpointId,
+    announcements: Arc<Announcements>,
     active: AtomicBool,
     sites: Mutex<Sites>,
     ready: Notify,
@@ -39,7 +40,27 @@ struct Cursor {
     open: Option<ArchiveFile>,
 }
 
+impl Drop for Feed {
+    fn drop(&mut self) {
+        for (site, state) in &self.sites.get_mut().unwrap().attached {
+            if !matches!(state, State::Idle) {
+                self.announcements.announce(site, true, Some(self.id));
+            }
+        }
+    }
+}
+
 impl Feed {
+    fn new(id: EndpointId, keep: &Keep) -> Arc<Self> {
+        Arc::new(Self {
+            id,
+            announcements: keep.announcements.clone(),
+            active: AtomicBool::default(),
+            sites: Mutex::default(),
+            ready: Notify::new(),
+        })
+    }
+
     fn queue(&self, site: &str, live: bool) -> bool {
         let mut sites = self.sites.lock().unwrap();
         if !live && !sites.attached.contains_key(site) {
@@ -60,16 +81,7 @@ impl Feed {
 }
 
 impl Keep {
-    pub(super) async fn queue_site(
-        &self,
-        peer: &Replication,
-        id: EndpointId,
-        site: &str,
-        live: bool,
-    ) -> bool {
-        if self.dispatcher(site).ok() != Some(peer.endpoint.id()) {
-            return false;
-        }
+    pub(super) async fn queue_site(&self, id: EndpointId, site: &str, live: bool) -> bool {
         let feed = {
             let mut links = self.links.lock().unwrap();
             if let Some(feed) = links.get(&id).and_then(Weak::upgrade) {
@@ -79,7 +91,7 @@ impl Keep {
                 return false;
             }
             links.retain(|_, link| link.strong_count() != 0);
-            let feed = Arc::new(Feed::default());
+            let feed = Feed::new(id, self);
             feed.queue(site, true);
             links.insert(id, Arc::downgrade(&feed));
             feed
@@ -163,7 +175,7 @@ impl Replication {
                         .iter()
                         .any(|p| p.id == id.to_string())
                 );
-                let feed = Arc::new(Feed::default());
+                let feed = Feed::new(id, &self.keep);
                 links.insert(id, Arc::downgrade(&feed));
                 feed
             };
@@ -296,6 +308,8 @@ impl Replication {
                     let changed = matches!(state, State::Changed);
                     if let Ok(Some(cursor)) = result {
                         cursors.insert(site.clone(), cursor);
+                    } else if result.is_err() {
+                        self.keep.announcements.announce(&site, true, Some(id));
                     }
                     if changed {
                         *state = State::Queued;
@@ -311,9 +325,7 @@ impl Replication {
     }
 
     fn sends_to(&self, id: EndpointId, site: &str) -> bool {
-        let holders = self.keep.holders(site);
-        holders.first() == Some(&self.endpoint.id())
-            && holders.contains(&id)
+        downstream(&self.keep.holders(site), self.endpoint.id(), id)
             && !self.fleets.removed(id)
             && self.may_share()
     }
@@ -333,7 +345,7 @@ impl Replication {
         let count = cursor.map_or(0, |c| c.sealed);
         let (open, seal, hash, sealed, unfinished) = blocking(move || {
             writer.with_store(|s| {
-                let open = s.open_bytes(&name)?.filter(|_| !s.following(&name));
+                let open = s.open_bytes(&name)?;
                 let (seal, hash, sealed) = if first
                     || previous.map(|f| f.id) != open.as_ref().map(|(f, _)| f.id)
                     || open.is_none()
@@ -353,7 +365,7 @@ impl Replication {
         .await??;
         let current = open.as_ref().map(|(f, _)| f.id);
         if first && current.is_none() && !unfinished {
-            self.keep.offer_sealed(self, id, site).await;
+            self.keep.offer_sealed(self, id, site).await?;
             return Ok(None);
         }
         if first {
@@ -384,23 +396,26 @@ impl Replication {
             previous = None;
         }
         if !first && sealed > count + usize::from(seal.is_some()) {
-            self.keep.offer_sealed(self, id, site).await;
+            self.keep.offer_sealed(self, id, site).await?;
         }
         if let Some((file, input)) = open {
             let start = previous.map_or(0, |f| f.end);
-            if previous != Some(file) {
-                self.send_file(
-                    id,
-                    site,
-                    Transfer {
-                        file,
-                        input: tokio::fs::File::from_std(input),
-                        start,
-                        sealed: false,
-                    },
-                    turns,
-                )
-                .await?;
+            if previous != Some(file)
+                && !self
+                    .send_file(
+                        id,
+                        site,
+                        Transfer {
+                            file,
+                            input: tokio::fs::File::from_std(input),
+                            start,
+                            sealed: false,
+                        },
+                        turns,
+                    )
+                    .await?
+            {
+                return Ok(None);
             }
             Ok(Some(Cursor {
                 open: Some(file),
@@ -433,7 +448,7 @@ impl Replication {
         })
         .await??;
         self.keep.changed(site);
-        self.keep.offer_sealed(self, id, site).await;
+        self.keep.offer_sealed(self, id, site).await?;
         Ok(())
     }
 
@@ -443,7 +458,7 @@ impl Replication {
         site: &str,
         transfer: Transfer,
         turns: &Turns,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let Transfer {
             file,
             mut input,
@@ -462,19 +477,12 @@ impl Replication {
             let reply = exchange(turns, frame, bytes).await?;
             if matches!(reply, Reply::Seal) && !sealed {
                 self.seal_for_holder(site, id, Some(file.id)).await?;
-                anyhow::bail!("holder already sealed file");
+                return Ok(false);
             }
             if offset == file.end {
                 ensure!(matches!(reply, Reply::Saved(saved) if saved == file));
-                let board = self.keep.view.borrow();
-                let ranks = holders(&board, site);
-                ensure!(ranks.first() == Some(&self.endpoint.id()) && ranks.contains(&id));
-                if let Some(piece) = self.keep.pieces.lock().unwrap().get(site) {
-                    piece.receipts.send_modify(|r| {
-                        r.insert(id, file);
-                    });
-                }
-                return Ok(());
+                self.keep.saved(site, self.endpoint.id(), id, file);
+                return Ok(true);
             }
             ensure!(matches!(reply, Reply::More));
         }
@@ -507,8 +515,7 @@ struct Partial {
 impl Replication {
     fn receives_from(&self, id: EndpointId, site: &str) -> bool {
         let ranks = self.keep.holders(site);
-        ranks.first() == Some(&id)
-            && ranks.contains(&self.endpoint.id())
+        downstream(&ranks, id, self.endpoint.id())
             && self.fleets.fleet_id(id).is_some()
             && !self.fleets.removed(id)
     }
@@ -527,7 +534,9 @@ impl Replication {
             drop(
                 timeout(
                     HANDSHAKE,
-                    view.wait_for(|board| holders(board, &site).first() == Some(&id)),
+                    view.wait_for(|board| {
+                        downstream(&holders(board, &site), id, self.endpoint.id())
+                    }),
                 )
                 .await??,
             );
@@ -550,7 +559,7 @@ impl Replication {
             blocking(move || {
                 let board = view.borrow();
                 let ranks = holders(&board, &name);
-                ensure!(ranks.first() == Some(&id) && ranks.contains(&own));
+                ensure!(downstream(&ranks, id, own));
                 writer.with_store(|s| {
                     if s.open_archive(&name) == previous {
                         s.seal_site(&name)?;
@@ -560,9 +569,14 @@ impl Replication {
             })
             .await??;
             self.keep.changed(&site);
+        } else if hash == Some(known) {
+            self.keep.compared(&site, id);
         }
-        if hash.is_some_and(|h| h != known) && previous.is_none_or(|f| Some(f.id) != file) {
-            self.follow(&site, id, false).await?;
+        if hash.is_some_and(|h| h != known)
+            && previous.is_none_or(|f| Some(f.id) != file)
+            && !self.follow(&site, id, false).await?
+        {
+            let _ = self.keep.offer_sealed(self, id, &site).await;
         }
         let writer = self.archive_writer()?;
         blocking(move || {
@@ -655,7 +669,7 @@ impl Replication {
             let _permit = permit;
             let board = view.borrow();
             let ranks = holders(&board, &name);
-            ensure!(ranks.first() == Some(&id) && ranks.contains(&own));
+            ensure!(downstream(&ranks, id, own));
             writer.with_store(|s| {
                 if !bytes.is_empty() {
                     s.follow(&name, file, offset, &bytes)?;
@@ -670,8 +684,9 @@ impl Replication {
         .await??;
         space.commit(file.end - offset);
         if sealed {
-            self.keep.changed.send_replace(());
-            self.keep.announce(site, false, Some(id));
+            self.keep.changed(site);
+        } else {
+            self.keep.written(site);
         }
         Ok(Reply::Saved(file))
     }

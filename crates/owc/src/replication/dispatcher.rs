@@ -477,7 +477,7 @@ impl Replication {
             let until = Instant::now() + helper.fetch_timeout();
             let opened = timeout_at(until, async {
                 let place = self.requests.place(id, Place::Borrow).await;
-                let stream = self.frontier_stream(self.address(id).await).await?;
+                let stream = self.frontier_stream(self.address(id).await, false).await?;
                 anyhow::Ok((place, stream))
             })
             .await;
