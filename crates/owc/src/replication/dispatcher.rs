@@ -303,12 +303,40 @@ impl Replication {
                 }
                 result=&mut collect=>{
                     let report=result?;
-                    let note=owc_store::EndNote {site:site.clone(),name:name.clone(),began:saved.began,ended:std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos().try_into()?,capped:report.ending==Ending::Capped};
-                    if let Some(file)=self.keep.save_record(self,owc_store::WantRecord::End(note)).await? {self.keep.written(&site,file.id);}
+                    self.end_want(&saved,&report).await?;
                     return Ok(report);
                 }
             }
         }
+    }
+
+    pub(super) async fn end_want(
+        &self,
+        saved: &owc_store::SavedWant,
+        report: &Report,
+    ) -> Result<()> {
+        let site = saved.site()?;
+        let name = &saved.name;
+        let note = owc_store::EndNote {
+            site: site.clone(),
+            name: name.clone(),
+            began: saved.began,
+            ended: i64::try_from(
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)?
+                    .as_nanos(),
+            )?
+            .max(saved.began),
+            capped: report.ending == Ending::Capped,
+        };
+        if let Some(file) = self
+            .keep
+            .save_record(self, owc_store::WantRecord::End(note))
+            .await?
+        {
+            self.keep.written(&site, file.id);
+        }
+        Ok(())
     }
 
     async fn collect_want(

@@ -10,6 +10,8 @@ use owc_store::{ReadView, SavedWant};
 use std::collections::HashMap;
 use tokio::time::timeout;
 
+const INDEX_ERROR: u8 = 1;
+const TRUNCATED: u8 = 2;
 const ROW: usize = 33;
 const MAX_BYTES: usize = ROW * owc_crawl::CEILING as usize * 3 + 1;
 
@@ -24,7 +26,12 @@ impl Replication {
         Ok(found.map_or(Reply::Missing, |(want, end)| Reply::Want(want, end)))
     }
 
-    async fn progress(&self, want: SavedWant, end: Option<i64>) -> Result<Vec<u8>> {
+    pub(super) async fn progress(
+        &self,
+        want: SavedWant,
+        end: Option<i64>,
+        max_bytes: usize,
+    ) -> Result<Vec<u8>> {
         ensure!(self.may_share());
         let _slot = self.inspections.try_acquire()?;
         let pattern = Pattern::parse(&want.pattern)?;
@@ -44,6 +51,9 @@ impl Replication {
             let guard = writer.readers().enter();
             let mut data = vec![u8::from(writer.readers().check_rows().is_err())];
             for part in parts {
+                if data[0] & TRUNCATED != 0 {
+                    break;
+                }
                 let Some(snapshot) = writer.with_store(|s| s.part_snapshot(&part))? else {
                     continue;
                 };
@@ -54,7 +64,7 @@ impl Replication {
                     }) {
                         Ok(ready) => ready,
                         Err(_) => {
-                            data[0] = 1;
+                            data[0] |= INDEX_ERROR;
                             0
                         }
                     };
@@ -67,8 +77,9 @@ impl Replication {
                             .parse()
                             .is_ok_and(|url| pattern.matches(&url))
                     {
-                        if data.len() + ROW > MAX_BYTES {
-                            return Err(std::io::Error::other("too many captures for status"));
+                        if data.len() + ROW > max_bytes {
+                            data[0] |= TRUNCATED;
+                            return Ok(());
                         }
                         data.extend_from_slice(&row.capture_id);
                         data.push(u8::from(row.sequence <= ready));
@@ -87,7 +98,7 @@ impl Replication {
         want: SavedWant,
         end: Option<i64>,
     ) -> Result<()> {
-        let bytes = self.progress(want, end).await?;
+        let bytes = self.progress(want, end, MAX_BYTES).await?;
         timeout(TRANSFER, tx.write_all(&bytes)).await??;
         tx.finish()?;
         timeout(HANDSHAKE, tx.stopped()).await??;
@@ -101,7 +112,7 @@ impl Replication {
         end: Option<i64>,
     ) -> Result<Vec<u8>> {
         if id == self.endpoint.id() {
-            return self.progress(want.clone(), end).await;
+            return self.progress(want.clone(), end, MAX_BYTES).await;
         }
         let (_conn, mut rx) = self
             .begin(
@@ -155,11 +166,15 @@ impl Replication {
             !site.is_empty() && !name.is_empty(),
             "use the printed SITE/NAME"
         );
-        let unknown = || format!("want {key}: progress unknown");
+
         let holders = self.keep.holders(site);
-        let (found, _) = self.saved_copies(&holders, site, name).await;
+        let (found, looked_up) = self.saved_copies(&holders, site, name).await;
+        let lookup = format!(
+            "{looked_up} of {} holders answered about the want",
+            holders.len()
+        );
         let Some((want, _)) = found.iter().min_by_key(|(want, _)| want.began) else {
-            return Ok(unknown());
+            return Ok(format!("want {key}: progress unknown; {lookup}"));
         };
         let note = found
             .iter()
@@ -171,24 +186,26 @@ impl Replication {
             || self.keep.storage_peers(),
             |site| self.keep.holders(&site),
         );
+        let asked = targets.len();
         let mut results = stream::iter(targets)
             .map(|id| self.holder_progress(id, want, end))
             .buffer_unordered(super::routes::FANOUT);
         let mut pages = HashMap::<[u8; 32], (usize, bool)>::new();
-        let mut incomplete = false;
-        let mut answered = false;
+        let mut flags = 0;
+        let mut answered = 0;
         while let Some(result) = results.next().await {
             let Ok(bytes) = result else { continue };
-            incomplete |= bytes[0] != 0;
-            answered = true;
+            flags |= bytes[0];
+            answered += 1;
             for row in bytes[1..].as_chunks::<ROW>().0 {
                 let (copies, ready) = pages.entry(row[..32].try_into()?).or_default();
                 *copies += 1;
                 *ready |= row[32] != 0;
             }
         }
-        if !answered {
-            return Ok(unknown());
+        let coverage = format!("{lookup}; {answered} of {asked} holders answered about captures");
+        if answered == 0 {
+            return Ok(format!("want {key}: progress unknown; {coverage}"));
         }
         let state = match note {
             None => "still collecting",
@@ -198,13 +215,24 @@ impl Replication {
         let copies = pages.values().map(|(copies, _)| *copies).min().unwrap_or(0);
         let behind = pages.values().filter(|(_, ready)| !*ready).count();
         let over = (pages.len() as u64).saturating_sub(want.limit);
-        let problem = if incomplete {
+        let cut = if flags & TRUNCATED != 0 {
+            "; reply cut at the size limit"
+        } else {
+            ""
+        };
+        let (source, minimum) = if answered < asked || looked_up < holders.len() || !cut.is_empty()
+        {
+            ("answering holders: ", "at least ")
+        } else {
+            ("", "")
+        };
+        let problem = if flags & INDEX_ERROR != 0 {
             "; incomplete: indexing failed"
         } else {
             ""
         };
         Ok(format!(
-            "want {key}: {state}, {} pages, {over} over limit, {behind} awaiting indexing; captures on {copies} of {} holders{problem}",
+            "want {key}: {source}{state}, {minimum}{} pages, {over} over limit, {behind} awaiting indexing; captures on {copies} of {} holders; {coverage}{cut}{problem}",
             pages.len(),
             holders.len()
         ))
