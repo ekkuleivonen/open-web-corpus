@@ -6,9 +6,13 @@ Use `owc sql` or the desktop app for read-only questions. The selected peer [ask
 
 `SHOW TABLES`, `DESCRIBE` and other questions that read no collection data run locally. To ask one holder per site, limit every input to named sites, directly or through a join on `capture_id`. Examples include `WHERE c.site IN ('example.org', 'example.com')` and equality on `host` or `url`.
 
-Otherwise the peer asks its whole board. This includes partial site names, questions with unrestricted inputs and subqueries it cannot narrow to named sites. Only the first peer in each site’s ranking among those answering counts that site. Check the peer count and the coverage of archived captures. Neither proves every site was present.
+Otherwise the asking peer checks which peers offering storage on its board are available. This applies to partial site names, unrestricted inputs and subqueries it cannot narrow to named sites. Only the first peer in each site’s ranking among those answering counts that site.
 
-**Coverage: 1,089 of 1,100 archived captures. 11 awaiting indexing.** means the answering holders have rows ready for 1,089 of the captures they counted. This is not a count of result rows. Joins, filters, aggregation and `LIMIT` don’t change it. Zero matches don’t rule out matches in the other 11. Each holder checks its own tables against its archive, including the [capture fingerprint](glossary.md). A damaged index is an error.
+If the board still shows an offer a peer has withdrawn, the asking peer expects a reply but that peer refuses the work. Check the peer count and the coverage of archived captures. Neither proves every site was present.
+
+If nobody on the board offers storage, the asking peer reads only its own copies and says so below the rows. This applies whether or not the question names sites. If the ranking names holders but none answers, you get no rows, not a count from the asking peer’s own copy.
+
+**Coverage: 1,089 of 1,100 archived captures. 11 awaiting indexing.** means the answering peers have rows ready for 1,089 of the captures they counted. This is not a count of result rows. Joins, filters, aggregation and `LIMIT` don’t change it. Zero matches don’t rule out matches in the other 11. Each answering peer checks its own tables against its archive, including the [capture fingerprint](glossary.md). A damaged index is an error.
 
 Use the same read-only SQL over OWC tables and views whether the captures are here or on another peer.
 
@@ -26,13 +30,13 @@ Each query has a time limit of two minutes and an answer limit of 80 MiB. The qu
 
 Large sorts and joins can write intermediate data to the system temporary folder. The engine budgets one sixteenth of the space available there and removes its temporary files when it finishes. If it can’t measure the space, it works in memory only. Protect that folder as well as the collection: temporary data can contain page content.
 
-The requester checks up to 12 peers at a time and sends one assignment per answering peer, up to the board limit of 1,024 peers. A holder admits up to two remote requests at once, splitting the smaller of its engine budgets and the memory and storage it contributes between them. It needs at least 32 MiB of available memory allowance and a non-zero CPU contribution. A distributed question can use up to 32 input streams per holder in one assignment of up to 512 KiB. Repeated scans can need separate streams.
+The requester checks up to 12 peers at a time and sends one assignment per answering peer, up to the board limit of 1,024 peers. A holder admits up to two remote requests at once, splitting the smaller of its engine budgets and the memory and storage it contributes between them. It refuses remote work if its contribution settings are invalid or it offers no storage. It also needs at least 32 MiB of available memory allowance and a non-zero CPU contribution. A distributed question can use up to 32 input streams per holder in one assignment of up to 512 KiB. Repeated scans can need separate streams.
 
 The requester and each holder separately limit SQL traffic in both directions combined to half that query’s memory budget or 320 MiB, whichever is less. This counts the assignment and streamed protocol bytes, not transport overhead. The requester counts all its holders together. One streamed message must also fit in 16 MiB and in a quarter of the requester’s memory budget divided between the remote holders and their input streams. Holders split wide batches into smaller messages, but a single row must still fit. Holders don’t exchange rows with one another.
 
 If a query runs out of memory, temporary space, transfer allowance or time, try a narrower question. **Discard any partial answer after an error.** For errors building or reading parsed rows, [check the saved data](running-a-peer.md#recover-a-damaged-parsed-index). Zero matches describe only the rows covered by this query.
 
-For Rust clients, `Client::sql` returns `QueryStatus` only after the last batch. Discard earlier batches if the call fails. `Holders` reports the replies expected and received, missing sites, ready and archived captures and the age of the last match when known. `Local` describes local indexing status, which can be unknown.
+For Rust clients, `Client::sql` returns `QueryStatus` only after the last batch. Discard earlier batches if the call fails. `Holders` reports the replies expected and received, missing sites, ready and archived captures and the age of the last match when known. `Own` reports ready and archived captures from the asking peer’s own copies when the ranking names no holder. `Local` describes local indexing status, which can be unknown.
 
 ## Reading the tables
 
@@ -55,7 +59,7 @@ hosts ──< pages ──1 captures ──1 documents
 - **`documents` holds the whole text of each kept capture**, whatever its format.
 - **`dom`, `links`, `json` and `csv` hold what the parsers made of it.** A capture that no parser reads has only its `documents` row. A failed parse also has only that row, with `parse_error` saying why. A successful parse can produce no rows in a particular table without an error.
 - All five are keyed by `capture_id` and carry nothing else about the page. They cover kept captures regardless of whether `pages` points at them, so they hold history.
-- **Each holder pins the files for its part of a query.** There is no single observation time shared by all computers. Only ready captures appear, even in `captures`. Appending rows, sealing streams and [splitting the parsed index](running-a-peer.md#read-headings-while-a-crawl-runs) don’t change that read. Ready rows count before sealing.
+- **Each answering peer pins the files for its part of a query.** There is no single observation time shared by all computers. Only ready captures appear, even in `captures`. Appending rows, sealing streams and [splitting the parsed index](running-a-peer.md#read-headings-while-a-crawl-runs) don’t change that read. Ready rows count before sealing.
 
 A question about the present joins a content table to `pages`, and a question about history joins it to `captures`:
 

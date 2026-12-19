@@ -50,49 +50,65 @@ impl Replication {
         guard: &Arc<ReaderGuard>,
         deadline: Instant,
     ) -> Result<(Vec<PartFiles>, Progress)> {
-        let keep = &self.keep;
-        let own = self.endpoint.id();
-        let mut progress = Progress::default();
-        if let Work::Sites { sites } = &work {
-            ensure!(!sites.is_empty(), "empty SQL assignment");
-            for site in sites {
-                progress.age = progress.age.max(keep.agreement(site, own)?);
+        match work {
+            Work::Sites { sites } => {
+                ensure!(!sites.is_empty(), "empty SQL assignment");
+                let mut age = None;
+                for site in &sites {
+                    age = age.max(self.keep.agreement(site, self.endpoint.id())?);
+                }
+                let (parts, mut progress) = self
+                    .read_sites(Some(sites), |_| true, guard, deadline)
+                    .await?;
+                progress.age = age;
+                Ok((parts, progress))
+            }
+            Work::All { peers } => {
+                let own = self.endpoint.id();
+                ensure!(
+                    peers.len() <= reports::LIMIT && peers.contains_key(&own),
+                    "invalid SQL peer list"
+                );
+                let board: Vec<_> = peers
+                    .iter()
+                    .map(|(id, &weight)| owc_ranking::Peer {
+                        id: id.to_string(),
+                        weight,
+                    })
+                    .collect();
+                let own = own.to_string();
+                self.read_sites(
+                    None,
+                    move |site| owc_ranking::ranking(&board, site.as_bytes()).first() == Some(&own),
+                    guard,
+                    deadline,
+                )
+                .await
             }
         }
+    }
+
+    async fn read_sites(
+        &self,
+        sites: Option<BTreeSet<String>>,
+        include: impl Fn(&str) -> bool + Send + 'static,
+        guard: &Arc<ReaderGuard>,
+        deadline: Instant,
+    ) -> Result<(Vec<PartFiles>, Progress)> {
         let guard = guard.clone();
         let dir = self.dir.clone();
-        let writer = self
-            .writer
-            .get()
-            .and_then(|w| w.upgrade())
-            .context("writer stopped")?;
+        let writer = self.archive_writer()?;
         blocking(move || {
-            let sites = match work {
-                Work::Sites { sites } => sites,
-                Work::All { peers } => {
-                    ensure!(
-                        peers.len() <= reports::LIMIT && peers.contains_key(&own),
-                        "invalid SQL peer list"
-                    );
-                    let board: Vec<_> = peers
-                        .iter()
-                        .map(|(id, &weight)| owc_ranking::Peer {
-                            id: id.to_string(),
-                            weight,
-                        })
-                        .collect();
-                    let own = own.to_string();
-                    writer
-                        .with_store(|s| s.parts())
-                        .into_iter()
-                        .filter(|part| *part == Part::whole_site(&part.site))
-                        .map(|part| part.site)
-                        .filter(|site| {
-                            owc_ranking::ranking(&board, site.as_bytes()).first() == Some(&own)
-                        })
-                        .collect()
-                }
-            };
+            let sites = sites.unwrap_or_else(|| {
+                writer
+                    .with_store(|s| s.parts())
+                    .into_iter()
+                    .filter(|part| *part == Part::whole_site(&part.site))
+                    .map(|part| part.site)
+                    .filter(|site| include(site))
+                    .collect()
+            });
+            let mut progress = Progress::default();
             let mut parts = Vec::new();
             for site in sites {
                 if !writer.with_store(|s| s.has_site(&site)) {
@@ -106,6 +122,26 @@ impl Replication {
             Ok((parts, progress))
         })
         .await?
+    }
+
+    async fn read_own(
+        &self,
+        sites: Option<BTreeSet<String>>,
+        sql: &str,
+        readers: &Arc<Readers>,
+        limits: QueryLimits,
+        deadline: Instant,
+    ) -> Result<(Answer, Vec<Remote>, QueryStatus)> {
+        let guard = readers.enter();
+        let (parts, progress) = self.read_sites(sites, |_| true, &guard, deadline).await?;
+        let answer = owc_query::ask_snapshot(parts, sql, limits, deadline, guard)
+            .await
+            .map_err(anyhow::Error::msg)?;
+        let status = QueryStatus::Own(owc_control::CaptureCoverage {
+            ready: progress.ready,
+            archived: progress.archived,
+        });
+        Ok((answer, vec![], status))
     }
 
     pub(super) async fn ask_sites(
@@ -128,12 +164,20 @@ impl Replication {
         let own = self.endpoint.id();
         let (mut assigned, missing, expected) = match question.sites().await {
             Some(sites) if !sites.is_empty() => {
+                if !self.keep.has_holders() {
+                    return self
+                        .read_own(Some(sites), sql, readers, limits, deadline)
+                        .await;
+                }
                 let (assigned, missing) = self.named_sites(sites, report).await?;
                 let expected = assigned.len() + missing.len();
                 (assigned, missing, expected)
             }
             _ => {
                 let mut peers = self.board_weights();
+                if peers.is_empty() {
+                    return self.read_own(None, sql, readers, limits, deadline).await;
+                }
                 let expected = peers.len();
                 peers.retain(|id, _| !report.unavailable.contains(id));
                 let candidates = peers.keys().map(|&id| (id, vec![])).collect();

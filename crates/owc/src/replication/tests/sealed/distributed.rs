@@ -213,6 +213,59 @@ fn post_to(peer: &Peer, reader: &Peer) -> Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_wide_question_asks_only_peers_offering_storage() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let reader = Peer::new(&net, &lookup).await;
+    let holder = Peer::new(&net, &lookup).await;
+    let other = Peer::new(&net, &lookup).await;
+    let _stores = [attach(&holder)?, attach(&other)?];
+    settings(&other, r#"{"disk_bytes":0}"#)?;
+    post_to(&holder, &reader)?;
+    post_to(&other, &reader)?;
+    let run = start(&reader, "SELECT count(*) FROM captures").await?;
+    let asked: Vec<_> = reader
+        .service
+        .traffic
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(id, _)| *id)
+        .collect();
+    assert_eq!(asked, [holder.id()]);
+    assert_eq!(run.workers(), [holder.id()]);
+    assert!(run.status.to_string().starts_with("1 of 1 peers answered"));
+    assert_eq!(collect(run).await?.0, vec![vec![Value::Integer(0)]]);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_peer_refuses_sql_when_the_asker_still_sees_its_old_storage_offer() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let reader = Peer::new(&net, &lookup).await;
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    post_to(&a, &reader)?;
+    post_to(&b, &reader)?;
+    let (first, other) = if reader.service.keep.keeper(SITE)? == a.id() {
+        (&a, &b)
+    } else {
+        (&b, &a)
+    };
+    let store = attach(first)?;
+    let _other_store = attach(other)?;
+    add_capture(&store, 1)?;
+    build(first, &store, RowsPolicy::default()).await?;
+    settings(first, r#"{"disk_bytes":0}"#)?;
+    let run = start(&reader, "SELECT count(*) FROM captures").await?;
+    assert!(run.status.to_string().starts_with("1 of 2 peers answered"));
+    assert_eq!(run.workers(), [other.id()]);
+    assert_eq!(collect(run).await?.0, vec![vec![Value::Integer(0)]]);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn wide_question_skips_a_missing_site_then_ranks_again_after_a_peer_stops() -> Result<()> {
     let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
@@ -418,7 +471,7 @@ async fn a_wide_top_k_result_can_span_many_flight_messages() -> Result<()> {
     for private in ["SELECT", "wikipedia", &writer.id().to_string()] {
         assert!(!stats.contains(private));
     }
-    settings(&writer, r#"{"memory_bytes":33554432,"disk_bytes":0}"#)?;
+    settings(&writer, r#"{"memory_bytes":33554432,"disk_bytes":1}"#)?;
     fails(&charlie, sql, "worker SQL memory limit").await;
     idle(&writer).await?;
     assert!(

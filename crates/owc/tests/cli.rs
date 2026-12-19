@@ -788,7 +788,7 @@ async fn the_network_age_seals_idle_tables_without_an_open_archive() {
 }
 
 #[tokio::test]
-async fn invalid_limits_on_start_withdraw_the_contribution_until_corrected() {
+async fn invalid_limits_on_start_withdraw_the_contribution_but_keep_local_sql_available() {
     let peer = Computer(short_dir());
     create_stopped(peer.0.path().to_str().unwrap()).await;
     let dir = peer_dir(peer.0.path());
@@ -802,6 +802,15 @@ async fn invalid_limits_on_start_withdraw_the_contribution_until_corrected() {
             .unwrap()
             .contains("no contribution available")
     );
+    let answer = peer
+        .run(&["sql", "SELECT count(*) AS n FROM captures"])
+        .await;
+    assert_eq!(answer.lines().nth(1).unwrap().trim(), "0");
+    let stats = &peer.status().await["sql"];
+    assert_eq!(stats[0]["outcome"], "success");
+    assert_eq!(stats[0]["workers"], 0);
+    assert_eq!(stats[0]["rows"], 1);
+    assert!(!stats.to_string().contains("captures"));
     fs::write(limits, r#"{"cpu_millicores":1}"#).unwrap();
     tokio::time::timeout(
         Duration::from_secs(10),

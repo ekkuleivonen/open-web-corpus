@@ -70,7 +70,9 @@ Try `owc sql "SELECT count(*) FROM captures WHERE site = 'example.com'"` on any 
 
 Read the line below the rows. **1 of 1 peers answered. Coverage: 97 of 100 archived captures. 3 awaiting indexing.** means the answering holder has 100 captures and the question used the 97 already in its tables. The time since a match refers to sealed files, not the newest capture. If a holder stops during the question, the asking peer tries again without it. **Missing sites** names sites left out of the result, including totals. If none can be answered, you get no rows, not a count of zero.
 
-Try `owc sql "SELECT count(*) FROM captures"` for all sites. The peer checks who is available on its [board](#read-the-board), including itself. Everyone available gets the same list of peers and storage offers. Each counts only the sites it holds for which it ranks first on that list. **3 of 4 peers answered** means the fourth peer’s rows are unknown, not zero. Even **4 of 4** can miss a site if the peer that ranks first hasn’t received it yet. A peer alone counts all its own sites.
+Try `owc sql "SELECT count(*) FROM captures"` for all sites. The peer checks which peers offering storage on its [board](#read-the-board) are available. Everyone available gets the same list of peers and storage offers. Each counts only the sites it holds for which it ranks first on that list. **3 of 4 peers answered** means the fourth peer’s rows are unknown, not zero. Even **4 of 4** can miss a site if the peer that ranks first hasn’t received it yet. A peer alone counts all its own sites.
+
+If no peer on the board offers storage, the ranking names no holder. The peer you ask reads only its own copies and says so below the rows. This also applies to named sites. It never uses its own copy in place of an unavailable holder.
 
 `SHOW TABLES` and `DESCRIBE captures` stay on the peer you ask.
 
@@ -185,7 +187,7 @@ To cap CPU, memory and storage, save limits like these in `peer/contribution.jso
 }
 ```
 
-Limits can only reduce the recommended contribution. They apply to your own requests too. Open and sealed WARCs and saved SQL inputs count against `disk_bytes`. Leave room for tables, bookkeeping and temporary files. Omit a field to use its default. Invalid settings withdraw the contribution and can prevent even a local collection query. Correct the file and check `owc board`.
+Limits can only reduce the recommended contribution. They apply to your own requests too. Open and sealed WARCs and saved SQL inputs count against `disk_bytes`. Leave room for tables, bookkeeping and temporary files. Omit a field to use its default. Invalid settings withdraw the contribution. You can still ask questions, including [reading your own captures](#ask-from-any-peer) when no peer offers storage. Correct the file and check `owc board`.
 
 ### Optional IP country
 
