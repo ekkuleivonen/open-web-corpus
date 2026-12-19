@@ -3,20 +3,27 @@ use owc_crawl::{CrawlRequest, Pattern};
 use owc_store::SavedWant;
 use tokio::sync::Notify;
 
+pub(super) type Skipped = BTreeMap<String, Vec<EndpointId>>;
+
 #[derive(Default)]
 pub(in crate::replication) struct Recovery {
     pub wake: Notify,
     pub failed: Notify,
-    pub asleep: Arc<Mutex<BTreeSet<EndpointId>>>,
+    pub(super) skipped: watch::Sender<Skipped>,
+    pub(super) recheck: Notify,
+    #[cfg(test)]
+    pub watching: watch::Sender<Option<Connection>>,
     incomplete: Mutex<BTreeSet<(String, i64)>>,
-    collecting: Mutex<BTreeSet<(String, String)>>,
+    collecting: watch::Sender<BTreeSet<(String, String)>>,
 }
 
 pub(in crate::replication) struct Collecting<'a>(&'a Recovery, (String, String));
 
 impl Drop for Collecting<'_> {
     fn drop(&mut self) {
-        self.0.collecting.lock().unwrap().remove(&self.1);
+        self.0.collecting.send_modify(|active| {
+            active.remove(&self.1);
+        });
     }
 }
 
@@ -31,9 +38,7 @@ impl Recovery {
     pub(in crate::replication) fn enter(&self, site: &str, name: &str) -> Option<Collecting<'_>> {
         let key = (site.to_owned(), name.to_owned());
         self.collecting
-            .lock()
-            .unwrap()
-            .insert(key.clone())
+            .send_if_modified(|active| active.insert(key.clone()))
             .then(|| Collecting(self, key))
     }
 }
@@ -94,9 +99,14 @@ impl Keep {
                     continue;
                 }
                 if let Some(guard) = self.recovery.enter(&site, &want.name) {
+                    self.changed(&site);
                     running.push(async move {
                         let _guard = guard;
-                        if let Err(error) = peer.resume_want(want).await {
+                        let result = tokio::select! {
+                            result=peer.resume_want(want)=>result,
+                            _=self.displaced(&site,own)=>return,
+                        };
+                        if let Err(error) = result {
                             eprintln!("owc: resuming {site}: {error}");
                             self.recovery.failed.notify_one();
                         }
@@ -110,12 +120,9 @@ impl Keep {
                     retry=false;
                     self.recovery.wake.notify_one();
                 }
-                Some(Ok(id))=watching.next()=>{
-                    watched.remove(&id);
-                    self.recovery.asleep.lock().unwrap().insert(id);
-                    self.recovery.wake.notify_one();
-                }
+                Some(_)=watching.next()=>(),
                 Ok(())=view.changed()=>{
+                    self.recovery.recheck.notify_waiters();
                     self.recovery.wake.notify_one();
                 }
                 _=self.recovery.wake.notified()=>{
@@ -127,18 +134,21 @@ impl Keep {
                     let mut needed=BTreeSet::new();
                     for want in wants {
                         let Ok(site)=want.site() else {continue};
-                        let Ok(first)=self.dispatcher(&site) else {continue};
-                        if first!=own {
-                            needed.insert(first);
-                            watched.entry(first).or_insert_with(|| {
-                                let (connection,stop)=futures::future::abortable(peer.watch_dispatcher(first));
+                        if self.holders(&site).first()!=Some(&own) {
+                            needed.insert(site.clone());
+                            watched.entry(site.clone()).or_insert_with(|| {
+                                let (connection,stop)=futures::future::abortable(peer.watch_dispatcher(site.clone()));
                                 watching.push(connection);
                                 stop
                             });
-                        } else {
-                            pending.push_back(want);
                         }
+                        pending.push_back(want);
                     }
+                    self.recovery.skipped.send_if_modified(|sites| {
+                        let before=sites.len();
+                        sites.retain(|site,_|needed.contains(site));
+                        before!=sites.len()
+                    });
                     watched.retain(|id,stop| {
                         if needed.contains(id) {return true;}
                         stop.abort();
@@ -148,20 +158,93 @@ impl Keep {
             }
         }
     }
+
+    async fn displaced(&self, site: &str, own: EndpointId) {
+        let mut view = self.view.subscribe();
+        let mut answers = self.recovery.skipped.subscribe();
+        while self.dispatcher(site).ok() == Some(own) {
+            tokio::select! {_=view.changed()=>(),_=answers.changed()=>()}
+        }
+    }
 }
 
 impl Replication {
-    async fn watch_dispatcher(&self, id: EndpointId) -> EndpointId {
-        if let Ok((conn, mut rx)) = self.begin(self.address(id).await, &Session::Watch).await {
-            let mut byte = [0];
-            if matches!(
-                timeout(HANDSHAKE, rx.read_exact(&mut byte)).await,
-                Ok(Ok(_))
-            ) {
-                conn.closed().await;
+    pub(in crate::replication) async fn serve_dispatching(
+        &self,
+        mut tx: SendStream,
+        site: String,
+    ) -> Result<()> {
+        let mut work = self.keep.recovery.collecting.subscribe();
+        let active = |set: &BTreeSet<(String, String)>| set.iter().any(|(s, _)| s == &site);
+        let own = self.endpoint.id();
+        let yes = !self.endpoint.is_closed()
+            && self.helper.get().is_some()
+            && self.archive_writer().is_ok()
+            && self.keep.dispatcher(&site).ok() == Some(own)
+            && active(&work.borrow_and_update());
+        timeout(HANDSHAKE, tx.write_all(&[u8::from(yes)])).await??;
+        if yes {
+            tokio::select! {
+                _=tx.stopped()=>return Ok(()),
+                _=self.keep.displaced(&site,own)=>(),
+                _=work.wait_for(|set|!active(set))=>(),
             }
         }
-        id
+        tx.finish()?;
+        timeout(HANDSHAKE, tx.stopped()).await??;
+        Ok(())
+    }
+
+    async fn dispatch_answer(
+        &self,
+        id: EndpointId,
+        site: &str,
+    ) -> Result<(Connection, iroh::endpoint::RecvStream)> {
+        let (conn, mut rx) = self
+            .begin(self.address(id).await, &Session::Watch(site.into()))
+            .await?;
+        let mut byte = [0];
+        rx.read_exact(&mut byte).await?;
+        ensure!(byte == [1]);
+        Ok((conn, rx))
+    }
+
+    async fn watch_dispatcher(&self, site: String) {
+        let recovery = &self.keep.recovery;
+        loop {
+            let recheck = recovery.recheck.notified();
+            let mut skipped = Vec::new();
+            let mut answer = None;
+            for id in self.keep.holders(&site) {
+                if id == self.endpoint.id() {
+                    break;
+                }
+                if let Ok(Ok(stream)) = timeout(HANDSHAKE, self.dispatch_answer(id, &site)).await {
+                    answer = Some(stream);
+                    break;
+                }
+                skipped.push(id);
+            }
+            if recovery.skipped.send_if_modified(|sites| {
+                if sites
+                    .get(&site)
+                    .is_some_and(|previous| *previous == skipped)
+                {
+                    return false;
+                }
+                sites.insert(site.clone(), skipped);
+                true
+            }) {
+                recovery.wake.notify_one();
+            }
+            if let Some((_conn, mut rx)) = answer {
+                #[cfg(test)]
+                recovery.watching.send_replace(Some(_conn.clone()));
+                tokio::select! {_=recheck=>(),_=rx.read_to_end(0)=>()}
+            } else {
+                recheck.await;
+            }
+        }
     }
 
     async fn resume_want(&self, want: SavedWant) -> Result<()> {

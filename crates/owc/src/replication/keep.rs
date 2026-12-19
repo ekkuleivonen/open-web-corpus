@@ -40,12 +40,12 @@ fn holders(board: &[owc_ranking::Peer<String>], site: &str) -> Vec<EndpointId> {
 fn first_answering(
     board: &Board,
     site: &str,
-    asleep: &Mutex<BTreeSet<EndpointId>>,
+    skipped: &watch::Sender<recovery::Skipped>,
 ) -> Option<EndpointId> {
-    let asleep = asleep.lock().unwrap();
+    let skipped = skipped.borrow();
     holders(board, site)
         .into_iter()
-        .find(|id| !asleep.contains(id))
+        .find(|id| !skipped.get(site).is_some_and(|ids| ids.contains(id)))
 }
 
 #[test]
@@ -129,7 +129,7 @@ impl Keep {
     }
 
     pub(super) fn dispatcher(&self, site: &str) -> io::Result<EndpointId> {
-        first_answering(&self.view.borrow(), site, &self.recovery.asleep)
+        first_answering(&self.view.borrow(), site, &self.recovery.skipped)
             .ok_or_else(|| io::Error::other(format!("no dispatcher for {site}")))
     }
 
@@ -206,8 +206,14 @@ impl Keep {
     }
 
     pub(super) fn answering(&self, id: EndpointId) {
-        if self.recovery.asleep.lock().unwrap().remove(&id) {
-            self.reconnected();
+        if self
+            .recovery
+            .skipped
+            .borrow()
+            .values()
+            .any(|ids| ids.contains(&id))
+        {
+            self.recovery.recheck.notify_waiters();
         }
     }
 
@@ -296,14 +302,14 @@ impl Keep {
         let writer = peer.archive_writer()?;
         let dir = peer.dir.clone();
         let used = peer.used.clone();
-        let asleep = self.recovery.asleep.clone();
+        let skipped = self.recovery.skipped.clone();
         let view = self.view.subscribe();
         let own = peer.endpoint.id();
         blocking(move || {
             let board = view.borrow();
             let site = saved.site()?;
             ensure!(
-                first_answering(&board, &site, &asleep) == Some(own),
+                first_answering(&board, &site, &skipped) == Some(own),
                 "dispatcher changed for {site}"
             );
             writer.with_store(|store| -> Result<_> {
@@ -376,7 +382,7 @@ impl Keep {
             };
             let dir = peer.dir.clone();
             let used = peer.used.clone();
-            let asleep = self.recovery.asleep.clone();
+            let skipped = self.recovery.skipped.clone();
             let view = self.view.subscribe();
             let own = peer.endpoint.id();
             if let Err(e) = blocking(move || {
@@ -395,7 +401,7 @@ impl Keep {
                         ensure!(space.fits_capture(&dir), "insufficient contribution");
                         let board = view.borrow();
                         ensure!(
-                            first_answering(&board, &site, &asleep) == Some(own),
+                            first_answering(&board, &site, &skipped) == Some(own),
                             "dispatcher changed for {site}"
                         );
                         let (kept, opened) = writer.with_store(|store| {
@@ -652,6 +658,7 @@ impl Replication {
         let keep = &self.keep;
         let writer = conn.remote_id();
         let own = self.endpoint.id();
+        keep.answering(writer);
         let current = keep.holders(&site);
         let replacing = file.is_none() && current.contains(&writer) && !current.contains(&own);
         if replacing
@@ -705,11 +712,11 @@ impl Replication {
             if store.with_store(|s| s.open_archive(&site).is_some_and(|f| f.id != id)) {
                 let _ = self.follow(&site, writer, None, true).await;
                 let name = site.clone();
-                let asleep = keep.recovery.asleep.clone();
+                let skipped = keep.recovery.skipped.clone();
                 let view = keep.view.subscribe();
                 blocking(move || {
                     let board = view.borrow();
-                    ensure!(first_answering(&board, &name, &asleep) == Some(writer));
+                    ensure!(first_answering(&board, &name, &skipped) == Some(writer));
                     store.with_store(|s| -> Result<()> {
                         if s.open_archive(&name).is_some_and(|f| f.id != id) {
                             s.seal_site(&name)?;
@@ -992,11 +999,11 @@ impl Replication {
             let name = site.to_owned();
             let holder = self.archive_writer()?;
             let sealed = header[0] != 0;
-            let asleep = keep.recovery.asleep.clone();
+            let skipped = keep.recovery.skipped.clone();
             let view = keep.view.subscribe();
             let kept = blocking(move || {
                 let board = view.borrow();
-                ensure!(sealed || first_answering(&board, &name, &asleep) == Some(writer));
+                ensure!(sealed || first_answering(&board, &name, &skipped) == Some(writer));
                 holder.with_store(|s| -> Result<bool> {
                     if sealed
                         && s.sealed_archives(&name)?

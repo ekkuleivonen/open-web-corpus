@@ -1499,3 +1499,63 @@ async fn recovery_retries_after_the_indexer_recovers() -> Result<()> {
     };
     tokio::select! {_=a.service.run()=>unreachable!(),result=timeout(Duration::from_secs(15),work)=>result?}
 }
+
+#[tokio::test]
+async fn a_dropped_answer_is_asked_again_before_taking_over() -> Result<()> {
+    dispatch_change(true).await
+}
+
+#[tokio::test]
+async fn a_live_peer_that_stops_dispatching_releases_the_next_holder() -> Result<()> {
+    dispatch_change(false).await
+}
+
+async fn dispatch_change(interrupt: bool) -> Result<()> {
+    let network = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let server = TestServer::start().await;
+    let a = Peer::new(&network, &lookup).await;
+    let b = Peer::new(&network, &lookup).await;
+    let board = [a.id(), b.id()];
+    let a = with_board(a, &board, &network, &lookup).await?;
+    let b = with_board(b, &board, &network, &lookup).await?;
+    let _left = a.attach()?;
+    let (store, _rows) = writer(&b.service, None)?;
+    for p in [&a, &b] {
+        p.service
+            .enable_crawling(Arc::new(server.fetcher()), Default::default());
+    }
+    let pattern = Pattern::parse(&server.pattern("big.test/*"))?;
+    let want = owc_store::SavedWant {
+        name: "watch".into(),
+        pattern: pattern.to_string(),
+        from: pattern.start().to_string(),
+        limit: 1,
+        began: 1,
+    };
+    let active = a
+        .service
+        .keep
+        .recovery
+        .enter("big.test", &want.name)
+        .unwrap();
+    store.with_store(|s| s.save_want(&owc_store::WantRecord::Start(want)))?;
+    let mut answer = b.service.keep.recovery.watching.subscribe();
+    let work = async {
+        answer.changed().await?;
+        if interrupt {
+            answer
+                .borrow_and_update()
+                .as_ref()
+                .unwrap()
+                .close(0u8.into(), b"interrupted");
+            tokio::select! {result=answer.changed()=>result?,_=ready(&b.service,1)=>anyhow::bail!("took over from a live dispatcher")}
+            assert!(server.log().await.is_empty());
+        }
+        drop(active);
+        ready(&b.service, 1).await?;
+        assert_eq!(server.log().await.len(), 1);
+        Ok::<_, anyhow::Error>(())
+    };
+    tokio::select! {_=b.service.run()=>unreachable!(),result=timeout(Duration::from_secs(15),work)=>result?}
+}

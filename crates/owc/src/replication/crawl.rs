@@ -57,6 +57,7 @@ impl Replication {
         logs: Logs,
     ) {
         assert!(self.helper.set(Box::new(Local { fetcher, logs })).is_ok());
+        self.keep.recovery.wake.notify_one();
     }
 
     pub(super) fn capacity(&self) -> Contribution {

@@ -44,7 +44,7 @@ pub(super) enum Session {
     End(String, u64, u64, bool),
     Follow(String, Option<Follow>, super::Hash, Option<(u64, u64)>),
     Requests,
-    Watch,
+    Watch(String),
     Progress(owc_store::SavedWant, Option<i64>),
     SqlV2(super::sql::Job),
 }
@@ -467,7 +467,7 @@ impl Replication {
     ) -> Result<(Connection, RecvStream)> {
         let _opening = if matches!(
             request,
-            Session::Watch | Session::Follow(..) | Session::End(..)
+            Session::Watch(..) | Session::Follow(..) | Session::End(..)
         ) {
             Some(self.requests.opening(peer.id).await)
         } else {
@@ -483,7 +483,11 @@ impl Replication {
                         source: ConnectWithOptsError::NoAddress { .. },
                         ..
                     },
-                ) if matches!(request, Session::End(..) | Session::Follow(..)) => {
+                ) if matches!(
+                    request,
+                    Session::Watch(..) | Session::End(..) | Session::Follow(..)
+                ) =>
+                {
                     let addr = self.holder_address(id).await.ok_or(error)?;
                     self.endpoint.connect(addr, ALPN).await?
                 }
@@ -669,12 +673,7 @@ impl Replication {
                     .await
             }
             Session::Progress(want, end) => self.serve_progress(tx, want, end).await,
-            Session::Watch => {
-                let mut tx = tx;
-                tx.write_all(&[1]).await?;
-                let _ = tx.stopped().await;
-                Ok(())
-            }
+            Session::Watch(site) => self.serve_dispatching(tx, site).await,
             Session::Requests => self.serve_requests(conn, tx).await,
             Session::SqlV2(job) => self.serve_sql(conn, tx, job, size).await,
         }
