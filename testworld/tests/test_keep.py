@@ -379,7 +379,7 @@ for file in pathlib.Path(sys.argv[1]).rglob('*.warc.gz'):
 
         started = time.time()
         with ThreadPoolExecutor(1) as pool:
-            crawl = pool.submit(self.world.run_owc, dispatcher, ['crawl', 'http://big.test/*', '--limit', '100'])
+            crawl = pool.submit(self.world.run_owc, dispatcher, ['crawl', 'http://big.test/*', '--name', 'moving', '--limit', '100'])
             deadline = time.monotonic() + 30
             while len(arrivals()) < 2:
                 self.assertLess(time.monotonic(), deadline)
@@ -410,16 +410,21 @@ for file in pathlib.Path(sys.argv[1]).rglob('*.warc.gz'):
                 input=json.dumps({'disk_bytes': limit}))
             code, answer = crawl.result(timeout=30)
             self.assertNotEqual(code, 0, answer)
-        count = len(arrivals())
         remaining = self.board(ids, (ids[dispatcher], limit))
         current = self.ranking(first, remaining, ['big.test'])['big.test']
         self.assertEqual(current[0], order[1])
-        result = self.world.owc(peers[current[0]], 'crawl', 'http://big.test/*', '--limit', '3')
-        self.assertEqual(len(self.world.captured(result)), 3)
-        requests = arrivals()
-        times = [received(r) for r in requests]
-        self.assertLess(times[count] - changed, 30)
-        for group in [requests[:count], requests[count:]]:
+        while True:
+            resumed = [received(event) for event in self.world.events_on(peers[current[0]])
+                       if event['what'] == 'resuming want' and event.get('name') == 'moving']
+            requests = arrivals()
+            if resumed and sum(received(r) >= resumed[0] for r in requests) >= 3:
+                break
+            self.assertLess(time.time() - changed, 30, resumed)
+            time.sleep(0.2)
+        before = [r for r in requests if received(r) < resumed[0]]
+        after_change = [r for r in requests if received(r) >= resumed[0]]
+        self.assertLess(received(after_change[0]) - changed, 30)
+        for group in [before, after_change]:
             for request, next_request in zip(group, group[1:]):
                 self.assertGreaterEqual(received(next_request) - received(request), max(1, request['duration_ms'] / 1000))
         self.check_unreachable_holder(dispatcher, ids, first, after, remaining, names)
