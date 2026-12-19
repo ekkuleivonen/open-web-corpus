@@ -7,7 +7,7 @@ A journalist saves the terms of 5,000 companies to investigate AI training. A ye
 ## What I can do today
 
 - **Collect public pages.** Save one page or follow links within a site. Choose where to start and when to stop. See which captures failed, redirected or returned a challenge.
-- **Find a saved request.** [Look up a want by name](running-a-peer.md#find-a-saved-want) to see progress and how many captures await indexing, without visiting the site. Once the dispatcher has saved it, the starter can disconnect. A holder with a copy can take over. A peer on its own picks up unfinished work when it restarts.
+- **Find a saved request.** [Look up a want by name](running-a-peer.md#find-a-saved-want) to see progress and how many captures await indexing, without visiting the site. Once the dispatcher has saved it, the starter can disconnect. A holder with a copy can take over when nobody ahead of it answers that they are dispatching the site. A peer on its own picks up unfinished work when it restarts.
 - **Keep history.** Fetch a page again without losing the earlier version. Check the address, time and source of each capture. Read the original text even when OWC couldn’t turn it into tables.
 - **Ask a new question without fetching the pages again.** Use SQL to compare versions, follow links and inspect HTML, JSON and CSV. Check how much I collected and how recent it is before drawing conclusions.
 - **Explore saved pages.** [Follow a link to another site](running-a-peer.md#explore-indexed-pages), inspect a capture, then open a SQL draft to find the same tag, JSON path or column across that site.

@@ -1003,8 +1003,14 @@ impl Replication {
             let view = keep.view.subscribe();
             let kept = blocking(move || {
                 let board = view.borrow();
-                ensure!(sealed || first_answering(&board, &name, &skipped) == Some(writer));
+                let current = sealed || first_answering(&board, &name, &skipped) == Some(writer);
                 holder.with_store(|s| -> Result<bool> {
+                    ensure!(
+                        current
+                            || (holders(&board, &name).first() == Some(&writer)
+                                && s.following(&name)
+                                && s.open_archive(&name).is_some_and(|f| f.id == file.id))
+                    );
                     if sealed
                         && s.sealed_archives(&name)?
                             .iter()

@@ -541,6 +541,7 @@ impl Replication {
             if !self.matches_neighbour(&reports) {
                 self.compare_board_now.notify_one();
             }
+            self.keep.recovery.board_checked.notify_one();
         }
     }
 

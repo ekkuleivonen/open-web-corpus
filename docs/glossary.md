@@ -26,7 +26,7 @@
 
 **End note** — A record in the site’s file saying when a want finished or reached its limit. If two groups wrote notes for the same want, the later one counts.
 
-**Dispatcher** — The peer the ranking names to keep one site’s part of the frontier. It hands out addresses at the site’s pace and writes the captures for the site’s holders. This is the first holder in rank order that answers.
+**Dispatcher** — The peer the ranking names to keep one site’s part of the frontier. It hands out addresses at the site’s pace and writes the captures for the site’s holders. For unfinished work this is the first holder in rank order that answers that it is dispatching the site. A live connection alone does not count.
 
 **Page freshness target** — A network setting for how old the newest capture of an address may get before the network fetches it again. A capture that ended in a timeout or a server error does not count as the newest. An address that no page links to any more and that keeps answering "not found" waits longer. Not built yet.
 

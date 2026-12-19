@@ -76,7 +76,7 @@ class FollowingAnArchive(RankedWorld):
         deadline = time.monotonic() + 120
         while True:
             answer = self.world.owc(asker, 'crawl', 'status', 'big.test/resume')
-            if 'limit reached' in answer and '0 awaiting indexing' in answer and '3 of 3 holders' in answer:
+            if 'limit reached' in answer and '0 awaiting indexing' in answer and 'captures on 3 of 3 holders' in answer:
                 break
             self.assertLess(time.monotonic(), deadline, answer)
             time.sleep(0.5)
@@ -402,12 +402,10 @@ for file in pathlib.Path(sys.argv[1]).rglob('*.warc.gz'):
                 break
             self.assertLess(time.time() - changed, 30, resumed)
             time.sleep(0.2)
-        before = [r for r in requests if received(r) < resumed[0]]
         after_change = [r for r in requests if received(r) >= resumed[0]]
         self.assertLess(received(after_change[0]) - changed, 30)
-        for group in [before, after_change]:
-            for request, next_request in zip(group, group[1:]):
-                self.assertGreaterEqual(received(next_request) - received(request), max(1, request['duration_ms'] / 1000))
+        for request, next_request in zip(requests, requests[1:]):
+            self.assertGreaterEqual(received(next_request) - received(request), max(1, request['duration_ms'] / 1000))
         self.check_unreachable_holder(dispatcher, ids, first, after, remaining, names)
 
     def check_unreachable_holder(self, dispatcher, ids, first, after, remaining, names):

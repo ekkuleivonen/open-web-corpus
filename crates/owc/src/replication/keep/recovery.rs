@@ -8,6 +8,7 @@ pub(super) type Skipped = BTreeMap<String, Vec<EndpointId>>;
 #[derive(Default)]
 pub(in crate::replication) struct Recovery {
     pub wake: Notify,
+    pub board_checked: Notify,
     pub failed: Notify,
     pub(super) skipped: watch::Sender<Skipped>,
     pub(super) recheck: Notify,
@@ -81,6 +82,9 @@ impl Keep {
     }
 
     pub(super) async fn recover(&self, peer: &Replication) {
+        if peer.own_peer_report().is_some() {
+            self.recovery.board_checked.notified().await;
+        }
         let own = peer.endpoint.id();
         let mut view = self.view.subscribe();
         let mut running = stream::FuturesUnordered::new();
@@ -195,20 +199,6 @@ impl Replication {
         Ok(())
     }
 
-    async fn dispatch_answer(
-        &self,
-        id: EndpointId,
-        site: &str,
-    ) -> Result<(Connection, iroh::endpoint::RecvStream)> {
-        let (conn, mut rx) = self
-            .begin(self.address(id).await, &Session::Watch(site.into()))
-            .await?;
-        let mut byte = [0];
-        rx.read_exact(&mut byte).await?;
-        ensure!(byte == [1]);
-        Ok((conn, rx))
-    }
-
     async fn watch_dispatcher(&self, site: String) {
         let recovery = &self.keep.recovery;
         loop {
@@ -219,7 +209,10 @@ impl Replication {
                 if id == self.endpoint.id() {
                     break;
                 }
-                if let Ok(Ok(stream)) = timeout(HANDSHAKE, self.dispatch_answer(id, &site)).await {
+                if let Ok(stream) = self
+                    .begin(self.address(id).await, &Session::Watch(site.clone()))
+                    .await
+                {
                     answer = Some(stream);
                     break;
                 }
@@ -248,7 +241,25 @@ impl Replication {
     }
 
     async fn resume_want(&self, want: SavedWant) -> Result<()> {
+        let started = Instant::now();
         let site = want.site()?;
+        let ahead: Vec<_> = self
+            .keep
+            .holders(&site)
+            .into_iter()
+            .take_while(|id| *id != self.endpoint.id())
+            .collect();
+        if !ahead.is_empty()
+            && self
+                .saved_copies(&ahead, &site, &want.name)
+                .await
+                .0
+                .iter()
+                .any(|(other, note)| other == &want && note.is_some())
+        {
+            return Ok(());
+        }
+        let checked = Instant::now();
         let writer = self.archive_writer()?;
         let request = CrawlRequest {
             name: Some(want.name.clone()),
@@ -307,6 +318,7 @@ impl Replication {
             drop(guard);
             changes.changed().await?;
         };
+        let indexed = Instant::now();
         let mut queue = self.keep.frontier(&site)?.register(&request, true)?;
         let limits = owc_query::QueryLimits::of_this_machine().map_err(anyhow::Error::msg)?;
         let sql = format!(
@@ -386,7 +398,10 @@ impl Replication {
             .write(
                 owc_logs::Line::new("resuming want")
                     .text("site", site)
-                    .text("name", &want.name),
+                    .text("name", &want.name)
+                    .millis("checking_end_ms", checked - started)
+                    .millis("tables_ms", indexed - checked)
+                    .millis("rebuilding_ms", indexed.elapsed()),
             );
         self.continue_want(&request, want, queue, handoffs).await
     }

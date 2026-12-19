@@ -493,7 +493,12 @@ impl Replication {
                 }
                 result => result?,
             };
-            let rx = start(&conn, &self.fleets, &self.secret, request).await?;
+            let mut rx = start(&conn, &self.fleets, &self.secret, request).await?;
+            if matches!(request, Session::Watch(..)) {
+                let mut answer = [0];
+                rx.read_exact(&mut answer).await?;
+                ensure!(answer == [1], "not dispatching");
+            }
             Ok((conn, rx))
         })
         .await?
