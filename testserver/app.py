@@ -97,6 +97,7 @@ class App:
             for host in site.hosts:
                 hosts[host] = (site.name, self._site(site))
         hosts["trap.test"] = ("trap", self._trap)
+        hosts["resume.test"] = ("resume", scenarios.resume)
         hosts["formats.test"] = ("formats", scenarios.formats)
         hosts["feeds.test"] = ("feeds", scenarios.feeds)
         hosts["status.test"] = ("status", scenarios.make_status(self))

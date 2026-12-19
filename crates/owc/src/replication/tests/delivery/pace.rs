@@ -178,7 +178,7 @@ async fn a_lost_loan_is_fetched_by_the_dispatcher_and_a_late_reply_is_not_read()
                 result = &mut run => panic!("loan did not reach fetcher: {result:?}"),
                 _ = fetcher.service.reached_gate.notified() => (),
             }
-            let held = service.frontier_stream(fetcher.id().into()).await?;
+            let held = service.frontier_stream(fetcher.id().into(), false).await?;
             if broken {
                 held.0.close(1u8.into(), b"lost loan");
             }

@@ -1,7 +1,9 @@
 mod end;
+mod feed;
+mod resume;
 use super::{
     Replication, Reservation, Segment, Session,
-    protocol::{Follow, FrontierRequest, HANDSHAKE, Place, TRANSFER, blocking},
+    protocol::{FrontierRequest, HANDSHAKE, Place, TRANSFER, blocking},
     transfer::receive_blob,
 };
 use anyhow::{Context, Result, ensure};
@@ -12,6 +14,7 @@ use iroh::{
 };
 use iroh_blobs::Hash;
 use owc_store::{ArchiveFile, SignedCapture};
+use resume::{Action, Dispatch};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io,
@@ -25,7 +28,7 @@ use tokio::{
 
 const WINDOW: Duration = Duration::from_millis(50);
 const MAX_FILE: u64 = (256 << 20) + owc_store::MAX_CAPTURE;
-type Offer = (String, Option<u64>);
+type Opening = (EndpointId, Arc<feed::Feed>);
 type Board = Vec<owc_ranking::Peer<String>>;
 
 fn holders(board: &[owc_ranking::Peer<String>], site: &str) -> Vec<EndpointId> {
@@ -34,6 +37,15 @@ fn holders(board: &[owc_ranking::Peer<String>], site: &str) -> Vec<EndpointId> {
         .into_iter()
         .map(|id| id.parse().unwrap())
         .collect()
+}
+
+fn after(ranks: &[EndpointId], id: EndpointId) -> Option<&[EndpointId]> {
+    let rank = ranks.iter().position(|p| *p == id)?;
+    Some(&ranks[rank + 1..])
+}
+
+fn downstream(ranks: &[EndpointId], from: EndpointId, to: EndpointId) -> bool {
+    after(ranks, from).is_some_and(|rest| rest.contains(&to))
 }
 
 #[test]
@@ -50,13 +62,58 @@ fn the_same_board_in_any_order_names_the_same_holders_in_order() {
     assert_eq!(first.len(), 3);
 }
 
+#[derive(PartialEq)]
+enum Receive {
+    Sealed,
+    FinishPrevious,
+    Join,
+    Handback,
+}
+
+#[derive(PartialEq)]
+enum Comparison {
+    Same,
+    Different,
+    SealFirst,
+}
+
+type LiveWants = Arc<Mutex<BTreeSet<(String, i64)>>>;
+
 #[derive(Default)]
 struct Piece {
+    joining: Arc<tokio::sync::Mutex<()>>,
+    live_wants: LiveWants,
+    dispatch: watch::Sender<Dispatch>,
     receipts: watch::Sender<BTreeMap<EndpointId, ArchiveFile>>,
     pace: Option<Arc<owc_fetcher::rate::FrontierPace>>,
     frontier: Weak<owc_crawl::frontier::Frontier>,
-    following: Weak<(EndpointId, u64)>,
     confirmed: BTreeMap<EndpointId, BTreeSet<Hash>>,
+}
+
+#[derive(Default)]
+struct Announcements {
+    recovery: Mutex<BTreeSet<(String, Action)>>,
+    recover: tokio::sync::Notify,
+    changed: watch::Sender<()>,
+    pending: Mutex<BTreeMap<(String, Option<EndpointId>), bool>>,
+    ready: tokio::sync::Notify,
+}
+
+impl Announcements {
+    fn committed(&self, site: &str, live: bool) {
+        self.changed.send_replace(());
+        self.announce(site, live, None);
+    }
+
+    fn announce(&self, site: &str, live: bool, failed: Option<EndpointId>) {
+        *self
+            .pending
+            .lock()
+            .unwrap()
+            .entry((site.into(), failed))
+            .or_default() |= live;
+        self.ready.notify_one();
+    }
 }
 
 struct Pending {
@@ -64,37 +121,74 @@ struct Pending {
     bytes: u64,
     site: String,
     permit: tokio::sync::OwnedSemaphorePermit,
-    reply: oneshot::Sender<io::Result<Option<u64>>>,
+    reply: oneshot::Sender<io::Result<bool>>,
 }
 
 pub(super) struct Keep {
+    #[cfg(test)]
+    pub(super) acceptance: tokio::sync::Mutex<()>,
+    #[cfg(test)]
+    pub(super) final_comparison: Mutex<Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>>,
+    #[cfg(test)]
+    pub(super) feed_yielded: tokio::sync::Notify,
+    #[cfg(test)]
+    pub(super) feeds: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    pub(super) offers: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    break_after_chunk: Mutex<Option<oneshot::Sender<()>>>,
+    #[cfg(test)]
+    pub(super) received: std::sync::atomic::AtomicU64,
+    links: Mutex<BTreeMap<EndpointId, Weak<feed::Feed>>>,
+    dial: mpsc::Sender<Opening>,
+    openings: Mutex<Option<mpsc::Receiver<Opening>>>,
     view: watch::Sender<Board>,
     pieces: Mutex<BTreeMap<String, Piece>>,
     pub(super) submit: mpsc::Sender<super::dispatcher::Submission>,
     submissions: Mutex<Option<mpsc::Receiver<super::dispatcher::Submission>>>,
-    sealed: mpsc::UnboundedSender<Offer>,
-    seals: Mutex<Option<mpsc::UnboundedReceiver<Offer>>>,
+    announcements: Arc<Announcements>,
     send: mpsc::Sender<Pending>,
     receive: Mutex<Option<mpsc::Receiver<Pending>>>,
-    changed: watch::Sender<()>,
 }
 
 impl Keep {
     pub(super) fn new() -> Self {
+        let (dial, openings) = mpsc::channel(super::routes::MAX_ROOTS);
         let (send, receive) = mpsc::channel(1024);
         let (submit, submissions) = mpsc::channel(super::routes::MAX_ROOTS);
-        let (sealed, seals) = mpsc::unbounded_channel();
         Self {
+            #[cfg(test)]
+            acceptance: Default::default(),
+            #[cfg(test)]
+            final_comparison: Default::default(),
+            #[cfg(test)]
+            feed_yielded: Default::default(),
+            #[cfg(test)]
+            feeds: Default::default(),
+            #[cfg(test)]
+            offers: Default::default(),
+            #[cfg(test)]
+            break_after_chunk: Default::default(),
+            #[cfg(test)]
+            received: Default::default(),
+            links: Mutex::default(),
+            dial,
+            openings: Mutex::new(Some(openings)),
             view: watch::Sender::new(Vec::new()),
             pieces: Mutex::default(),
             submit,
             submissions: Mutex::new(Some(submissions)),
-            sealed,
-            seals: Mutex::new(Some(seals)),
+            announcements: Arc::default(),
             send,
             receive: Mutex::new(Some(receive)),
-            changed: watch::Sender::new(()),
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn interrupt_after_chunk(&self) -> oneshot::Receiver<()> {
+        let (send, received) = oneshot::channel();
+        *self.break_after_chunk.lock().unwrap() = Some(send);
+        received
     }
 
     pub(super) fn has_holders(&self) -> bool {
@@ -154,6 +248,17 @@ impl Keep {
                 let before = holders(old, site);
                 let after = holders(&view, site);
                 if before != after {
+                    if before.first() != after.first() {
+                        piece.dispatch.send_if_modified(|role| {
+                            if *role == Dispatch::Ranked
+                                && !piece.live_wants.lock().unwrap().is_empty()
+                            {
+                                *role = Dispatch::Active;
+                                return true;
+                            }
+                            false
+                        });
+                    }
                     piece.confirmed.clear();
                     piece.receipts.send_replace(BTreeMap::new());
                 }
@@ -168,8 +273,7 @@ impl Keep {
     }
 
     pub(super) fn changed(&self, site: &str) {
-        self.changed.send_replace(());
-        let _ = self.sealed.send((site.into(), None));
+        self.announcements.committed(site, false);
     }
 
     pub(super) fn receipts(
@@ -185,59 +289,106 @@ impl Keep {
             .subscribe()
     }
 
-    pub(super) fn written(&self, site: &str, id: u64) {
-        self.changed.send_replace(());
-        let _ = self.sealed.send((site.into(), Some(id)));
+    pub(super) fn written(&self, site: &str) {
+        self.announcements.committed(site, true);
     }
 
     pub(super) fn may_write(&self, site: &str, dispatcher: EndpointId) -> io::Result<()> {
-        if self.dispatcher(site)? != dispatcher {
+        let ranks = self.holders(site);
+        if !self.dispatch(site).borrow().allows(&ranks, dispatcher) {
             return Err(io::Error::other(format!("dispatcher changed for {site}")));
         }
         Ok(())
     }
 
-    async fn tell(
+    pub(super) async fn tell(
         &self,
         peer: &Replication,
         site: &str,
-        open: Option<u64>,
+        live: bool,
         only: Option<EndpointId>,
+        failed: Option<EndpointId>,
     ) {
-        stream::iter(self.holders(site))
-            .filter(|id| {
-                futures::future::ready(
-                    *id != peer.endpoint.id()
-                        && peer.same_version(*id)
-                        && only.is_none_or(|other| other == *id),
-                )
-            })
-            .for_each_concurrent(8, |id| async move {
-                let _place = peer.requests.place(id, Place::Offer).await;
-                let request = FrontierRequest::Offer(site.to_owned(), open);
-                let reply = async {
-                    let (_conn, mut rx) = peer
-                        .frontier_request(peer.address(id).await, request)
-                        .await?;
-                    let mut answer = [0];
-                    timeout(HANDSHAKE, rx.read_exact(&mut answer)).await??;
-                    ensure!(answer[0] != 0, "holder refused offer");
-                    Ok::<_, anyhow::Error>(())
-                };
-                let _ = reply.await.inspect_err(|error| {
-                    if !self.holders(site).contains(&peer.endpoint.id())
-                        && let Some(helper) = peer.helper.get()
-                    {
-                        helper.logs().write(
-                            owc_logs::Line::new("keeping site until holder confirms")
-                                .text("site", site)
-                                .text("holder", id)
-                                .text("reason", error),
-                        );
+        let joining = self
+            .pieces
+            .lock()
+            .unwrap()
+            .get(site)
+            .map(|p| p.joining.clone());
+        if let Some(joining) = joining {
+            drop(joining.lock().await);
+        }
+        let ranks = self.holders(site);
+        let Some(rest) = after(&ranks, peer.endpoint.id()) else {
+            if failed.is_none() {
+                for id in ranks {
+                    if only.is_none_or(|other| other == id) {
+                        let _ = self.offer_sealed(peer, id, site).await;
                     }
-                });
-            })
-            .await;
+                }
+            }
+            return;
+        };
+        let rest = match failed {
+            Some(id) => after(rest, id).unwrap_or_default(),
+            None => rest,
+        };
+        let Some(&id) = rest.first() else { return };
+        if only.is_some_and(|other| other != id) {
+            return;
+        }
+        if !self.queue_site(id, site, live).await
+            && self.offer_sealed(peer, id, site).await.is_err()
+        {
+            self.announcements.announce(site, false, Some(id));
+        }
+    }
+
+    async fn offer_sealed(&self, peer: &Replication, id: EndpointId, site: &str) -> Result<()> {
+        self.offer_files(peer, id, site, FrontierRequest::Offer(site.to_owned()))
+            .await
+    }
+
+    async fn offer_files(
+        &self,
+        peer: &Replication,
+        id: EndpointId,
+        site: &str,
+        request: FrontierRequest,
+    ) -> Result<()> {
+        let _place = peer.requests.place(id, Place::Offer).await;
+        let reply = async {
+            let (_conn, mut rx) = peer
+                .frontier_request(peer.address(id).await, request)
+                .await?;
+            let mut answer = [0];
+            timeout(HANDSHAKE, rx.read_exact(&mut answer)).await??;
+            ensure!(answer[0] != 0, "holder refused offer");
+            rx.read_to_end(0).await?;
+            Ok::<_, anyhow::Error>(())
+        };
+        reply.await.inspect_err(|error| {
+            if !self.holders(site).contains(&peer.endpoint.id())
+                && let Some(helper) = peer.helper.get()
+            {
+                helper.logs().write(
+                    owc_logs::Line::new("keeping site until holder confirms")
+                        .text("site", site)
+                        .text("holder", id)
+                        .text("reason", error),
+                );
+            }
+        })
+    }
+
+    fn live_wants(&self, site: &str) -> LiveWants {
+        self.pieces
+            .lock()
+            .unwrap()
+            .entry(site.into())
+            .or_default()
+            .live_wants
+            .clone()
     }
 
     pub(super) async fn save_record(
@@ -250,11 +401,15 @@ impl Keep {
         let used = peer.used.clone();
         let view = self.view.subscribe();
         let own = peer.endpoint.id();
+        let site = saved.site()?;
+        let _guard = self.joining(&site).lock_owned().await;
+        let live_wants = self.live_wants(&site);
+        let dispatch = self.dispatch(&site);
         blocking(move || {
             let board = view.borrow();
-            let site = saved.site()?;
+            let role = dispatch.borrow();
             ensure!(
-                holders(&board, &site).first() == Some(&own),
+                role.allows(&holders(&board, &site), own),
                 "dispatcher changed for {site}"
             );
             writer.with_store(|store| -> Result<_> {
@@ -270,6 +425,9 @@ impl Keep {
                     store.seal_site(&site)?;
                 }
                 let file = store.save_want(&saved)?;
+                if let owc_store::WantRecord::Start(want) = saved {
+                    live_wants.lock().unwrap().insert((want.name, want.began));
+                }
                 space.commit(bytes);
                 Ok(Some(file))
             })
@@ -304,8 +462,8 @@ impl Keep {
             })
             .await
             .map_err(|_| io::Error::other("writer stopped"))?;
-        if let Some(id) = rx.await.map_err(io::Error::other)?? {
-            self.tell(peer, &site, Some(id), None).await;
+        if rx.await.map_err(io::Error::other)?? {
+            self.tell(peer, &site, true, None, None).await;
         }
         self.may_write(&site, peer.endpoint.id())?;
         Ok(true)
@@ -329,38 +487,36 @@ impl Keep {
             let used = peer.used.clone();
             let view = self.view.subscribe();
             let own = peer.endpoint.id();
+            let mut groups = BTreeMap::<_, Vec<_>>::new();
+            for item in pending {
+                groups.entry(item.site.clone()).or_default().push(item);
+            }
+            let groups = groups
+                .into_iter()
+                .map(|(site, group)| (self.dispatch(&site), site, group))
+                .collect::<Vec<_>>();
             if let Err(e) = blocking(move || {
-                let mut groups = BTreeMap::<_, Vec<_>>::new();
-                for item in pending {
-                    groups.entry(item.site.clone()).or_default().push(item);
-                }
-                for (site, group) in groups {
+                for (dispatch, site, group) in groups {
                     let bytes = group.iter().map(|item| item.bytes).sum();
                     let (captures, replies): (Vec<_>, Vec<_>) = group
                         .into_iter()
                         .map(|item| (item.capture, (item.permit, item.reply)))
                         .unzip();
-                    let result = (|| -> Result<Option<u64>> {
+                    let result = (|| -> Result<bool> {
                         let space = Reservation::new(&used, &settings, bytes)?;
                         ensure!(space.fits_capture(&settings), "insufficient contribution");
                         let board = view.borrow();
+                        let role = dispatch.borrow();
                         ensure!(
-                            holders(&board, &site).first() == Some(&own),
+                            role.allows(&holders(&board, &site), own),
                             "dispatcher changed for {site}"
                         );
                         let (kept, opened) = writer.with_store(|store| {
                             if store.following(&site) {
                                 store.seal_site(&site)?;
                             }
-                            let old = store.open_archive(&site).map(|f| f.id);
                             let kept = store.archive_group(&captures)?;
-                            Ok::<_, io::Error>((
-                                kept,
-                                store
-                                    .open_archive(&site)
-                                    .map(|f| f.id)
-                                    .filter(|id| Some(*id) != old),
-                            ))
+                            Ok::<_, io::Error>((kept, store.open_archive(&site).is_some()))
                         })?;
                         space.commit(kept.iter().map(|k| k.warc_bytes).sum());
                         Ok(opened)
@@ -369,7 +525,7 @@ impl Keep {
                         let _ = reply.send(
                             result
                                 .as_ref()
-                                .map(|opened| opened.filter(|_| i == 0))
+                                .map(|opened| *opened && i == 0)
                                 .map_err(|e| io::Error::other(e.to_string())),
                         );
                     }
@@ -380,7 +536,7 @@ impl Keep {
                 eprintln!("owc: confirming captures: {e}");
                 return;
             }
-            self.changed.send_replace(());
+            self.announcements.changed.send_replace(());
         }
     }
 
@@ -400,25 +556,47 @@ impl Keep {
                 let Ok(writer) = peer.archive_writer() else {
                     return;
                 };
-                let (open, following, has_files) = writer
-                    .with_store(|s| (s.open_archive(&site), s.following(&site), s.has_site(&site)));
-                drop(writer);
-                if has_files {
-                    self.tell(peer, &site, open.filter(|_| !following).map(|f| f.id), only)
-                        .await;
+                let name = site.clone();
+                let Ok((open, unfinished, has_files)) = blocking(move || {
+                    writer.with_store(|s| {
+                        let open = s.open_archive(&name).is_some();
+                        let unfinished = s
+                            .wants(&name)
+                            .is_ok_and(|w| w.iter().any(|(_, end)| end.is_none()));
+                        (open, unfinished, s.has_site(&name))
+                    })
+                })
+                .await
+                else {
+                    return;
+                };
+                if !has_files {
+                    return;
                 }
+                if holders.first() == Some(&peer.endpoint.id()) {
+                    if unfinished && peer.helper.get().is_some() && self.idle(&site) {
+                        self.announcements.schedule(&site, Action::FromTop);
+                    }
+                } else {
+                    self.hand_back(peer, &site, &holders).await;
+                }
+                self.tell(peer, &site, open || unfinished, only, None).await;
             })
             .await;
     }
 
     async fn events(&self, peer: &Replication) {
-        let seals = self.seals.lock().unwrap().take().unwrap();
-        let announce = stream::unfold(seals, |mut seals| async move {
-            seals.recv().await.map(|site| (site, seals))
-        })
-        .for_each_concurrent(8, |(site, open)| async move {
-            self.tell(peer, &site, open, None).await;
-        });
+        let announce = async {
+            loop {
+                self.announcements.ready.notified().await;
+                let sites = std::mem::take(&mut *self.announcements.pending.lock().unwrap());
+                stream::iter(sites)
+                    .for_each_concurrent(8, |((site, failed), live)| async move {
+                        self.tell(peer, &site, live, None, failed).await;
+                    })
+                    .await;
+            }
+        };
         tokio::pin!(announce);
         let mut view = self.view.subscribe();
         let mut connected = BTreeSet::new();
@@ -438,54 +616,57 @@ impl Keep {
         }
     }
 
-    async fn slow_round(&self, peer: &Replication) {
+    pub(in crate::replication) async fn repair(&self, peer: &Replication, site: &str) {
         let own = peer.endpoint.id();
-        let mut reverse = true;
+        let ranks = self.holders(site);
+        if !ranks.contains(&own) {
+            return;
+        }
+        for other in ranks {
+            if other == own {
+                continue;
+            }
+            let Ok(Ok(same)) = timeout(TRANSFER, peer.follow(site, other, false)).await else {
+                continue;
+            };
+            let Ok(writer) = peer.archive_writer() else {
+                return;
+            };
+            let open = writer.with_store(|s| s.open_archive(site));
+            drop(writer);
+            if !self.holders(site).contains(&own) {
+                return;
+            }
+            if open.is_some() {
+                self.tell(peer, site, true, None, None).await;
+            } else if !same && self.offer_sealed(peer, other, site).await.is_err() {
+                continue;
+            }
+            break;
+        }
+    }
+
+    async fn slow_round(&self, peer: &Replication) {
         let mut parts = Vec::new().into_iter();
         loop {
             tokio::time::sleep(Duration::from_secs(10)).await;
+            let Ok(writer) = peer.archive_writer() else {
+                continue;
+            };
             if parts.len() == 0 {
-                let Ok(writer) = peer.archive_writer() else {
-                    continue;
-                };
                 parts = writer.with_store(|s| s.parts()).into_iter();
-                reverse = !reverse;
             }
             for part in parts.by_ref() {
                 let site = part.site;
-                let mut holders = self.holders(&site);
-                if reverse {
-                    holders.reverse();
-                }
-                let Some(index) = holders.iter().position(|id| *id == own) else {
-                    continue;
-                };
-                holders.rotate_left(index);
-                let Some(other) = holders[1..].iter().find(|id| peer.same_version(**id)) else {
-                    continue;
-                };
-                let Ok(writer) = peer.archive_writer() else {
-                    break;
-                };
-                if !writer.with_store(|s| s.has_site(&site)) {
+                let ranks = self.holders(&site);
+                if ranks.len() < 2
+                    || !ranks.contains(&peer.endpoint.id())
+                    || !writer.with_store(|s| s.has_site(&site))
+                {
                     continue;
                 }
                 drop(writer);
-                let result = timeout(TRANSFER, peer.follow(&site, *other, None, false)).await;
-                let Ok(writer) = peer.archive_writer() else {
-                    break;
-                };
-                let open =
-                    writer.with_store(|s| s.open_archive(&site).filter(|_| !s.following(&site)));
-                drop(writer);
-                if !self.holders(&site).contains(&own) {
-                    break;
-                }
-                if let Some(file) = open.filter(|_| self.dispatcher(&site).ok() == Some(own)) {
-                    self.tell(peer, &site, Some(file.id), None).await;
-                } else if matches!(result, Ok(Ok(false))) {
-                    self.tell(peer, &site, None, Some(*other)).await;
-                }
+                self.repair(peer, &site).await;
                 break;
             }
         }
@@ -503,9 +684,11 @@ impl Keep {
             }
         };
         tokio::join!(
+            self.recovery(peer),
             collecting,
             self.groups(peer),
             self.events(peer),
+            self.dial_feeds(peer),
             self.slow_round(peer),
         );
     }
@@ -566,6 +749,43 @@ impl Keep {
     }
 }
 
+async fn check_prefix(
+    input: tokio::fs::File,
+    file: ArchiveFile,
+    prefix: ArchiveFile,
+) -> Result<tokio::fs::File> {
+    ensure!(prefix.id == file.id && prefix.end <= file.end);
+    if prefix.end == file.end {
+        ensure!(prefix.hash == file.hash);
+        return Ok(input);
+    }
+    let mut input = input.into_std().await;
+    blocking(move || {
+        use std::io::Read;
+        let mut hash = blake3::Hasher::new();
+        let mut bytes = (&mut input).take(prefix.end);
+        hash.update_reader(&mut bytes)?;
+        ensure!(
+            bytes.limit() == 0 && hash.finalize().as_bytes() == &prefix.hash,
+            "different archive prefix"
+        );
+        Ok(tokio::fs::File::from_std(input))
+    })
+    .await?
+}
+
+const TAKEOVER: u8 = 0x80;
+
+fn archive_end(bytes: &[u8]) -> Result<ArchiveFile> {
+    let file = ArchiveFile {
+        id: u64::from_le_bytes(bytes[..8].try_into()?),
+        end: u64::from_le_bytes(bytes[8..16].try_into()?),
+        hash: bytes[16..].try_into()?,
+    };
+    ensure!(file.id <= i64::MAX as u64 && (1..=MAX_FILE).contains(&file.end));
+    Ok(file)
+}
+
 fn inventory(files: &[ArchiveFile]) -> Hash {
     let mut hash = blake3::Hasher::new();
     let mut hashes: Vec<_> = files.iter().map(|file| file.hash).collect();
@@ -591,89 +811,73 @@ impl Replication {
             .context("writer stopped")
     }
 
+    async fn join_next(&self, site: &str, sender: EndpointId) -> bool {
+        let own = self.endpoint.id();
+        let ranks = self.keep.holders(site);
+        if downstream(&ranks, sender, own) {
+            for &next in after(&ranks, own).unwrap_or_default() {
+                if let Ok(Ok(comparison)) =
+                    timeout(TRANSFER, self.receive_files(site, next, Receive::Join)).await
+                {
+                    return comparison != Comparison::SealFirst;
+                }
+            }
+        }
+        true
+    }
+
     pub(super) async fn offer(
         &self,
         conn: Connection,
         mut tx: SendStream,
         site: String,
-        file: Option<u64>,
+        handback: bool,
     ) -> Result<()> {
         let keep = &self.keep;
+        #[cfg(test)]
+        keep.offers.fetch_add(1, super::Ordering::Relaxed);
         let writer = conn.remote_id();
         let own = self.endpoint.id();
         let current = keep.holders(&site);
-        let replacing = file.is_none() && current.contains(&writer) && !current.contains(&own);
-        if replacing
-            || (file.is_some()
-                && keep.dispatcher(&site)? != writer
-                && self.network_view().catching_up)
-        {
+        if current.contains(&writer) && !current.contains(&own) {
             let mut view = keep.view.subscribe();
-            let id = writer.to_string();
             drop(
                 timeout(
                     HANDSHAKE,
-                    view.wait_for(|board| {
-                        if replacing {
-                            holders(board, &site).contains(&own)
-                        } else {
-                            board.iter().any(|p| p.id == id)
-                        }
-                    }),
+                    view.wait_for(|board| holders(board, &site).contains(&own)),
                 )
                 .await??,
             );
         }
-        let accepted = keep.holders(&site).contains(&own)
-            && (file.is_none()
-                || (keep.dispatcher(&site)? == writer
-                    && self.fleets.fleet_id(writer).is_some()
-                    && !self.fleets.removed(writer)));
-        tx.write_all(&[u8::from(accepted)]).await?;
-        tx.finish()?;
-        if !accepted {
-            let _ = timeout(HANDSHAKE, tx.stopped()).await;
+        if handback {
+            ensure!(downstream(&keep.holders(&site), own, writer));
+            tx.write_all(&[1]).await?;
+            if let Err(error) = self.take_back(&site, writer).await {
+                let _ = tx.reset(1u8.into());
+                if self
+                    .archive_writer()
+                    .is_ok_and(|store| store.with_store(|s| s.has_site(&site)))
+                {
+                    keep.written(&site);
+                    keep.announcements.schedule(&site, Action::FromTop);
+                }
+                return Err(error);
+            }
+            tx.finish()?;
             return Ok(());
         }
-        let _following = if let Some(id) = file {
-            let permit = {
-                let mut pieces = keep.pieces.lock().unwrap();
-                let piece = pieces.entry(site.clone()).or_default();
-                if piece
-                    .following
-                    .upgrade()
-                    .is_some_and(|active| *active == (writer, id))
-                {
-                    return Ok(());
-                }
-                let permit = Arc::new((writer, id));
-                piece.following = Arc::downgrade(&permit);
-                permit
-            };
-            let store = self.archive_writer()?;
-            if store.with_store(|s| s.open_archive(&site).is_some_and(|f| f.id != id)) {
-                let _ = self.follow(&site, writer, None, true).await;
-                let name = site.clone();
-                let view = keep.view.subscribe();
-                blocking(move || {
-                    let board = view.borrow();
-                    ensure!(holders(&board, &name).first() == Some(&writer));
-                    store.with_store(|s| -> Result<()> {
-                        if s.open_archive(&name).is_some_and(|f| f.id != id) {
-                            s.seal_site(&name)?;
-                        }
-                        Ok(())
-                    })
-                })
-                .await??;
-                keep.changed(&site);
-            }
-            let _ = keep.sealed.send((site.clone(), None));
-            Some(permit)
-        } else {
-            None
-        };
-        self.follow(&site, writer, file, false).await.map(drop)
+        let accepted = keep.holders(&site).contains(&own);
+        tx.write_all(&[u8::from(accepted)]).await?;
+        if accepted && let Err(error) = self.follow(&site, writer, false).await {
+            let _ = tx.reset(1u8.into());
+            return Err(error);
+        }
+        if accepted {
+            self.join_next(&site, writer).await;
+        }
+        tx.finish()?;
+        let _ = timeout(HANDSHAKE, tx.stopped()).await;
+        Ok(())
     }
 
     pub(super) async fn serve_follow(
@@ -681,182 +885,153 @@ impl Replication {
         conn: Connection,
         mut tx: SendStream,
         site: String,
-        offered: Option<Follow>,
         inventory_hash: Hash,
-        mut offset: Option<(u64, u64)>,
+        mut prefix: Option<ArchiveFile>,
+        handback: bool,
     ) -> Result<()> {
         let keep = &self.keep;
         let holders = keep.holders(&site);
-        ensure!(holders.contains(&conn.remote_id()));
-        let mut changes = keep.changed.subscribe();
+        ensure!(
+            holders.contains(&conn.remote_id())
+                && !self.fleets.removed(conn.remote_id())
+                && self.settings.read().is_ok()
+        );
         let mut known = BTreeSet::new();
-        let mut replies = None;
-        loop {
-            changes.borrow_and_update();
-            self.settings.read()?;
-            ensure!(keep.holders(&site) == holders && !self.fleets.removed(conn.remote_id()));
-            let writer = self.archive_writer()?;
-            let name = site.clone();
-            let first = replies.is_none();
-            let (mut sealed, open, closed) = blocking(move || {
-                writer.with_store(|s| {
-                    let mut closed = false;
-                    let open = match (offered, s.open_archive(&name)) {
-                        (Some(Follow::Open(id)), Some(file))
-                            if file.id == id && !s.following(&name) =>
-                        {
-                            s.open_bytes(&name)?
-                        }
-                        (Some(Follow::Seal(id)), Some(file))
-                            if file.id == id && !s.following(&name) =>
-                        {
-                            s.seal_site(&name)?;
-                            closed = true;
-                            None
-                        }
-                        _ => None,
-                    };
-                    let same_file = offset
-                        .is_some_and(|(id, _)| open.as_ref().is_some_and(|(f, _)| f.id == id));
-                    let sealed = if first || !same_file {
-                        s.sealed_archives(&name)?
-                    } else {
-                        Vec::new()
-                    };
-                    Ok::<_, io::Error>((sealed, open, closed))
-                })
-            })
-            .await??;
-            if closed {
-                keep.changed(&site);
-            }
-            if first {
-                let same = inventory(&sealed) == inventory_hash;
-                tx.write_all(&[u8::from(same)]).await?;
-                let mut stream = timeout(HANDSHAKE, conn.accept_uni()).await??;
-                timeout(HANDSHAKE, async {
-                    let mut count = [0; 8];
-                    stream.read_exact(&mut count).await?;
-                    let count = u64::from_le_bytes(count);
-                    ensure!(count <= (super::protocol::MAX_METADATA / 32) as u64);
-                    if same {
-                        ensure!(count == 0);
-                        known.extend(sealed.iter().map(|f| segment(*f).hash));
-                    } else {
-                        for _ in 0..count {
-                            let mut bytes = [0; 32];
-                            stream.read_exact(&mut bytes).await?;
-                            known.insert(Hash::from_bytes(bytes));
-                        }
-                    }
-                    Ok::<_, anyhow::Error>(())
-                })
-                .await??;
-                replies = Some(stream);
-            }
-            let replies = replies.as_mut().unwrap();
-            let complete = open.is_none().then(|| sealed.clone());
-            if let Some((id, _)) = offset {
-                sealed.sort_by_key(|f| f.id != id);
-            }
-            sealed.retain(|f| !known.contains(&segment(*f).hash));
-            for (file, source) in sealed
-                .into_iter()
-                .map(|f| (f, None))
-                .chain(open.map(|(f, s)| (f, Some(s))))
-            {
-                let sealed = source.is_none();
-                let start = match offset {
-                    Some((id, n)) if id == file.id => {
-                        ensure!(n <= file.end);
-                        n
-                    }
-                    _ => 0,
-                };
-                if !sealed && start == file.end {
-                    continue;
-                }
-                let blob = sealed && start == 0;
-                let mut header = vec![if blob { 2 } else { u8::from(sealed) }];
-                header.extend(file.id.to_le_bytes());
-                header.extend(file.end.to_le_bytes());
-                header.extend(file.hash);
-                tx.write_all(&header).await?;
-                if blob {
-                    timeout(TRANSFER, self.provide(&conn, segment(file))).await??;
-                } else if start < file.end {
-                    use tokio::io::{AsyncReadExt, AsyncSeekExt};
-                    let mut input = match source {
-                        Some(file) => tokio::fs::File::from_std(file),
-                        None => tokio::fs::File::open(segment(file).path(&self.dir)).await?,
-                    };
-                    input.seek(io::SeekFrom::Start(start)).await?;
-                    ensure!(
-                        timeout(
-                            TRANSFER,
-                            tokio::io::copy_buf(
-                                &mut tokio::io::BufReader::with_capacity(
-                                    256 << 10,
-                                    input.take(file.end - start)
-                                ),
-                                &mut tx
-                            )
-                        )
-                        .await??
-                            == file.end - start
-                    );
-                }
-                let mut ack = [0; 48];
-                timeout(TRANSFER, replies.read_exact(&mut ack)).await??;
-                ensure!(ack == header[1..]);
-                if let Some(piece) = keep.pieces.lock().unwrap().get(&site) {
-                    piece.receipts.send_modify(|receipts| {
-                        receipts.insert(conn.remote_id(), file);
-                    });
-                }
-                if sealed {
+        let mut ends = BTreeMap::new();
+        let writer = self.archive_writer()?;
+        let name = site.clone();
+        let mut sealed =
+            blocking(move || writer.with_store(|s| s.sealed_archives(&name))).await??;
+        let same = inventory(&sealed) == inventory_hash;
+        tx.write_all(&[u8::from(same)]).await?;
+        let mut stream = timeout(HANDSHAKE, conn.accept_uni()).await??;
+        timeout(HANDSHAKE, async {
+            let mut count = [0; 8];
+            stream.read_exact(&mut count).await?;
+            let count = u64::from_le_bytes(count);
+            ensure!(count <= (super::protocol::MAX_METADATA / 49) as u64);
+            if same {
+                ensure!(count == 0);
+                known.extend(sealed.iter().map(|f| segment(*f).hash));
+            } else {
+                for _ in 0..count {
+                    let mut bytes = [0; 49];
+                    stream.read_exact(&mut bytes).await?;
+                    let file = archive_end(&bytes[..48])?;
                     known.insert(segment(file).hash);
-                    offset = None;
-                } else {
-                    offset = Some((file.id, file.end));
+                    ends.insert(file.id, (file, bytes[48] == 1));
                 }
             }
-            if let Some(files) = complete {
-                let mut end = [3; 49];
-                end[17..].copy_from_slice(inventory(&files).as_bytes());
-                tx.write_all(&end).await?;
-                tx.finish()?;
-                let _ = timeout(HANDSHAKE, tx.stopped()).await;
-                keep.confirm(self, &site, conn.remote_id(), files).await?;
-                return Ok(());
+            Ok::<_, anyhow::Error>(())
+        })
+        .await??;
+        let mut replaced = false;
+        for &local in &sealed {
+            if let Some(&(remote, true)) = ends.get(&local.id)
+                && remote.end < local.end
+                && !known.contains(&segment(local).hash)
+            {
+                replaced |= self
+                    .take_seal(&site, conn.remote_id(), local, remote)
+                    .await?;
             }
-            tokio::select! { _=conn.closed()=>return Ok(()), result=changes.changed()=>result? }
         }
+        if replaced {
+            sealed = self
+                .archive_writer()?
+                .with_store(|s| s.sealed_archives(&site))?;
+        }
+        let files = sealed.clone();
+        if let Some(open) = prefix {
+            sealed.sort_by_key(|f| f.id != open.id);
+        }
+        sealed.retain(|f| !known.contains(&segment(*f).hash));
+        for file in sealed {
+            let resume = prefix.take().filter(|f| f.id == file.id);
+            let takeover = self.archive_writer()?.with_store(|s| s.took_over(file))?;
+            let ahead = takeover
+                && resume
+                    .or_else(|| ends.get(&file.id).map(|(f, _)| *f))
+                    .is_some_and(|f| f.end > file.end);
+            let mut header = vec![if ahead {
+                4
+            } else if resume.is_some() {
+                1
+            } else {
+                2
+            }];
+            if takeover && !ahead {
+                header[0] |= TAKEOVER;
+            }
+            header.extend(file.id.to_le_bytes());
+            header.extend(file.end.to_le_bytes());
+            header.extend(file.hash);
+            tx.write_all(&header).await?;
+            if !ahead && let Some(open) = resume {
+                use tokio::io::AsyncReadExt;
+                let input = tokio::fs::File::open(segment(file).path(&self.dir)).await?;
+                let input = check_prefix(input, file, open).await?;
+                let length = file.end - open.end;
+                ensure!(
+                    timeout(
+                        TRANSFER,
+                        tokio::io::copy_buf(
+                            &mut tokio::io::BufReader::with_capacity(256 << 10, input.take(length)),
+                            &mut tx
+                        )
+                    )
+                    .await??
+                        == length
+                );
+            } else if !ahead {
+                timeout(TRANSFER, self.provide(&conn, segment(file))).await??;
+            }
+            let mut ack = [0; 48];
+            timeout(TRANSFER, stream.read_exact(&mut ack)).await??;
+            ensure!(ack == header[1..]);
+            self.saved(&site, conn.remote_id(), file).await?;
+            known.insert(segment(file).hash);
+        }
+        if handback && downstream(&holders, conn.remote_id(), self.endpoint.id()) {
+            self.pass_back(&site, conn.remote_id(), prefix, &mut tx, &mut stream)
+                .await?;
+        }
+        let mut end = [3; 49];
+        end[17..].copy_from_slice(inventory(&files).as_bytes());
+        tx.write_all(&end).await?;
+        tx.finish()?;
+        let _ = timeout(HANDSHAKE, tx.stopped()).await;
+        keep.confirm(self, &site, conn.remote_id(), files).await?;
+        Ok(())
     }
 
     pub(super) async fn follow(
         &self,
         site: &str,
         writer: EndpointId,
-        offered: Option<u64>,
         finish_previous: bool,
     ) -> Result<bool> {
+        let mode = if finish_previous {
+            Receive::FinishPrevious
+        } else {
+            Receive::Sealed
+        };
+        Ok(self.receive_files(site, writer, mode).await? == Comparison::Same)
+    }
+
+    async fn receive_files(
+        &self,
+        site: &str,
+        writer: EndpointId,
+        mode: Receive,
+    ) -> Result<Comparison> {
+        let finish_previous = mode == Receive::FinishPrevious;
+        let handback = mode == Receive::Handback;
         let keep = &self.keep;
         let (sealed, mut open) = self
             .archive_writer()?
             .with_store(|s| Ok::<_, io::Error>((s.sealed_archives(site)?, s.open_archive(site))))?;
-        let request = Session::Follow(
-            site.to_owned(),
-            offered.map(|id| {
-                if sealed.iter().any(|file| file.id == id) {
-                    Follow::Seal(id)
-                } else {
-                    Follow::Open(id)
-                }
-            }),
-            inventory(&sealed),
-            open.map(|f| (f.id, f.end)),
-        );
+        let request = Session::Follow(site.to_owned(), inventory(&sealed), open, handback);
         let (conn, mut rx) = self.begin(self.address(writer).await, &request).await?;
         let mut ready = [0];
         timeout(HANDSHAKE, rx.read_exact(&mut ready)).await??;
@@ -865,48 +1040,74 @@ impl Replication {
         let missing = if ready == [0] { sealed.as_slice() } else { &[] };
         ack.write_all(&(missing.len() as u64).to_le_bytes()).await?;
         for file in missing {
+            ack.write_all(&file.id.to_le_bytes()).await?;
+            ack.write_all(&file.end.to_le_bytes()).await?;
             ack.write_all(&file.hash).await?;
+            let takeover = self.archive_writer()?.with_store(|s| s.took_over(*file))?;
+            ack.write_all(&[u8::from(takeover)]).await?;
         }
         loop {
             let mut header = [0; 49];
             rx.read_exact(&mut header).await?;
+            if header[0] == 6 {
+                #[cfg(test)]
+                let _acceptance = keep.acceptance.lock().await;
+                ensure!(handback && self.can_take_back(site, writer));
+                ack.write_all(&[1]).await?;
+                continue;
+            }
             if header[0] == 3 {
                 if keep.holders(site).contains(&writer) {
                     let files = self
                         .archive_writer()?
                         .with_store(|s| s.sealed_archives(site))?;
                     if inventory(&files).as_bytes() == &header[17..] {
-                        return Ok(true);
+                        return Ok(Comparison::Same);
                     }
                 }
-                return Ok(false);
+                return Ok(Comparison::Different);
+            }
+            if mode == Receive::Join && open.is_some() {
+                return Ok(Comparison::SealFirst);
             }
             ensure!(
                 keep.holders(site).contains(&self.endpoint.id()) && !self.fleets.removed(writer)
             );
-            let file = ArchiveFile {
-                id: u64::from_le_bytes(header[1..9].try_into()?),
-                end: u64::from_le_bytes(header[9..17].try_into()?),
-                hash: header[17..].try_into()?,
-            };
+            let file = archive_end(&header[1..])?;
             if finish_previous && open.is_none_or(|f| f.id != file.id) {
-                return Ok(false);
+                return Ok(Comparison::Different);
             }
-            let start = open.filter(|f| f.id == file.id).map_or(0, |f| f.end);
-            ensure!(
-                header[0] <= 2
-                    && file.id <= i64::MAX as u64
-                    && (offered == Some(file.id) || header[0] != 0)
-                    && (1..=MAX_FILE).contains(&file.end)
-                    && start <= file.end
-            );
+            let previous = open.filter(|f| f.id == file.id);
+            let start = previous.map_or(0, |f| f.end);
+            if header[0] == 4 {
+                let old = previous
+                    .or_else(|| sealed.iter().find(|f| f.id == file.id).copied())
+                    .context("missing longer archive")?;
+                ensure!(old.end > file.end);
+                if !self.take_seal(site, writer, old, file).await? {
+                    ensure!(!handback, "cannot discard confirmed captures");
+                    return Ok(Comparison::Different);
+                }
+                if previous.is_some() {
+                    open = None;
+                }
+                ack.write_all(&header[1..]).await?;
+                if finish_previous {
+                    return Ok(Comparison::Different);
+                }
+                continue;
+            }
+            let takeover = header[0] & TAKEOVER != 0;
+            header[0] &= !TAKEOVER;
+            let live = header[0] == 5 && handback && !takeover;
+            ensure!((matches!(header[0], 1 | 2) || live) && start <= file.end);
             let blob = header[0] == 2;
-            let mut changes = keep.changed.subscribe();
+            let mut changes = keep.announcements.changed.subscribe();
             while self.archive_writer()?.with_store(|s| {
-                (!blob || s.following(site))
+                (!(blob || live) || s.following(site))
                     && s.open_archive(site).is_some_and(|f| f.id != file.id)
             }) {
-                tokio::select! { _=conn.closed()=>return Ok(false), result=changes.changed()=>result? }
+                tokio::select! { _=conn.closed()=>anyhow::bail!("archive transfer interrupted"), result=changes.changed()=>result? }
             }
             let length = file.end - start;
             ensure!(!blob || start == 0);
@@ -926,49 +1127,60 @@ impl Replication {
                 timeout(TRANSFER, rx.read_exact(&mut bytes)).await??;
                 bytes
             };
+            #[cfg(test)]
+            keep.received.fetch_add(length, super::Ordering::Relaxed);
             ensure!(reservation.fits_capture(&self.settings));
             let name = site.to_owned();
             let holder = self.archive_writer()?;
-            let sealed = header[0] != 0;
+
+            let own = self.endpoint.id();
             let view = keep.view.subscribe();
-            let kept = blocking(move || {
+            let announcements = keep.announcements.clone();
+            blocking(move || {
                 let board = view.borrow();
-                ensure!(sealed || holders(&board, &name).first() == Some(&writer));
-                holder.with_store(|s| -> Result<bool> {
-                    if sealed
-                        && s.sealed_archives(&name)?
-                            .iter()
-                            .any(|f| f.hash == file.hash)
+                ensure!(holders(&board, &name).contains(&own));
+                let kept = holder.with_store(|s| -> Result<bool> {
+                    if s.sealed_archives(&name)?
+                        .iter()
+                        .any(|f| f.hash == file.hash)
                     {
                         return Ok(false);
                     }
-                    if sealed && start == 0 {
+                    if start == 0 {
                         if !s.following(&name) {
                             s.seal_site(&name)?;
                         }
-                        s.receive_sealed(&name, file, &bytes)?;
-                        return Ok(true);
+                        if !takeover && !live {
+                            s.receive_sealed(&name, file, &bytes)?;
+                            return Ok(true);
+                        }
                     }
                     if !bytes.is_empty() {
                         s.follow(&name, file, start, &bytes)?;
                     }
-                    if sealed {
+                    if live || takeover {
+                        ensure!(s.open_archive(&name) == Some(file) && s.following(&name));
+                        if takeover {
+                            s.seal_site(&name)?;
+                        }
+                    } else {
                         s.seal_followed(&name, file)?;
                     }
                     Ok(true)
-                })
+                })?;
+                if kept {
+                    reservation.commit(length);
+                    if !handback {
+                        announcements.committed(&name, false);
+                    }
+                }
+                Ok::<_, anyhow::Error>(())
             })
             .await??;
-            if kept {
-                reservation.commit(length);
-                if sealed {
-                    keep.changed(site);
-                }
-            }
-            open = (!sealed).then_some(file);
+            open = live.then_some(file);
             ack.write_all(&header[1..]).await?;
             if finish_previous {
-                return Ok(false);
+                return Ok(Comparison::Different);
             }
         }
     }

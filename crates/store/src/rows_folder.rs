@@ -432,6 +432,51 @@ pub(crate) fn ids_of(batch: &RecordBatch) -> io::Result<&StringArray> {
         .ok_or_else(|| damage("the parsed capture IDs are malformed".to_owned()))
 }
 
+impl crate::PartFiles {
+    pub fn each_meta(&self, mut take: impl FnMut(&str, i64) -> io::Result<()>) -> io::Result<()> {
+        self.each_node(RowsTable::Dom, 7, |capture, node, name| {
+            if name == "meta" {
+                take(capture, node)?;
+            }
+            Ok(())
+        })
+    }
+
+    pub fn each_link(&self, take: impl FnMut(&str, i64, &str) -> io::Result<()>) -> io::Result<()> {
+        self.each_node(RowsTable::Links, 4, take)
+    }
+
+    fn each_node(
+        &self,
+        table: RowsTable,
+        column: usize,
+        mut take: impl FnMut(&str, i64, &str) -> io::Result<()>,
+    ) -> io::Result<()> {
+        for file in self.ranges.iter().flatten().filter(|f| f.table == table) {
+            for batch in read_rows_batches(file, Some(&[0, 1, column]), 4096)? {
+                let batch = batch?;
+                let ids = ids_of(&batch)?;
+                let nodes = batch
+                    .column(1)
+                    .as_any()
+                    .downcast_ref::<Int64Array>()
+                    .ok_or_else(|| damage("malformed node indices".into()))?;
+                let values = batch
+                    .column(2)
+                    .as_any()
+                    .downcast_ref::<StringArray>()
+                    .ok_or_else(|| damage("malformed node names or link targets".into()))?;
+                for i in 0..batch.num_rows() {
+                    if values.is_valid(i) {
+                        take(ids.value(i), nodes.value(i), values.value(i))?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 pub fn build_missing_rows(
     dir: &Path,
     program: &ParseProgram,
@@ -498,7 +543,12 @@ impl Builder {
                 continue;
             }
             match self.advance(&part, &root, stop, report) {
-                Ok(made) => worked |= made,
+                Ok(made) => {
+                    if made {
+                        self.readers.published();
+                    }
+                    worked |= made;
+                }
                 Err(error) if stop.load(Ordering::Relaxed) => return Err(error),
                 Err(error) => {
                     self.checked.remove(&root);
@@ -675,6 +725,7 @@ impl Builder {
 }
 
 pub struct RowsBuilder {
+    readers: Arc<Readers>,
     stop: Arc<AtomicBool>,
     waiting: Arc<AtomicBool>,
     wake: Sender<()>,
@@ -704,8 +755,9 @@ impl RowsBuilder {
         let stopping = Arc::clone(&stop);
         let waiting = Arc::new(AtomicBool::new(false));
         let idle = Arc::clone(&waiting);
+        let building = readers.clone();
         let thread = thread::spawn(move || {
-            let mut builder = Builder::new(dir, program, readers, policy);
+            let mut builder = Builder::new(dir, program, building, policy);
             loop {
                 if stopping.load(Ordering::Relaxed) {
                     return;
@@ -742,6 +794,7 @@ impl RowsBuilder {
             }
         });
         RowsBuilder {
+            readers,
             stop,
             waiting,
             wake,
@@ -764,6 +817,7 @@ impl Drop for RowsBuilder {
         let _ = self.wake.send(());
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
+            self.readers.builder_stopped();
         }
     }
 }

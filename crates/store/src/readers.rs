@@ -12,6 +12,7 @@ struct State {
     waiting_on: Option<u64>,
     paused: bool,
     build_error: Option<String>,
+    publication: u64,
 }
 
 impl State {
@@ -101,7 +102,42 @@ impl Readers {
     }
 
     pub(crate) fn set_build_error(&self, error: Option<String>) {
-        self.state().build_error = error;
+        let mut state = self.state();
+        if state.build_error != error {
+            state.build_error = error;
+            state.publication += 1;
+            self.resumed.notify_all();
+        }
+    }
+
+    pub(crate) fn published(&self) {
+        self.state().publication += 1;
+        self.resumed.notify_all();
+    }
+
+    pub fn wait_for_rows<T>(
+        &self,
+        mut read: impl FnMut() -> std::io::Result<Option<T>>,
+    ) -> std::io::Result<T> {
+        loop {
+            let before = self.state().publication;
+            self.check_rows().map_err(std::io::Error::other)?;
+            if let Some(value) = read()? {
+                return Ok(value);
+            }
+            let mut state = self.state();
+            while state.publication == before {
+                if state.wake.is_none() {
+                    return Err(std::io::Error::other("rows builder stopped"));
+                }
+                state = self.resumed.wait(state).unwrap_or_else(|e| e.into_inner());
+            }
+        }
+    }
+
+    pub(crate) fn builder_stopped(&self) {
+        self.state().wake = None;
+        self.published();
     }
 
     pub fn check_rows(&self) -> Result<(), String> {

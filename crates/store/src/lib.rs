@@ -41,7 +41,7 @@ pub use store::{
     index_input_bytes,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ArchiveFile {
     pub id: u64,
     pub end: u64,

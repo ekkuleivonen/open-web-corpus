@@ -73,10 +73,11 @@ class FollowingAnArchive(RankedWorld):
             holders = [peers[id] for id in after['big.test']]
             code, result = crawl.result(timeout=90)
             self.assertNotEqual(code, 0, result)
-        deadline = time.monotonic() + 40
+        deadline = time.monotonic() + 120
         while True:
             files = [self.files(p) for p in holders]
-            if files[0] and all('open-' not in f for f in files[0]) and files[0] == files[1] == files[2]:
+            if (len(self.world.requests()) >= 40 and files[0] and files[0] == files[1] == files[2]
+                    and all('open-' not in f for f in files[0])):
                 break
             self.assertLess(time.monotonic(), deadline, files)
             time.sleep(0.2)
@@ -84,7 +85,7 @@ class FollowingAnArchive(RankedWorld):
             answer = self.world.owc(peer, 'sql', query)
             count, distinct = map(int, answer.splitlines()[1].split())
             self.assertEqual(count, distinct, answer)
-            self.assertGreaterEqual(count, 2)
+            self.assertEqual(count, 40)
         again = self.world.owc(asker, 'crawl', 'http://big.test/*', '--limit', '2')
         self.assertEqual(len(self.world.captured(again)), 2)
         self.wait_for_count(asker, "SELECT count(*) FROM captures WHERE site='big.test'", count + 2)
