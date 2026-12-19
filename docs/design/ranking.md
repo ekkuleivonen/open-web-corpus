@@ -17,7 +17,7 @@ These were settled with the maintainer. Nothing that goes against one of them is
 - **The program asks the ranking one question for each job.** Who keeps a site’s files, who keeps its tables, who dispatches it and who fetches for it are separate questions, and a peer can do each job without the others. Changing who does what is then a change to the ranking, released as a version. Once this branch has landed, most work on OWC is on the board and the ranking: watching real networks, putting the facts the ranking needs on the board and improving the ranking. Anything else is the exception. In the first build one answer still serves the first three jobs.
 - **There is one program version.** A peer works only with peers on its own version.
 - **Nobody uses this yet.** There is no migration and no path kept for older data, and hostile peers are not yet a concern.
-- **Captures are the truth.** Tables, crawls and the board can be rebuilt or asked for again.
+- **Captures are the only thing that cannot be rebuilt.** Tables, crawls and the board can be rebuilt or asked for again.
 - **Repeated work is fine. Repeated results are not.**
 - **A question may miss captures.** About 1 in 100 is acceptable. An answer says honestly what it covers, and does not prove that nothing is missing.
 - **A tool is judged on what it does,** not on which versions line up, and it is run before it is chosen. What `main` already has counts as a candidate.
