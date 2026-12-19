@@ -83,6 +83,10 @@ impl Place<'_> {
         self.until = Some(until);
     }
 
+    pub fn lost(mut self) {
+        self.until = None;
+    }
+
     pub fn finish(mut self, outcome: Outcome) {
         self.until = None;
         let mut state = self.frontier.state.lock().unwrap();

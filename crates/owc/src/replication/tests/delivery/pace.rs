@@ -34,7 +34,7 @@ async fn frontier_limits_bunched_arrivals_in_every_sliding_second() -> Result<()
                 let url = &url;
                 async move {
                     let mut place = pace.start().await;
-                    place.lent(Instant::now() + owc_crawl::work::SILENCE);
+                    place.lent(Instant::now() + fetcher.fetch_timeout());
                     if i < (n / 4).max(1) {
                         sleep(Duration::from_millis(400)).await;
                     }
@@ -121,4 +121,85 @@ async fn a_new_dispatcher_can_lend_as_soon_as_the_board_changes() -> Result<()> 
     let pages = store.with_store(|s| s.captures(&Part::whole_site("status.test")))?;
     assert_eq!(*pages[0].record.peer, *old.id().as_bytes());
     Ok(())
+}
+
+#[tokio::test]
+async fn a_lost_loan_is_fetched_by_the_dispatcher_and_a_late_reply_is_not_read() -> Result<()> {
+    let mut net = Network::new(None).unwrap();
+    net.protection.site_requests_per_second = 1.try_into()?;
+    let lookup = MemoryLookup::new();
+    let server = TestServer::start().await;
+    let dispatcher = Peer::new(&net, &lookup).await;
+    let board = [dispatcher.id()];
+    let fetcher = with_board(Peer::new(&net, &lookup).await, &board, &net, &lookup).await?;
+    let dispatcher = with_board(dispatcher, &board, &net, &lookup).await?;
+    let service = &dispatcher.service;
+    let store = dispatcher.attach()?;
+    let remote = fetcher.attach()?;
+    assert!(
+        fetcher
+            .service
+            .capacity
+            .set(Capacity::controlled(8000, 4 << 30))
+            .is_ok()
+    );
+    fetcher
+        .service
+        .enable_crawling(Arc::new(server.fetcher()), Default::default());
+    service.enable_crawling(
+        Arc::new(server.fetcher_with(owc_fetcher::Limits {
+            connect: Duration::from_secs(1),
+            response: Duration::from_secs(4),
+            ..Default::default()
+        })),
+        Default::default(),
+    );
+    set_contribution(service, fetcher.id(), 1 << 30);
+    let work = async {
+        for broken in [true, false] {
+            let host = if broken { "status.test" } else { "other.test" };
+            let request = CrawlRequest {
+                pattern: Pattern::parse(&server.pattern(host))?,
+                from: None,
+                limit: 1,
+            };
+            let gate = fetcher.service.reply_gate.lock().await;
+            let (tx, _rx) = tokio::sync::mpsc::channel(1);
+            let run = service.register(&request, tx);
+            tokio::pin!(run);
+            tokio::select! {
+                result = &mut run => panic!("loan did not reach fetcher: {result:?}"),
+                _ = fetcher.service.reached_gate.notified() => (),
+            }
+            let held = service.frontier_stream(fetcher.id().into()).await?;
+            if broken {
+                held.0.close(1u8.into(), b"lost loan");
+            }
+            let report = timeout(Duration::from_secs(20), run).await??;
+            assert_eq!(report.captured, 1);
+            let times = arrivals(&server, host).await;
+            assert_eq!(times.len(), 2);
+            assert!(times[1] - times[0] >= 1_000_000);
+            drop(timeout(Duration::from_secs(5), fetcher.service.fetching.lock()).await?);
+            drop(held);
+            let mut places = Vec::new();
+            for _ in 0..routes::FANOUT {
+                let place = service
+                    .requests
+                    .place(fetcher.id(), protocol::Place::Borrow);
+                places.push(timeout(Duration::from_secs(1), place).await?);
+            }
+            drop(places);
+            drop(gate);
+            let pages = store.with_store(|s| s.captures(&Part::whole_site(host)))?;
+            assert_eq!(pages.len(), 1);
+            assert_eq!(*pages[0].record.peer, *dispatcher.id().as_bytes());
+            assert!(!remote.with_store(|s| s.has_site(host)));
+        }
+        Ok(())
+    };
+    tokio::select! {
+        _ = service.run() => unreachable!(),
+        result = timeout(Duration::from_secs(60), work) => result?,
+    }
 }

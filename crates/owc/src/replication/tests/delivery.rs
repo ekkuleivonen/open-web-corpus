@@ -117,14 +117,7 @@ async fn a_named_holder_catches_up_then_answers_before_the_next_seal() -> Result
     let write = |at| {
         let capture = prepare_capture(&source, "https://example.com/terms", at);
         let peer = &a.service;
-        async move {
-            keep.write(
-                peer,
-                &capture,
-                SignedCapture::space_for(capture.encoded().len(), capture.body().len())?,
-            )
-            .await
-        }
+        async move { keep.write(peer, &capture).await }
     };
     let check = async {
         write(1).await?;
@@ -211,7 +204,7 @@ async fn the_first_holder_alone_may_write_even_when_it_sorts_last() -> Result<()
     let keep = &b.service.keep;
     assert_eq!(keep.dispatcher("example.com")?, a.id());
     let capture = prepare_capture(&store, TERMS, 1);
-    assert!(keep.write(&b.service, &capture, 4096).await.is_err());
+    assert!(keep.write(&b.service, &capture).await.is_err());
     assert_eq!(store.with_store(|s| s.verify())?, 0);
     Ok(())
 }
@@ -236,10 +229,7 @@ async fn two_dispatchers_start_together_and_share_both_sealed_files() -> Result<
         let kb = &b.service.keep;
         let one = prepare_capture(&first, "https://example.com/one", 1);
         let two = prepare_capture(&second, "https://example.com/two", 2);
-        let (left, right) = tokio::join!(
-            ka.write(&a.service, &one, 4096),
-            kb.write(&b.service, &two, 4096)
-        );
+        let (left, right) = tokio::join!(ka.write(&a.service, &one), kb.write(&b.service, &two));
         assert!(left? && right?);
         for (store, keep) in [(&first, ka), (&second, kb)] {
             assert_eq!(store.with_store(|s| s.verify())?, 1);

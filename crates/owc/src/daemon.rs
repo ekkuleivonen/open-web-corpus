@@ -1077,7 +1077,7 @@ mod tests {
             write_frame(&mut peer, &Response::want_failed(failure))
                 .await
                 .unwrap();
-            tokio::time::sleep_until(start + owc_crawl::work::SILENCE).await;
+            tokio::time::sleep_until(start + Duration::from_secs(40)).await;
             drop(progress);
             write_frame(
                 &mut peer,
@@ -1104,7 +1104,7 @@ mod tests {
             |err| seen.push((start.elapsed().as_secs(), err.message.clone())),
             std::future::pending(),
         );
-        let (_, result) = timeout(Duration::from_secs(130), async {
+        let (_, result) = timeout(Duration::from_secs(50), async {
             tokio::join!(server, client)
         })
         .await

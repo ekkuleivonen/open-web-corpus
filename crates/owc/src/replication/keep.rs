@@ -240,8 +240,8 @@ impl Keep {
         &self,
         peer: &Replication,
         capture: &SignedCapture,
-        bytes: u64,
     ) -> io::Result<bool> {
+        let bytes = SignedCapture::space_for(capture.encoded().len(), capture.body().len())?;
         let part = capture.part()?;
         let site = part.site.clone();
         self.may_write(&site, peer.endpoint.id())?;
