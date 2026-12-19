@@ -213,6 +213,33 @@ fn post_to(peer: &Peer, reader: &Peer) -> Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_wide_question_asks_only_peers_offering_storage() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let reader = Peer::new(&net, &lookup).await;
+    let holder = Peer::new(&net, &lookup).await;
+    let other = Peer::new(&net, &lookup).await;
+    let _stores = [attach(&holder)?, attach(&other)?];
+    settings(&other, r#"{"disk_bytes":0}"#)?;
+    post_to(&holder, &reader)?;
+    post_to(&other, &reader)?;
+    let run = start(&reader, "SELECT count(*) FROM captures").await?;
+    let asked: Vec<_> = reader
+        .service
+        .traffic
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(id, _)| *id)
+        .collect();
+    assert_eq!(asked, [holder.id()]);
+    assert_eq!(run.workers(), [holder.id()]);
+    assert!(run.status.to_string().starts_with("1 of 1 peers answered"));
+    assert_eq!(collect(run).await?.0, vec![vec![Value::Integer(0)]]);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn wide_question_skips_a_missing_site_then_ranks_again_after_a_peer_stops() -> Result<()> {
     let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
