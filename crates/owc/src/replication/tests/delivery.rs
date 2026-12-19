@@ -1358,6 +1358,15 @@ async fn two_sites_and_the_next_file_share_one_feed() -> Result<()> {
 
 #[tokio::test]
 async fn simultaneous_dispatchers_share_a_feed_in_both_directions() -> Result<()> {
+    share_feed(false).await
+}
+
+#[tokio::test]
+async fn yielding_dial_keeps_its_site_until_the_other_dial_arrives() -> Result<()> {
+    share_feed(true).await
+}
+
+async fn share_feed(delay_winning_dial: bool) -> Result<()> {
     use std::sync::atomic::Ordering;
     let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
@@ -1402,7 +1411,26 @@ async fn simultaneous_dispatchers_share_a_feed_in_both_directions() -> Result<()
         );
         Ok(())
     };
-    tokio::select! { _=a.service.run()=>unreachable!(),_=b.service.run()=>unreachable!(), result=timeout(Duration::from_secs(10),check)=>result? }
+    let run = async {
+        if delay_winning_dial {
+            a.service
+                .keep
+                .tell(&a.service, &one, true, None, None)
+                .await;
+            b.service
+                .keep
+                .tell(&b.service, &two, true, None, None)
+                .await;
+            let (low, high) = if a.id() < b.id() { (&a, &b) } else { (&b, &a) };
+            tokio::join!(high.service.keep.dial_feeds(&high.service), async {
+                high.service.keep.feed_yielded.notified().await;
+                low.service.keep.dial_feeds(&low.service).await;
+            });
+        } else {
+            tokio::join!(a.service.run(), b.service.run());
+        }
+    };
+    tokio::select! { _=run=>unreachable!(), result=timeout(Duration::from_secs(10),check)=>result? }
 }
 
 async fn chain() -> Result<[Peer; 3]> {

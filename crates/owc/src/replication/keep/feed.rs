@@ -11,11 +11,14 @@ use tokio::{
 const CHUNK: usize = 256 << 10;
 const TRANSFERS: usize = 8;
 const HEADER: usize = 2048;
+const READY: [u8; 1] = [1];
+const YIELD: [u8; 1] = [2];
 
 pub(super) struct Feed {
     id: EndpointId,
     announcements: Arc<Announcements>,
     active: AtomicBool,
+    activated: Notify,
     sites: Mutex<Sites>,
     ready: Notify,
 }
@@ -59,6 +62,7 @@ impl Feed {
             id,
             announcements: keep.announcements.clone(),
             active: AtomicBool::default(),
+            activated: Notify::new(),
             sites: Mutex::default(),
             ready: Notify::new(),
         })
@@ -115,7 +119,17 @@ impl Keep {
                     let (conn, tx, mut rx) = peer.open_session(peer.address(id).await, &Session::Feed).await?;
                     let mut ready = [0];
                     timeout(HANDSHAKE, rx.read_exact(&mut ready)).await??;
-                    ensure!(ready == [1] && !feed.active.swap(true, Ordering::AcqRel));
+                    if ready == YIELD {
+                        ensure!(id < peer.endpoint.id());
+                        drop((conn, tx, rx));
+                        #[cfg(test)]
+                        self.feed_yielded.notify_one();
+                        if !feed.active.load(Ordering::Acquire) {
+                            timeout(HANDSHAKE, feed.activated.notified()).await?;
+                        }
+                        return Ok(());
+                    }
+                    ensure!(ready == READY && !feed.active.swap(true, Ordering::AcqRel));
                     peer.run_feed(conn, tx, rx, feed).await
                 }),
                 Some(_) = active.next() => (),
@@ -158,37 +172,47 @@ async fn exchange(turns: &Turns, frame: Frame, bytes: Vec<u8>) -> Result<Reply> 
 }
 
 impl Replication {
+    fn incoming_feed(&self, id: EndpointId) -> Result<Option<Arc<Feed>>> {
+        let mut links = self.keep.links.lock().unwrap();
+        links.retain(|_, link| link.strong_count() != 0);
+        let feed = if let Some(feed) = links.get(&id).and_then(Weak::upgrade) {
+            if id > self.endpoint.id() {
+                return Ok(None);
+            }
+            ensure!(id != self.endpoint.id());
+            feed
+        } else {
+            ensure!(
+                self.keep
+                    .view
+                    .borrow()
+                    .iter()
+                    .any(|p| p.id == id.to_string())
+            );
+            let feed = Feed::new(id, &self.keep);
+            links.insert(id, Arc::downgrade(&feed));
+            feed
+        };
+        ensure!(!feed.active.swap(true, Ordering::AcqRel));
+        feed.activated.notify_one();
+        Ok(Some(feed))
+    }
+
     pub(in crate::replication) async fn accept_feed(
         &self,
         conn: Connection,
         mut tx: SendStream,
         rx: RecvStream,
     ) -> Result<()> {
-        let id = conn.remote_id();
-        let feed = {
-            let mut links = self.keep.links.lock().unwrap();
-            links.retain(|_, link| link.strong_count() != 0);
-            let feed = if let Some(feed) = links.get(&id).and_then(Weak::upgrade) {
-                ensure!(id < self.endpoint.id());
-                feed
-            } else {
-                ensure!(
-                    self.keep
-                        .view
-                        .borrow()
-                        .iter()
-                        .any(|p| p.id == id.to_string())
-                );
-                let feed = Feed::new(id, &self.keep);
-                links.insert(id, Arc::downgrade(&feed));
-                feed
-            };
-            ensure!(!feed.active.swap(true, Ordering::AcqRel));
-            feed
+        let Some(feed) = self.incoming_feed(conn.remote_id())? else {
+            tx.write_all(&YIELD).await?;
+            tx.finish()?;
+            let _ = timeout(HANDSHAKE, tx.stopped()).await;
+            return Ok(());
         };
         #[cfg(test)]
         self.keep.feeds.fetch_add(1, Ordering::Relaxed);
-        tx.write_all(&[1]).await?;
+        tx.write_all(&READY).await?;
         self.run_feed(conn, tx, rx, feed).await
     }
 

@@ -130,6 +130,8 @@ pub(super) struct Keep {
     #[cfg(test)]
     pub(super) final_comparison: Mutex<Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>>,
     #[cfg(test)]
+    pub(super) feed_yielded: tokio::sync::Notify,
+    #[cfg(test)]
     pub(super) feeds: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
     pub(super) offers: std::sync::atomic::AtomicUsize,
@@ -159,6 +161,8 @@ impl Keep {
             acceptance: Default::default(),
             #[cfg(test)]
             final_comparison: Default::default(),
+            #[cfg(test)]
+            feed_yielded: Default::default(),
             #[cfg(test)]
             feeds: Default::default(),
             #[cfg(test)]
