@@ -129,6 +129,8 @@ pub(super) struct Keep {
     #[cfg(test)]
     pub(super) acceptance: tokio::sync::Mutex<()>,
     #[cfg(test)]
+    pub(super) final_comparison: Mutex<Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>>,
+    #[cfg(test)]
     pub(super) feeds: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
     pub(super) offers: std::sync::atomic::AtomicUsize,
@@ -156,6 +158,8 @@ impl Keep {
         Self {
             #[cfg(test)]
             acceptance: Default::default(),
+            #[cfg(test)]
+            final_comparison: Default::default(),
             #[cfg(test)]
             feeds: Default::default(),
             #[cfg(test)]
@@ -862,6 +866,13 @@ impl Replication {
             tx.write_all(&[1]).await?;
             if let Err(error) = self.take_back(&site, writer).await {
                 let _ = tx.reset(1u8.into());
+                if self
+                    .archive_writer()
+                    .is_ok_and(|store| store.with_store(|s| s.has_site(&site)))
+                {
+                    keep.written(&site);
+                    keep.announcements.schedule(&site, Action::FromTop);
+                }
                 return Err(error);
             }
             tx.finish()?;

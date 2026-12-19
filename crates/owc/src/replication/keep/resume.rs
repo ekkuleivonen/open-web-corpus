@@ -357,6 +357,13 @@ impl Replication {
         let guard = self.keep.joining(site).lock_owned().await;
         ensure!(self.can_take_back(site, from));
         self.receive_files(site, from, Receive::Handback).await?;
+        #[cfg(test)]
+        let gate = self.keep.final_comparison.lock().unwrap().take();
+        #[cfg(test)]
+        if let Some((ready, resume)) = gate {
+            ready.send(()).unwrap();
+            resume.await?;
+        }
         self.follow(site, from, false).await?;
         ensure!(self.can_take_back(site, from));
         let writer = self.archive_writer()?;

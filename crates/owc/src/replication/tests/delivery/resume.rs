@@ -591,3 +591,70 @@ async fn handback_of_a_live_submission_waits_for_acceptance() -> Result<()> {
     };
     tokio::select! {_=a.service.run()=>unreachable!(),_=b.service.run()=>unreachable!(),r=timeout(Duration::from_secs(15),check)=>r?}
 }
+
+#[tokio::test]
+async fn interrupted_handback_before_acceptance() -> Result<()> {
+    interrupted_handback(false).await
+}
+
+#[tokio::test]
+async fn interrupted_handback_after_acceptance() -> Result<()> {
+    interrupted_handback(true).await
+}
+
+async fn interrupted_handback(accepted: bool) -> Result<()> {
+    let mut net = Network::new(None).unwrap();
+    net.protection.site_requests_per_second = 1.try_into()?;
+    let lookup = MemoryLookup::new();
+    let server = TestServer::start().await;
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    let board = offers(&[a.id(), b.id()]);
+    a.service.keep.refresh(board.clone());
+    b.service.keep.refresh(offers(&[b.id()]));
+    let (first, _ar) = enable(&a, &server)?;
+    let (second, _br) = enable(&b, &server)?;
+    let (tx, mut updates) = tokio::sync::mpsc::channel(8);
+    let request = request(&server, "live")?;
+    let interrupt = async {
+        loop {
+            if matches!(updates.recv().await.unwrap(), owc_crawl::Update::Page(_)) {
+                break;
+            }
+        }
+        let file = second.with_store(|s| s.open_archive(SITE)).unwrap();
+        let gate = a.service.keep.acceptance.lock().await;
+        let (ready, reached) = tokio::sync::oneshot::channel();
+        let (resume, wait) = tokio::sync::oneshot::channel();
+        if accepted {
+            *a.service.keep.final_comparison.lock().unwrap() = Some((ready, wait));
+        }
+        b.service.keep.refresh(board);
+        super::ends::wait_for(&first, |s| s.open_archive(SITE) == Some(file)).await?;
+        assert!(first.with_store(|s| s.wants(SITE))?[0].1.is_none());
+        b.service.keep.may_write(SITE, b.id())?;
+        if accepted {
+            drop(gate);
+            reached.await?;
+            assert!(
+                second
+                    .with_store(|s| s.sealed_archives(SITE))?
+                    .contains(&file)
+            );
+            b.router.shutdown().await?;
+            resume.send(()).unwrap();
+        } else {
+            b.router.shutdown().await?;
+            drop(gate);
+        }
+        Ok::<_, anyhow::Error>(())
+    };
+    let check = async {
+        let run = async { tokio::join!(b.service.register(&request, tx), b.service.run()) };
+        tokio::select! { _=run=>unreachable!(), r=interrupt=>r? }
+        finished(&first, 1).await?;
+        once(&server).await;
+        Ok(())
+    };
+    tokio::select! {_=a.service.run()=>unreachable!(),r=timeout(Duration::from_secs(20),check)=>r?}
+}
