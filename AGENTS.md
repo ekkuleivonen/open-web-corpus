@@ -30,3 +30,13 @@ Wait for the maintainer to agree on the four answers. If there’s work to do, o
 - Show the result and a failure, what was removed, what a library now does and why any custom machinery remains. Close only after the agreed checks pass. Then choose the next outcome with the maintainer.
 
 After a merge, update `main` and remove the merged local branch and any worktree you created when safe. Never discard unrelated work.
+
+## The board and the ranking
+
+For anything built on the [ranking design](docs/design/ranking.md):
+
+- Where data is kept and where it is looked for come from the ranking and nothing else. Don’t pick, drop or reorder the peers it names anywhere outside it.
+- If a decision needs a fact the ranking doesn’t have, put the fact on the board and the rule in the ranking. If the ranking can’t work it out from the board, don’t build it.
+- The one exception is an error while data is being moved or read. Then go to the next peer the ranking names.
+- Code that already departs from this is [listed in the design](docs/design/ranking.md#where-the-program-does-not-follow-the-ranking-yet) as a fault. Don’t copy it and don’t add to it.
+- Once the ranking branch has landed, most work is on the board and the ranking. Anything else is the exception, so say why before starting.
