@@ -20,7 +20,6 @@ const MAX_COUNT: usize = 100_000;
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Job {
     pub crawl: String,
-    pub pattern: String,
     pub address: Url,
     pub linked: Url,
     pub follows: Option<[u8; 32]>,
@@ -31,8 +30,6 @@ pub struct Job {
 pub enum Archive {
     NotKept,
     Confirmed(EndpointId),
-    Failed(String),
-    Unconfirmed(iroh_base::EndpointAddr),
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -45,7 +42,6 @@ pub struct CaptureReport {
     pub flag: Option<String>,
     pub id: Option<[u8; 32]>,
     pub archive: Archive,
-    pub permission: Option<iroh_base::Signature>,
     pub(crate) count: usize,
     #[serde(default)]
     pub truncated: bool,
@@ -73,9 +69,6 @@ impl ResultPage {
             .position(|b| *b == b'\n')
             .ok_or_else(|| anyhow::anyhow!("incomplete crawl report"))?;
         let capture: CaptureReport = serde_json::from_slice(&bytes[..split])?;
-        if let Archive::Failed(reason) = &capture.archive {
-            ensure!(reason.len() <= 4096 && !reason.contains(char::is_control));
-        }
         ensure!(capture.flag.as_ref().is_none_or(|s| matches!(
             s.as_str(),
             "refused" | "network_error" | "document_too_large" | "not_text" | "http_error"

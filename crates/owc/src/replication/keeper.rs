@@ -256,7 +256,6 @@ impl Replication {
             },
             attempt: 1,
             crawl: String::new(),
-            pattern: String::new(),
         };
         let (mut page, signed, _) = self.visit(job).await?;
         if !address.keep && !frontier.needs_capture(&page.capture.address)? {

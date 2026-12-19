@@ -273,7 +273,6 @@ impl CrawlStore {
             archive: Archive::NotKept,
             count: 0,
             truncated: false,
-            permission: None,
         };
         let mut page = ResultPage::filtered(capture, None, links.candidates())?;
         record.fetch_country = self.network.as_ref().and_then(|network| network.country());
