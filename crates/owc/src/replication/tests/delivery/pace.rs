@@ -87,18 +87,42 @@ async fn frontier_retry_after_delays_one_site_but_not_another() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn a_new_dispatcher_can_lend_as_soon_as_the_board_changes() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    fs::write(dir.path().join("ranking"), [])?;
-    let keep = keep::Keep::read(dir.path())?.unwrap();
-    let old = SecretKey::from_bytes(&[1; 32]).public();
-    let new = SecretKey::from_bytes(&[2; 32]).public();
-    keep.refresh(offers(&[old]));
-    keep.refresh(offers(&[new]));
-    let pace = keep.pace("status.test", 1.try_into()?);
-    let start = Instant::now();
-    let _place = pace.start().await;
-    assert_eq!(start.elapsed(), Duration::ZERO);
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let server = TestServer::start().await;
+    let old = Peer::new(&net, &lookup).await;
+    let new = Peer::new(&net, &lookup).await;
+    let new = with_board(new, &[old.id()], &net, &lookup).await?;
+    let old = with_board(old, &[new.id()], &net, &lookup).await?;
+    let _fetcher = old.attach()?;
+    let store = new.attach()?;
+    for peer in [&old, &new] {
+        assert!(
+            peer.service
+                .capacity
+                .set(Capacity::controlled(8000, 4 << 30))
+                .is_ok()
+        );
+        peer.service
+            .enable_crawling(Arc::new(server.fetcher()), Default::default());
+    }
+    set_contribution(&new.service, old.id(), "compute:crawl", 1 << 30);
+    let request = CrawlRequest {
+        pattern: Pattern::parse(&format!("http://status.test:{}/", server.main))?,
+        from: None,
+        limit: 1,
+    };
+    let (tx, _rx) = tokio::sync::mpsc::channel(1);
+    let keep = new.service.keep.as_ref().unwrap();
+    assert_eq!(keep.keeper("status.test")?, old.id());
+    keep.refresh(offers(&[new.id()]));
+    tokio::select! {
+        _ = keep.run(&new.service) => unreachable!(),
+        result = timeout(Duration::from_secs(1), new.service.register(&request, tx)) => assert_eq!(result??.captured, 1),
+    }
+    let pages = store.with_store(|s| s.captures(&Part::whole_site("status.test")))?;
+    assert_eq!(*pages[0].record.peer, *old.id().as_bytes());
     Ok(())
 }
