@@ -265,6 +265,7 @@ where
         }
     }
 
+    let _ = cancel_tx.send(owc_crawl::Signal::Shutdown);
     drop(replicate);
     drop(reporting);
     drop(conn_ctx);
@@ -277,7 +278,6 @@ where
         )));
     }
 
-    let _ = cancel_tx.send(owc_crawl::Signal::Shutdown);
     discovery.shutdown().await;
     while crawl_tasks.join_next().await.is_some() {}
 
@@ -413,15 +413,9 @@ async fn run_crawl_worker(
     let result = {
         tokio::pin!(crawl);
         tokio::select! {
+            biased;
+            _ = cancel.changed() => Ok(CrawlOutcome::Cancelled),
             result = &mut crawl => result,
-            _ = cancel.changed() => {
-                signal.send_if_modified(|s| {
-                    if *s != owc_crawl::Signal::Running { return false; }
-                    *s = owc_crawl::Signal::Shutdown;
-                    true
-                });
-                crawl.await
-            }
         }
     };
 

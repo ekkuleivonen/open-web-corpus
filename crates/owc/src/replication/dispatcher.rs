@@ -320,27 +320,7 @@ impl Replication {
                 .try_into()?,
         };
         let mut receipts = self.keep.receipts(&site);
-        let writer = self.archive_writer()?;
-        let dir = self.dir.clone();
-        let used = self.used.clone();
-        let file = protocol::blocking(move || {
-            writer.with_store(|store| -> Result<_> {
-                let site = saved.site()?;
-                if store.wants(&site)?.iter().any(|w| w.name == saved.name) {
-                    return Ok(None);
-                }
-                let bytes = saved.encode()?.len() as u64;
-                let space = super::Reservation::new(&used, &dir, bytes)?;
-                ensure!(space.fits_capture(&dir), "insufficient contribution");
-                if store.following(&site) {
-                    store.seal_site(&site)?;
-                }
-                let file = store.save_want(&saved)?;
-                space.commit(bytes);
-                Ok(Some(file))
-            })
-        })
-        .await??;
+        let file = self.keep.save_record(self, saved).await?;
         let receipt = |copies| Update::Saved {
             name: format!("{site}/{name}"),
             copies,

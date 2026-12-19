@@ -798,13 +798,11 @@ impl Store {
         }
         for piece in crate::writer::piece_files(&self.dir, site)? {
             let bytes = fs::read(piece.location)?;
-            if !bytes.len().is_multiple_of(8) {
+            let (offsets, trailing) = bytes.as_chunks::<8>();
+            if !trailing.is_empty() {
                 return Err(corrupt("invalid want offsets".into()));
             }
-            let offsets: Vec<_> = bytes
-                .chunks_exact(8)
-                .map(|b| u64::from_le_bytes(b.try_into().unwrap()))
-                .collect();
+            let offsets: Vec<_> = offsets.iter().copied().map(u64::from_le_bytes).collect();
             read(piece.path, &offsets)?;
         }
         Ok(wants)
@@ -1647,7 +1645,7 @@ fn a_want_survives_following_and_sealing_without_becoming_a_capture() -> io::Res
     let file = writer.save_want(&want)?;
     drop(writer);
     let mut writer = Store::open(a.path())?;
-    assert_eq!(writer.wants(site)?, [want.clone()]);
+    assert_eq!(writer.wants(site)?, std::slice::from_ref(&want));
     let mut holder = Store::open(b.path())?;
     let bytes = fs::read(crate::writer::opened(a.path(), file.id))?;
     assert!(holder.follow("example.org", file, 0, &bytes).is_err());

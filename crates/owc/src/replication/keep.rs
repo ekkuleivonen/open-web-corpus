@@ -262,6 +262,41 @@ impl Keep {
             .await;
     }
 
+    pub(super) async fn save_record(
+        &self,
+        peer: &Replication,
+        saved: owc_store::SavedWant,
+    ) -> Result<Option<ArchiveFile>> {
+        let writer = peer.archive_writer()?;
+        let dir = peer.dir.clone();
+        let used = peer.used.clone();
+        let view = self.view.subscribe();
+        let own = peer.endpoint.id();
+        blocking(move || {
+            let board = view.borrow();
+            let site = saved.site()?;
+            ensure!(
+                holders(&board, &site).first() == Some(&own),
+                "dispatcher changed for {site}"
+            );
+            writer.with_store(|store| -> Result<_> {
+                if store.wants(&site)?.iter().any(|w| w.name == saved.name) {
+                    return Ok(None);
+                }
+                let bytes = saved.encode()?.len() as u64;
+                let space = super::Reservation::new(&used, &dir, bytes)?;
+                ensure!(space.fits_capture(&dir), "insufficient contribution");
+                if store.following(&site) {
+                    store.seal_site(&site)?;
+                }
+                let file = store.save_want(&saved)?;
+                space.commit(bytes);
+                Ok(Some(file))
+            })
+        })
+        .await?
+    }
+
     pub(super) async fn write(
         &self,
         peer: &Replication,
@@ -477,11 +512,16 @@ impl Keep {
     }
 
     pub(super) async fn run(&self, peer: &Replication) {
-        let submissions = self.submissions.lock().unwrap().take().unwrap();
-        let collecting = stream::unfold(submissions, |mut rx| async move {
-            rx.recv().await.map(|item| (item, rx))
-        })
-        .for_each_concurrent(super::routes::MAX_ROOTS, |item| peer.run_submission(item));
+        let mut submissions = self.submissions.lock().unwrap().take().unwrap();
+        let collecting = async {
+            let mut active = stream::FuturesUnordered::new();
+            loop {
+                tokio::select! {
+                    Some(item) = submissions.recv(), if active.len() < super::routes::MAX_ROOTS => active.push(peer.run_submission(item)),
+                    Some(()) = active.next() => (),
+                }
+            }
+        };
         tokio::join!(
             collecting,
             self.groups(peer),
