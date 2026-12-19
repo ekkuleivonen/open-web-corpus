@@ -62,6 +62,8 @@ owc --data "$owc_data" sql "SHOW TABLES"
 owc --data "$owc_data" sql "DESCRIBE captures"
 ```
 
+In the ranking experiment these examples also work without naming a site. `SHOW TABLES` and `DESCRIBE` stay on the peer you ask. The other examples ask every peer on its board, including itself. Check [how many peers answered](running-a-peer.md#ask-from-any-peer) before interpreting the rows.
+
 The [schema](schema.md) explains the tables and columns. Queries are read-only. Their limits are half the memory the peer may use, two minutes and 80 MiB of answer; a query that exceeds a limit fails. See [running a peer](running-a-peer.md#use-the-command-line) for common commands.
 
 ## Stop the peer

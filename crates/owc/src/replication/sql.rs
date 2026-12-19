@@ -35,14 +35,18 @@ use wire::{Budget, Wire};
 
 pub(super) const COVERAGE_BYTES: usize = 64 << 20;
 pub(super) const MIN_MEMORY: u64 = 32 << 20;
-const MAX_TASKS: usize = CONTACTS + 1;
 const SHARED: &str = "network-shared";
 
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(untagged)]
 pub(super) enum Work {
     Published(Vec<Assignment>),
-    Sites { sites: BTreeSet<String> },
+    Sites {
+        sites: BTreeSet<String>,
+    },
+    All {
+        peers: Arc<BTreeMap<EndpointId, u64>>,
+    },
 }
 
 struct Tasks<'a> {
@@ -532,7 +536,7 @@ impl Replication {
         let sites = matches!(
             &request,
             Session::SqlV2(Job {
-                work: Work::Sites { .. },
+                work: Work::Sites { .. } | Work::All { .. },
                 ..
             })
         );
@@ -650,9 +654,11 @@ impl Replication {
                             .map_err(|_| Reply::Stale)?;
                         (parts, version, None)
                     }
-                    Work::Sites { sites } if !job.check_crawls && self.keep.is_some() => {
+                    work @ (Work::Sites { .. } | Work::All { .. })
+                        if !job.check_crawls && self.keep.is_some() =>
+                    {
                         let (parts, progress) = self
-                            .site_inputs(sites, &guard, deadline)
+                            .site_inputs(work, &guard, deadline)
                             .await
                             .map_err(|_| Reply::Stale)?;
                         (parts, None, Some(progress))
@@ -728,6 +734,11 @@ impl Replication {
                     holder.worker,
                     target(self.endpoint.id()).to_string(),
                     job.fragments.len(),
+                    if self.keep.is_some() {
+                        super::reports::LIMIT
+                    } else {
+                        CONTACTS + 1
+                    },
                 )
                 .await?;
             }

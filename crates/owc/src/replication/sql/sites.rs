@@ -1,5 +1,5 @@
 use super::*;
-use crate::replication::{Request, protocol::blocking};
+use crate::replication::{Request, protocol::blocking, reports};
 use owc_store::{Part, PartFiles, ReadView, ReaderGuard};
 
 #[derive(Debug, Default, Serialize, Deserialize, Clone)]
@@ -48,15 +48,18 @@ impl Replication {
 
     pub(super) async fn site_inputs(
         &self,
-        sites: BTreeSet<String>,
+        work: Work,
         guard: &Arc<ReaderGuard>,
         deadline: Instant,
     ) -> Result<(Vec<PartFiles>, Progress)> {
         let keep = self.keep.as_ref().context("not following pieces")?;
-        ensure!(!sites.is_empty(), "empty SQL assignment");
+        let own = self.endpoint.id();
         let mut progress = Progress::default();
-        for site in &sites {
-            progress.age = progress.age.max(keep.agreement(site, self.endpoint.id())?);
+        if let Work::Sites { sites } = &work {
+            ensure!(!sites.is_empty(), "empty SQL assignment");
+            for site in sites {
+                progress.age = progress.age.max(keep.agreement(site, own)?);
+            }
         }
         let guard = guard.clone();
         let dir = self.dir.clone();
@@ -66,6 +69,33 @@ impl Replication {
             .and_then(|w| w.upgrade())
             .context("writer stopped")?;
         blocking(move || {
+            let sites = match work {
+                Work::Sites { sites } => sites,
+                Work::All { peers } => {
+                    ensure!(
+                        peers.len() <= reports::LIMIT && peers.contains_key(&own),
+                        "invalid SQL peer list"
+                    );
+                    let board: Vec<_> = peers
+                        .iter()
+                        .map(|(id, &weight)| owc_ranking::Peer {
+                            id: id.to_string(),
+                            weight,
+                        })
+                        .collect();
+                    let own = own.to_string();
+                    writer
+                        .with_store(|s| s.parts())
+                        .into_iter()
+                        .filter(|part| *part == Part::whole_site(&part.site))
+                        .map(|part| part.site)
+                        .filter(|site| {
+                            owc_ranking::ranking(&board, site.as_bytes()).first() == Some(&own)
+                        })
+                        .collect()
+                }
+                Work::Published(_) => anyhow::bail!("not a site assignment"),
+            };
             let mut parts = Vec::new();
             for site in sites {
                 if !writer.with_store(|s| s.has_site(&site)) {
@@ -92,15 +122,119 @@ impl Replication {
         let question = distributed::question(sql, limits)
             .await
             .map_err(anyhow::Error::msg)?;
-        let sites = question
-            .sites()
-            .await
-            .filter(|s| !s.is_empty())
-            .context("this build only answers questions that name a site or an address")?;
         ensure!(
             owc_query::references(sql).map_err(anyhow::Error::msg)? == owc_query::Tables::Pages,
             "crawl summaries are not available from site holders"
         );
+        if !question.reads_collection {
+            let answer = owc_query::ask_snapshot(vec![], sql, limits, deadline, readers.enter())
+                .await
+                .map_err(anyhow::Error::msg)?;
+            return Ok((answer, vec![], QueryStatus::Local(None)));
+        }
+        let own = self.endpoint.id();
+        let (mut assigned, missing, expected) = match question.sites().await {
+            Some(sites) if !sites.is_empty() => {
+                let (assigned, missing) = self.named_sites(sites, report).await?;
+                let expected = assigned.len() + missing.len();
+                (assigned, missing, expected)
+            }
+            _ => {
+                let mut peers = self.board_weights();
+                let expected = peers.len();
+                peers.retain(|id, _| !report.unavailable.contains(id));
+                let candidates = peers.keys().map(|&id| (id, vec![])).collect();
+                let mut replies = self.sql_availability(candidates);
+                while let Some((id, _, reply)) = replies.next().await {
+                    if !matches!(reply, Reply::Available(..)) {
+                        peers.remove(&id);
+                    }
+                }
+                ensure!(!peers.is_empty(), "0 of {expected} peers answered");
+                let peers = Arc::new(peers);
+                let assigned = peers
+                    .keys()
+                    .map(|&id| {
+                        (
+                            id,
+                            Work::All {
+                                peers: peers.clone(),
+                            },
+                        )
+                    })
+                    .collect();
+                (assigned, vec![], expected)
+            }
+        };
+        let mut status = QueryStatus::Holders {
+            expected: expected as u64,
+            answered: assigned.len() as u64,
+            missing,
+            captures: Default::default(),
+            agreed_seconds_ago: None,
+        };
+        let guard = readers.enter();
+        let mut parts = Vec::new();
+        if let Some(local) = assigned.remove(&own) {
+            let (files, progress) = self.site_inputs(local, &guard, deadline).await?;
+            progress.add_to(&mut status)?;
+            parts = files;
+        }
+        if assigned.is_empty() {
+            let answer = owc_query::ask_snapshot(parts, sql, limits, deadline, guard)
+                .await
+                .map_err(anyhow::Error::msg)?;
+            return Ok((answer, vec![], status));
+        }
+        ensure!(
+            assigned.len() <= reports::LIMIT,
+            "SQL worker limit exceeded"
+        );
+        let mut work = BTreeMap::new();
+        for (id, assignment) in assigned {
+            work.insert(id, (self.address(id).await, assignment));
+        }
+        let plan = question.distribute(&[]).map_err(anyhow::Error::msg)?;
+        self.execute_tasks(
+            Tasks {
+                plan,
+                parts,
+                guard,
+                work,
+                keys: None,
+                status,
+            },
+            limits,
+            deadline,
+            report,
+        )
+        .await
+    }
+
+    fn sql_availability(
+        &self,
+        candidates: BTreeMap<EndpointId, Vec<String>>,
+    ) -> impl futures::Stream<Item = (EndpointId, Vec<String>, Reply)> + Unpin {
+        let own = self.endpoint.id();
+        futures::stream::iter(candidates)
+            .map(move |(id, names)| async move {
+                let reply = if id == own {
+                    self.can_answer(names.clone())
+                } else {
+                    self.ask(self.address(id).await, Request::CanAnswer(names.clone()))
+                        .await
+                        .unwrap_or(Reply::Refused)
+                };
+                (id, names, reply)
+            })
+            .buffer_unordered(CONTACTS)
+    }
+
+    async fn named_sites(
+        &self,
+        sites: BTreeSet<String>,
+        report: &Report,
+    ) -> Result<(BTreeMap<EndpointId, Work>, Vec<String>)> {
         let own = self.endpoint.id();
         let keep = self.keep.as_ref().unwrap();
         let mut candidates = BTreeMap::<_, Vec<_>>::new();
@@ -113,18 +247,7 @@ impl Replication {
                 candidates.entry(id).or_default().push(site.clone());
             }
         }
-        let mut replies = futures::stream::iter(candidates)
-            .map(|(id, names)| async move {
-                let reply = if id == own {
-                    self.can_answer(names.clone())
-                } else {
-                    self.ask(self.address(id).await, Request::CanAnswer(names.clone()))
-                        .await
-                        .unwrap_or(Reply::Refused)
-                };
-                (id, names, reply)
-            })
-            .buffer_unordered(CONTACTS);
+        let mut replies = self.sql_availability(candidates);
         let mut choices = BTreeMap::<String, (usize, bool, EndpointId)>::new();
         while let Some((id, names, reply)) = replies.next().await {
             if let Reply::Available(free, available) = reply {
@@ -157,44 +280,12 @@ impl Replication {
         for (site, (_, _, id)) in choices {
             assigned.entry(id).or_default().insert(site);
         }
-        let mut status = QueryStatus::Holders {
-            answered: assigned.len() as u64,
+        Ok((
+            assigned
+                .into_iter()
+                .map(|(id, sites)| (id, Work::Sites { sites }))
+                .collect(),
             missing,
-            captures: Default::default(),
-            agreed_seconds_ago: None,
-        };
-        let guard = readers.enter();
-        let mut parts = Vec::new();
-        if let Some(local) = assigned.remove(&own) {
-            let (files, progress) = self.site_inputs(local, &guard, deadline).await?;
-            progress.add_to(&mut status)?;
-            parts = files;
-        }
-        if assigned.is_empty() {
-            let answer = owc_query::ask_snapshot(parts, sql, limits, deadline, guard)
-                .await
-                .map_err(anyhow::Error::msg)?;
-            return Ok((answer, vec![], status));
-        }
-        ensure!(assigned.len() <= CONTACTS, "SQL worker limit exceeded");
-        let mut work = BTreeMap::new();
-        for (id, sites) in assigned {
-            work.insert(id, (self.address(id).await, Work::Sites { sites }));
-        }
-        let plan = question.distribute(&[]).map_err(anyhow::Error::msg)?;
-        self.execute_tasks(
-            Tasks {
-                plan,
-                parts,
-                guard,
-                work,
-                keys: None,
-                status,
-            },
-            limits,
-            deadline,
-            report,
-        )
-        .await
+        ))
     }
 }

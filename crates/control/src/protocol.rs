@@ -445,6 +445,8 @@ pub enum QueryStatus {
         captures: CaptureCoverage,
         #[n(3)]
         agreed_seconds_ago: Option<u64>,
+        #[n(4)]
+        expected: u64,
     },
 }
 
@@ -457,8 +459,8 @@ impl fmt::Display for QueryStatus {
                 missing,
                 captures,
                 agreed_seconds_ago,
+                expected,
             } => {
-                let expected = answered + missing.len() as u64;
                 write!(f, "{answered} of {expected} peers answered. ")?;
                 if !missing.is_empty() {
                     write!(f, "Missing sites: {}. ", missing.join(", "))?;

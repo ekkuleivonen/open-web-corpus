@@ -134,6 +134,7 @@ async fn an_empty_answer_does_not_hide_unindexed_captures() {
         (QueryStatus::Local(None), true),
         (
             QueryStatus::Holders {
+                expected: 1,
                 answered: 1,
                 missing: Vec::new(),
                 captures: CaptureCoverage {

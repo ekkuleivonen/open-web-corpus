@@ -925,14 +925,111 @@ async fn asking_a_holder_counts_only_assigned_sites_and_reports_the_ready_prefix
             .starts_with("1 of 2 peers answered. Missing sites: missing.test.")
     );
     assert_eq!(collect(run).await?.0, vec![vec![Value::Integer(1)]]);
-    fails(&reader, "SELECT count(*) FROM captures", "name a site").await;
     fails(
         &reader,
         "SELECT count(*) FROM captures WHERE site='missing.test'",
         "0 of 1",
     )
     .await;
+    for peer in [&a, &b] {
+        post_to(peer, &reader)?;
+    }
+    for sql in ["SHOW TABLES", "DESCRIBE captures"] {
+        let run = start(&reader, sql).await?;
+        assert!(matches!(run.status, QueryStatus::Local(None)));
+        assert!(run.workers().is_empty());
+        assert!(!collect(run).await?.0.is_empty());
+    }
+    let sql = "SELECT count(*) FROM captures";
+    let run = start(&a, sql).await?;
+    assert!(run.status.to_string().starts_with("1 of 1 peers answered"));
+    assert_eq!(collect(run).await?.0, vec![vec![Value::Integer(2)]]);
+    let run = start(&reader, sql).await?;
+    assert!(run.status.to_string().starts_with("2 of 2 peers answered"));
+    assert_eq!(collect(run).await?.0, vec![vec![Value::Integer(2)]]);
+    settings(&b, r#"{"roles":[]}"#)?;
+    let run = start(&reader, sql).await?;
+    assert!(run.status.to_string().starts_with("1 of 2 peers answered"));
+    assert_eq!(collect(run).await?.0, vec![vec![Value::Integer(2)]]);
     Ok(())
+}
+
+fn post_to(peer: &Peer, reader: &Peer) -> Result<()> {
+    peer.service.post_for_test();
+    reader
+        .service
+        .fleets
+        .admit(peer.id(), peer.service.fleets.own)?;
+    reader
+        .service
+        .neighbours
+        .lock()
+        .unwrap()
+        .set_contribution(peer.id(), Contribution::default());
+    reader
+        .service
+        .receive_peer_report(peer.id(), &peer.service.own_peer_report().unwrap())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn wide_question_skips_a_missing_site_then_ranks_again_after_a_peer_stops() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let reader = with_board(Peer::new(&net, &lookup).await, &[], &net, &lookup).await?;
+    let mut peers = std::collections::BTreeMap::new();
+    for _ in 0..13 {
+        let peer = with_board(Peer::new(&net, &lookup).await, &[], &net, &lookup).await?;
+        let store = attach(&peer)?;
+        post_to(&peer, &reader)?;
+        peers.insert(peer.id().to_string(), (peer, store));
+    }
+    let board: Vec<_> = reader
+        .service
+        .board_weights()
+        .into_iter()
+        .map(|(id, weight)| owc_ranking::Peer {
+            id: id.to_string(),
+            weight,
+        })
+        .collect();
+    let order = owc_ranking::ranking(&board, SITE.as_bytes());
+    for id in &order[1..3] {
+        let (peer, store) = &peers[id];
+        add_capture(store, 1)?;
+        build(peer, store, RowsPolicy::default()).await?;
+    }
+    let sql = "SELECT count(*) FROM captures";
+    let run = start(&reader, sql).await?;
+    assert_eq!(run.workers().len(), 13);
+    assert!(
+        run.status
+            .to_string()
+            .starts_with("13 of 13 peers answered")
+    );
+    assert_eq!(collect(run).await?.0, vec![vec![Value::Integer(0)]]);
+    timeout(Duration::from_secs(30), async {
+        let mut run = start(&reader, sql).await?;
+        peers[&order[0]].0.router.shutdown().await?;
+        let error = run.next_rows().await.unwrap_err();
+        let run = run
+            .restart(
+                &reader.service,
+                sql,
+                &Readers::new(),
+                QueryLimits::of_this_machine().unwrap(),
+                error,
+            )
+            .await
+            .map_err(anyhow::Error::msg)?;
+        assert!(
+            run.status
+                .to_string()
+                .starts_with("12 of 13 peers answered")
+        );
+        assert_eq!(collect(run).await?.0, vec![vec![Value::Integer(1)]]);
+        Ok(())
+    })
+    .await?
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
