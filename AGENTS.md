@@ -37,6 +37,6 @@ For anything built on the [ranking design](docs/design/ranking.md):
 
 - Where data is kept and where it is looked for come from the ranking and nothing else. Don’t pick, drop or reorder the peers it names anywhere outside it.
 - If a decision needs a fact the ranking doesn’t have, put the fact on the board and the rule in the ranking. If the ranking can’t work it out from the board, don’t build it.
-- The one exception is an error while data is being moved or read. Then go to the next peer the ranking names.
+- A failure goes to the next in line. When a peer the ranking names is busy, can’t be reached, is full or has stopped while data is being moved or read, the next peer the ranking names for that job takes its place. That is the one exception. When something can fail, try this answer before any other.
 - Code that already departs from this is [listed in the design](docs/design/ranking.md#where-the-program-does-not-follow-the-ranking-yet) as a fault. Don’t copy it and don’t add to it.
 - Once the ranking branch has landed, most work is on the board and the ranking. Anything else is the exception, so say why before starting.

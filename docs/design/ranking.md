@@ -14,7 +14,7 @@ These were settled with the maintainer. Nothing that goes against one of them is
 - **Every peer computes the same answer from the same board.** Wherever it can be, a decision is worked out from the board and nothing else.
 - **The ranking is the truth about where a capture is.** A capture goes to the holders the ranking names, and a question goes to the holders the ranking names. Nothing records who was chosen, and the network depends on nothing outside its peers.
 - **Nothing else decides where data is kept or where it is looked for.** Code outside the ranking does not pick, drop or reorder the peers it names. If the ranking needs to know more, the fact goes on the board and the rule goes in the ranking. A rule the ranking cannot work out from the board is not used. This is about data that is kept. A fetcher keeps nothing, so who fetches is a separate question, as the line after next says.
-- **The one exception is an error while data is being moved or read.** The ranking cannot foresee that. The program then goes to the next peer the ranking names.
+- **A failure goes to the next in line.** The ranking cannot foresee that a peer it names is busy, cannot be reached, is full or has stopped. When that happens while data is being moved or read, the next peer the ranking names for that job takes its place. This is the one exception, and nothing else chooses a stand-in.
 - **The program asks the ranking one question for each job.** Who keeps a site’s files, who keeps its tables, who dispatches it and who fetches for it are separate questions, and a peer can do each job without the others. Changing who does what is then a change to the ranking, released as a version. Once this branch has landed, most work on OWC is on the board and the ranking: watching real networks, putting the facts the ranking needs on the board and improving the ranking. Anything else is the exception. In the first build one answer still serves the first three jobs.
 - **There is one program version.** A peer works only with peers on its own version.
 - **Nobody uses this yet.** There is no migration and no path kept for older data, and hostile peers are not yet a concern.
@@ -38,23 +38,29 @@ These were settled with the maintainer. Nothing that goes against one of them is
 
 ## Where the program does not follow the ranking yet
 
-**Found on 19 December 2026 by reading the code. Each is a fault to remove, not an example to follow.** Sections 8, 9, 12 and 14 still describe these as they work today. So do the guides for people: [running a peer](../running-a-peer.md), [getting started](../getting-started.md), the [schema](../schema.md) and the [overview](../overview.md).
+**Found on 19 December 2026 by reading the code. Each is a fault to remove, not an example to follow.** Sections 8, 9, 10, 12 and 14 still describe these as they work today. So do the guides for people: [running a peer](../running-a-peer.md), [getting started](../getting-started.md), the [schema](../schema.md) and the [overview](../overview.md).
 
 | Where | What the program does | What the maintainer has said |
 |---|---|---|
 | Peers on another version | It ranks them as holders and then skips them, so a site can have two working holders | The ranking leaves them out |
 | A question about everything | The asker does not ask the ranking who to send it to. It sends it to every peer on the board that offers storage, and each answers for the sites it holds and ranks first for | The ranking names the peers likely to hold anything |
-| A writer that stops in an open file | The longest copy among the holders stands | Likely that the unfinished writes are dropped and the next holder the ranking names carries on. Not decided |
-| Which holder answers a question | Of a site’s holders, the one with the most free SQL workers | Not decided |
-| Whether a holder may answer for a site | A holder leaves a site out of what it can answer until it has compared its files with another holder. What it has compared is known to that holder alone and is not on the board | Not decided |
-| Which holder a holder catches up from | Each round a holder compares its files with one other holder and takes what it is missing. It picks that holder by turning the ranked list round to start after itself, and reversing it every other round, before any transfer has failed | Not decided |
+| A writer that stops in an open file | The longest copy among the holders stands | The next holder the ranking names carries on from its own copy, with the site’s unfinished wants. What other holders hold of the file beyond that is dropped and fetched again. Decided 19 December 2026 |
+| Which holder answers a question | Of a site’s holders, the one with the most free SQL workers | The first holder the ranking names. If it is busy or cannot be reached, the next. Decided 19 December 2026 |
+| Whether a holder may answer for a site | A holder leaves a site out of what it can answer until it has compared its files with another holder. What it has compared is known to that holder alone and is not on the board | It answers with what it holds and says what that covers. If it cannot answer, the asker goes to the next. Decided 19 December 2026 |
+| Which holder a holder catches up from | Each round a holder compares its files with one other holder and takes what it is missing. It picks that holder by turning the ranked list round to start after itself, and reversing it every other round, before any transfer has failed | The first holder the ranking names other than itself. If the transfer fails, the next. Decided 19 December 2026 |
 | A board that names no holder | The asking peer reads its own captures | Not decided |
 
-Three plans further down rest on a fact that is not on the board. The rule in “What we hold to” puts each in question, and none has been decided again:
+The four rows decided on 19 December 2026 follow from one line of “What we hold to”: a failure goes to the next in line. The same line settles four more things that were open:
+
+- **Never knowingly down to one copy.** When the writer cannot deliver a file to a holder, it delivers to the next peer the ranking names. Section 10 planned a temporary holder and a check of who is answering. Neither is needed.
+- **A holder whose disk is full.** Refusing a file is a failure, and the next peer the ranking names takes it.
+- **A link to another site whose dispatcher does not answer.** The next holder in that site’s ranking takes the link.
+- **A question that loses a peer part-way.** That part goes to the next holder the ranking names. Whether the query library can do this without starting the question again has not been measured.
+
+Two plans further down rest on a fact that is not on the board. The rule in “What we hold to” puts each in question, and neither has been decided again:
 
 - **Section 6, how many pieces a site is in.** The number is kept by the site’s holders and asked from them, and it decides whose holders are asked for the site’s data.
-- **Section 10, never knowingly down to one copy.** A temporary holder is brought in when only one holder is answering, and who is answering is not on the board.
-- **Section 12, a site too busy for its holders.** It calls picking the least busy holder a defence that is already there, which is the fault in the table. It also has holders count refusals for each site and raise the copies wanted from that count, which the board does not carry.
+- **Section 12, a site too busy for its holders.** It calls picking the least busy holder a defence that is already there. That is replaced by the row above: the first holder the ranking names answers, and the next when it is busy. Section 12 also has holders count refusals for each site and raise the copies wanted from that count, which the board does not carry.
 
 Two things look like departures and are not:
 
