@@ -398,7 +398,7 @@ Every capture says which crawl it belongs to, so "what did this crawl collect" i
 
 **Decided 17 December 2026. Revised the same day.** Fetching is separate from keeping. A site’s holders run its crawls, and many more peers can fetch for them. A crawl is disposable. The only thing kept about it is its request.
 
-In the first build a holder runs the crawl. Section 15 sets out the coordinator that takes over that job, and section 16 the frontier, which makes a crawl a want and gives every site one keeper.
+In the first build a holder runs the crawl. Section 15 sets out the coordinator that takes over that job, and section 16 the frontier, which makes a crawl a want and gives every site one dispatcher.
 
 ```
  (Maya’s peer) ── "collect example.com, up to 10,000 pages" ──▶ holders: (a120) (j990) (c771)
@@ -883,40 +883,40 @@ The first real build of following was then checked that way: a writer and three 
 **Decided 17 December 2026. Its smallest form is in the first build.** The network keeps one frontier: the addresses it still means to fetch. A crawl is a want registered with it.
 
 ```
- (Maya’s peer) ── "I want example.com/*, up to 10,000 pages" ──▶ (k310) keeper of example.com
+ (Maya’s peer) ── "I want example.com/*, up to 10,000 pages" ──▶ (k310) dispatcher of example.com
 
  (k310) keeps example.com’s part of the frontier
     │  hands out addresses at the site’s pace ──▶ fetchers ──▶ example.com
     │  takes the captures back and writes them for the site’s holders
     │  finds a link to other.org/page
-    └── "other.org/page, for Maya’s want" ──▶ (m220) keeper of other.org
+    └── "other.org/page, for Maya’s want" ──▶ (m220) dispatcher of other.org
 ```
 
-A fetcher learns only the addresses it was given. A keeper learns the wants for its site.
+A fetcher learns only the addresses it was given. A dispatcher learns the wants for its site.
 
-- **The frontier covers the whole network and is kept site by site.** Each site’s part is kept by one peer, the site’s keeper. Any peer can work out who that is from the ranking.
-- **A crawl is a want:** addresses or a pattern, how deep, how fresh and how many. Any peer can register one. It goes to the keeper of the site it starts on.
-- **A link to another site is handed to that site’s keeper.** So a crawl can follow links across sites, and no peer fetches a site that is not its own to pace.
-- **It is working memory only.** A keeper holds the addresses still to fetch for open wants, and what it has handed out for them. When a want is done, its entries go. The lasting memory is the captures. If a keeper’s part is lost, the open wants are asked again.
-- **One place sets a site’s pace.** Every fetch of a site goes through its keeper, and a fetcher takes addresses for a site only from the peer its own board names as the keeper. That makes a limit on a site a limit for the whole network, which a site’s owner can be told plainly.
+- **The frontier covers the whole network and is kept site by site.** Each site’s part is kept by one peer, the site’s dispatcher. Any peer can work out who that is from the ranking.
+- **A crawl is a want:** addresses or a pattern, how deep, how fresh and how many. Any peer can register one. It goes to the dispatcher of the site it starts on.
+- **A link to another site is handed to that site’s dispatcher.** So a crawl can follow links across sites, and no peer fetches a site that is not its own to pace.
+- **It is working memory only.** A dispatcher holds the addresses still to fetch for open wants, and what it has handed out for them. When a want is done, its entries go. The lasting memory is the captures. If a dispatcher’s part is lost, the open wants are asked again.
+- **One place sets a site’s pace.** Every fetch of a site goes through its dispatcher, and a fetcher takes addresses for a site only from the peer its own board names as the dispatcher. That makes a limit on a site a limit for the whole network, which a site’s owner can be told plainly.
 - **A want can say how fresh it needs a page.** If a capture that recent already exists, the fetch is skipped.
 - **A capture does not belong to a crawl.** It says that this address was fetched on this date. "What did my want collect?" is the captures that match its pattern between its start and its end.
-- **The keeper is the coordinator of section 15, given a working memory.** It is also the one peer that writes for the site, which is the rule sections 7 and 9 keep room for.
+- **The dispatcher is the coordinator of section 15, given a working memory.** It is also the one peer that writes for the site, which is the rule sections 7 and 9 keep room for.
 
 ### The first build
 
 Settled on 17 December 2026 from a study of how established crawlers split and pace a frontier (Mercator, UbiCrawler, BUbiNG, Heritrix, StormCrawler and the URL Frontier work), and of what `main` already has.
 
-- **The keeper is the first holder in the site’s ranking.** It already writes for the site, so no capture travels an extra step. A keeper ranked by bandwidth and CPU, as section 15 has it, comes when a measurement asks for it.
-- **One queue for a site, shared by every want.** It is an SQLite file on the keeper, as `main` keeps one for each crawl today. An address wanted by two wants is fetched once.
+- **The dispatcher is the first holder in the site’s ranking.** It already writes for the site, so no capture travels an extra step. A dispatcher ranked by bandwidth and CPU, as section 15 has it, comes when a measurement asks for it.
+- **One queue for a site, shared by every want.** It is an SQLite file on the dispatcher, as `main` keeps one for each crawl today. An address wanted by two wants is fetched once.
 - **A fetcher borrows one address at a time,** and returns the signed capture and the links it found. An address is lent for two minutes, as on `main`.
-- **A site gets at most a set number of requests a second from the whole network.** The number is a network setting, and its default is 100. The limit is counted at the site and not at the keeper, because requests travel for different lengths of time and can bunch up on arrival. So a site has that many places. A request takes one when its address is lent, and gives it back a second after its answer has come back. Starts are spread evenly as well. The backing off that `main` already does when a site slows down or says to wait stays, so a site that cannot take that pace is slowed down for. The first form of the frontier sent one request at a time, a second apart, and was ten times slower than `main` on one big site for that reason alone. On `main` every fetching peer keeps its own gap, so the load on a site grows with the number of peers.
+- **A site gets at most a set number of requests a second from the whole network.** The number is a network setting, and its default is 100. The limit is counted at the site and not at the dispatcher, because requests travel for different lengths of time and can bunch up on arrival. So a site has that many places. A request takes one when its address is lent, and gives it back a second after its answer has come back. Starts are spread evenly as well. The backing off that `main` already does when a site slows down or says to wait stays, so a site that cannot take that pace is slowed down for. The first form of the frontier sent one request at a time, a second apart, and was ten times slower than `main` on one big site for that reason alone. On `main` every fetching peer keeps its own gap, so the load on a site grows with the number of peers.
 - **A link to another site is handed over with one credit from the want’s budget, and goes one step.** Budget is taken off before it is handed over, so it is never spent twice.
-- **A peer lends addresses for a site only if it has been that site’s keeper, by its own board, for the whole of the last two minutes.** Two minutes is how long an address is lent, so anything the last keeper lent out has come back or run out by then. A keeper that stays keeper is not delayed when other peers join or leave. A peer that has just started waits two minutes before lending for any site.
+- **A peer lends addresses for a site only if it has been that site’s dispatcher, by its own board, for the whole of the last two minutes.** Two minutes is how long an address is lent, so anything the last dispatcher lent out has come back or run out by then. A dispatcher that stays dispatcher is not delayed when other peers join or leave. A peer that has just started waits two minutes before lending for any site.
 
 - **A peer has at most four connection attempts outstanding, and at most one to any one peer.** The rest wait in turn, and waiting does not use up a deadline. Without this, asking for 1,000 sites at once swamped the asking peer’s own connections. A want that cannot be registered is reported when that happens.
 
-Left for later: freshness, a standby that follows the keeper’s queue, a log of wants, a pace for each host inside a site, and robots rules. `main` does not read robots rules today, so the first build is run against test sites only.
+Left for later: freshness, a standby that follows the dispatcher’s queue, a log of wants, a pace for each host inside a site, and robots rules. `main` does not read robots rules today, so the first build is run against test sites only.
 
 ### What this replaces
 
@@ -927,10 +927,10 @@ Left for later: freshness, a standby that follows the keeper’s queue, a log of
 ### What this costs
 
 - **A limit across sites is approximate.** Each site’s part is given a share of a want’s budget.
-- **Keepers of popular sites get the most work.**
+- **Dispatchers of popular sites get the most work.**
 - **A want that goes deep across sites can queue a lot** before its budget ends.
 - **Once a want is done, nothing says who asked for a fetch.**
-- **A site’s pace can be exceeded for a few seconds.** While boards differ, two peers can both believe they are a site’s keeper, and the site then sees up to twice its pace. Fetchers take addresses only from the keeper their own board names, holders accept one writer, and a new keeper starts with a pause. Together those keep it short. Nothing makes it impossible.
+- **A site’s pace can be exceeded for a few seconds.** While boards differ, two peers can both believe they are a site’s dispatcher, and the site then sees up to twice its pace. Fetchers take addresses only from the dispatcher their own board names, holders accept one writer, and a new dispatcher starts with a pause. Together those keep it short. Nothing makes it impossible.
 
 ### Still to decide
 
