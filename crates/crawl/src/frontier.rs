@@ -14,6 +14,7 @@ pub struct Want {
     frontier: Arc<Frontier>,
     id: i64,
     left: u64,
+    front: Option<Url>,
     pub capped: bool,
 }
 
@@ -26,6 +27,7 @@ pub struct Address {
     pub url: Url,
     pub linked: Url,
     pub follows: Option<[u8; 32]>,
+    pub keep: bool,
     pub previous: Option<ResultPage>,
 }
 
@@ -34,7 +36,7 @@ impl Frontier {
         let db = Connection::open("")?;
         db.execute_batch("PRAGMA cache_size=-2048;
             CREATE TABLE pages(address TEXT PRIMARY KEY, linked TEXT NOT NULL, follows BLOB, result BLOB);
-            CREATE TABLE interests(want INTEGER, address TEXT, done INTEGER DEFAULT 0, UNIQUE(want,address));
+            CREATE TABLE interests(want INTEGER, address TEXT, keep INTEGER, done INTEGER DEFAULT 0, UNIQUE(want,address));
             CREATE INDEX ready ON interests(want,done);
             CREATE INDEX wanted ON interests(address);")?;
         Ok(Arc::new(Self {
@@ -43,7 +45,16 @@ impl Frontier {
         }))
     }
 
-    pub fn register(self: &Arc<Self>, request: &CrawlRequest) -> Result<Want> {
+    pub fn needs_capture(&self, url: &Url) -> Result<bool> {
+        Ok(self
+            .db
+            .lock()
+            .unwrap()
+            .prepare("SELECT 1 FROM interests WHERE address=? AND keep AND done=0")?
+            .exists([url.as_str()])?)
+    }
+
+    pub fn register(self: &Arc<Self>, request: &CrawlRequest, is_start: bool) -> Result<Want> {
         ensure!((1..=CEILING).contains(&request.limit), "invalid want limit");
         let mut db = self.db.lock().unwrap();
         let id = db.query_row("SELECT coalesce(max(want),0)+1 FROM interests", [], |row| {
@@ -53,27 +64,36 @@ impl Frontier {
             .from
             .clone()
             .unwrap_or_else(|| request.pattern.start());
+        let keep = request.pattern.matches(&normal_form(&start));
+        ensure!(is_start || keep, "handed link outside the pattern");
         let tx = db.transaction()?;
-        add(&tx, id, &start, None)?;
+        add(&tx, id, &start, None, keep)?;
         tx.commit()?;
         Ok(Want {
             frontier: self.clone(),
             id,
-            left: request.limit - 1,
+            left: request.limit - u64::from(keep),
+            front: (is_start && request.pattern.has_wildcard()).then_some(start),
             capped: false,
         })
     }
 }
 
-fn add(db: &Connection, id: i64, linked: &Url, follows: Option<[u8; 32]>) -> Result<bool> {
+fn add(
+    db: &Connection,
+    id: i64,
+    linked: &Url,
+    follows: Option<[u8; 32]>,
+    keep: bool,
+) -> Result<bool> {
     let url = normal_form(linked);
     db.execute(
         "INSERT OR IGNORE INTO pages(address,linked,follows) VALUES (?,?,?)",
         params![url.as_str(), linked.as_str(), follows],
     )?;
     Ok(db.execute(
-        "INSERT OR IGNORE INTO interests(want,address) VALUES (?,?)",
-        params![id, url.as_str()],
+        "INSERT OR IGNORE INTO interests(want,address,keep) VALUES (?,?,?)",
+        params![id, url.as_str(), keep],
     )? == 1)
 }
 
@@ -94,7 +114,7 @@ impl Want {
         let db = self.frontier.db.lock().unwrap();
         let row = db
             .query_row(
-                "SELECT address,linked,follows,result FROM interests JOIN pages USING(address)
+                "SELECT address,linked,follows,result,keep FROM interests JOIN pages USING(address)
             WHERE want=? AND done=0 AND NOT EXISTS (
                 SELECT 1 FROM interests busy WHERE busy.address=pages.address AND busy.done IS NULL
             ) ORDER BY interests.rowid LIMIT 1",
@@ -105,11 +125,12 @@ impl Want {
                         row.get::<_, String>(1)?,
                         row.get(2)?,
                         row.get::<_, Option<Vec<u8>>>(3)?,
+                        row.get::<_, bool>(4)?,
                     ))
                 },
             )
             .optional()?;
-        row.map(|(url, linked, follows, result)| {
+        row.map(|(url, linked, follows, result, keep)| {
             db.execute(
                 "UPDATE interests SET done=NULL WHERE want=? AND address=?",
                 params![self.id, url],
@@ -118,7 +139,12 @@ impl Want {
                 url: url.parse()?,
                 linked: linked.parse()?,
                 follows,
-                previous: result.as_deref().map(ResultPage::decode).transpose()?,
+                keep,
+                previous: result
+                    .as_deref()
+                    .map(ResultPage::decode)
+                    .transpose()?
+                    .filter(|page| !keep || page.capture.id.is_some()),
             })
         })
         .transpose()
@@ -135,19 +161,21 @@ impl Want {
             )? == 1
         );
         tx.execute(
-            "UPDATE pages SET result=? WHERE address=? AND result IS NULL",
+            "UPDATE pages SET result=? WHERE address=?",
             params![page.encode()?, url.as_str()],
         )?;
         self.capped |= page.capture.truncated;
         let site = owc_fetcher::site(url);
         let mut handoffs = Vec::new();
         let mut known = tx.prepare("SELECT 1 FROM interests WHERE want=? AND address IN (?,?)")?;
-        page.candidates(|linked, jump| {
-            if self.left == 0 && self.capped {
+        let front = self.front.take();
+        let mut consider = |linked: Url, jump: bool, front: bool| -> Result<()> {
+            if !front && self.left == 0 && self.capped {
                 return Ok(());
             }
             let address = normal_form(&linked);
-            if !request.pattern.matches(&address) {
+            let keep = request.pattern.matches(&address);
+            if !keep && !front {
                 return Ok(());
             }
             let mut other = address.clone();
@@ -161,23 +189,36 @@ impl Want {
             if known.exists(params![self.id, address.as_str(), other.as_str()])? {
                 return Ok(());
             }
-            if self.left == 0 {
+            if keep && self.left == 0 {
                 self.capped = true;
                 return Ok(());
             }
-            let follows = if jump { page.capture.id } else { None };
+            let follows = if jump && request.pattern.matches(url) {
+                page.capture.id
+            } else {
+                None
+            };
             if owc_fetcher::site(&address) == site {
-                ensure!(add(&tx, self.id, &linked, follows)?);
+                ensure!(add(&tx, self.id, &linked, follows, keep)?);
             } else {
                 tx.execute(
-                    "INSERT INTO interests(want,address,done) VALUES (?,?,1)",
+                    "INSERT INTO interests(want,address,keep,done) VALUES (?,?,1,1)",
                     params![self.id, address.as_str()],
                 )?;
                 handoffs.push(Handoff { linked, follows });
             }
-            self.left -= 1;
+            self.left -= u64::from(keep);
             Ok(())
-        })?;
+        };
+        if let Some(mut front) = front
+            && page.capture.flag.is_some()
+        {
+            front.set_path("/");
+            front.set_query(None);
+            front.set_fragment(None);
+            consider(front, false, true)?;
+        }
+        page.candidates(|linked, jump| consider(linked, jump, false))?;
         drop(known);
         tx.commit()?;
         self.frontier.changed.send_replace(());
@@ -214,8 +255,8 @@ mod tests {
             from: None,
             limit: 2,
         };
-        let mut first = frontier.register(&request)?;
-        let mut other = frontier.register(&request)?;
+        let mut first = frontier.register(&request, true)?;
+        let mut other = frontier.register(&request, true)?;
         let start = first.next_address()?.unwrap().url;
         assert!(other.next_address()?.is_none());
         assert!(other.waiting()?);
@@ -233,7 +274,7 @@ mod tests {
         drop(other);
         assert!(
             frontier
-                .register(&request)?
+                .register(&request, true)?
                 .next_address()?
                 .unwrap()
                 .previous
@@ -258,6 +299,31 @@ mod tests {
     }
 
     #[test]
+    fn a_want_to_keep_the_start_cannot_reuse_a_result_with_only_links() -> Result<()> {
+        let frontier = Frontier::open()?;
+        let request = CrawlRequest {
+            pattern: Pattern::parse("example.com/item*")?,
+            from: Some("https://example.com/".parse()?),
+            limit: 1,
+        };
+        let mut discovery = frontier.register(&request, true)?;
+        let start = discovery.next_address()?.unwrap();
+        assert!(!start.keep);
+        let mut capture = report(start.url);
+        capture.id = None;
+        let page = ResultPage::new(capture, &request.pattern, std::iter::empty())?;
+        discovery.accept(&request, &page)?;
+        let matching = CrawlRequest {
+            pattern: Pattern::parse("example.com/*")?,
+            ..request
+        };
+        let other = frontier.register(&matching, true)?;
+        assert!(frontier.needs_capture(&page.capture.address)?);
+        assert!(other.next_address()?.unwrap().previous.is_none());
+        Ok(())
+    }
+
+    #[test]
     fn a_duplicate_handoff_leaves_one_place_for_a_local_link_but_not_two() -> Result<()> {
         let frontier = Frontier::open()?;
         let request = CrawlRequest {
@@ -265,7 +331,7 @@ mod tests {
             from: Some("http://a.test/".parse()?),
             limit: 3,
         };
-        let mut want = frontier.register(&request)?;
+        let mut want = frontier.register(&request, true)?;
         let page = ResultPage::new(
             report(want.next_address()?.unwrap().url),
             &request.pattern,

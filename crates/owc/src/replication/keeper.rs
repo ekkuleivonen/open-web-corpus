@@ -10,7 +10,7 @@ use iroh::{
 };
 use owc_crawl::{
     CrawlRequest, Ending, Pattern, Report,
-    frontier::Address,
+    frontier::{Address, Frontier},
     work::{Archive, CaptureReport, Job, MAX_REPORT, ResultPage, SILENCE},
 };
 use owc_fetcher::{rate::Outcome, site};
@@ -180,7 +180,7 @@ impl Replication {
         let own = self.endpoint.id();
         ensure!(keep.keeper(&name)? == own, "not the keeper of {name}");
         let frontier = keep.frontier(&name)?;
-        let mut want = frontier.register(request)?;
+        let mut want = frontier.register(request, matches!(hop, Hop::Start))?;
         let mut captured = 0;
         let mut changes = want.changes();
         let mut pending = FuturesUnordered::new();
@@ -191,7 +191,7 @@ impl Replication {
                 let Some(address) = want.next_address()? else {
                     break;
                 };
-                pending.push(self.collect_address(&name, address, hop));
+                pending.push(self.collect_address(&name, &frontier, address, hop));
             }
             let Some(page) = pending.next().await else {
                 if !want.waiting()? {
@@ -202,8 +202,10 @@ impl Replication {
             };
             let page = page?;
             links.extend(want.accept(request, &page)?);
-            captured += 1;
-            progress.page(page.capture).await?;
+            if request.pattern.matches(&page.capture.address) {
+                captured += 1;
+                progress.page(page.capture).await?;
+            }
             if !pending.is_empty() {
                 continue;
             }
@@ -233,7 +235,13 @@ impl Replication {
         })
     }
 
-    async fn collect_address(&self, name: &str, address: Address, hop: Hop) -> Result<ResultPage> {
+    async fn collect_address(
+        &self,
+        name: &str,
+        frontier: &Frontier,
+        address: Address,
+        hop: Hop,
+    ) -> Result<ResultPage> {
         if let Some(page) = address.previous {
             return Ok(page);
         }
@@ -253,6 +261,11 @@ impl Replication {
             pattern: String::new(),
         };
         let (mut page, signed, _) = self.visit(job).await?;
+        if !address.keep && !frontier.needs_capture(&page.capture.address)? {
+            page.capture.id = None;
+            page.capture.archive = Archive::NotKept;
+            return Ok(page);
+        }
         let bytes = SignedCapture::space_for(signed.encoded().len(), signed.body().len())?;
         keep.write(self, &signed, bytes).await?;
         page.capture.archive = Archive::Confirmed(own);
