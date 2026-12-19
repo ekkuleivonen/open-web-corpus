@@ -1036,7 +1036,7 @@ Everyone learns which sites a fleet contributes to. Nobody outside a fleet learn
 - **A page is due again when its newest capture is as old as the page freshness target.** It is not fetched again before then.
 - **The dispatcher fetches what is due, oldest first, at the site’s pace.** There are no runs, so nothing has to finish and nothing waits in between.
 - **It is a target and not a promise.** How fresh a site really is depends on how many pages it has and on its pace. A site shows both figures: the target and the age of its oldest page.
-- **The target is a network setting, the same for every site.** Seven days is a starting figure. A target for each site would need someone to decide it for each site.
+- **The target is a network setting, the same for every site.** Its default is seven days. A target for each site would need someone to decide it for each site.
 - **What is due is a question over the captures a site’s holders keep.** No list of it is kept.
 
 ### An address that is not found
@@ -1067,7 +1067,6 @@ With a target of 7 days, a remembered address waits like this:
 
 ### Still to decide
 
-- The default target, and whether doubling is the right way for the wait to grow.
 - How a page that has not changed is kept, so that the same bytes are not stored again.
 - What stops a site that never ends, such as a calendar, from crowding out its older pages.
 - Whether the target later varies by page: sooner for a page that changed last time, later for one that did not.
