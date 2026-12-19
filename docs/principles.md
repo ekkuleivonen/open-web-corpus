@@ -9,7 +9,7 @@ Three principles come before everything else. The maintainer set them on 19 Dece
 - Where data is kept and where it is looked for come from the ranking and nothing else.
 - Code outside the ranking does not pick, drop or reorder the peers it names, and keeps no list of its own that does.
 - A rule the ranking cannot work out from the board is not used.
-- This is about data that is kept. A fetcher keeps nothing, so who fetches is a separate question for the ranking.
+- This is about data that is kept. A fetcher keeps nothing, so picking a fetcher is not placement. Fetching gets a ranking of its own.
 
 ## 2. A failure falls back onto the next in the ranking
 
@@ -25,7 +25,7 @@ Three principles come before everything else. The maintainer set them on 19 Dece
 
 - Each holder passes the data on to the next holder the ranking names, and counts its own copy as durable once that holder has saved it. The same rule holds at every rank.
 - It covers all kept data: captures, a saved want and its end note.
-- Until then data can be given up and fetched again, as happens to the last few captures of a file whose writer stops.
-- A reader or a writer that gets no answer from one rank goes one step down the ranking, and finds there everything the rank above counted as durable.
+- Until then a capture can be given up and fetched again, as happens to the last few captures of a file whose writer stops. A want or an end note that only one holder has saved is not durable yet either, and the program says how many holders have it.
+- A reader or a writer that gets no answer from one rank goes one step down the ranking, and another if it has to. Following the ranking down one at a time, it is very likely to get a hit in the end.
 
 The rest of what the design holds to is at the top of the [ranking design](design/ranking.md#what-we-hold-to).

@@ -36,7 +36,7 @@ These were settled with the maintainer. Nothing that goes against one of them is
 
 ## Where the program does not follow the ranking yet
 
-**Found on 19 December 2026 by reading the code. Each is a fault to remove, not an example to follow.** Sections 7, 8, 9, 10, 12, 14 and 16 still describe these as they work today. Sections 7 and 16 say a crawl has to be asked for again when its dispatcher changes, which the row on a writer that stops replaces. So do the guides for people: [running a peer](../running-a-peer.md), [getting started](../getting-started.md), the [schema](../schema.md) and the [overview](../overview.md).
+**Found on 19 December 2026 by reading the code. Each is a fault to remove, not an example to follow.** Sections 7, 8, 9, 10, 12, 14 and 16 still describe these as they work today. Sections 7 and 16 say a crawl has to be asked for again when its dispatcher changes, which the row on a writer that stops replaces. Sections 7, 9, 15 and 16 have holders follow the dispatcher directly. The third [principle](../principles.md) replaces that with a chain, where each holder passes the data to the next, and it settles what section 15 leaves open about who passes a capture on and when it counts as kept. So do the guides for people: [running a peer](../running-a-peer.md), [getting started](../getting-started.md), the [schema](../schema.md) and the [overview](../overview.md).
 
 | Where | What the program does | What the maintainer has said |
 |---|---|---|
@@ -62,7 +62,7 @@ Two plans further down rest on a fact that is not on the board. The first [princ
 
 Two things look like departures and are not:
 
-- **Who fetches.** The dispatcher lends each address to a direct neighbour picked at random. A fetcher keeps nothing, so this is not placement. Section 15 gives fetching a ranking of its own.
+- **Who fetches.** The dispatcher lends each address to a direct neighbour picked at random. A fetcher keeps nothing, so this is not placement and goes against no principle. It is still to change: section 15 gives fetching a ranking of its own, and until that is built the choice is random.
 - **A peer that is no longer a holder keeps a site’s files until every current holder has confirmed it has them.** That is a move that has not finished.
 
 ## 1. Facts a peer could announce
@@ -1045,7 +1045,7 @@ Every peer learns that a site exists and how many peers contribute to it. Nobody
 
 ### What this changes elsewhere
 
-- **"What we hold to".** An owner also picks sites, where today an owner sets only what the peer offers. "A capture is not lost" is then only as strong as a site’s contributors: a site that one fleet contributes to can be lost with that fleet.
+- **"What we hold to".** An owner also picks sites, where today an owner sets only what the peer offers. The third [principle](../principles.md), on when data is durable, is then only as strong as a site’s contributors: a site that one fleet contributes to can be lost with that fleet.
 - **Sections 5 and 6.** The ranking for a site runs over its contributors, not over every peer on the board.
 - **Section 8.** A question that names no site goes to the holders of the sites the asker contributes to and to its own fleet, not to every peer on the board.
 - **Section 10.** "Never knowingly down to one copy" cannot hold for a site with one contributor.
