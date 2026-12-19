@@ -292,7 +292,10 @@ impl Replication {
         while !remaining.is_empty() {
             let mut candidates = BTreeMap::<_, Vec<_>>::new();
             remaining.retain(|site, holders| {
-                if let Some(id) = holders.find(|id| !report.unavailable.contains(id)) {
+                let declined = report.declined.get(site);
+                if let Some(id) = holders.find(|id| {
+                    !report.unavailable.contains(id) && !declined.is_some_and(|ids| ids.contains(id))
+                }) {
                     candidates.entry(id).or_default().push(site.clone());
                     true
                 } else {
@@ -315,6 +318,11 @@ impl Replication {
                     );
                     remaining.remove(&site);
                     assigned.entry(id).or_default().insert(site);
+                }
+                for site in names {
+                    if remaining.contains_key(&site) {
+                        report.declined.entry(site).or_default().insert(id);
+                    }
                 }
             }
         }

@@ -324,12 +324,12 @@ async fn wide_question_skips_a_missing_site_then_ranks_again_after_a_peer_stops(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_named_question_restarts_without_a_lost_worker() -> Result<()> {
+async fn a_named_question_does_not_ask_again_after_a_refusal_and_a_disconnect() -> Result<()> {
     let [a, b, reader] = holders(&Network::new(None).unwrap(), &MemoryLookup::new()).await;
-    let _stores = [indexed(&a).await?, indexed(&b).await?];
+    let _stores = [a.attach()?, indexed(&b).await?, indexed(&reader).await?];
     let mut run = start(&reader, COUNT_SITE).await?;
-    assert_eq!(run.workers(), [a.id()]);
-    a.router.shutdown().await?;
+    assert_eq!(run.workers(), [b.id()]);
+    b.router.shutdown().await?;
     let error = run.next_rows().await.unwrap_err();
     let run = run
         .restart(
@@ -341,7 +341,16 @@ async fn a_named_question_restarts_without_a_lost_worker() -> Result<()> {
         )
         .await
         .map_err(anyhow::Error::msg)?;
-    assert_eq!(run.workers(), [b.id()]);
+    let asked: Vec<_> = reader
+        .service
+        .traffic
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(id, _)| *id)
+        .collect();
+    assert_eq!(asked, [a.id(), b.id()]);
+    assert!(run.status.to_string().contains(&reader.id().to_string()));
     assert_eq!(collect(run).await?.0, vec![vec![Value::Integer(1)]]);
     Ok(())
 }
