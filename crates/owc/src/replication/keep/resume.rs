@@ -6,7 +6,9 @@ use owc_store::{Part, SavedWant};
 pub(in crate::replication) enum Dispatch {
     #[default]
     Ranked,
-    Rebuilding,
+    Rebuilding {
+        alongside: bool,
+    },
     Active,
     Failed,
 }
@@ -14,7 +16,7 @@ pub(in crate::replication) enum Dispatch {
 impl Dispatch {
     pub(super) fn allows(self, ranks: &[EndpointId], own: EndpointId) -> bool {
         match self {
-            Self::Ranked => ranks.first() == Some(&own),
+            Self::Ranked | Self::Rebuilding { alongside: true } => ranks.first() == Some(&own),
             Self::Active => ranks.contains(&own),
             _ => false,
         }
@@ -134,14 +136,18 @@ impl Replication {
     fn claim(&self, site: &str) -> bool {
         let mut pieces = self.keep.pieces.lock().unwrap();
         let piece = pieces.entry(site.into()).or_default();
-        if *piece.dispatch.borrow() == Dispatch::Failed {
-            return false;
-        }
-        if piece.frontier.strong_count() == 0 && *piece.dispatch.borrow() != Dispatch::Rebuilding {
-            piece.dispatch.send_replace(Dispatch::Rebuilding);
+        if piece.dispatch.send_if_modified(|role| {
+            if *role != Dispatch::Ranked {
+                return false;
+            }
+            *role = Dispatch::Rebuilding {
+                alongside: piece.frontier.strong_count() != 0,
+            };
+            true
+        }) {
             self.keep.announcements.schedule(site, Action::Take);
         }
-        true
+        *piece.dispatch.borrow() != Dispatch::Failed
     }
 
     async fn recover_site(&self, site: &str, action: Action) -> Result<()> {
@@ -219,6 +225,7 @@ impl Replication {
         let view = self.keep.view.subscribe();
         let announcements = self.keep.announcements.clone();
         let frontier = self.keep.frontier(site)?;
+        let submitted = self.keep.submitted(site);
         let work = blocking(move || {
             let part = Part::whole_site(&name);
             {
@@ -242,11 +249,10 @@ impl Replication {
                     }
                     read.check()?;
                     let tables = read.ready_files(&guard, std::time::Instant::now())?;
-                    Ok(Some((
-                        unfinished(s, &name)?,
-                        s.part_snapshot(&part)?,
-                        tables,
-                    )))
+                    let mut wants = unfinished(s, &name)?;
+                    let running = submitted.lock().unwrap();
+                    wants.retain(|w| !running.contains(&(w.name.clone(), w.began)));
+                    Ok(Some((wants, s.part_snapshot(&part)?, tables)))
                 })
             })?;
             frontier.rebuild(wants, snapshot, &tables)
@@ -254,7 +260,13 @@ impl Replication {
         .await??;
         let dispatch = self.keep.dispatch(site);
         ensure!(self.keep.holders(site).contains(&own));
-        dispatch.send_replace(Dispatch::Active);
+        ensure!(dispatch.send_if_modified(|role| {
+            if !matches!(role, Dispatch::Rebuilding { .. }) {
+                return false;
+            }
+            *role = Dispatch::Active;
+            true
+        }));
         self.resume_wants(work).await?;
         dispatch.send_if_modified(|role| {
             if *role != Dispatch::Active {

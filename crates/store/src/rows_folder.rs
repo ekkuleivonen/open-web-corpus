@@ -433,23 +433,43 @@ pub(crate) fn ids_of(batch: &RecordBatch) -> io::Result<&StringArray> {
 }
 
 impl crate::PartFiles {
-    pub fn each_link(&self, mut take: impl FnMut(&str, &str) -> io::Result<()>) -> io::Result<()> {
-        for file in self
-            .ranges
-            .iter()
-            .flatten()
-            .filter(|f| f.table == RowsTable::Links)
-        {
-            for batch in read_rows_batches(file, Some(&[0, 4]), 4096)? {
+    pub fn each_meta(&self, mut take: impl FnMut(&str, i64) -> io::Result<()>) -> io::Result<()> {
+        self.each_node(RowsTable::Dom, 7, |capture, node, name| {
+            if name == "meta" {
+                take(capture, node)?;
+            }
+            Ok(())
+        })
+    }
+
+    pub fn each_link(&self, take: impl FnMut(&str, i64, &str) -> io::Result<()>) -> io::Result<()> {
+        self.each_node(RowsTable::Links, 4, take)
+    }
+
+    fn each_node(
+        &self,
+        table: RowsTable,
+        column: usize,
+        mut take: impl FnMut(&str, i64, &str) -> io::Result<()>,
+    ) -> io::Result<()> {
+        for file in self.ranges.iter().flatten().filter(|f| f.table == table) {
+            for batch in read_rows_batches(file, Some(&[0, 1, column]), 4096)? {
                 let batch = batch?;
                 let ids = ids_of(&batch)?;
-                let urls = batch
+                let nodes = batch
                     .column(1)
                     .as_any()
+                    .downcast_ref::<Int64Array>()
+                    .ok_or_else(|| damage("malformed node indices".into()))?;
+                let values = batch
+                    .column(2)
+                    .as_any()
                     .downcast_ref::<StringArray>()
-                    .ok_or_else(|| damage("malformed link targets".into()))?;
+                    .ok_or_else(|| damage("malformed node names or link targets".into()))?;
                 for i in 0..batch.num_rows() {
-                    take(ids.value(i), urls.value(i))?;
+                    if values.is_valid(i) {
+                        take(ids.value(i), nodes.value(i), values.value(i))?;
+                    }
                 }
             }
         }

@@ -222,3 +222,154 @@ async fn a_matching_capture_spends_the_last_place_before_a_missing_start() -> Re
     };
     tokio::select! {_=a.service.run()=>unreachable!(),r=timeout(Duration::from_secs(10),check)=>r?}
 }
+
+#[tokio::test]
+async fn a_submission_before_the_startup_claim_does_not_hide_older_work() -> Result<()> {
+    submit_during_restart(true).await
+}
+
+#[tokio::test]
+async fn a_submission_while_active_outlives_the_rebuilt_want() -> Result<()> {
+    submit_during_restart(false).await
+}
+
+async fn submit_during_restart(before_claim: bool) -> Result<()> {
+    let mut net = Network::new(None).unwrap();
+    net.protection.site_requests_per_second = 1.try_into()?;
+    let lookup = MemoryLookup::new();
+    let server = TestServer::start().await;
+    let a = Peer::new(&net, &lookup).await;
+    let board = [a.id()];
+    let first = owc_store::SavedWant {
+        name: "first".into(),
+        pattern: server.pattern("resume.test/next"),
+        from: server.pattern("resume.test/next"),
+        limit: 1,
+        began: 10,
+    };
+    a.attach()?
+        .with_store(|s| s.save_want(&owc_store::WantRecord::Start(first)))?;
+    let a = with_board(a, &board, &net, &lookup).await?;
+    let (store, _rows) = enable(&a, &server)?;
+    let peer = &a.service;
+    let hold = peer
+        .live_bytes
+        .clone()
+        .acquire_many_owned(crate::replication::LIVE_BYTES as u32)
+        .await?;
+    if before_claim {
+        set_contribution(peer, SecretKey::generate().public(), 1);
+        assert!(peer.network_view().catching_up);
+    }
+    let check = async {
+        if !before_claim {
+            while server.log().await.is_empty() {
+                tokio::task::yield_now().await;
+            }
+        }
+        let second = request(&server, "second")?;
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        let release = async {
+            assert!(matches!(
+                rx.recv().await,
+                Some(owc_crawl::Update::Saved { .. })
+            ));
+            if before_claim {
+                let mut role = peer.keep.dispatch(SITE).subscribe();
+                *peer.neighbours.lock().unwrap() = Default::default();
+                peer.board_matched.notify_waiters();
+                role.changed().await.unwrap();
+            }
+            drop(hold);
+        };
+        let (report, ()) = tokio::join!(peer.register(&second, tx), release);
+        assert_eq!(report?.captured, 2);
+        finished(&store, 2).await?;
+        Ok(())
+    };
+    tokio::select! {_=peer.run()=>unreachable!(),r=timeout(Duration::from_secs(10),check)=>r?}
+}
+
+struct HttpsPage(Logs);
+
+impl crate::replication::crawl::Helper for HttpsPage {
+    fn logs(&self) -> &Logs {
+        &self.0
+    }
+    fn fetch_timeout(&self) -> Duration {
+        Duration::from_secs(5)
+    }
+    fn ready(&self, _: &str) -> bool {
+        true
+    }
+    fn borrow<'a>(
+        &'a self,
+        store: &'a CrawlStore,
+        job: owc_crawl::work::Job,
+        _: owc_fetcher::fetch::CaptureClock,
+    ) -> owc_crawl::archival::Pending<'a, Result<crate::replication::dispatcher::Visit>> {
+        Box::pin(async move {
+            assert_eq!(job.address.as_str(), "https://example.test/");
+            let mut record = CaptureRecord::new(job.address.as_str(), 12, "");
+            record.follows = job.follows.map(Into::into);
+            record.http_status = Some(200);
+            let signed = store.with_store(|s| s.prepare(record, None, None))?;
+            let mut bytes = serde_json::to_vec(&serde_json::json!({
+                "crawl":"", "attempt":1, "address":job.address, "observed_at_millis":0,
+                "status":200, "id":signed.id(), "archive":"NotKept", "count":0
+            }))?;
+            bytes.push(b'\n');
+            Ok((
+                owc_crawl::work::ResultPage::decode(&bytes)?,
+                signed,
+                owc_fetcher::rate::Outcome::Answered(Duration::ZERO),
+            ))
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_restart_follows_an_html_refresh_to_https() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let board = [a.id()];
+    let site = "example.test";
+    let start = "http://example.test/";
+    let store = a.attach()?;
+    let saved = owc_store::SavedWant {
+        name: "first".into(),
+        pattern: format!("{start}*"),
+        from: start.into(),
+        limit: 2,
+        began: 10,
+    };
+    store.with_store(|s| s.save_want(&owc_store::WantRecord::Start(saved)))?;
+    let mut record = CaptureRecord::new(start, 11, "");
+    record.http_status = Some(200);
+    record.format = Some("html".into());
+    let body = br#"<meta http-equiv="refresh" content="0;url=https://example.test/">"#;
+    let page = store.with_store(|s| s.prepare(record, Some(body), Some(body)))?;
+    let id = page.id();
+    store.with_store(|s| s.archive_group(&[page]))?;
+    drop(store);
+    let a = with_board(a, &board, &net, &lookup).await?;
+    assert!(
+        a.service
+            .helper
+            .set(Box::new(HttpsPage(Default::default())))
+            .is_ok()
+    );
+    let (store, _rows) = writer(&a.service, None)?;
+    let check = async {
+        while store.with_store(|s| s.wants(site))?[0].1.is_none() {
+            tokio::task::yield_now().await;
+        }
+        let pages = store.with_store(|s| s.records(&Part::whole_site(site)))?;
+        assert_eq!(pages.len(), 2);
+        assert_eq!(pages[1].record.url, "https://example.test/");
+        assert_eq!(pages[1].record.follows, Some(id.into()));
+        Ok(())
+    };
+    tokio::select! {_=a.service.run()=>unreachable!(),r=timeout(Duration::from_secs(10),check)=>r?}
+}

@@ -378,9 +378,16 @@ impl Replication {
             self.end_want(saved, &report).await?;
             Ok(report)
         };
+        let stopped = async {
+            while role.changed().await.is_ok() {
+                if self.keep.may_write(&site, self.endpoint.id()).is_err() {
+                    break;
+                }
+            }
+        };
         tokio::select! {
             biased;
-            _=role.changed()=>anyhow::bail!("dispatcher stopped for {site}"),
+            _=stopped=>anyhow::bail!("dispatcher stopped for {site}"),
             result=run=>result.inspect_err(|_|self.keep.failed(&site)),
         }
     }

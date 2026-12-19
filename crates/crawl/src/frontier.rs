@@ -297,13 +297,14 @@ impl Frontier {
                 links: Vec::new(),
             });
         }
-        let Some(snapshot) = snapshot else {
+        let Some(snapshot) = snapshot.filter(|_| !work.is_empty()) else {
             return Ok(work);
         };
         let mut db = self.db.lock().unwrap();
         let tx = db.transaction()?;
         tx.execute_batch(
             "CREATE TEMP TABLE kept(capture TEXT,want INTEGER,PRIMARY KEY(capture,want));
+            CREATE TEMP TABLE meta(capture TEXT,node INTEGER,PRIMARY KEY(capture,node));
             CREATE TEMP TABLE candidates(want INTEGER, address TEXT, source BLOB);
             CREATE INDEX next ON candidates(want);",
         )?;
@@ -360,12 +361,20 @@ impl Frontier {
             Ok(())
         })?;
         {
+            let mut meta = tx.prepare("INSERT OR IGNORE INTO meta VALUES(?,?)")?;
+            tables.each_meta(|capture, node| {
+                meta.execute(params![capture, node])
+                    .map_err(std::io::Error::other)?;
+                Ok(())
+            })?;
             let mut insert = tx.prepare(
-                "INSERT INTO candidates(want,address) SELECT want,? FROM kept WHERE capture=?",
+                "INSERT INTO candidates(want,address,source)
+                 SELECT want,?,unhex(meta.capture) FROM kept
+                 LEFT JOIN meta ON meta.capture=kept.capture AND meta.node=? WHERE kept.capture=?",
             )?;
-            tables.each_link(|capture, target| {
+            tables.each_link(|capture, node, target| {
                 insert
-                    .execute(params![target, capture])
+                    .execute(params![target, node, capture])
                     .map_err(std::io::Error::other)?;
                 Ok(())
             })?;
@@ -401,7 +410,7 @@ impl Frontier {
                 Ok(())
             })?;
         }
-        tx.execute_batch("DROP TABLE kept; DROP TABLE candidates;")?;
+        tx.execute_batch("DROP TABLE kept; DROP TABLE meta; DROP TABLE candidates;")?;
         tx.commit()?;
         drop(db);
         Ok(work)

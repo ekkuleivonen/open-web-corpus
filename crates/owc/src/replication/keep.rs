@@ -62,8 +62,11 @@ fn the_same_board_in_any_order_names_the_same_holders_in_order() {
     assert_eq!(first.len(), 3);
 }
 
+type Submissions = Arc<Mutex<BTreeSet<(String, i64)>>>;
+
 #[derive(Default)]
 struct Piece {
+    submitted: Submissions,
     dispatch: watch::Sender<Dispatch>,
     receipts: watch::Sender<BTreeMap<EndpointId, ArchiveFile>>,
     pace: Option<Arc<owc_fetcher::rate::FrontierPace>>,
@@ -274,11 +277,8 @@ impl Keep {
     }
 
     pub(super) fn may_write(&self, site: &str, dispatcher: EndpointId) -> io::Result<()> {
-        if !self
-            .dispatch(site)
-            .borrow()
-            .allows(&self.holders(site), dispatcher)
-        {
+        let ranks = self.holders(site);
+        if !self.dispatch(site).borrow().allows(&ranks, dispatcher) {
             return Err(io::Error::other(format!("dispatcher changed for {site}")));
         }
         Ok(())
@@ -345,6 +345,16 @@ impl Keep {
         })
     }
 
+    fn submitted(&self, site: &str) -> Submissions {
+        self.pieces
+            .lock()
+            .unwrap()
+            .entry(site.into())
+            .or_default()
+            .submitted
+            .clone()
+    }
+
     pub(super) async fn save_record(
         &self,
         peer: &Replication,
@@ -356,6 +366,7 @@ impl Keep {
         let view = self.view.subscribe();
         let own = peer.endpoint.id();
         let site = saved.site()?;
+        let submitted = self.submitted(&site);
         let dispatch = self.dispatch(&site);
         blocking(move || {
             let board = view.borrow();
@@ -377,6 +388,11 @@ impl Keep {
                     store.seal_site(&site)?;
                 }
                 let file = store.save_want(&saved)?;
+                let mut submitted = submitted.lock().unwrap();
+                match saved {
+                    owc_store::WantRecord::Start(want) => submitted.insert((want.name, want.began)),
+                    owc_store::WantRecord::End(note) => submitted.remove(&(note.name, note.began)),
+                };
                 space.commit(bytes);
                 Ok(Some(file))
             })
