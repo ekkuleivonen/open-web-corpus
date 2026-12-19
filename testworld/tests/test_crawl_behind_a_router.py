@@ -34,19 +34,23 @@ class InviteBehindARouter(WorldTest):
         self.world.owc("open-1", "peer", "start")
         self.assertEqual(self.wait_for_contributions(85), before)
 
-    def test_one_crawl_fetches_pages_from_both_sides_of_the_router(self):
+    def test_the_dispatcher_lends_addresses_across_the_home_router(self):
         self.world.owc("open-1", "network", "create", "--yes")
         ticket = self.world.owc("open-1", "network", "invite").strip()
         self.world.join("laptop-1", ticket)
-        self.wait_for_contributions(30)
+        _, laptop, open_peer = self.wait_for_contributions(30)
+        board = self.board(self.world.peers)
+        dispatcher, borrower = self.ranking("laptop-1", board, ["big.test"])["big.test"]
+        addresses = {laptop: self.world.router_outside, open_peer: self.world.peer_address("open-1")}
         printed = self.world.owc("laptop-1", "crawl", "http://big.test/*", "--limit", "5")
         captured = self.world.captured(printed)
         self.assertEqual(len(captured), 5, printed)
         self.assertLessEqual(captured, self.world.expected("http://big.test/*"))
         requests = self.world.requests()
         self.assertEqual(len(requests), 5)
-        self.assertEqual({request["client"].rsplit(":", 1)[0] for request in requests},
-                         {self.world.router_outside, self.world.peer_address("open-1")})
+        seen_from = {request["client"].rsplit(":", 1)[0] for request in requests}
+        self.assertIn(addresses[borrower], seen_from)
+        self.assertLessEqual(seen_from, {addresses[dispatcher], addresses[borrower]})
 
     def wait_for_contributions(self, timeout):
         deadline = time.monotonic() + timeout
