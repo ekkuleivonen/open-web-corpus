@@ -77,6 +77,10 @@ impl<L: Lookup, C: AddressCheck> Fetcher<L, C> {
         }
     }
 
+    pub fn fetch_timeout(&self) -> Duration {
+        self.limits.connect + self.limits.response
+    }
+
     pub fn ready(&self, site: &str) -> bool {
         self.sites.ready(site)
     }

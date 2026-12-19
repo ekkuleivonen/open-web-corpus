@@ -1,6 +1,5 @@
 use std::collections::HashSet;
 use std::io::Write;
-use std::time::Duration;
 
 use anyhow::{Result, ensure};
 use flate2::{Compression, write::GzEncoder};
@@ -11,13 +10,12 @@ use url::Url;
 
 use crate::Pattern;
 
-pub const SILENCE: Duration = Duration::from_secs(120);
 pub const MAX_REPORT: usize = 1 << 20;
 pub const MAX_LINKS: usize = 8 << 20;
 const MAX_URL: usize = 64 << 10;
 const MAX_COUNT: usize = 100_000;
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Job {
     pub crawl: String,
     pub address: Url,

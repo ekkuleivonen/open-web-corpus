@@ -204,7 +204,7 @@ async fn a_queued_write_cannot_replace_the_new_dispatchers_file() -> Result<()> 
     let source = b.attach()?;
     let keep = &a.service.keep;
     let stale = prepare_capture(&copy, TERMS, 1);
-    let mut write = std::pin::pin!(keep.write(&a.service, &stale, 4096));
+    let mut write = std::pin::pin!(keep.write(&a.service, &stale));
     assert!(futures::poll!(&mut write).is_pending());
     keep.refresh(offers(&board));
     let current = prepare_capture(&source, TERMS, 2);
@@ -256,7 +256,7 @@ async fn a_switch_keeps_the_longer_copy_without_the_first_dispatcher() -> Result
     let page = prepare_capture(&short, TERMS, 3);
     expected.insert(page.id());
     let check = async {
-        kb.write(&b.service, &page, 4096).await?;
+        kb.write(&b.service, &page).await?;
         assert!(
             short
                 .with_store(|s| s.sealed_archives(SITE))?

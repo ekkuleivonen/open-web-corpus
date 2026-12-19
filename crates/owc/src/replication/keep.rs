@@ -1,6 +1,7 @@
 mod end;
 use super::{
     Replication, Reservation, Segment, Session,
+    dispatcher::Late,
     protocol::{Follow, FrontierRequest, HANDSHAKE, Place, TRANSFER, blocking},
     transfer::receive_blob,
 };
@@ -71,6 +72,8 @@ pub(super) struct Keep {
     pieces: Mutex<BTreeMap<String, Piece>>,
     sealed: mpsc::UnboundedSender<String>,
     seals: Mutex<Option<mpsc::UnboundedReceiver<String>>>,
+    pub(super) late: mpsc::Sender<Late>,
+    replies: Mutex<Option<mpsc::Receiver<Late>>>,
     send: mpsc::Sender<Pending>,
     receive: Mutex<Option<mpsc::Receiver<Pending>>>,
     changed: watch::Sender<()>,
@@ -78,6 +81,7 @@ pub(super) struct Keep {
 
 impl Keep {
     pub(super) fn new() -> Self {
+        let (late, replies) = mpsc::channel(super::routes::MAX_ROOTS);
         let (send, receive) = mpsc::channel(1024);
         let (sealed, seals) = mpsc::unbounded_channel();
         Self {
@@ -85,6 +89,8 @@ impl Keep {
             pieces: Mutex::default(),
             sealed,
             seals: Mutex::new(Some(seals)),
+            late,
+            replies: Mutex::new(Some(replies)),
             send,
             receive: Mutex::new(Some(receive)),
             changed: watch::Sender::new(()),
@@ -240,8 +246,8 @@ impl Keep {
         &self,
         peer: &Replication,
         capture: &SignedCapture,
-        bytes: u64,
     ) -> io::Result<bool> {
+        let bytes = SignedCapture::space_for(capture.encoded().len(), capture.body().len())?;
         let part = capture.part()?;
         let site = part.site.clone();
         self.may_write(&site, peer.endpoint.id())?;
@@ -450,8 +456,28 @@ impl Keep {
         }
     }
 
+    async fn late_replies(&self, peer: &Replication) {
+        let replies = self.replies.lock().unwrap().take().unwrap();
+        stream::unfold(replies, |mut rx| async move {
+            rx.recv().await.map(|reply| (reply, rx))
+        })
+        .for_each_concurrent(super::routes::CONTACTS, |reply| async move {
+            if let Ok(Some((_, signed, _))) = reply.await
+                && let Err(e) = self.write(peer, &signed).await
+            {
+                eprintln!("owc: keeping a late capture: {e}");
+            }
+        })
+        .await;
+    }
+
     pub(super) async fn run(&self, peer: &Replication) {
-        tokio::join!(self.groups(peer), self.events(peer), self.slow_round(peer));
+        tokio::join!(
+            self.groups(peer),
+            self.events(peer),
+            self.slow_round(peer),
+            self.late_replies(peer)
+        );
     }
 
     pub(super) async fn confirm(

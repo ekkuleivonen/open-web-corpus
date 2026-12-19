@@ -11,18 +11,20 @@ use iroh::{
 use owc_crawl::{
     CrawlRequest, Ending, Pattern, Report,
     frontier::{Address, Frontier},
-    work::{Archive, CaptureReport, Job, MAX_REPORT, ResultPage, SILENCE},
+    work::{Archive, CaptureReport, Job, MAX_REPORT, ResultPage},
 };
 use owc_fetcher::{rate::Outcome, site};
 use owc_store::SignedCapture;
 use serde::{Deserialize, Serialize};
 use tokio::{
     sync::mpsc,
-    time::{Instant, sleep_until, timeout, timeout_at},
+    time::{Instant, timeout, timeout_at},
 };
 use url::Url;
 
 pub(super) type Visit = (ResultPage, SignedCapture, Outcome);
+
+pub(super) type Late = futures::future::BoxFuture<'static, Result<Option<Visit>>>;
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct Want {
@@ -260,19 +262,18 @@ impl Replication {
             attempt: 1,
             crawl: String::new(),
         };
-        let (mut page, signed, _) = self.visit(job).await?;
+        let (mut page, signed, _) = self.visit(job, address.keep).await?;
         if !address.keep && !frontier.needs_capture(&page.capture.address)? {
             page.capture.id = None;
             page.capture.archive = Archive::NotKept;
             return Ok(page);
         }
-        let bytes = SignedCapture::space_for(signed.encoded().len(), signed.body().len())?;
-        keep.write(self, &signed, bytes).await?;
+        keep.write(self, &signed).await?;
         page.capture.archive = Archive::Confirmed(own);
         Ok(page)
     }
 
-    async fn visit(&self, mut job: Job) -> Result<Visit> {
+    async fn visit(&self, mut job: Job, keep_capture: bool) -> Result<Visit> {
         let helper = self.helper.get().context("fetcher not running")?;
         let store = self.archive_writer()?;
         let keep = &self.keep;
@@ -288,42 +289,43 @@ impl Replication {
             .collect();
         candidates.retain(|id| self.same_version(*id));
         let mut slot = pace.start().await;
-        if !candidates.is_empty() {
+        if !candidates.is_empty()
+            && let Ok(late) = keep.late.try_reserve()
+        {
             let id = candidates[rand::random_range(0..candidates.len())];
-            let _place = self.requests.place(id, Place::Borrow).await;
-            if let Ok((_conn, mut tx, mut rx)) = self.frontier_stream(self.address(id).await).await
-            {
+            let place = self.requests.place(id, Place::Borrow).await;
+            if let Ok((conn, mut tx, mut rx)) = self.frontier_stream(self.address(id).await).await {
                 ensure!(still_dispatcher(), "dispatcher changed for {name}");
-                let until = Instant::now() + SILENCE;
+                let until = Instant::now() + helper.fetch_timeout();
                 slot.lent(until);
-                let request = Request::Frontier(Box::new(FrontierRequest::Borrow(Box::new(job))));
-                let reply = timeout_at(until, async {
+                let request =
+                    Request::Frontier(Box::new(FrontierRequest::Borrow(Box::new(job.clone()))));
+                let address = job.address.clone();
+                let mut reply: Late = Box::pin(async move {
+                    let _place = place;
+                    let _conn = conn;
                     timeout(HANDSHAKE, protocol::send(&mut tx, &request)).await??;
-                    Self::loan_reply(&mut rx, id).await
-                })
-                .await;
-                drop(_place);
-                let Request::Frontier(inner) = request else {
-                    unreachable!()
-                };
-                let FrontierRequest::Borrow(original) = *inner else {
-                    unreachable!()
-                };
-                job = *original;
-                match reply {
-                    Ok(Ok(Some(visit))) => {
+                    let visit = Self::loan_reply(&mut rx, id).await?;
+                    if let Some((page, signed, _)) = &visit {
                         ensure!(
-                            visit.0.capture.address == job.address
-                                && visit.1.record().url == job.address.as_str()
-                                && visit.0.capture.id == Some(visit.1.id())
+                            page.capture.address == address
+                                && signed.record().url == address.as_str()
+                                && page.capture.id == Some(signed.id())
                         );
+                    }
+                    Ok(visit)
+                });
+                match timeout_at(until, &mut reply).await {
+                    Ok(Ok(Some(visit))) => {
                         slot.finish(visit.2);
                         return Ok(visit);
                     }
                     Ok(Ok(None)) => (),
-                    _ => {
-                        drop(slot);
-                        sleep_until(until).await;
+                    result => {
+                        slot.lost();
+                        if result.is_err() && keep_capture {
+                            late.send(reply);
+                        }
                         slot = pace.start().await;
                         job.attempt += 1;
                     }
@@ -390,7 +392,12 @@ impl Replication {
             tx.write_all(&[0; 4]).await?;
         } else {
             let store = self.archive_writer()?;
-            let (page, signed, outcome) = timeout(SILENCE, helper.borrow(&store, job)).await??;
+            let (page, signed, outcome) = helper.borrow(&store, job).await?;
+            #[cfg(test)]
+            {
+                self.reached_gate.notify_one();
+                drop(self.reply_gate.lock().await);
+            }
             let report = page.encode()?;
             let outcome = serde_json::to_vec(&outcome)?;
             tx.write_all(&(report.len() as u32).to_le_bytes()).await?;
