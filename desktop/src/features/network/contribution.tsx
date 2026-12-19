@@ -18,6 +18,10 @@ const fields = [
   { key: "disk_bytes", label: "Storage", Icon: HardDrive, unit: "MiB", scale: 2 ** 20 },
 ] as const;
 
+function units(field: (typeof fields)[number], value?: number | null) {
+  return value != null && value > 0 && value < field.scale ? { scale: 1, unit: "bytes" } : field;
+}
+
 type Props = { name: string; recommended: Contribution; limits: Limits; save: (limits: Limits) => void };
 
 export function ContributionReview({ name, recommended, limits, save }: Props) {
@@ -40,8 +44,10 @@ export function ContributionReview({ name, recommended, limits, save }: Props) {
           Your {custom ? "contribution" : "recommended contribution"} to {name}
         </h2>
         <dl className="grid grid-cols-3 gap-2">
-          {fields.map(({ key, label, Icon, unit, scale }) => {
+          {fields.map((field) => {
+            const { key, label, Icon } = field;
             const value = limits[key] ?? recommended[key];
+            const { unit, scale } = units(field, value);
             return (
               <div key={key}>
                 <dt className="flex items-center gap-1 text-xs text-muted-foreground">
@@ -89,7 +95,9 @@ export function ContributionReview({ name, recommended, limits, save }: Props) {
 
 export function editedLimits(form: FormData, recommended: Contribution, saved: Limits = {}) {
   const next: Limits = {};
-  for (const { key, scale } of fields) {
+  for (const field of fields) {
+    const { key } = field;
+    const { scale } = units(field, saved[key] ?? recommended[key]);
     const amount = form.get(key);
     const max = recommended[key];
     const previous = saved[key];
@@ -132,7 +140,7 @@ export function Editor({
       <DialogHeader>
         <DialogTitle>Edit contribution to {name}</DialogTitle>
         <DialogDescription>
-          Set upper limits, not reservations. OWC uses less when fewer resources are available. One core is 1,000
+          Each limit must be greater than zero. Limits are not reservations. OWC uses less when fewer resources are available. One core is 1,000
           millicores.
         </DialogDescription>
       </DialogHeader>
@@ -182,7 +190,8 @@ function Amount({
   recommended: number | null;
   limit?: number | null;
 }) {
-  const { key, label, unit, scale } = field;
+  const { key, label } = field;
+  const { unit, scale } = units(field, limit ?? recommended);
   const max =
     recommended == null && limit == null ? undefined : Math.floor(Math.max(recommended ?? 0, limit ?? 0) / scale);
   const [value, setValue] = useState(String(limit == null ? (max ?? "") : Math.floor(limit / scale)));
@@ -202,7 +211,7 @@ function Amount({
             className="w-full accent-primary"
             aria-label={`${label} limit in ${unit}`}
             type="range"
-            min={0}
+            min={1}
             max={max}
             step={1}
             value={Number(value)}
@@ -214,7 +223,7 @@ function Amount({
           name={key}
           type="number"
           required={max != null}
-          min={0}
+          min={1}
           max={max ?? Math.floor(Number.MAX_SAFE_INTEGER / scale)}
           step={1}
           value={value}

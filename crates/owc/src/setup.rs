@@ -199,8 +199,13 @@ fn edit(
             if answer.eq_ignore_ascii_case("c") {
                 return Ok(());
             }
-            let Some(n) = answer.parse::<u64>().ok().and_then(|n| n.checked_mul(unit)) else {
-                eprintln!("Use a whole, non-negative amount.");
+            let Some(n) = answer
+                .parse::<u64>()
+                .ok()
+                .filter(|n| *n > 0)
+                .and_then(|n| n.checked_mul(unit))
+            else {
+                eprintln!("Use a whole amount greater than zero.");
                 continue;
             };
             *field = match max {
@@ -439,7 +444,7 @@ mod tests {
             ..Contribution::default()
         };
         let mut limits = Limits::default();
-        let mut answers = ["501", "25", "256", "100", "Y"].into_iter();
+        let mut answers = ["501", "0", "25", "0", "256", "0", "100", "Y"].into_iter();
         edit(&recommended, &mut limits, |_| {
             Ok(answers.next().unwrap().to_owned())
         })

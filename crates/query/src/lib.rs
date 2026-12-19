@@ -116,7 +116,6 @@ fn size(bytes: u64) -> String {
 }
 
 pub struct Answer {
-    pub rows_pending: bool,
     pub columns: Vec<String>,
     pub cost: distributed::Cost,
     batches: SendableRecordBatchStream,
@@ -467,7 +466,7 @@ pub async fn ask_snapshot(
     deadline: Instant,
     guard: Arc<ReaderGuard>,
 ) -> Result<Answer, String> {
-    let (context, rows_pending) = over_parts(parts, limits, &guard, None).await?;
+    let (context, _) = over_parts(parts, limits, &guard, None).await?;
     let frame = context
         .sql_with_options(sql, only_questions())
         .await
@@ -487,7 +486,6 @@ pub async fn ask_snapshot(
         .map_err(|error| limits.said(&error))?;
     Ok(Answer {
         cost: distributed::Cost::new(plan, &context),
-        rows_pending,
         columns,
         batches,
         limits,

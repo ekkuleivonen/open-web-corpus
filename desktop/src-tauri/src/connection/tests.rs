@@ -127,9 +127,7 @@ async fn an_empty_answer_does_not_hide_unindexed_captures() {
     let fixture = Fixture::confirmed().await;
     let session = fixture.state.active().unwrap();
     for (coverage, uncertain) in [
-        (QueryStatus::Local(Some(false)), false),
-        (QueryStatus::Local(Some(true)), true),
-        (QueryStatus::Local(None), true),
+        (QueryStatus::Local, false),
         (
             QueryStatus::Holders {
                 expected: 1,
@@ -185,7 +183,7 @@ async fn switching_closes_the_query_and_rejects_late_answers_and_errors() {
         .unwrap();
     let _ = write_frame(
         &mut stream,
-        &Response::answer_done(owc_control::QueryStatus::Local(None)),
+        &Response::answer_done(owc_control::QueryStatus::Local),
     )
     .await;
     assert_eq!(

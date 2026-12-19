@@ -27,8 +27,8 @@ impl Replication {
     }
 
     pub(super) fn admits(&self, bytes: u64) -> bool {
-        super::Limits::read(&self.dir).is_ok_and(|limits| {
-            limits.can_build(bytes)
+        self.settings.read().is_ok_and(|limits| {
+            limits.fits_in_memory(bytes)
                 && limits
                     .after_storing(self.used())
                     .space(&self.dir)

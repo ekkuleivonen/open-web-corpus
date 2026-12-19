@@ -6,7 +6,7 @@ use owc_crawl::{CrawlStore, archival::Pending, work::Job};
 use owc_fetcher::{AddressCheck, Fetcher, Lookup};
 use owc_logs::Logs;
 
-use super::{Limits, Replication};
+use super::Replication;
 
 const FETCH_MEMORY: u64 = (1 << 30) + (128 << 20);
 
@@ -61,7 +61,8 @@ impl Replication {
         assert!(self.helper.set(Box::new(Local { fetcher, logs })).is_ok());
     }
 
-    pub(super) fn capacity(&self) -> Contribution {
-        self.local_contribution(&Limits::read(&self.dir), None)
+    pub(super) fn capacity(&self) -> Result<Contribution> {
+        let limits = self.settings.read()?;
+        Ok(self.local_contribution(&limits, None))
     }
 }

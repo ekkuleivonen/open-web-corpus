@@ -169,6 +169,7 @@ impl Replication {
         let recommended = measured.contribution(&Limits::default(), None);
         let stored_bytes = self.used();
         let (profile, limits) = self.fleets.while_member(peer, || {
+            let mut limits = self.settings.read().map_err(|_| SETTINGS)?;
             match operation {
                 Operation::Inspect => (),
                 Operation::Rename(mut value) => {
@@ -185,7 +186,6 @@ impl Replication {
                     memory_bytes,
                     disk_bytes,
                 } => {
-                    let mut limits = Limits::read(&self.dir).map_err(|_| SETTINGS)?;
                     limits.edit(
                         &recommended,
                         stored_bytes,
@@ -202,12 +202,9 @@ impl Replication {
             if !value.valid() {
                 return Err(SETTINGS.into());
             }
-            Ok((value, Limits::read(&self.dir).ok()))
+            Ok((value, limits))
         })?;
-        let contribution = limits
-            .clone()
-            .map(|l| measured.contribution(&l.after_storing(stored_bytes), None))
-            .unwrap_or_default();
+        let contribution = measured.contribution(&limits.clone().after_storing(stored_bytes), None);
         let (capacity, available) = measured.readings(&self.dir);
         let logs = owc_logs::recent(&self.dir, 20).ok().map(|entries| {
             let mut remaining: usize = 128 << 10;
@@ -226,7 +223,7 @@ impl Replication {
             profile,
             capacity,
             available,
-            limits: limits.map(|l| l.amounts()),
+            limits: Some(limits.amounts()),
             recommended,
             contribution,
             active_crawls: active.len() as u32,

@@ -34,7 +34,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, OnceCell, Semaphore};
 
 use crate::{
-    contribution::{Capacity, Limits},
+    contribution::{Capacity, Limits, Settings},
     network::{Network, Protection},
 };
 use disk::Reservation;
@@ -61,6 +61,7 @@ pub(crate) struct Replication {
     pub(crate) peer_report_posted: Notify,
     pub active_crawls: management::ActiveCrawls,
     pub limits_changed: Notify,
+    pub(crate) settings: Settings,
     inspections: Arc<Semaphore>,
     pub fleets: Arc<fleet::Fleets>,
     policy: Protection,
@@ -124,6 +125,7 @@ impl Replication {
             fleets,
             active_crawls: Default::default(),
             limits_changed: Notify::new(),
+            settings: Settings::new(dir),
             inspections: Arc::new(Semaphore::new(4)),
             policy: network.protection,
             secret: network.membership_key(),
@@ -164,12 +166,9 @@ impl Replication {
 
     pub(crate) fn local_contribution(
         &self,
-        limits: &Result<Limits, String>,
+        limits: &Limits,
         country: Option<String>,
     ) -> owc_control::Contribution {
-        let Ok(limits) = limits else {
-            return owc_control::Contribution::default();
-        };
         #[cfg(test)]
         if let Some(capacity) = self.capacity.get() {
             return capacity.contribution(limits, country);
@@ -198,12 +197,9 @@ impl Replication {
     }
 
     fn reserve(&self, bytes: u64) -> Result<Reservation> {
-        Reservation::new(&self.used, &self.dir, bytes)
+        Reservation::new(&self.used, &self.settings, bytes)
     }
 
-    fn may_share(&self) -> bool {
-        Limits::read(&self.dir).is_ok()
-    }
     async fn local(&self, segment: Segment) -> Result<(PathBuf, u64)> {
         let path = segment.path(&self.dir);
         let stamp = disk::Stamp::read(&path)?;

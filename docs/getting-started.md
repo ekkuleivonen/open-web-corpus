@@ -26,7 +26,7 @@ owc --data "$owc_data" status
 
 Review the recommended [contribution](glossary.md) to Nordic news. Press `e` to edit the limits, `c` at an amount to cancel an edit or `r` at the review to restore the recommendations. Confirm with `y` to start. Until then, you can cancel without creating a peer.
 
-In `status`, look for three different IDs (network, fleet and peer), `status running`, `neighbours 0` and your CPU, memory and storage contribution. **Looking for other peers** means the peer is running but has no neighbours yet. No relay, country database or invitation is needed. A `null` value means unknown, not zero. The peer runs in the background after the terminal closes.
+In `status`, look for three different IDs (network, fleet and peer), `status running`, `neighbours 0` and your CPU, memory and storage contribution. **Looking for other peers** means the peer is running but has no neighbours yet. No relay, country database or invitation is needed. A `null` value means unknown, not zero. The peer runs in the background after the terminal closes. It needs a positive contribution of CPU, memory and storage. If it can’t read its [contribution settings](running-a-peer.md#limit-your-contribution) or a limit is zero, it won’t start, or stops if already running.
 
 If you plan to keep this fleet, run `owc --data "$owc_data" fleet backup my-fleet.key`. Save the file somewhere safe on a different device. Anyone with the fleet secret can act as your fleet and OWC cannot recover it for you.
 
@@ -62,7 +62,7 @@ owc --data "$owc_data" sql "SHOW TABLES"
 owc --data "$owc_data" sql "DESCRIBE captures"
 ```
 
-These examples also work without naming a site. `SHOW TABLES` and `DESCRIBE` stay on the peer you ask. The other examples ask every peer offering storage on its board. If none offers storage, they read only the local copies. Check [how many peers answered](running-a-peer.md#ask-from-any-peer) before interpreting the rows.
+These examples also work without naming a site. `SHOW TABLES` and `DESCRIBE` stay on the peer you ask. The other examples ask every peer offering storage on its board. On a network of one, your own peer is the ranked holder. If the board names no holder, the question fails. Check [how many peers answered](running-a-peer.md#ask-from-any-peer) before interpreting the rows.
 
 The [schema](schema.md) explains the tables and columns. Queries are read-only. Their limits are half the memory the peer may use, two minutes and 80 MiB of answer; a query that exceeds a limit fails. See [running a peer](running-a-peer.md#use-the-command-line) for common commands.
 

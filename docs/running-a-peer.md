@@ -83,7 +83,7 @@ Read the line below the rows. **1 of 1 peers answered. Coverage: 97 of 100 archi
 
 Try `owc sql "SELECT count(*) FROM captures"` for all sites. The peer checks which peers offering storage on its [board](#read-the-board) are available. Everyone available gets the same list of peers and storage offers. Each counts only the sites it holds for which it ranks first on that list. **3 of 4 peers answered** means the fourth peer’s rows are unknown, not zero. Even **4 of 4** can miss a site if the peer that ranks first hasn’t received it yet. A peer alone counts all its own sites.
 
-If no peer on the board offers storage, the ranking names no holder. The peer you ask reads only its own copies and says so below the rows. This also applies to named sites. It never uses its own copy in place of an unavailable holder.
+The peer you ask reads its own captures only when the ranking names it. If the board names no holder, a question about the collection fails, even if the peer has a local copy. `SHOW TABLES` and `DESCRIBE captures` still work locally.
 
 `SHOW TABLES` and `DESCRIBE captures` stay on the peer you ask.
 
@@ -198,7 +198,9 @@ To cap CPU, memory and storage, save limits like these in `peer/contribution.jso
 }
 ```
 
-Limits can only reduce the recommended contribution. They apply to your own requests too. Open and sealed WARCs and saved SQL inputs count against `disk_bytes`. Leave room for tables, bookkeeping and temporary files. Omit a field to use its default. Invalid settings withdraw the contribution. You can still ask questions, including [reading your own captures](#ask-from-any-peer) when no peer offers storage. Correct the file and check `owc board`.
+Limits can only reduce the recommended contribution. They apply to your own requests too. Open and sealed WARCs and saved SQL inputs count against `disk_bytes`. Leave room for tables, bookkeeping and temporary files. Omit a field to use its default. Each limit must be greater than zero. This also applies to `--cpu-millicores`, `--memory-bytes`, `--disk-bytes` and **Edit contribution**.
+
+The peer won’t start if it can’t measure enough CPU, memory or storage to offer a share of each. If `contribution.json` exists but is unreadable or invalid, the peer tells you what’s wrong and refuses to start. A running peer stops when it detects the problem. To avoid a half-written file, use **Edit contribution** or replace the file in one go. Correct the settings, run `owc peer start` and check `owc board`.
 
 ### Optional IP country
 

@@ -125,26 +125,6 @@ impl Replication {
         .await?
     }
 
-    async fn read_own(
-        &self,
-        sites: Option<BTreeSet<String>>,
-        sql: &str,
-        readers: &Arc<Readers>,
-        limits: QueryLimits,
-        deadline: Instant,
-    ) -> Result<(Answer, Vec<Remote>, QueryStatus)> {
-        let guard = readers.enter();
-        let (parts, progress) = self.read_sites(sites, |_| true, &guard, deadline).await?;
-        let answer = owc_query::ask_snapshot(parts, sql, limits, deadline, guard)
-            .await
-            .map_err(anyhow::Error::msg)?;
-        let status = QueryStatus::Own(owc_control::CaptureCoverage {
-            ready: progress.ready,
-            archived: progress.archived,
-        });
-        Ok((answer, vec![], status))
-    }
-
     pub(super) async fn ask_sites(
         &self,
         sql: &str,
@@ -160,25 +140,19 @@ impl Replication {
             let answer = owc_query::ask_snapshot(vec![], sql, limits, deadline, readers.enter())
                 .await
                 .map_err(anyhow::Error::msg)?;
-            return Ok((answer, vec![], QueryStatus::Local(None)));
+            return Ok((answer, vec![], QueryStatus::Local));
         }
         let own = self.endpoint.id();
         let (mut assigned, missing, expected) = match question.sites().await {
             Some(sites) if !sites.is_empty() => {
-                if !self.keep.has_holders() {
-                    return self
-                        .read_own(Some(sites), sql, readers, limits, deadline)
-                        .await;
-                }
+                ensure!(self.keep.has_holders(), "the board names no holder");
                 let (assigned, missing) = self.named_sites(sites, report).await?;
                 let expected = assigned.len() + missing.len();
                 (assigned, missing, expected)
             }
             _ => {
                 let mut peers = self.board_weights();
-                if peers.is_empty() {
-                    return self.read_own(None, sql, readers, limits, deadline).await;
-                }
+                ensure!(!peers.is_empty(), "the board names no holder");
                 let expected = peers.len();
                 peers.retain(|id, _| !report.unavailable.contains(id));
                 let candidates = peers.keys().map(|&id| (id, vec![])).collect();

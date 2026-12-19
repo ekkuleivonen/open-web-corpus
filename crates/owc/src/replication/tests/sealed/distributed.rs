@@ -172,12 +172,6 @@ async fn asking_a_holder_counts_only_assigned_sites_and_reports_the_ready_prefix
     for peer in [&a, &b] {
         post_to(peer, &reader)?;
     }
-    for sql in ["SHOW TABLES", "DESCRIBE captures"] {
-        let run = start(&reader, sql).await?;
-        assert!(matches!(run.status, QueryStatus::Local(None)));
-        assert!(run.workers().is_empty());
-        assert!(!collect(run).await?.0.is_empty());
-    }
     let sql = "SELECT count(*) FROM captures";
     let run = start(&a, sql).await?;
     assert!(run.status.to_string().starts_with("1 of 1 peers answered"));
@@ -185,7 +179,7 @@ async fn asking_a_holder_counts_only_assigned_sites_and_reports_the_ready_prefix
     let run = start(&reader, sql).await?;
     assert!(run.status.to_string().starts_with("2 of 2 peers answered"));
     assert_eq!(collect(run).await?.0, vec![vec![Value::Integer(2)]]);
-    settings(&b, r#"{"cpu_millicores":0}"#)?;
+    settings(&b, r#"{"memory_bytes":1}"#)?;
     let run = start(&reader, sql).await?;
     assert!(run.status.to_string().starts_with("1 of 2 peers answered"));
     assert_eq!(collect(run).await?.0, vec![vec![Value::Integer(2)]]);
@@ -210,55 +204,22 @@ fn post_to(peer: &Peer, reader: &Peer) -> Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_wide_question_asks_only_peers_offering_storage() -> Result<()> {
+async fn an_empty_board_allows_metadata_but_never_reads_the_askers_captures() -> Result<()> {
     let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
     let reader = Peer::new(&net, &lookup).await;
-    let holder = Peer::new(&net, &lookup).await;
-    let other = Peer::new(&net, &lookup).await;
-    let _stores = [attach(&holder)?, attach(&other)?];
-    settings(&other, r#"{"disk_bytes":0}"#)?;
-    post_to(&holder, &reader)?;
-    post_to(&other, &reader)?;
-    let run = start(&reader, "SELECT count(*) FROM captures").await?;
-    let asked: Vec<_> = reader
-        .service
-        .traffic
-        .lock()
-        .unwrap()
-        .iter()
-        .map(|(id, _)| *id)
-        .collect();
-    assert_eq!(asked, [holder.id()]);
-    assert_eq!(run.workers(), [holder.id()]);
-    assert!(run.status.to_string().starts_with("1 of 1 peers answered"));
-    assert_eq!(collect(run).await?.0, vec![vec![Value::Integer(0)]]);
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_peer_refuses_sql_when_the_asker_still_sees_its_old_storage_offer() -> Result<()> {
-    let net = Network::new(None).unwrap();
-    let lookup = MemoryLookup::new();
-    let reader = Peer::new(&net, &lookup).await;
-    let a = Peer::new(&net, &lookup).await;
-    let b = Peer::new(&net, &lookup).await;
-    post_to(&a, &reader)?;
-    post_to(&b, &reader)?;
-    let (first, other) = if reader.service.keep.dispatcher(SITE)? == a.id() {
-        (&a, &b)
-    } else {
-        (&b, &a)
-    };
-    let store = attach(first)?;
-    let _other_store = attach(other)?;
+    let store = attach(&reader)?;
     add_capture(&store, 1)?;
-    build(first, &store, RowsPolicy::default()).await?;
-    settings(first, r#"{"disk_bytes":0}"#)?;
-    let run = start(&reader, "SELECT count(*) FROM captures").await?;
-    assert!(run.status.to_string().starts_with("1 of 2 peers answered"));
-    assert_eq!(run.workers(), [other.id()]);
-    assert_eq!(collect(run).await?.0, vec![vec![Value::Integer(0)]]);
+    build(&reader, &store, RowsPolicy::default()).await?;
+    for sql in [SQL, "SELECT count(*) FROM captures"] {
+        fails(&reader, sql, "no holder").await;
+    }
+    for sql in ["SHOW TABLES", "DESCRIBE captures"] {
+        let run = start(&reader, sql).await?;
+        assert!(matches!(run.status, QueryStatus::Local));
+        assert!(run.workers().is_empty());
+        assert!(!collect(run).await?.0.is_empty());
+    }
     Ok(())
 }
 

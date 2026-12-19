@@ -944,6 +944,26 @@ async fn broadcasting_peer_reports_keeps_contributions_reaching_every_neighbour(
 }
 
 #[tokio::test]
+async fn a_failed_read_when_posting_stops_the_peer_even_if_repaired_before_the_next_poll()
+-> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let local = peer(dir.path(), Network::new(None).unwrap()).await;
+    let service = &local.replication;
+    service.post_for_test();
+    let first = service.own_peer_report().unwrap();
+    let path = dir.path().join("contribution.json");
+    std::fs::write(&path, r#"{"disk_bytes":0}"#)?;
+    service.post_for_test();
+    assert_eq!(service.own_peer_report().unwrap(), first);
+    std::fs::write(path, "{}")?;
+    let error = timeout(Duration::from_secs(5), local.exchange(dir.path()))
+        .await?
+        .unwrap_err();
+    assert!(error.to_string().contains("disk_bytes"));
+    Ok(())
+}
+
+#[tokio::test]
 async fn stored_bytes_do_not_change_a_holders_offer() -> Result<()> {
     let dir = tempfile::tempdir()?;
 

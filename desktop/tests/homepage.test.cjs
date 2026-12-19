@@ -70,7 +70,7 @@ test("the homepage only tilts on mouse movement, and settles on exit or reduced 
 test("the homepage shows SQL the desktop peer can run", { skip: !process.env.OWC_TEST_PEER }, (t) => {
   const { one, all, click } = homepage(t);
   const owc = require("./peer.cjs")(t);
-  const check = () => owc("sql", one(".sql").textContent);
+  const check = () => owc("sql", require("./peer.cjs").empty(one(".sql").textContent));
   one(".centre").click();
   click("city:0");
   click("capture:0");

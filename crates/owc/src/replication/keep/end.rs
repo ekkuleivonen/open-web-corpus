@@ -138,7 +138,7 @@ impl Replication {
             end,
             hash: header[8..].try_into()?,
         };
-        ensure!(space.fits_capture(&self.dir));
+        ensure!(space.fits_capture(&self.settings));
         if self.finish_end(site, from, file, bytes).await? {
             space.commit(n);
         }

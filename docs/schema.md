@@ -8,9 +8,9 @@ Use `owc sql` or the desktop app for read-only questions. The selected peer [ask
 
 Otherwise the asking peer checks which peers offering storage on its board are available. This applies to partial site names, unrestricted inputs and subqueries it cannot narrow to named sites. Only the first peer in each site’s ranking among those answering counts that site.
 
-If the board still shows an offer a peer has withdrawn, the asking peer expects a reply but that peer refuses the work. Check the peer count and the coverage of archived captures. Neither proves every site was present.
+A stopped peer can still appear on the board until its report expires. Check the peer count and the coverage of archived captures. Neither proves every site was present.
 
-If nobody on the board offers storage, the asking peer reads only its own copies and says so below the rows. This applies whether or not the question names sites. If the ranking names holders but none answers, you get no rows, not a count from the asking peer’s own copy.
+If the board names no holder or no holder answers, the question fails. The asking peer reads its own captures only in ranking order, even on a network of one.
 
 **Coverage: 1,089 of 1,100 archived captures. 11 awaiting indexing.** means the answering peers have rows ready for 1,089 of the captures they counted. This is not a count of result rows. Joins, filters, aggregation and `LIMIT` don’t change it. Zero matches don’t rule out matches in the other 11. Each answering peer checks its own tables against its archive, including the [capture fingerprint](glossary.md). A damaged index is an error.
 
@@ -30,13 +30,13 @@ Each query has a time limit of two minutes and an answer limit of 80 MiB. The qu
 
 Large sorts and joins can write intermediate data to the system temporary folder. The engine budgets one sixteenth of the space available there and removes its temporary files when it finishes. If it can’t measure the space, it works in memory only. Protect that folder as well as the collection: temporary data can contain page content.
 
-The requester checks up to 12 peers at a time and sends one assignment per answering peer, up to the board limit of 1,024 peers. A holder admits up to two remote requests at once, splitting the smaller of its engine budgets and the memory and storage it contributes between them. It refuses remote work if its contribution settings are invalid or it offers no storage. It also needs at least 32 MiB of available memory allowance and a non-zero CPU contribution. A distributed question can use up to 32 input streams per holder in one assignment of up to 512 KiB. Repeated scans can need separate streams.
+The requester checks up to 12 peers at a time and sends one assignment per answering peer, up to the board limit of 1,024 peers. A holder admits up to two remote requests at once, splitting the smaller of its engine budgets and the memory and storage it contributes between them. It needs at least 32 MiB of available memory allowance. Invalid contribution settings stop the peer. A distributed question can use up to 32 input streams per holder in one assignment of up to 512 KiB. Repeated scans can need separate streams.
 
 The requester and each holder separately limit SQL traffic in both directions combined to half that query’s memory budget or 320 MiB, whichever is less. This counts the assignment and streamed protocol bytes, not transport overhead. The requester counts all its holders together. One streamed message must also fit in 16 MiB and in a quarter of the requester’s memory budget divided between the remote holders and their input streams. Holders split wide batches into smaller messages, but a single row must still fit. Holders don’t exchange rows with one another.
 
 If a query runs out of memory, temporary space, transfer allowance or time, try a narrower question. **Discard any partial answer after an error.** For errors building or reading parsed rows, [check the saved data](running-a-peer.md#recover-a-damaged-parsed-index). Zero matches describe only the rows covered by this query.
 
-For Rust clients, `Client::sql` returns `QueryStatus` only after the last batch. Discard earlier batches if the call fails. `Holders` reports the replies expected and received, missing sites, ready and archived captures and, for named sites, the answering peer ID by site in `holders`. `Own` reports ready and archived captures from the asking peer’s own copies when the ranking names no holder. `Local` describes local indexing status, which can be unknown.
+For Rust clients, `Client::sql` returns `QueryStatus` only after the last batch. Discard earlier batches if the call fails. `Holders` reports the replies expected and received, missing sites, ready and archived captures and, for named sites, the answering peer ID by site in `holders`. `Local` means the question read no collection data.
 
 ## Reading the tables
 

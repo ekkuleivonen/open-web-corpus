@@ -239,7 +239,7 @@ impl Keep {
         saved: owc_store::WantRecord,
     ) -> Result<Option<ArchiveFile>> {
         let writer = peer.archive_writer()?;
-        let dir = peer.dir.clone();
+        let settings = peer.settings.clone();
         let used = peer.used.clone();
         let view = self.view.subscribe();
         let own = peer.endpoint.id();
@@ -257,8 +257,8 @@ impl Keep {
                     return Ok(None);
                 }
                 let bytes = saved.encode()?.len() as u64;
-                let space = super::Reservation::new(&used, &dir, bytes)?;
-                ensure!(space.fits_capture(&dir), "insufficient contribution");
+                let space = super::Reservation::new(&used, &settings, bytes)?;
+                ensure!(space.fits_capture(&settings), "insufficient contribution");
                 if store.following(&site) {
                     store.seal_site(&site)?;
                 }
@@ -318,7 +318,7 @@ impl Keep {
             let Some(writer) = peer.writer.get().and_then(|w| w.upgrade()) else {
                 return;
             };
-            let dir = peer.dir.clone();
+            let settings = peer.settings.clone();
             let used = peer.used.clone();
             let view = self.view.subscribe();
             let own = peer.endpoint.id();
@@ -334,8 +334,8 @@ impl Keep {
                         .map(|item| (item.capture, (item.permit, item.reply)))
                         .unzip();
                     let result = (|| -> Result<Option<u64>> {
-                        let space = Reservation::new(&used, &dir, bytes)?;
-                        ensure!(space.fits_capture(&dir), "insufficient contribution");
+                        let space = Reservation::new(&used, &settings, bytes)?;
+                        ensure!(space.fits_capture(&settings), "insufficient contribution");
                         let board = view.borrow();
                         ensure!(
                             holders(&board, &site).first() == Some(&own),
@@ -686,11 +686,8 @@ impl Replication {
         let mut replies = None;
         loop {
             changes.borrow_and_update();
-            ensure!(
-                keep.holders(&site) == holders
-                    && !self.fleets.removed(conn.remote_id())
-                    && self.may_share()
-            );
+            self.settings.read()?;
+            ensure!(keep.holders(&site) == holders && !self.fleets.removed(conn.remote_id()));
             let writer = self.archive_writer()?;
             let name = site.clone();
             let first = replies.is_none();
@@ -922,7 +919,7 @@ impl Replication {
                 timeout(TRANSFER, rx.read_exact(&mut bytes)).await??;
                 bytes
             };
-            ensure!(reservation.fits_capture(&self.dir));
+            ensure!(reservation.fits_capture(&self.settings));
             let name = site.to_owned();
             let holder = self.archive_writer()?;
             let sealed = header[0] != 0;
