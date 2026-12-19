@@ -6,8 +6,16 @@ from datetime import datetime
 from testworld.world import World, WorldTest, run
 
 
+def received(request):
+    return datetime.fromisoformat(request['time'].replace('Z', '+00:00')).timestamp()
+
+
 class RankedWorld(WorldTest):
     root = '/root/.local/share/owc/peer'
+
+    def check_pace(self, requests):
+        for request, next_request in zip(requests, requests[1:]):
+            self.assertGreaterEqual(received(next_request) - received(request), max(1, request['duration_ms'] / 1000))
 
     def prepare(self, age, stay_up=None):
         first = self.world.peers[0]
@@ -62,7 +70,7 @@ class FollowingAnArchive(RankedWorld):
         after = self.ranking(asker, [row for row in board if row['peerId'] != ids[dispatcher]], ['big.test'])
         query = "SELECT count(*), count(DISTINCT capture_id) FROM captures WHERE site='big.test'"
         with ThreadPoolExecutor(1) as pool:
-            crawl = pool.submit(self.world.run_owc, asker, ['crawl', 'http://big.test/*', '--limit', '40'])
+            crawl = pool.submit(self.world.run_owc, asker, ['crawl', 'http://big.test/*', '--name', 'resume', '--limit', '40'])
             deadline = time.monotonic() + 150
             while len(self.world.requests()) < 3 or not all(
                     any('open-' in f for f in self.files(p)) for p in holders):
@@ -73,21 +81,19 @@ class FollowingAnArchive(RankedWorld):
             holders = [peers[id] for id in after['big.test']]
             code, result = crawl.result(timeout=90)
             self.assertNotEqual(code, 0, result)
-        deadline = time.monotonic() + 40
+        deadline = time.monotonic() + 120
         while True:
-            files = [self.files(p) for p in holders]
-            if files[0] and all('open-' not in f for f in files[0]) and files[0] == files[1] == files[2]:
+            answer = self.world.owc(asker, 'crawl', 'status', 'big.test/resume')
+            if 'limit reached' in answer and '0 awaiting indexing' in answer and 'captures on 3 of 3 holders' in answer:
                 break
-            self.assertLess(time.monotonic(), deadline, files)
-            time.sleep(0.2)
+            self.assertLess(time.monotonic(), deadline, answer)
+            time.sleep(0.5)
+        self.assertIn('40 pages', answer)
+        self.check_pace(self.world.requests())
         for peer in holders:
             answer = self.world.owc(peer, 'sql', query)
             count, distinct = map(int, answer.splitlines()[1].split())
-            self.assertEqual(count, distinct, answer)
-            self.assertGreaterEqual(count, 2)
-        again = self.world.owc(asker, 'crawl', 'http://big.test/*', '--limit', '2')
-        self.assertEqual(len(self.world.captured(again)), 2)
-        self.wait_for_count(asker, "SELECT count(*) FROM captures WHERE site='big.test'", count + 2)
+            self.assertEqual((count, distinct), (40, 40), answer)
 
     def test_only_the_holders_follow_and_a_returning_holder_finishes_the_same_files(self):
         ids, pieces = self.predict(['big.test', 'status.test', 'other.test'])
@@ -358,12 +364,9 @@ for file in pathlib.Path(sys.argv[1]).rglob('*.warc.gz'):
         def arrivals():
             return [r for r in self.world.requests() if r['host'].split(':')[0].split('.')[-2:] == ['big', 'test']]
 
-        def received(request):
-            return datetime.fromisoformat(request['time'].replace('Z', '+00:00')).timestamp()
-
         started = time.time()
         with ThreadPoolExecutor(1) as pool:
-            crawl = pool.submit(self.world.run_owc, dispatcher, ['crawl', 'http://big.test/*', '--limit', '100'])
+            crawl = pool.submit(self.world.run_owc, dispatcher, ['crawl', 'http://big.test/*', '--name', 'moving', '--limit', '100'])
             deadline = time.monotonic() + 30
             while len(arrivals()) < 2:
                 self.assertLess(time.monotonic(), deadline)
@@ -394,18 +397,21 @@ for file in pathlib.Path(sys.argv[1]).rglob('*.warc.gz'):
                 input=json.dumps({'disk_bytes': limit}))
             code, answer = crawl.result(timeout=30)
             self.assertNotEqual(code, 0, answer)
-        count = len(arrivals())
         remaining = self.board(ids, (ids[dispatcher], limit))
         current = self.ranking(first, remaining, ['big.test'])['big.test']
         self.assertEqual(current[0], order[1])
-        result = self.world.owc(peers[current[0]], 'crawl', 'http://big.test/*', '--limit', '3')
-        self.assertEqual(len(self.world.captured(result)), 3)
-        requests = arrivals()
-        times = [received(r) for r in requests]
-        self.assertLess(times[count] - changed, 30)
-        for group in [requests[:count], requests[count:]]:
-            for request, next_request in zip(group, group[1:]):
-                self.assertGreaterEqual(received(next_request) - received(request), max(1, request['duration_ms'] / 1000))
+        while True:
+            resumed = [received(event) for event in self.world.events_on(peers[current[0]])
+                       if event['what'] == 'resuming want' and event.get('name') == 'moving']
+            requests = arrivals()
+            if resumed and sum(received(r) >= resumed[0] for r in requests) >= 3:
+                break
+            self.assertLess(time.time() - changed, 30, resumed)
+            time.sleep(0.2)
+        after_change = [r for r in requests if received(r) >= resumed[0]]
+        self.assertLess(received(after_change[0]) - changed, 30)
+        self.check_pace([r for r in requests if received(r) < resumed[0]])
+        self.check_pace(after_change)
         self.check_unreachable_holder(dispatcher, ids, first, after, remaining, names)
 
     def check_unreachable_holder(self, dispatcher, ids, first, after, remaining, names):

@@ -1,6 +1,7 @@
 use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::{Duration, SystemTime};
 
 use bytes::Bytes;
@@ -61,6 +62,35 @@ impl Default for Fetcher {
     }
 }
 
+pub fn dispatcher_date(clock: &AtomicI64) -> i64 {
+    let now = SystemTime::UNIX_EPOCH
+        .elapsed()
+        .unwrap_or_default()
+        .as_nanos()
+        .try_into()
+        .unwrap_or(i64::MAX);
+    clock.fetch_max(now, Ordering::Relaxed).max(now)
+}
+
+#[derive(Clone)]
+pub enum CaptureClock {
+    Dispatcher(Arc<AtomicI64>),
+    Local,
+    Loan { lent: SystemTime, received: Instant },
+}
+
+impl CaptureClock {
+    fn now(&self) -> SystemTime {
+        match self {
+            Self::Local => SystemTime::now(),
+            Self::Dispatcher(clock) => {
+                SystemTime::UNIX_EPOCH + Duration::from_nanos(dispatcher_date(clock) as u64)
+            }
+            Self::Loan { lent, received } => *lent + received.elapsed(),
+        }
+    }
+}
+
 enum Unreachable {
     Refused,
     NotFound,
@@ -94,16 +124,16 @@ impl<L: Lookup, C: AddressCheck> Fetcher<L, C> {
     }
 
     pub async fn measured(&self, url: &Url) -> (Capture, Outcome) {
-        self.request(url, false).await
+        self.request(url, false, CaptureClock::Local).await
     }
 
-    pub async fn lent(&self, url: &Url) -> (Capture, Outcome) {
-        self.request(url, true).await
+    pub async fn lent(&self, url: &Url, clock: CaptureClock) -> (Capture, Outcome) {
+        self.request(url, true, clock).await
     }
 
-    async fn request(&self, url: &Url, lent: bool) -> (Capture, Outcome) {
+    async fn request(&self, url: &Url, lent: bool, clock: CaptureClock) -> (Capture, Outcome) {
         let asked = Instant::now();
-        let mut capture = Capture::new(url, request_headers());
+        let mut capture = Capture::new(url, request_headers(), clock.now());
         let Some(site) = site(url).filter(|_| refuse_url(url).is_none()) else {
             return (capture.flagged(Flag::Refused), Outcome::Strained(None));
         };
@@ -128,7 +158,7 @@ impl<L: Lookup, C: AddressCheck> Fetcher<L, C> {
                 return (capture.flagged(Flag::NetworkError), Outcome::Strained(None));
             }
         };
-        let (capture, answered_after) = self.exchange(capture, &addresses).await;
+        let (capture, answered_after) = self.exchange(capture, &addresses, clock).await;
         let result = outcome(&capture, answered_after);
         if let Some(slot) = slot {
             slot.finish(result);
@@ -163,17 +193,22 @@ impl<L: Lookup, C: AddressCheck> Fetcher<L, C> {
         &self,
         capture: Capture,
         addresses: &[SocketAddr],
+        clock: CaptureClock,
     ) -> (Capture, Option<Duration>) {
         let Ok(client) = self.client(&capture.url, addresses) else {
             return (capture.flagged(Flag::NetworkError), None);
         };
         let mut capture = capture;
-        capture.observed_at = SystemTime::now();
+        capture.observed_at = clock.now();
         let sent = Instant::now();
         let request = client
             .get(capture.url.clone())
             .headers(capture.request_headers.clone());
-        let Ok(response) = request.send().await else {
+        let response = request.send().await;
+        if matches!(clock, CaptureClock::Loan { .. }) {
+            capture.observed_at = clock.now();
+        }
+        let Ok(response) = response else {
             capture.took = sent.elapsed();
             return (capture.flagged(Flag::NetworkError), None);
         };

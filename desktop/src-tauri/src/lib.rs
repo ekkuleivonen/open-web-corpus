@@ -270,6 +270,7 @@ async fn crawl(
     request: NewCrawl,
 ) -> Result<(), String> {
     let args = owc_control::CrawlArgs {
+        name: None,
         pattern: request.pattern,
         from: request.from,
         limit: request.limit,

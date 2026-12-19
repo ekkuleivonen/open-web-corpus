@@ -432,7 +432,7 @@ Every capture says which crawl it belongs to, so "what did this crawl collect" i
 
 ## 7. Collecting a site
 
-**Decided 17 December 2026. Revised the same day.** Fetching is separate from keeping. A site’s holders run its crawls, and many more peers can fetch for them. A crawl is disposable. The only thing kept about it is its request.
+**Decided 17 December 2026. Revised the same day.** Fetching is separate from keeping. A site’s holders run its crawls, and many more peers can fetch for them. A crawl is disposable. Its request and end note are kept with the site.
 
 In the first build a holder runs the crawl. Section 15 sets out the coordinator that takes over that job, and section 16 the frontier, which makes a crawl a want and gives every site one dispatcher.
 
@@ -452,17 +452,18 @@ In the first build a holder runs the crawl. Section 15 sets out the coordinator 
 
 A fetcher learns only the addresses it was given.
 
-- **The request goes to the site’s holders and stays with the site.** It says what to collect and how much. The peer that asked can stop straight away.
+- **The request goes to the site’s holders and stays with the site.** It says what to collect and how much. The dispatcher saves the named want in the site’s file before it lends the first address. It replies and starts collecting without waiting for the other holders. The reply counts confirmed copies, not offers. The peer that asked can stop once another computer has a copy.
 - **One holder runs the crawl.** It hands out addresses and takes back captures. It keeps the list of what to fetch next in memory, and nobody else needs that list. It writes the captures into an open file that the other holders follow, as section 9 sets out.
-- **Automatic takeover is not in this build.** If the dispatcher changes, ask for the crawl again. The new dispatcher can lend straight away. It does not inherit the queue or rebuild it from the captures.
-- **Each peer follows its own board.** While boards differ, several dispatchers can collect the same site. Refusing another dispatcher’s file does not stop it collecting. When the boards agree, only the dispatcher they name carries on. The holders exchange the sealed files.
+- **The starter need not stay connected.** The dispatcher collects independently of the reply stream. A holder with unfinished work asks the peers ahead of it, in order, whether they are dispatching that site. The first yes stays open while that peer dispatches. If the stream ends or the connection closes, the holder asks again from the top. If nobody ahead says yes, it dispatches until a peer ahead answers yes. No dispatcher identity is saved.
+- **Each peer follows its own board.** While boards differ or peers cannot reach each other, several dispatchers can collect the same site. Refusing another dispatcher’s file does not stop it collecting. When the boards agree and peers can reach each other again, only the first answering dispatcher carries on. The holders exchange the sealed files.
 - **Repeated work is fine.** Fetching a page twice wastes a little and harms nothing. Each fetch is a real capture with its own capture ID, and no capture is counted twice in an answer.
+- **The site’s dispatcher dates its captures.** A loan carries the time at lending. The fetcher adds the time on its steady clock from receipt until the response. A date outside the interval from lending to receipt of the reply is a lost loan. A dispatcher fetching for itself uses its own clock.
 - **A fetcher keeps nothing.** It gets an address, fetches it, signs the capture and hands it back. If the connection breaks or the reply does not come before the deadline, the fetcher’s copy is lost and the dispatcher fetches the address itself at the site’s pace. Fetching needs almost no memory of the past, so a peer that is rarely on, or whose disk is full, can still be a good fetcher.
 - **One place sets the pace of a crawl: the holder running it.** A crawl is as fast as the number of peers fetching for it, up to what the site can take. The holder starts cautiously, adds fetchers while the site keeps answering as quickly as before, and pulls back when the site slows down or refuses. The rule is simple at first and improves with releases.
 - **The site’s holders are asked to fetch first,** because their captures need no extra step. Then come other peers, in the order of the site’s fetch ranking.
 - **Fetchers are weighed by what they can fetch:** bandwidth, CPU and memory, not storage offered. Rendering pages in a browser is coming, and it needs CPU and memory.
 - **A crawl can ask for fetchers in one IP country.** That restricts only the fetchers. Holders can be in any country.
-- **The crawl is done when its limit is reached or nothing is left.** Progress is a count of captures.
+- **The crawl is done when its limit is reached or nothing is left.** The dispatcher writes an end note with the time and outcome, never dated before the start. Status asks only the starting site’s ranked holders. It counts replies for the want and that site’s captures separately and says when the pattern can reach other sites that are not counted. A missing or shortened reply makes the page count a lower bound. Without a note the want is still collecting. After a split, count each matching capture ID once through the later end, even if the total goes over the limit.
 - **One crawl per site at a time** was the first plan. Section 16 replaces it: a site has one queue that serves every want.
 - **Asking again is normal and wanted.** Repeated crawls are how a site’s history is built. Each one makes new captures.
 - **Dropping repeats is not built.** The plan was to drop an incoming capture when the holder already has one of the same address with the same content from the last 60 minutes. Section 16 leaves freshness for later.
@@ -470,7 +471,7 @@ A fetcher learns only the addresses it was given.
 ### What this costs
 
 - A capture travels one extra step, from the fetcher to a holder, unless the fetcher is a holder.
-- If the dispatcher stops, the crawl can stay unfinished until someone asks again. The new dispatcher may fetch some pages again.
+- If the dispatcher stops before a second holder confirms, the only copy of a want may be on the stopped computer.
 
 ### Still to decide
 
@@ -939,26 +940,26 @@ A fetcher learns only the addresses it was given. A dispatcher learns the wants 
 - **The frontier covers the whole network and is kept site by site.** Each site’s part is kept by one peer, the site’s dispatcher. Any peer can work out who that is from the ranking.
 - **A crawl is a want:** addresses or a pattern, how deep, how fresh and how many. Any peer can register one. It goes to the dispatcher of the site it starts on.
 - **A link to another site is handed to that site’s dispatcher.** So a crawl can follow links across sites, and no peer fetches a site that is not its own to pace.
-- **It is working memory only.** A dispatcher holds the addresses still to fetch for open wants, and what it has handed out for them. When a want is done, its entries go. The lasting memory is the captures. If a dispatcher’s part is lost, the open wants are asked again.
+- **It is working memory only.** A dispatcher holds the addresses still to fetch for open wants, and what it has handed out for them. When a want is done, its entries go. The lasting memory is the named wants and the captures, never the queue. A want has its own WARC metadata record, separate from the captures.
 - **One place sets a site’s pace.** Every fetch of a site goes through its dispatcher, and a fetcher takes addresses for a site only from the peer its own board names as the dispatcher. The limit covers the whole network while the boards agree on the dispatcher.
 - **A want can say how fresh it needs a page.** If a capture that recent already exists, the fetch is skipped.
-- **A capture does not belong to a crawl.** It says that this address was fetched on this date. "What did my want collect?" is the captures that match its pattern between its start and its end.
+- **A capture does not belong to a crawl.** It says that this address was fetched on this date. Status counts captures at the starting site that match the pattern between the start and the end.
 - **The dispatcher is the coordinator of section 15, given a working memory.** It writes for the site according to its own board.
 
 ### The first build
 
 Settled on 17 December 2026 from a study of how established crawlers split and pace a frontier (Mercator, UbiCrawler, BUbiNG, Heritrix, StormCrawler and the URL Frontier work), and of what `main` already has.
 
-- **The dispatcher is the first holder in the site’s ranking.** It already writes for the site, so no capture travels an extra step. A dispatcher ranked by bandwidth and CPU, as section 15 has it, comes when a measurement asks for it.
+- **The dispatcher is the first holder in the site’s ranking that answers.** It already writes for the site, so no capture travels an extra step. A dispatcher ranked by bandwidth and CPU, as section 15 has it, comes when a measurement asks for it.
 - **One queue for a site, shared by every want.** It is an SQLite file on the dispatcher, as `main` keeps one for each crawl today. An address wanted by two wants is fetched once.
 - **Only a matching address costs a place in the want.** The dispatcher fetches a starting page outside the pattern for its links without keeping it. If the start is flagged and the pattern has a wildcard, the dispatcher also tries the starting host’s front page once, before following links. The same rule applies there. Both requests take their turn at the site’s pace. A link handed to another dispatcher is not a new start.
 - **A fetcher borrows one address at a time,** and returns the signed capture and the links it found. If the stream fails or the reply does not come before the deadline, the dispatcher gives the loan up and fetches the address itself at the next free place. A reply after that is not read, the fetcher stops work on the loan when its stream is closed, and the address costs one place in the want. The deadline is the dispatcher’s own limits for a fetch, lookup plus response, and waiting for a place at the fetcher counts inside it. A lost loan is not lent to another fetcher, so it always ends.
 - **Each dispatcher limits how many requests a site gets in any one second.** The number is a network setting, and its default is 100. The limit is counted at the site and not at the dispatcher, because requests travel for different lengths of time and can bunch up on arrival. So a site has that many places. A request takes one when its address is lent, and gives it back a second after its answer has come back. Starts are spread evenly as well. The backing off that `main` already does when a site slows down or says to wait stays, so a site that cannot take that pace is slowed down for. The first form of the frontier sent one request at a time, a second apart, and was ten times slower than `main` on one big site for that reason alone. On `main` every fetching peer keeps its own gap, so the load on a site grows with the number of peers.
 - **A link to another site is handed over with one credit from the want’s budget, and goes one step.** Budget is taken off before it is handed over, so it is never spent twice.
-- **A peer can lend addresses as soon as its own board names it the site’s dispatcher.** This applies both when it starts and when it takes over. It does not wait for the previous dispatcher’s loans to expire or its connection to close. Before writing its first capture it seals any copy it was following. A holder that names a different dispatcher can refuse the new file without stopping the crawl.
+- **Rebuild rather than copy the queue.** On restart or takeover, read only wants without an end note. Wait for the tables to cover what was committed when recovery began, not later writes. If indexing fails, report incomplete rather than fetching and try again when indexing changes. Start as above, including reading an unkept starting page again. Take links from all matching captures since the start, not just the latest pages. Skip addresses already kept since the start in every matching site held here. Only replay links from the starting site. A link handed to a site not held here can be fetched again. Before writing its first capture it seals any copy it was following. A holder that names a different dispatcher can refuse the new file without stopping the crawl.
 - **A peer has at most four connection attempts outstanding, and at most one to any one peer.** The rest wait in turn, and waiting does not use up a deadline. Without this, asking for 1,000 sites at once swamped the asking peer’s own connections. A want that cannot be registered is reported when that happens.
 
-Left for later: freshness, a standby that follows the dispatcher’s queue, a log of wants, a pace for each host inside a site, and robots rules. `main` does not read robots rules today, so the first build is run against test sites only.
+Left for later: freshness, a pace for each host inside a site, and robots rules. `main` does not read robots rules today, so the first build is run against test sites only.
 
 ### What running the pace showed
 
@@ -1010,7 +1011,6 @@ Both dispatchers waited the same two minutes and then fetched together. Without 
 - How a want’s budget is shared between sites.
 - Whether a site’s pace also follows what the site itself says, such as its robots rules.
 - Whether the pace is for a site or for each host inside it.
-- Whether a small lasting log of wants is kept, so that "why did OWC fetch my site?" has an answer.
 - When the link between a capture and a crawl is removed from the tables.
 
 ## 17. Contributing to a site

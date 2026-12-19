@@ -1,4 +1,5 @@
 mod end;
+mod recovery;
 use super::{
     Replication, Reservation, Segment, Session,
     protocol::{Follow, FrontierRequest, HANDSHAKE, Place, TRANSFER, blocking},
@@ -25,6 +26,7 @@ use tokio::{
 
 const WINDOW: Duration = Duration::from_millis(50);
 const MAX_FILE: u64 = (256 << 20) + owc_store::MAX_CAPTURE;
+type Offer = (String, Option<u64>);
 type Board = Vec<owc_ranking::Peer<String>>;
 
 fn holders(board: &[owc_ranking::Peer<String>], site: &str) -> Vec<EndpointId> {
@@ -33,6 +35,17 @@ fn holders(board: &[owc_ranking::Peer<String>], site: &str) -> Vec<EndpointId> {
         .into_iter()
         .map(|id| id.parse().unwrap())
         .collect()
+}
+
+fn first_answering(
+    board: &Board,
+    site: &str,
+    skipped: &watch::Sender<recovery::Skipped>,
+) -> Option<EndpointId> {
+    let skipped = skipped.borrow();
+    holders(board, site)
+        .into_iter()
+        .find(|id| !skipped.get(site).is_some_and(|ids| ids.contains(id)))
 }
 
 #[test]
@@ -51,6 +64,7 @@ fn the_same_board_in_any_order_names_the_same_holders_in_order() {
 
 #[derive(Default)]
 struct Piece {
+    receipts: watch::Sender<BTreeMap<EndpointId, ArchiveFile>>,
     pace: Option<Arc<owc_fetcher::rate::FrontierPace>>,
     frontier: Weak<owc_crawl::frontier::Frontier>,
     following: Weak<(EndpointId, u64)>,
@@ -67,10 +81,13 @@ struct Pending {
 }
 
 pub(super) struct Keep {
+    pub(super) recovery: recovery::Recovery,
     view: watch::Sender<Board>,
     pieces: Mutex<BTreeMap<String, Piece>>,
-    sealed: mpsc::UnboundedSender<String>,
-    seals: Mutex<Option<mpsc::UnboundedReceiver<String>>>,
+    pub(super) submit: mpsc::Sender<super::dispatcher::Submission>,
+    submissions: Mutex<Option<mpsc::Receiver<super::dispatcher::Submission>>>,
+    sealed: mpsc::UnboundedSender<Offer>,
+    seals: Mutex<Option<mpsc::UnboundedReceiver<Offer>>>,
     send: mpsc::Sender<Pending>,
     receive: Mutex<Option<mpsc::Receiver<Pending>>>,
     changed: watch::Sender<()>,
@@ -79,10 +96,14 @@ pub(super) struct Keep {
 impl Keep {
     pub(super) fn new() -> Self {
         let (send, receive) = mpsc::channel(1024);
+        let (submit, submissions) = mpsc::channel(super::routes::MAX_ROOTS);
         let (sealed, seals) = mpsc::unbounded_channel();
         Self {
+            recovery: Default::default(),
             view: watch::Sender::new(Vec::new()),
             pieces: Mutex::default(),
+            submit,
+            submissions: Mutex::new(Some(submissions)),
             sealed,
             seals: Mutex::new(Some(seals)),
             send,
@@ -100,9 +121,7 @@ impl Keep {
     }
 
     pub(super) fn dispatcher(&self, site: &str) -> io::Result<EndpointId> {
-        self.holders(site)
-            .first()
-            .copied()
+        first_answering(&self.view.borrow(), site, &self.recovery.skipped)
             .ok_or_else(|| io::Error::other(format!("no dispatcher for {site}")))
     }
 
@@ -170,11 +189,24 @@ impl Keep {
                 if before != after {
                     piece.agreed = None;
                     piece.confirmed.clear();
+                    piece.receipts.send_replace(BTreeMap::new());
                 }
             }
             *old = view;
             true
         });
+    }
+
+    pub(super) fn answering(&self, id: EndpointId) {
+        if self
+            .recovery
+            .skipped
+            .borrow()
+            .values()
+            .any(|ids| ids.contains(&id))
+        {
+            self.recovery.recheck.notify_waiters();
+        }
     }
 
     pub(super) fn reconnected(&self) {
@@ -183,7 +215,25 @@ impl Keep {
 
     pub(super) fn changed(&self, site: &str) {
         self.changed.send_replace(());
-        let _ = self.sealed.send(site.into());
+        let _ = self.sealed.send((site.into(), None));
+    }
+
+    pub(super) fn receipts(
+        &self,
+        site: &str,
+    ) -> watch::Receiver<BTreeMap<EndpointId, ArchiveFile>> {
+        self.pieces
+            .lock()
+            .unwrap()
+            .entry(site.to_owned())
+            .or_default()
+            .receipts
+            .subscribe()
+    }
+
+    pub(super) fn written(&self, site: &str, id: u64) {
+        self.changed.send_replace(());
+        let _ = self.sealed.send((site.into(), Some(id)));
     }
 
     pub(super) fn may_write(&self, site: &str, dispatcher: EndpointId) -> io::Result<()> {
@@ -236,6 +286,44 @@ impl Keep {
             .await;
     }
 
+    pub(super) async fn save_record(
+        &self,
+        peer: &Replication,
+        saved: owc_store::WantRecord,
+    ) -> Result<Option<ArchiveFile>> {
+        let writer = peer.archive_writer()?;
+        let dir = peer.dir.clone();
+        let used = peer.used.clone();
+        let skipped = self.recovery.skipped.clone();
+        let view = self.view.subscribe();
+        let own = peer.endpoint.id();
+        blocking(move || {
+            let board = view.borrow();
+            let site = saved.site()?;
+            ensure!(
+                first_answering(&board, &site, &skipped) == Some(own),
+                "dispatcher changed for {site}"
+            );
+            writer.with_store(|store| -> Result<_> {
+                if let owc_store::WantRecord::Start(want) = &saved
+                    && store.wants(&site)?.iter().any(|(w, _)| w.name == want.name)
+                {
+                    return Ok(None);
+                }
+                let bytes = saved.encode()?.len() as u64;
+                let space = super::Reservation::new(&used, &dir, bytes)?;
+                ensure!(space.fits_capture(&dir), "insufficient contribution");
+                if store.following(&site) {
+                    store.seal_site(&site)?;
+                }
+                let file = store.save_want(&saved)?;
+                space.commit(bytes);
+                Ok(Some(file))
+            })
+        })
+        .await?
+    }
+
     pub(super) async fn write(
         &self,
         peer: &Replication,
@@ -286,6 +374,7 @@ impl Keep {
             };
             let dir = peer.dir.clone();
             let used = peer.used.clone();
+            let skipped = self.recovery.skipped.clone();
             let view = self.view.subscribe();
             let own = peer.endpoint.id();
             if let Err(e) = blocking(move || {
@@ -304,7 +393,7 @@ impl Keep {
                         ensure!(space.fits_capture(&dir), "insufficient contribution");
                         let board = view.borrow();
                         ensure!(
-                            holders(&board, &site).first() == Some(&own),
+                            first_answering(&board, &site, &skipped) == Some(own),
                             "dispatcher changed for {site}"
                         );
                         let (kept, opened) = writer.with_store(|store| {
@@ -375,8 +464,8 @@ impl Keep {
         let announce = stream::unfold(seals, |mut seals| async move {
             seals.recv().await.map(|site| (site, seals))
         })
-        .for_each_concurrent(8, |site| async move {
-            self.tell(peer, &site, None, None).await;
+        .for_each_concurrent(8, |(site, open)| async move {
+            self.tell(peer, &site, open, None).await;
         });
         tokio::pin!(announce);
         let mut view = self.view.subscribe();
@@ -451,7 +540,23 @@ impl Keep {
     }
 
     pub(super) async fn run(&self, peer: &Replication) {
-        tokio::join!(self.groups(peer), self.events(peer), self.slow_round(peer));
+        let mut submissions = self.submissions.lock().unwrap().take().unwrap();
+        let collecting = async {
+            let mut active = stream::FuturesUnordered::new();
+            loop {
+                tokio::select! {
+                    Some(item) = submissions.recv(), if active.len() < super::routes::MAX_ROOTS => active.push(peer.run_submission(item)),
+                    Some(()) = active.next() => (),
+                }
+            }
+        };
+        tokio::join!(
+            self.recover(peer),
+            collecting,
+            self.groups(peer),
+            self.events(peer),
+            self.slow_round(peer),
+        );
     }
 
     pub(super) async fn confirm(
@@ -545,6 +650,7 @@ impl Replication {
         let keep = &self.keep;
         let writer = conn.remote_id();
         let own = self.endpoint.id();
+        keep.answering(writer);
         let current = keep.holders(&site);
         let replacing = file.is_none() && current.contains(&writer) && !current.contains(&own);
         if replacing
@@ -598,10 +704,11 @@ impl Replication {
             if store.with_store(|s| s.open_archive(&site).is_some_and(|f| f.id != id)) {
                 let _ = self.follow(&site, writer, None, true).await;
                 let name = site.clone();
+                let skipped = keep.recovery.skipped.clone();
                 let view = keep.view.subscribe();
                 blocking(move || {
                     let board = view.borrow();
-                    ensure!(holders(&board, &name).first() == Some(&writer));
+                    ensure!(first_answering(&board, &name, &skipped) == Some(writer));
                     store.with_store(|s| -> Result<()> {
                         if s.open_archive(&name).is_some_and(|f| f.id != id) {
                             s.seal_site(&name)?;
@@ -612,7 +719,7 @@ impl Replication {
                 .await??;
                 keep.changed(&site);
             }
-            let _ = keep.sealed.send(site.clone());
+            let _ = keep.sealed.send((site.clone(), None));
             Some(permit)
         } else {
             None
@@ -756,6 +863,11 @@ impl Replication {
                 let mut ack = [0; 48];
                 timeout(TRANSFER, replies.read_exact(&mut ack)).await??;
                 ensure!(ack == header[1..]);
+                if let Some(piece) = keep.pieces.lock().unwrap().get(&site) {
+                    piece.receipts.send_modify(|receipts| {
+                        receipts.insert(conn.remote_id(), file);
+                    });
+                }
                 if sealed {
                     known.insert(segment(file).hash);
                     offset = None;
@@ -879,11 +991,18 @@ impl Replication {
             let name = site.to_owned();
             let holder = self.archive_writer()?;
             let sealed = header[0] != 0;
+            let skipped = keep.recovery.skipped.clone();
             let view = keep.view.subscribe();
             let kept = blocking(move || {
                 let board = view.borrow();
-                ensure!(sealed || holders(&board, &name).first() == Some(&writer));
+                let current = sealed || first_answering(&board, &name, &skipped) == Some(writer);
                 holder.with_store(|s| -> Result<bool> {
+                    ensure!(
+                        current
+                            || (holders(&board, &name).first() == Some(&writer)
+                                && s.following(&name)
+                                && s.open_archive(&name).is_some_and(|f| f.id == file.id))
+                    );
                     if sealed
                         && s.sealed_archives(&name)?
                             .iter()
@@ -910,6 +1029,14 @@ impl Replication {
             .await??;
             if kept {
                 reservation.commit(length);
+                if start == 0
+                    || sealed
+                    || self
+                        .archive_writer()?
+                        .with_store(|s| s.want_since(site, start))
+                {
+                    keep.recovery.wake.notify_one();
+                }
                 if sealed {
                     keep.changed(site);
                 }

@@ -39,6 +39,123 @@ pub(crate) struct Metadata {
     pub following: u64,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, serde::Serialize, serde::Deserialize)]
+pub struct SavedWant {
+    #[n(0)]
+    pub name: String,
+    #[n(1)]
+    pub pattern: String,
+    #[n(2)]
+    pub from: String,
+    #[n(3)]
+    pub limit: u64,
+    #[n(4)]
+    pub began: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, serde::Serialize, serde::Deserialize)]
+pub struct EndNote {
+    #[n(0)]
+    pub site: String,
+    #[n(1)]
+    pub name: String,
+    #[n(2)]
+    pub began: i64,
+    #[n(3)]
+    pub ended: i64,
+    #[n(4)]
+    pub capped: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
+pub enum WantRecord {
+    #[n(0)]
+    Start(#[n(0)] SavedWant),
+    #[n(1)]
+    End(#[n(0)] EndNote),
+}
+
+const WANT: &[u8] = b"application/vnd.owc.want+cbor";
+
+impl SavedWant {
+    pub fn site(&self) -> io::Result<String> {
+        let url = Url::parse(&self.from).map_err(io::Error::other)?;
+        if self.name.is_empty()
+            || self.name.len() > 256
+            || self.name.chars().any(char::is_control)
+            || self.limit == 0
+            || !matches!(url.scheme(), "http" | "https")
+        {
+            return Err(corrupt("invalid want".into()));
+        }
+        Ok(Part::of(&url)?.site)
+    }
+}
+
+impl WantRecord {
+    pub fn site(&self) -> io::Result<String> {
+        match self {
+            Self::Start(want) => want.site(),
+            Self::End(note)
+                if note.ended >= note.began && !note.name.is_empty() && !note.site.is_empty() =>
+            {
+                Ok(note.site.clone())
+            }
+            _ => Err(corrupt("invalid end note".into())),
+        }
+    }
+
+    pub(crate) fn date(&self) -> i64 {
+        match self {
+            Self::Start(want) => want.began,
+            Self::End(note) => note.ended,
+        }
+    }
+
+    fn header(&self, bytes: &[u8]) -> RawRecordHeader {
+        let at = self.date();
+        let id =
+            uuid::Builder::from_custom_bytes(sha256(bytes)[..16].try_into().unwrap()).into_uuid();
+        RawRecordHeader {
+            version: "1.1".into(),
+            headers: [
+                (H::WarcType, b"metadata".to_vec()),
+                (H::RecordID, format!("<urn:uuid:{id}>").into_bytes()),
+                (
+                    H::Date,
+                    DateTime::from_timestamp_nanos(at)
+                        .to_rfc3339_opts(SecondsFormat::Nanos, true)
+                        .into_bytes(),
+                ),
+                (H::ContentType, WANT.to_vec()),
+                (H::ContentLength, bytes.len().to_string().into_bytes()),
+            ]
+            .into(),
+        }
+    }
+
+    pub fn encode(&self) -> io::Result<Vec<u8>> {
+        self.site()?;
+        let block = minicbor::to_vec(self).map_err(io::Error::other)?;
+        let mut gzip = GzEncoder::new(Vec::new(), Compression::fast());
+        if WarcWriter::new(FullWrites(&mut gzip)).write_raw(self.header(&block), &block)? as u64
+            > MAX_METADATA
+        {
+            return Err(io::ErrorKind::FileTooLarge.into());
+        }
+        gzip.finish()
+    }
+
+    pub(crate) fn read(reader: &mut impl BufRead) -> io::Result<Self> {
+        Member::read(reader, "metadata")?.want()
+    }
+}
+
+pub(crate) enum Entry {
+    Capture(Box<Stored>),
+    Want(i64),
+}
+
 struct FullWrites<W>(W);
 
 impl<W: Write> Write for FullWrites<W> {
@@ -305,6 +422,17 @@ struct Member {
 }
 
 impl Member {
+    fn want(self) -> io::Result<WantRecord> {
+        let want: WantRecord = minicbor::decode(&self.block).map_err(io::Error::other)?;
+        if want.header(&self.block) != self.header
+            || minicbor::to_vec(&want).map_err(io::Error::other)? != self.block
+        {
+            return Err(corrupt("invalid saved want".into()));
+        }
+        want.site()?;
+        Ok(want)
+    }
+
     fn read(file: &mut impl BufRead, kind: &str) -> io::Result<Self> {
         let bytes = Bytes::from(limited(GzDecoder::new(file), member_limit(kind))?);
         let Ok(([], ("1.1", fields, block))) = warc::parser::record(&bytes) else {
@@ -618,8 +746,12 @@ impl Records {
         } else {
             (&self.part, Some(sequence))
         };
-        let mut stored =
-            read_capture(source, Some(expected), self.bodies, limit).map_err(|error| {
+        let mut stored = read_entry(source, Some(expected), self.bodies, limit)
+            .and_then(|entry| match entry {
+                Entry::Capture(row) => Ok(*row),
+                Entry::Want(_) => Err(corrupt("expected a capture".into())),
+            })
+            .map_err(|error| {
                 corrupt(format!(
                     "{} at byte {}: {error}",
                     path.display(),
@@ -635,11 +767,11 @@ impl Records {
 }
 
 fn metadata(
+    member: Member,
     reader: &mut (impl BufRead + Seek),
     expected: Option<(&Part, Option<u64>)>,
     limit: u64,
 ) -> io::Result<(Metadata, CaptureRecord, u64)> {
-    let member = Member::read(reader, "metadata")?;
     let meta = Metadata::decode(&member.block)?;
     let record =
         meta.check(expected.map(|(part, number)| (part, number.unwrap_or(meta.sequence))))?;
@@ -656,7 +788,12 @@ fn metadata(
 
 pub fn signed_capture(bytes: &[u8], id: [u8; 32]) -> io::Result<crate::SignedCapture> {
     let mut reader = io::Cursor::new(bytes);
-    let (meta, record, end) = metadata(&mut reader, None, bytes.len() as u64)?;
+    let (meta, record, end) = metadata(
+        Member::read(&mut reader, "metadata")?,
+        &mut reader,
+        None,
+        bytes.len() as u64,
+    )?;
     let body = response_body(&mut reader, &meta, &record)?.unwrap_or_default();
     if reader.position() != end || end != bytes.len() as u64 || id != meta.capture_id {
         return Err(corrupt(
@@ -674,13 +811,28 @@ pub fn signed_capture(bytes: &[u8], id: [u8; 32]) -> io::Result<crate::SignedCap
     )
 }
 
-pub(crate) fn read_capture(
+pub(crate) fn read_entry(
     reader: &mut (impl BufRead + Seek),
     expected: Option<(&Part, Option<u64>)>,
     bodies: Bodies,
     limit: u64,
-) -> io::Result<Stored> {
-    let (meta, record, end) = metadata(reader, expected, limit)?;
+) -> io::Result<Entry> {
+    let member = Member::read(reader, "metadata")?;
+    if member
+        .header
+        .headers
+        .get(&H::ContentType)
+        .is_some_and(|v| v == WANT)
+    {
+        let want = member.want()?;
+        if let Some((part, _)) = expected
+            && want.site()? != part.site
+        {
+            return Err(corrupt("want for a different site".into()));
+        }
+        return Ok(Entry::Want(want.date()));
+    }
+    let (meta, record, end) = metadata(member, reader, expected, limit)?;
     let document = if bodies.includes(meta.capture_id) {
         let bytes = document(reader, &meta, &record)?;
         if reader.stream_position()? != end {
@@ -691,7 +843,9 @@ pub(crate) fn read_capture(
         reader.seek(SeekFrom::Start(end))?;
         None
     };
-    Ok(meta.stored(record, document, true))
+    Ok(Entry::Capture(Box::new(
+        meta.stored(record, document, true),
+    )))
 }
 
 pub fn read_warc(
@@ -717,9 +871,11 @@ pub fn scan_warc(
     }
     reader.seek(SeekFrom::Start(start))?;
     while start < end {
-        let stored = read_capture(&mut reader, None, bodies, end)?;
+        let entry = read_entry(&mut reader, None, bodies, end)?;
         let next = reader.stream_position()?;
-        if !take(stored, start..next)? {
+        if let Entry::Capture(stored) = entry
+            && !take(*stored, start..next)?
+        {
             break;
         }
         start = next;

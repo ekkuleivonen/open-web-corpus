@@ -3,6 +3,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Seek};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::mpsc::Sender;
 use std::time::SystemTime;
 
@@ -218,6 +219,7 @@ pub struct Store {
     changed: Option<Sender<()>>,
     publications: Option<Arc<crate::Readers>>,
     parts: BTreeMap<Part, PartState>,
+    clocks: BTreeMap<String, Arc<AtomicI64>>,
     replay_filter: Option<(Part, Sbbf)>,
     broken: bool,
     broken_rows: BTreeSet<Part>,
@@ -387,6 +389,7 @@ impl Store {
             changed: None,
             publications: None,
             parts: BTreeMap::new(),
+            clocks: BTreeMap::new(),
             replay_filter: None,
             broken: false,
             broken_rows: BTreeSet::new(),
@@ -724,14 +727,7 @@ impl Store {
         kept
     }
 
-    fn append(
-        &mut self,
-        part: &Part,
-        signed: &SignedCapture,
-        write: Write<'_>,
-        group: &mut Group,
-        last: bool,
-    ) -> io::Result<Kept> {
+    fn offset_file(&mut self, part: &Part, group: &mut Group) -> io::Result<(PathBuf, File)> {
         let dir = self.part_dir(part);
         if !self.parts.contains_key(part) {
             make_dirs(&dir)?;
@@ -748,12 +744,8 @@ impl Store {
                 },
             );
         }
-        let piece = url::Url::parse(&signed.record.url)
-            .ok()
-            .and_then(|url| url.host_str().and_then(owc_address::site));
-
         let state = self.parts.get_mut(part).unwrap();
-        let mut file = if let Some(file) = group.offsets.take() {
+        let file = if let Some(file) = group.offsets.take() {
             file
         } else if let Some(index) = &state.open {
             OpenOptions::new()
@@ -781,6 +773,152 @@ impl Store {
             });
             file
         };
+        Ok((dir, file))
+    }
+
+    pub fn site_clock(&mut self, site: &str) -> io::Result<Arc<AtomicI64>> {
+        if let Some(clock) = self.clocks.get(site) {
+            return Ok(clock.clone());
+        }
+        let part = Part::whole_site(site);
+        let mut newest = 0;
+        if let Some(state) = self.parts.get(&part) {
+            if let Some(date) = state.newest {
+                newest = date;
+            } else if state.next > 1 {
+                self.each_record(&part, |row| {
+                    newest = newest.max(row.record.observed_at);
+                    Ok(())
+                })?;
+            }
+            for record in self.want_records(site)? {
+                newest = newest.max(record.date());
+            }
+        }
+        let clock = Arc::new(AtomicI64::new(newest));
+        self.clocks.insert(site.into(), clock.clone());
+        Ok(clock)
+    }
+
+    pub fn wants(&self, site: &str) -> io::Result<Vec<(crate::SavedWant, Option<crate::EndNote>)>> {
+        let mut starts = BTreeMap::new();
+        let mut ends = BTreeMap::new();
+        for record in self.want_records(site)? {
+            match record {
+                crate::WantRecord::Start(want) => {
+                    starts.insert((want.name.clone(), want.began), want);
+                }
+                crate::WantRecord::End(note) => {
+                    let entry = ends
+                        .entry((note.name.clone(), note.began))
+                        .or_insert_with(|| note.clone());
+                    if (note.ended, note.capped) > (entry.ended, entry.capped) {
+                        *entry = note;
+                    }
+                }
+            }
+        }
+        Ok(starts
+            .into_iter()
+            .map(|(key, want)| (want, ends.remove(&key)))
+            .collect())
+    }
+
+    fn want_records(&self, site: &str) -> io::Result<Vec<crate::WantRecord>> {
+        let mut wants = Vec::new();
+        let mut read = |path: PathBuf, offsets: &[u64]| -> io::Result<()> {
+            if offsets.is_empty() {
+                return Ok(());
+            }
+            let mut file = io::BufReader::new(File::open(path)?);
+            for &offset in offsets {
+                file.seek(io::SeekFrom::Start(offset))?;
+                let want = crate::WantRecord::read(&mut file)?;
+                if want.site()? != site {
+                    return Err(corrupt("wrong site for want".into()));
+                }
+                wants.push(want);
+            }
+            Ok(())
+        };
+        if let Some(&id) = self.pieces.get(site) {
+            read(
+                crate::writer::opened(&self.dir, id),
+                &self.writers[&id].wants,
+            )?;
+        }
+        for piece in crate::writer::piece_files(&self.dir, site)? {
+            let bytes = fs::read(piece.location)?;
+            let (offsets, trailing) = bytes.as_chunks::<8>();
+            if !trailing.is_empty() {
+                return Err(corrupt("invalid want offsets".into()));
+            }
+            let offsets: Vec<_> = offsets.iter().copied().map(u64::from_le_bytes).collect();
+            read(piece.path, &offsets)?;
+        }
+        Ok(wants)
+    }
+
+    pub fn save_want(&mut self, want: &crate::WantRecord) -> io::Result<crate::ArchiveFile> {
+        let site = want.site()?;
+        self.check_writer(&site, None)?;
+        self.append_want(&site, None, &want.encode()?, want.date())
+    }
+
+    fn append_want(
+        &mut self,
+        site: &str,
+        following: Option<u64>,
+        bytes: &[u8],
+        date: i64,
+    ) -> io::Result<crate::ArchiveFile> {
+        if self.broken {
+            return Err(io::Error::other("the store must be opened again"));
+        }
+        let part = Part::whole_site(site);
+        let result = (|| {
+            let id = if let Some(&id) = self.pieces.get(site) {
+                id
+            } else {
+                self.offset_file(&part, &mut Group::default())?;
+                let writer = Writer::start(&self.dir, &self.policy, &part, site, following)?;
+                let id = writer.id;
+                self.pieces.insert(site.into(), id);
+                self.writers.insert(id, writer);
+                id
+            };
+            self.writers
+                .get_mut(&id)
+                .unwrap()
+                .append_want(&self.dir, bytes)?;
+            if let Some(clock) = self.clocks.get(site) {
+                clock.fetch_max(date, Ordering::Relaxed);
+            }
+            let file = self.open_archive(site).unwrap();
+            self.notify_deadline(None);
+            if following.is_none() {
+                self.seal_due()?;
+            }
+            Ok(file)
+        })();
+        self.broken |= result.is_err();
+        result
+    }
+
+    fn append(
+        &mut self,
+        part: &Part,
+        signed: &SignedCapture,
+        write: Write<'_>,
+        group: &mut Group,
+        last: bool,
+    ) -> io::Result<Kept> {
+        let (dir, mut file) = self.offset_file(part, group)?;
+        let piece = url::Url::parse(&signed.record.url)
+            .ok()
+            .and_then(|url| url.host_str().and_then(owc_address::site));
+
+        let state = self.parts.get_mut(part).unwrap();
         let mut meta = signed.meta.clone();
         meta.part = part.to_string();
         meta.sequence = state.next;
@@ -912,6 +1050,9 @@ impl Store {
         if state.next == 1 || state.newest.is_some() {
             state.newest = state.newest.max(Some(signed.record.observed_at));
         }
+        if let Some(clock) = self.clocks.get(&part.site) {
+            clock.fetch_max(signed.record.observed_at, Ordering::Relaxed);
+        }
         state.next += 1;
         if let Some((cached, filter)) = &mut self.replay_filter
             && cached == part
@@ -959,6 +1100,13 @@ impl Store {
             }
         }
         Ok(())
+    }
+
+    pub fn want_since(&self, site: &str, offset: u64) -> bool {
+        self.pieces
+            .get(site)
+            .and_then(|id| self.writers[id].wants.last())
+            .is_some_and(|at| *at >= offset)
     }
 
     pub fn open_archive(&self, site: &str) -> Option<crate::ArchiveFile> {
@@ -1022,14 +1170,26 @@ impl Store {
 
         let mut cursor = io::Cursor::new(bytes);
         let mut captures = Vec::new();
+        let mut wants = std::collections::VecDeque::new();
         while cursor.position() < bytes.len() as u64 {
             let start = cursor.position() as usize;
-            let stored = crate::archive::read_capture(
+            let entry = crate::archive::read_entry(
                 &mut cursor,
                 Some((&part, None)),
                 Bodies::All,
                 bytes.len() as u64,
             )?;
+            let stored = match entry {
+                crate::archive::Entry::Capture(stored) => stored,
+                crate::archive::Entry::Want(date) => {
+                    wants.push_back((
+                        captures.len(),
+                        &bytes[start..cursor.position() as usize],
+                        date,
+                    ));
+                    continue;
+                }
+            };
             let signed = SignedCapture {
                 meta: crate::archive::Metadata::signed(stored.record.encode(), stored.signature),
                 record: stored.record,
@@ -1083,13 +1243,22 @@ impl Store {
             .iter()
             .rposition(|(_, _, sequence)| sequence.is_some());
         for (i, (capture, raw, sequence)) in captures.iter().enumerate() {
+            while wants.front().is_some_and(|(at, _, _)| *at == i) {
+                let (_, raw, date) = wants.pop_front().unwrap();
+                self.append_want(site, Some(id), raw, date)?;
+            }
             self.commit(
                 &part,
                 capture,
                 Write::Follow(id, raw, *sequence),
                 &mut group,
-                i + 1 == captures.len() || last_new == Some(i),
+                i + 1 == captures.len()
+                    || last_new == Some(i)
+                    || wants.front().is_some_and(|(at, _, _)| *at == i + 1),
             )?;
+        }
+        for (_, raw, date) in wants {
+            self.append_want(site, Some(id), raw, date)?;
         }
         Ok(())
     }
@@ -1208,6 +1377,7 @@ impl Store {
         self.broken |= result.is_err();
         result?;
         self.parts.remove(&part);
+        self.clocks.remove(site);
         self.broken_rows.remove(&part);
         self.replay_filter = None;
         Ok(confirmed.iter().map(|f| f.end).sum())
@@ -1529,4 +1699,55 @@ fn older_rows_share_one_replay_scan_but_a_racing_or_repeated_capture_still_check
         assert_eq!(store.keep_rows(&part, capture).unwrap().input_bytes, 0);
     }
     assert_eq!(store.records(&part).unwrap().len(), captures.len() + 1);
+}
+
+#[cfg(test)]
+#[test]
+fn a_want_survives_following_and_sealing_without_becoming_a_capture() -> io::Result<()> {
+    let a = crate::test_peer::folder()?;
+    let b = crate::test_peer::folder()?;
+    let site = "example.com";
+    let part = Part::whole_site(site);
+    let want = crate::SavedWant {
+        name: "news".into(),
+        pattern: "example.com/news*".into(),
+        from: "https://example.com/".into(),
+        limit: 5,
+        began: 42,
+    };
+    let mut writer = Store::open(a.path())?;
+    let file = writer.save_want(&crate::WantRecord::Start(want.clone()))?;
+    drop(writer);
+    let mut writer = Store::open(a.path())?;
+    assert_eq!(writer.wants(site)?, [(want.clone(), None)]);
+    let mut holder = Store::open(b.path())?;
+    let bytes = fs::read(crate::writer::opened(a.path(), file.id))?;
+    assert!(holder.follow("example.org", file, 0, &bytes).is_err());
+    holder.follow(site, file, 0, &bytes)?;
+    assert_eq!(holder.verify()?, 0);
+    let capture = writer.prepare(
+        CaptureRecord::new("https://example.com/news", 45, ""),
+        None,
+        None,
+    )?;
+    writer.archive(&part, &capture)?;
+    writer.save_want(&crate::WantRecord::Start(crate::SavedWant {
+        name: "more".into(),
+        ..want.clone()
+    }))?;
+    let next = writer.open_archive(site).unwrap();
+    let bytes = fs::read(crate::writer::opened(a.path(), file.id))?;
+    holder.follow(site, next, file.end, &bytes[file.end as usize..])?;
+    let path = holder.seal_followed(site, next)?;
+    drop(holder);
+    let holder = Store::open(b.path())?;
+    assert_eq!(holder.wants(site)?, writer.wants(site)?);
+    assert_eq!(holder.verify()?, 1);
+    let mut ids = Vec::new();
+    crate::read_warc(&path, |row, _| {
+        ids.push(row.capture_id);
+        Ok(())
+    })?;
+    assert_eq!(ids, [capture.id()]);
+    Ok(())
 }

@@ -151,7 +151,8 @@ impl Want {
     }
 
     pub fn accept(&mut self, request: &CrawlRequest, page: &ResultPage) -> Result<Vec<Handoff>> {
-        let mut db = self.frontier.db.lock().unwrap();
+        let frontier = self.frontier.clone();
+        let mut db = frontier.db.lock().unwrap();
         let tx = db.transaction()?;
         let url = &page.capture.address;
         ensure!(
@@ -165,63 +166,147 @@ impl Want {
             params![page.encode()?, url.as_str()],
         )?;
         self.capped |= page.capture.truncated;
-        let site = owc_fetcher::site(url);
+        let front = self.front.take().filter(|_| page.capture.flag.is_some());
+        let handoffs = self.discover(&tx, request, front, |consider| {
+            page.candidates(|linked, jump| {
+                let follows = if jump && request.pattern.matches(url) {
+                    page.capture.id
+                } else {
+                    None
+                };
+                consider(linked, jump, false, follows)
+            })
+        })?;
+        tx.commit()?;
+        self.frontier.changed.send_replace(());
+        Ok(handoffs)
+    }
+
+    pub fn mark_kept(&mut self, addresses: impl IntoIterator<Item = Url>) -> Result<()> {
+        let mut db = self.frontier.db.lock().unwrap();
+        let tx = db.transaction()?;
+        let mut kept=tx.prepare("INSERT INTO interests(want,address,keep,done) VALUES(?,?,1,1) ON CONFLICT(want,address) DO UPDATE SET done=1")?;
+        for address in addresses {
+            kept.execute(params![self.id, address.as_str()])?;
+        }
+        drop(kept);
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn restart(&mut self, request: &CrawlRequest, flagged: bool) -> Result<Vec<Handoff>> {
+        let frontier = self.frontier.clone();
+        let db = frontier.db.lock().unwrap();
+        let start = normal_form(
+            &request
+                .from
+                .clone()
+                .unwrap_or_else(|| request.pattern.start()),
+        );
+        let kept = db.query_row(
+            "SELECT count(*) FROM interests WHERE want=? AND keep AND done=1",
+            [self.id],
+            |row| row.get::<_, u64>(0),
+        )?;
+        if kept >= request.limit {
+            self.capped = true;
+            self.left = 0;
+            db.execute("UPDATE interests SET done=1 WHERE want=?", [self.id])?;
+            return Ok(Vec::new());
+        }
+        let started = db.query_row(
+            "SELECT done FROM interests WHERE want=? AND address=?",
+            params![self.id, start.as_str()],
+            |row| row.get::<_, bool>(0),
+        )?;
+        let front = if started {
+            self.front.take().filter(|_| flagged)
+        } else {
+            None
+        };
+        self.left = request.limit - kept - u64::from(!started && request.pattern.matches(&start));
+        self.discover(&db, request, front, |_| Ok(()))
+    }
+
+    pub fn replay(
+        &mut self,
+        request: &CrawlRequest,
+        links: Vec<(Url, Option<[u8; 32]>)>,
+    ) -> Result<Vec<Handoff>> {
+        let frontier = self.frontier.clone();
+        let mut db = frontier.db.lock().unwrap();
+        let tx = db.transaction()?;
+        let handoffs = self.discover(&tx, request, None, |consider| {
+            for (linked, follows) in links {
+                consider(linked, follows.is_some(), false, follows)?;
+            }
+            Ok(())
+        })?;
+        tx.commit()?;
+        Ok(handoffs)
+    }
+
+    fn discover(
+        &mut self,
+        tx: &Connection,
+        request: &CrawlRequest,
+        front: Option<Url>,
+        candidates: impl FnOnce(
+            &mut dyn FnMut(Url, bool, bool, Option<[u8; 32]>) -> Result<()>,
+        ) -> Result<()>,
+    ) -> Result<Vec<Handoff>> {
+        let site = owc_fetcher::site(
+            &request
+                .from
+                .clone()
+                .unwrap_or_else(|| request.pattern.start()),
+        );
         let mut handoffs = Vec::new();
         let mut known = tx.prepare("SELECT 1 FROM interests WHERE want=? AND address IN (?,?)")?;
-        let front = self.front.take();
-        let mut consider = |linked: Url, jump: bool, front: bool| -> Result<()> {
-            if !front && self.left == 0 && self.capped {
-                return Ok(());
-            }
-            let address = normal_form(&linked);
-            let keep = request.pattern.matches(&address);
-            if !keep && !front {
-                return Ok(());
-            }
-            let mut other = address.clone();
-            if !jump {
-                let _ = other.set_scheme(if address.scheme() == "http" {
-                    "https"
+        let mut consider =
+            |linked: Url, jump: bool, front: bool, follows: Option<[u8; 32]>| -> Result<()> {
+                if !front && self.left == 0 && self.capped {
+                    return Ok(());
+                }
+                let address = normal_form(&linked);
+                let keep = request.pattern.matches(&address);
+                if !keep && !front {
+                    return Ok(());
+                }
+                let mut other = address.clone();
+                if !jump {
+                    let _ = other.set_scheme(if address.scheme() == "http" {
+                        "https"
+                    } else {
+                        "http"
+                    });
+                }
+                if known.exists(params![self.id, address.as_str(), other.as_str()])? {
+                    return Ok(());
+                }
+                if keep && self.left == 0 {
+                    self.capped = true;
+                    return Ok(());
+                }
+                if owc_fetcher::site(&address) == site {
+                    ensure!(add(tx, self.id, &linked, follows, keep)?);
                 } else {
-                    "http"
-                });
-            }
-            if known.exists(params![self.id, address.as_str(), other.as_str()])? {
-                return Ok(());
-            }
-            if keep && self.left == 0 {
-                self.capped = true;
-                return Ok(());
-            }
-            let follows = if jump && request.pattern.matches(url) {
-                page.capture.id
-            } else {
-                None
+                    tx.execute(
+                        "INSERT INTO interests(want,address,keep,done) VALUES (?,?,1,1)",
+                        params![self.id, address.as_str()],
+                    )?;
+                    handoffs.push(Handoff { linked, follows });
+                }
+                self.left -= u64::from(keep);
+                Ok(())
             };
-            if owc_fetcher::site(&address) == site {
-                ensure!(add(&tx, self.id, &linked, follows, keep)?);
-            } else {
-                tx.execute(
-                    "INSERT INTO interests(want,address,keep,done) VALUES (?,?,1,1)",
-                    params![self.id, address.as_str()],
-                )?;
-                handoffs.push(Handoff { linked, follows });
-            }
-            self.left -= u64::from(keep);
-            Ok(())
-        };
-        if let Some(mut front) = front
-            && page.capture.flag.is_some()
-        {
+        if let Some(mut front) = front {
             front.set_path("/");
             front.set_query(None);
             front.set_fragment(None);
-            consider(front, false, true)?;
+            consider(front, false, true, None)?;
         }
-        page.candidates(|linked, jump| consider(linked, jump, false))?;
-        drop(known);
-        tx.commit()?;
-        self.frontier.changed.send_replace(());
+        candidates(&mut consider)?;
         Ok(handoffs)
     }
 }
@@ -251,6 +336,7 @@ mod tests {
     fn ending_a_want_keeps_a_shared_page_and_the_other_wants_next_address() -> Result<()> {
         let frontier = Frontier::open()?;
         let request = CrawlRequest {
+            name: None,
             pattern: Pattern::parse("example.com/*")?,
             from: None,
             limit: 2,
@@ -305,6 +391,7 @@ mod tests {
 
         let frontier = Frontier::open()?;
         let request = CrawlRequest {
+            name: None,
             pattern: Pattern::parse("example.com/*")?,
             from: None,
             limit: 2,
@@ -347,6 +434,7 @@ mod tests {
     fn a_want_to_keep_the_start_cannot_reuse_a_result_with_only_links() -> Result<()> {
         let frontier = Frontier::open()?;
         let request = CrawlRequest {
+            name: None,
             pattern: Pattern::parse("example.com/item*")?,
             from: Some("https://example.com/".parse()?),
             limit: 1,
@@ -359,6 +447,7 @@ mod tests {
         let page = ResultPage::new(capture, &request.pattern, std::iter::empty())?;
         discovery.accept(&request, &page)?;
         let matching = CrawlRequest {
+            name: None,
             pattern: Pattern::parse("example.com/*")?,
             ..request
         };
@@ -372,6 +461,7 @@ mod tests {
     fn a_duplicate_handoff_leaves_one_place_for_a_local_link_but_not_two() -> Result<()> {
         let frontier = Frontier::open()?;
         let request = CrawlRequest {
+            name: None,
             pattern: Pattern::parse("http://*.test/*")?,
             from: Some("http://a.test/".parse()?),
             limit: 3,

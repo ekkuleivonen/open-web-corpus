@@ -88,15 +88,19 @@ enum Command {
         file: Option<PathBuf>,
     },
     /// Ask for a crawl of an address pattern.
-    #[command(group(
+    #[command(subcommand_negates_reqs=true, args_conflicts_with_subcommands=true, group(
         ArgGroup::new("crawl_input")
             .required(true)
             .multiple(false)
             .args(["pattern", "file"])
     ))]
     Crawl {
+        #[arg(long, conflicts_with = "file", help = "Choose a name for this want")]
+        name: Option<String>,
         /// The address pattern, such as '*.example.com/*' or 'http://example.com/docs/*'.
         pattern: Option<String>,
+        #[command(subcommand)]
+        command: Option<CrawlCommand>,
         /// The page to start from, instead of the pattern's own start.
         #[arg(long, conflicts_with = "file")]
         from: Option<String>,
@@ -135,6 +139,15 @@ enum Command {
     Network {
         #[command(subcommand)]
         command: NetworkCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum CrawlCommand {
+    #[command(about = "Read a saved want without starting a crawl")]
+    Status {
+        #[arg(value_name = "SITE/NAME")]
+        name: String,
     },
 }
 
@@ -440,6 +453,18 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
             Ok(Some(answer_table(&answer, started.elapsed(), status)))
         }
         Command::Crawl {
+            command: Some(CrawlCommand::Status { name }),
+            ..
+        } => Client::connect(&peer_dir)
+            .await
+            .map_err(client_error)?
+            .want(name)
+            .await
+            .map(Some)
+            .map_err(client_error),
+        Command::Crawl {
+            command: None,
+            name,
             pattern,
             from,
             limit,
@@ -453,6 +478,7 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
                 .map_err(|error| format!("{}: {error}", path.display()))?,
                 (Some(pattern), None) => {
                     let args = CrawlArgs {
+                        name,
                         pattern,
                         from,
                         limit,
@@ -472,6 +498,7 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
                         let _ = std::io::stderr().flush();
                         println!("{}", crawl_summary(&report));
                     },
+                    |message| eprintln!("{message}"),
                     |error| eprintln!("owc: {error}"),
                     tokio::signal::ctrl_c(),
                 )

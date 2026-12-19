@@ -22,6 +22,7 @@ impl State {
 
 #[derive(Debug, Default)]
 pub struct Readers {
+    progress: tokio::sync::watch::Sender<()>,
     state: Mutex<State>,
     resumed: Condvar,
 }
@@ -102,6 +103,11 @@ impl Readers {
 
     pub(crate) fn set_build_error(&self, error: Option<String>) {
         self.state().build_error = error;
+        self.progress.send_replace(());
+    }
+
+    pub fn changes(&self) -> tokio::sync::watch::Receiver<()> {
+        self.progress.subscribe()
     }
 
     pub fn check_rows(&self) -> Result<(), String> {

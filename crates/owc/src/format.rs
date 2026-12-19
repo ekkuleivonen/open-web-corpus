@@ -48,6 +48,7 @@ pub fn parse_crawl_request(args: &CrawlArgs) -> Result<CrawlRequest, String> {
         .transpose()?;
     let limit = limit(args.limit)?;
     Ok(CrawlRequest {
+        name: args.name.clone(),
         pattern,
         from,
         limit,
@@ -80,6 +81,7 @@ pub fn crawl_file(text: &str) -> Result<Vec<CrawlArgs>, String> {
             continue;
         };
         let mut args = CrawlArgs {
+            name: None,
             pattern: pattern.to_owned(),
             from: None,
             limit: None,
@@ -96,8 +98,9 @@ pub fn crawl_file(text: &str) -> Result<Vec<CrawlArgs>, String> {
                         .map_err(|_| said(format!("--limit {value} is not a number")))?;
                     args.limit = Some(limit);
                 }
+                "--name" => args.name = Some(value.to_owned()),
                 "--from" => args.from = Some(value.to_owned()),
-                other => return Err(said(format!("{other} is not --limit or --from"))),
+                other => return Err(said(format!("{other} is not --limit, --from or --name"))),
             }
         }
         parse_crawl_request(&args).map_err(said)?;
@@ -162,14 +165,21 @@ pub fn log_line(event: &CaptureEvent) -> String {
 }
 
 pub fn crawl_summary(report: &CrawlReport) -> String {
+    if report.existing {
+        return format!("want for {} already saved; no new crawl", report.pattern);
+    }
     let how = if report.capped { "capped" } else { "finished" };
     let pages = if report.captured == 1 {
         "page"
     } else {
         "pages"
     };
+    let missed = match report.not_shown {
+        0 => String::new(),
+        n => format!("; {} not shown", counted(n, "page", "pages")),
+    };
     format!(
-        "want for {}: {how}, {} {pages} captured",
+        "want for {}: {how}, {} {pages} captured{missed}",
         report.pattern, report.captured
     )
 }
@@ -319,16 +329,19 @@ mod tests {
             read,
             vec![
                 CrawlArgs {
+                    name: None,
                     pattern: "example.com/hello/*".to_owned(),
                     from: None,
                     limit: Some(100),
                 },
                 CrawlArgs {
+                    name: None,
                     pattern: "example.org/*".to_owned(),
                     from: Some("example.org/start".to_owned()),
                     limit: Some(2),
                 },
                 CrawlArgs {
+                    name: None,
                     pattern: "example.net/".to_owned(),
                     from: None,
                     limit: None,

@@ -29,7 +29,7 @@ pub(super) const TRANSFER: Duration = Duration::from_secs(3600);
 #[derive(Serialize, Deserialize)]
 pub(super) enum FrontierRequest {
     Want(super::dispatcher::Want),
-    Borrow(Box<owc_crawl::work::Job>),
+    Borrow(Box<owc_crawl::work::Job>, i64),
     Offer(String, Option<u64>),
 }
 
@@ -44,12 +44,15 @@ pub(super) enum Session {
     End(String, u64, u64, bool),
     Follow(String, Option<Follow>, super::Hash, Option<(u64, u64)>),
     Requests,
+    Watch(String),
+    Progress(owc_store::SavedWant, Option<i64>),
     SqlV2(super::sql::Job),
 }
 
 #[derive(Serialize, Deserialize)]
 pub(super) enum Request {
     Frontier(Box<FrontierRequest>),
+    FindWant(String, String),
     CanAnswer(Vec<String>),
     Length(String, u64),
     AdmitGossip,
@@ -63,6 +66,7 @@ pub(super) enum Request {
 
 #[derive(Serialize, Deserialize)]
 pub(super) enum Reply {
+    Want(owc_store::SavedWant, Option<owc_store::EndNote>),
     Available(usize, Vec<String>),
     Length(u64),
     Answering(super::sql::Progress),
@@ -330,7 +334,8 @@ impl Replication {
         let discovery = fleet
             || matches!(
                 request,
-                Request::Length(..)
+                Request::FindWant(..)
+                    | Request::Length(..)
                     | Request::CanAnswer(_)
                     | Request::AdmitGossip
                     | Request::ConfirmGossip(..)
@@ -377,6 +382,7 @@ impl Replication {
             );
         }
         let reply = request.decode_reply(&bytes)?;
+        self.keep.answering(id);
         Ok(reply)
     }
 
@@ -457,7 +463,10 @@ impl Replication {
         peer: EndpointAddr,
         request: &Session,
     ) -> Result<(Connection, RecvStream)> {
-        let _opening = if matches!(request, Session::Follow(..) | Session::End(..)) {
+        let _opening = if matches!(
+            request,
+            Session::Watch(..) | Session::Follow(..) | Session::End(..)
+        ) {
             Some(self.requests.opening(peer.id).await)
         } else {
             None
@@ -465,20 +474,31 @@ impl Replication {
         timeout(HANDSHAKE, async {
             ensure!(!self.fleets.removed(peer.id), "removed peer ID");
             let id = peer.id;
-            ensure!(self.same_version(id), "peer on another version");
+            if !matches!(request, Session::Progress(..)) {
+                ensure!(self.same_version(id), "peer on another version");
+            }
             let conn = match self.endpoint.connect(peer, ALPN).await {
                 Err(
                     error @ ConnectError::Connect {
                         source: ConnectWithOptsError::NoAddress { .. },
                         ..
                     },
-                ) if matches!(request, Session::End(..) | Session::Follow(..)) => {
+                ) if matches!(
+                    request,
+                    Session::Watch(..) | Session::End(..) | Session::Follow(..)
+                ) =>
+                {
                     let addr = self.holder_address(id).await.ok_or(error)?;
                     self.endpoint.connect(addr, ALPN).await?
                 }
                 result => result?,
             };
-            let rx = start(&conn, &self.fleets, &self.secret, request).await?;
+            let mut rx = start(&conn, &self.fleets, &self.secret, request).await?;
+            if matches!(request, Session::Watch(..)) {
+                let mut answer = [0];
+                rx.read_exact(&mut answer).await?;
+                ensure!(answer == [1], "not dispatching");
+            }
             Ok((conn, rx))
         })
         .await?
@@ -502,8 +522,8 @@ impl Replication {
                     Some((FrontierRequest::Want(want), tx)) if wants.len() < routes::CONTACTS => {
                         wants.push(self.serve_want(tx, want));
                     }
-                    Some((FrontierRequest::Borrow(job), tx)) if loans.len() < routes::CONTACTS => {
-                        loans.push(self.borrow(conn.clone(), tx, *job));
+                    Some((FrontierRequest::Borrow(job,lent), tx)) if loans.len() < routes::CONTACTS => {
+                        loans.push(self.borrow(conn.clone(), tx, *job,lent,Instant::now()));
                     }
                     Some((_,mut tx)) => { let _ = tx.reset(1u8.into()); }
                     None => (),
@@ -588,13 +608,16 @@ impl Replication {
     }
 
     async fn reply(&self, peer: EndpointId, request: Request) -> Result<Reply> {
-        if matches!(request, Request::CanAnswer(_) | Request::Length(..))
-            && !self.same_version(peer)
+        if matches!(
+            request,
+            Request::FindWant(..) | Request::CanAnswer(_) | Request::Length(..)
+        ) && !self.same_version(peer)
         {
             return Ok(Reply::Refused);
         }
         Ok(match request {
             Request::Frontier(_) => Reply::Refused,
+            Request::FindWant(site, name) => self.read_want(site, name).await?,
             Request::BoardDigest(known) => self.board_digest(peer, known)?,
             Request::Length(site, id) => self.archive_length(peer, &site, id)?,
             Request::CanAnswer(sites) => self.can_answer(sites),
@@ -654,6 +677,8 @@ impl Replication {
                 self.serve_follow(conn, tx, site, offered, known, offset)
                     .await
             }
+            Session::Progress(want, end) => self.serve_progress(tx, want, end).await,
+            Session::Watch(site) => self.serve_dispatching(tx, site).await,
             Session::Requests => self.serve_requests(conn, tx).await,
             Session::SqlV2(job) => self.serve_sql(conn, tx, job, size).await,
         }

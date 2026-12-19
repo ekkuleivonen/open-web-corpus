@@ -22,7 +22,7 @@ fn short_dir() -> tempfile::TempDir {
 
 #[tokio::test]
 async fn wire_fixtures_decode_as_specified() {
-    let status_request_cbor: &[u8] = &[0xa2, 0x00, 0x10, 0x01, 0x01];
+    let status_request_cbor: &[u8] = &[0xa2, 0x00, 0x12, 0x01, 0x01];
     let mut framed = (status_request_cbor.len() as u32).to_be_bytes().to_vec();
     framed.extend_from_slice(status_request_cbor);
     let mut reader = Cursor::new(framed);
@@ -53,6 +53,7 @@ async fn wire_fixtures_decode_as_specified() {
     assert_eq!(
         decoded,
         Request::crawl(CrawlArgs {
+            name: None,
             pattern: "https://example.com/*".to_owned(),
             from: Some("https://example.com/start".to_owned()),
             limit: Some(25),
@@ -228,6 +229,7 @@ async fn client_treats_premature_eof_before_crawl_done_as_error() {
     let result = Client::from_stream(client_stream)
         .crawl(
             CrawlArgs {
+                name: None,
                 pattern: "https://example.com/*".to_owned(),
                 from: None,
                 limit: Some(5),

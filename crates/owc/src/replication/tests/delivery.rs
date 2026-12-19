@@ -395,6 +395,7 @@ async fn frontier_start(pattern: &str, from: bool) -> Result<Vec<(String, u16)>>
         .enable_crawling(Arc::new(server.fetcher()), Default::default());
     let root = format!("http://news.small.co.uk:{}/", server.main);
     let request = CrawlRequest {
+        name: None,
         pattern: Pattern::parse(&format!("{root}{pattern}"))?,
         from: from.then(|| root.parse()).transpose()?,
         limit: 3,
@@ -461,11 +462,12 @@ async fn a_large_list_of_links_caps_discovery_without_losing_the_capture() -> Re
     for kind in ["count", "bytes"] {
         let list = format!("{root}links/{kind}").parse::<url::Url>()?;
         let request = CrawlRequest {
+            name: None,
             pattern: Pattern::parse(&format!("{root}*"))?,
             from: Some(list.clone()),
             limit: 5,
         };
-        let (tx, mut rx) = tokio::sync::mpsc::channel(5);
+        let (tx, mut rx) = tokio::sync::mpsc::channel(6);
         let report = tokio::select! {
             _ = &mut service => unreachable!(),
             result = timeout(Duration::from_secs(30), peer.service.register(&request, tx)) => result??,
@@ -474,7 +476,7 @@ async fn a_large_list_of_links_caps_discovery_without_losing_the_capture() -> Re
             (report.captured, report.ending),
             (5, owc_crawl::Ending::Capped)
         );
-        let first = rx.recv().await.unwrap();
+        let first = next_page(&mut rx);
         assert_eq!(first.address, list);
         assert!(first.truncated, "{kind}");
         let saved = store.with_store(|s| s.captures(&Part::whole_site("size.test")))?;
@@ -516,13 +518,16 @@ async fn frontier_shares_a_site_between_wants_and_spaces_ten_fetchers() -> Resul
     }
     let dispatcher = &peers[0].service;
     let url = format!("http://big.test:{}/", server.main);
-    let refused = protocol::FrontierRequest::Borrow(Box::new(owc_crawl::work::Job {
-        address: url.parse()?,
-        linked: url.parse()?,
-        crawl: String::new(),
-        follows: None,
-        attempt: 1,
-    }));
+    let refused = protocol::FrontierRequest::Borrow(
+        Box::new(owc_crawl::work::Job {
+            address: url.parse()?,
+            linked: url.parse()?,
+            crawl: String::new(),
+            follows: None,
+            attempt: 1,
+        }),
+        1,
+    );
     let (_conn, mut rx) = peers[1]
         .service
         .frontier_request(peers[2].id().into(), refused)
@@ -530,6 +535,7 @@ async fn frontier_shares_a_site_between_wants_and_spaces_ten_fetchers() -> Resul
     assert_eq!(rx.read_to_end(4).await?, [0; 4]);
     assert!(server.log().await.is_empty());
     let request = CrawlRequest {
+        name: None,
         pattern: Pattern::parse(&format!("{url}*"))?,
         from: None,
         limit: 4,
@@ -601,6 +607,7 @@ async fn frontier_hands_a_redirect_to_the_other_dispatcher_and_reports_an_unreac
             .enable_crawling(Arc::new(server.fetcher()), Default::default());
     }
     let mut request = CrawlRequest {
+        name: None,
         pattern: Pattern::parse("http://*.test/*")?,
         from: Some(format!("http://status.test:{}/redirect/other-site", server.main).parse()?),
         limit: 1,
@@ -618,10 +625,10 @@ async fn frontier_hands_a_redirect_to_the_other_dispatcher_and_reports_an_unreac
         );
         let landing = sb.with_store(|s| s.captures(&Part::whole_site("other.test")))?;
         assert_eq!(landing.len(), 1);
-        assert_eq!(rx.try_recv()?.status, Some(302));
-        let parent = rx.try_recv()?.id.unwrap();
+        assert_eq!(next_page(&mut rx).status, Some(302));
+        let parent = next_page(&mut rx).id.unwrap();
         assert_eq!(landing[0].record.follows.as_deref(), Some(&parent));
-        assert_eq!(rx.try_recv()?.address.path(), "/landing");
+        assert_eq!(next_page(&mut rx).address.path(), "/landing");
         b.router.shutdown().await?;
         let error = a
             .service
@@ -827,7 +834,7 @@ async fn frontier_wants_share_one_session_while_another_dispatcher_is_silent() -
     board[0].weight = 1;
     let keep = &a.service.keep;
     keep.refresh(board);
-    let (tx, mut rx) = tokio::sync::mpsc::channel(32);
+    let (tx, mut rx) = tokio::sync::mpsc::channel(128);
     let submit = |id, count| {
         let names = (0..)
             .map(|i| format!("site-{i}.test"))
@@ -842,6 +849,7 @@ async fn frontier_wants_share_one_session_while_another_dispatcher_is_silent() -
                     service
                         .register(
                             &CrawlRequest {
+                                name: None,
                                 pattern,
                                 from: None,
                                 limit: 1,
@@ -864,7 +872,12 @@ async fn frontier_wants_share_one_session_while_another_dispatcher_is_silent() -
         for report in reports {
             assert_eq!(report?.captured, 1);
         }
-        assert_eq!(rx.len(), 24);
+        assert_eq!(
+            (0..rx.len())
+                .filter(|_| matches!(rx.try_recv(), Ok(owc_crawl::Update::Page(_))))
+                .count(),
+            24
+        );
         assert_eq!(server.log().await.len(), 24);
         assert_eq!(
             b.service.requests.sessions.available_permits(),
@@ -906,6 +919,7 @@ async fn a_warm_connection_does_not_hide_an_unanswered_want_or_offer() -> Result
     let _held = slots.acquire_many(slots.available_permits() as u32).await?;
     let (tx, _rx) = tokio::sync::mpsc::channel(1);
     let request = CrawlRequest {
+        name: None,
         pattern: Pattern::parse("http://other.test/")?,
         from: None,
         limit: 1,
@@ -969,4 +983,637 @@ async fn a_sealed_offer_can_arrive_before_the_replacement_holders_board() -> Res
     .await?;
     assert_eq!(replacement.with_store(|s| s.verify())?, 1);
     Ok(())
+}
+
+fn next_page(
+    rx: &mut tokio::sync::mpsc::Receiver<owc_crawl::Update>,
+) -> Box<owc_crawl::work::CaptureReport> {
+    loop {
+        if let owc_crawl::Update::Page(page) = rx.try_recv().unwrap() {
+            return page;
+        }
+    }
+}
+
+#[tokio::test]
+async fn losing_the_reply_does_not_stop_or_repeat_a_saved_want() -> Result<()> {
+    let mut net = Network::new(None).unwrap();
+    net.protection.site_requests_per_second = 1.try_into()?;
+    let lookup = MemoryLookup::new();
+    let server = TestServer::start().await;
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    let board = [a.id(), b.id()];
+    let a = with_board(a, &board, &net, &lookup).await?;
+    let b = with_board(b, &board, &net, &lookup).await?;
+    let starter = with_board(Peer::new(&net, &lookup).await, &board, &net, &lookup).await?;
+    let (source, _rows) = writer(&a.service, None)?;
+    let copy = b.attach()?;
+    a.service
+        .enable_crawling(Arc::new(server.fetcher()), Default::default());
+    let request = CrawlRequest {
+        name: Some("news".into()),
+        pattern: Pattern::parse(&server.pattern("big.test/*"))?,
+        from: None,
+        limit: 2,
+    };
+    let work = async {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        let key = "big.test/news";
+        assert!(starter.service.want_status(key).await?.contains("unknown"));
+        assert!(server.log().await.is_empty());
+        {
+            let run = starter.service.register(&request, tx);
+            tokio::pin!(run);
+            for n in [1, 2] {
+                loop {
+                    tokio::select! {
+                        result=&mut run=>panic!("finished before receipt: {result:?}"),
+                        update=rx.recv()=>if let owc_crawl::Update::Saved{name,copies,holders,local}=update.unwrap(){
+                            assert_eq!(name,key);
+                            assert_eq!((copies,holders,local),(n,2,false));
+                            let store=if n==1 {&source} else {&copy};
+                            assert_eq!(store.with_store(|s|s.wants("big.test"))?[0].0.name,"news");
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        starter.service.unreachable.lock().unwrap().insert(a.id());
+        starter.service.note_other_version(&b.service);
+        let answer = starter.service.want_status(key).await?;
+        assert!(answer.contains("2 of 2"), "{answer}");
+        starter.router.shutdown().await?;
+        ready(&a.service, 2).await?;
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        assert_eq!(
+            b.service.register(&request, tx).await?.ending,
+            owc_crawl::Ending::Existing
+        );
+        assert!(b.service.want_status(key).await?.contains("2 pages"));
+        assert!(matches!(
+            rx.try_recv()?,
+            owc_crawl::Update::Saved {
+                copies: 2,
+                holders: 2,
+                ..
+            }
+        ));
+        assert_eq!(server.log().await.len(), 2);
+        assert_eq!(copy.with_store(|s| s.wants("big.test"))?.len(), 1);
+        Ok::<_, anyhow::Error>(())
+    };
+    tokio::select! {_=a.service.run()=>unreachable!(),_=b.service.run()=>unreachable!(),result=timeout(Duration::from_secs(15),work)=>result?}
+}
+
+#[tokio::test]
+async fn status_uses_the_later_end_and_counts_each_capture_once() -> Result<()> {
+    use owc_store::{EndNote, SavedWant, WantRecord};
+    let network = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&network, &lookup).await;
+    let b = Peer::new(&network, &lookup).await;
+    let board = [a.id(), b.id()];
+    let a = with_board(a, &board, &network, &lookup).await?;
+    let b = with_board(b, &board, &network, &lookup).await?;
+    let left = a.attach()?;
+    let right = b.attach()?;
+    let key = "example.com/news";
+    let want = SavedWant {
+        name: "news".into(),
+        pattern: "https://example.com/*".into(),
+        from: TERMS.into(),
+        limit: 2,
+        began: 10,
+    };
+    for store in [&left, &right] {
+        store.with_store(|s| s.save_want(&WantRecord::Start(want.clone())))?;
+    }
+    assert!(
+        a.service
+            .want_status(key)
+            .await?
+            .contains("still collecting")
+    );
+    let empty = SavedWant {
+        name: "empty".into(),
+        pattern: "https://example.com/missing".into(),
+        ..want.clone()
+    };
+    left.with_store(|s| s.save_want(&WantRecord::Start(empty.clone())))?;
+    left.with_store(|s| {
+        s.save_want(&WantRecord::End(EndNote {
+            site: "example.com".into(),
+            name: empty.name,
+            began: empty.began,
+            ended: 12,
+            capped: false,
+        }))
+    })?;
+    assert!(
+        a.service
+            .want_status("example.com/empty")
+            .await?
+            .contains("finished, 0 pages")
+    );
+    let common = prepare_capture(&left, TERMS, 11);
+    for (store, ended, capped) in [(&left, 15, false), (&right, 20, true)] {
+        let captures = [
+            prepare_capture(store, TERMS, 9),
+            common.clone(),
+            prepare_capture(store, TERMS, ended - 1),
+            prepare_capture(store, TERMS, 21),
+        ];
+        store.with_store(|s| s.archive_group(&captures))?;
+        store.with_store(|s| {
+            s.save_want(&WantRecord::End(EndNote {
+                site: "example.com".into(),
+                name: want.name.clone(),
+                began: want.began,
+                ended,
+                capped,
+            }))
+        })?;
+    }
+    a.service.note_other_version(&b.service);
+    let answer = a.service.want_status(key).await?;
+    assert_eq!(
+        answer,
+        "want example.com/news: limit reached, 3 pages, 1 over limit, 3 awaiting indexing; captures on 1 of 2 holders; 2 of 2 holders answered about the want; 2 of 2 holders answered about captures"
+    );
+    b.router.shutdown().await?;
+    let answer = a.service.want_status(key).await?;
+    assert!(
+        answer.contains("answering holders: finished, at least 2 pages"),
+        "{answer}"
+    );
+    assert!(answer.contains("1 of 2 holders answered"), "{answer}");
+    let empty = a.service.want_status("example.com/empty").await?;
+    assert!(empty.contains("at least 0 pages"), "{empty}");
+    a.service.keep.refresh(offers(&[b.id()]));
+    assert_eq!(
+        a.service.want_status(key).await?,
+        "want example.com/news: progress unknown; 0 of 1 holders answered about the want"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn status_keeps_whole_rows_up_to_the_bound() -> Result<()> {
+    let network = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&network, &lookup).await;
+    let board = [a.id()];
+    let a = with_board(a, &board, &network, &lookup).await?;
+    let store = a.attach()?;
+    let captures = [
+        prepare_capture(&store, TERMS, 11),
+        prepare_capture(&store, TERMS, 12),
+    ];
+    store.with_store(|s| s.archive_group(&captures))?;
+    let want = owc_store::SavedWant {
+        name: "limited".into(),
+        pattern: TERMS.into(),
+        from: TERMS.into(),
+        limit: 2,
+        began: 10,
+    };
+    let bytes = a.service.progress(want, None, 34).await?;
+    assert_eq!((bytes.len(), bytes[0]), (34, 2));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_clock_step_backwards_keeps_both_captures_inside_the_want() -> Result<()> {
+    let network = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let server = TestServer::start().await;
+    let a = Peer::new(&network, &lookup).await;
+    let board = [a.id()];
+    let first = server.url("status.test/first");
+    let second = server.url("status.test/second");
+    let want = owc_store::SavedWant {
+        name: "future".into(),
+        pattern: server.pattern("status.test/*"),
+        from: first.to_string(),
+        limit: 2,
+        began: i64::MAX - 2_000_000_000,
+    };
+    let observed = want.began + 1_000_000_000;
+    {
+        let store = a.attach()?;
+        store.with_store(|s| s.save_want(&owc_store::WantRecord::Start(want.clone())))?;
+        let capture = prepare_capture(&store, first.as_str(), observed);
+        store.with_store(|s| s.archive_group(&[capture]))?;
+    }
+    let a = with_board(a, &board, &network, &lookup).await?;
+    let (store, _rows) = writer(&a.service, None)?;
+    a.service
+        .enable_crawling(Arc::new(server.fetcher()), Default::default());
+    let job = owc_crawl::work::Job {
+        address: second.clone(),
+        linked: second,
+        crawl: String::new(),
+        follows: None,
+        attempt: 1,
+    };
+    let (_, capture, _) = a.service.visit(job).await?;
+    store.with_store(|s| s.archive_group(&[capture]))?;
+    a.service
+        .end_want(
+            &want,
+            &owc_crawl::Report {
+                captured: 2,
+                ending: owc_crawl::Ending::Finished,
+            },
+        )
+        .await?;
+    let answer = a.service.want_status("status.test/future").await?;
+    assert!(answer.contains("finished, 2 pages"), "{answer}");
+    let pages = store.with_store(|s| s.captures(&Part::whole_site("status.test")))?;
+    assert_eq!(pages[1].record.observed_at, observed);
+    assert_eq!(
+        store.with_store(|s| s.wants("status.test"))?[0]
+            .1
+            .as_ref()
+            .unwrap()
+            .ended,
+        observed
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn status_counts_only_the_starting_site_even_when_a_holder_keeps_both() -> Result<()> {
+    let network = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&network, &lookup).await;
+    let board = [a.id()];
+    let a = with_board(a, &board, &network, &lookup).await?;
+    let store = a.attach()?;
+    let want = owc_store::SavedWant {
+        name: "wide".into(),
+        pattern: "https://*.test/*".into(),
+        from: "https://one.test/".into(),
+        limit: 2,
+        began: 10,
+    };
+    store.with_store(|s| s.save_want(&owc_store::WantRecord::Start(want)))?;
+    for url in ["https://one.test/", "https://two.test/"] {
+        let capture = prepare_capture(&store, url, 11);
+        store.with_store(|s| s.archive_group(&[capture]))?;
+    }
+    let answer = a.service.want_status("one.test/wide").await?;
+    assert!(answer.contains("1 pages"), "{answer}");
+    assert!(answer.contains("other sites not counted"), "{answer}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_following_holder_resumes_at_the_only_link_after_both_other_peers_stop() -> Result<()> {
+    use crate::test_server::{OnlyThis, TestLookup, fast_pace};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let server = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let address = server.local_addr()?;
+    let root = format!("http://one.test:{}/", address.port());
+    let (requests, mut log) = tokio::sync::mpsc::unbounded_channel();
+    let serve = async {
+        loop {
+            let (mut socket, _) = server.accept().await.unwrap();
+            let mut bytes = [0; 4096];
+            let n = socket.read(&mut bytes).await.unwrap();
+            let path = std::str::from_utf8(&bytes[..n])
+                .unwrap()
+                .split_whitespace()
+                .nth(1)
+                .unwrap();
+            requests.send(path.to_owned()).unwrap();
+            let body = if path == "/" {
+                "<a href='/next'>Next</a>"
+            } else {
+                "End"
+            };
+            socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+        }
+    };
+    let mut net = Network::new(None).unwrap();
+    net.protection.site_requests_per_second = 1.try_into()?;
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    let board = [a.id(), b.id()];
+    let a = with_board(a, &board, &net, &lookup).await?;
+    let b = with_board(b, &board, &net, &lookup).await?;
+    let starter = with_board(Peer::new(&net, &lookup).await, &board, &net, &lookup).await?;
+    let (_source, _rows) = writer(&a.service, None)?;
+    let (copy, _tables) = writer(&b.service, None)?;
+    for peer in [&a, &b] {
+        let fetcher = owc_fetcher::Fetcher::with(
+            TestLookup::new(),
+            OnlyThis(address),
+            Default::default(),
+            fast_pace(),
+        );
+        peer.service
+            .enable_crawling(Arc::new(fetcher), Default::default());
+    }
+    let request = CrawlRequest {
+        name: Some("two".into()),
+        pattern: Pattern::parse(&format!("{root}*"))?,
+        from: None,
+        limit: 3,
+    };
+    let work = async {
+        let (tx, _rx) = tokio::sync::mpsc::channel(8);
+        tokio::select! {
+            _=a.service.run()=>unreachable!(),
+            result=starter.service.register(&request,tx)=>panic!("stopped too late: {result:?}"),
+            result=ready(&b.service,1)=>result?,
+        }
+        assert_eq!(log.try_recv()?, "/");
+        starter.router.shutdown().await?;
+        a.router.shutdown().await?;
+        assert_eq!(log.recv().await.as_deref(), Some("/next"));
+        ready(&b.service, 2).await?;
+        loop {
+            if copy.with_store(|s| s.wants("one.test"))?[0].1.is_some() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert!(log.try_recv().is_err());
+        Ok::<_, anyhow::Error>(())
+    };
+    tokio::select! {_=serve=>unreachable!(),_=b.service.run()=>unreachable!(),result=timeout(Duration::from_secs(15),work)=>result?}
+}
+
+#[tokio::test]
+async fn alone_after_a_restart_only_unfinished_wants_resume() -> Result<()> {
+    let mut net = Network::new(None).unwrap();
+    net.protection.site_requests_per_second = 1.try_into()?;
+    let lookup = MemoryLookup::new();
+    let server = TestServer::start().await;
+    let a = Peer::new(&net, &lookup).await;
+    let board = [a.id()];
+    let a = with_board(a, &board, &net, &lookup).await?;
+    {
+        let (_source, _rows) = writer(&a.service, None)?;
+        a.service
+            .enable_crawling(Arc::new(server.fetcher()), Default::default());
+        let request = CrawlRequest {
+            name: Some("alone".into()),
+            pattern: Pattern::parse(&server.pattern("big.test/*"))?,
+            from: None,
+            limit: 3,
+        };
+        let (tx, _rx) = tokio::sync::mpsc::channel(8);
+        tokio::select! {
+            _=a.service.run()=>unreachable!(),
+            result=a.service.register(&request,tx)=>panic!("stopped too late: {result:?}"),
+            result=ready(&a.service,1)=>result?,
+        }
+    }
+    let a = with_board(a, &board, &net, &lookup).await?;
+    let (store, _rows) = writer(&a.service, None)?;
+    a.service
+        .enable_crawling(Arc::new(server.fetcher()), Default::default());
+    let work = async {
+        ready(&a.service, 3).await?;
+        loop {
+            if store.with_store(|s| s.wants("big.test"))?[0].1.is_some() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        let log = server.log().await;
+        assert_eq!(log.len(), 3);
+        assert_eq!(log.iter().filter(|row| row["target"] == "/").count(), 1);
+        Ok::<_, anyhow::Error>(())
+    };
+    tokio::select! {_=a.service.run()=>unreachable!(),result=timeout(Duration::from_secs(15),work)=>result?}
+}
+
+#[tokio::test]
+async fn two_separate_dispatchers_resume_the_same_want_and_count_the_excess() -> Result<()> {
+    let network = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let server = TestServer::start().await;
+    let a = Peer::new(&network, &lookup).await;
+    let b = Peer::new(&network, &lookup).await;
+    let board = [a.id(), b.id()];
+    let a = with_board(a, &board[..1], &network, &lookup).await?;
+    let b = with_board(b, &board[1..], &network, &lookup).await?;
+    let (left, _rows) = writer(&a.service, None)?;
+    let (right, _tables) = writer(&b.service, None)?;
+    let pattern = Pattern::parse(&server.pattern("big.test/*"))?;
+    let want = owc_store::WantRecord::Start(owc_store::SavedWant {
+        name: "split".into(),
+        pattern: pattern.to_string(),
+        from: pattern.start().to_string(),
+        limit: 2,
+        began: 1,
+    });
+    for (peer, store) in [(&a, &left), (&b, &right)] {
+        peer.service
+            .enable_crawling(Arc::new(server.fetcher()), Default::default());
+        store.with_store(|s| s.save_want(&want))?;
+    }
+    let work = async {
+        for store in [&left, &right] {
+            loop {
+                if store.with_store(|s| s.wants("big.test"))?[0].1.is_some() {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+            assert_eq!(store.with_store(|s| s.verify())?, 2);
+        }
+        assert_eq!(server.log().await.len(), 4);
+        a.service.keep.refresh(offers(&board));
+        b.service.keep.refresh(offers(&board));
+        let answer = a.service.want_status("big.test/split").await?;
+        assert!(
+            answer.contains("limit reached, 4 pages, 2 over limit"),
+            "{answer}"
+        );
+        Ok::<_, anyhow::Error>(())
+    };
+    tokio::select! {_=a.service.run()=>unreachable!(),_=b.service.run()=>unreachable!(),result=timeout(Duration::from_secs(15),work)=>result?}
+}
+
+#[tokio::test]
+async fn takeover_waits_for_indexing_and_finds_a_link_only_in_an_older_capture() -> Result<()> {
+    let network = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let server = TestServer::start().await;
+    let peer = Peer::new(&network, &lookup).await;
+    let board = [peer.id()];
+    let peer = with_board(peer, &board, &network, &lookup).await?;
+    let program = parse_program::parse_program(Default::default());
+    let store = Arc::new(CrawlStore::new(
+        Store::open(&peer.service.dir)?,
+        program.clone(),
+        Readers::new(),
+    ));
+    peer.service.writer.set(Arc::downgrade(&store)).unwrap();
+    peer.service
+        .enable_crawling(Arc::new(server.fetcher()), Default::default());
+    let start = server.pattern("big.test/");
+    let saved = owc_store::SavedWant {
+        name: "older".into(),
+        from: start.clone(),
+        pattern: server.pattern("*.test/*"),
+        limit: 3,
+        began: 1,
+    };
+    store.with_store(|s| s.save_want(&owc_store::WantRecord::Start(saved)))?;
+    let other = server.pattern("other.test/kept");
+    let kept = prepare_capture(&store, &other, 2);
+    store.with_store(|s| s.archive_group(&[kept]))?;
+    let html = format!("<a href='{other}'>Kept</a><a href='/older'>Earlier</a>");
+    for (when, html) in [(2, html.as_str()), (3, "<p>No links now</p>")] {
+        let mut record = CaptureRecord::new(&start, when, "test");
+        record.http_status = Some(200);
+        record.format = Some("html".into());
+        let page = store
+            .with_store(|s| s.prepare(record, Some(html.as_bytes()), Some(html.as_bytes())))?;
+        store.with_store(|s| s.archive_group(&[page]))?;
+    }
+    let work = async {
+        while store.readers().last_entered() == 0 {
+            tokio::task::yield_now().await;
+        }
+        let status = peer.service.want_status("big.test/older").await?;
+        assert!(status.contains("2 awaiting indexing"), "{status}");
+        assert!(server.log().await.is_empty());
+        let rows = RowsBuilder::start(
+            peer.service.dir.clone(),
+            program,
+            store.readers().clone(),
+            |e| panic!("{e}"),
+        );
+        store.with_store(|s| s.tell_when_changed(rows.waker()));
+        ready(&peer.service, 4).await?;
+        while store.with_store(|s| s.wants("big.test"))?[0].1.is_none() {
+            tokio::task::yield_now().await;
+        }
+        let log = server.log().await;
+        assert_eq!(log.len(), 1);
+        assert_eq!(log[0]["target"], "/older");
+        Ok::<_, anyhow::Error>(())
+    };
+    tokio::select! {_=peer.service.run()=>unreachable!(),result=timeout(Duration::from_secs(15),work)=>result?}
+}
+
+#[tokio::test]
+async fn recovery_retries_after_the_indexer_recovers() -> Result<()> {
+    let network = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let server = TestServer::start().await;
+    let a = Peer::new(&network, &lookup).await;
+    let board = [a.id()];
+    let a = with_board(a, &board, &network, &lookup).await?;
+    let store = a.attach()?;
+    a.service
+        .enable_crawling(Arc::new(server.fetcher()), Default::default());
+    let start = server.pattern("big.test/");
+    let want = owc_store::SavedWant {
+        name: "retry".into(),
+        pattern: start.clone(),
+        from: start,
+        limit: 1,
+        began: 1,
+    };
+    store.with_store(|s| s.save_want(&owc_store::WantRecord::Start(want)))?;
+    let dir = tempfile::tempdir()?;
+    fs::write(dir.path().join("parts"), b"not a directory")?;
+    let program = parse_program::parse_program(Default::default());
+    let mut changes = store.readers().changes();
+    let broken = RowsBuilder::start(
+        dir.path().into(),
+        program.clone(),
+        store.readers().clone(),
+        |_| {},
+    );
+    changes.changed().await?;
+    drop(broken);
+    assert!(store.readers().check_rows().is_err());
+    let before = store.readers().last_entered();
+    let work = async {
+        while store.readers().last_entered() == before {
+            tokio::task::yield_now().await;
+        }
+        let rows = RowsBuilder::start(
+            a.service.dir.clone(),
+            program,
+            store.readers().clone(),
+            |e| panic!("{e}"),
+        );
+        store.with_store(|s| s.tell_when_changed(rows.waker()));
+        ready(&a.service, 1).await?;
+        assert_eq!(server.log().await.len(), 1);
+        Ok::<_, anyhow::Error>(())
+    };
+    tokio::select! {_=a.service.run()=>unreachable!(),result=timeout(Duration::from_secs(15),work)=>result?}
+}
+
+#[tokio::test]
+async fn a_dropped_answer_is_asked_again_before_taking_over() -> Result<()> {
+    dispatch_change(true).await
+}
+
+#[tokio::test]
+async fn a_live_peer_that_stops_dispatching_releases_the_next_holder() -> Result<()> {
+    dispatch_change(false).await
+}
+
+async fn dispatch_change(interrupt: bool) -> Result<()> {
+    let network = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let server = TestServer::start().await;
+    let a = Peer::new(&network, &lookup).await;
+    let b = Peer::new(&network, &lookup).await;
+    let board = [a.id(), b.id()];
+    let a = with_board(a, &board, &network, &lookup).await?;
+    let b = with_board(b, &board, &network, &lookup).await?;
+    let _left = a.attach()?;
+    let (store, _rows) = writer(&b.service, None)?;
+    for p in [&a, &b] {
+        p.service
+            .enable_crawling(Arc::new(server.fetcher()), Default::default());
+    }
+    let pattern = Pattern::parse(&server.pattern("big.test/*"))?;
+    let want = owc_store::SavedWant {
+        name: "watch".into(),
+        pattern: pattern.to_string(),
+        from: pattern.start().to_string(),
+        limit: 1,
+        began: 1,
+    };
+    let active = a
+        .service
+        .keep
+        .recovery
+        .enter("big.test", &want.name)
+        .unwrap();
+    store.with_store(|s| s.save_want(&owc_store::WantRecord::Start(want)))?;
+    let mut answer = b.service.keep.recovery.watching.subscribe();
+    let work = async {
+        answer.changed().await?;
+        if interrupt {
+            answer
+                .borrow_and_update()
+                .as_ref()
+                .unwrap()
+                .close(0u8.into(), b"interrupted");
+            tokio::select! {result=answer.changed()=>result?,_=ready(&b.service,1)=>anyhow::bail!("took over from a live dispatcher")}
+            assert!(server.log().await.is_empty());
+        }
+        drop(active);
+        ready(&b.service, 1).await?;
+        assert_eq!(server.log().await.len(), 1);
+        Ok::<_, anyhow::Error>(())
+    };
+    tokio::select! {_=b.service.run()=>unreachable!(),result=timeout(Duration::from_secs(15),work)=>result?}
 }

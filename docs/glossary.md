@@ -20,11 +20,13 @@
 
 **Holder** — A peer that the ranking names to keep a piece. A holder keeps the piece’s captures, builds its tables and answers questions about it. The piece is a whole site.
 
-**Frontier** — The addresses the network still means to fetch. It covers the whole network and is kept site by site, each site’s part by that site’s dispatcher. It is working memory, not a record. The queue is lost if the dispatcher stops.
+**Frontier** — The addresses the network still means to fetch. It covers the whole network and is kept site by site, each site’s part by that site’s dispatcher. It is working memory, not a record. When the dispatcher stops, another holder rebuilds the queue from unfinished wants and the links in their captures.
 
-**Want** — A request to the frontier: a pattern, a starting address and a limit on how many pages to fetch. Any peer can register one. Choosing how deep to follow links or how fresh the pages must be is not built yet.
+**Want** — A named request to the frontier. The dispatcher saves its name, pattern, starting address, page limit and start time in the site’s file before lending the first address. Any peer can register one or look it up by the printed `site/name`. Choosing how deep to follow links or how fresh the pages must be is not built yet.
 
-**Dispatcher** — The peer the ranking names to keep one site’s part of the frontier. It hands out addresses at the site’s pace and writes the captures for the site’s holders. This is the site’s first holder.
+**End note** — A record in the site’s file saying when a want finished or reached its limit. If two groups wrote notes for the same want, the later one counts.
+
+**Dispatcher** — The peer the ranking names to keep one site’s part of the frontier. It hands out addresses at the site’s pace and writes the captures for the site’s holders. For unfinished work this is the first holder in rank order that answers that it is dispatching the site. A live connection alone does not count.
 
 **Page freshness target** — A network setting for how old the newest capture of an address may get before the network fetches it again. A capture that ended in a timeout or a server error does not count as the newest. An address that no page links to any more and that keeps answering "not found" waits longer. Not built yet.
 
@@ -70,7 +72,7 @@
 
 **Element** — In Explore, a DOM node, a JSON value or a cell in a CSV or TSV row, as indexed for one capture.
 
-**Capture** — The record of one attempt to fetch a URL, including a redirect, a failure or an attempt with no response. Copies share the same **capture ID**. Fetching the same URL again creates a new capture. The `captures` table contains indexed captures.
+**Capture** — The record of one attempt to fetch a URL, including a redirect, a failure or an attempt with no response. The site’s dispatcher supplies the clock, even when another peer fetches. Copies share the same **capture ID**. Fetching the same URL again creates a new capture. The `captures` table contains indexed captures.
 
 **Capture fingerprint** — An order-independent summary of capture IDs. A holder checks its tables against its own archive using the count, fingerprint and sketch cells. The same count alone would not catch a different set of captures.
 

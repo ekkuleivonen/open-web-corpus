@@ -12,6 +12,7 @@ pub(crate) mod reports;
 mod routes;
 mod sql;
 pub(crate) use sql::Running;
+mod status;
 mod transfer;
 
 use std::collections::{BTreeMap, BTreeSet};

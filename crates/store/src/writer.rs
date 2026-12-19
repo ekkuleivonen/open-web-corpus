@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use chrono::DateTime;
 
-use crate::archive::{Bodies, Metadata, read_capture};
+use crate::archive::{Bodies, Entry, Metadata, read_entry};
 use crate::disk::{make_dirs, sync_dir};
 use crate::segment::Checkpoint;
 use crate::store::corrupt;
@@ -246,6 +246,7 @@ pub(crate) struct Writer {
     length: u64,
     active: Active,
     pub deadline: SystemTime,
+    pub wants: Vec<u64>,
     pub pending: HashSet<[u8; 32]>,
     hash: blake3::Hasher,
 }
@@ -259,6 +260,7 @@ impl Writer {
             id,
             active,
             length: 0,
+            wants: Vec::new(),
             pending: HashSet::new(),
             deadline: UNIX_EPOCH + start.saturating_add(policy.max_age).min(midnight),
             hash: blake3::Hasher::new(),
@@ -409,10 +411,27 @@ impl Writer {
         let mut reader = BufReader::new(&file);
         reader.rewind()?;
         while reader.stream_position()? < self.length {
-            self.pending
-                .insert(read_capture(&mut reader, None, Bodies::None, self.length)?.capture_id);
+            let offset = reader.stream_position()?;
+            match read_entry(&mut reader, None, Bodies::None, self.length)? {
+                Entry::Capture(row) => {
+                    self.pending.insert(row.capture_id);
+                }
+                Entry::Want(_) => self.wants.push(offset),
+            }
         }
         Ok(())
+    }
+
+    pub fn append_want(&mut self, root: &Path, bytes: &[u8]) -> io::Result<()> {
+        let mut file = OpenOptions::new()
+            .append(true)
+            .open(opened(root, self.id))?;
+        file.write_all(bytes)?;
+        file.sync_data()?;
+        self.wants.push(self.length);
+        self.length += bytes.len() as u64;
+        self.hash.update(bytes);
+        self.save_commit(root)
     }
 
     pub fn append(
@@ -480,7 +499,11 @@ impl Writer {
         if let Some(piece) = &self.active.piece {
             let dir = piece_dir(root, piece);
             make_dirs(&dir)?;
-            File::create(dir.join(format!("{}-{hash}", self.id)))?;
+            let mut offsets = File::create(dir.join(format!("{}-{hash}", self.id)))?;
+            for offset in &self.wants {
+                offsets.write_all(&offset.to_le_bytes())?;
+            }
+            offsets.sync_all()?;
             sync_dir(&dir)?;
         }
         fs::rename(opened(root, self.id), &path)?;

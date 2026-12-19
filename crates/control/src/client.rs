@@ -94,6 +94,17 @@ impl Client {
         Ok(response)
     }
 
+    pub async fn want(mut self, name: String) -> Result<String, ClientError> {
+        write_frame(&mut self.stream, &Request::want(name)).await?;
+        let response = Self::read_response(&mut self.stream).await?;
+        if response.kind == RESPONSE_ERROR {
+            return Err(remote_error(response));
+        }
+        response
+            .want
+            .ok_or_else(|| ClientError::Protocol("missing want".into()))
+    }
+
     pub async fn status(mut self) -> Result<StatusInfo, ClientError> {
         self.read_status(Request::status()).await
     }
@@ -280,7 +291,7 @@ impl Client {
         on_report: impl FnMut(CrawlReport),
         cancel: impl Future<Output = io::Result<()>>,
     ) -> Result<(), ClientError> {
-        self.wants_until(args, on_capture, on_report, |_| {}, cancel)
+        self.wants_until(args, on_capture, on_report, |_| {}, |_| {}, cancel)
             .await
     }
 
@@ -289,6 +300,7 @@ impl Client {
         args: Vec<CrawlArgs>,
         mut on_capture: impl FnMut(CaptureEvent),
         mut on_report: impl FnMut(CrawlReport),
+        mut on_want: impl FnMut(String),
         mut on_failure: impl FnMut(&ControlError),
         cancel: impl Future<Output = io::Result<()>>,
     ) -> Result<(), ClientError> {
@@ -311,6 +323,11 @@ impl Client {
                 }
             };
             match response.kind {
+                crate::protocol::RESPONSE_WANT => on_want(
+                    response
+                        .want
+                        .ok_or_else(|| ClientError::Protocol("missing want".into()))?,
+                ),
                 RESPONSE_CAPTURE => {
                     let event = response.capture.ok_or_else(|| {
                         ClientError::Protocol("missing capture payload".to_owned())
