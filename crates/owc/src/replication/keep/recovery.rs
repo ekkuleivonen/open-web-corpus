@@ -150,7 +150,23 @@ impl Replication {
         };
         let key = (want.name.clone(), want.began);
         let mut changes = writer.readers().changes();
-        let part = owc_store::Part::whole_site(&site);
+        let mut parts = vec![owc_store::Part::whole_site(&site)];
+        parts.extend(writer.with_store(|s| s.parts()).into_iter().filter(|part| {
+            part.site != site
+                && request.pattern.may_match_site(&part.site)
+                && self.keep.holders(&part.site).contains(&self.endpoint.id())
+        }));
+        let path = self.dir.clone();
+        let targets = blocking(move || {
+            parts
+                .into_iter()
+                .map(|part| {
+                    let (view, _) = owc_store::ReadView::open(&path, part, None)?;
+                    Ok((view.part, view.committed))
+                })
+                .collect::<io::Result<Vec<_>>>()
+        })
+        .await??;
         let (files, until, guard) = loop {
             let guard = writer.readers().enter();
             changes.borrow_and_update();
@@ -158,19 +174,23 @@ impl Replication {
             self.keep.may_write(&site, self.endpoint.id())?;
             writer.readers().check_rows().map_err(anyhow::Error::msg)?;
             let path = self.dir.clone();
-            let part = part.clone();
+            let targets = targets.clone();
             let pin = guard.clone();
             let ready = blocking(move || -> Result<_> {
-                let (view, read) = owc_store::ReadView::open(&path, part, Some(&pin))?;
-                if view.committed != view.ready {
-                    return Ok(None);
-                }
-                read.check()?;
                 let deadline = std::time::Instant::now()
                     + owc_query::QueryLimits::of_this_machine()
                         .map_err(anyhow::Error::msg)?
                         .time;
-                Ok(Some((read.ready_files(&pin, deadline)?, deadline)))
+                let mut files = Vec::new();
+                for (part, target) in targets {
+                    let (view, read) = owc_store::ReadView::open(&path, part, Some(&pin))?;
+                    if view.ready < target {
+                        return Ok(None);
+                    }
+                    read.check()?;
+                    files.push(read.ready_files(&pin, deadline)?);
+                }
+                Ok(Some((files, deadline)))
             })
             .await??;
             if let Some((files, until)) = ready {
@@ -185,15 +205,10 @@ impl Replication {
             "SELECT c.url, c.flagged, d.parse_error FROM captures c LEFT JOIN documents d USING (capture_id) WHERE c.observed_at >= to_timestamp_nanos({})",
             want.began
         );
-        let mut rows = owc_query::ask_snapshot(
-            vec![files.clone()],
-            &sql,
-            limits,
-            until.into(),
-            guard.clone(),
-        )
-        .await
-        .map_err(anyhow::Error::msg)?;
+        let starting = files[0].clone();
+        let mut rows = owc_query::ask_snapshot(files, &sql, limits, until.into(), guard.clone())
+            .await
+            .map_err(anyhow::Error::msg)?;
         let mut flagged = false;
         use owc_query::Value::*;
         while let Some(batch) = rows.next_rows().await {
@@ -206,7 +221,7 @@ impl Replication {
                 if !request.pattern.matches(&url) {
                     continue;
                 }
-                if !matches!(problem, Null) {
+                if !matches!(problem, Null) && owc_fetcher::site(&url).as_ref() == Some(&site) {
                     self.keep.recovery.incomplete.lock().unwrap().insert(key);
                     anyhow::bail!("incomplete links for {address}");
                 }
@@ -224,7 +239,7 @@ impl Replication {
             "SELECT c.url, c.capture_id, c.redirect_url, l.target_url FROM captures c LEFT JOIN links l USING (capture_id) WHERE c.observed_at >= to_timestamp_nanos({}) ORDER BY c.observed_at, c.capture_id, l.node_index",
             want.began
         );
-        let mut rows = owc_query::ask_snapshot(vec![files], &sql, limits, until.into(), guard)
+        let mut rows = owc_query::ask_snapshot(vec![starting], &sql, limits, until.into(), guard)
             .await
             .map_err(anyhow::Error::msg)?;
         while let Some(batch) = rows.next_rows().await {

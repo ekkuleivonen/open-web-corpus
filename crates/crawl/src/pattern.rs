@@ -115,6 +115,18 @@ impl Pattern {
         Some(site)
     }
 
+    pub fn may_match_site(&self, site: &str) -> bool {
+        match self.single_site() {
+            Some(name) => name == site,
+            None => {
+                site == self.name()
+                    || site
+                        .strip_suffix(self.name())
+                        .is_some_and(|prefix| prefix.ends_with('.'))
+            }
+        }
+    }
+
     pub fn has_wildcard(&self) -> bool {
         self.any_subdomain || self.text.contains('*')
     }

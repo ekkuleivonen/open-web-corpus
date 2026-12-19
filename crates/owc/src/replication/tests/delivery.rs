@@ -1405,15 +1405,16 @@ async fn takeover_waits_for_indexing_and_finds_a_link_only_in_an_older_capture()
     let saved = owc_store::SavedWant {
         name: "older".into(),
         from: start.clone(),
-        pattern: server.pattern("big.test/*"),
+        pattern: server.pattern("*.test/*"),
         limit: 3,
         began: 1,
     };
     store.with_store(|s| s.save_want(&owc_store::WantRecord::Start(saved)))?;
-    for (when, html) in [
-        (2, "<a href='/older'>Earlier</a>"),
-        (3, "<p>No links now</p>"),
-    ] {
+    let other = server.pattern("other.test/kept");
+    let kept = prepare_capture(&store, &other, 2);
+    store.with_store(|s| s.archive_group(&[kept]))?;
+    let html = format!("<a href='{other}'>Kept</a><a href='/older'>Earlier</a>");
+    for (when, html) in [(2, html.as_str()), (3, "<p>No links now</p>")] {
         let mut record = CaptureRecord::new(&start, when, "test");
         record.http_status = Some(200);
         record.format = Some("html".into());
@@ -1426,7 +1427,7 @@ async fn takeover_waits_for_indexing_and_finds_a_link_only_in_an_older_capture()
             tokio::task::yield_now().await;
         }
         let status = peer.service.want_status("big.test/older").await?;
-        assert!(status.contains("2 awaiting indexing"), "{status}");
+        assert!(status.contains("3 awaiting indexing"), "{status}");
         assert!(server.log().await.is_empty());
         let rows = RowsBuilder::start(
             peer.service.dir.clone(),
@@ -1435,7 +1436,10 @@ async fn takeover_waits_for_indexing_and_finds_a_link_only_in_an_older_capture()
             |e| panic!("{e}"),
         );
         store.with_store(|s| s.tell_when_changed(rows.waker()));
-        ready(&peer.service, 3).await?;
+        ready(&peer.service, 4).await?;
+        while store.with_store(|s| s.wants("big.test"))?[0].1.is_none() {
+            tokio::task::yield_now().await;
+        }
         let log = server.log().await;
         assert_eq!(log.len(), 1);
         assert_eq!(log[0]["target"], "/older");
