@@ -544,7 +544,7 @@ The writer and the holders learn which captures were collected. Nobody else does
 - **An open file is sealed when it reaches a set size or age.** The writer says where the file ends and what its hash is. The holders seal at the same point and check the hash. A sealed file never changes.
 - **Sealed files are the same on every holder, so comparing is comparing hashes.** Two holders agree on a piece when they have the same sealed files.
 - **A holder that lacks a sealed file fetches it** and checks it against its hash.
-- **A holder re-reads its own sealed files from time to time** and checks each against its hash. A file that went bad on disk is fetched again.
+- **Periodic checks of sealed files are not built.** The plan is for a holder to re-read its sealed files from time to time, check each against its hash and fetch any damaged file again.
 - **Until a holder agrees with the others, it answers questions with "cannot tell",** as section 8 sets out.
 - **A writer that is not a holder lets go of the site** once it has no open file for it and the holders have confirmed every sealed file, as section 10 sets out.
 
