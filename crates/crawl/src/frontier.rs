@@ -292,7 +292,6 @@ mod tests {
             flag: None,
             id: Some([1; 32]),
             archive: Archive::NotKept,
-            permission: None,
             count: 0,
             truncated: false,
         }

@@ -487,7 +487,6 @@ async fn frontier_shares_a_site_between_wants_and_spaces_ten_fetchers() -> Resul
     let refused = protocol::FrontierRequest::Borrow(Box::new(owc_crawl::work::Job {
         address: url.parse()?,
         linked: url.parse()?,
-        pattern: String::new(),
         crawl: String::new(),
         follows: None,
         attempt: 1,
