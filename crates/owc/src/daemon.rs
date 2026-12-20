@@ -392,6 +392,7 @@ async fn run_crawl_worker(
                     copies,
                     holders,
                     local,
+                    ..
                 } => {
                     let warning = if *local && *copies == 1 {
                         "; only on this computer"
@@ -647,13 +648,22 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
         COMMAND_STOP => {
             let _ = stop_tx.send(stream);
         }
-        owc_control::protocol::COMMAND_WANT => {
-            let response = match discovery
-                .replication
-                .want_status(request.want.as_deref().unwrap_or_default())
-                .await
-            {
-                Ok(message) => Response::want(message),
+        owc_control::protocol::COMMAND_LIST_CRAWLS => {
+            let response = match discovery.replication.list_crawls() {
+                Ok(entries) => Response::crawls(entries),
+                Err(e) => Response::error(ErrorCode::Internal, e.to_string()),
+            };
+            let _ = write_bounded(&mut stream, &response, write_timeout).await;
+        }
+        owc_control::protocol::COMMAND_WANT_STATUS | owc_control::protocol::COMMAND_WATCH_CRAWL => {
+            let key = request.want.as_deref().unwrap_or_default();
+            let result = if request.command == owc_control::protocol::COMMAND_WATCH_CRAWL {
+                discovery.replication.watch_crawl(key).await
+            } else {
+                discovery.replication.want_status(key).await
+            };
+            let response = match result {
+                Ok(status) => Response::want_status(status),
                 Err(e) => Response::error(ErrorCode::InvalidRequest, e.to_string()),
             };
             let _ = write_bounded(&mut stream, &response, write_timeout).await;

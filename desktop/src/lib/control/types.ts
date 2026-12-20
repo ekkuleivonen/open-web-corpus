@@ -85,6 +85,39 @@ export type NewCrawl = {
   limit: number | null;
 };
 
+type Want = {
+  site: string;
+  name: string;
+  pattern: string | null;
+  from: string | null;
+  limit: number | null;
+  began: string | null;
+};
+
+export type CrawlBookmark = Want & { fleet_id: string; starter: string | null };
+
+export type WantStatus = Want & {
+  state: "Unknown" | "StillCollecting" | "LimitReached" | "Finished";
+  ended: string | null;
+  updated: string | null;
+  partial: boolean;
+  captures: number;
+  ready_captures: number;
+  awaiting_indexing: number;
+  over_limit: number | null;
+  want_copies: number;
+  end_note_copies: number;
+  dispatch_holders: number;
+  dispatch_answered: number;
+  archive_copies: number;
+  archive_holders: number;
+  archive_answered: number;
+  index_holders: number;
+  index_answered: number;
+  holders: { peer_id: string; role: "Archive" | "Index" | "Both"; ready: number; archived: number }[];
+  text: string;
+};
+
 export type LogEntry = {
   id: string;
   fields: Record<string, string | number> & { time: string; what: string; took_ms?: number };

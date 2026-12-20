@@ -45,6 +45,8 @@ pub enum Update {
     Page(Box<CaptureReport>),
     Saved {
         name: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        existing: Option<Box<owc_store::SavedWant>>,
         copies: usize,
         holders: usize,
         local: bool,

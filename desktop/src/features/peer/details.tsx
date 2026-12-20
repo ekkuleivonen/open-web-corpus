@@ -182,16 +182,22 @@ export function Details({ info, save, network }: { info: PeerDetails; save?: Sav
         ))}
         {info.activeCrawls > info.patterns.length && <p>Showing the first {info.patterns.length}.</p>}
       </InspectorSection>
-      <InspectorSection title="Recent logs · newest first">
-        {info.logs == null ? (
-          <p>Could not read logs.</p>
-        ) : !info.logs.length ? (
-          <p>No recent entries.</p>
-        ) : (
-          info.logs.map((line, i) => <Entry key={line + i} line={line} />)
-        )}
-      </InspectorSection>
+      <RecentLogs logs={info.logs} />
     </>
+  );
+}
+
+export function RecentLogs({ logs }: { logs: PeerDetails["logs"] }) {
+  return (
+    <InspectorSection title="Recent logs · newest first">
+      {logs == null ? (
+        <p>Could not read logs.</p>
+      ) : !logs.length ? (
+        <p>No recent entries.</p>
+      ) : (
+        logs.map((line, i) => <Entry key={line + i} line={line} />)
+      )}
+    </InspectorSection>
   );
 }
 

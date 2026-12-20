@@ -4,6 +4,7 @@ use super::{
 };
 use anyhow::{Context, Result, ensure};
 use iroh::{EndpointId, endpoint::SendStream};
+use owc_control::{HolderReadiness, HolderRole, WantState, WantStatus};
 use owc_crawl::Pattern;
 use owc_store::{ReadView, SavedWant};
 use std::collections::HashMap;
@@ -26,6 +27,7 @@ struct Capture {
 struct Coverage {
     captures: HashMap<[u8; 32], Capture>,
     files: Vec<String>,
+    readiness: Vec<HolderReadiness>,
     truncated: bool,
 }
 
@@ -61,6 +63,16 @@ impl Coverage {
         if bytes[0] & INDEX_ERROR != 0 {
             file.push_str(" (incomplete: indexing failed)");
         }
+        self.readiness.push(HolderReadiness {
+            peer_id: id.to_string(),
+            role: match (archive, index) {
+                (true, true) => HolderRole::Both,
+                (true, false) => HolderRole::Archive,
+                _ => HolderRole::Index,
+            },
+            ready: indexed,
+            archived: if archive { archived } else { 0 },
+        });
         self.files.push(file);
         Ok(())
     }
@@ -169,10 +181,13 @@ impl Replication {
         Ok(data)
     }
 
-    pub(crate) async fn want_status(&self, key: &str) -> Result<String> {
+    pub(crate) async fn want_status(&self, key: &str) -> Result<WantStatus> {
         let (site, name) = key.split_once('/').context("use the printed SITE/NAME")?;
         ensure!(
-            !site.is_empty() && !name.is_empty(),
+            !site.is_empty()
+                && !name.is_empty()
+                && !name.contains('/')
+                && !key.chars().any(char::is_control),
             "use the printed SITE/NAME"
         );
 
@@ -181,12 +196,50 @@ impl Replication {
         let (state, looked_up, saved, ended) = self.dispatch_coverage(site, name).await?;
         let dispatchers = self.keep.dispatch_holders(site).len();
         let lookup = format!("{looked_up} of {dispatchers} holders answered about the want");
+        let mut result = WantStatus {
+            site: site.into(),
+            name: name.into(),
+            pattern: None,
+            from: None,
+            limit: None,
+            began: None,
+            ended: None,
+            updated: None,
+            state: WantState::Unknown,
+            partial: true,
+            captures: 0,
+            over_limit: None,
+            awaiting_indexing: 0,
+            ready_captures: 0,
+            want_copies: saved as u64,
+            end_note_copies: ended as u64,
+            dispatch_holders: dispatchers as u64,
+            dispatch_answered: looked_up as u64,
+            archive_copies: 0,
+            archive_holders: holders.len() as u64,
+            archive_answered: 0,
+            index_holders: indexes.len() as u64,
+            index_answered: 0,
+            holders: Vec::new(),
+            text: format!("want {key}: progress unknown; {lookup}"),
+        };
         let Some(state) = state else {
-            return Ok(format!("want {key}: progress unknown; {lookup}"));
+            return Ok(result);
         };
         let want = &state.want;
         let note = state.end.as_ref();
         let end = note.map(|note| note.ended);
+        result.pattern = Some(want.pattern.clone());
+        result.from = Some(want.from.clone());
+        result.limit = Some(want.limit);
+        result.began = Some(want.began);
+        result.ended = end;
+        result.state = match note {
+            None => WantState::StillCollecting,
+            Some(note) if note.capped => WantState::LimitReached,
+            Some(_) => WantState::Finished,
+        };
+        result.updated = Some(end.unwrap_or_else(|| state.checkpoint.clock.max(want.began)));
         let scope = if Pattern::parse(&want.pattern)?.single_site().as_deref() == Some(site) {
             ""
         } else {
@@ -212,20 +265,20 @@ impl Replication {
         let Coverage {
             captures,
             files,
+            readiness,
             truncated,
         } = read;
         let expected = indexes.len();
         let coverage = format!(
             "{lookup}; {answered} of {asked} holders answered about captures; {indexed} of {expected} index holders answered{scope}"
         );
+        result.archive_answered = answered as u64;
+        result.index_answered = indexed as u64;
+        result.holders = readiness;
         if answered == 0 {
-            return Ok(format!("want {key}: progress unknown; {coverage}"));
+            result.text = format!("want {key}: progress unknown; {coverage}");
+            return Ok(result);
         }
-        let state = match note {
-            None => "still collecting",
-            Some(note) if note.capped => "limit reached",
-            Some(_) => "finished",
-        };
         let copies = captures
             .values()
             .map(|capture| capture.holders)
@@ -253,12 +306,20 @@ impl Replication {
         } else {
             "captures"
         };
-        Ok(format!(
-            "want {key}: {source}{state}, {minimum}{} {unit}, {excess}, {behind} awaiting indexing in these files; \
+        result.partial = partial;
+        result.captures = captures.len() as u64;
+        result.over_limit = (!partial || over > 0).then_some(over);
+        result.awaiting_indexing = behind as u64;
+        result.ready_captures = result.captures - result.awaiting_indexing;
+        result.archive_copies = copies as u64;
+        result.text = format!(
+            "want {key}: {source}{}, {minimum}{} {unit}, {excess}, {behind} awaiting indexing in these files; \
              want on {saved} of {dispatchers} holders, latest end note on {ended} of {dispatchers}; \
              captures on {copies} of {asked} holders; {coverage}; files read: {}",
+            result.state,
             captures.len(),
             files.join("; ")
-        ))
+        );
+        Ok(result)
     }
 }

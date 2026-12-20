@@ -52,7 +52,7 @@ enum Event {
 }
 
 enum Progress<'a> {
-    Here(mpsc::Sender<Update>),
+    Here(&'a Replication, owc_store::SavedWant, mpsc::Sender<Update>),
     Observer(Option<mpsc::Sender<Update>>),
     Remote(&'a mut SendStream),
 }
@@ -68,10 +68,24 @@ async fn send(tx: &mut SendStream, event: Event) -> Result<()> {
 impl Progress<'_> {
     async fn update(&mut self, update: Update) -> Result<()> {
         match self {
-            Self::Here(tx) => tx
-                .send(update)
-                .await
-                .map_err(|_| anyhow::anyhow!("observer disconnected")),
+            Self::Here(peer, want, tx) => {
+                if let Update::Saved { name, existing, .. } = &update {
+                    let site = want.site()?;
+                    ensure!(*name == format!("{site}/{}", want.name));
+                    let saved = existing.as_deref().unwrap_or(want);
+                    ensure!(saved.site()? == site && saved.name == want.name);
+                    peer.remember_start(&site, saved, existing.is_none())
+                        .await
+                        .map_err(|error| {
+                            anyhow::anyhow!(
+                                "want {name} saved but could not bookmark crawl: {error}"
+                            )
+                        })?;
+                }
+                tx.send(update)
+                    .await
+                    .map_err(|_| anyhow::anyhow!("observer disconnected"))
+            }
             Self::Remote(tx) => send(tx, Event::Update(update)).await,
             Self::Observer(slot) => {
                 if let Some(tx) = slot {
@@ -88,6 +102,20 @@ pub(super) struct Submission {
     began: i64,
     updates: mpsc::Sender<Update>,
     done: tokio::sync::oneshot::Sender<Result<Report>>,
+}
+
+fn saved_want(request: &CrawlRequest, name: &str, began: i64) -> owc_store::SavedWant {
+    owc_store::SavedWant {
+        name: name.to_owned(),
+        pattern: request.pattern.to_string(),
+        from: request
+            .from
+            .clone()
+            .unwrap_or_else(|| request.pattern.start())
+            .to_string(),
+        limit: request.limit,
+        began,
+    }
 }
 
 fn start(request: &CrawlRequest) -> Result<String> {
@@ -134,8 +162,12 @@ impl Replication {
             .clone();
         ensure!(!name.is_empty() && !name.contains('/'), "invalid want name");
         let began = dispatcher_date(&self.keep.clock(&site));
-        self.route_want(&request, Hop::Start(began), &mut Progress::Here(progress))
-            .await
+        self.route_want(
+            &request,
+            Hop::Start(began),
+            &mut Progress::Here(self, saved_want(&request, &name, began), progress),
+        )
+        .await
     }
 
     async fn route_want(
@@ -316,22 +348,13 @@ impl Replication {
                 && !name.contains('/')
                 && (1..=owc_crawl::CEILING).contains(&request.limit)
         );
-        let saved = owc_store::SavedWant {
-            name: name.to_owned(),
-            pattern: request.pattern.to_string(),
-            from: request
-                .from
-                .clone()
-                .unwrap_or_else(|| request.pattern.start())
-                .to_string(),
-            limit: request.limit,
-            began,
-        };
+        let saved = saved_want(&request, name, began);
         let running = self.claim(&site, name);
         let (state, existing) = self.route_dispatch(saved).await?;
         let (_, _, copies, _) = self.dispatch_coverage(&site, name).await?;
         let _ = updates.try_send(Update::Saved {
             name: format!("{site}/{name}"),
+            existing: existing.then(|| Box::new(state.want.clone())),
             copies,
             holders: self.keep.dispatch_holders(&site).len(),
             local: true,
@@ -769,6 +792,7 @@ async fn a_full_observer_can_catch_up() -> Result<()> {
     let mut observer = Progress::Observer(Some(tx));
     let update = |copies| Update::Saved {
         name: "site/news".into(),
+        existing: None,
         copies,
         holders: 3,
         local: true,

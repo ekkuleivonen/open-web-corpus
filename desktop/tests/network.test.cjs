@@ -140,14 +140,13 @@ test("only the default route redirects to Network; explicit destinations keep th
       createRootRoute: () => ({ addChildren: (routes) => routes }), createRoute: (route) => route,
       createRouter: ({ routeTree }) => routeTree, createHashHistory: () => null, redirect: ({ to }) => new Error(to),
     },
-    "@/features/network/network-screen": {}, "@/features/logs/logs-screen": {},
+    "@/features/network/network-screen": {}, "@/features/crawls/crawls-screen": {}, "@/features/logs/logs-screen": {},
     "@/features/peer/peer-screen": {}, "@/features/query/query-screen": {}, "./shell": {},
   })("@/app/router").router;
   assert.throws(routes.find((r) => r.path === "/").beforeLoad, /\/network/);
   const { destinationFor, destinations } = loader({})("@/app/navigation");
-  assert.deepEqual(destinations.map((item) => item.label), ["Network", "Explore", "Query", "My fleet", "Logs"]);
-  for (const [index, name] of ["query", null, "peer", "logs", "explore", "network"].entries()) {
-    if (!name) continue;
+  assert.deepEqual(destinations.map((item) => item.label), ["Network", "Explore", "Query", "Crawls", "My fleet", "Logs"]);
+  for (const [index, name] of ["query", "crawls", "peer", "logs", "explore", "network"].entries()) {
     const destination = destinationFor(`go-${name}`);
     assert.equal(destination.key, String(index + 1));
     const route = routes.find((r) => r.path === destination.to);

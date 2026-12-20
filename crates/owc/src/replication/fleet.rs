@@ -1,7 +1,7 @@
 mod admission;
 #[cfg(test)]
 mod network_tests;
-mod updates;
+pub(super) mod updates;
 
 pub(crate) use admission::Admission;
 

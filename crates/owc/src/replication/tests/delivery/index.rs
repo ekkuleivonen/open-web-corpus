@@ -276,7 +276,7 @@ async fn a_ranked_fetcher_archives_a_real_page_and_only_indexes_answer_sql() -> 
     let run = start(&archive.peer, "SELECT d.text FROM captures c JOIN dom d USING(capture_id) WHERE c.site='formats.test' AND d.name='h1'").await?;
     assert!(run.status.to_string().contains(&nodes[3].id().to_string()));
     assert_eq!(collect(run).await?.0, [vec![Value::Text("Formats".into())]]);
-    let status = dispatch.want_status("formats.test/links").await?;
+    let status = dispatch.want_status("formats.test/links").await?.text;
     for expected in [
         "want on 3 of 3 holders",
         "captures on 3 of 3 holders",
@@ -416,6 +416,16 @@ async fn only_indexes_build_tables_and_keep_query_inputs_after_forwarding() -> R
     }
     d.query(SITE, i.id(), 1).await?;
     let status = d.peer.service.want_status("example.com/news").await?;
+    assert_eq!(status.ready_captures, 1);
+    assert_eq!(status.holders.len(), 6);
+    for holder in &status.holders {
+        match holder.role {
+            owc_control::HolderRole::Archive => assert_eq!((holder.archived, holder.ready), (1, 0)),
+            owc_control::HolderRole::Index => assert_eq!((holder.archived, holder.ready), (0, 1)),
+            owc_control::HolderRole::Both => panic!("separate archive and index ranks"),
+        }
+    }
+    let status = status.text;
     assert!(
         status.contains("0 awaiting indexing")
             && status.contains("captures on 3 of 3 holders")
@@ -509,7 +519,7 @@ async fn a_lone_holder_keeps_both_copies_and_answers_from_its_tables() -> Result
     node.store.with_store(|s| s.seal_site("size.test"))?;
     ready(&node.peer.service, 1).await?;
     node.query("size.test", node.id(), 1).await?;
-    let status = node.peer.service.want_status("size.test/terms").await?;
+    let status = node.peer.service.want_status("size.test/terms").await?.text;
     for expected in [
         "want on 1 of 1 holders",
         "captures on 1 of 1 holders",

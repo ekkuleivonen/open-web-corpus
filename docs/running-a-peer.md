@@ -70,8 +70,18 @@ Each request occupies one of N places until a second after the dispatcher receiv
 
 ```sh
 owc crawl 'example.com/*' --name news --limit 100
+owc crawl list
 owc crawl status example.com/news
+owc crawl watch example.com/news
 ```
+
+`owc crawl list` shows crawls started or watched by your fleet, newest first. Use `watch` to add a `site/name` someone gave you, even if no holder can answer yet. Neither command visits the site. Add `--json` to `list` or `status` for structured results. Each list entry includes the bookmark and a live `status` (null if unavailable).
+
+In the desktop app, open **Crawls** (Ctrl+2 or Cmd+2) to see the same fleet list. Choose **New crawl** or paste a `site/name` into **Watch crawl**. Select a row for holder replies, indexed activity, HTTP outcomes and recent captures. **Starter logs** opens Logs for the connected starter or reads recent logs from another current fleet member. **Crawl again** fills in a new request; it doesn’t reuse the name.
+
+**Progress unavailable** means the lookup failed. **Progress unknown** means the want or its archive counts couldn’t be confirmed. **Indexing unknown** means no index holder replied. The activity chart and **Open in SQL** match the pattern on the starting site from the start through the known end, inclusive. Without an end note there’s no upper bound. Overlapping requests can match the same captures. Check the SQL coverage as well as the saved counts.
+
+Your peer saves a bookmark when it hears that the want was saved. Peers in your fleet exchange bookmarks when they meet and after changes. Other fleets can hold the want and answer a status request, but cannot read your list. Leave the starter running until another fleet peer has the bookmark if you need it elsewhere. The list holds up to 1,024 bookmarks or 512 KiB. A full list refuses additions rather than deleting older bookmarks.
 
 Keep the printed `site/name`. Without `--name` OWC makes a name. A name belongs to the starting site. Give it up to 256 bytes without slashes or control characters. Repeating a name the dispatcher already has starts nothing. Use a new name for a fresh crawl. If the reply was lost, use `status`, not a fresh crawl. It reads the saved request, end note and captures without visiting the site.
 

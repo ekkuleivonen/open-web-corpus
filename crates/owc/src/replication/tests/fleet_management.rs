@@ -252,3 +252,94 @@ async fn a_missing_fleet_protocol_is_not_a_rejected_identity() -> Result<()> {
     assert_eq!(reply, Reply::UnsupportedProtocol);
     Ok(())
 }
+
+#[tokio::test]
+async fn fleet_startup_unites_offline_watches_and_refuses_an_outsiders_direct_request() -> Result<()>
+{
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    a.service.watch_crawl("one.test/a").await?;
+    let b = a.in_fleet(&net, &lookup).await?;
+    b.service.fleets.admit(a.id(), a.service.fleets.own)?;
+    b.service.watch_crawl("two.test/b").await?;
+    let b = b.restart(&net, &lookup).await;
+    let synced = async {
+        while b.service.list_crawls().unwrap().len() != 2 {
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::select! { _=b.service.share_crawls()=>unreachable!(),result=timeout(Duration::from_secs(5),synced)=>result? }
+    let b = b.restart(&net, &lookup).await;
+    assert_eq!(b.service.list_crawls()?, a.service.list_crawls()?);
+    let c = Peer::new(&net, &lookup).await;
+    let request = async {
+        let (_conn, mut tx, mut rx) = open(&c, &a).await?;
+        tx.write_all(b"C").await?;
+        protocol::send(&mut tx, &Vec::<owc_control::CrawlBookmark>::new()).await?;
+        anyhow::Ok(rx.read_to_end(protocol::MAX_METADATA).await?)
+    };
+    assert!(request.await.is_err());
+    assert!(c.service.list_crawls()?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn invalid_or_full_bookmark_merges_preserve_the_previous_file() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let service = &a.service;
+    service.watch_crawl("one.test/first").await?;
+    let file = a.dir.path().join("fleet-crawls.json");
+    let before = fs::read(&file)?;
+    let first = service.list_crawls()?.remove(0);
+    let mut wrong = first.clone();
+    wrong.fleet_id = "another fleet".into();
+    assert!(service.merge_crawls(a.id(), vec![wrong]).await.is_err());
+    let full = (0..1024)
+        .map(|i| owc_control::CrawlBookmark {
+            name: i.to_string(),
+            ..first.clone()
+        })
+        .collect();
+    assert!(service.merge_crawls(a.id(), full).await.is_err());
+    assert_eq!(fs::read(&file)?, before);
+    assert_eq!(service.list_crawls()?, [first]);
+    fs::write(&file, b"[")?;
+    assert!(bookmarks::Bookmarks::open(a.dir.path(), service.fleets.own.binding.fleet_id).is_err());
+    assert_eq!(fs::read(&file)?, b"[");
+    Ok(())
+}
+
+#[tokio::test]
+async fn bookmark_exchange_retries_a_lost_reply_without_another_change() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let starter = Peer::new(&net, &lookup).await;
+    starter.service.watch_crawl("one.test/a").await?;
+    let laptop = starter.in_fleet(&net, &lookup).await?;
+    laptop
+        .service
+        .fleets
+        .admit(starter.id(), starter.service.fleets.own)?;
+    starter
+        .service
+        .lose_acceptance
+        .store(true, Ordering::Relaxed);
+    let synced = async {
+        while laptop.service.list_crawls()?.is_empty() {
+            tokio::task::yield_now().await;
+        }
+        assert!(!starter.service.lose_acceptance.load(Ordering::Relaxed));
+        assert_eq!(
+            laptop.service.list_crawls()?,
+            starter.service.list_crawls()?
+        );
+        anyhow::Ok(())
+    };
+    tokio::select! {
+        _ = laptop.service.share_crawls() => unreachable!(),
+        result = timeout(Duration::from_secs(6), synced) => result?,
+    }
+}
