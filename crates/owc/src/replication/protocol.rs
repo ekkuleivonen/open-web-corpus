@@ -661,9 +661,11 @@ impl Replication {
 
     async fn reply(&self, peer: EndpointId, request: Request) -> Result<Reply> {
         Ok(match request {
-            Request::Pieces(key, action) => {
-                Reply::Pieces(self.receive_pieces(peer, &key, action).await?)
-            }
+            Request::Pieces(key, action) => match self.receive_pieces(peer, &key, action).await {
+                Ok(record) => Reply::Pieces(record),
+                Err(error) if error.is::<super::pieces::HandoverRefused>() => Reply::Refused,
+                Err(error) => return Err(error),
+            },
             Request::Dispatch(msg) => self.receive_dispatch(*msg).await?,
             Request::Frontier(_) => Reply::Refused,
             Request::BoardDigest(known) => self.board_digest(peer, known)?,

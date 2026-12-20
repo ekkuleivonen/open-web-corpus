@@ -156,15 +156,19 @@ fn used(peer: &Peer) -> u64 {
 }
 
 #[tokio::test]
-async fn a_returning_first_holder_restores_the_count_after_total_offline_turnover() -> Result<()> {
+async fn two_surviving_witnesses_restore_the_count_after_total_offline_turnover() -> Result<()> {
     let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
     let [a, b, c, _] = ranked(&net, &lookup).await;
     a.service.raise_piece_count(SITE, 8).await?;
-    for peer in [&a, &b, &c] {
+    a.service.fleets.remove(a.id())?;
+    let removals = a.service.fleets.removals();
+    for peer in [&b, &c] {
+        peer.service.fleets.learn(&removals, false)?;
         assert_eq!(local(peer).await?, 8);
         peer.router.shutdown().await?;
     }
+    a.router.shutdown().await?;
     let [d, e, f, _] = ranked(&net, &lookup).await;
     for peer in [&d, &e, &f] {
         for old in [&a, &b, &c] {
@@ -172,20 +176,37 @@ async fn a_returning_first_holder_restores_the_count_after_total_offline_turnove
                 .fleets
                 .admit(old.id(), old.service.fleets.own)?;
         }
+        peer.service.fleets.learn(&removals, false)?;
         assert_eq!(local(peer).await?, 1);
     }
-    let a = with_board(a, &[d.id(), e.id(), f.id()], &net, &lookup).await?;
-    for peer in [&d, &e, &f] {
-        a.service.fleets.admit(peer.id(), peer.service.fleets.own)?;
+    let historical = serde_json::from_slice(&fs::read(file(&b))?)?;
+    let mut insufficient = signed(&b, 8);
+    insufficient.sign(
+        &a.service.fleets,
+        SITE,
+        a.service.endpoint.secret_key(),
+        &[a.id(), b.id()],
+    );
+    for (sender, record) in [(a.id(), historical), (b.id(), insufficient)] {
+        assert!(
+            d.service
+                .receive_pieces(sender, SITE, Action::Handover(record))
+                .await
+                .is_err()
+        );
     }
-    let bytes = file(&a).metadata()?.len();
-    let before = used(&a);
-    a.service.reconcile_pieces(None).await;
+    let b = with_board(b, &[d.id(), e.id(), f.id()], &net, &lookup).await?;
+    for peer in [&d, &e, &f] {
+        b.service.fleets.admit(peer.id(), peer.service.fleets.own)?;
+    }
+    let bytes = file(&b).metadata()?.len();
+    let before = used(&b);
+    b.service.reconcile_pieces(None).await;
     for peer in [&d, &e, &f] {
         assert_eq!(local(peer).await?, 8);
     }
-    assert!(!file(&a).exists());
-    assert_eq!(used(&a), before - bytes);
+    assert!(!file(&b).exists());
+    assert_eq!(used(&b), before - bytes);
     Ok(())
 }
 
@@ -280,5 +301,93 @@ async fn corrupt_counts_fail_reads_and_heal_by_copy_or_ranked_pull() -> Result<(
     }
     b.service.repair_pieces(SITE, None).await;
     assert!(reader.service.piece_count(SITE).await.is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn surviving_holders_refresh_retired_witnesses_even_when_only_one_survives() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    for retire_b in [false, true] {
+        let [a, b, c, d] = ranked(&net, &lookup).await;
+        a.service.raise_piece_count(SITE, 8).await?;
+        a.service.fleets.remove(a.id())?;
+        for peer in [&b, &c, &d] {
+            peer.service
+                .fleets
+                .learn(&a.service.fleets.removals(), false)?;
+        }
+        assert_eq!(local(&b).await?, 8);
+        assert_eq!(local(&c).await?, 8);
+        let e = Peer::new(&net, &lookup).await;
+        let third = if retire_b {
+            b.service.fleets.remove(b.id())?;
+            for peer in [&c, &d, &e] {
+                peer.service
+                    .fleets
+                    .learn(&b.service.fleets.removals(), false)?;
+            }
+            &e
+        } else {
+            &b
+        };
+        let holders = [&c, &d, third];
+        let board = offers(&holders.map(Peer::id));
+        for peer in holders {
+            for other in holders {
+                peer.service
+                    .fleets
+                    .admit(other.id(), other.service.fleets.own)?;
+            }
+            peer.service.keep.refresh(board.clone());
+        }
+        assert_eq!(local(&c).await?, 8);
+        c.service.repair_pieces(SITE, None).await;
+        for peer in holders {
+            assert_eq!(local(peer).await?, 8);
+            let saved: serde_json::Value = serde_json::from_slice(&fs::read(file(peer))?)?;
+            let witnesses = saved["witnesses"].as_array().unwrap();
+            assert_eq!(witnesses.len(), 3);
+            for holder in holders {
+                assert!(
+                    witnesses
+                        .iter()
+                        .any(|w| w["peer"] == holder.id().to_string())
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_displaced_singleton_needs_every_refusal_after_board_churn() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let [d, e, f, a] = ranked(&net, &lookup).await;
+    for peer in [&a, &d, &e, &f] {
+        peer.service.keep.refresh(offers(&[a.id()]));
+    }
+    assert!(a.service.raise_piece_count(SITE, 8).await.is_err());
+    a.router.shutdown().await?;
+    let board = [d.id(), e.id(), f.id()];
+    for peer in [&d, &e, &f] {
+        peer.service.keep.refresh(offers(&[e.id(), d.id(), f.id()]));
+        peer.service.keep.refresh(offers(&board));
+    }
+    f.router.shutdown().await?;
+    let a = with_board(a, &board, &net, &lookup).await?;
+    let before = used(&a);
+    let bytes = file(&a).metadata()?.len();
+    a.service.repair_pieces(SITE, None).await;
+    assert!(file(&a).exists());
+    assert_eq!(used(&a), before);
+    let f = with_board(f, &board, &net, &lookup).await?;
+    a.service.repair_pieces(SITE, Some(f.id())).await;
+    for peer in [&d, &e, &f] {
+        assert_eq!(local(peer).await?, 1);
+    }
+    assert!(!file(&a).exists());
+    assert_eq!(used(&a), before - bytes);
     Ok(())
 }
