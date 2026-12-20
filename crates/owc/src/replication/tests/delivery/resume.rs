@@ -63,6 +63,152 @@ async fn alone_after_restart() -> Result<()> {
     Ok(())
 }
 
+async fn dispatchers() -> Result<[Peer; 3]> {
+    let mut net = Network::new(None).unwrap();
+    net.protection.site_requests_per_second = 1.try_into()?;
+    let lookup = MemoryLookup::new();
+    let mut peers = [
+        Peer::new(&net, &lookup).await,
+        Peer::new(&net, &lookup).await,
+        Peer::new(&net, &lookup).await,
+    ];
+    let keep = &peers[0].service.keep;
+    keep.refresh(offers(&peers.each_ref().map(Peer::id)));
+    let order = keep.dispatchers(SITE);
+    peers.sort_by_key(|p| order.iter().position(|id| *id == p.id()));
+    let [first, _, last] = &peers;
+    let board = offers(&[last.id(), first.id()]);
+    for peer in &peers {
+        peer.service.keep.refresh(board.clone());
+    }
+    assert_eq!(first.service.keep.dispatchers(SITE), [first.id(), last.id()]);
+    assert_eq!(first.service.keep.archivers(SITE), [last.id(), first.id()]);
+    Ok(peers)
+}
+
+#[tokio::test]
+async fn a_crawl_reaches_its_limit_without_a_second_dispatcher_reply() -> Result<()> {
+    let [first, _, last] = dispatchers().await?;
+    let server = TestServer::start().await;
+    let (_store, _rows) = enable(&first, &server)?;
+    let _archive = last.attach()?;
+    let _held = last.service.reply_gate.lock().await;
+    let work = async {
+        let (tx, mut updates) = tokio::sync::mpsc::channel(8);
+        let request = request(&server, "first")?;
+        let report = first.service.register(&request, tx).await?;
+        assert_eq!(report.captured, request.limit);
+        last.service.reached_gate.notified().await;
+        let mut counts = Vec::new();
+        while let Some(update) = updates.recv().await {
+            if let owc_crawl::Update::Saved {
+                copies, holders, ..
+            } = update
+            {
+                counts.push((copies, holders));
+            }
+        }
+        assert_eq!(counts, [(1, 2)]);
+        let status = first.service.crawl_status("resume.test/first").await?;
+        assert_eq!((status.crawl_copies, status.end_note_copies), (1, 1));
+        assert!(status.text.contains("not durable yet"), "{}", status.text);
+        once(&server).await;
+        Ok(())
+    };
+    tokio::select! {
+        _ = first.service.run() => unreachable!(),
+        _ = last.service.run() => unreachable!(),
+        result = timeout(protocol::HANDSHAKE, work) => result?,
+    }
+}
+
+#[tokio::test]
+async fn the_starter_sees_the_second_dispatcher_save_without_another_checkpoint() -> Result<()> {
+    let [first, starter, last] = dispatchers().await?;
+    let server = TestServer::start().await;
+    let (_store, _rows) = enable(&first, &server)?;
+    let _archive = last.attach()?;
+    let held = last.service.reply_gate.lock().await;
+    let pause = last.service.live_bytes.acquire_many(LIVE_BYTES as u32).await?;
+    let work = async {
+        let (tx, mut updates) = tokio::sync::mpsc::channel(8);
+        let request = request(&server, "first")?;
+        let run = starter.service.register(&request, tx);
+        let observe = async {
+            assert!(matches!(
+                updates.recv().await,
+                Some(owc_crawl::Update::Saved {
+                    copies: 1,
+                    holders: 2,
+                    local: false,
+                    ..
+                })
+            ));
+            last.service.reached_gate.notified().await;
+            drop(held);
+            assert!(matches!(
+                updates.recv().await,
+                Some(owc_crawl::Update::Saved {
+                    copies: 2,
+                    holders: 2,
+                    local: false,
+                    ..
+                })
+            ));
+        };
+        tokio::pin!(run);
+        tokio::select! {
+            result = &mut run => panic!("ended before the second copy: {result:?}"),
+            _ = observe => (),
+        }
+        wait(&last, SITE, 0, false).await?;
+        drop(pause);
+        assert_eq!(run.await?.captured, request.limit);
+        Ok(())
+    };
+    tokio::select! {
+        _ = first.service.run() => unreachable!(),
+        _ = last.service.run() => unreachable!(),
+        result = timeout(protocol::HANDSHAKE, work) => result?,
+    }
+}
+
+#[tokio::test]
+async fn an_ended_crawl_reaches_a_returning_dispatcher_then_a_new_higher_rank() -> Result<()> {
+    let [first, middle, last] = dispatchers().await?;
+    let server = TestServer::start().await;
+    let (_store, _rows) = enable(&first, &server)?;
+    let version = &last.service.requests.other_version;
+    version.store(true, Ordering::Relaxed);
+    let work = async {
+        let (tx, _updates) = tokio::sync::mpsc::channel(8);
+        let request = request(&server, "first")?;
+        assert_eq!(first.service.register(&request, tx).await?.captured, 2);
+        let saved = first.service.local_dispatch(SITE, "first").await?;
+        assert!(saved.as_ref().unwrap().end.is_some());
+        assert!(last.service.local_dispatch(SITE, "first").await?.is_none());
+        version.store(false, Ordering::Relaxed);
+        first.service.keep.reconnected();
+        wait(&last, SITE, 2, true).await?;
+        assert_eq!(last.service.local_dispatch(SITE, "first").await?, saved);
+        let status = first.service.crawl_status("resume.test/first").await?;
+        assert_eq!((status.crawl_copies, status.end_note_copies), (2, 2));
+        let order = [first.id(), middle.id(), last.id()];
+        for peer in [&middle, &last, &first] {
+            peer.service.keep.refresh(offers(&order));
+        }
+        assert_eq!(first.service.keep.dispatchers(SITE), order);
+        wait(&middle, SITE, 2, true).await?;
+        assert_eq!(middle.service.local_dispatch(SITE, "first").await?, saved);
+        once(&server).await;
+        Ok(())
+    };
+    tokio::select! {
+        _ = first.service.run() => unreachable!(),
+        result = timeout(Duration::from_secs(10), work) => result?,
+    }
+}
+
 struct World {
     peers: Vec<Peer>,
     stores: Vec<(Arc<CrawlStore>, RowsBuilder)>,
