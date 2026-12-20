@@ -1,6 +1,6 @@
 mod contacts;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::Path;
@@ -31,117 +31,43 @@ pub(crate) const LIFETIME: Duration = Duration::from_secs(180);
 
 #[derive(Default)]
 pub(crate) struct Neighbours {
-    direct: BTreeMap<EndpointId, Option<(Instant, Contribution)>>,
+    direct: BTreeSet<EndpointId>,
     pub(crate) recommended: BTreeMap<EndpointId, Candidate>,
 }
 
 #[derive(Clone)]
 pub(crate) struct Candidate {
     pub addr: EndpointAddr,
-    pub contribution: Contribution,
     pub expires: Instant,
 }
 
 impl Neighbours {
-    #[cfg(test)]
-    pub(crate) fn set_contribution(&mut self, id: EndpointId, contribution: Contribution) {
+    pub(crate) fn connected(&mut self, id: EndpointId) {
         self.recommended.remove(&id);
-        self.direct.insert(id, Some((Instant::now(), contribution)));
-    }
-
-    pub(crate) fn contribution_digest(&self, peer: EndpointId) -> Option<u64> {
-        let (seen, contribution) = self.direct.get(&peer)?.as_ref()?;
-        (seen.elapsed() < LIFETIME * 2 / 3).then(|| contribution::digest(contribution))
-    }
-
-    fn receive(
-        &mut self,
-        from: EndpointId,
-        scope: DeliveryScope,
-        bytes: &[u8],
-        now: Instant,
-    ) -> bool {
-        scope == DeliveryScope::Neighbors && self.receive_contribution(from, bytes, now)
-    }
-
-    pub(crate) fn receive_contribution(
-        &mut self,
-        from: EndpointId,
-        bytes: &[u8],
-        now: Instant,
-    ) -> bool {
-        if let Some(entry) = self.direct.get_mut(&from)
-            && let Some(contribution) = contribution::decode(bytes)
-        {
-            return entry.replace((now, contribution)).is_none();
-        }
-        false
-    }
-
-    fn expire(&mut self, now: Instant) {
-        self.recommended.retain(|_, c| c.expires > now);
-        for entry in self.direct.values_mut() {
-            if entry
-                .as_ref()
-                .is_some_and(|(when, _)| now.duration_since(*when) >= LIFETIME)
-            {
-                *entry = None;
-            }
-        }
-    }
-
-    fn current(&mut self, now: Instant) -> BTreeMap<String, Option<Contribution>> {
-        self.expire(now);
-        self.direct
-            .iter()
-            .map(|(id, entry)| {
-                (
-                    id.to_string(),
-                    entry.as_ref().map(|(_, contribution)| contribution.clone()),
-                )
-            })
-            .collect()
+        self.direct.insert(id);
     }
 
     pub(crate) fn direct_ids(&self) -> impl Iterator<Item = EndpointId> + Clone + '_ {
-        self.direct.keys().copied()
+        self.direct.iter().copied()
     }
 
     pub(crate) fn direct(&self, id: &EndpointId) -> bool {
-        self.direct.contains_key(id)
+        self.direct.contains(id)
     }
 
     pub(crate) fn contacts(&mut self) -> impl Iterator<Item = EndpointAddr> + '_ {
-        self.expire(Instant::now());
-        self.direct
-            .keys()
-            .copied()
-            .map(Into::into)
-            .chain(self.recommended.values().map(|c| c.addr.clone()))
+        self.candidates().map(|c| c.addr)
     }
 
     pub(crate) fn candidates(&mut self) -> impl Iterator<Item = Candidate> {
-        self.expire(Instant::now());
-        self.direct
-            .iter()
-            .filter_map(|(&id, entry)| {
-                let (seen, contribution) = entry.as_ref()?;
-                Some(Candidate {
-                    addr: id.into(),
-                    contribution: contribution.clone(),
-                    expires: *seen + LIFETIME,
-                })
+        let now = Instant::now();
+        self.recommended.retain(|_, c| c.expires > now);
+        self.direct_ids()
+            .map(move |id| Candidate {
+                addr: id.into(),
+                expires: now + LIFETIME,
             })
             .chain(self.recommended.values().cloned())
-    }
-
-    #[cfg(test)]
-    pub(crate) fn contributions(&mut self) -> BTreeMap<EndpointId, Contribution> {
-        self.expire(Instant::now());
-        self.direct
-            .iter()
-            .filter_map(|(id, entry)| Some((*id, entry.as_ref()?.1.clone())))
-            .collect()
     }
 }
 
@@ -315,7 +241,7 @@ impl Discovery {
             name: self.network.name.clone(),
             contribution: self.contribution(),
             sql: Some(self.replication.sql_status()),
-            neighbours: self.neighbours().current(Instant::now()),
+            neighbours: self.replication.neighbour_contributions(),
         }
     }
 
@@ -347,15 +273,7 @@ impl Discovery {
     }
 
     async fn refresh_contacts(&self, dir: &Path) {
-        let ids: Vec<_> = {
-            let mut peers = self.neighbours();
-            peers.expire(Instant::now());
-            peers
-                .direct
-                .iter()
-                .filter_map(|(&id, contribution)| contribution.as_ref().map(|_| id))
-                .collect()
-        };
+        let ids = self.neighbours().direct_ids().collect();
         let active = Contacts::active(self.router.endpoint(), ids).await;
         self.save_contacts(dir, active).await;
     }
@@ -434,13 +352,12 @@ impl Discovery {
                                 continue;
                             }
                             self.replication.fleet_neighbour_changed(id);
-                            let mut peers = self.neighbours();
-                            peers.recommended.remove(&id);
-                            peers.direct.entry(id).or_default();
+                            self.neighbours().connected(id);
                             self.replication.compare_board_now.notify_one();
                             sharing.entry(id).or_insert_with(|| {
                                 deliveries.spawn(self.replication.clone().share_fleets(id))
                             });
+                            self.refresh_contacts(dir).await;
                         }
                         Event::NeighborDown(id) => {
                             self.replication.fleet_neighbour_changed(id);
@@ -460,12 +377,6 @@ impl Discovery {
                             }
                             if matches!(msg.scope, DeliveryScope::Swarm(_)) {
                                 let _ = self.replication.receive_peer_report(id, &msg.content);
-                                continue;
-                            }
-                            let first = self.neighbours().receive(id, msg.scope, &msg.content, Instant::now());
-                            self.replication.changed.notify_one();
-                            if first {
-                                self.refresh_contacts(dir).await;
                             }
                             continue;
                         }
@@ -480,14 +391,10 @@ impl Discovery {
                         _ => continue,
                     }
                 }
-                _ = self.replication.contacts_changed.notified() => {
-                    self.refresh_contacts(dir).await;
-                    continue;
-                }
                 _ = fleets.changed.notified() => {
                     {
                         let mut peers = self.neighbours();
-                        peers.direct.retain(|id, _| !fleets.removed(*id));
+                        peers.direct.retain(|id| !fleets.removed(*id));
                         peers.recommended.retain(|id, _| !fleets.removed(*id));
                         sharing.retain(|id, task| {
                             if peers.direct(id) {
@@ -529,14 +436,9 @@ impl Discovery {
             );
             own.outbound_bytes_per_second = self.replication.resources().0;
             self.replication.changed.notify_one();
-            *self.replication.own_contribution.lock().unwrap() = own.clone();
+            *self.replication.own_contribution.lock().unwrap() = own;
             if revised {
                 self.replication.revise_report();
-            }
-            if events.is_joined() {
-                events
-                    .broadcast_neighbors(contribution::encode(&own).into())
-                    .await?;
             }
         }
     }

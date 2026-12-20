@@ -170,7 +170,7 @@ Verification and setup don’t need a connection to the inviter. **Looking for o
 
 Start the peer with its usual data folder. If `owc peer stop` says the store is still closing, wait before restarting it. Even the peer that created the network can reconnect without a new invitation. Check `owc status` for neighbours and fresh contributions. One reachable contact is enough to get back in touch. While isolated, Iroh Gossip retries at increasing intervals, eventually about once a minute.
 
-Each peer privately keeps up to four recent neighbours’ IDs and direct or relay addresses for this network in `peer/iroh-contacts.json`. It favours neighbours that are still connected and refreshes their addresses as it renews its contribution. A joining peer also keeps its inviter’s contact details. When a peer learns of a removal, it drops that peer ID from its recent contacts and skips it even if it was the inviter. These are hints about where to connect, not contributions or permission to work. Addresses can go out of date.
+Each peer privately keeps up to four recent neighbours’ IDs and direct or relay addresses for this network in `peer/iroh-contacts.json`. It favours neighbours that are still connected and refreshes their addresses about once a minute. A joining peer also keeps its inviter’s contact details. When a peer learns of a removal, it drops that peer ID from its recent contacts and skips it even if it was the inviter. These are hints about where to connect, not contributions or permission to work. Addresses can go out of date.
 
 Without internet discovery, at least one side needs a working route to the other. Each peer tries to reuse its original UDP ports. If a port is busy, it starts on an available port and logs a warning in `peer/run/peer.log`. Free the original port and restart that peer to try it again.
 
@@ -202,7 +202,7 @@ Both peers check network membership and signed fleet bindings over an OWC reques
 
 Neighbours compare peer and fleet IDs and removal status when they connect or reconnect. They exchange missing signed fleet updates in batches of up to 32, at most four batches a second. They pass on changes, giving removals priority. If a batch is interrupted, the sender checks what’s still missing and retries without waiting for another change. Repeated failures increase the wait to at most a minute. A new change cuts that wait short. Once caught up, peers send no periodic fleet updates. Removals accumulate, so the disk space and traffic needed to catch up grow with the removal list. Invite only people you trust: a member can create and remove many peer IDs.
 
-The neighbours in `owc status` are this peer’s direct Gossip neighbours, not everyone in the network.
+The neighbours in `owc status` are this peer’s direct Gossip neighbours, not everyone in the network. Each neighbour’s contribution comes from its current signed report on the board. Until a report is available, the neighbour still appears but its contribution is `null` in JSON.
 
 ### Limit your contribution
 

@@ -104,7 +104,7 @@ async fn a_version_change_preserves_holders_for_wants_links_and_queries() -> Res
         .requests
         .other_version
         .store(true, Ordering::Relaxed);
-    set_contribution(&b.service, d.id(), 1 << 30);
+    connect(&b.service, d.id());
     b.service.note_other_version(&d.service);
     d.service.note_other_version(&b.service);
     let work = async {

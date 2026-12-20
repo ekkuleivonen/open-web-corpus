@@ -136,7 +136,7 @@ async fn asking_a_holder_counts_only_assigned_sites_and_reports_the_ready_prefix
     };
     let (_connection, mut reply) = b
         .service
-        .begin(reader.id().into(), &Session::SqlV2(job))
+        .begin(reader.id().into(), &Session::Sql(job))
         .await?;
     assert!(matches!(
         serde_json::from_slice::<Reply>(&reply.read_to_end(protocol::MAX_METADATA).await?)?,
@@ -204,7 +204,7 @@ fn post_to(peer: &Peer, reader: &Peer) -> Result<()> {
         .neighbours
         .lock()
         .unwrap()
-        .set_contribution(peer.id(), Contribution::default());
+        .connected(peer.id());
     reader
         .service
         .receive_peer_report(peer.id(), &peer.service.own_peer_report().unwrap())

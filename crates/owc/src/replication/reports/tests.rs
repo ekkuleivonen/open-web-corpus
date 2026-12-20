@@ -116,11 +116,7 @@ async fn only_the_latest_valid_report_can_be_passed_on_and_it_never_admits_an_au
     service
         .fleets
         .admit(other, SignedFleetBinding::new(&neighbour, &fleet))?;
-    service
-        .neighbours
-        .lock()
-        .unwrap()
-        .set_contribution(other, Contribution::default());
+    service.neighbours.lock().unwrap().connected(other);
     let mut forged = signed(at);
     forged.signature = neighbour.sign(&message(
         &forged.author,
@@ -205,6 +201,15 @@ async fn only_the_latest_valid_report_can_be_passed_on_and_it_never_admits_an_au
             &fleet,
             at,
             Contribution {
+                ip_country: Some("XX".into()),
+                ..Default::default()
+            },
+        ),
+        make(
+            &key,
+            &fleet,
+            at,
+            Contribution {
                 cpu_millicores: Some(MAX_CORES * 1000 + 1),
                 ..Default::default()
             },
@@ -264,11 +269,7 @@ async fn catch_up_continues_after_a_full_reply_but_does_not_displace_the_local_p
     service
         .fleets
         .admit(other, SignedFleetBinding::new(&key, &fleet))?;
-    service
-        .neighbours
-        .lock()
-        .unwrap()
-        .set_contribution(other, Contribution::default());
+    service.neighbours.lock().unwrap().connected(other);
     let at = now();
     let fresh = || make(&SecretKey::generate(), &fleet, at, Contribution::default());
     assert!(
@@ -771,11 +772,9 @@ async fn a_missed_broadcast_is_repaired_and_matching_boards_exchange_only_digest
     tokio::select! { _ = comparison => unreachable!(), result = check => result? }
     reader.traffic.lock().unwrap().clear();
     reader.compare_board(id).await?;
-    let known = reader.neighbours.lock().unwrap().contribution_digest(id);
-    let reply = sender.board_digest(reader.endpoint.id(), known)?;
-    assert!(matches!(reply, Reply::BoardDigest(_, None)));
+    let reply = sender.board_digest(reader.endpoint.id())?;
     let bytes =
-        serde_json::to_vec(&Request::BoardDigest(known))?.len() + serde_json::to_vec(&reply)?.len();
+        serde_json::to_vec(&Request::BoardDigest)?.len() + serde_json::to_vec(&reply)?.len();
     assert_eq!(*reader.traffic.lock().unwrap(), [(id, bytes)]);
     for task in tasks {
         task.abort();
@@ -792,11 +791,7 @@ async fn a_higher_signed_counter_wins_even_if_the_clock_steps_back() -> Result<(
     let id = key.public();
     let author = SignedFleetBinding::new(&key, &FleetSecret::load(dir.path())?);
     service.fleets.admit(id, author)?;
-    service
-        .neighbours
-        .lock()
-        .unwrap()
-        .set_contribution(id, Contribution::default());
+    service.neighbours.lock().unwrap().connected(id);
     let at = now();
     for (counter, posted) in [(1, at), (3, at - 10), (2, at + 1)] {
         let report = Signed::new(
@@ -849,11 +844,7 @@ async fn the_peer_report_counter_survives_restart_and_recovers_after_file_loss()
     let fourth = peer(dir.path(), network()).await;
     let service = &fourth.replication;
     let neighbour = SecretKey::generate().public();
-    service
-        .neighbours
-        .lock()
-        .unwrap()
-        .set_contribution(neighbour, Contribution::default());
+    service.neighbours.lock().unwrap().connected(neighbour);
     let local = post(&fourth, at - 90)?;
     service.receive_reports(neighbour, vec![ahead.clone()], false, at - 90)?;
     assert_eq!(
@@ -930,9 +921,10 @@ async fn broadcasting_peer_reports_keeps_contributions_reaching_every_neighbour(
     for peer in peers.iter().cloned() {
         tasks.spawn(async move { peer.exchange(peer.replication.dir()).await });
     }
-    let contributions =
-        |p: &Arc<Discovery>| p.replication.neighbours.lock().unwrap().contributions();
-    wait(|| peers.iter().all(|p| contributions(p).len() == 2)).await;
+    wait(|| peers.iter().all(|p| p.status(0).neighbours.len() == 2)).await;
+    for p in &peers {
+        assert!(p.status(0).neighbours.values().all(Option::is_none));
+    }
     for p in &peers {
         p.replication
             .publish(now(), p.contribution(), Usage::default());
@@ -946,7 +938,7 @@ async fn broadcasting_peer_reports_keeps_contributions_reaching_every_neighbour(
     for p in &peers {
         let peer = p.clone();
         tasks.spawn(async move {
-            peer.replication.compare_boards().await;
+            peer.renew_reports().await;
             Ok(())
         });
         std::fs::write(
@@ -959,8 +951,14 @@ async fn broadcasting_peer_reports_keeps_contributions_reaching_every_neighbour(
         Duration::from_secs(4),
         wait(|| {
             peers.iter().all(|p| {
-                let current = contributions(p);
-                current.len() == 2 && current.values().all(|c| c.cpu_millicores == Some(13))
+                let current = p.status(0).neighbours;
+                current.len() == 2
+                    && current
+                        .values()
+                        .flatten()
+                        .filter(|c| c.cpu_millicores == Some(13))
+                        .count()
+                        == 2
             })
         }),
     )
@@ -1038,11 +1036,7 @@ async fn the_ranking_changes_on_arrival_expiry_and_return_but_not_before_expiry(
         service
             .fleets
             .admit(id, SignedFleetBinding::new(&key, &fleet))?;
-        service
-            .neighbours
-            .lock()
-            .unwrap()
-            .set_contribution(id, Contribution::default());
+        service.neighbours.lock().unwrap().connected(id);
         let offer = Contribution {
             disk_bytes: Some(1),
             ..Default::default()
@@ -1123,11 +1117,7 @@ async fn all_four_rankings_use_the_hardware_in_signed_reports() -> Result<()> {
         service
             .fleets
             .admit(id, SignedFleetBinding::new(&key, &fleet))?;
-        service
-            .neighbours
-            .lock()
-            .unwrap()
-            .set_contribution(id, Contribution::default());
+        service.neighbours.lock().unwrap().connected(id);
         let offer = Offer {
             id: id.to_string(),
             storage: disk << 30,

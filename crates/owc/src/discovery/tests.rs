@@ -5,38 +5,6 @@ use tokio::time::timeout;
 
 use super::*;
 
-#[test]
-fn only_valid_neighbour_sends_renew_a_single_contribution_for_180_seconds() {
-    let now = Instant::now();
-    let at = |secs| now + Duration::from_secs(secs);
-    let peer = SecretKey::generate().public();
-    let id = peer.to_string();
-    let contribution = Contribution {
-        cpu_millicores: Some(1000),
-        ..Default::default()
-    };
-    let bytes = contribution::encode(&contribution);
-    let mut peers = Neighbours::default();
-    peers.receive(peer, DeliveryScope::Neighbors, &bytes, now);
-    assert!(peers.current(now).is_empty());
-    peers.direct.insert(peer, None);
-    for t in [0, 60, 180] {
-        if t == 180 {
-            assert!(peers.current(at(t))[&id].is_some());
-        }
-        peers.receive(peer, DeliveryScope::Neighbors, &bytes, at(t));
-        assert_eq!(peers.current(at(t)).len(), 1);
-        assert_eq!(peers.current(at(t))[&id], Some(contribution.clone()));
-    }
-    peers.receive(peer, DeliveryScope::Swarm(1), &bytes, at(230));
-    peers.receive(peer, DeliveryScope::Swarm(0), &bytes, at(250));
-    peers.receive(peer, DeliveryScope::Neighbors, b"bad", at(300));
-    assert!(peers.current(at(359))[&id].is_some());
-    assert!(peers.current(at(360))[&id].is_none());
-    peers.receive(peer, DeliveryScope::Neighbors, &bytes, at(361));
-    assert_eq!(peers.current(at(361))[&id], Some(contribution));
-}
-
 #[tokio::test]
 async fn a_busy_udp_port_does_not_block_startup_or_replace_the_saved_port() {
     let dir = tempfile::tempdir().unwrap();
@@ -80,12 +48,11 @@ impl EndpointHooks for Only {
 }
 
 #[tokio::test]
-async fn a_third_endpoint_sees_the_middle_peer_but_not_the_contribution_beyond_it() {
+async fn status_lists_only_direct_neighbours_even_when_the_board_has_all_three_reports() {
     timeout(Duration::from_secs(20), async {
         let dir = tempfile::tempdir().unwrap();
         let leaf_dir = tempfile::tempdir().unwrap();
         let network = Network::new(None).unwrap();
-        let topic = TopicId::from_bytes(network.topic);
         let hub = Discovery::with_builder(dir.path(), network, Endpoint::builder(presets::Minimal))
             .await
             .unwrap();
@@ -104,8 +71,6 @@ async fn a_third_endpoint_sees_the_middle_peer_but_not_the_contribution_beyond_i
         )
         .await
         .unwrap();
-        let observer_id = observer.router.endpoint().id();
-        let gossip = &observer.gossip;
         let invite = Network::join(&hub.invite()).unwrap().network;
         assert_eq!(
             serde_json::to_value(&invite).unwrap(),
@@ -119,69 +84,26 @@ async fn a_third_endpoint_sees_the_middle_peer_but_not_the_contribution_beyond_i
         let edge = Discovery::with_builder(leaf_dir.path(), invite, neighbour())
             .await
             .unwrap();
-        let edge_id = edge.status(0).peer_id;
         let check = async {
-            let mut seen = gossip
-                .subscribe_and_join(topic, vec![middle])
-                .await
-                .unwrap();
-            let unrelated = TopicId::from_bytes(*blake3::hash(&hub.network.topic).as_bytes());
-            let mut other = hub.gossip.subscribe(unrelated, vec![]).await.unwrap();
-            let mut outside = gossip
-                .subscribe_and_join(unrelated, vec![middle])
-                .await
-                .unwrap();
-            let fake = Contribution {
-                cpu_millicores: Some(13),
-                ..Default::default()
-            };
-            outside
-                .broadcast_neighbors(contribution::encode(&fake).into())
-                .await
-                .unwrap();
-            while !matches!(other.next().await.unwrap().unwrap(), Event::Received(_)) {}
-            std::fs::write(
-                leaf_dir.path().join("contribution.json"),
-                r#"{"cpu_millicores":7}"#,
-            )
-            .unwrap();
             loop {
-                let status = hub.status(0);
-                if status
-                    .neighbours
-                    .get(&edge_id)
-                    .and_then(Option::as_ref)
-                    .is_some_and(|contribution| contribution.cpu_millicores == Some(7))
-                {
-                    assert_eq!(status.neighbours.get(&observer_id.to_string()), Some(&None));
+                let board = observer.replication.network_view();
+                if board.reports.len() == 3 {
+                    let status = observer.status(0);
+                    let id = middle.to_string();
+                    let report = board.reports.iter().find(|r| r.peer_id == id).unwrap();
+                    assert_eq!(status.neighbours, BTreeMap::from([(id, Some(report.contribution.clone()))]));
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-            std::fs::write(
-                dir.path().join("contribution.json"),
-                r#"{"cpu_millicores":11}"#,
-            )
-            .unwrap();
-            loop {
-                match seen.next().await.unwrap().unwrap() {
-                    Event::NeighborUp(id) => assert_eq!(id, middle),
-                    Event::Received(message) => {
-                        assert_eq!(message.scope, DeliveryScope::Neighbors);
-                        assert_eq!(message.delivered_from, middle);
-                        let contribution = contribution::decode(&message.content).unwrap();
-                        assert!(!matches!(contribution.cpu_millicores, Some(7 | 13)));
-                        if contribution.cpu_millicores == Some(11) {
-                            break;
-                        }
-                    }
-                    _ => panic!("lost the middle peer"),
-                }
             }
         };
         tokio::select! {
             result = hub.exchange(dir.path()) => panic!("hub exited: {result:?}"),
             result = edge.exchange(leaf_dir.path()) => panic!("leaf exited: {result:?}"),
+            result = observer.exchange(observer_dir.path()) => panic!("observer exited: {result:?}"),
+            _ = hub.reporting() => unreachable!(),
+            _ = edge.reporting() => unreachable!(),
+            _ = observer.reporting() => unreachable!(),
             _ = check => {}
         }
     })
@@ -363,10 +285,10 @@ async fn a_cached_route_does_not_override_admission_and_an_isolated_peer_retries
         tokio::select! {
             result = back.exchange(returning.path()) => panic!("returning peer exited: {result:?}"),
             _ = async {
-                while peer.neighbours().contributions().is_empty() {
+                while peer.status(0).neighbours.is_empty() {
                     tokio::time::sleep(Duration::from_millis(10)).await;
                 }
-                assert_eq!(peer.neighbours().contributions().keys().copied().collect::<Vec<_>>(), [id]);
+                assert_eq!(peer.status(0).neighbours, BTreeMap::from([(id.to_string(), None)]));
             } => {}
         }
     };

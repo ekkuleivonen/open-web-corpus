@@ -190,8 +190,8 @@ async fn ahead(n: i64) -> Result<()> {
         p.service.keep.refresh(offers(&[b.id(), c.id()]));
     }
     counted(&c, &long, 9).await?;
-    set_contribution(&b.service, c.id(), 1);
-    set_contribution(&c.service, b.id(), 1);
+    connect(&b.service, c.id());
+    connect(&c.service, b.id());
     b.service.compare_board(c.id()).await?;
     b.service.seal_followed_due().await?;
     assert_eq!(
@@ -459,8 +459,8 @@ async fn last_holder(expired: bool) -> Result<()> {
     confirm(&a, &b, eight).await?;
     let nine = append(&source, 9)?;
     if expired {
-        set_contribution(&a.service, b.id(), 1);
-        set_contribution(&b.service, a.id(), 1);
+        connect(&a.service, b.id());
+        connect(&b.service, a.id());
         b.service.compare_board(a.id()).await?;
         *b.service.neighbours.lock().unwrap() = Default::default();
         b.service.keep.refresh(offers(&[b.id()]));
@@ -575,7 +575,7 @@ async fn returning_follower(state: Return) -> Result<()> {
         assert_eq!(c.service.keep.archive_holders(SITE), [c.id()]);
     }
     if matches!(state, Return::CatchingUp) {
-        set_contribution(&c.service, a.id(), 1);
+        connect(&c.service, a.id());
         assert!(c.service.network_view().catching_up);
     }
     c.service.seal_followed_due().await?;
@@ -605,8 +605,8 @@ async fn returning_follower(state: Return) -> Result<()> {
         assert_eq!(source.with_store(|s| s.sealed_archives(SITE))?, [full]);
         c.service.follow(SITE, a.id(), false).await?;
     } else {
-        set_contribution(&a.service, c.id(), 1);
-        set_contribution(&c.service, a.id(), 1);
+        connect(&a.service, c.id());
+        connect(&c.service, a.id());
         a.service.compare_board(c.id()).await?;
         a.service.keep.refresh(offers(&board));
         c.service.compare_board(a.id()).await?;

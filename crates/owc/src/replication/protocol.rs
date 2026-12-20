@@ -42,7 +42,7 @@ pub(super) enum Session {
     Split(super::keep::Delivery),
     Requests,
     Progress(owc_store::SavedWant, Option<i64>, u32),
-    SqlV2(super::sql::Job),
+    Sql(super::sql::Job),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -54,7 +54,7 @@ pub(super) enum Request {
     EmptyPiece(String),
     AdmitGossip,
     ConfirmGossip([u8; 16], [u8; 32]),
-    BoardDigest(Option<u64>),
+    BoardDigest,
     PeerReports(Vec<(EndpointId, u64)>),
     CheckFleetUpdates(Vec<(EndpointId, EndpointId, bool)>),
     FleetUpdates(Vec<super::fleet::FleetUpdate>),
@@ -69,7 +69,7 @@ pub(super) enum Reply {
     Available(Vec<String>),
     Answering(super::sql::Progress),
     GossipApproval([u8; 16]),
-    BoardDigest(String, Option<Vec<u8>>),
+    BoardDigest(String),
     PeerReports(Vec<super::reports::Signed>, bool),
     MissingFleetUpdates(Vec<EndpointId>),
     FleetUpdated,
@@ -380,7 +380,7 @@ impl Replication {
                     | Request::EmptyPiece(_)
                     | Request::AdmitGossip
                     | Request::ConfirmGossip(..)
-                    | Request::BoardDigest(..)
+                    | Request::BoardDigest
                     | Request::PeerReports(..)
             );
         ensure!(
@@ -398,7 +398,7 @@ impl Replication {
         let mut rx = timeout_at(deadline, async {
             let (mut tx, rx) = conn.open_bi().await?;
             ensure!(!self.fleets.removed(id), "removed peer ID");
-            if matches!(request, Request::BoardDigest(..) | Request::PeerReports(..)) {
+            if matches!(request, Request::BoardDigest | Request::PeerReports(..)) {
                 ensure!(self.report_neighbour(id));
             }
             self.requests.send_request(&mut tx, &request).await?;
@@ -416,7 +416,7 @@ impl Replication {
         .unwrap()
         .push((id, serde_json::to_vec(&request)?.len() + bytes.len()));
         #[cfg(test)]
-        if matches!(request, Request::BoardDigest(..) | Request::PeerReports(..)) {
+        if matches!(request, Request::BoardDigest | Request::PeerReports(..)) {
             self.requests.report_bytes.fetch_add(
                 (serde_json::to_vec(&request)?.len() + bytes.len()) as u64,
                 super::Ordering::Relaxed,
@@ -682,7 +682,7 @@ impl Replication {
             },
             Request::Dispatch(msg) => self.receive_dispatch(*msg).await?,
             Request::Frontier(_) => Reply::Refused,
-            Request::BoardDigest(known) => self.board_digest(peer, known)?,
+            Request::BoardDigest => self.board_digest(peer)?,
             Request::CanAnswer(sites) => self.can_answer(sites),
             Request::EmptyPiece(key) => self.empty_piece(&key).await,
             Request::PeerReports(entries) => self.report_reply(peer, entries)?,
@@ -757,7 +757,7 @@ impl Replication {
             }
             Session::Progress(want, end, piece) => self.serve_progress(tx, want, end, piece).await,
             Session::Requests => self.serve_requests(conn, tx).await,
-            Session::SqlV2(job) => self.serve_sql(conn, tx, job, size).await,
+            Session::Sql(job) => self.serve_sql(conn, tx, job, size).await,
         }
     }
 }

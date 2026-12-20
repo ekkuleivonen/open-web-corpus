@@ -1,4 +1,4 @@
-use std::{fs, sync::atomic::Ordering, time::Duration};
+use std::{sync::atomic::Ordering, time::Duration};
 
 use iroh::{
     Endpoint, EndpointAddr,
@@ -28,8 +28,7 @@ fn connected(a: &Discovery, b: &Discovery) -> bool {
             .neighbours
             .lock()
             .unwrap()
-            .contributions()
-            .contains_key(&to.replication.endpoint.id())
+            .direct(&to.replication.endpoint.id())
     })
 }
 
@@ -47,7 +46,8 @@ fn connections(peer: &Discovery, alpn: &[u8]) -> Vec<Connection> {
 }
 
 #[tokio::test]
-async fn simultaneous_dials_share_contributions_after_idle_request_sessions_expire() -> Result<()> {
+async fn simultaneous_dials_share_signed_reports_after_idle_request_sessions_expire() -> Result<()>
+{
     #[derive(Debug)]
     struct Together(Arc<Barrier>);
     impl EndpointHooks for Together {
@@ -121,20 +121,12 @@ async fn simultaneous_dials_share_contributions_after_idle_request_sessions_expi
         for session in sessions {
             session.closed().await;
         }
-        fs::write(
-            second.path().join("contribution.json"),
-            r#"{"cpu_millicores":13}"#,
-        )
-        .unwrap();
-        b.replication.limits_changed.notify_one();
+        b.replication.post_for_test();
         wait(|| {
-            a.replication
+            a.status(0)
                 .neighbours
-                .lock()
-                .unwrap()
-                .contributions()
-                .get(&id)
-                .is_some_and(|c| c.cpu_millicores == Some(13))
+                .get(&id.to_string())
+                .is_some_and(Option::is_some)
         })
         .await;
         assert!(gossip.iter().any(|conn| conn.close_reason().is_none()));

@@ -15,8 +15,6 @@ pub(crate) use owc_query::resources::disk;
 use owc_query::resources::memory;
 use serde::{Deserialize, Serialize};
 
-const VERSION: u8 = 1;
-
 #[derive(Clone, Default, Deserialize, Serialize, PartialEq, clap::Args)]
 #[serde(deny_unknown_fields)]
 pub struct Limits {
@@ -286,33 +284,6 @@ fn agreed_country(
     found
 }
 
-pub(crate) fn digest(contribution: &Contribution) -> u64 {
-    u64::from_le_bytes(
-        blake3::hash(&encode(contribution)).as_bytes()[..8]
-            .try_into()
-            .unwrap(),
-    )
-}
-
-pub(crate) fn encode(contribution: &Contribution) -> Vec<u8> {
-    minicbor::to_vec((VERSION, contribution)).unwrap()
-}
-
-pub(crate) fn decode(bytes: &[u8]) -> Option<Contribution> {
-    if bytes.len() > 256 {
-        return None;
-    }
-    let (VERSION, contribution): (u8, Contribution) = minicbor::decode(bytes).ok()? else {
-        return None;
-    };
-    (contribution
-        .ip_country
-        .as_ref()
-        .is_none_or(|c| CountryCode::for_alpha2(c).is_ok())
-        && bytes == encode(&contribution))
-    .then_some(contribution)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -359,7 +330,7 @@ mod tests {
     }
 
     #[test]
-    fn only_the_limited_share_and_known_country_go_on_the_wire() {
+    fn limits_can_only_reduce_the_recommended_share() {
         let capacity = Capacity {
             cpu: Some(8000),
             memory: Some(16 << 30),
@@ -369,29 +340,20 @@ mod tests {
         assert_eq!(default.cpu_millicores, Some(4000));
         assert_eq!(default.memory_bytes, Some(8 << 30));
         assert_eq!(default.disk_bytes, Some(320 << 30));
-        let bytes = encode(&default);
-        println!("4000 millicores, 8 GiB, 320 GiB, FI: {} bytes", bytes.len());
-        assert_eq!(decode(&bytes), Some(default));
+        assert_eq!(default.ip_country.as_deref(), Some("FI"));
         let limits = serde_json::from_str(
             r#"{"cpu_millicores":500,"memory_bytes":1,"disk_bytes":999999999999}"#,
         )
         .unwrap();
-        let mut contribution = capacity.contribution(&limits, None);
         assert_eq!(
-            decode(&encode(&contribution)),
-            Some(Contribution {
+            capacity.contribution(&limits, None),
+            Contribution {
                 cpu_millicores: Some(500),
                 memory_bytes: Some(1),
                 disk_bytes: Some(320 << 30),
                 ..Default::default()
-            })
+            }
         );
-        for invalid in ["fi", "XX", "1.2.3.4"] {
-            contribution.ip_country = Some(invalid.into());
-            assert!(decode(&encode(&contribution)).is_none());
-        }
-        assert!(decode(&minicbor::to_vec((2, Contribution::default())).unwrap()).is_none());
-        assert!(decode(&[bytes, vec![1]].concat()).is_none());
     }
 
     #[test]

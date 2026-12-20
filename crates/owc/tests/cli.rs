@@ -945,7 +945,16 @@ async fn invitation_links_distinct_identities_and_exchanges_only_current_contrib
     fs::write(folder.join("contribution.json"), r#"{"cpu_millicores":7}"#).unwrap();
     let changed = a.sees(bob, Some(7)).await;
     assert_eq!(changed["cpu_millicores"], 7);
-    assert_eq!(changed, b.status().await["contribution"]);
+    let board: serde_json::Value =
+        serde_json::from_str(&a.run(&["board", "--json"]).await).unwrap();
+    let report = board["board"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["peerId"] == bob)
+        .unwrap();
+    assert_eq!(changed["disk_bytes"], report["storageOffered"]);
+    assert_eq!(changed["cpu_millicores"], report["cpuMillicores"]);
     b.run(&["peer", "stop"]).await;
     tokio::time::timeout(
         Duration::from_secs(10),

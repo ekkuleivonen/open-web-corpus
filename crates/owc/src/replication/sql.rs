@@ -308,7 +308,7 @@ impl Replication {
             .min(distributed::MAX_MESSAGE);
         let mut jobs = Vec::new();
         for (_, (address, work)) in work {
-            let request = Session::SqlV2(Job {
+            let request = Session::Sql(Job {
                 work,
                 fragments: plan.fragments.clone(),
                 message_bytes: buffer,
@@ -347,7 +347,7 @@ impl Replication {
         budget: Arc<Budget>,
         buffer: usize,
     ) -> Result<Remote> {
-        let coverage_only = matches!(&request, Session::SqlV2(job) if job.fragments.is_empty());
+        let coverage_only = matches!(&request, Session::Sql(job) if job.fragments.is_empty());
         let id = addr.id;
         let unavailable = |e: anyhow::Error| e.context(id);
         let (conn, reply) = self
