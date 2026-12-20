@@ -8,7 +8,6 @@ mod split;
 
 use super::*;
 use iroh::{SecretKey, address_lookup::memory::MemoryLookup, endpoint::presets, protocol::Router};
-use owc_control::Contribution;
 use std::{fs, sync::Arc, time::Duration};
 use tempfile::TempDir;
 use tokio::time::timeout;

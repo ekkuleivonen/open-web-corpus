@@ -11,10 +11,7 @@ use super::{
     protocol::{HANDSHAKE, MAX_METADATA},
     routes::MAX_ADDRESS,
 };
-use crate::{
-    contribution,
-    discovery::{Candidate, LIFETIME, Neighbours},
-};
+use crate::discovery::{Candidate, LIFETIME, Neighbours};
 
 const SHORTLIST: usize = 8;
 const MAX_REPLY: usize = 32 << 10;
@@ -24,20 +21,17 @@ const CACHE_BUDGET: usize = MAX_METADATA / MAX_ADDRESS;
 #[derive(Serialize, Deserialize)]
 pub(super) struct Suggestion {
     addr: EndpointAddr,
-    contribution: Vec<u8>,
     remaining_ms: u32,
 }
 
 impl Suggestion {
     fn from(candidate: Candidate, now: Instant) -> Option<Self> {
         let remaining_ms = candidate.expires.saturating_duration_since(now).as_millis() as u32;
-        (remaining_ms > 0 && serde_json::to_vec(&candidate.addr).ok()?.len() <= MAX_ADDRESS).then(
-            || Self {
+        (remaining_ms > 0 && serde_json::to_vec(&candidate.addr).ok()?.len() <= MAX_ADDRESS)
+            .then_some(Self {
                 addr: candidate.addr,
-                contribution: contribution::encode(&candidate.contribution),
                 remaining_ms,
-            },
-        )
+            })
     }
 
     fn remember(self, peers: &mut Neighbours, own: EndpointId, sent: Instant) {
@@ -51,9 +45,6 @@ impl Suggestion {
         {
             return;
         }
-        let Some(contribution) = contribution::decode(&self.contribution) else {
-            return;
-        };
         let expires = sent + ttl;
         let cache = &mut peers.recommended;
         if cache.get(&id).is_some_and(|c| c.expires >= expires) {
@@ -63,7 +54,6 @@ impl Suggestion {
             id,
             Candidate {
                 addr: self.addr,
-                contribution,
                 expires,
             },
         );
@@ -175,52 +165,37 @@ impl Search {
 mod tests {
     use super::*;
     use iroh::SecretKey;
-    use owc_control::Contribution;
     use tokio::time::advance;
 
     #[tokio::test(start_paused = true)]
-    async fn forwarding_a_contribution_charges_transit_time_and_never_renews_it() {
+    async fn forwarding_an_address_charges_transit_time_and_never_renews_it() {
         let own = SecretKey::generate().public();
         let id = SecretKey::generate().public();
         let mut source = Neighbours::default();
         let mut next = Neighbours::default();
         let mut last = Neighbours::default();
-        let contribution = Contribution {
-            cpu_millicores: Some(1),
-            ..Default::default()
-        };
-        let start = Instant::now();
-        source.set_contribution(id, contribution.clone());
+        source.connected(id);
         let hint = |peers: &mut Neighbours| {
             Suggestion::from(peers.candidates().next().unwrap(), Instant::now()).unwrap()
         };
-        advance(Duration::from_secs(179)).await;
         let sent = Instant::now();
         advance(Duration::from_millis(100)).await;
         hint(&mut source).remember(&mut next, own, sent);
         assert_eq!(
             next.recommended[&id].expires,
-            start + Duration::from_millis(179900)
+            sent + LIFETIME - Duration::from_millis(100)
         );
         for _ in 0..3 {
             advance(Duration::from_millis(200)).await;
             hint(&mut next).remember(&mut last, own, Instant::now());
             assert_eq!(last.recommended[&id].expires, next.recommended[&id].expires);
-            assert!(last.contributions().is_empty());
+            assert!(!last.direct(&id));
         }
-        last.set_contribution(id, Contribution::default());
+        last.connected(id);
         hint(&mut next).remember(&mut last, own, Instant::now());
-        assert_eq!(
-            last.candidates().next().unwrap().contribution,
-            Contribution::default()
-        );
-        advance(Duration::from_millis(200)).await;
+        assert!(last.recommended.is_empty());
+        advance(LIFETIME).await;
         assert!(next.candidates().next().is_none());
-        assert_eq!(
-            source.candidates().next().unwrap().contribution,
-            contribution
-        );
-        advance(Duration::from_millis(100)).await;
-        assert!(source.candidates().next().is_none());
+        assert_eq!(source.candidates().next().unwrap().addr.id, id);
     }
 }

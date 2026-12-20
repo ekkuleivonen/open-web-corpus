@@ -81,7 +81,6 @@ pub(crate) struct Replication {
     dials: Arc<Semaphore>,
     pub writer: OnceLock<Weak<CrawlStore>>,
     pub(crate) own_contribution: Mutex<owc_control::Contribution>,
-    pub(crate) contacts_changed: Notify,
     pub neighbours: Mutex<crate::discovery::Neighbours>,
     inviter: Option<EndpointAddr>,
     unreachable: Mutex<BTreeSet<EndpointId>>,
@@ -151,7 +150,6 @@ impl Replication {
             dials: Arc::new(Semaphore::new(routes::FANOUT)),
             writer: OnceLock::new(),
             own_contribution: Mutex::default(),
-            contacts_changed: Notify::new(),
             neighbours: Mutex::default(),
             inviter: network
                 .bootstrap

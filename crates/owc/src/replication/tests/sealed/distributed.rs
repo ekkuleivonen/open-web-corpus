@@ -204,7 +204,7 @@ fn post_to(peer: &Peer, reader: &Peer) -> Result<()> {
         .neighbours
         .lock()
         .unwrap()
-        .set_contribution(peer.id(), Contribution::default());
+        .connected(peer.id());
     reader
         .service
         .receive_peer_report(peer.id(), &peer.service.own_peer_report().unwrap())

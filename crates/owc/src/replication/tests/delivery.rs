@@ -16,14 +16,8 @@ use owc_query::{QueryLimits, Value, ask};
 use owc_store::{CaptureRecord, Part, Readers, RowsBuilder, SignedCapture, Store};
 use test_server::TestServer;
 
-fn set_contribution(peer: &Replication, id: EndpointId, bytes: u64) {
-    peer.neighbours.lock().unwrap().set_contribution(
-        id,
-        Contribution {
-            disk_bytes: Some(bytes),
-            ..Default::default()
-        },
-    );
+fn connect(peer: &Replication, id: EndpointId) {
+    peer.neighbours.lock().unwrap().connected(id);
 }
 
 fn writer(
@@ -439,7 +433,7 @@ async fn frontier_shares_a_site_between_wants_and_ignores_unranked_neighbours() 
         peer.service
             .enable_crawling(Arc::new(server.fetcher()), Default::default());
         if let Some(first) = peers.first() {
-            set_contribution(&first.service, peer.id(), 1 << 30);
+            connect(&first.service, peer.id());
         }
         peers.push(peer);
     }
@@ -585,7 +579,7 @@ async fn a_recommendation_reaches_only_the_ranked_holder_missing_from_address_lo
     source.with_store(|s| s.seal())?;
     let offer = || protocol::FrontierRequest::ArchiveOffer(site.into());
     let service = &displaced.service;
-    set_contribution(service, neighbour.id(), 1 << 30);
+    connect(service, neighbour.id());
     lookup.remove_endpoint_info(newcomer.id());
     assert!(
         service
@@ -599,7 +593,7 @@ async fn a_recommendation_reaches_only_the_ranked_holder_missing_from_address_lo
         .service
         .ask(newcomer.service.endpoint.addr(), Request::CanAnswer(vec![]))
         .await?;
-    set_contribution(&neighbour.service, newcomer.id(), 1 << 30);
+    connect(&neighbour.service, newcomer.id());
     let (conn, mut rx) = service
         .frontier_request(newcomer.id().into(), offer())
         .await?;
@@ -649,7 +643,7 @@ async fn missed_seal(held: bool) -> Result<()> {
     source.with_store(|s| s.archive_group(&[capture]))?;
     source.with_store(|s| s.seal())?;
     let service = &sender.service;
-    set_contribution(service, neighbour.id(), 1 << 30);
+    connect(service, neighbour.id());
     lookup.remove_endpoint_info(holder.id());
     let check = async {
         timeout(Duration::from_secs(10), async {
@@ -676,7 +670,7 @@ async fn missed_seal(held: bool) -> Result<()> {
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert_eq!(source.with_store(|s| s.verify())?, 1);
         assert_eq!(target.with_store(|s| s.verify())?, 0);
-        set_contribution(service, holder.id(), 1 << 30);
+        connect(service, holder.id());
         service.changed.notify_one();
         timeout(Duration::from_secs(10), async {
             while source.with_store(|s| s.has_site("example.com")) {
