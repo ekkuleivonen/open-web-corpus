@@ -50,7 +50,7 @@ owc crawl 'example.com/*' --limit 100
 
 Use **test sites only**. Ask any peer to crawl a site. It tries the site’s three ranked dispatchers in order until one accepts the request (a *want*). Overlapping wants share a temporary SQLite queue and a fetch of the same address. A matching link to another site costs one place and goes to that site’s dispatcher. It collects the linked page but follows no further links for this want. For example, `owc crawl 'http://*.test/*' --from http://status.test/redirect/other-site --limit 2` collects the redirect and its destination in the test world. A lost reply can leave a partial result.
 
-The dispatcher tries fetchers in ranking order for each address, including itself. The fetcher sends the signed capture straight to the site’s first available archive holder. It waits for `Saved` before returning the address, status and links to the dispatcher, not the response body. A slow archive slows collection. Dispatching needs a little disk for checkpoints, but does not require keeping the archive or building tables.
+The dispatcher tries fetchers in ranking order for each address, including itself. The fetcher sends the signed capture straight to the first available archive holder for that address’s piece. It waits for `Saved` before returning the address, status and links to the dispatcher, not the response body. A slow archive slows collection. Dispatching needs a little disk for checkpoints, but does not require keeping the archive or building tables.
 
 The dispatcher keeps a starting page and counts it towards `--limit` only if its address matches the pattern. For example, `owc crawl 'http://news.small.co.uk/item*' --from http://news.small.co.uk/ --limit 3` reads the front page for links and leaves all three places for items.
 
@@ -85,7 +85,7 @@ Your peer saves a bookmark when it hears that the want was saved. Peers in your 
 
 Keep the printed `site/name`. Without `--name` OWC makes a name. A name belongs to the starting site. Give it up to 256 bytes without slashes or control characters. Repeating a name the dispatcher already has starts nothing. Use a new name for a fresh crawl. If the reply was lost, use `status`, not a fresh crawl. It reads the saved request, end note and captures without visiting the site.
 
-Read the three reply counts separately. **Holders answered about the want** counts Dispatch peers with a reply about the request and end note. **Holders answered about captures** counts Archive replies. **Index holders answered** tells you how many peers reported table readiness. A peer can answer for both Archive and Index. **Files read** lists each of those peers once.
+For a split site, `owc crawl status` shows the piece count and adds up archived and ready captures across all pieces. Read the three reply counts separately. **Holders answered about the want** counts Dispatch peers with a reply about the request and end note. **Holders answered about captures** counts Archive replies. **Index holders answered** tells you how many peers reported table readiness. A peer can answer for both Archive and Index. **Files read** lists each of those peers once.
 
 For example, if two archive holders report the same ten captures and one index holder has eight of them ready, you have ten captures on two holders, not twenty or thirty captures. If no other index has the remaining two ready, status shows **2 awaiting indexing**. **Incomplete: indexing failed** means a peer could not check all its tables.
 
@@ -97,11 +97,11 @@ Before fetching, the dispatcher saves the want and waits for the next available 
 
 ## Ask from any peer
 
-Try `owc sql "SELECT count(*) FROM captures WHERE site = 'example.com'"` on any peer. It tries the first holder in the site’s Index ranking. If that holder is busy, unreachable or has none of the site’s files, it tries the next, and so on. Your peer uses its own copy only when its turn comes. Use `WHERE site IN ('example.com', 'example.org')` for several sites. One peer can answer for both. A holder can answer straight after restarting, even while it is catching up.
+Try `owc sql "SELECT count(*) FROM captures WHERE site = 'example.com'"` on any peer. For each piece it tries the first holder in that piece’s Index ranking. If that holder is busy, unreachable or has none of the piece’s files, it tries the next, and so on. If no root archive holder can confirm the piece count, the question fails rather than assuming the site is still whole. Your peer uses its own copy only when its turn comes. Use `WHERE site IN ('example.com', 'example.org')` for several sites. One peer can answer for both. A holder can answer straight after restarting, even while it is catching up.
 
-Read the line below the rows. **1 of 1 peers answered. Coverage: 97 of 100 archived captures. 3 awaiting indexing.** means the answering index holder knows of 100 captures and the question used the 97 already in its tables. This does not count captures it has yet to receive from the archive. For each named site that was read, **Holder for** gives the peer ID that answered. If a holder stops during the question, the asking peer tries again without it. **Missing sites** names sites left out of the result, including totals. If none can be answered, you get no rows, not a count of zero.
+Read the line below the rows. **1 of 1 peers answered. Coverage: 97 of 100 archived captures. 3 awaiting indexing.** means the answering index holder knows of 100 captures and the question used the 97 already in its tables. This does not count captures it has yet to receive from the archive. For each piece of a named site that was read, **Holder for** gives the peer ID that answered. If a holder stops during the question, the asking peer tries again without it. **Missing sites** names sites or pieces left out of the result, including totals. If none can be answered, you get no rows, not a count of zero.
 
-Try `owc sql "SELECT count(*) FROM captures"` for all sites. The peer checks which peers with a positive Index weight on its [board](#read-the-board) are available. Everyone available gets the same list of peers and Index weights. Each counts only the sites it holds for which it ranks first on that list. **3 of 4 peers answered** means the fourth peer’s rows are unknown, not zero. Even **4 of 4** can miss a site if the peer that ranks first hasn’t received it yet. A peer alone counts all its own sites.
+Try `owc sql "SELECT count(*) FROM captures"` for all sites. The peer checks which peers with a positive Index weight on its [board](#read-the-board) are available. Everyone available gets the same list of peers and Index weights. Each counts only the pieces it holds for which it ranks first on that list. **3 of 4 peers answered** means the fourth peer’s rows are unknown, not zero. Even **4 of 4** can miss a piece if the peer that ranks first hasn’t received it yet. A peer alone counts all its own sites.
 
 The peer you ask reads its own captures only when the ranking names it. If the board names no holder, a question about the collection fails, even if the peer has a local copy. `SHOW TABLES` and `DESCRIBE captures` still work locally.
 
@@ -244,7 +244,7 @@ Remote control doesn’t copy pages home. The connected peer coordinates queries
 
 ### Read the board
 
-On a running peer, `owc board` shows the latest signed peer reports it holds. Use `owc board --json` for the same figures in bytes and posting times in seconds since the Unix epoch. The storage offer is half the filesystem size, capped by the saved storage limit. Filling the archive does not change that weight. A write still has to fit the current free space and contribution limits. The board also reports CPU and memory. OWC uses four separate rankings. It takes up to three peers per site for each of Archive, Index and Dispatch. Fetch ranks peers for each address.
+On a running peer, `owc board` shows the latest signed peer reports it holds. Use `owc board --json` for the same figures in bytes and posting times in seconds since the Unix epoch. The storage offer is half the filesystem size, capped by the saved storage limit. Filling the archive does not change that weight. A write still has to fit the current free space and contribution limits. The board also reports CPU and memory. OWC uses four separate rankings. It takes up to three peers per piece for Archive and Index, and up to three per site for Dispatch. Fetch ranks peers for each address.
 
 - **Index** counts storage up to what both the offered CPU and memory can serve: 64 GiB per CPU core and 32 GiB per GiB of memory.
 - **Archive** counts the remaining storage. Any positive storage offer still gets a weight of at least one.
@@ -313,15 +313,21 @@ Each lookup has its own [coverage and limits](schema.md#coverage-and-remote-work
 
 ## How holders keep a site
 
+A site starts as one piece. The archive and index use the same pieces, with separate rankings for each. The root archive holders for `example.com` keep the piece count and pass it down their chain. Dispatch still covers the whole site.
+
+Set the target when creating the network, for example `owc network create --piece-archive-bytes 268435456`. The default is **256 MiB of sealed archive bytes per piece**. In our sample that meant about 0.9–1.1 GiB of tables. This is a target, not a disk limit.
+
+When a piece reaches the target and its addresses can be divided, the count doubles: **1 → 2 → 4** and so on. A hash of the address keeps roughly half the addresses in each old piece and moves the rest to a new one. All versions of a page stay together. The old holders keep the moving captures until the new archive chain confirms them. On a network of one, the site stays together because there is no second archive holder to confirm the split.
+
 The three chains can overlap. On one computer all four jobs run locally. With two peers each chain has two places. With three or more, each chain has three places, but the peers can differ. If a peer cannot take a job, the next peer in that ranking gets a chance. A failure in one job doesn’t change the other rankings.
 
 **Archive 1 → 2 → 3.** The fetcher sends the signed capture directly to Archive 1. Archive 1 writes it and replies `Saved` once Archive 2 has saved it, without waiting for Archive 3 or for parsing. Archive 2 passes it to Archive 3. Each holder waits for the next available rank to save its copy; the last rank confirms locally. If Archive 2 fails, Archive 1 tries Archive 3. Each pair shares one feed across sites. A broken transfer resumes from the saved end.
 
 **Index 1 → 2 → 3.** Index 1 follows the growing file from Archive 1 and passes it down the Index chain. Each index holder builds all the tables, including `dom`. A peer in both chains uses its archive copy. An index-only peer needs temporary space for WARC files until it has published the rows and passed the files on where required. It keeps signed inputs, compressed document text and file hashes, not a permanent copy of the original responses. After a restart it compares hashes and asks earlier index holders, then archive holders, for missing files.
 
-Archive holders compare sealed files by hash, one site at a time, waiting ten seconds between sites. A holder asks the first other holder in ranking order, then the next on failure. When Archive 2 returns, it can compare its files with the other archive holders.
+Archive holders compare sealed files by hash, one piece at a time, waiting ten seconds between pieces. A holder asks the first other holder in ranking order, then the next on failure. When Archive 2 returns, it can compare its files with the other archive holders.
 
-When the ranking changes, a displaced peer keeps the whole site until there is no open file and every current holder has confirmed every sealed file by hash. If Iroh has no address for a holder, the peer can ask for [recommendations](#what-others-learn). A recommendation can supply an address, never a different holder. If the connection fails, look for `keeping site until holder confirms` in `owc logs`. On a quiet site the extra copy can stay until the holder reconnects or the ranking changes.
+When the ranking changes, a displaced peer keeps the piece until there is no open file and every current holder has confirmed every sealed file by hash. If Iroh has no address for a holder, the peer can ask for [recommendations](#what-others-learn). A recommendation can supply an address, never a different holder. If the connection fails, look for `keeping site until holder confirms` in `owc logs`. On a quiet site the extra copy can stay until the holder reconnects or the ranking changes.
 
 **Dispatch 1 → 2 → 3.** Dispatchers pass on wants, checkpoints and end notes, with the same next-rank confirmation rule. These live in `peer/dispatch`, not in the WARC files. The dispatcher groups changes over about 50 milliseconds. It saves the remaining addresses, visited addresses, progress and site pace together. It saves immediately when the crawl ends or it hands back the work.
 
@@ -373,7 +379,7 @@ After a crash, an error message or restoring a backup, start the peer and run `o
 - the local SQL inputs
 - the BLAKE3 hash of each sealed WARC
 
-An archive-only peer can be healthy with sealed files and zero SQL parts. An index-only peer can be healthy with SQL parts but no sealed files after forwarding. A peer doing both checks both. If it joins the archive ranking before its copies have arrived, the doctor can report missing archive copies. Check again after catch-up. A peer that only dispatches or fetches may have neither files nor tables. The report describes this computer, not the whole network.
+`owc doctor` checks the signed piece counts stored here and checks each local piece according to this peer’s jobs. An archive-only peer can be healthy with sealed files and zero SQL parts. An index-only peer can be healthy with SQL parts but no sealed files after forwarding. A peer doing both checks both. If it joins the archive ranking before its copies have arrived, the doctor can report missing archive copies. Check again after catch-up. A peer that only dispatches or fetches may have neither files nor tables. The report describes this computer, not the whole network.
 
 The report ends with `healthy` or a list of problems. Each problem names the file or part and the next step. The command exits with a non-zero status if there is a problem. `owc doctor --json` gives the same report as the control socket. Its `captures` field counts signed captures checked in the archives.
 

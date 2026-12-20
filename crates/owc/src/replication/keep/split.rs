@@ -80,6 +80,9 @@ impl Replication {
         let Some(rank) = ranks.iter().position(|id| *id == own) else {
             return Ok(());
         };
+        if ranks.len() == 1 {
+            return Ok(());
+        }
         let (root, p) = split_piece_key(site).context("invalid piece")?;
         let (bytes, compacted, open) = self.archive_writer()?.with_store(|s| {
             Ok::<_, io::Error>((

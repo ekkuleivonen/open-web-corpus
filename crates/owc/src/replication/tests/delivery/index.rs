@@ -70,20 +70,8 @@ impl Node {
         })
     }
 
-    async fn report(&self) -> Result<owc_control::DoctorReport> {
-        crate::doctor::examine(
-            self.id().to_string(),
-            self.store.clone(),
-            self.peer.service.clone(),
-            self.store.readers().clone(),
-            Arc::new(tokio::sync::Mutex::new(())).lock_owned().await,
-        )
-        .await
-        .map_err(anyhow::Error::msg)
-    }
-
     async fn doctor(&self, archive: bool, index: bool) -> Result<()> {
-        let report = self.report().await?;
+        let report = self.peer.doctor().await?;
         assert!(report.problems.is_empty(), "{:?}", report.problems);
         assert_eq!(report.sealed.len(), usize::from(archive));
         assert_eq!(report.sql_parts, u64::from(index));
@@ -369,7 +357,7 @@ async fn doctor_reports_an_index_promoted_before_its_archive_is_restored() -> Re
     i.doctor(false, true).await?;
     i.peer.service.keep.refresh(offers(&[i.id()]));
     i.store.with_store(|s| s.select_storage(SITE, true))?;
-    let report = i.report().await?;
+    let report = i.peer.doctor().await?;
     assert_eq!(report.sql_parts, 1);
     assert!(
         report

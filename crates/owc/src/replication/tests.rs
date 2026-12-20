@@ -106,6 +106,19 @@ impl Peer {
         Ok(store)
     }
 
+    async fn doctor(&self) -> Result<owc_control::DoctorReport> {
+        let store = self.service.archive_writer()?;
+        crate::doctor::examine(
+            self.id().to_string(),
+            store.clone(),
+            self.service.clone(),
+            store.readers().clone(),
+            Arc::new(tokio::sync::Mutex::new(())).lock_owned().await,
+        )
+        .await
+        .map_err(anyhow::Error::msg)
+    }
+
     async fn restart(self, network: &Network, lookup: &MemoryLookup) -> Self {
         let key = self.service.endpoint.secret_key().clone();
         self.router.shutdown().await.unwrap();

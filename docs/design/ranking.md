@@ -1,6 +1,6 @@
 # Ranking and algorithms rework
 
-**Draft, started 17 December 2026.** The ranking trial on this branch uses signed peer reports, the board and the ranking. Holders keep whole sites and answer SQL questions. A dispatcher runs a temporary frontier for each site. The trial does not yet split big sites into pieces or rank the four jobs separately. Sections 17 and 18 are still proposals. For how OWC works today, see [Running a peer](../running-a-peer.md). Words are used as in the [glossary](../glossary.md).
+**Draft, started 17 December 2026.** The ranking trial on this branch uses signed peer reports, the board and the ranking. It ranks Archive, Index, Dispatch and Fetch separately. Big sites split into pieces shared one for one by the archive and index. A dispatcher runs a temporary frontier for each site. Sections 17 and 18 are still proposals. For how OWC works today, see [Running a peer](../running-a-peer.md). Words are used as in the [glossary](../glossary.md).
 
 The aim is for every peer to compute the same ranking from the same board. A peer then knows which peers should fetch, keep or answer something without asking around, and without a record of who was chosen.
 
@@ -326,7 +326,7 @@ In a simulation of 10 peers and 15,000 copies, weighing by the space a peer has 
 
 ## 6. A site’s captures are kept together
 
-**Decided 17 December 2026. Splitting settled 20 December 2026. Not yet built.** Captures are kept by site, in pieces. A small site is one piece. Each piece has two sets of holders, one for the archive and one for the tables. Section 15 gives the weights for the two rankings.
+**Decided 17 December 2026. Splitting settled 20 December 2026. Built on this branch.** Captures are kept by site, in pieces. A small site is one piece. Each piece has two sets of holders, one for the archive and one for the tables. Section 15 gives the weights for the two rankings.
 
 **A capture is kept by the archive holders of its piece.** In the terms of section 5, that is `choose(ranking(board, piece, archive weight), enough holders)`.
 
@@ -343,7 +343,7 @@ All of this happens inside the algorithm. Code outside it only asks who holds an
 
 ### A big site is cut into pieces
 
-**The site’s root holders keep the number of pieces.** They are the holders the ranking names for `example.com` itself. They pass the number down their chain. A peer that needs it asks them in ranking order. The board still carries just one report per peer, however many sites there are.
+**The site’s root archive holders keep the number of pieces.** They are the holders the ranking names for `example.com` itself. They pass the number down their chain. A peer that needs it asks them in ranking order. The board still carries just one report per peer, however many sites there are.
 
 **The archive and the tables have the same pieces.** We size them for the tables. On 125 saved pages the tables took 4.2 times the space of the archive, or 3.3 times without the largest page. The table of page elements, `dom`, took 88% of the table space. So the network setting starts at 256 MiB of sealed archive bytes per piece, about 0.9 to 1.1 GiB of tables.
 

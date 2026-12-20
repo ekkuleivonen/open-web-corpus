@@ -4,7 +4,7 @@ use owc_store::{Part, RowsBuilder, SignedCapture, Store};
 
 const SITE: &str = "example.com";
 
-async fn network(net: &Network, lookup: &MemoryLookup) -> Result<Vec<Peer>> {
+pub(super) async fn network(net: &Network, lookup: &MemoryLookup) -> Result<Vec<Peer>> {
     with_archives(net, lookup, 3).await
 }
 
@@ -780,4 +780,168 @@ async fn progress_and_empty_piece_reject_out_of_range_and_invalid_pieces() -> Re
         crate::replication::Reply::Missing
     ));
     Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn live_split_crawl_keeps_every_copy_and_falls_back_per_piece() -> Result<()> {
+    live_split_crawl(4).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn live_split_crawl_on_one_peer_keeps_the_site_readable() -> Result<()> {
+    live_split_crawl(1).await
+}
+
+async fn live_split_crawl(pieces: u32) -> Result<()> {
+    use super::sealed::distributed::{collect, start};
+    use owc_control::QueryStatus;
+    use owc_query::Value;
+
+    let site = "status.test";
+    let server = crate::test_server::TestServer::start().await;
+    let url = |i| server.url(&format!("{site}/redirect/chain/{i}"));
+    let first = (4..)
+        .find(|&i| {
+            (i - 3..=i)
+                .map(|j| piece_of_address(url(j).as_str(), 4))
+                .collect::<BTreeSet<_>>()
+                .len()
+                == 4
+        })
+        .unwrap();
+    let mut net = Network::new(None).unwrap();
+    net.protection.piece_archive_bytes = 1.try_into()?;
+    let lookup = MemoryLookup::new();
+    let peers = if pieces == 1 {
+        let peer = Peer::new(&net, &lookup).await;
+        peer.service.keep.refresh(offers(&[peer.id()]));
+        vec![peer]
+    } else {
+        network(&net, &lookup).await?
+    };
+    let stores = peers.iter().map(Peer::attach).collect::<Result<Vec<_>>>()?;
+    let _builders = builders(&peers, &stores);
+    for peer in &peers {
+        assert!(
+            peer.service
+                .capacity
+                .set(Capacity::controlled(8000, 4 << 30))
+                .is_ok()
+        );
+        peer.service
+            .enable_crawling(Arc::new(server.fetcher()), Default::default());
+    }
+    let keep = &peers[0].service.keep;
+    let roots = keep.archive_holders(site);
+    let root = rank(&peers, roots[0]);
+    let reader = &peers[root];
+    let service = &reader.service;
+    let work = async {
+        let request = owc_crawl::CrawlRequest {
+            name: Some("chain".into()),
+            pattern: owc_crawl::Pattern::parse(&server.pattern("status.test/redirect/chain/*"))?,
+            from: Some(url(first)),
+            limit: 4,
+        };
+        let (tx, _rx) = tokio::sync::mpsc::channel(32);
+        assert_eq!(service.register(&request, tx).await?.captured, 4);
+        assert_eq!(server.log().await.len(), 4);
+        assert_eq!(service.piece_count(site).await?, 1);
+        let original = stores[root].with_store(|s| {
+            s.seal_site(site)?;
+            s.records(&Part::whole_site(site))
+        })?;
+        assert_eq!(original.len(), 4);
+        assert_eq!(
+            original
+                .iter()
+                .map(|r| r.record.url.clone())
+                .collect::<BTreeSet<_>>(),
+            (first - 3..=first).map(|i| url(i).to_string()).collect()
+        );
+        if pieces == 1 {
+            service.split_piece(site).await?;
+        } else {
+            service.archive_sealed(Some(site));
+        }
+        for p in 0..pieces {
+            let key = piece_key(site, p);
+            let expected = original
+                .iter()
+                .filter(|row| piece_of_address(&row.record.url, pieces) == p)
+                .map(|row| row.capture_id)
+                .collect::<BTreeSet<_>>();
+            let indexes = keep.index_holders(&key);
+            for id in keep.archive_holders(&key).iter().chain(&indexes) {
+                let i = rank(&peers, *id);
+                let store = &stores[i];
+                while !store.with_store(|s| {
+                    correct(s, &key, p, pieces, expected.len())
+                        && (!indexes.contains(id)
+                            || owc_store::snapshot_part(
+                                peers[i].dir.path(),
+                                Part::whole_site(&key),
+                            )
+                            .is_ok_and(|(view, _)| view.ready == expected.len() as u64))
+                }) {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                let rows = store.with_store(|s| s.records(&Part::whole_site(&key)))?;
+                assert_eq!(
+                    rows.iter().map(|r| r.capture_id).collect::<BTreeSet<_>>(),
+                    expected
+                );
+            }
+        }
+        for id in roots {
+            assert_eq!(
+                peers[rank(&peers, id)]
+                    .service
+                    .receive_pieces(id, site, crate::replication::pieces::Action::Read)
+                    .await?
+                    .count,
+                pieces
+            );
+        }
+        let status = service.want_status("status.test/chain").await?;
+        assert!(!status.partial, "{}", status.text);
+        assert_eq!((status.captures, status.ready_captures), (4, 4));
+        if pieces == 4 {
+            assert!(status.text.contains("4 pieces"), "{}", status.text);
+        }
+        for peer in &peers {
+            let report = peer.doctor().await?;
+            assert!(report.problems.is_empty(), "{:?}", report.problems);
+        }
+        let wide = "SELECT site, count(*), count(DISTINCT capture_id) FROM captures GROUP BY site";
+        assert_eq!(
+            collect(start(reader, wide).await?).await?.0,
+            [vec![
+                Value::Text(site.into()),
+                Value::Integer(4),
+                Value::Integer(4)
+            ]]
+        );
+        let sql = "SELECT count(*), count(DISTINCT capture_id), count(DISTINCT url) FROM captures WHERE site = 'status.test'";
+        let key = piece_key(site, pieces - 1);
+        let indexes = keep.index_holders(&key);
+        for (i, id) in indexes.iter().take(2).enumerate() {
+            if i == 1 {
+                peers[rank(&peers, indexes[0])].router.shutdown().await?;
+            }
+            let run = start(reader, sql).await?;
+            let QueryStatus::Holders {
+                holders, missing, ..
+            } = &run.status
+            else {
+                panic!()
+            };
+            assert!(missing.is_empty());
+            assert_eq!(holders[&key], id.to_string());
+            assert_eq!(collect(run).await?.0, [vec![Value::Integer(4); 3]]);
+        }
+        Ok(())
+    };
+    let run = futures::future::join_all(peers.iter().map(|p| p.service.run()));
+    tokio::select! { _ = run => unreachable!(), result = timeout(Duration::from_secs(90), work) => result? }
 }

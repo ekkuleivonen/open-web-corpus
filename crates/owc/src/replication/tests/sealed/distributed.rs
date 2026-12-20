@@ -666,37 +666,7 @@ async fn four_pieces() -> Result<(Vec<Peer>, Vec<Arc<CrawlStore>>)> {
     use owc_ranking::{piece_key, piece_of_address};
     let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
-    let mut peers = Vec::new();
-    for i in 1..=6 {
-        peers.push(
-            Peer::open(
-                &net,
-                &lookup,
-                tempfile::tempdir()?,
-                SecretKey::from_bytes(&[i; 32]),
-            )
-            .await,
-        );
-    }
-    let mut board = offers(&peers.iter().map(Peer::id).collect::<Vec<_>>());
-    for (i, offer) in board.iter_mut().enumerate() {
-        if i < 3 {
-            offer.cpu_millicores = 0;
-            offer.storage = 1 << 50;
-        } else {
-            offer.storage = 1 << 20;
-        }
-    }
-    for peer in &peers {
-        for other in &peers {
-            peer.service
-                .fleets
-                .admit(other.id(), other.service.fleets.own)?;
-        }
-        peer.service.keep.refresh(board.clone());
-    }
-    let ranks = peers[0].service.keep.archive_holders(SITE);
-    peers[..3].sort_by_key(|p| ranks.iter().position(|id| *id == p.id()));
+    let peers = split::network(&net, &lookup).await?;
     let stores = peers.iter().map(Peer::attach).collect::<Result<Vec<_>>>()?;
     peers[0].service.raise_piece_count(SITE, 4).await?;
     for p in 0..4 {
@@ -806,23 +776,11 @@ async fn doctor_checks_split_site_archives_and_signed_counts_after_a_witness_ret
     let (peers, _stores) = four_pieces().await?;
     let reader = &peers[0];
     let service = &reader.service;
-    let store = service.archive_writer()?;
     peers[1].service.fleets.remove(peers[1].id())?;
     service
         .fleets
         .learn(&peers[1].service.fleets.removals(), false)?;
-    let doctor = || async {
-        crate::doctor::examine(
-            reader.id().to_string(),
-            store.clone(),
-            service.clone(),
-            store.readers().clone(),
-            Arc::new(tokio::sync::Mutex::new(())).lock_owned().await,
-        )
-        .await
-        .map_err(anyhow::Error::msg)
-    };
-    let report = doctor().await?;
+    let report = reader.doctor().await?;
     assert!(report.problems.is_empty(), "{:?}", report.problems);
     assert_eq!((report.captures, report.sealed.len()), (4, 4));
     let path = reader.dir.path().join("pieces/-example.com");
@@ -830,10 +788,10 @@ async fn doctor_checks_split_site_archives_and_signed_counts_after_a_witness_ret
     for count in [3, 8] {
         record["count"] = count.into();
         fs::write(&path, serde_json::to_vec(&record)?)?;
-        assert_eq!(doctor().await?.problems.len(), 1);
+        assert_eq!(reader.doctor().await?.problems.len(), 1);
     }
     fs::write(&path, b"{")?;
-    let problems = doctor().await?.problems;
+    let problems = reader.doctor().await?.problems;
     assert_eq!(problems.len(), 1);
     assert_eq!(problems[0].what, path.display().to_string());
     assert!(problems[0].detail.contains("piece count"));
