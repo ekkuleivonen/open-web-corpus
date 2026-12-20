@@ -53,7 +53,7 @@ struct Segment {
 
 pub(crate) struct Replication {
     keep: keep::Keep,
-    piece_writes: Arc<Mutex<()>>,
+    piece_writes: Arc<Mutex<BTreeMap<String, u64>>>,
     dispatch: dispatch::Store,
     dir: PathBuf,
     endpoint: Endpoint,
@@ -117,6 +117,8 @@ impl Replication {
         endpoint: Endpoint,
         fleets: Arc<fleet::Fleets>,
     ) -> Result<Self> {
+        let pieces = pieces::inventory(dir)?;
+        let used = disk::stored(dir, network.network_id())? + pieces.values().sum::<u64>();
         Ok(Self {
             dir: dir.to_owned(),
             peer_reports: Mutex::default(),
@@ -126,7 +128,7 @@ impl Replication {
             report_changed: Notify::new(),
             peer_report_posted: Notify::new(),
             keep: keep::Keep::new(),
-            piece_writes: Arc::default(),
+            piece_writes: Arc::new(Mutex::new(pieces)),
             dispatch: Default::default(),
             requests: protocol::Requests::new(&endpoint, fleets.clone(), network.membership_key())?,
             endpoint,
@@ -154,7 +156,7 @@ impl Replication {
             unreachable: Mutex::default(),
             checked: Mutex::default(),
             live_bytes: Arc::new(Semaphore::new(LIVE_BYTES)),
-            used: Arc::new(AtomicU64::new(disk::stored(dir, network.network_id())?)),
+            used: Arc::new(AtomicU64::new(used)),
             uploaded: AtomicU64::default(),
             open: AtomicU64::default(),
             changed: Notify::new(),

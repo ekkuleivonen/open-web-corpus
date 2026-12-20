@@ -35,12 +35,23 @@ type Board = Vec<Offer<String>>;
 pub(super) struct View {
     board: Board,
     previous: Board,
+    previous_archive: Board,
     handed_over: Mutex<BTreeSet<Hash>>,
 }
 
 impl View {
     pub(super) fn dispatch_holders(&self, site: &str) -> Vec<EndpointId> {
         first_three(&ranking_for(&self.board, Job::Dispatch, site.as_bytes()))
+    }
+
+    pub(super) fn former_archive_holders(
+        &self,
+        site: &str,
+        ranks: &[EndpointId],
+    ) -> Vec<EndpointId> {
+        let mut former = archive_ranks(&self.previous_archive, site);
+        former.retain(|peer| !ranks.contains(peer));
+        former
     }
 
     fn former_dispatch_holders(&self, site: &str, ranks: &[EndpointId]) -> Vec<EndpointId> {
@@ -354,6 +365,11 @@ impl Keep {
                 }
             }
             let before = std::mem::replace(&mut old.board, view);
+            if owc_ranking::weighted_peers(&before, Job::Archive)
+                != owc_ranking::weighted_peers(&old.board, Job::Archive)
+            {
+                old.previous_archive = before.clone();
+            }
             if owc_ranking::weighted_peers(&before, Job::Dispatch)
                 != owc_ranking::weighted_peers(&old.board, Job::Dispatch)
             {

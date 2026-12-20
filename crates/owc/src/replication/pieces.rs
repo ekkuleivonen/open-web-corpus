@@ -1,16 +1,91 @@
-use super::{Replication, Reply, Request, disk, keep, protocol::blocking};
+use super::{Replication, Reply, Request, disk, fleet::Fleets, keep, protocol::blocking};
 use anyhow::{Context, Result, bail, ensure};
 use futures::{StreamExt, stream};
-use iroh::EndpointId;
+use iroh::{EndpointId, SecretKey, Signature};
 use owc_ranking::{is_valid_piece_count, split_piece_key};
 use serde::{Deserialize, Serialize};
-use std::{fs, io, path::Path};
+use std::{collections::BTreeMap, fs, io, path::Path, sync::atomic::Ordering};
 
-#[derive(Clone, Copy, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub(super) enum Action {
     Read,
     Raise(u32),
-    Copy(u32),
+    Copy(PieceRecord),
+    Handover(PieceRecord),
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(super) struct PieceRecord {
+    pub(super) count: u32,
+    witnesses: Vec<PieceWitness>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct PieceWitness {
+    peer: EndpointId,
+    signature: Signature,
+}
+
+enum Stored {
+    Missing,
+    Valid(PieceRecord),
+    Corrupt,
+}
+
+impl PieceRecord {
+    pub(super) fn new(count: u32) -> Self {
+        Self {
+            count,
+            witnesses: Vec::new(),
+        }
+    }
+
+    fn message(&self, fleets: &Fleets, site: &str) -> Vec<u8> {
+        [
+            b"owc:piece-count\0".as_slice(),
+            &fleets.own.binding.network_id,
+            site.as_bytes(),
+            &self.count.to_be_bytes(),
+        ]
+        .concat()
+    }
+
+    fn signed_by(&self, id: EndpointId) -> bool {
+        self.witnesses.iter().any(|w| w.peer == id)
+    }
+
+    fn verify(&self, fleets: &Fleets, site: &str) -> Result<()> {
+        ensure!(is_valid_piece_count(self.count) && (1..=3).contains(&self.witnesses.len()));
+        let message = self.message(fleets, site);
+        for (i, w) in self.witnesses.iter().enumerate() {
+            ensure!(!self.witnesses[..i].iter().any(|other| other.peer == w.peer));
+            ensure!(fleets.fleet_id(w.peer).is_some() && !fleets.removed(w.peer));
+            w.peer.verify(&message, &w.signature)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn sign(
+        &mut self,
+        fleets: &Fleets,
+        site: &str,
+        key: &SecretKey,
+        ranks: &[EndpointId],
+    ) {
+        if !self.signed_by(key.public()) {
+            self.witnesses.push(PieceWitness {
+                peer: key.public(),
+                signature: key.sign(&self.message(fleets, site)),
+            });
+        }
+        self.witnesses.sort_by_key(|w| {
+            ranks
+                .iter()
+                .position(|&id| id == w.peer)
+                .unwrap_or(usize::MAX)
+        });
+        self.witnesses.truncate(3);
+    }
 }
 
 fn root(key: &str) -> Result<(&str, u32)> {
@@ -22,32 +97,34 @@ fn root(key: &str) -> Result<(&str, u32)> {
     Ok((site, piece))
 }
 
-fn stored(path: &Path) -> Result<u32> {
+fn stored(dir: &Path, fleets: &Fleets, site: &str) -> Stored {
+    let path = dir.join("pieces").join(format!("-{site}"));
     let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(1),
-        Err(error) => return Err(error.into()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Stored::Missing,
+        Err(_) => return Stored::Corrupt,
     };
-    let count = serde_json::from_slice(&bytes)?;
-    ensure!(is_valid_piece_count(count), "invalid saved piece count");
-    Ok(count)
+    match serde_json::from_slice::<PieceRecord>(&bytes) {
+        Ok(record) if record.verify(fleets, site).is_ok() && record.signed_by(fleets.own.peer) => {
+            Stored::Valid(record)
+        }
+        _ => Stored::Corrupt,
+    }
 }
 
-pub(super) fn inventory(dir: &Path) -> Result<(u64, Vec<String>)> {
+pub(super) fn inventory(dir: &Path) -> Result<BTreeMap<String, u64>> {
     let dir = dir.join("pieces");
-    let mut bytes = 0;
-    let mut sites = Vec::new();
+    let mut sizes = BTreeMap::new();
     if dir.try_exists()? {
         for entry in fs::read_dir(dir)? {
             let entry = entry?;
             let name = entry.file_name();
             if let Some(site) = name.to_str().and_then(|name| name.strip_prefix('-')) {
-                bytes += entry.metadata()?.len();
-                sites.push(site.to_owned());
+                sizes.insert(site.to_owned(), entry.metadata()?.len());
             }
         }
     }
-    Ok((bytes, sites))
+    Ok(sizes)
 }
 
 impl Replication {
@@ -68,27 +145,92 @@ impl Replication {
         let own = self.endpoint.id();
         for id in self.keep.archive_holders(site) {
             let result = if id == own {
-                self.receive_pieces(own, key, action).await
+                self.receive_pieces(own, key, action.clone()).await
             } else {
-                self.ask_pieces(id, key, action).await
+                self.ask_pieces(id, key, action.clone()).await
             };
-            if let Ok(count) = result {
-                return Ok(count);
+            if let Ok(record) = result {
+                return Ok(record.count);
             }
         }
         bail!("no root archive holder confirmed the piece count for {site}")
     }
 
-    async fn ask_pieces(&self, id: EndpointId, key: &str, action: Action) -> Result<u32> {
+    async fn ask_pieces(&self, id: EndpointId, key: &str, action: Action) -> Result<PieceRecord> {
+        let min = match &action {
+            Action::Read => 1,
+            Action::Raise(n) => *n,
+            Action::Copy(record) | Action::Handover(record) => record.count,
+        };
+        let raise = matches!(action, Action::Raise(_));
         let request = Request::Pieces(key.to_owned(), action);
-        let Reply::Pieces(count) = self.ask(self.address(id).await, request).await? else {
+        let Reply::Pieces(record) = self.ask(self.address(id).await, request).await? else {
             bail!("piece count refused");
         };
-        ensure!(is_valid_piece_count(count));
-        if let Action::Raise(min) | Action::Copy(min) = action {
-            ensure!(count >= min);
+        ensure!(record.count >= min && (!raise || record.witnesses.len() >= 2));
+        if record.count != 1 || !record.witnesses.is_empty() {
+            record.verify(&self.fleets, root(key)?.0)?;
+            ensure!(record.signed_by(id));
         }
-        Ok(count)
+        Ok(record)
+    }
+
+    async fn load_pieces(&self, site: &str) -> Result<Stored> {
+        let dir = self.dir.clone();
+        let fleets = self.fleets.clone();
+        let site = site.to_owned();
+        Ok(blocking(move || stored(&dir, &fleets, &site)).await?)
+    }
+
+    async fn save_pieces(
+        &self,
+        site: &str,
+        ranks: &[EndpointId],
+        mut record: PieceRecord,
+        authorise: impl FnOnce(&keep::View, &Stored) -> Result<()> + Send + 'static,
+    ) -> Result<PieceRecord> {
+        let view = self.keep.board_view();
+        let lock = self.piece_writes.clone();
+        let settings = self.settings.clone();
+        let used = self.used.clone();
+        let dir = self.dir.clone();
+        let fleets = self.fleets.clone();
+        let secret = self.endpoint.secret_key().clone();
+        let site = site.to_owned();
+        let ranks = ranks.to_vec();
+        blocking(move || {
+            let mut sizes = lock.lock().unwrap();
+            let board = view.borrow();
+            ensure!(keep::holders(&board, &site) == ranks);
+            let current = stored(&dir, &fleets, &site);
+            authorise(&board, &current)?;
+            if let Stored::Valid(old) = current {
+                if old.count > record.count
+                    || (old.count == record.count
+                        && record.witnesses.iter().all(|w| old.signed_by(w.peer)))
+                {
+                    return Ok(old);
+                }
+                if old.count == record.count {
+                    for witness in old.witnesses {
+                        if !record.signed_by(witness.peer) {
+                            record.witnesses.push(witness);
+                        }
+                    }
+                }
+            }
+            record.sign(&fleets, &site, &secret, &ranks);
+            let path = dir.join("pieces").join(format!("-{site}"));
+            let size = serde_json::to_vec(&record)?.len() as u64;
+            let space = disk::Reservation::new(&used, &settings, size)?;
+            disk::save(&path, &record)?;
+            space.commit(size);
+            if let Some(old) = sizes.insert(site, size) {
+                used.fetch_sub(old, Ordering::Relaxed);
+            }
+            Ok(record)
+        })
+        .await?
     }
 
     pub(super) async fn receive_pieces(
@@ -96,81 +238,159 @@ impl Replication {
         sender: EndpointId,
         key: &str,
         action: Action,
-    ) -> Result<u32> {
+    ) -> Result<PieceRecord> {
         let (site, piece) = root(key)?;
         let own = self.endpoint.id();
         let ranks = self.keep.archive_holders(site);
         let rest = keep::after(&ranks, own).context("not a root archive holder")?;
-        let path = self.dir.join("pieces").join(format!("-{site}"));
-        let min = match action {
-            Action::Read => return blocking(move || stored(&path)).await?,
-            Action::Raise(min) | Action::Copy(min) => min,
-        };
-        ensure!(is_valid_piece_count(min));
         let copy = matches!(action, Action::Copy(_));
-        if copy {
-            ensure!(piece == 0 && keep::downstream(&ranks, sender, own));
-        }
-        let view = self.keep.board_view();
-        let lock = self.piece_writes.clone();
-        let settings = self.settings.clone();
-        let used = self.used.clone();
-        let key = key.to_owned();
-        let expected = ranks.clone();
-        let count = blocking(move || -> Result<u32> {
-            let _guard = lock.lock().unwrap();
-            let board = view.borrow();
-            let (site, _) = root(&key)?;
-            ensure!(keep::holders(&board, site) == expected);
-            let current = stored(&path)?;
-            ensure!(
-                expected.contains(&sender)
-                    || (piece < current && keep::holders(&board, &key).contains(&sender)),
-                "not an archive holder of this site"
-            );
-            if min > current {
-                let size = u64::from(min.ilog10() + 1);
-                let old = if current == 1 {
-                    0
-                } else {
-                    u64::from(current.ilog10() + 1)
+        let handover = matches!(action, Action::Handover(_));
+        let incoming = match action {
+            Action::Read => {
+                return match self.load_pieces(site).await? {
+                    Stored::Missing => Ok(PieceRecord::new(1)),
+                    Stored::Valid(record) => Ok(record),
+                    Stored::Corrupt => bail!("corrupt piece count for {site}"),
                 };
-                let space = disk::Reservation::new(&used, &settings, size)?;
-                disk::save(&path, &min)?;
-                space.commit(size - old);
             }
-            Ok(current.max(min))
-        })
-        .await??;
+            Action::Raise(min) => {
+                ensure!(is_valid_piece_count(min));
+                PieceRecord::new(min)
+            }
+            Action::Copy(record) | Action::Handover(record) => {
+                ensure!(piece == 0);
+                record.verify(&self.fleets, site)?;
+                if copy {
+                    ensure!(keep::downstream(&ranks, sender, own) && record.signed_by(sender));
+                } else {
+                    ensure!(record.count > 1);
+                }
+                record
+            }
+        };
+        let expected = ranks.clone();
+        let key = key.to_owned();
+        let multiple = incoming.witnesses.len() >= 2;
+        let signed = incoming.signed_by(sender);
+        let record = self
+            .save_pieces(site, &ranks, incoming, move |board, current| {
+                if handover {
+                    ensure!(
+                        multiple
+                            || (signed
+                                && !matches!(current, Stored::Corrupt)
+                                && (expected.contains(&sender)
+                                    || board
+                                        .former_archive_holders(&key, &expected)
+                                        .contains(&sender)))
+                    );
+                } else if !expected.contains(&sender) {
+                    ensure!(
+                        matches!(current, Stored::Valid(old) if piece < old.count)
+                            && keep::holders(board, &key).contains(&sender),
+                        "not an archive holder of this site"
+                    );
+                }
+                Ok(())
+            })
+            .await?;
         for &next in rest {
-            if self
-                .ask_pieces(next, site, Action::Copy(count))
+            if let Ok(saved) = self
+                .ask_pieces(next, site, Action::Copy(record.clone()))
                 .await
-                .is_ok()
             {
-                return Ok(count);
+                let confirmed = self.save_pieces(site, &ranks, saved, |_, _| Ok(())).await?;
+                ensure!(confirmed.witnesses.len() >= 2);
+                return Ok(confirmed);
             }
         }
-        ensure!(copy, "only one archive holder saved the piece count");
-        Ok(count)
+        ensure!(
+            copy || handover,
+            "only one archive holder saved the piece count"
+        );
+        Ok(record)
     }
 
     pub(super) async fn split_sites(&self) -> Vec<String> {
-        let dir = self.dir.clone();
-        match blocking(move || inventory(&dir)).await {
-            Ok(Ok((_, sites))) => sites,
-            _ => Vec::new(),
+        let lock = self.piece_writes.clone();
+        blocking(move || lock.lock().unwrap().keys().cloned().collect())
+            .await
+            .unwrap_or_default()
+    }
+
+    async fn hand_over_pieces(
+        &self,
+        site: &str,
+        ranks: &[EndpointId],
+        record: PieceRecord,
+    ) -> Result<()> {
+        for &id in ranks {
+            if self
+                .ask_pieces(id, site, Action::Handover(record.clone()))
+                .await
+                .is_ok()
+            {
+                break;
+            }
         }
+        for &id in ranks {
+            ensure!(self.ask_pieces(id, site, Action::Read).await?.count >= record.count);
+        }
+        let lock = self.piece_writes.clone();
+        let view = self.keep.board_view();
+        let used = self.used.clone();
+        let dir = self.dir.clone();
+        let fleets = self.fleets.clone();
+        let site = site.to_owned();
+        let ranks = ranks.to_vec();
+        blocking(move || {
+            let mut sizes = lock.lock().unwrap();
+            let board = view.borrow();
+            ensure!(keep::holders(&board, &site) == ranks);
+            ensure!(matches!(stored(&dir, &fleets, &site), Stored::Valid(local) if local.count == record.count));
+            fs::remove_file(dir.join("pieces").join(format!("-{site}")))?;
+            if let Some(size) = sizes.remove(&site) {
+                used.fetch_sub(size, Ordering::Relaxed);
+            }
+            Ok(())
+        }).await?
     }
 
     pub(super) async fn repair_pieces(&self, site: &str, only: Option<EndpointId>) {
         let ranks = self.keep.archive_holders(site);
         let own = self.endpoint.id();
-        if ranks.len() < 2 || !ranks.contains(&own) || only.is_some_and(|id| !ranks.contains(&id)) {
+        if ranks.is_empty()
+            || only.is_some_and(|id| !ranks.contains(&id))
+            || !matches!(root(site), Ok((_, 0)))
+        {
             return;
         }
-        let Ok(count) = self.receive_pieces(own, site, Action::Read).await else {
-            return;
+        let count = match self.load_pieces(site).await {
+            Ok(Stored::Valid(record)) if !ranks.contains(&own) => {
+                let _ = self.hand_over_pieces(site, &ranks, record).await;
+                return;
+            }
+            Ok(Stored::Valid(record)) => record.count,
+            Ok(Stored::Corrupt) if ranks.contains(&own) => {
+                let mut best = None;
+                for &id in &ranks {
+                    if id != own
+                        && let Ok(record) = self.ask_pieces(id, site, Action::Read).await
+                        && record.signed_by(id)
+                        && best
+                            .as_ref()
+                            .is_none_or(|old: &PieceRecord| old.count < record.count)
+                    {
+                        best = Some(record);
+                    }
+                }
+                let Some(record) = best else { return };
+                let Ok(saved) = self.save_pieces(site, &ranks, record, |_, _| Ok(())).await else {
+                    return;
+                };
+                saved.count
+            }
+            _ => return,
         };
         if ranks.last() == Some(&own) && self.piece_count(site).await.is_ok_and(|n| n == count) {
             return;

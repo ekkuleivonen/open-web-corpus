@@ -61,7 +61,7 @@ pub(super) enum Request {
 
 #[derive(Serialize, Deserialize)]
 pub(super) enum Reply {
-    Pieces(u32),
+    Pieces(super::pieces::PieceRecord),
     DispatchHead(EndpointId, u64, super::Hash),
     Saved,
     Available(Vec<String>),
@@ -248,7 +248,7 @@ impl Request {
     fn reply_timeout(&self) -> Duration {
         use super::pieces::Action;
         match self {
-            Self::Pieces(_, Action::Raise(_)) => HANDSHAKE * 6,
+            Self::Pieces(_, Action::Raise(_) | Action::Handover(_)) => HANDSHAKE * 6,
             Self::Pieces(_, Action::Copy(_)) => HANDSHAKE * 3,
             _ => HANDSHAKE,
         }
