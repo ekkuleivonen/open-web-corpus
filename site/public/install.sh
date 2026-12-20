@@ -99,10 +99,48 @@ main() {
 
   case ":${PATH}:" in
     *":${INSTALL_DIR}:"*) ;;
+    *) add_to_path ;;
+  esac
+}
+
+startup_file() {
+  case "$(basename "${SHELL:-sh}")" in
+    zsh) printf '%s/.zshrc' "${ZDOTDIR:-$HOME}" ;;
+    bash)
+      if [ "${OWC_OS:-$(uname -s)}" = "Darwin" ]; then
+        printf '%s/.bash_profile' "$HOME"
+      else
+        printf '%s/.bashrc' "$HOME"
+      fi
+      ;;
+    fish) printf '%s/fish/conf.d/owc.fish' "${XDG_CONFIG_HOME:-$HOME/.config}" ;;
+    *) printf '%s/.profile' "$HOME" ;;
+  esac
+}
+
+add_to_path() {
+  file="$(startup_file)"
+  case "$INSTALL_DIR" in
+    *[\"\$\`\\]*) line="" ;;
     *)
-      printf '\nAdd %s to your PATH:\n  export PATH="%s:$PATH"\n' "$INSTALL_DIR" "$INSTALL_DIR"
+      case "$file" in
+        *.fish) line="fish_add_path -g \"${INSTALL_DIR}\"" ;;
+        *) line="case \":\$PATH:\" in *\":${INSTALL_DIR}:\"*) ;; *) export PATH=\"${INSTALL_DIR}:\$PATH\" ;; esac" ;;
+      esac
       ;;
   esac
+  case "$file" in
+    *.fish) reload="To use owc, open a new terminal." ;;
+    *) reload="To use owc, open a new terminal or run:
+  . \"$file\"" ;;
+  esac
+  if [ -n "$line" ] && [ -f "$file" ] && grep -qxF "$line" "$file"; then
+    printf '\n%s\n' "$reload"
+  elif [ -n "$line" ] && mkdir -p "$(dirname "$file")" 2>/dev/null && printf '\n# Added by the OWC installer\n%s\n' "$line" >>"$file" 2>/dev/null; then
+    printf '\nAdded %s to your PATH in %s.\n%s\n' "$INSTALL_DIR" "$file" "$reload"
+  else
+    printf '\nAdd %s to your PATH:\n  export PATH="%s:$PATH"\n' "$INSTALL_DIR" "$INSTALL_DIR"
+  fi
 }
 
 main "$@"

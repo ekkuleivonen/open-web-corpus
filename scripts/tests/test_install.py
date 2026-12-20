@@ -89,8 +89,16 @@ class VersionCheckTest(unittest.TestCase):
 
 
 class InstallScriptTest(unittest.TestCase):
+    def setUp(self):
+        home = tempfile.TemporaryDirectory()
+        self.addCleanup(home.cleanup)
+        self.home = Path(home.name)
+
     def run_installer(self, env_extra: dict[str, str]) -> subprocess.CompletedProcess[str]:
         env = os.environ.copy()
+        env.pop("ZDOTDIR", None)
+        env.pop("XDG_CONFIG_HOME", None)
+        env.update({"HOME": str(self.home), "SHELL": "/bin/bash"})
         env.update(env_extra)
         return subprocess.run(
             ["sh", str(INSTALL_SH)],
@@ -204,6 +212,76 @@ class InstallScriptTest(unittest.TestCase):
             )
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("unsupported operating system", result.stderr)
+
+    def install_latest(self, install_dir: Path, env_extra: dict[str, str]) -> subprocess.CompletedProcess[str]:
+        archive = make_archive(b"#!/bin/sh\necho 'owc 0.1.0'\n")
+        digest = hashlib.sha256(archive).hexdigest()
+        sums = f"{digest}  owc-x86_64-unknown-linux-gnu.tar.gz\n".encode("utf-8")
+        files = {
+            "/latest/download/owc-x86_64-unknown-linux-gnu.tar.gz": archive,
+            "/latest/download/SHA256SUMS.txt": sums,
+        }
+        with StaticServer(files) as server:
+            return self.run_installer(
+                {
+                    "OWC_BASE_URL": server.url,
+                    "OWC_INSTALL_DIR": str(install_dir),
+                    "OWC_OS": "Linux",
+                    "OWC_ARCH": "x86_64",
+                    **env_extra,
+                }
+            )
+
+    def test_adds_install_dir_to_path_once_for_new_terminals(self):
+        install_dir = self.home / ".local" / "bin"
+        for _ in range(2):
+            result = self.install_latest(install_dir, {})
+            self.assertEqual(result.returncode, 0, result.stderr)
+        bashrc = self.home / ".bashrc"
+        self.assertEqual(bashrc.read_text().count("Added by the OWC installer"), 1)
+        self.assertIn(f'. "{bashrc}"', result.stdout)
+        for _ in range(2):
+            out = subprocess.run(
+                ["sh", "-c", f'. "{bashrc}"; . "{bashrc}"; printf "%s" "$PATH"; owc --version'],
+                env={"PATH": "/usr/bin:/bin", "HOME": str(self.home)},
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+        self.assertEqual(out.stdout.count(str(install_dir)), 1)
+        self.assertTrue(out.stdout.endswith("owc 0.1.0\n"))
+
+    def test_uses_the_startup_file_of_the_users_shell(self):
+        install_dir = self.home / "bin"
+        cases = [
+            ({"SHELL": "/bin/zsh"}, self.home / ".zshrc"),
+            ({"SHELL": "/usr/bin/fish"}, self.home / ".config" / "fish" / "conf.d" / "owc.fish"),
+            ({"SHELL": "/bin/bash", "OWC_OS": "Darwin", "OWC_ARCH": "arm64"}, self.home / ".bash_profile"),
+            ({"SHELL": "/bin/dash"}, self.home / ".profile"),
+        ]
+        for env, startup in cases:
+            with self.subTest(startup=startup.name):
+                if env.get("OWC_OS") == "Darwin":
+                    archive = make_archive(b"#!/bin/sh\necho 'owc 0.1.0'\n")
+                    digest = hashlib.sha256(archive).hexdigest()
+                    files = {
+                        "/latest/download/owc-aarch64-apple-darwin.tar.gz": archive,
+                        "/latest/download/SHA256SUMS.txt": f"{digest}  owc-aarch64-apple-darwin.tar.gz\n".encode(),
+                    }
+                    with StaticServer(files) as server:
+                        result = self.run_installer({"OWC_BASE_URL": server.url, "OWC_INSTALL_DIR": str(install_dir), **env})
+                else:
+                    result = self.install_latest(install_dir, env)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(str(install_dir), startup.read_text())
+        self.assertIn(f'fish_add_path -g "{install_dir}"', (self.home / ".config" / "fish" / "conf.d" / "owc.fish").read_text())
+
+    def test_leaves_startup_files_alone_when_already_on_path(self):
+        install_dir = self.home / "bin"
+        result = self.install_latest(install_dir, {"PATH": f"{install_dir}:{os.environ['PATH']}"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([p.name for p in self.home.iterdir()], ["bin"])
+        self.assertNotIn("PATH", result.stdout)
 
     def test_site_download_links_match_release_workflow(self):
         import re
