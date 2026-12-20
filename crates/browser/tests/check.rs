@@ -209,21 +209,22 @@ async fn a_browser_left_by_a_peer_that_died_is_stopped_and_its_profile_removed()
             .arg("--remote-debugging-port=0")
             .arg("about:blank")
             .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
             .spawn()
             .unwrap(),
     );
-    let ready = (0..600).any(|_| {
-        std::thread::sleep(std::time::Duration::from_millis(50));
-        assert!(
-            orphan.0.try_wait().unwrap().is_none(),
-            "the browser stopped by itself"
-        );
-        !cfg!(target_os = "linux")
-            || std::fs::read(format!("/proc/{}/cmdline", orphan.0.id()))
-                .is_ok_and(|command| command.iter().filter(|byte| **byte == 0).count() <= 1)
+    let stderr = orphan.0.stderr.take().unwrap();
+    let (listening, heard) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+            if line.contains("DevTools listening on") {
+                let _ = listening.send(());
+            }
+        }
     });
-    assert!(ready, "the browser kept its original command line");
+    heard
+        .recv_timeout(std::time::Duration::from_secs(30))
+        .expect("the browser did not start listening");
     let mine = home
         .path()
         .join(format!("owc-browser-{}-mine", std::process::id()));

@@ -204,7 +204,8 @@ impl Browsers {
         let folder = self.folder();
         let _lock = lock(&self.home).await?;
         if folder.exists() {
-            std::fs::remove_dir_all(&folder)
+            tokio::fs::remove_dir_all(&folder)
+                .await
                 .with_context(|| format!("cannot remove {}", folder.display()))?;
         }
         Ok(())
@@ -402,6 +403,7 @@ fn using(profile: &Path) -> Vec<u32> {
                     .lines()
                     .filter_map(|line| {
                         let (pid, command) = line.trim_start().split_once(' ')?;
+                        let command = command.trim_start();
                         let executable = command.split(" --").next()?;
                         (Path::new(executable).file_name() == Some(EXECUTABLE.as_ref()))
                             .then(|| Some((pid.parse().ok()?, command.to_owned())))?
@@ -543,6 +545,24 @@ fn blank(png: &[u8]) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_profile_argument_is_found_whole_in_either_form_of_a_command_line() {
+        let argument = "--user-data-dir=/tmp/my files/owc-browser-7-x";
+        let separate = "/b/chrome-headless-shell --headless --user-data-dir=/tmp/my files/owc-browser-7-x about:blank";
+        let rewritten =
+            "/b/chrome-headless-shell --headless --user-data-dir=/tmp/my files/owc-browser-7-x";
+        assert!(names(separate, argument));
+        assert!(names(rewritten, argument));
+        assert!(!names(
+            "/b/chrome-headless-shell --user-data-dir=/tmp/my files/owc-browser-7-xy",
+            argument
+        ));
+        assert!(!names(
+            "/b/chrome-headless-shell x--user-data-dir=/tmp/my files/owc-browser-7-x",
+            argument
+        ));
+    }
 
     #[test]
     fn every_pinned_archive_gets_a_manifest_that_names_its_checksum_first() {

@@ -119,6 +119,7 @@ def build_owc(release=False):
 
 
 def install_browser(mount, owc):
+    run("docker", "volume", "create", BROWSER_VOLUME)
     commands = run("docker", "run", "--rm", "--volume", mount, IMAGE, owc, "--help")
     if not re.search(r"^\s+browser\s", commands, re.MULTILINE):
         say("This owc has no browser command, so its peers start without one.")
