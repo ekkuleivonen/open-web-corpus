@@ -460,7 +460,7 @@ pub fn run() {
             connection::confirm_connection,
             crawl,
             crawls::list_crawls,
-            crawls::want_status,
+            crawls::crawl_status,
             crawls::watch_crawl,
             logs,
             status,

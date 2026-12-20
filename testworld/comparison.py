@@ -166,14 +166,14 @@ class ComparisonWorld(World):
         return self.each(identity)
 
     def placement(self, way, ids, pages):
-        self.wants = way == 'holders'
+        self.crawls = way == 'holders'
         self.start()
         status = self.status_of(self.writer)
         if status['protection'].get('copies', 3) != 3 or status['protection']['max_age_seconds'] != 8:
             raise ValueError('Expected three copies and an eight-second sealing age')
-        if ('archives' in status) == self.wants:
+        if ('archives' in status) == self.crawls:
             raise ValueError('The peer did not start with the requested placement')
-        if not self.wants:
+        if not self.crawls:
             return {}
         active = {p: key for p, key in ids.items() if p != self.newcomer}
         return self.predict(active, {urlsplit(url).hostname for url in pages})
@@ -264,10 +264,10 @@ class ComparisonWorld(World):
 
     def collect(self, args, expected):
         output = self.owc(self.writer, 'crawl', *args)
-        if self.wants:
-            reports = re.findall(r'^want for .+: (?:finished|capped), (\d+) pages? captured$', output, re.MULTILINE)
+        if self.crawls:
+            reports = re.findall(r'^crawl for .+: (?:finished|capped), (\d+) pages? captured$', output, re.MULTILINE)
             if sum(map(int, reports)) != expected:
-                raise ValueError(f'Expected wants for {expected} pages, got {reports}: {output[-500:]}')
+                raise ValueError(f'Expected crawls for {expected} pages, got {reports}: {output[-500:]}')
         return output.count(': capped,')
 
     def crawl(self, pages):

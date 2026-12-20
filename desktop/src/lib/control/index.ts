@@ -18,8 +18,8 @@ import type {
   PeerEntry,
   NetworkStatus,
   NetworkView,
-  CrawlBookmark,
-  WantStatus,
+  FleetCrawl,
+  CrawlStatus,
   NewCrawl,
   QueryResult,
   TableInfo,
@@ -141,9 +141,9 @@ export const control = {
   saveConnection: (connection: Connection, previous: Connection | null) => choices("save_connection", { generation, connection, previous }),
   tables,
   sql,
-  listCrawls: (scope: Scope) => invoke<CrawlBookmark[]>("list_crawls", { ...scope }),
-  wantStatus: (scope: Scope, key: string) => invoke<WantStatus>("want_status", { ...scope, key }),
-  watchCrawl: (scope: Scope, key: string) => invoke<WantStatus>("watch_crawl", { ...scope, key }),
+  listCrawls: (scope: Scope) => invoke<FleetCrawl[]>("list_crawls", { ...scope }),
+  crawlStatus: (scope: Scope, key: string) => invoke<CrawlStatus>("crawl_status", { ...scope, key }),
+  watchCrawl: (scope: Scope, key: string) => invoke<CrawlStatus>("watch_crawl", { ...scope, key }),
   requestCrawl: ({ scope, request }: { scope: Scope; request: NewCrawl }) =>
     invoke<void>("crawl", { ...scope, request }),
 };

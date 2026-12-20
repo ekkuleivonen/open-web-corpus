@@ -11,17 +11,17 @@ const history = load("history");
 const { initialHistory, historyPage, changeHistory, summary, validKey, timestamp, duration, pageSize } = history;
 const captures = load("captures");
 const { activity, activitySql, outcomes, capturesSql } = captures;
-const bookmark = {
+const fleetCrawl = {
   site: "example.org", name: "news", pattern: "https://example.org/*", from: "https://example.org/start",
   began: "1798000000123456789", limit: 10, starter: "vps", fleet_id: "mine",
 };
 const progress = {
   state: "Finished", partial: false, captures: 12, ready_captures: 9, awaiting_indexing: 3, over_limit: 2,
-  ended: "1798000060123456789", updated: "1798000060123456789", archive_answered: 2, archive_holders: 2,
-  archive_copies: 1, index_holders: 1, index_answered: 1, want_copies: 2, end_note_copies: 1,
-  dispatch_holders: 2, dispatch_answered: 2, holders: [{ peer_id: "vps", role: "Both", ready: 9, archived: 12 }],
+  ended: "1798000060123456789", updated: "1798000060123456789", archive_answered: 2, archivers: 2,
+  archive_copies: 1, indexers: 1, index_answered: 1, crawl_copies: 2, end_note_copies: 1,
+  dispatchers: 2, dispatch_answered: 2, holders: [{ peer_id: "vps", job: "Both", ready: 9, archived: 12 }],
 };
-const crawl = summary(bookmark, progress);
+const crawl = summary(fleetCrawl, progress);
 const filters = { outcome: "", flagged: false };
 
 function rows(db, sql) {
@@ -37,7 +37,7 @@ function database(t) {
   db.function("ends_with", (text, end) => Number(text.endsWith(end)));
   db.exec("CREATE TABLE captures(site, capture_id, url, host, path, query, observed_at, http_status, flags, flagged, peer, fleet_id)");
   const insert = db.prepare("INSERT INTO captures VALUES(?,?,?,?,?,?,?,?,?,?,?,?)");
-  function add(id, url, ns, status = 200, peer = "alice", flagged = 0, site = bookmark.site) {
+  function add(id, url, ns, status = 200, peer = "alice", flagged = 0, site = fleetCrawl.site) {
     const u = new URL(url);
     insert.run(site, id, url, u.hostname, u.pathname, u.search ? u.search.slice(1) : null, ns, status,
       flagged ? '["blocked"]' : '[]', flagged, peer, peer === "vps" ? "my" : "other");
@@ -47,8 +47,8 @@ function database(t) {
 
 test("sorting and selecting across pages keep one-nanosecond differences and break ties by key", () => {
   const records = Array.from({ length: 88 }, (_, i) => summary({
-    ...bookmark, name: `n${i}`, starter: i % 2 ? "vps" : "here", began: String(BigInt(bookmark.began) + BigInt(i % 5)),
-    pattern: i % 2 ? "https://example.org/a'b%_" : bookmark.pattern,
+    ...fleetCrawl, name: `n${i}`, starter: i % 2 ? "vps" : "here", began: String(BigInt(fleetCrawl.began) + BigInt(i % 5)),
+    pattern: i % 2 ? "https://example.org/a'b%_" : fleetCrawl.pattern,
   }, { ...progress, state: i % 4 ? "Finished" : "StillCollecting", ended: i % 4 ? progress.ended : null,
     captures: i % 9 + 10, ready_captures: i % 9, updated: String(BigInt(progress.updated) + BigInt(i % 7)) }));
   const ids = (list) => list.map((r) => r.id);
@@ -78,11 +78,11 @@ test("sorting and selecting across pages keep one-nanosecond differences and bre
     ids(records.filter((r) => r.name.startsWith("n2") && r.ended && r.starter === "here").sort(activeFirst)));
   assert.equal(page({ pattern: "A'b%_" }).pages, 2);
   assert.equal(page({ pattern: "' OR true --" }).rows.length, 0);
-  assert.equal(timestamp(bookmark.began), "2026-12-23T04:26:40.123456789Z");
+  assert.equal(timestamp(fleetCrawl.began), "2026-12-23T04:26:40.123456789Z");
   assert.equal(timestamp("-1"), "1969-12-31T23:59:59.999999999Z");
   assert.equal(duration(crawl, now), "1m 0s");
   assert.equal(duration({ ...crawl, ended: String(BigInt(crawl.ended) - 1n) }, now), "59s");
-  assert.equal(duration(summary(bookmark, null), now), "—");
+  assert.equal(duration(summary(fleetCrawl, null), now), "—");
 });
 
 test("preview and activity match only the starting site, whole host labels and literal URL parts within inclusive nanosecond bounds", (t) => {
@@ -286,7 +286,7 @@ const peer = { peerId: "here", fleetId: "mine", fleetIds: { here: "mine", vps: "
 test("a lifecycle survives missing replies without claiming zero captures, indexing or excess", () => {
   const { CrawlDetails } = load("details", detailImports);
   const show = (status, starter = "vps") => renderToStaticMarkup(createElement(CrawlDetails, {
-    crawl: summary({ ...bookmark, starter }, status), peer, now: 1798000123000,
+    crawl: summary({ ...fleetCrawl, starter }, status), peer, now: 1798000123000,
   }));
   const none = { ...progress, partial: true, archive_answered: 0, over_limit: null, captures: 0, ready_captures: 0 };
   for (const state of ["StillCollecting", "LimitReached", "Finished"]) {
@@ -297,16 +297,16 @@ test("a lifecycle survives missing replies without claiming zero captures, index
   }
   const noIndex = { ...progress, partial: true, index_answered: 0, ready_captures: 0 };
   assert.match(show(noIndex), /Saved<\/div><div[^>]*>12<.*Indexing unknown.*At least 2 over limit/);
-  assert.match(show({ ...noIndex, index_holders: 0 }), /Indexed<\/div><div[^>]*>0</);
-  assert.match(show(progress, "here"), /Indexed<\/div><div[^>]*>9<.*2 over limit.*href="\/logs".*Want copies2 of 2.*End note copies1 of 2.*Archive replies2 of 2.*Both/);
+  assert.match(show({ ...noIndex, indexers: 0 }), /Indexed<\/div><div[^>]*>0</);
+  assert.match(show(progress, "here"), /Indexed<\/div><div[^>]*>9<.*2 over limit.*href="\/logs".*Crawl copies2 of 2.*End note copies1 of 2.*Archiver replies2 of 2.*Both/);
   assert.doesNotMatch(show(progress, null), /Starter logs/);
   const unknown = { ...none, state: "Unknown", pattern: null, began: null };
   assert.match(show(unknown), /example.org\/\*.*Progress unknown/);
   assert.match(show(null), /example.org\/\*.*Progress unavailable/);
-  assert.equal(summary(bookmark, unknown).began, bookmark.began);
-  assert.equal(summary(bookmark, null).from, bookmark.from);
-  assert.equal(summary(bookmark, unknown).limit, bookmark.limit);
-  assert.equal(summary(bookmark, undefined).status, "Pending");
+  assert.equal(summary(fleetCrawl, unknown).began, fleetCrawl.began);
+  assert.equal(summary(fleetCrawl, null).from, fleetCrawl.from);
+  assert.equal(summary(fleetCrawl, unknown).limit, fleetCrawl.limit);
+  assert.equal(summary(fleetCrawl, undefined).status, "Pending");
 });
 
 test("a slow lookup does not hide fleet rows; keyboard selection, remote logs, repeat and an unknown watch use the right peer and key", async (t) => {
@@ -330,13 +330,13 @@ test("a slow lookup does not hide fleet rows; keyboard selection, remote logs, r
     delete global.document;
     delete global.IS_REACT_ACT_ENVIRONMENT;
   });
-  const watched = { ...bookmark, name: "other", pattern: null, began: null, starter: null };
-  const list = [bookmark, { ...bookmark, name: "slow" }, { ...bookmark, name: "offline" }];
+  const watched = { ...fleetCrawl, name: "other", pattern: null, began: null, starter: null };
+  const list = [fleetCrawl, { ...fleetCrawl, name: "slow" }, { ...fleetCrawl, name: "offline" }];
   const calls = [];
   let repeat, draft;
   const control = {
     listCrawls: async () => [...list],
-    wantStatus: async (_, key) => {
+    crawlStatus: async (_, key) => {
       if (key.endsWith("slow")) return new Promise(() => {});
       if (key.endsWith("offline")) throw new Error("offline");
       return progress;
@@ -373,7 +373,7 @@ test("a slow lookup does not hide fleet rows; keyboard selection, remote logs, r
   await click("Open in SQL");
   assert.deepEqual(draft, { origin: "/crawls", scope: { generation: 3, networkId: "test" }, sql: capturesSql(crawl, filters) });
   await click("Crawl again");
-  assert.deepEqual(repeat, { pattern: bookmark.pattern, from: bookmark.from, limit: 10 });
+  assert.deepEqual(repeat, { pattern: fleetCrawl.pattern, from: fleetCrawl.from, limit: 10 });
   await click("Started here");
   const input = document.querySelector("form input");
   const type = (value) => act(async () => {

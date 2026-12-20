@@ -127,7 +127,7 @@ function Crawls({ peer, scope }: { peer: PeerStatus; scope: Scope }) {
           selectedKey={crawl?.id} onSelect={(row) => pick(row.id)}
           onContextMenu={(row) => void showContextMenu([
             { label: "Copy pattern", enabled: !!row.pattern, action: () => { if (row.pattern) copyText(row.pattern); } },
-            { label: "Copy want key", action: () => copyText(row.id) },
+            { label: "Copy crawl key", action: () => copyText(row.id) },
           ])} />
       ) : (
         <EmptyState>{list.isPending ? "Looking up crawls…" : list.isError ? "No confirmed rows to show from this lookup."

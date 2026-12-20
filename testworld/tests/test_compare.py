@@ -233,16 +233,16 @@ class Comparison(unittest.TestCase):
         ask(world, result)
         self.assertEqual(result['answer']['outcome'], 'correct')
 
-    def test_only_a_finished_or_capped_want_can_confirm_a_handoff(self):
+    def test_only_a_finished_or_capped_crawl_can_confirm_a_handoff(self):
         from unittest.mock import patch
         from testworld.comparison import ComparisonWorld, SCENARIOS
 
         world = ComparisonWorld(SCENARIOS['cross'], 'test', '/tmp/owc')
-        world.wants = True
-        with patch.object(world, 'owc', return_value='want for http://*.test/*: finished, 2 pages captured\n'):
+        world.crawls = True
+        with patch.object(world, 'owc', return_value='crawl for http://*.test/*: finished, 2 pages captured\n'):
             self.assertEqual(world.collect([], 2), 0)
         with patch.object(world, 'owc', return_value='crawl 1 of http://*.test/*: capped, 2 pages captured\n'):
-            with self.assertRaisesRegex(ValueError, 'Expected wants'):
+            with self.assertRaisesRegex(ValueError, 'Expected crawls'):
                 world.collect([], 2)
 
     def test_join_has_the_same_first_checkpoint_before_waiting_for_new_holders(self):

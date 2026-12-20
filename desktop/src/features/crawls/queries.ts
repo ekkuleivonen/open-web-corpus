@@ -2,7 +2,7 @@ import { queryOptions, skipToken, useMutation, useMutationState, useQueries, use
 import { useState } from "react";
 import { control, type NetworkStatus, type Scope, type Value } from "@/lib/control";
 import { peerKeys } from "@/features/peer/queries";
-import { type Crawl, summary, wantKey } from "./history";
+import { type Crawl, summary, crawlKey } from "./history";
 import { activity, activitySql, type CaptureFilters, capturesSql } from "./captures";
 
 function statusReader() {
@@ -13,7 +13,7 @@ function statusReader() {
     else await new Promise<void>((start) => waiting.push(start));
     try {
       signal.throwIfAborted();
-      return await control.wantStatus(scope, key);
+      return await control.crawlStatus(scope, key);
     } finally {
       const next = waiting.shift();
       if (next) next();
@@ -33,10 +33,10 @@ export function useHistory(scope: Scope, requesting: boolean) {
     networkMode: "always",
     refetchInterval: requesting ? 2000 : 15000,
   });
-  const bookmarks = list.data ?? [];
+  const fleetCrawls = list.data ?? [];
   const statuses = useQueries({
-    queries: bookmarks.map((bookmark) => {
-      const key = wantKey(bookmark);
+    queries: fleetCrawls.map((fleetCrawl) => {
+      const key = crawlKey(fleetCrawl);
       return queryOptions({
         queryKey: statusKey(scope, key),
         queryFn: ({ signal }) => read(scope, key, signal),
@@ -50,7 +50,7 @@ export function useHistory(scope: Scope, requesting: boolean) {
       });
     }),
   });
-  const crawls = bookmarks.map((item, i) => summary(item, statuses[i].isError ? null : statuses[i].data));
+  const crawls = fleetCrawls.map((item, i) => summary(item, statuses[i].isError ? null : statuses[i].data));
   return { list, crawls, checking: statuses.some((s) => s.isPending) };
 }
 

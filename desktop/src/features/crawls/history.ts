@@ -1,4 +1,4 @@
-import type { CrawlBookmark, WantStatus } from "@/lib/control";
+import type { FleetCrawl, CrawlStatus } from "@/lib/control";
 
 export const statuses = {
   StillCollecting: "Still collecting",
@@ -10,17 +10,17 @@ export const statuses = {
 };
 
 export type Status = keyof typeof statuses;
-export type Crawl = CrawlBookmark & {
+export type Crawl = FleetCrawl & {
   id: string;
   status: Status;
-  progress?: WantStatus;
+  progress?: CrawlStatus;
   saved: number | null;
   indexed: number | null;
   updated: string | null;
   ended: string | null;
 };
 
-export function wantKey({ site, name }: CrawlBookmark) {
+export function crawlKey({ site, name }: FleetCrawl) {
   return `${site}/${name}`;
 }
 
@@ -29,19 +29,19 @@ export function validKey(key: string) {
   return parts.length === 2 && parts.every((part) => part.trim() && !/\p{Cc}/u.test(part) && new TextEncoder().encode(part).length <= 256);
 }
 
-export function summary(bookmark: CrawlBookmark, progress: WantStatus | null | undefined): Crawl {
-  const want = progress?.state === "Unknown" ? undefined : progress;
-  const saved = want?.archive_answered ? want.captures : null;
-  const indexed = saved === null || !want || (want.index_holders > 0 && !want.index_answered) ? null : want.ready_captures;
+export function summary(fleetCrawl: FleetCrawl, progress: CrawlStatus | null | undefined): Crawl {
+  const crawl = progress?.state === "Unknown" ? undefined : progress;
+  const saved = crawl?.archive_answered ? crawl.captures : null;
+  const indexed = saved === null || !crawl || (crawl.indexers > 0 && !crawl.index_answered) ? null : crawl.ready_captures;
   return {
-    ...bookmark,
-    id: wantKey(bookmark),
-    pattern: want?.pattern ?? bookmark.pattern,
-    from: want?.from ?? bookmark.from,
-    limit: want?.limit ?? bookmark.limit,
-    began: want?.began ?? bookmark.began,
-    ended: want?.ended ?? null,
-    updated: want?.updated ?? null,
+    ...fleetCrawl,
+    id: crawlKey(fleetCrawl),
+    pattern: crawl?.pattern ?? fleetCrawl.pattern,
+    from: crawl?.from ?? fleetCrawl.from,
+    limit: crawl?.limit ?? fleetCrawl.limit,
+    began: crawl?.began ?? fleetCrawl.began,
+    ended: crawl?.ended ?? null,
+    updated: crawl?.updated ?? null,
     progress: progress ?? undefined,
     status: progress?.state ?? (progress === null ? "Unavailable" : "Pending"),
     saved, indexed,
