@@ -1045,13 +1045,10 @@ async fn status_uses_dispatch_end_and_counts_each_capture_once() -> Result<()> {
         capped: false,
     });
     primary.save_dispatch(&other).await?;
-    assert!(
-        a.service
-            .crawl_status("example.com/empty")
-            .await?
-            .text
-            .contains("finished, 0 captures")
-    );
+    primary.repair_dispatch("example.com", "empty").await?;
+    let status = a.service.crawl_status("example.com/empty").await?;
+    assert_eq!((status.crawl_copies, status.end_note_copies), (2, 2));
+    assert!(status.text.contains("finished, 0 captures"));
     let common = prepare_capture(&left, TERMS, 11);
     for (store, ended) in [(&left, 15), (&right, 20)] {
         let captures = [
