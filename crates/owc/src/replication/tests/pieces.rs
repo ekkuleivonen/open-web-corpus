@@ -156,57 +156,86 @@ fn used(peer: &Peer) -> u64 {
 }
 
 #[tokio::test]
-async fn two_surviving_witnesses_restore_the_count_after_total_offline_turnover() -> Result<()> {
+async fn surviving_witnesses_restore_the_count_after_total_offline_turnover() -> Result<()> {
     let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
-    let [a, b, c, _] = ranked(&net, &lookup).await;
-    a.service.raise_piece_count(SITE, 8).await?;
-    a.service.fleets.remove(a.id())?;
-    let removals = a.service.fleets.removals();
-    for peer in [&b, &c] {
-        peer.service.fleets.learn(&removals, false)?;
-        assert_eq!(local(peer).await?, 8);
-        peer.router.shutdown().await?;
-    }
-    a.router.shutdown().await?;
-    let [d, e, f, _] = ranked(&net, &lookup).await;
-    for peer in [&d, &e, &f] {
-        for old in [&a, &b, &c] {
-            peer.service
-                .fleets
-                .admit(old.id(), old.service.fleets.own)?;
+    for retire_b in [false, true] {
+        let [a, b, c, _] = ranked(&net, &lookup).await;
+        a.service.raise_piece_count(SITE, 8).await?;
+        a.service.fleets.remove(a.id())?;
+        let mut removals = a.service.fleets.removals();
+        if retire_b {
+            b.service.fleets.remove(b.id())?;
+            removals.extend(b.service.fleets.removals());
         }
-        peer.service.fleets.learn(&removals, false)?;
-        assert_eq!(local(peer).await?, 1);
-    }
-    let historical = serde_json::from_slice(&fs::read(file(&b))?)?;
-    let mut insufficient = signed(&b, 8);
-    insufficient.sign(
-        &a.service.fleets,
-        SITE,
-        a.service.endpoint.secret_key(),
-        &[a.id(), b.id()],
-    );
-    for (sender, record) in [(a.id(), historical), (b.id(), insufficient)] {
+        for peer in [&b, &c] {
+            peer.service.fleets.learn(&removals, false)?;
+        }
+        if !retire_b {
+            assert_eq!(local(&b).await?, 8);
+        }
+        assert_eq!(local(&c).await?, 8);
+        for peer in [&b, &c] {
+            peer.router.shutdown().await?;
+        }
+        a.router.shutdown().await?;
+        let [d, e, f, _] = ranked(&net, &lookup).await;
+        for peer in [&d, &e, &f] {
+            for old in [&a, &b, &c] {
+                peer.service
+                    .fleets
+                    .admit(old.id(), old.service.fleets.own)?;
+            }
+            peer.service.fleets.learn(&removals, false)?;
+            assert_eq!(local(peer).await?, 1);
+        }
+        let historical: PieceRecord = serde_json::from_slice(&fs::read(file(&c))?)?;
         assert!(
             d.service
-                .receive_pieces(sender, SITE, Action::Handover(record))
+                .receive_pieces(a.id(), SITE, Action::Handover(historical))
                 .await
                 .is_err()
         );
+        if retire_b {
+            let mut all_retired = signed(&a, 8);
+            all_retired.sign(
+                &b.service.fleets,
+                SITE,
+                b.service.endpoint.secret_key(),
+                &[a.id(), b.id()],
+            );
+            assert!(
+                d.service
+                    .receive_pieces(c.id(), SITE, Action::Handover(all_retired))
+                    .await
+                    .is_err()
+            );
+        }
+        let b_id = b.id();
+        let survivor = if retire_b { c } else { b };
+        let survivor = with_board(survivor, &[d.id(), e.id(), f.id()], &net, &lookup).await?;
+        for peer in [&d, &e, &f] {
+            survivor
+                .service
+                .fleets
+                .admit(peer.id(), peer.service.fleets.own)?;
+        }
+        let bytes = file(&survivor).metadata()?.len();
+        let before = used(&survivor);
+        survivor.service.reconcile_pieces(None).await;
+        for peer in [&d, &e, &f] {
+            assert_eq!(local(peer).await?, 8);
+            let saved: serde_json::Value = serde_json::from_slice(&fs::read(file(peer))?)?;
+            let witnesses = saved["witnesses"].as_array().unwrap();
+            assert!(!witnesses.iter().any(|w| w["peer"] == a.id().to_string()));
+            if retire_b {
+                assert!(!witnesses.iter().any(|w| w["peer"] == b_id.to_string()));
+                assert!(witnesses.iter().any(|w| w["peer"] == peer.id().to_string()));
+            }
+        }
+        assert!(!file(&survivor).exists());
+        assert_eq!(used(&survivor), before - bytes);
     }
-    let b = with_board(b, &[d.id(), e.id(), f.id()], &net, &lookup).await?;
-    for peer in [&d, &e, &f] {
-        b.service.fleets.admit(peer.id(), peer.service.fleets.own)?;
-    }
-    let bytes = file(&b).metadata()?.len();
-    let before = used(&b);
-    b.service.reconcile_pieces(None).await;
-    for peer in [&d, &e, &f] {
-        assert_eq!(local(peer).await?, 8);
-    }
-    assert!(!file(&b).exists());
-    assert_eq!(used(&b), before - bytes);
     Ok(())
 }
 

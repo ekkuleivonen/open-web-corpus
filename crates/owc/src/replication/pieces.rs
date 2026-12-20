@@ -264,7 +264,7 @@ impl Replication {
         let rest = keep::after(&ranks, own).context("not a root archive holder")?;
         let copy = matches!(action, Action::Copy(_));
         let handover = matches!(action, Action::Handover(_));
-        let incoming = match action {
+        let (incoming, multiple) = match action {
             Action::Read => {
                 return match self.load_pieces(site).await? {
                     Stored::Missing => Ok(PieceRecord::new(1)),
@@ -274,23 +274,24 @@ impl Replication {
             }
             Action::Raise(min) => {
                 ensure!(is_valid_piece_count(min));
-                PieceRecord::new(min)
+                (PieceRecord::new(min), false)
             }
             Action::Copy(mut record) | Action::Handover(mut record) => {
                 ensure!(piece == 0);
                 record.verify(&self.fleets, site)?;
+                let durable = record.witnesses.len() >= 2;
                 record.prune(&self.fleets);
                 if copy {
                     ensure!(keep::downstream(&ranks, sender, own) && record.signed_by(sender));
                 } else {
                     ensure!(record.count > 1);
                 }
-                record
+                let multiple = durable && !record.witnesses.is_empty();
+                (record, multiple)
             }
         };
         let expected = ranks.clone();
         let key = key.to_owned();
-        let multiple = incoming.witnesses.len() >= 2;
         let signed = incoming.signed_by(sender);
         let record = self
             .save_pieces(site, &ranks, incoming, move |board, current| {
