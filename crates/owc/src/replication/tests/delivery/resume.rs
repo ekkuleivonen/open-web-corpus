@@ -126,6 +126,11 @@ impl World {
         .await;
     }
     async fn captures(&self, site: &str, count: usize) -> Result<()> {
+        let initial_index = owc_ranking::choose(
+            &owc_ranking::ranking_for(&self.board, owc_ranking::Job::Index, site.as_bytes()),
+            |taken| taken.len() >= 3,
+            |_| true,
+        );
         for (p, (store, _)) in self.peers.iter().zip(&self.stores) {
             if self.keep().archive_holders(site).contains(&p.id()) {
                 ends::wait_for(store, |s| {
@@ -133,7 +138,9 @@ impl World {
                         .is_ok_and(|pages| pages.len() == count)
                 })
                 .await?;
-            } else if !self.keep().index_holders(site).contains(&p.id()) {
+            } else if !self.keep().index_holders(site).contains(&p.id())
+                && !initial_index.iter().any(|id| id == &p.id().to_string())
+            {
                 assert!(!store.with_store(|s| s.has_site(site)));
                 assert!(!p.dir.path().join("archive").exists());
             }
