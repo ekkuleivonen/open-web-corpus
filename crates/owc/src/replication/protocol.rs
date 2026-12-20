@@ -38,7 +38,8 @@ pub(super) enum FrontierRequest {
 pub(super) enum Session {
     #[serde(skip)]
     Feed,
-    Follow(String, super::Hash, Option<owc_store::ArchiveFile>),
+    Follow(String, super::Hash, Option<owc_store::ArchiveFile>, u32),
+    Split(super::keep::Delivery),
     Requests,
     Progress(owc_store::SavedWant, Option<i64>),
     SqlV2(super::sql::Job),
@@ -501,7 +502,10 @@ impl Replication {
         peer: EndpointAddr,
         request: &Session,
     ) -> Result<(Connection, SendStream, RecvStream)> {
-        let _opening = if matches!(request, Session::Feed | Session::Follow(..)) {
+        let _opening = if matches!(
+            request,
+            Session::Feed | Session::Follow(..) | Session::Split(_)
+        ) {
             Some(self.requests.opening(peer.id).await)
         } else {
             None
@@ -515,7 +519,11 @@ impl Replication {
                         source: ConnectWithOptsError::NoAddress { .. },
                         ..
                     },
-                ) if matches!(request, Session::Feed | Session::Follow(..)) => {
+                ) if matches!(
+                    request,
+                    Session::Feed | Session::Follow(..) | Session::Split(_)
+                ) =>
+                {
                     let addr = self.holder_address(id).await.ok_or(error)?;
                     self.endpoint.connect(addr, ALPN).await?
                 }
@@ -735,8 +743,10 @@ impl Replication {
         ensure!(!self.fleets.removed(conn.remote_id()), "removed peer ID");
         match request {
             Session::Feed => self.accept_feed(conn, tx, rx).await,
-            Session::Follow(site, known, prefix) => {
-                self.serve_follow(conn, tx, site, known, prefix).await
+            Session::Split(delivery) => self.accept_split(conn, tx, delivery).await,
+            Session::Follow(site, known, prefix, count) => {
+                self.serve_follow(conn, tx, site, known, prefix, count)
+                    .await
             }
             Session::Progress(want, end) => self.serve_progress(tx, want, end).await,
             Session::Requests => self.serve_requests(conn, tx).await,

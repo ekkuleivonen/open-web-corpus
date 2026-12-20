@@ -213,6 +213,12 @@ impl Metadata {
             return Err(corrupt(format!("{at} does not match its capture id")));
         }
         let record = self.decode_record()?;
+        if let Some((part, _)) = expected
+            && part.site.contains('/')
+            && !crate::capture::belongs_to(&record.url, &part.site)?
+        {
+            return Err(corrupt(format!("{at} belongs to a different piece")));
+        }
         let peer = EndpointId::from_bytes(&record.peer)
             .map_err(|_| corrupt(format!("{at} has an invalid peer id")))?;
         self.verify(peer)?;

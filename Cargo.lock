@@ -4261,6 +4261,7 @@ dependencies = [
  "owc-body",
  "owc-keys",
  "owc-parse",
+ "owc-ranking",
  "parquet",
  "serde",
  "set-reconciliation",

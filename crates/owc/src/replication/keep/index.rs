@@ -182,7 +182,10 @@ impl Keep {
         if !live {
             self.announcements.cleanup(site);
         }
-        let primary = self.feeds_index(peer, site, &archives);
+        let taking_over =
+            failed.is_none() && self.announcements.start_index.lock().unwrap().remove(site);
+        let primary =
+            (taking_over && archives.contains(&own)) || self.feeds_index(peer, site, &archives);
         let onward = after(&indexes, own).unwrap_or_default();
         let overlap_failed =
             failed.is_some_and(|id| downstream(&archives, own, id) && indexes.contains(&id));

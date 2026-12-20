@@ -4,6 +4,7 @@ mod fleet_management;
 mod pieces;
 mod requests;
 mod sealed;
+mod split;
 
 use super::*;
 use iroh::{SecretKey, address_lookup::memory::MemoryLookup, endpoint::presets, protocol::Router};

@@ -1,6 +1,7 @@
 mod end;
 mod feed;
 mod index;
+mod split;
 use super::{
     Replication, Reservation, Segment, Session,
     protocol::{FrontierRequest, HANDSHAKE, Place, TRANSFER, blocking},
@@ -15,6 +16,7 @@ use iroh::{
 use iroh_blobs::Hash;
 use owc_ranking::{Job, Offer, ranking_for};
 use owc_store::{ArchiveFile, SignedCapture};
+pub(super) use split::Delivery;
 use std::{
     collections::{BTreeMap, BTreeSet},
     io,
@@ -143,6 +145,8 @@ struct Piece {
 struct Announcements {
     cleanup: Mutex<BTreeSet<String>>,
     clean: tokio::sync::Notify,
+    split: Queue,
+    start_index: Mutex<BTreeSet<String>>,
     archive: Queue,
     index: Queue,
 }
@@ -159,6 +163,9 @@ impl Announcements {
     }
 
     fn announce(&self, site: &str, live: bool, failed: Option<EndpointId>) {
+        if !live && failed.is_none() {
+            self.split.push(site, false, None);
+        }
         self.archive.push(site, live, failed);
         self.index.push(site, live, failed);
     }
@@ -692,6 +699,7 @@ impl Keep {
                 if !has_files {
                     return;
                 }
+                self.announcements.split.push(&site, false, None);
                 let index = self.index_reconcile(peer, &site, only, open.is_some());
                 let archive = async {
                     if only.is_some_and(|p| !holders.contains(&p)) {
@@ -833,6 +841,7 @@ impl Keep {
                     continue;
                 }
                 drop(writer);
+                self.announcements.split.push(&site, false, None);
                 self.repair(peer, &site).await;
                 self.index_reconcile(peer, &site, None, false).await;
                 break;
@@ -855,6 +864,7 @@ impl Keep {
             collecting,
             self.groups(peer),
             self.events(peer),
+            self.splits(peer),
             self.dial_feeds(peer),
             self.slow_round(peer),
             self.repair_piece_counts(peer),
@@ -1045,6 +1055,7 @@ impl Replication {
         site: String,
         inventory_hash: Hash,
         mut prefix: Option<ArchiveFile>,
+        remote_count: u32,
     ) -> Result<()> {
         let keep = &self.keep;
         let holders = keep.archive_holders(&site);
@@ -1060,17 +1071,29 @@ impl Replication {
         let mut ends = BTreeMap::new();
         let writer = self.archive_writer()?;
         let name = site.clone();
-        let (mut sealed, inputs) = blocking(move || {
+        let (mut sealed, inputs, count) = blocking(move || {
             writer.with_store(|s| {
                 let inputs = s
                     .transient(&name)
                     .then(|| s.known_inputs(&name))
                     .transpose()?;
-                Ok::<_, io::Error>((s.sealed_archives(&name)?, inputs))
+                Ok::<_, io::Error>((s.sealed_archives(&name)?, inputs, s.compacted_count(&name)?))
             })
         })
         .await??;
         let advertised = inputs.as_deref().unwrap_or(&sealed);
+        ensure!(
+            remote_count.is_power_of_two() && remote_count <= count,
+            "old archive generation"
+        );
+        tx.write_all(&count.to_le_bytes()).await?;
+        if count > remote_count {
+            ensure!(
+                inputs.is_none() || inventory(advertised) == inventory(&sealed),
+                "index retired compacted inputs"
+            );
+            return self.send_replacement(conn, tx, &site, sealed).await;
+        }
         let same = inventory(advertised) == inventory_hash;
         tx.write_all(&[u8::from(same)]).await?;
         let mut stream = timeout(HANDSHAKE, conn.accept_uni()).await??;
@@ -1206,7 +1229,7 @@ impl Replication {
         if indexing {
             ensure!(keep.view.borrow().index_input(site, writer, own));
         }
-        let (sealed, mut open) = self.archive_writer()?.with_store(|s| {
+        let (sealed, mut open, count) = self.archive_writer()?.with_store(|s| {
             Ok::<_, io::Error>((
                 if indexing {
                     s.known_inputs(site)?
@@ -1214,10 +1237,19 @@ impl Replication {
                     s.sealed_archives(site)?
                 },
                 s.open_archive(site),
+                s.compacted_count(site)?,
             ))
         })?;
-        let request = Session::Follow(site.to_owned(), inventory(&sealed), open);
+        let request = Session::Follow(site.to_owned(), inventory(&sealed), open, count);
         let (conn, mut rx) = self.begin(self.address(writer).await, &request).await?;
+        let mut remote = [0; 4];
+        timeout(HANDSHAKE, rx.read_exact(&mut remote)).await??;
+        let remote = u32::from_le_bytes(remote);
+        ensure!(remote.is_power_of_two() && remote >= count);
+        if remote > count {
+            self.pull_replacement(conn, rx, site, remote, count).await?;
+            return Ok(true);
+        }
         let mut ready = [0];
         timeout(HANDSHAKE, rx.read_exact(&mut ready)).await??;
         ensure!(ready[0] <= 1);
@@ -1326,6 +1358,7 @@ impl Replication {
                     archive
                 });
                 let kept = holder.with_store(|s| -> Result<Option<u64>> {
+                    ensure!(s.compacted_count(&name)? == count);
                     s.select_storage(&name, archive)?;
                     if (if archive {
                         s.sealed_archives(&name)?

@@ -16,7 +16,7 @@ struct Change {
     extra: Option<Commit>,
 }
 
-fn remove(path: &Path) -> io::Result<()> {
+pub(super) fn remove(path: &Path) -> io::Result<()> {
     if path.try_exists()? {
         if path.is_dir() {
             fs::remove_dir_all(path)?;
@@ -28,7 +28,7 @@ fn remove(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn install(source: &Path, target: &Path) -> io::Result<()> {
+pub(super) fn install(source: &Path, target: &Path) -> io::Result<()> {
     if source.try_exists()? {
         make_dirs(target.parent().unwrap())?;
         fs::rename(source, target)?;
@@ -40,7 +40,7 @@ fn install(source: &Path, target: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn location(root: &Path, site: &str, file: Commit) -> PathBuf {
+pub(super) fn location(root: &Path, site: &str, file: Commit) -> PathBuf {
     piece_dir(root, site).join(format!(
         "{}-{}",
         file.id,

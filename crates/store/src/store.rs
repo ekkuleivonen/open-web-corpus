@@ -1,4 +1,6 @@
 mod index;
+mod split;
+pub use split::Split;
 mod takeover;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs::{self, File, OpenOptions};
@@ -371,6 +373,15 @@ impl Store {
         let key = owc_keys::load(dir)
             .map_err(|error| corrupt(format!("cannot load the collection’s peer key: {error}")))?;
         let fleet = owc_keys::FleetSecret::load(dir)?.bind(key.public());
+        Self::open_bound(dir, policy, key, fleet)
+    }
+
+    fn open_bound(
+        dir: &Path,
+        policy: ArchivePolicy,
+        key: SecretKey,
+        fleet: owc_keys::FleetBinding,
+    ) -> io::Result<Store> {
         let lock = OpenOptions::new()
             .create(true)
             .truncate(false)
@@ -385,6 +396,8 @@ impl Store {
         finish_retirement(dir)?;
         index::finish(dir)?;
         takeover::finish(dir)?;
+        split::finish(dir)?;
+        takeover::remove(&dir.join("split-inputs.tmp"))?;
         let parts = parts_in(&dir.join("parts"))?;
         let mut store = Store {
             archive_sites: BTreeSet::new(),
@@ -640,10 +653,14 @@ impl Store {
         document: Option<&[u8]>,
     ) -> io::Result<Kept> {
         let signed = self.prepare(record, body, document)?;
-        self.archive(part, &signed)
+        self.seal_due()?;
+        self.commit(part, &signed, Write::Original, &mut Group::default(), true)
     }
 
     pub fn archive(&mut self, part: &Part, signed: &SignedCapture) -> io::Result<Kept> {
+        if part.parser().is_some() && !signed.belongs_to(part)? {
+            return Err(corrupt("capture belongs to a different piece".into()));
+        }
         self.seal_due()?;
         self.commit(part, signed, Write::Original, &mut Group::default(), true)
     }
@@ -794,6 +811,11 @@ impl Store {
                 "an earlier write failed: the store must be opened again",
             ));
         }
+        if (part.site.contains('/') || self.archive_sites.contains(&part.site))
+            && !signed.belongs_to(part)?
+        {
+            return Err(corrupt("capture belongs to a different piece".into()));
+        }
         self.unconfirmed = false;
         if self.broken_rows.contains(part) {
             return Err(io::Error::other(
@@ -909,9 +931,13 @@ impl Store {
             }
             0
         } else {
-            let piece = piece
-                .as_ref()
-                .ok_or_else(|| corrupt("capture has no site".into()))?;
+            let piece = if part.site.contains('/') {
+                &part.site
+            } else {
+                piece
+                    .as_ref()
+                    .ok_or_else(|| corrupt("capture has no site".into()))?
+            };
             let followed = match write {
                 Write::Follow(id, bytes, ..) => Some((id, bytes)),
                 _ => None,
@@ -1140,6 +1166,9 @@ impl Store {
         let part = Part::whole_site(site);
 
         let transient = self.transient(site);
+        let count = self.compacted_count(site)?;
+        let (_, piece) =
+            owc_ranking::split_piece_key(site).ok_or_else(|| corrupt("invalid piece".into()))?;
         let mut cursor = io::Cursor::new(bytes);
         let mut captures = Vec::new();
         while cursor.position() < bytes.len() as u64 {
@@ -1163,7 +1192,10 @@ impl Store {
                 body: None,
                 document: None,
             };
-            if *signed.record.network_id != self.fleet.network_id || signed.part()? != part {
+            if *signed.record.network_id != self.fleet.network_id
+                || !signed.belongs_to(&part)?
+                || (count > 1 && owc_ranking::piece_of_address(&signed.record.url, count) != piece)
+            {
                 return Err(corrupt("wrong network or piece".into()));
             }
             captures.push((
