@@ -83,6 +83,7 @@ type LiveWants = Arc<Mutex<BTreeSet<(String, i64)>>>;
 struct Piece {
     joining: Arc<tokio::sync::Mutex<()>>,
     live_wants: LiveWants,
+    routed: usize,
     dispatch: watch::Sender<Dispatch>,
     receipts: watch::Sender<BTreeMap<EndpointId, ArchiveFile>>,
     pace: Option<Arc<owc_fetcher::rate::FrontierPace>>,
@@ -204,13 +205,6 @@ impl Keep {
             .into_iter()
             .map(|peer| (peer.id.parse().unwrap(), peer.weight))
             .collect()
-    }
-
-    pub(super) fn dispatcher(&self, site: &str) -> io::Result<EndpointId> {
-        self.holders(site)
-            .first()
-            .copied()
-            .ok_or_else(|| io::Error::other(format!("no dispatcher for {site}")))
     }
 
     pub(super) fn pace(
@@ -557,13 +551,18 @@ impl Keep {
                     return;
                 };
                 let name = site.clone();
-                let Ok((open, unfinished, has_files)) = blocking(move || {
+                let Ok((open, local, unfinished, has_files)) = blocking(move || {
                     writer.with_store(|s| {
                         let open = s.open_archive(&name).is_some();
                         let unfinished = s
                             .wants(&name)
                             .is_ok_and(|w| w.iter().any(|(_, end)| end.is_none()));
-                        (open, unfinished, s.has_site(&name))
+                        (
+                            open,
+                            open && !s.following(&name),
+                            unfinished,
+                            s.has_site(&name),
+                        )
                     })
                 })
                 .await
@@ -578,7 +577,7 @@ impl Keep {
                         self.announcements.schedule(&site, Action::FromTop);
                     }
                 } else {
-                    self.hand_back(peer, &site, &holders).await;
+                    self.hand_back(peer, &site, &holders, local).await;
                 }
                 self.tell(peer, &site, open || unfinished, only, None).await;
             })

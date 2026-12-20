@@ -4,6 +4,7 @@ use super::*;
 mod ends;
 mod pace;
 mod resume;
+mod versions;
 use crate::discovery::Discovery;
 use crate::{parse_program, test_server};
 use owc_crawl::{CrawlRequest, Pattern};
@@ -200,7 +201,7 @@ async fn the_first_holder_alone_may_write_even_when_it_sorts_last() -> Result<()
     let b = with_board(b, &holders, &net, &lookup).await?;
     let store = b.attach()?;
     let keep = &b.service.keep;
-    assert_eq!(keep.dispatcher("example.com")?, a.id());
+    assert_eq!(keep.holders("example.com")[0], a.id());
     let capture = prepare_capture(&store, TERMS, 1);
     assert!(keep.write(&b.service, &capture).await.is_err());
     assert_eq!(store.with_store(|s| s.verify())?, 0);
@@ -569,8 +570,7 @@ async fn frontier_shares_a_site_between_wants_and_spaces_ten_fetchers() -> Resul
 }
 
 #[tokio::test]
-async fn frontier_hands_a_redirect_to_the_other_dispatcher_and_reports_an_unreachable_dispatcher()
--> Result<()> {
+async fn frontier_hands_a_redirect_to_the_other_dispatcher_then_falls_back_locally() -> Result<()> {
     let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
     let server = TestServer::start().await;
@@ -617,17 +617,8 @@ async fn frontier_hands_a_redirect_to_the_other_dispatcher_and_reports_an_unreac
         assert_eq!(landing[0].record.follows.as_deref(), Some(&parent));
         assert_eq!(next_page(&mut rx).address.path(), "/landing");
         b.router.shutdown().await?;
-        let error = a
-            .service
-            .register(&request, tx)
-            .await
-            .unwrap_err()
-            .to_string();
-        assert!(
-            error.contains("partial want") && error.contains("other.test"),
-            "{error}"
-        );
-        assert_eq!(server.log().await.len(), 4);
+        assert_eq!(a.service.register(&request, tx).await?.captured, 2);
+        assert_eq!(server.log().await.len(), 5);
         Ok::<_, anyhow::Error>(())
     };
     tokio::select! {_=a.service.run()=>unreachable!(),_=b.service.run()=>unreachable!(),result=timeout(Duration::from_secs(20),work)=>result?}
@@ -825,7 +816,7 @@ async fn frontier_wants_share_one_session_while_another_dispatcher_is_silent() -
     let submit = |id, count| {
         let names = (0..)
             .map(|i| format!("site-{i}.test"))
-            .filter(move |name| keep.dispatcher(name).unwrap() == id)
+            .filter(move |name| keep.holders(name)[0] == id)
             .take(count);
         names
             .map(|site| {
@@ -877,7 +868,7 @@ async fn frontier_wants_share_one_session_while_another_dispatcher_is_silent() -
         let result = timeout(Duration::from_secs(7), silent.next())
             .await?
             .unwrap();
-        assert!(result.is_err());
+        assert_eq!(result?.captured, 1);
         assert!((5..=7).contains(&start.elapsed().as_secs()));
         rx.close();
         Ok::<_, anyhow::Error>(())
@@ -1026,6 +1017,10 @@ async fn losing_the_reply_does_not_stop_or_repeat_a_saved_want() -> Result<()> {
                     }
                 }
             }
+            let connection = starter.service.requests.pool.get_or_connect(a.id()).await?;
+            connection.close(1u8.into(), b"lost reply");
+            let error = run.await.unwrap_err().to_string();
+            assert!(error.contains("dispatcher stopped"), "{error}");
         }
         starter.service.unreachable.lock().unwrap().insert(a.id());
         starter.service.note_other_version(&b.service);
@@ -1383,7 +1378,7 @@ async fn share_feed(delay_winning_dial: bool) -> Result<()> {
     let write = |peer: &Peer, store: &CrawlStore| -> Result<_> {
         let site = (0..)
             .map(|n| format!("site-{n}.test"))
-            .find(|site| peer.service.keep.dispatcher(site).unwrap() == peer.id())
+            .find(|site| peer.service.keep.holders(site)[0] == peer.id())
             .unwrap();
         let mut record = CaptureRecord::new(&format!("https://{site}/"), 12, "terms");
         record.http_status = Some(200);

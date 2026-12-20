@@ -127,10 +127,31 @@ impl Replication {
         progress: &mut Progress<'_>,
     ) -> Result<Report> {
         let name = start(request)?;
-        let dispatcher = self.keep.dispatcher(&name)?;
-        if dispatcher == self.endpoint.id() {
-            return self.dispatch(request, hop, progress).await;
+        let mut last = anyhow::anyhow!("no dispatcher for {name}");
+        for dispatcher in self.keep.holders(&name) {
+            let mut accepted = false;
+            let result = if dispatcher == self.endpoint.id() {
+                self.dispatch(request, hop, progress, &mut accepted).await
+            } else {
+                self.route_to(dispatcher, request, hop, progress, &mut accepted)
+                    .await
+            };
+            match result {
+                Err(error) if !accepted => last = error,
+                result => return result,
+            }
         }
+        Err(last)
+    }
+
+    async fn route_to(
+        &self,
+        dispatcher: EndpointId,
+        request: &CrawlRequest,
+        hop: Hop,
+        progress: &mut Progress<'_>,
+        accepted: &mut bool,
+    ) -> Result<Report> {
         let session = FrontierRequest::Want(Want {
             name: request.name.clone(),
             pattern: request.pattern.to_string(),
@@ -163,6 +184,7 @@ impl Replication {
             timeout(HANDSHAKE, rx.read_exact(&mut bytes)).await??;
             match serde_json::from_slice(&bytes)? {
                 Event::Update(mut update) => {
+                    *accepted = true;
                     match &mut update {
                         Update::Page(_) => {
                             count += 1;
@@ -200,8 +222,13 @@ impl Replication {
                 from: want.from,
                 limit: want.limit,
             };
-            self.dispatch(&request, want.hop, &mut Progress::Remote(&mut tx))
-                .await
+            self.dispatch(
+                &request,
+                want.hop,
+                &mut Progress::Remote(&mut tx),
+                &mut false,
+            )
+            .await
         }
         .await;
         send(&mut tx, Event::End(result.map_err(|e| e.to_string()))).await?;
@@ -215,8 +242,12 @@ impl Replication {
         request: &CrawlRequest,
         hop: Hop,
         progress: &mut Progress<'_>,
+        accepted: &mut bool,
     ) -> Result<Report> {
         if matches!(hop, Hop::Link(_)) {
+            let site = start(request)?;
+            let _role = self.for_dispatch(&site).await?;
+            *accepted = true;
             return self.collect_want(request, hop, progress, None).await;
         }
         let (updates, mut rx) = mpsc::channel(32);
@@ -231,6 +262,7 @@ impl Replication {
             .await
             .map_err(|_| anyhow::anyhow!("dispatcher stopped"))?;
         while let Some(update) = rx.recv().await {
+            *accepted = true;
             progress.update(update).await?;
         }
         result.await?
@@ -257,7 +289,7 @@ impl Replication {
         );
         let site = start(&request)?;
         let own = self.endpoint.id();
-        self.keep.may_write(&site, own)?;
+        let _role = self.for_dispatch(&site).await?;
         let holders = self.keep.holders(&site);
         let name = request
             .name
@@ -516,21 +548,20 @@ impl Replication {
         let clock = self.site_clock(&name).await?;
         let pace = keep.pace(&name, self.policy.site_requests_per_second);
         let still_dispatcher = || keep.may_write(&name, self.endpoint.id()).is_ok();
-        let mut candidates: Vec<_> = self
+        let candidates: Vec<_> = self
             .neighbours
             .lock()
             .unwrap()
             .direct_ids()
             .filter(|id| *id != self.endpoint.id())
             .collect();
-        candidates.retain(|id| self.same_version(*id));
         let mut slot = pace.start().await;
         if !candidates.is_empty() {
             let id = candidates[rand::random_range(0..candidates.len())];
             let until = Instant::now() + helper.fetch_timeout();
             let opened = timeout_at(until, async {
                 let place = self.requests.place(id, Place::Borrow).await;
-                let stream = self.frontier_stream(self.address(id).await, false).await?;
+                let stream = self.frontier_stream(self.address(id).await).await?;
                 anyhow::Ok((place, stream))
             })
             .await;
@@ -546,7 +577,7 @@ impl Replication {
                 let address = job.address.clone();
                 let reply = timeout_at(until, async move {
                     let _held = (place, conn);
-                    timeout(HANDSHAKE, protocol::send(&mut tx, &request)).await??;
+                    timeout(HANDSHAKE, self.requests.send_request(&mut tx, &request)).await??;
                     let visit = Self::loan_reply(&mut rx, id, lent, started).await?;
                     if let Some((page, signed, _)) = &visit {
                         ensure!(
@@ -640,7 +671,7 @@ impl Replication {
         let permit = self.fetching.try_lock();
         if permit.is_err()
             || !helper.ready(&name)
-            || keep.dispatcher(&name).ok() != Some(conn.remote_id())
+            || !keep.holders(&name).contains(&conn.remote_id())
             || !super::crawl::willing(&self.capacity()?)
         {
             tx.write_all(&[0; 4]).await?;
