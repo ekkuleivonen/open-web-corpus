@@ -14,9 +14,8 @@ use crate::disk::{make_dirs, sync_dir};
 use crate::fingerprint::{self, Evidence};
 use crate::record::sha256;
 use crate::rows_folder::{ids_of, parse_capture, stopped};
-use crate::segment::Archive;
 use crate::store::corrupt;
-use crate::streams::{CAPTURE_FILE, Streams, legacy_files, resume};
+use crate::streams::{CAPTURE_FILE, Streams, piece_files, resume};
 use crate::{Part, RowsFile, RowsFormat, RowsPolicy, RowsTable, Stored, hex, read_rows_batches};
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Encode, Decode)]
@@ -185,7 +184,7 @@ impl Piece {
 
     pub fn files(&self, root: &Path) -> io::Result<Vec<RowsFile>> {
         let folder = self.folder(root);
-        let files = legacy_files(&folder)?;
+        let files = piece_files(&folder)?;
         if files.iter().map(|f| f.bytes).sum::<u64>() != self.bytes {
             return Err(corrupt(format!("{} has changed size", folder.display())));
         }
@@ -453,7 +452,7 @@ impl Index {
         Ok(unused)
     }
 
-    pub fn previous_versions(&self, archives: &[Archive]) -> io::Result<Vec<PathBuf>> {
+    pub fn previous_versions(&self) -> io::Result<Vec<PathBuf>> {
         let mut old = Vec::new();
         for version in 0..PARSER_VERSION {
             let folder = self.root.with_file_name(format!("v{version}"));
@@ -463,17 +462,6 @@ impl Index {
             }
             if head.is_file() {
                 old.push(head);
-            }
-        }
-        for archive in archives.iter().filter(|a| a.length.is_none()) {
-            let stem = archive.name.stem();
-            for version in 0..=PARSER_VERSION {
-                let folder = archive
-                    .path
-                    .with_file_name(format!("rows-v{version}-{stem}"));
-                if folder.is_dir() {
-                    old.push(folder);
-                }
             }
         }
         if !old.is_empty() {
@@ -584,29 +572,6 @@ impl Index {
         streams.commit(&folder, &[(archive, capture)])?;
         self.inputs = Some(inputs.finish());
         self.through.insert(archive, through);
-        self.publish()
-    }
-
-    pub fn import(
-        &mut self,
-        part: &Part,
-        archive: u64,
-        rows: &[Stored],
-        source: &Path,
-        stop: &AtomicBool,
-    ) -> io::Result<()> {
-        self.prepare()?;
-        let mut inputs = self.ready(part, stop)?;
-        let captures = rows
-            .iter()
-            .map(|row| Ok((archive, Capture::new(row)?)))
-            .collect::<io::Result<_>>()?;
-        self.distribute(captures, &legacy_files(source)?, stop)?;
-        for row in rows {
-            inputs.record(part, &row.record, row.capture_id);
-        }
-        self.inputs = Some(inputs.finish());
-        self.through.insert(archive, rows.last().unwrap().sequence);
         self.publish()
     }
 

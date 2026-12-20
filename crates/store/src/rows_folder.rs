@@ -15,9 +15,7 @@ use arrow_ipc::reader::StreamReader;
 use arrow_schema::{DataType, Field, Fields, Schema, SchemaRef};
 use arrow_select::concat::concat_batches;
 use minicbor::{Decode, Encode};
-use owc_parse::{
-    CsvRow, Dom, Format, JsonRow, LinkRow, PARSER_VERSION, ParseError, ParseProgram, Rows,
-};
+use owc_parse::{CsvRow, Dom, Format, JsonRow, LinkRow, ParseError, ParseProgram, Rows};
 use parquet::arrow::ProjectionMask;
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use url::Url;
@@ -27,7 +25,7 @@ use crate::parsed::Index;
 use crate::part::Part;
 use crate::readers::Readers;
 use crate::record::CaptureRecord;
-use crate::segment::{Archive, archives_in, hex, segment_name};
+use crate::segment::{Archive, archives_in, hex};
 use crate::store::{Stored, parts_on_disk};
 use crate::{RowsFile, RowsFormat, RowsPolicy};
 
@@ -370,17 +368,6 @@ pub(crate) fn stopped() -> io::Error {
     io::Error::new(io::ErrorKind::Interrupted, "the peer is stopping")
 }
 
-pub(crate) fn legacy_folder(segment: &Path) -> io::Result<Option<PathBuf>> {
-    let folder = segment.with_file_name(format!(
-        "rows-v{PARSER_VERSION}-{}",
-        segment_name(segment)?.stem()
-    ));
-    if !folder.try_exists()? {
-        return Ok(None);
-    }
-    Ok(Some(folder))
-}
-
 fn parsed(
     program: &ParseProgram,
     record: &CaptureRecord,
@@ -645,7 +632,7 @@ impl Builder {
                 .iter()
                 .all(|a| ready.get(&a.name.first) == Some(&a.name.last))
         {
-            self.retire(index.previous_versions(&archives)?);
+            self.retire(index.previous_versions()?);
             self.upgraded.insert(root.to_owned());
         }
         Ok(false)
@@ -660,20 +647,7 @@ impl Builder {
         stop: &AtomicBool,
     ) -> io::Result<()> {
         let first = archive.name.first;
-        let legacy = if through < first && archive.length.is_none() {
-            legacy_folder(&archive.path)?
-        } else {
-            None
-        };
-        let mut records = Records::open(
-            part,
-            archive,
-            if legacy.is_none() {
-                Bodies::All
-            } else {
-                Bodies::None
-            },
-        )?;
+        let mut records = Records::open(part, archive, Bodies::All)?;
         if let Some((start, cursor)) = self.cursors.remove(part)
             && start == first
             && cursor.next == through + 1
@@ -691,39 +665,26 @@ impl Builder {
                 )));
             }
         }
-        if let Some(folder) = &legacy {
-            let mut rows = Vec::new();
-            while let Some(row) = records.read()? {
-                if stop.load(Ordering::Relaxed) {
-                    return Err(stopped());
-                }
-                rows.push(row);
+        let started = Instant::now();
+        loop {
+            if stop.load(Ordering::Relaxed) {
+                return Err(stopped());
             }
-            index.import(part, first, &rows, folder, stop)?;
+            let row = records
+                .read()?
+                .ok_or_else(|| damage(format!("missing capture in {}", archive.path.display())))?;
+            index.append(part, first, row, &self.program, &self.policy, stop)?;
             self.built += 1;
-        } else {
-            let started = Instant::now();
-            loop {
-                if stop.load(Ordering::Relaxed) {
-                    return Err(stopped());
-                }
-                let row = records.read()?.ok_or_else(|| {
-                    damage(format!("missing capture in {}", archive.path.display()))
-                })?;
-                index.append(part, first, row, &self.program, &self.policy, stop)?;
-                self.built += 1;
-                if records.cursor.next > archive.name.last
-                    || started.elapsed() >= Duration::from_millis(100)
-                {
-                    break;
-                }
-                self.maintain(index, stop)?;
+            if records.cursor.next > archive.name.last
+                || started.elapsed() >= Duration::from_millis(100)
+            {
+                break;
             }
+            self.maintain(index, stop)?;
         }
         if records.cursor.next <= archive.name.last || archive.length.is_some() {
             self.cursors.insert(part.clone(), (first, records.cursor));
         }
-        self.retire(legacy);
         Ok(())
     }
 }

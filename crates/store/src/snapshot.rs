@@ -7,10 +7,8 @@ use std::time::Instant;
 use crate::parsed::{Index, ParsedRange, Published};
 use crate::part::Part;
 use crate::readers::{FilePin, ReaderGuard};
-use crate::rows_folder::legacy_folder;
 use crate::segment::{Archive, archives_in};
 use crate::store::{corrupt, parts_on_disk};
-use crate::streams::legacy_files;
 use crate::{RowsFile, RowsTable};
 
 #[derive(Clone, Debug)]
@@ -206,21 +204,6 @@ fn files(part: Part, index: &Index, mut archives: Vec<DocumentsOf>) -> io::Resul
     for of in &mut archives {
         let archive = &of.archive;
         of.files = by_archive.remove(&archive.name.first).unwrap_or_default();
-        if of.through < archive.name.first
-            && archive.length.is_none()
-            && let Some(folder) = legacy_folder(&archive.path)?
-        {
-            let sources = legacy_files(&folder)?;
-            parsed_bytes += sources.iter().map(|f| f.bytes).sum::<u64>();
-            of.through = archive.name.last;
-            of.files.extend(
-                sources
-                    .iter()
-                    .filter(|f| f.table == RowsTable::Documents)
-                    .cloned(),
-            );
-            ranges[0].extend(sources);
-        }
     }
     if !by_archive.is_empty() {
         return Err(corrupt(format!("missing archive for {part}")));

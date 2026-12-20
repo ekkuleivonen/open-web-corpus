@@ -154,14 +154,14 @@ mod tests {
 
     #[test]
     fn the_encoding_of_version_2_never_changes() {
-        assert_eq!(hex(&sample()), include_str!("record_v2.hex").trim());
+        assert_eq!(hex(&sample()), include_str!("record.hex").trim());
     }
 
     #[test]
     fn the_encoding_of_a_response_time_never_changes() {
         assert_eq!(
             hex(&timed_sample()),
-            include_str!("record_v2_response_time.hex").trim()
+            include_str!("record_response_time.hex").trim()
         );
     }
 
