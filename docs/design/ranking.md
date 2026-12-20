@@ -429,7 +429,7 @@ The saved crawl says what to count. Captures do not belong to a crawl. Status ma
 
 A fetcher learns only the addresses it was given.
 
-- **The request goes to the site’s dispatcher.** It says what to collect and how much. The dispatcher saves the named crawl before it lends the first address. If there are lower ranks, it waits for the next available dispatcher to confirm a copy. The reply counts confirmed copies, not offers. The peer that asked can stop once another computer has a copy.
+- **The request goes to the site’s dispatcher.** It says what to collect and how much. The dispatcher starts on its own saved copy and passes the crawl on in the background, trying lower dispatchers in ranking order until one confirms. The first reply counts the local copy. Until the next available dispatcher saves it, the crawl is not durable yet. The starter gets an updated count when that dispatcher confirms. The peer that asked can stop once another computer has a copy.
 - **The starter need not stay connected.** If the dispatcher stops too, the next dispatcher can carry on from the saved crawl and checkpoint. A dispatcher alone can restart from disk.
 - **Each peer follows its own board.** A split can leave two dispatchers collecting the same site. Each keeps the pace and counts towards the limit by itself. When the groups meet again, the holders exchange missing files and return to one dispatcher.
 - **Repeated work is fine.** Fetching a page twice wastes a little and harms nothing. Each fetch is a real capture with its own capture ID, and no capture is counted twice in an answer.
@@ -834,7 +834,7 @@ The first real build of following was then checked that way: a writer and three 
 ### The dispatcher
 
 - **The first available dispatcher coordinates the crawl.** Dispatch 1 sets the pace, lends addresses and takes back only `(URL, status, links)`. The captures never pass through it. It slows the crawl when the archive cannot keep up.
-- **Each dispatcher needs a little disk.** Dispatch 1 saves crawls, crawl checkpoints and end notes locally and passes them to Dispatch 2, which passes them to Dispatch 3. At each step a copy is durable when the next dispatcher has saved it, as the third [principle](../principles.md) says.
+- **Each dispatcher needs a little disk.** Dispatch 1 saves crawls, crawl checkpoints and end notes locally and passes them to Dispatch 2, which passes them to Dispatch 3. At each step a copy is durable when the next dispatcher has saved it, as the third [principle](../principles.md) says. When the board changes or a dispatcher becomes reachable again, dispatchers pass on missing copies of the saved crawl, latest checkpoint and any end note, even after collection has ended.
 - **The queue is temporary.** After a restart the dispatcher can pick up from its checkpoint. If it cannot answer, the next dispatcher takes over. A dispatcher that sees only itself on the board gives the board one connection deadline to change before resuming another dispatcher’s checkpoint. This does not delay new crawls or a lone dispatcher’s own restart. `owc crawl status` can still find the crawl and its end note without looking in the archive.
 
 We considered `iroh-docs` for checkpoints. We would have to share namespace secrets and run a gossip swarm for each site. The signed entry and its contents travel separately, as we saw in section 2. There is no `Saved` to say the next dispatcher has the checkpoint itself.
