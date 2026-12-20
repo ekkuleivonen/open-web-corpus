@@ -169,7 +169,7 @@ impl Keep {
                 })
     }
 
-    pub(super) async fn tell_index(
+    pub(in crate::replication) async fn tell_index(
         &self,
         peer: &Replication,
         site: &str,
@@ -221,7 +221,7 @@ impl Keep {
         }
     }
 
-    pub(super) async fn index_reconcile(
+    pub(in crate::replication) async fn index_reconcile(
         &self,
         peer: &Replication,
         site: &str,
@@ -235,22 +235,36 @@ impl Keep {
         self.announcements.index.push(site, live, None);
         if self.feeds_index(peer, site, &archives) {
             for id in indexes {
-                if !archives.contains(&id) && only.is_none_or(|p| p == id) {
-                    let _ = self.offer_sealed(peer, id, site).await;
+                if archives.contains(&id) {
+                    continue;
+                }
+                if only.is_some_and(|p| p != id) || self.offer_sealed(peer, id, site).await.is_ok()
+                {
+                    break;
                 }
             }
         } else if !archives.contains(&own) && indexes.contains(&own) && only.is_none() {
-            self.catch_up(peer, site).await;
+            self.catch_up(peer, site, None).await;
         }
     }
 
-    pub(super) async fn catch_up(&self, peer: &Replication, site: &str) {
-        for id in self
-            .archive_holders(site)
-            .into_iter()
-            .chain(self.index_holders(site))
+    pub(super) async fn catch_up(
+        &self,
+        peer: &Replication,
+        site: &str,
+        failed: Option<EndpointId>,
+    ) {
+        let indexes = self.index_holders(site);
+        let Some(rank) = indexes.iter().position(|id| *id == peer.endpoint.id()) else {
+            return;
+        };
+        let earlier = &indexes[..rank];
+        let archives = self.archive_holders(site);
+        for &id in earlier
+            .iter()
+            .chain(archives.iter().filter(|id| !earlier.contains(id)))
         {
-            if id != peer.endpoint.id()
+            if Some(id) != failed
                 && timeout(TRANSFER, peer.follow(site, id, false))
                     .await
                     .is_ok_and(|r| r.is_ok())

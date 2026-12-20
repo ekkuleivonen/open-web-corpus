@@ -1705,6 +1705,13 @@ impl PartCheck {
                 }
             }
         }
+        if !rows.is_empty() {
+            return Err(corrupt(format!(
+                "{}: missing archive copies for {} signed captures",
+                self.part,
+                rows.len()
+            )));
+        }
         if held != self.recorded {
             return Err(corrupt(format!(
                 "{} holds {held} captures, but {} were recorded",

@@ -71,8 +71,8 @@ impl Node {
         })
     }
 
-    async fn doctor(&self, archive: bool, index: bool) -> Result<()> {
-        let report = crate::doctor::examine(
+    async fn report(&self) -> Result<owc_control::DoctorReport> {
+        crate::doctor::examine(
             self.id().to_string(),
             self.store.clone(),
             self.peer.service.clone(),
@@ -80,7 +80,11 @@ impl Node {
             Arc::new(tokio::sync::Mutex::new(())).lock_owned().await,
         )
         .await
-        .map_err(anyhow::Error::msg)?;
+        .map_err(anyhow::Error::msg)
+    }
+
+    async fn doctor(&self, archive: bool, index: bool) -> Result<()> {
+        let report = self.report().await?;
         assert!(report.problems.is_empty(), "{:?}", report.problems);
         assert_eq!(report.sealed.len(), usize::from(archive));
         assert_eq!(report.sql_parts, u64::from(index));
@@ -116,6 +120,20 @@ async fn separate(
     network: &Network,
     lookup: &MemoryLookup,
 ) -> Result<(Vec<Node>, Vec<Offer<String>>)> {
+    let (peers, board) = ranked_peers(network, lookup).await?;
+    Ok((
+        peers
+            .into_iter()
+            .map(|p| Node::new(p, &board))
+            .collect::<Result<_>>()?,
+        board,
+    ))
+}
+
+async fn ranked_peers(
+    network: &Network,
+    lookup: &MemoryLookup,
+) -> Result<(Vec<Peer>, Vec<Offer<String>>)> {
     let mut peers = vec![];
     for i in 1..=9 {
         peers.push(
@@ -157,13 +175,102 @@ async fn separate(
     );
     assert!(order[6..].contains(&keep.fetch_ranking(TERMS.as_bytes())[0]));
     peers.sort_by_key(|p| order.iter().position(|&id| id == p.id()).unwrap());
-    Ok((
-        peers
-            .into_iter()
-            .map(|p| Node::new(p, &board))
-            .collect::<Result<_>>()?,
-        board,
-    ))
+    Ok((peers, board))
+}
+
+#[tokio::test]
+async fn sealed_index_chain_uses_archives_only_after_earlier_indexes_fail() -> Result<()> {
+    let network = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let (peers, board) = ranked_peers(&network, &lookup).await?;
+    let mut stores = Vec::new();
+    for peer in &peers {
+        peer.service.keep.refresh(board.clone());
+        stores.push(peer.attach()?);
+        peer.service.select_archive(SITE)?;
+    }
+    let [a, _, _, i, j, k, ..] = peers.as_slice() else {
+        unreachable!()
+    };
+    let seal = |at| -> Result<()> {
+        let capture = prepare_capture(&stores[0], TERMS, at);
+        stores[0].with_store(|s| s.archive_group(&[capture]))?;
+        stores[0].with_store(|s| s.seal_site(SITE))?;
+        Ok(())
+    };
+    let sources = |p: &Peer| std::mem::take(&mut *p.service.keep.followed.lock().unwrap());
+    seal(1)?;
+    for only in [None, Some(j.id()), Some(k.id())] {
+        a.service
+            .keep
+            .index_reconcile(&a.service, SITE, only, false)
+            .await;
+    }
+    assert_eq!(sources(i), [a.id()]);
+    assert!(sources(j).is_empty() && sources(k).is_empty());
+    for p in [i, j] {
+        p.service
+            .keep
+            .tell_index(&p.service, SITE, false, None)
+            .await;
+    }
+    assert_eq!(sources(j), [i.id()]);
+    assert_eq!(sources(k), [j.id()]);
+    for p in [i, j, k] {
+        p.service
+            .keep
+            .index_reconcile(&p.service, SITE, None, false)
+            .await;
+    }
+    assert_eq!(sources(i), [a.id()]);
+    assert_eq!(sources(j), [i.id()]);
+    assert_eq!(sources(k), [i.id()]);
+    i.service
+        .requests
+        .other_version
+        .store(true, Ordering::Relaxed);
+    seal(2)?;
+    a.service
+        .keep
+        .index_reconcile(&a.service, SITE, None, false)
+        .await;
+    assert_eq!(sources(j), [a.id()]);
+    assert!(sources(k).is_empty());
+    k.service
+        .keep
+        .index_reconcile(&k.service, SITE, None, false)
+        .await;
+    assert_eq!(sources(k), [i.id(), j.id()]);
+    assert_eq!(stores[5].with_store(|s| s.known_inputs(SITE))?.len(), 2);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn doctor_reports_an_index_promoted_before_its_archive_is_restored() -> Result<()> {
+    let network = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let (nodes, _) = separate(&network, &lookup).await?;
+    let [a, _, _, i, ..] = nodes.as_slice() else {
+        unreachable!()
+    };
+    let capture = prepare_capture(&a.store, TERMS, 1);
+    a.peer.service.deliver_capture(&capture).await?;
+    a.seal()?;
+    i.indexed(1).await?;
+    i.doctor(false, true).await?;
+    i.peer.service.keep.refresh(offers(&[i.id()]));
+    i.store.with_store(|s| s.select_storage(SITE, true))?;
+    let report = i.report().await?;
+    assert_eq!(report.sql_parts, 1);
+    assert!(
+        report
+            .problems
+            .iter()
+            .any(|p| p.what.starts_with("captures of") && p.detail.contains("missing archive")),
+        "{:?}",
+        report.problems
+    );
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

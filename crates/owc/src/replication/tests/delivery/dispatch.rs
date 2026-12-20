@@ -59,6 +59,13 @@ async fn ranked() -> Result<(Network, MemoryLookup, [Peer; 3])> {
     Ok((net, lookup, peers))
 }
 
+async fn resume(p: &Peer) -> Result<Option<Crawl>> {
+    Ok(p.service
+        .resume_dispatch(SITE, NAME)
+        .await?
+        .map(|(state, _)| state))
+}
+
 async fn here(p: &Peer) -> Result<Option<Crawl>> {
     p.service.local_dispatch(SITE, NAME).await
 }
@@ -154,7 +161,7 @@ async fn takeover_discards_the_unconfirmed_tail_and_hands_back_without_an_archiv
     a.router.shutdown().await?;
     let order = [a.id(), b.id(), c.id()];
     let b = with_board(b, &order[1..], &net, &lookup).await?;
-    let mut resumed = b.service.resume_dispatch(SITE, NAME).await?.unwrap();
+    let mut resumed = resume(&b).await?.unwrap();
     assert_eq!(resumed, saved);
     resumed.checkpoint.clock = 4;
     let advanced = b.service.save_dispatch(&resumed).await?;
@@ -170,11 +177,8 @@ async fn takeover_discards_the_unconfirmed_tail_and_hands_back_without_an_archiv
     };
     tokio::select! {_=b.service.run_dispatch()=>unreachable!(),result=timeout(Duration::from_secs(10),catch_up)=>result??}
     assert_eq!(here(&a).await?, Some(advanced.clone()));
-    assert!(b.service.resume_dispatch(SITE, NAME).await.is_err());
-    assert_eq!(
-        a.service.resume_dispatch(SITE, NAME).await?,
-        Some(advanced.clone())
-    );
+    assert!(resume(&b).await.is_err());
+    assert_eq!(resume(&a).await?, Some(advanced.clone()));
     assert_eq!(c.service.dispatch_status(SITE, NAME).await?, Some(advanced));
     for p in [&a, &b, &c] {
         assert!(!p.dir.path().join("archive").exists());
@@ -200,7 +204,7 @@ async fn lone_dispatcher_recovers_only_committed_state_and_accounts_for_disk() -
     fs::write(a.dir.path().join("dispatch/.tmpbroken"), b"{")?;
     let a = with_board(a, &[id], &net, &lookup).await?;
     assert_eq!(a.service.used(), used);
-    assert_eq!(a.service.resume_dispatch(SITE, NAME).await?, Some(saved));
+    assert_eq!(resume(&a).await?, Some(saved));
     assert!(!a.dir.path().join("dispatch/.tmpbroken").exists());
     Ok(())
 }
@@ -309,7 +313,7 @@ async fn ten_thousand_pages_replicate_and_resume_after_restart() -> Result<()> {
     fs::remove_file(reader.dir.path().join("contribution.json"))?;
     assert!(reader.service.dispatch_status(SITE, NAME).await?.as_ref() == Some(&saved));
     assert_eq!(reader.service.used(), used);
-    assert!(a.service.resume_dispatch(SITE, NAME).await?.as_ref() == Some(&saved));
+    assert!(resume(&a).await?.as_ref() == Some(&saved));
     Ok(())
 }
 
@@ -430,10 +434,7 @@ async fn resume_replaces_a_displaced_writers_end_note_after_a_partition() -> Res
         }
         .save(peer.dir.path())?;
     }
-    assert_eq!(
-        c.service.resume_dispatch(SITE, NAME).await?.as_ref(),
-        Some(&advanced)
-    );
+    assert_eq!(resume(&c).await?.as_ref(), Some(&advanced));
     for peer in [&a, &b, &c] {
         assert_eq!(here(peer).await?.as_ref(), Some(&advanced));
     }
@@ -566,5 +567,36 @@ async fn a_changed_checkpoint_is_invalid_on_disk_and_on_both_transfers() -> Resu
     let (found, answered, copies, _) = c.service.dispatch_coverage(SITE, NAME).await?;
     assert_eq!(found, here(&a).await?);
     assert_eq!((answered, copies), (2, 1));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_returning_dispatcher_sees_the_takeover_before_the_first_fetch() -> Result<()> {
+    let (_, _, [a, b, _c]) = ranked().await?;
+    let (saved, _) = a.service.route_dispatch(want()).await?;
+    b.service.reached_gate.notified().await;
+    a.service
+        .requests
+        .other_version
+        .store(true, Ordering::Relaxed);
+    let gate = b.service.reply_gate.lock().await;
+    let takeover = b.service.recover_dispatch(SITE, NAME);
+    tokio::pin!(takeover);
+    tokio::select! {
+        r = &mut takeover => panic!("early recovery: {r:?}"),
+        r = timeout(Duration::from_secs(5),b.service.reached_gate.notified()) => r?,
+    }
+    a.service
+        .requests
+        .other_version
+        .store(false, Ordering::Relaxed);
+    assert_eq!(resume(&a).await?, None);
+    drop(gate);
+    assert_eq!(
+        takeover.await.unwrap_err().to_string(),
+        "higher dispatcher available"
+    );
+    assert_eq!(here(&b).await?, Some(saved.clone()));
+    assert_eq!(resume(&a).await?, Some(saved));
     Ok(())
 }

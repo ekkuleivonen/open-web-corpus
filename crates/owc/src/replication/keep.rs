@@ -198,6 +198,8 @@ pub(super) struct Keep {
     #[cfg(test)]
     pub(super) feeds: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
+    pub(super) followed: Mutex<Vec<EndpointId>>,
+    #[cfg(test)]
     pub(super) offers: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
     break_after_chunk: Mutex<Option<oneshot::Sender<()>>>,
@@ -257,6 +259,8 @@ impl Keep {
             loans: Default::default(),
             #[cfg(test)]
             feeds: Default::default(),
+            #[cfg(test)]
+            followed: Default::default(),
             #[cfg(test)]
             offers: Default::default(),
             #[cfg(test)]
@@ -871,7 +875,7 @@ impl Keep {
                     && !ranks.contains(&peer.endpoint.id())
                 {
                     drop(writer);
-                    self.catch_up(peer, &site).await;
+                    self.catch_up(peer, &site, None).await;
                     self.tell_index(peer, &site, false, None).await;
                     break;
                 }
@@ -1109,9 +1113,17 @@ impl Replication {
             keep.chain(&site).contains(&own)
         };
         tx.write_all(&[u8::from(accepted)]).await?;
-        if accepted && let Err(error) = self.follow(&site, writer, false).await {
-            let _ = tx.reset(1u8.into());
-            return Err(error);
+        if accepted {
+            if let Err(error) = self.follow(&site, writer, false).await {
+                let _ = tx.reset(1u8.into());
+                if index && !current.contains(&own) && !current.contains(&writer) {
+                    keep.catch_up(self, &site, Some(writer)).await;
+                }
+                return Err(error);
+            }
+            if index && !current.contains(&own) {
+                keep.announcements.index.push(&site, false, None);
+            }
         }
         if accepted && !keep.pure(&site) {
             self.join_next(&site, writer).await;
@@ -1144,9 +1156,18 @@ impl Replication {
         let mut ends = BTreeMap::new();
         let writer = self.archive_writer()?;
         let name = site.clone();
-        let mut sealed =
-            blocking(move || writer.with_store(|s| s.sealed_archives(&name))).await??;
-        let same = inventory(&sealed) == inventory_hash;
+        let (mut sealed, inputs) = blocking(move || {
+            writer.with_store(|s| {
+                let inputs = s
+                    .transient(&name)
+                    .then(|| s.known_inputs(&name))
+                    .transpose()?;
+                Ok::<_, io::Error>((s.sealed_archives(&name)?, inputs))
+            })
+        })
+        .await??;
+        let advertised = inputs.as_deref().unwrap_or(&sealed);
+        let same = inventory(advertised) == inventory_hash;
         tx.write_all(&[u8::from(same)]).await?;
         let mut stream = timeout(HANDSHAKE, conn.accept_uni()).await??;
         timeout(HANDSHAKE, async {
@@ -1156,7 +1177,7 @@ impl Replication {
             ensure!(count <= (super::protocol::MAX_METADATA / 49) as u64);
             if same {
                 ensure!(count == 0);
-                known.extend(sealed.iter().map(|f| segment(*f).hash));
+                known.extend(advertised.iter().map(|f| segment(*f).hash));
             } else {
                 for _ in 0..count {
                     let mut bytes = [0; 49];
@@ -1243,8 +1264,15 @@ impl Replication {
             self.saved(&site, conn.remote_id(), file).await?;
             known.insert(segment(file).hash);
         }
+        let advertised = inputs.as_deref().unwrap_or(&files);
+        if inputs.is_some() {
+            ensure!(
+                advertised.iter().all(|f| known.contains(&segment(*f).hash)),
+                "index has retired a requested archive"
+            );
+        }
         let mut end = [3; 49];
-        end[17..].copy_from_slice(inventory(&files).as_bytes());
+        end[17..].copy_from_slice(inventory(advertised).as_bytes());
         tx.write_all(&end).await?;
         tx.finish()?;
         let _ = timeout(HANDSHAKE, tx.stopped()).await;
@@ -1279,6 +1307,8 @@ impl Replication {
         writer: EndpointId,
         mode: Receive,
     ) -> Result<Comparison> {
+        #[cfg(test)]
+        self.keep.followed.lock().unwrap().push(writer);
         let finish_previous = mode == Receive::FinishPrevious;
 
         let keep = &self.keep;

@@ -1,6 +1,6 @@
 mod store;
 mod transfer;
-use super::{Hash, Replication, Reply, Request};
+use super::{Hash, Replication, Reply, Request, dispatcher::Running};
 use anyhow::{Context, Result, ensure};
 use iroh::{EndpointId, Signature};
 use owc_store::{EndNote, SavedWant};
@@ -348,11 +348,23 @@ impl Replication {
         Ok((found, answered, notes.len(), ended))
     }
 
-    pub(super) async fn resume_dispatch(&self, site: &str, name: &str) -> Result<Option<Crawl>> {
+    pub(super) async fn resume_dispatch(
+        &self,
+        site: &str,
+        name: &str,
+    ) -> Result<Option<(Crawl, Running<'_>)>> {
         let size = tokio::fs::metadata(store::path(&self.dir, site, name))
             .await
             .map_or(1, |info| info.len());
         let (ranks, rank) = self.dispatch_role(site, size).await?;
+        let Some(running) = self.claim(site, name) else {
+            return Ok(None);
+        };
+        #[cfg(test)]
+        {
+            self.reached_gate.notify_one();
+            drop(self.reply_gate.lock().await);
+        }
         for &id in &ranks[rank + 1..] {
             if matches!(
                 self.dispatch_request(id, Message::Running(site.into(), name.into()))
@@ -379,7 +391,7 @@ impl Replication {
                 || Ok(()),
             )?;
         }
-        Ok(state.end.is_none().then_some(state))
+        Ok(state.end.is_none().then_some((state, running)))
     }
 
     pub(super) async fn repair_dispatch(&self, site: &str, name: &str) -> Result<()> {

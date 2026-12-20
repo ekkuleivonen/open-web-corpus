@@ -100,7 +100,7 @@ fn start(request: &CrawlRequest) -> Result<String> {
     .context("want has no site")
 }
 
-struct Running<'a>(&'a Replication, (String, String));
+pub(super) struct Running<'a>(&'a Replication, (String, String));
 impl Drop for Running<'_> {
     fn drop(&mut self) {
         self.0.dispatch.active.lock().unwrap().remove(&self.1);
@@ -108,7 +108,7 @@ impl Drop for Running<'_> {
 }
 
 impl Replication {
-    fn claim(&self, site: &str, name: &str) -> Option<Running<'_>> {
+    pub(super) fn claim(&self, site: &str, name: &str) -> Option<Running<'_>> {
         let key = (site.to_string(), name.to_string());
         self.dispatch
             .active
@@ -373,12 +373,10 @@ impl Replication {
     }
 
     pub(super) async fn recover_dispatch(&self, site: &str, name: &str) -> Result<()> {
-        let Some(state) = self.resume_dispatch(site, name).await? else {
+        let Some((state, _running)) = self.resume_dispatch(site, name).await? else {
             return Ok(());
         };
-        let Some(_running) = self.claim(site, name) else {
-            return Ok(());
-        };
+        self.dispatch_role(site, state.footprint()?.0).await?;
         if self.local_dispatch(site, name).await?.as_ref() != Some(&state) {
             return Ok(());
         }
