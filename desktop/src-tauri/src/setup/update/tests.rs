@@ -166,7 +166,7 @@ async fn wrong_release_cannot_stop_a_peer_even_with_a_valid_digest() {
             .unwrap_err()
             .contains("download does not match")
     );
-    assert_eq!(peer_actions(linux.0.path()), None);
+    assert!(!linux.0.path().join("actions").exists());
     assert_eq!(
         inspect(linux.command(), "box").await.unwrap().installed,
         old

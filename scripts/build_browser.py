@@ -77,13 +77,6 @@ find /usr/share/fonts -name '*.ttf' -exec cp {{}} fonts/ \;
 chown -R {owner} lib fonts
 """
 
-FONTS_CONF = """<?xml version="1.0"?>
-<!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
-<fontconfig>
-  <dir prefix="relative">fonts</dir>
-  <cachedir prefix="relative">fontcache</cachedir>
-</fontconfig>
-"""
 
 CLEAN_IMAGES = [
     "debian:stable-slim",
@@ -95,10 +88,22 @@ CLEAN_IMAGES = [
 
 SMOKE_PAGE = "https://captive.apple.com/"
 
-SMOKE_SCRIPT = (
-    "cd /browser && LD_LIBRARY_PATH=/browser/lib FONTCONFIG_FILE=/browser/fonts.conf "
-    f"./chrome-headless-shell --no-sandbox --dump-dom {SMOKE_PAGE} 2>/dev/null"
-)
+SMOKE_SCRIPT = f"""
+set -e
+cd /tmp
+cat > /tmp/fonts.conf <<'CONF'
+<?xml version="1.0"?>
+<!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
+<fontconfig><dir>/browser/fonts</dir><cachedir>/tmp/fontcache</cachedir></fontconfig>
+CONF
+export LD_LIBRARY_PATH=/browser/lib FONTCONFIG_FILE=/tmp/fonts.conf
+/browser/chrome-headless-shell --no-sandbox --dump-dom {SMOKE_PAGE} 2>/dev/null
+/browser/chrome-headless-shell --no-sandbox --window-size=600,200 --screenshot=/tmp/text.png \
+  'data:text/html,<p style="font:48px sans-serif">Open Web Corpus</p>' >/dev/null 2>&1
+/browser/chrome-headless-shell --no-sandbox --window-size=600,200 --screenshot=/tmp/blank.png \
+  'data:text/html,<body></body>' >/dev/null 2>&1
+echo "text $(wc -c < /tmp/text.png) blank $(wc -c < /tmp/blank.png)"
+"""
 
 
 def download(url: str, path: Path) -> None:
@@ -136,7 +141,6 @@ def bundle_linux(browser: Path, docker_platform: str) -> None:
          "-v", f"{browser}:/browser", LINUX_BASE, "sh", "-c", script],
         check=True,
     )
-    (browser / "fonts.conf").write_text(FONTS_CONF)
     for image in CLEAN_IMAGES:
         result = subprocess.run(
             ["docker", "run", "--rm", "--platform", docker_platform, "--user", "1000:1000",
@@ -145,7 +149,10 @@ def bundle_linux(browser: Path, docker_platform: str) -> None:
         )
         if "Success" not in result.stdout:
             raise SystemExit(f"the bundled browser did not render {SMOKE_PAGE} on {image}: {result.stderr[-500:]}")
-        print(f"rendered {SMOKE_PAGE} on {image}")
+        sizes = dict(zip(*[iter(result.stdout.split()[-4:])] * 2))
+        if int(sizes.get("text", 0)) < 2 * int(sizes.get("blank", 0)) + 1000:
+            raise SystemExit(f"the bundled browser drew no text on {image}: {sizes}")
+        print(f"rendered {SMOKE_PAGE} and text on {image}: {sizes}")
 
 
 def build(version: str, target: str, out_dir: Path) -> Path:

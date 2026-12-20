@@ -75,9 +75,10 @@ pub fn board(view: owc_control::reports::NetworkView, json: bool) -> String {
 fn complete(check: Option<&BrowserCheck>) -> String {
     match check {
         Some(check) => match (&check.page, &check.browser, &check.problem) {
-            (Some(page), Some(browser), _) => {
-                format!("complete yes  {browser} rendered {page}")
-            }
+            (Some(page), browser, _) => format!(
+                "complete yes  {} rendered {page}",
+                browser.as_deref().unwrap_or("the browser")
+            ),
             (_, _, Some(problem)) => format!(
                 "complete no  browser {} has not rendered a real page: {problem}",
                 check.version

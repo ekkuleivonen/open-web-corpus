@@ -229,7 +229,7 @@ OWC checks Iroh’s public direct addresses when they change, not the relay’s 
 
 ### The browser and a complete peer
 
-Each OWC release comes with one headless browser, `chrome-headless-shell` from [Chrome for Testing](https://googlechromelabs.github.io/chrome-for-testing/). `install.sh`, the desktop app, **Add my computer** and **Update OWC** install it with OWC, and `owc browser install` does the same by hand. It does nothing if the browser is already there. The browser goes into `browser/<version>` in the data folder. On Linux it brings the libraries and fonts it needs, about 280 MB unpacked, and needs glibc 2.35 or newer. An upgrade installs the new browser and removes the old one once the peer has started. Fetching does not use the browser yet.
+Each OWC release comes with one headless browser, `chrome-headless-shell` from [Chrome for Testing](https://googlechromelabs.github.io/chrome-for-testing/). `install.sh`, the desktop app, **Add my computer** and **Update OWC** install it with OWC, and `owc browser install` does the same by hand. It does nothing if the browser is already there. The browser goes into `browser/<version>` in the data folder. On Linux it brings the libraries and fonts it needs, about 280 MB unpacked, and needs glibc 2.35 or newer. An upgrade installs the new browser and removes the old one once the peer is complete. Fetching does not use the browser yet.
 
 The browser runs without Chrome’s sandbox. The sandbox needs root in Docker and on Ubuntu 23.10 and later, so OWC never uses it. The browser therefore opens pages from the open web with less isolation than a desktop browser has.
 
@@ -265,7 +265,7 @@ A peer reporting a different software version still counts in the ranking but is
 
 **Last matched a neighbour** (`lastMatchedNeighbourAtSeconds`) is the last time this peer found the same board at a neighbour, or **never** (`null`) since startup. **Caught up with one neighbour** (`caughtUpWithNeighbour`) means the local board still matches that reading, the neighbour is still connected and the board is below its limit. It doesn’t mean everyone agrees. The command reads the local board without contacting anyone.
 
-A peer broadcasts its signed report on starting, on a change to its contribution settings or IP country, and on renewal. Saving settings through fleet management wakes the peer immediately. Edits to the file can take two seconds to notice. If there’s no neighbour yet, the latest local report waits for the first link.
+A peer broadcasts its signed report on starting, on a change to its contribution settings or IP country, when it becomes complete, and on renewal. Saving settings through fleet management wakes the peer immediately. Edits to the file can take two seconds to notice. If there’s no neighbour yet, the latest local report waits for the first link.
 
 Neighbours compare short digests on connection and every two seconds. They also compare on waking or learning a fleet update. A peer checks again after a burst of changes if it hasn’t matched a current neighbour. Only if the digests differ does it ask for missing reports or higher signed counters. It fetches up to four batches of 32 per comparison and continues straight away if it made progress and there’s more to fetch. It must already know the author’s signed fleet binding and not have a removal for that peer ID. If a report arrives first, learning the binding triggers a fresh comparison. A lost broadcast can wait until the next two-second check. Gossip can pass on a report even when the receiver won’t keep it.
 

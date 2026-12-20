@@ -21,6 +21,7 @@ FOLDER = ROOT / "target" / "test-world"
 IMAGE = os.environ.get("WORLD_IMAGE", "owc-world")
 TARGET_VOLUME = "owc-world-target"
 CARGO_VOLUME = "owc-world-cargo"
+BROWSER_VOLUME = "owc-world-browser"
 CANARY_PORT = 8082
 CONTROL = "http://127.0.0.1:8081"
 ROUTER = "router-1"
@@ -114,6 +115,12 @@ def build_owc(release=False):
     except CommandFailed as failed:
         raise Missing(f"The owc built here does not run in the peers' image:\n{failed.output}\nBuild it in a container instead: BUILD=container")
     return str(target)
+
+
+def install_browser(target):
+    say("Installing the browser for the peers. The first time downloads about 130 MB.")
+    run("docker", "run", "--rm", "--volume", f"{target}:/target:ro", "--volume", f"{BROWSER_VOLUME}:/browser",
+        "--env", "OWC_BROWSER_HOME=/browser", IMAGE, "owc", "browser", "install", shown=True)
 
 
 prepared_target = None
@@ -319,31 +326,36 @@ class World:
                 "healthcheck": READY,
                 "networks": {"internet": {"ipv4_address": self.carrier_outside}, "cgnat": {"ipv4_address": self.carrier_inside}},
             }
+        browser = {"OWC_BROWSER_HOME": "/browser", "OWC_BROWSER_CHECK_PAGES": f"http://{self.server_address}:8081/"}
         for peer in self.home_peers:
             home_net = self.home_network_name(self.router_index_for(peer))
             services[peer] = {
-                "volumes": [f"{target}:/target:ro"],
+                "volumes": [f"{target}:/target:ro", f"{BROWSER_VOLUME}:/browser:ro"],
+                "environment": browser,
                 "command": ["python3", "-u", "/opt/canary.py", str(CANARY_PORT), "127.0.0.1", "::1"],
                 "healthcheck": READY,
                 "networks": {home_net: {"ipv4_address": self.peer_address(peer)}},
             }
         for peer in self.open_peers:
             services[peer] = {
-                "volumes": [f"{target}:/target:ro"],
+                "volumes": [f"{target}:/target:ro", f"{BROWSER_VOLUME}:/browser:ro"],
+                "environment": browser,
                 "command": ["python3", "-u", "/opt/canary.py", str(CANARY_PORT), "127.0.0.1", "::1"],
                 "healthcheck": READY,
                 "networks": {"internet": {"ipv4_address": self.peer_address(peer)}},
             }
         for service, settings in services.items():
             settings.update(image=IMAGE, container_name=self.container(service))
-        described = {"name": self.project, "services": services, "networks": networks}
+        described = {"name": self.project, "services": services, "networks": networks,
+                     "volumes": {BROWSER_VOLUME: {"external": True}}}
         if target == TARGET_VOLUME:
-            described["volumes"] = {TARGET_VOLUME: {"external": True}}
+            described["volumes"][TARGET_VOLUME] = {"external": True}
         return described
 
     def up(self, name="default", numbers=range(60)):
         self.name = checked(name)
         target = self.target or prepare()
+        install_browser(target)
         self.down()
         self.number = free_number(len(self.routers), numbers)
         self.folder.mkdir(parents=True)

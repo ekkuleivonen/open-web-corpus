@@ -276,6 +276,7 @@ where
 
     let _ = cancel_tx.send(owc_crawl::Signal::Shutdown);
     browser_check.abort();
+    let _ = timeout(Duration::from_secs(5), browser_check).await;
     drop(replicate);
     drop(reporting);
     drop(conn_ctx);

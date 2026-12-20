@@ -171,6 +171,11 @@ async fn apply(command: Command, confirmed: &Installation) -> Result<(), String>
         return Err("The download does not match the app’s release, protocol or peer identity. No peer stopped.".into());
     }
     verify(&mut remote, confirmed).await?;
+    send(&mut remote, "browser").await?;
+    if remote.line().await? != "ok" {
+        return Err(LOST.into());
+    }
+    verify(&mut remote, confirmed).await?;
     if running {
         send(&mut remote, "stop").await?;
         if remote.line().await? != "ok" {

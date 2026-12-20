@@ -175,7 +175,7 @@ async fn a_browser_left_by_a_peer_that_died_is_stopped_and_its_profile_removed()
     let mut gone = std::process::Command::new("true").spawn().unwrap();
     let dead = gone.id();
     gone.wait().unwrap();
-    let profile = home.path().join(format!(".profile-{dead}-left"));
+    let profile = home.path().join(format!("owc-browser-{dead}-left"));
     std::fs::create_dir_all(&profile).unwrap();
     let folder = browsers.folder();
     let mut orphan = std::process::Command::new(folder.join("chrome-headless-shell"))
@@ -191,13 +191,9 @@ async fn a_browser_left_by_a_peer_that_died_is_stopped_and_its_profile_removed()
         .unwrap();
     let mine = home
         .path()
-        .join(format!(".profile-{}-mine", std::process::id()));
+        .join(format!("owc-browser-{}-mine", std::process::id()));
     std::fs::create_dir_all(&mine).unwrap();
-    Browsers {
-        home: home.path().to_owned(),
-        ..browsers
-    }
-    .sweep_profiles();
+    owc_browser::sweep_profiles(home.path());
     let stopped = (0..100).any(|_| {
         std::thread::sleep(std::time::Duration::from_millis(50));
         orphan.try_wait().unwrap().is_some()

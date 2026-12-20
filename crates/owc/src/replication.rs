@@ -123,7 +123,9 @@ impl Replication {
             .subscribe()
             .wait_for(|check| check.checked_at.is_some())
             .await;
-        while self.own_report_renders_pages() != self.renders_pages() {
+        while self.own_report_renders_pages() != self.renders_pages()
+            && !self.fleets.removed(self.endpoint.id())
+        {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
     }

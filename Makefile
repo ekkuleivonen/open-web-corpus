@@ -84,4 +84,4 @@ desktop-lint: desktop/node_modules version-check desktop-sidecar-dev browser
 	cd desktop && OWC_TEST_PEER="../$(SIDECAR_DEST)" npm test
 	cargo fmt $(DESKTOP_CARGO) --check
 	cargo clippy $(DESKTOP_CARGO) --all-targets -- -D warnings
-	OWC_DIRECT_ONLY=1 cargo test $(DESKTOP_CARGO)
+	OWC_DIRECT_ONLY=1 OWC_BROWSER_CHECK_PAGES=http://127.0.0.1:9/ cargo test $(DESKTOP_CARGO)

@@ -15,8 +15,9 @@ const RELEASES: &str = "https://github.com/ekkuleivonen/open-web-corpus/releases
 const EXECUTABLE: &str = "chrome-headless-shell";
 const INSTALLED: &str = ".installed";
 const STAGING: &str = ".install-";
-const PROFILE: &str = ".profile-";
+const PROFILE: &str = "owc-browser-";
 const FONTS_CONF: &str = "owc-fonts.conf";
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 const PAGE_TIMEOUT: Duration = Duration::from_secs(30);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const READ_TIMEOUT: Duration = Duration::from_secs(60);
@@ -160,6 +161,9 @@ impl Browsers {
         let target = unpacked.clone();
         tokio::task::spawn_blocking(move || unpack(&archive, sum, &target)).await??;
         tokio::fs::write(unpacked.join(INSTALLED), sum).await?;
+        if self.installed() {
+            return Ok(folder);
+        }
         if folder.exists() {
             tokio::fs::remove_dir_all(&folder).await?;
         }
@@ -203,10 +207,11 @@ impl Browsers {
             "the browser for this release is not installed"
         );
         let folder = self.folder();
-        self.sweep_profiles();
+        let profiles = std::env::temp_dir();
+        sweep_profiles(&profiles);
         let profile = tempfile::Builder::new()
             .prefix(&format!("{PROFILE}{}-", std::process::id()))
-            .tempdir_in(&self.home)?;
+            .tempdir_in(&profiles)?;
         let mut config = BrowserConfig::builder()
             .chrome_executable(folder.join(EXECUTABLE))
             .no_sandbox()
@@ -215,8 +220,8 @@ impl Browsers {
             .window_size(1280, 800)
             .launch_timeout(PAGE_TIMEOUT);
         if cfg!(target_os = "linux") {
-            let fonts = folder.join(FONTS_CONF);
-            std::fs::write(&fonts, fonts_conf(&folder))?;
+            let fonts = profile.path().join(FONTS_CONF);
+            std::fs::write(&fonts, fonts_conf(&folder, profile.path()))?;
             config = config
                 .env("LD_LIBRARY_PATH", folder.join("lib").to_string_lossy())
                 .env("FONTCONFIG_FILE", fonts.to_string_lossy());
@@ -228,37 +233,43 @@ impl Browsers {
             };
         let events = tokio::spawn(async move { while handler.next().await.is_some() {} });
         let result = prove(&browser, &self.pages).await;
-        let _ = browser.close().await;
-        let _ = browser.wait().await;
+        let closed = tokio::time::timeout(CLOSE_TIMEOUT, async {
+            browser.close().await.ok()?;
+            browser.wait().await.ok()
+        })
+        .await;
+        if !matches!(closed, Ok(Some(_))) {
+            let _ = browser.kill().await;
+        }
         events.abort();
         result
     }
+}
 
-    pub fn sweep_profiles(&self) {
-        let Ok(entries) = std::fs::read_dir(&self.home) else {
-            return;
+pub fn sweep_profiles(profiles: &Path) {
+    let Ok(entries) = std::fs::read_dir(profiles) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(owner) = name
+            .to_str()
+            .and_then(|name| name.strip_prefix(PROFILE))
+            .and_then(|rest| rest.split_once('-'))
+            .and_then(|(pid, _)| pid.parse::<u32>().ok())
+        else {
+            continue;
         };
-        for entry in entries.flatten() {
-            let name = entry.file_name();
-            let Some(owner) = name
-                .to_str()
-                .and_then(|name| name.strip_prefix(PROFILE))
-                .and_then(|rest| rest.split_once('-'))
-                .and_then(|(pid, _)| pid.parse::<u32>().ok())
-            else {
-                continue;
-            };
-            if alive(owner) {
-                continue;
-            }
-            let profile = entry.path();
-            for pid in using(&profile) {
-                if let Some(pid) = rustix::process::Pid::from_raw(pid as i32) {
-                    let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
-                }
-            }
-            let _ = std::fs::remove_dir_all(profile);
+        if alive(owner) {
+            continue;
         }
+        let profile = entry.path();
+        for pid in using(&profile) {
+            if let Some(pid) = rustix::process::Pid::from_raw(pid as i32) {
+                let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
+            }
+        }
+        let _ = std::fs::remove_dir_all(profile);
     }
 }
 
@@ -271,19 +282,17 @@ fn alive(pid: u32) -> bool {
     })
 }
 
-fn fonts_conf(folder: &Path) -> String {
-    let path = |name: &str| {
-        folder
-            .join(name)
-            .to_string_lossy()
+fn fonts_conf(folder: &Path, profile: &Path) -> String {
+    let path = |path: PathBuf| {
+        path.to_string_lossy()
             .replace('&', "&amp;")
             .replace('<', "&lt;")
             .replace('>', "&gt;")
     };
     format!(
         "<?xml version=\"1.0\"?>\n<!DOCTYPE fontconfig SYSTEM \"urn:fontconfig:fonts.dtd\">\n<fontconfig>\n  <dir>{}</dir>\n  <cachedir>{}</cachedir>\n</fontconfig>\n",
-        path("fonts"),
-        path("fontcache")
+        path(folder.join("fonts")),
+        path(profile.join("fontcache"))
     )
 }
 
@@ -429,9 +438,11 @@ fn blank(png: &[u8]) -> Result<bool> {
             .context("the screenshot is too large")?
     ];
     let frame = reader.next_frame(&mut pixels)?;
-    let step = frame.color_type.samples();
+    let step = frame.color_type.samples() * usize::from(frame.bit_depth as u8).div_ceil(8);
     let pixels = &pixels[..frame.buffer_size()];
-    let first = &pixels[..step];
+    let Some(first) = pixels.get(..step) else {
+        return Ok(true);
+    };
     Ok(pixels.chunks_exact(step).all(|pixel| pixel == first))
 }
 

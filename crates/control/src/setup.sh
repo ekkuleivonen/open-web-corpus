@@ -54,9 +54,9 @@ if [ "$installed" = 0 ]; then
   tmpbin=$(mktemp -d "$bin/.install.XXXXXXXX")
   trap 'rm -rf "$tmpbin"' EXIT
   install_release </dev/null >/dev/null || exit 25
-  "$tmpbin/owc" --data "$data" browser install </dev/null >/dev/null 2>&1 || exit 28
   status "$tmpbin/owc" "$data"
   proceed
+  "$tmpbin/owc" --data "$data" browser install </dev/null >/dev/null 2>&1 || exit 28
   [ ! -e "$dest" ] && [ ! -L "$dest" ] || exit 26
   ln -T "$tmpbin/owc" "$owc" || exit 26
   status "$owc" "$data"
