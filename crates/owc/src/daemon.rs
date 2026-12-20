@@ -29,11 +29,13 @@ use crate::{discovery::Discovery, network::Membership};
 pub const DEFAULT_PROGRESS_CAPACITY: usize = 256;
 pub const DEFAULT_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+const FIRST_BROWSER_CHECK: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Debug)]
 pub struct DaemonOptions {
     pub progress_capacity: usize,
     pub write_timeout: Duration,
+    pub browsers: Option<owc_browser::Browsers>,
 }
 
 impl Default for DaemonOptions {
@@ -41,6 +43,7 @@ impl Default for DaemonOptions {
         DaemonOptions {
             progress_capacity: DEFAULT_PROGRESS_CAPACITY,
             write_timeout: DEFAULT_WRITE_TIMEOUT,
+            browsers: None,
         }
     }
 }
@@ -114,6 +117,7 @@ where
     let DaemonOptions {
         progress_capacity,
         write_timeout,
+        browsers,
     } = options;
     let (saved, key, mut store) = Membership::open_store(&data)?;
     let peer_id = store.peer().to_string();
@@ -167,6 +171,11 @@ where
     discovery
         .replication
         .enable_crawling(fetcher.clone(), logs.clone());
+    let browser_check = tokio::spawn(crate::browser::keep_checking(
+        browsers.unwrap_or_else(|| owc_browser::Browsers::new(data.parent().unwrap_or(&data))),
+        Arc::clone(&discovery.replication),
+        logs.clone(),
+    ));
     let data = Arc::new(data);
     let active_crawls = discovery.replication.active_crawls.clone();
 
@@ -266,6 +275,7 @@ where
     }
 
     let _ = cancel_tx.send(owc_crawl::Signal::Shutdown);
+    browser_check.abort();
     drop(replicate);
     drop(reporting);
     drop(conn_ctx);
@@ -547,6 +557,23 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
         }
         checked = true;
     };
+    if matches!(request.command, COMMAND_SQL | COMMAND_CRAWL) {
+        let _ = timeout(
+            FIRST_BROWSER_CHECK,
+            discovery.replication.first_browser_check(),
+        )
+        .await;
+        if !discovery.replication.renders_pages() {
+            let refusal = discovery.replication.browser_check().refusal();
+            let _ = write_bounded(
+                &mut stream,
+                &Response::error(ErrorCode::Incomplete, refusal),
+                write_timeout,
+            )
+            .await;
+            return;
+        }
+    }
     match request.command {
         owc_control::protocol::COMMAND_REPORTS => {
             let response = Response::reports(discovery.replication.network_view());

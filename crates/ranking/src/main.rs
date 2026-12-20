@@ -22,6 +22,7 @@ fn main() -> io::Result<()> {
                 storage: storage.parse().map_err(invalid)?,
                 cpu_millicores: cpu.parse().map_err(invalid)?,
                 memory_bytes: memory.parse().map_err(invalid)?,
+                renders_pages: true,
             });
             continue;
         }

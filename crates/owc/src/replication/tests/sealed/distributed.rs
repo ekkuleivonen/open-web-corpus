@@ -175,6 +175,7 @@ async fn asking_a_holder_counts_only_assigned_sites_and_reports_the_ready_prefix
         storage: 0,
         cpu_millicores: 0,
         memory_bytes: 0,
+        renders_pages: true,
     });
     reader.service.keep.refresh(offers);
     let sql = "SELECT count(*) FROM captures";

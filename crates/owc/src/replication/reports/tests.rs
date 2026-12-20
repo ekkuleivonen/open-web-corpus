@@ -19,6 +19,7 @@ impl Replication {
             now(),
             Contribution::default(),
             Usage::default(),
+            true,
         );
         report
             .fields
@@ -59,6 +60,7 @@ fn make(key: &SecretKey, fleet: &FleetSecret, time: u64, contribution: Contribut
         time,
         contribution,
         Usage::default(),
+        true,
     )
 }
 
@@ -135,6 +137,7 @@ async fn only_the_latest_valid_report_can_be_passed_on_and_it_never_admits_an_au
         at,
         Contribution::default(),
         Usage::default(),
+        true,
     );
     let cross = make(
         &key,
@@ -174,6 +177,7 @@ async fn only_the_latest_valid_report_can_be_passed_on_and_it_never_admits_an_au
             }),
             ..Default::default()
         },
+        true,
     );
     for report in [&cross, &forged_binding, &oversized, &bad_usage] {
         receive(report.clone())?;
@@ -801,6 +805,7 @@ async fn a_higher_signed_counter_wins_even_if_the_clock_steps_back() -> Result<(
             posted,
             Contribution::default(),
             Usage::default(),
+            true,
         );
         service.receive_reports(id, vec![report], false, at + 1)?;
     }
@@ -1123,6 +1128,7 @@ async fn all_four_rankings_use_the_hardware_in_signed_reports() -> Result<()> {
             storage: disk << 30,
             cpu_millicores: cpu * 1000,
             memory_bytes: ram << 30,
+            renders_pages: true,
         };
         let contribution = Contribution {
             disk_bytes: (disk > 0).then_some(offer.storage),

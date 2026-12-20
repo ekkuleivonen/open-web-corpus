@@ -1,3 +1,4 @@
+mod browser;
 mod contribution;
 pub use contribution::Limits;
 pub mod daemon;
