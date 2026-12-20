@@ -45,13 +45,7 @@ impl View {
 
     fn former_dispatch_holders(&self, site: &str, ranks: &[EndpointId]) -> Vec<EndpointId> {
         let mut former = first_three(&ranking_for(&self.previous, Job::Dispatch, site.as_bytes()));
-        former.retain(|peer| {
-            if ranks.contains(peer) {
-                return false;
-            }
-            let id = peer.to_string();
-            self.board.iter().any(|offer| offer.id == id)
-        });
+        former.retain(|peer| !ranks.contains(peer));
         former
     }
 
@@ -288,7 +282,9 @@ impl Keep {
         let ranks = view.dispatch_holders(site);
         ensure!(ranks.contains(&own));
         ensure!(
-            ranks.contains(&peer) || view.former_dispatch_holders(site, &ranks).contains(&peer)
+            ranks.contains(&peer)
+                || (view.former_dispatch_holders(site, &ranks).contains(&peer)
+                    && view.board.iter().any(|offer| offer.id == peer.to_string()))
         );
         Ok(ranks)
     }

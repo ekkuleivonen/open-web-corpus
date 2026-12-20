@@ -48,9 +48,9 @@ impl Replication {
         ensure!(rx.read_to_end(0).await?.is_empty());
         file.flush().await?;
         file.sync_all().await?;
+        let network = self.fleets.own.binding.network_id;
         blocking(move || {
-            let state = store::decode(staged.file.reopen()?)?;
-            ensure!(state.revision > 0);
+            let state = store::decode(staged.file.reopen()?, network)?;
             Ok((state, staged))
         })
         .await?

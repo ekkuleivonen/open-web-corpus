@@ -151,7 +151,7 @@ impl Replication {
             unreachable: Mutex::default(),
             checked: Mutex::default(),
             live_bytes: Arc::new(Semaphore::new(LIVE_BYTES)),
-            used: Arc::new(AtomicU64::new(disk::stored(dir)?)),
+            used: Arc::new(AtomicU64::new(disk::stored(dir, network.network_id())?)),
             uploaded: AtomicU64::default(),
             open: AtomicU64::default(),
             changed: Notify::new(),

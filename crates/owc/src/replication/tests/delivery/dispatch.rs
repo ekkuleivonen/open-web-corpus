@@ -67,7 +67,7 @@ async fn here(p: &Peer) -> Result<Option<Crawl>> {
 async fn only_the_next_dispatcher_must_save_before_each_confirmation() -> Result<()> {
     let (_, _, [a, b, c]) = ranked().await?;
     let work = async {
-        let mut state = Crawl::new(want());
+        let mut state = a.service.new_dispatch(want());
         for step in 0..3 {
             match step {
                 1 => state.checkpoint = progress(),
@@ -138,7 +138,10 @@ async fn full_or_incompatible_second_dispatcher_is_skipped() -> Result<()> {
 #[tokio::test]
 async fn takeover_discards_the_unconfirmed_tail_and_hands_back_without_an_archive() -> Result<()> {
     let (net, lookup, [a, b, c]) = ranked().await?;
-    let mut state = a.service.save_dispatch(&Crawl::new(want())).await?;
+    let mut state = a
+        .service
+        .save_dispatch(&a.service.new_dispatch(want()))
+        .await?;
     state.checkpoint = progress();
     let saved = a.service.save_dispatch(&state).await?;
     for p in [&b, &c] {
@@ -186,7 +189,10 @@ async fn lone_dispatcher_recovers_only_committed_state_and_accounts_for_disk() -
     let a = Peer::new(&net, &lookup).await;
     let id = a.id();
     a.service.keep.refresh(offers(&[id]));
-    let mut state = a.service.save_dispatch(&Crawl::new(want())).await?;
+    let mut state = a
+        .service
+        .save_dispatch(&a.service.new_dispatch(want()))
+        .await?;
     state.checkpoint = progress();
     let saved = a.service.save_dispatch(&state).await?;
     let used = a.service.used();
@@ -203,7 +209,10 @@ async fn lone_dispatcher_recovers_only_committed_state_and_accounts_for_disk() -
 async fn displaced_dispatcher_keeps_its_copy_until_all_current_holders_have_it() -> Result<()> {
     let (_, _, [a, b, c]) = ranked().await?;
     let used = a.service.used();
-    let saved = a.service.save_dispatch(&Crawl::new(want())).await?;
+    let saved = a
+        .service
+        .save_dispatch(&a.service.new_dispatch(want()))
+        .await?;
     for p in [&a, &b, &c] {
         p.service.keep.refresh(offers(&[b.id(), c.id()]));
     }
@@ -257,7 +266,7 @@ async fn ten_thousand_pages_replicate_and_resume_after_restart() -> Result<()> {
     let order = [a.id(), b.id(), c.id()];
     let mut state = a
         .service
-        .save_dispatch(&Crawl::new(SavedWant {
+        .save_dispatch(&a.service.new_dispatch(SavedWant {
             limit: 20_000,
             ..want()
         }))
@@ -309,7 +318,10 @@ async fn recovered_second_dispatcher_gets_the_very_next_checkpoint() -> Result<(
     let (net, lookup, [a, b, c]) = ranked().await?;
     let order = [a.id(), b.id(), c.id()];
     b.router.shutdown().await?;
-    let mut state = a.service.save_dispatch(&Crawl::new(want())).await?;
+    let mut state = a
+        .service
+        .save_dispatch(&a.service.new_dispatch(want()))
+        .await?;
     assert_eq!(here(&c).await?, Some(state.clone()));
     let b = with_board(b, &order, &net, &lookup).await?;
     a.service.traffic.lock().unwrap().clear();
@@ -324,9 +336,14 @@ async fn recovered_second_dispatcher_gets_the_very_next_checkpoint() -> Result<(
 async fn reject_overwrite(sender: &Peer, first: &Peer, live: Crawl) -> Result<()> {
     let read = sender.service.dispatch_status(SITE, NAME).await?.unwrap();
     assert_eq!(read, live);
-    let mut copy = serde_json::to_value(read)?;
-    copy["revision"] = (copy["revision"].as_u64().unwrap() + 100).into();
-    copy["end"] = serde_json::to_value(end())?;
+    let ranks = sender.service.keep.dispatch_holders(SITE);
+    let mut copy = here(sender)
+        .await?
+        .unwrap_or_else(|| sender.service.new_dispatch(want()));
+    copy.checkpoint.clock += 1;
+    let mut copy = sender.service.commit_dispatch(&copy, &ranks, &[]).await?;
+    copy.checkpoint.clock += 1;
+    let copy = sender.service.commit_dispatch(&copy, &ranks, &[]).await?;
     let file = sender.dir.path().join("copy.json");
     fs::write(&file, serde_json::to_vec(&copy)?)?;
     let result = sender
@@ -351,7 +368,10 @@ async fn a_board_peer_that_never_ranked_cannot_overwrite_a_live_crawl() -> Resul
         a.service.keep.dispatch_holders(SITE),
         [a.id(), b.id(), c.id()]
     );
-    let live = a.service.save_dispatch(&Crawl::new(want())).await?;
+    let live = a
+        .service
+        .save_dispatch(&a.service.new_dispatch(want()))
+        .await?;
     reject_overwrite(&sender, &a, live).await
 }
 
@@ -363,7 +383,10 @@ async fn a_displaced_dispatcher_can_hand_back_only_once() -> Result<()> {
     for peer in [&a, &b, &c, &old] {
         peer.service.keep.refresh(offers(&[old.id()]));
     }
-    let mut live = old.service.save_dispatch(&Crawl::new(want())).await?;
+    let mut live = old
+        .service
+        .save_dispatch(&old.service.new_dispatch(want()))
+        .await?;
     live.checkpoint = progress();
     board[3].cpu_millicores = 0;
     for peer in [&a, &b, &c, &old] {
@@ -377,4 +400,114 @@ async fn a_displaced_dispatcher_can_hand_back_only_once() -> Result<()> {
     let advanced = a.service.save_dispatch(&handed).await?;
     reject_overwrite(&old, &a, advanced.clone()).await?;
     reject_overwrite(&old, &b, advanced).await
+}
+
+#[tokio::test]
+async fn a_returning_third_dispatcher_cannot_relay_a_displaced_writers_fork() -> Result<()> {
+    displaced_fork(false).await
+}
+
+#[tokio::test]
+async fn repair_prefers_the_current_writer_after_a_partition() -> Result<()> {
+    displaced_fork(true).await
+}
+
+async fn displaced_fork(partition: bool) -> Result<()> {
+    let (net, lookup, [a, b, c]) = ranked().await?;
+    let old = Peer::new(&net, &lookup).await;
+    let mut board = offers(&[a.id(), b.id(), c.id(), old.id()]);
+    board[3].cpu_millicores = 0;
+    for peer in [&a, &b, &old] {
+        peer.service.keep.refresh(offers(&[old.id()]));
+    }
+    c.router.shutdown().await?;
+    let mut live = old
+        .service
+        .save_dispatch(&old.service.new_dispatch(want()))
+        .await?;
+    live.checkpoint = progress();
+    for peer in [&a, &b, &old] {
+        peer.service.keep.refresh(board.clone());
+    }
+    let ranks = old.service.keep.dispatch_holders(SITE);
+    assert_eq!(ranks, [a.id(), b.id(), c.id()]);
+    let mut fork = old.service.commit_dispatch(&live, &ranks, &ranks).await?;
+    let mut handed = here(&a).await?.unwrap();
+    handed.checkpoint.clock = 4;
+    let advanced = a.service.save_dispatch(&handed).await?;
+    assert_eq!(here(&b).await?.as_ref(), Some(&advanced));
+    for clock in [90, 91] {
+        fork.checkpoint.clock = clock;
+        fork = old.service.commit_dispatch(&fork, &ranks, &[]).await?;
+    }
+    let c = with_board(c, &[old.id()], &net, &lookup).await?;
+    c.service.keep.refresh(board);
+    let file = old.dir.path().join("fork.json");
+    fs::write(&file, serde_json::to_vec(&fork)?)?;
+    for peer in [&a, &b] {
+        peer.service
+            .requests
+            .other_version
+            .store(partition, Ordering::Relaxed);
+    }
+    let result = old.service.pass_dispatch(SITE, &file, &[c.id()]).await;
+    assert_eq!(result.is_ok(), partition);
+    assert_eq!(
+        here(&c).await?.as_ref(),
+        Some(if partition { &fork } else { &advanced })
+    );
+    for peer in [&a, &b] {
+        peer.service
+            .requests
+            .other_version
+            .store(false, Ordering::Relaxed);
+    }
+    assert_eq!(
+        c.service.dispatch_status(SITE, NAME).await?.as_ref(),
+        Some(&advanced)
+    );
+    assert!(
+        c.service
+            .pass_dispatch(SITE, &file, &[a.id()])
+            .await
+            .is_err()
+    );
+    for peer in [&c, &a, &b] {
+        peer.service.repair_dispatch(SITE, NAME).await?;
+    }
+    for peer in [&a, &b, &c] {
+        assert_eq!(here(peer).await?.as_ref(), Some(&advanced));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_changed_checkpoint_is_invalid_on_disk_and_on_both_transfers() -> Result<()> {
+    let (_, _, [a, b, c]) = ranked().await?;
+    let mut state = a
+        .service
+        .save_dispatch(&a.service.new_dispatch(want()))
+        .await?;
+    let file = b
+        .dir
+        .path()
+        .join("dispatch")
+        .read_dir()?
+        .next()
+        .unwrap()?
+        .path();
+    state.checkpoint.clock += 1;
+    fs::write(&file, serde_json::to_vec(&state)?)?;
+    assert!(here(&b).await.is_err());
+    assert!(
+        b.service
+            .pass_dispatch(SITE, &file, &[c.id()])
+            .await
+            .is_err()
+    );
+    assert_eq!(here(&c).await?, None);
+    let (found, answered, copies, _) = c.service.dispatch_coverage(SITE, NAME).await?;
+    assert_eq!(found, here(&a).await?);
+    assert_eq!((answered, copies), (2, 1));
+    Ok(())
 }

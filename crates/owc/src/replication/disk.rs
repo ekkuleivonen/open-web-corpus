@@ -140,8 +140,9 @@ pub(super) fn inventory(dir: &Path) -> Result<BTreeSet<Segment>> {
     Ok(segments)
 }
 
-pub(super) fn stored(dir: &Path) -> Result<u64> {
-    let mut total = owc_store::index_input_bytes(dir)? + super::dispatch::inventory(dir, true)?.0;
+pub(super) fn stored(dir: &Path, network: [u8; 32]) -> Result<u64> {
+    let mut total =
+        owc_store::index_input_bytes(dir)? + super::dispatch::inventory(dir, true, network)?.0;
     let archive = dir.join("archive");
     if archive.try_exists()? {
         for file in fs::read_dir(archive)? {

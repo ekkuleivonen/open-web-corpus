@@ -1,6 +1,6 @@
 use super::{Crawl, Replication};
 use crate::replication::{Hash, Reservation, disk, protocol::blocking};
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use std::{
     fs::{self, File},
     io::{BufReader, BufWriter},
@@ -18,12 +18,19 @@ pub(super) struct Staged {
     size: u64,
 }
 
-pub(super) fn decode(file: File) -> Result<Crawl> {
+pub(super) fn decode(file: File, network: [u8; 32]) -> Result<Crawl> {
     ensure!(
         file.metadata()?.len() <= MAX_SNAPSHOT,
         "dispatch checkpoint too large"
     );
-    Ok(serde_json::from_reader(BufReader::new(file))?)
+    let state: Crawl = serde_json::from_reader(BufReader::new(file))?;
+    ensure!(state.revision > 0);
+    let signature = state
+        .signature
+        .as_ref()
+        .context("unsigned dispatch checkpoint")?;
+    state.author.verify(&state.message(network)?, signature)?;
+    Ok(state)
 }
 
 #[derive(Default)]
@@ -59,12 +66,11 @@ pub(super) fn path(dir: &Path, site: &str, name: &str) -> PathBuf {
     dir.join("dispatch").join(filename(site, name))
 }
 
-fn read(file: &Path) -> Result<Crawl> {
-    let state = decode(File::open(file)?)?;
+fn read(file: &Path, network: [u8; 32]) -> Result<Crawl> {
+    let state = decode(File::open(file)?, network)?;
     let site = state.validate()?;
     ensure!(
-        state.revision > 0
-            && file.file_name().unwrap() == filename(&site, &state.want.name).as_str(),
+        file.file_name().unwrap() == filename(&site, &state.want.name).as_str(),
         "wrong dispatch file"
     );
     Ok(state)
@@ -73,6 +79,7 @@ fn read(file: &Path) -> Result<Crawl> {
 pub(in crate::replication) fn inventory(
     dir: &Path,
     recover: bool,
+    network: [u8; 32],
 ) -> Result<(u64, Vec<(String, String)>)> {
     let mut total = 0;
     let mut keys = Vec::new();
@@ -86,7 +93,7 @@ pub(in crate::replication) fn inventory(
                     fs::remove_file(file)?;
                 }
             } else if file.extension().is_some_and(|ext| ext == "json") {
-                let state = read(&file)?;
+                let state = read(&file, network)?;
                 total += entry.metadata()?.len();
                 keys.push((state.want.site()?, state.want.name));
             }
@@ -110,9 +117,10 @@ impl Replication {
         name: &str,
     ) -> Result<Option<Crawl>> {
         let file = path(&self.dir, site, name);
+        let network = self.fleets.own.binding.network_id;
         blocking(move || {
             if file.try_exists()? {
-                read(&file).map(Some)
+                read(&file, network).map(Some)
             } else {
                 Ok(None)
             }
@@ -122,7 +130,8 @@ impl Replication {
 
     pub(in crate::replication) async fn dispatch_keys(&self) -> Result<Vec<(String, String)>> {
         let dir = self.dir.clone();
-        Ok(blocking(move || inventory(&dir, false)).await??.1)
+        let network = self.fleets.own.binding.network_id;
+        Ok(blocking(move || inventory(&dir, false, network)).await??.1)
     }
 
     pub(super) async fn stage_dispatch(&self, size: u64) -> Result<Staged> {
@@ -172,8 +181,7 @@ impl Replication {
             self.pass_dispatch(&site, staged.file.path(), downstream)
                 .await?;
         }
-        self.publish_dispatch(&state, guard, ranks, None, staged)
-            .await?;
+        self.publish_dispatch(&state, guard, ranks, staged).await?;
         Ok(state)
     }
 
@@ -182,7 +190,6 @@ impl Replication {
         state: &Crawl,
         guard: OwnedMutexGuard<()>,
         ranks: &[iroh::EndpointId],
-        former: Option<iroh::EndpointId>,
         staged: Staged,
     ) -> Result<()> {
         let site = state.want.site()?;
@@ -192,6 +199,8 @@ impl Replication {
             space,
             size,
         } = staged;
+        let former = (state.author != self.endpoint.id() && !ranks.contains(&state.author))
+            .then_some(state.author);
         let view = self.keep.dispatch_view();
         let ranks = ranks.to_vec();
         let crawl = key(&site, &state.want.name);

@@ -60,7 +60,7 @@ pub(super) enum Request {
 
 #[derive(Serialize, Deserialize)]
 pub(super) enum Reply {
-    DispatchHead(u64, super::Hash),
+    DispatchHead(EndpointId, u64, super::Hash),
     Saved,
     Available(Vec<String>),
     Answering(super::sql::Progress),
