@@ -1,6 +1,6 @@
 # Your first query
 
-Start a network on Linux or macOS, collect a few pages and query them. If someone has already invited you, see [how to join](running-a-peer.md#invite-another-person). **Members share captures automatically.** The [dispatcher](glossary.md) hands out addresses and fetchers send captures to the site’s archive holders. Index holders build the tables. On your own, your peer does all four jobs. With more peers, OWC [ranks them separately](running-a-peer.md#read-the-board) using the storage, CPU and memory they offer. You can [ask from any peer](running-a-peer.md#ask-from-any-peer). [Check what you’ll share](running-a-peer.md#invite-another-computer) first.
+Start a network on Linux or macOS, collect a few pages and query them. If someone has already invited you, see [how to join](running-a-peer.md#invite-another-person). **Members share captures automatically.** The [dispatcher](glossary.md) hands out addresses and fetchers send captures to the site’s archivers. Indexers build the tables. On your own, your peer does all four jobs. With more peers, OWC [ranks them separately](running-a-peer.md#read-the-board) using the storage, CPU and memory they offer. You can [ask from any peer](running-a-peer.md#ask-from-any-peer). [Check what you’ll share](running-a-peer.md#invite-another-computer) first.
 
 ## Build owc
 
@@ -40,7 +40,7 @@ Choose a site you have permission to crawl. The crawler does not check `robots.t
 owc --data "$owc_data" crawl 'https://example.com/*' --limit 3
 ```
 
-The command prints requests and a final summary. The summary counts confirmed captures, not backups. Check the coverage below each SQL answer to see how many archived captures are ready. The limit is a target. A crawl can run out of matching links sooner. During a network split two dispatchers can go over the limit. [Check the saved want](running-a-peer.md#find-a-saved-want) to see by how much and which holders answered. Quote patterns so the shell does not expand `*`. To use your own site, replace the pattern with its public HTTP or HTTPS address. Localhost and private network addresses are refused.
+The command prints requests and a final summary. The summary counts confirmed captures, not backups. Check the coverage below each SQL answer to see how many archived captures are ready. The limit is a target. A crawl can run out of matching links sooner. During a network split two dispatchers can go over the limit. [Check the saved crawl](running-a-peer.md#find-a-saved-crawl) to see by how much and which holders answered. Quote patterns so the shell does not expand `*`. To use your own site, replace the pattern with its public HTTP or HTTPS address. Localhost and private network addresses are refused.
 
 OWC lets you query text, not browser screenshots. OWC also [archives complete responses](running-a-peer.md#read-a-saved-response-offline), including binary files. OWC does not execute page JavaScript or get past bot challenges. A request can therefore succeed without producing the page you expected. Inspect captures rather than treating a small result as evidence that a site has little content.
 

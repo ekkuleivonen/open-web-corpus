@@ -2,25 +2,25 @@
 
 Use `owc sql` or the desktop app for read-only questions. The selected peer [asks the network](running-a-peer.md#ask-from-any-peer). [Try a first query](getting-started.md).
 
-Every `site` column, including `captures.site`, gives the root site name. Even when [holders split a site](running-a-peer.md#how-holders-keep-a-site), use `example.com` in SQL, never a piece key such as `example.com/1`.
+Every `site` column, including `captures.site`, gives the root site name. Even when [holders split a site](running-a-peer.md#how-holders-keep-a-site), use `example.com` in SQL, never a segment key such as `example.com/1`.
 
 ## Coverage and remote work
 
-`SHOW TABLES`, `DESCRIBE` and other questions that read no collection data run locally. To ask one Index holder per piece, limit every input to named sites, directly or through a join on `capture_id`. Examples include `WHERE c.site IN ('example.org', 'example.com')` and equality on `host` or `url`. For each piece of each named site the asker tries one holder at a time in Index ranking order until one answers. A holder with none of the piece’s files cannot answer.
+`SHOW TABLES`, `DESCRIBE` and other questions that read no collection data run locally. To ask one indexer per segment, limit every input to named sites, directly or through a join on `capture_id`. Examples include `WHERE c.site IN ('example.org', 'example.com')` and equality on `host` or `url`. For each segment of each named site the asker tries one holder at a time in Index ranking order until one answers. A holder with none of the segment’s files cannot answer.
 
-Otherwise the asking peer checks which peers with positive Index weight on its board are available. This applies to partial site names, unrestricted inputs and subqueries it cannot narrow to named sites. Only the first peer in each piece’s Index ranking among those answering counts that piece.
+Otherwise the asking peer checks which peers with positive Index weight on its board are available. This applies to partial site names, unrestricted inputs and subqueries it cannot narrow to named sites. Only the first peer in each segment’s Index ranking among those answering counts that segment.
 
 A stopped peer can still appear on the board until its report expires. Check the peer count and the coverage of archived captures. Neither proves every site was present.
 
 If the board names no holder or no holder answers, the question fails. The asking peer reads its own captures only in ranking order, even on a network of one.
 
-**Coverage: 1,089 of 1,100 archived captures. 11 awaiting indexing.** means the answering peers have rows ready for 1,089 of the captures they counted. This is not a count of result rows. Joins, filters, aggregation and `LIMIT` don’t change it. Zero matches don’t rule out matches in the other 11. Each answering peer checks its tables against its local signed inputs, including the [capture fingerprint](glossary.md). A capture not yet received by that index holder is missing from both counts. Check [crawl status](running-a-peer.md#find-a-saved-want) for separate Archive and Index replies. A damaged index is an error.
+**Coverage: 1,089 of 1,100 archived captures. 11 awaiting indexing.** means the answering peers have rows ready for 1,089 of the captures they counted. This is not a count of result rows. Joins, filters, aggregation and `LIMIT` don’t change it. Zero matches don’t rule out matches in the other 11. Each answering peer checks its tables against its local signed inputs, including a check that the capture IDs match. A capture not yet received by that indexer is missing from both counts. Check [crawl status](running-a-peer.md#find-a-saved-crawl) for separate Archive and Index replies. A damaged index is an error.
 
 Use the same read-only SQL over OWC tables and views whether the captures are here or on another peer.
 
 Holders can select columns, filter, join different tables on `capture_id`, count rows and send candidates for `ORDER BY … LIMIT`. For example, a holder can test `d.text LIKE '%silver lighthouse%'` in a join and send only the matching IDs and URLs. These operations have limits: a literal `LIKE` or `ILIKE` pattern can use up to 4,096 bytes on a holder, and an ordered selection up to 16 column keys and 100,000 candidates.
 
-If a holder can’t do an operation, it streams the necessary columns in batches for DataFusion on the requesting peer to finish the question. That can cost much more than the answer: a more complex text condition can transfer whole documents, even those that don’t match. No archive files are downloaded for SQL. [Check who can see your conditions](running-a-peer.md#what-others-learn).
+If a holder can’t do an operation, it streams the necessary columns in batches for DataFusion on the requesting peer to finish the question. That can cost much more than the answer: a more complex text condition can transfer whole documents, even those that don’t match. No archive chunks are downloaded for SQL. [Check who can see your conditions](running-a-peer.md#what-others-learn).
 
 The requester combines captures across holders for joins on URL, `pages`, `hosts`, windows, distinct counts, ordering, offsets and limits. The latest capture of a URL can be on a different holder from an earlier capture. For predictable ordering, include a tie-breaker such as `capture_id`.
 
@@ -38,7 +38,7 @@ The requester and each holder separately limit SQL traffic in both directions co
 
 If a query runs out of memory, temporary space, transfer allowance or time, try a narrower question. **Discard any partial answer after an error.** For errors building or reading parsed rows, [check the saved data](running-a-peer.md#recover-a-damaged-parsed-index). Zero matches describe only the rows covered by this query.
 
-For Rust clients, `Client::sql` returns `QueryStatus` only after the last batch. Discard earlier batches if the call fails. `Holders` reports the replies expected and received, missing sites, ready and archived captures and, for named sites, the answering peer ID by piece key in `holders`. `Local` means the question read no collection data.
+For Rust clients, `Client::sql` returns `QueryStatus` only after the last batch. Discard earlier batches if the call fails. `Holders` reports the replies expected and received, missing sites, ready and archived captures and, for named sites, the answering peer ID by segment key in `holders`. `Local` means the question read no collection data.
 
 ## Reading the tables
 
@@ -56,7 +56,7 @@ hosts ──< pages ──1 captures ──1 documents
                          └──< csv
 ```
 
-- **`captures` has one row per indexed capture**, failed fetches included. Each has a `capture_id`. The `peer` column names the fetcher, not necessarily the holder. [Index holders](running-a-peer.md#how-holders-keep-a-site) keep the same ID and signature and build all tables, including `dom`. An archive-only holder does not serve SQL. Rows can be ready before the archive seals.
+- **`captures` has one row per indexed capture**, failed fetches included. Each has a `capture_id`. The `peer` column names the fetcher, not necessarily the holder. [Indexers](running-a-peer.md#how-holders-keep-a-site) keep the same ID and signature and build all tables, including `dom`. An archiver that does not also index does not serve SQL. Rows can be ready before the archiver seals the chunk.
 - **`pages` is the present.** It has one row per address, pointing at that address's latest unflagged capture.
 - **`documents` holds the whole text of each kept capture**, whatever its format.
 - **`dom`, `links`, `json` and `csv` hold what the parsers made of it.** A capture that no parser reads has only its `documents` row. A failed parse also has only that row, with `parse_error` saying why. A successful parse can produce no rows in a particular table without an error.
@@ -161,7 +161,7 @@ A flagged capture never replaces a page. If the last attempt was flagged, `captu
 
 ### `captures`
 
-One row per fetch. Dispatchers store wants, checkpoints and end notes separately. They are not WARC records or SQL rows. The [WARC archive](running-a-peer.md#read-a-saved-response-offline) keeps the original body of a complete response. The SQL columns below still describe the document after content decoding. A binary response can be in the archive without a `documents` row. Refused, failed and incomplete captures remain visible here even when there is no response body.
+One row per fetch. Dispatchers store crawls, checkpoints and end notes separately. They are not WARC records or SQL rows. The [WARC archive](running-a-peer.md#read-a-saved-response-offline) keeps the original body of a complete response. The SQL columns below still describe the document after content decoding. A binary response can be in the archive without a `documents` row. Refused, failed and incomplete captures remain visible here even when there is no response body.
 
 | Column | Type | Meaning |
 |---|---|---|
