@@ -64,7 +64,6 @@ pub(super) enum Request {
 
 #[derive(Serialize, Deserialize)]
 pub(super) enum Reply {
-    Dispatch(Box<super::dispatch::Crawl>),
     DispatchHead(u64, super::Hash),
     Saved,
     Want(owc_store::SavedWant, Option<owc_store::EndNote>),
@@ -622,6 +621,12 @@ impl Replication {
                 self.receive_capture(peer, &mut rx, &mut tx).await?;
                 return Ok(None);
             }
+            if first == [super::dispatch::SNAPSHOT] {
+                REQUEST_SLOT
+                    .scope(slot, self.serve_snapshot(peer, &mut rx, &mut tx))
+                    .await?;
+                return Ok(None);
+            }
             let mut bytes = first.to_vec();
             bytes.extend(
                 timeout(HANDSHAKE, rx.read_to_end(MAX_METADATA + version.len() - 1)).await??,
@@ -659,8 +664,7 @@ impl Replication {
         if matches!(
             request,
             Request::FleetUpdates(..) | Request::PeerReports(..)
-        ) || matches!(&request, Request::Dispatch(msg) if matches!(**msg, super::dispatch::Message::Copy(_)))
-        {
+        ) {
             self.reached_gate.notify_one();
             drop(self.reply_gate.lock().await);
         }
@@ -672,7 +676,7 @@ impl Replication {
 
     async fn reply(&self, peer: EndpointId, request: Request) -> Result<Reply> {
         Ok(match request {
-            Request::Dispatch(msg) => self.receive_dispatch(peer, *msg).await?,
+            Request::Dispatch(msg) => self.receive_dispatch(*msg).await?,
             Request::Frontier(_) => Reply::Refused,
             Request::Resume(site, missing) => {
                 if self.accept_site(peer, &site, missing).await? {

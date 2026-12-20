@@ -17,13 +17,13 @@ fn want() -> SavedWant {
 
 fn progress() -> Checkpoint {
     Checkpoint {
-        visited: [(want().from, Some([1; 32]))].into(),
+        visited: [(want().from, Some(Hash::from([1; 32])))].into(),
         matched: 1,
         pending: vec![Pending {
             linked: "https://example.com/next".parse().unwrap(),
             jump: true,
             keep: true,
-            follows: Some([1; 32]),
+            follows: Some(Hash::from([1; 32])),
         }],
         clock: 2,
         next_at: 3,
@@ -235,14 +235,70 @@ async fn a_full_first_dispatcher_gives_way_and_an_unranked_sender_cannot_copy() 
     assert_eq!(here(&c).await?, Some(saved.clone()));
     assert_eq!(here(&a).await?, None);
     fs::remove_file(a.dir.path().join("contribution.json"))?;
-    let copy = crate::replication::dispatch::Message::Copy(Box::new(saved));
+    let file = fs::read_dir(b.dir.path().join("dispatch"))?
+        .next()
+        .unwrap()?
+        .path();
     assert!(
         sender
             .service
-            .ask(a.id().into(), Request::Dispatch(Box::new(copy)))
+            .pass_dispatch(SITE, &file, &[a.id()])
             .await
             .is_err()
     );
     assert_eq!(here(&a).await?, None);
+    Ok(())
+}
+
+#[tokio::test]
+async fn ten_thousand_pages_replicate_and_resume_after_restart() -> Result<()> {
+    let (net, lookup, [a, b, c]) = ranked().await?;
+    let order = [a.id(), b.id(), c.id()];
+    let mut state = a
+        .service
+        .save_dispatch(&Crawl::new(SavedWant {
+            limit: 20_000,
+            ..want()
+        }))
+        .await?;
+    for i in 0..10_000 {
+        let url = format!("https://example.com/terms/{i}");
+        let id = Some(Hash::new(&url));
+        state.checkpoint.visited.insert(url, id);
+        if i % 2 == 0 {
+            state.checkpoint.pending.push(Pending {
+                linked: format!("https://example.com/archive/{i}").parse()?,
+                jump: false,
+                keep: true,
+                follows: id,
+            });
+        }
+    }
+    state.checkpoint.matched = 10_000;
+    assert!(serde_json::to_vec(&state)?.len() > 512 << 10);
+    let saved = a.service.save_dispatch(&state).await?;
+    assert!(here(&b).await?.as_ref() == Some(&saved));
+    assert!(here(&c).await?.is_none());
+    b.service.repair_dispatch(SITE, NAME).await?;
+    let a = with_board(a, &order, &net, &lookup).await?;
+    let b = with_board(b, &order, &net, &lookup).await?;
+    let c = with_board(c, &order, &net, &lookup).await?;
+    for peer in [&a, &b, &c] {
+        assert!(here(peer).await?.as_ref() == Some(&saved));
+    }
+    let reader = Peer::new(&net, &lookup).await;
+    reader.service.keep.refresh(offers(&order));
+    let used = reader.service.used();
+    Limits {
+        disk_bytes: Some(used + (512 << 10)),
+        ..Default::default()
+    }
+    .save(reader.dir.path())?;
+    assert!(reader.service.dispatch_status(SITE, NAME).await.is_err());
+    assert_eq!(reader.service.used(), used);
+    fs::remove_file(reader.dir.path().join("contribution.json"))?;
+    assert!(reader.service.dispatch_status(SITE, NAME).await?.as_ref() == Some(&saved));
+    assert_eq!(reader.service.used(), used);
+    assert!(a.service.resume_dispatch(SITE, NAME).await?.as_ref() == Some(&saved));
     Ok(())
 }

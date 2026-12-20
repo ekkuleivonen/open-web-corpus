@@ -1,15 +1,30 @@
 use super::{Crawl, Replication};
-use crate::replication::{
-    Hash, disk,
-    protocol::{MAX_METADATA, blocking},
-};
+use crate::replication::{Hash, Reservation, disk, protocol::blocking};
 use anyhow::{Result, ensure};
 use std::{
     fs::{self, File},
+    io::{BufReader, BufWriter},
     path::{Path, PathBuf},
     sync::{Arc, atomic::Ordering},
 };
+use tempfile::NamedTempFile;
 use tokio::sync::{Mutex, Notify, OwnedMutexGuard};
+
+pub(super) const MAX_SNAPSHOT: u64 = 64 << 20;
+
+pub(super) struct Staged {
+    pub(super) file: NamedTempFile,
+    space: Reservation,
+    size: u64,
+}
+
+pub(super) fn decode(file: File) -> Result<Crawl> {
+    ensure!(
+        file.metadata()?.len() <= MAX_SNAPSHOT,
+        "dispatch checkpoint too large"
+    );
+    Ok(serde_json::from_reader(BufReader::new(file))?)
+}
 
 #[derive(Default)]
 pub(in crate::replication) struct Store {
@@ -26,12 +41,12 @@ fn filename(site: &str, name: &str) -> String {
     format!("{}.v1.json", key(site, name))
 }
 
-fn path(dir: &Path, site: &str, name: &str) -> PathBuf {
+pub(super) fn path(dir: &Path, site: &str, name: &str) -> PathBuf {
     dir.join("dispatch").join(filename(site, name))
 }
 
 fn read(file: &Path) -> Result<Crawl> {
-    let state: Crawl = serde_json::from_slice(&fs::read(file)?)?;
+    let state = decode(File::open(file)?)?;
     let site = state.validate()?;
     ensure!(
         state.revision > 0
@@ -96,28 +111,71 @@ impl Replication {
         Ok(blocking(move || inventory(&dir, false)).await??.1)
     }
 
+    pub(super) async fn stage_dispatch(&self, size: u64) -> Result<Staged> {
+        ensure!(
+            (1..=MAX_SNAPSHOT).contains(&size),
+            "invalid dispatch checkpoint size"
+        );
+        let space = self.reserve(size)?;
+        ensure!(space.fits_capture(&self.settings));
+        let dir = self.dir.join("dispatch");
+        blocking(move || {
+            disk::make_dir(&dir)?;
+            Ok(Staged {
+                file: NamedTempFile::new_in(dir)?,
+                space,
+                size,
+            })
+        })
+        .await?
+    }
+
     pub(super) async fn store_dispatch(
+        &self,
+        state: Crawl,
+        guard: OwnedMutexGuard<()>,
+        ranks: &[iroh::EndpointId],
+        downstream: &[iroh::EndpointId],
+    ) -> Result<Crawl> {
+        let site = state.validate()?;
+        let (snapshot, size) = blocking(move || {
+            let size = state.footprint()?.0;
+            anyhow::Ok((state, size))
+        })
+        .await??;
+        let staged = self.stage_dispatch(size).await?;
+        let (state, staged) = blocking(move || {
+            let mut writer = BufWriter::new(staged.file.as_file());
+            serde_json::to_writer(&mut writer, &snapshot)?;
+            writer
+                .into_inner()
+                .map_err(|e| e.into_error())?
+                .sync_all()?;
+            anyhow::Ok((snapshot, staged))
+        })
+        .await??;
+        if !downstream.is_empty() {
+            self.pass_dispatch(&site, staged.file.path(), downstream)
+                .await?;
+        }
+        self.publish_dispatch(&state, guard, ranks, staged).await?;
+        Ok(state)
+    }
+
+    pub(super) async fn publish_dispatch(
         &self,
         state: &Crawl,
         guard: OwnedMutexGuard<()>,
         ranks: &[iroh::EndpointId],
-        downstream: &[iroh::EndpointId],
+        staged: Staged,
     ) -> Result<()> {
-        let site = state.validate()?;
+        let site = state.want.site()?;
         let file = path(&self.dir, &site, &state.want.name);
-        let bytes = serde_json::to_vec(state)?;
-        ensure!(
-            bytes.len() + 128 <= MAX_METADATA,
-            "dispatch checkpoint too large"
-        );
-        let size = bytes.len() as u64;
-        let space = self.reserve(size)?;
-        ensure!(space.fits_capture(&self.settings));
-        let dir = self.dir.join("dispatch");
-        let staged = blocking(move || disk::stage(&dir, &bytes)).await??;
-        if !downstream.is_empty() {
-            self.pass_dispatch(state, downstream).await?;
-        }
+        let Staged {
+            file: staged,
+            space,
+            size,
+        } = staged;
         ensure!(
             self.keep.dispatch_holders(&site) == ranks,
             "dispatcher ranking changed"

@@ -1,4 +1,5 @@
 mod store;
+mod transfer;
 use super::{Hash, Replication, Reply, Request};
 use anyhow::{Context, Result, bail, ensure};
 use iroh::EndpointId;
@@ -6,6 +7,7 @@ use owc_store::{EndNote, SavedWant};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, time::Duration};
 pub(super) use store::{Store, inventory};
+pub(super) use transfer::SNAPSHOT;
 use url::Url;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -13,12 +15,12 @@ pub(super) struct Pending {
     pub linked: Url,
     pub jump: bool,
     pub keep: bool,
-    pub follows: Option<[u8; 32]>,
+    pub follows: Option<Hash>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub(super) struct Checkpoint {
-    pub visited: BTreeMap<String, Option<[u8; 32]>>,
+    pub visited: BTreeMap<String, Option<Hash>>,
     pub matched: u64,
     pub pending: Vec<Pending>,
     pub clock: i64,
@@ -61,16 +63,18 @@ impl Crawl {
         }
         Ok(site)
     }
-    fn digest(&self) -> Result<Hash> {
-        Ok(Hash::new(serde_json::to_vec(self)?))
+    fn footprint(&self) -> Result<(u64, Hash)> {
+        let mut hash = blake3::Hasher::new();
+        let mut writer = std::io::BufWriter::new(&mut hash);
+        serde_json::to_writer(&mut writer, self)?;
+        writer.into_inner().map_err(|e| e.into_error())?;
+        Ok((hash.count(), hash.finalize().into()))
     }
 }
 
 #[derive(Serialize, Deserialize)]
 pub(super) enum Message {
     Start(SavedWant),
-    Copy(Box<Crawl>),
-    Read(String, String),
     Head(String, String),
     Available(String, u64),
 }
@@ -81,43 +85,11 @@ impl Replication {
             .await
     }
 
-    pub(super) async fn receive_dispatch(
-        &self,
-        peer: EndpointId,
-        message: Message,
-    ) -> Result<Reply> {
+    pub(super) async fn receive_dispatch(&self, message: Message) -> Result<Reply> {
         self.settings.read()?;
         match message {
             Message::Start(want) => {
                 self.save_dispatch(&Crawl::new(want)).await?;
-                Ok(Reply::Saved)
-            }
-            Message::Copy(state) => {
-                let site = state.validate()?;
-                let name = &state.want.name;
-                let ranks = self.keep.dispatch_holders(&site);
-                ensure!(
-                    ranks.contains(&peer)
-                        && ranks.contains(&self.endpoint.id())
-                        && state.revision > 0
-                );
-                let lock = self.dispatch_lock(&site, name).await;
-                if let Some(old) = self.local_dispatch(&site, name).await? {
-                    if old == *state {
-                        return Ok(Reply::Saved);
-                    }
-                    if old.want != state.want || old.end.is_some() || old.revision >= state.revision
-                    {
-                        return Ok(Reply::Stale);
-                    }
-                }
-                self.store_dispatch(&state, lock, &ranks, &[]).await?;
-                self.dispatch
-                    .dirty
-                    .lock()
-                    .unwrap()
-                    .insert((site, name.clone()));
-                self.dispatch.changed.notify_one();
                 Ok(Reply::Saved)
             }
             Message::Available(site, bytes) => {
@@ -136,36 +108,40 @@ impl Replication {
                         .contains(&self.endpoint.id())
                 );
                 Ok(match self.local_dispatch(&site, &name).await? {
-                    Some(state) => Reply::DispatchHead(state.revision, state.digest()?),
-                    None => Reply::Missing,
-                })
-            }
-            Message::Read(site, name) => {
-                ensure!(
-                    self.keep
-                        .dispatch_holders(&site)
-                        .contains(&self.endpoint.id())
-                );
-                Ok(match self.local_dispatch(&site, &name).await? {
-                    Some(state) => Reply::Dispatch(Box::new(state)),
+                    Some(state) => Reply::DispatchHead(state.revision, state.footprint()?.1),
                     None => Reply::Missing,
                 })
             }
         }
     }
 
-    async fn pass_dispatch(&self, state: &Crawl, ranks: &[EndpointId]) -> Result<()> {
-        for &id in ranks {
-            match self
-                .dispatch_request(id, Message::Copy(Box::new(state.clone())))
-                .await
-            {
-                Ok(Reply::Saved) => return Ok(()),
-                Ok(Reply::Stale) => bail!("dispatcher has a different checkpoint"),
-                _ => (),
+    async fn accept_dispatch(
+        &self,
+        peer: EndpointId,
+        state: Crawl,
+        staged: store::Staged,
+    ) -> Result<Reply> {
+        let site = state.validate()?;
+        let name = &state.want.name;
+        let ranks = self.keep.dispatch_holders(&site);
+        ensure!(ranks.contains(&peer) && ranks.contains(&self.endpoint.id()) && state.revision > 0);
+        let lock = self.dispatch_lock(&site, name).await;
+        if let Some(old) = self.local_dispatch(&site, name).await? {
+            if old == state {
+                return Ok(Reply::Saved);
+            }
+            if old.want != state.want || old.end.is_some() || old.revision >= state.revision {
+                return Ok(Reply::Stale);
             }
         }
-        bail!("no downstream dispatcher confirmed saving the checkpoint")
+        self.publish_dispatch(&state, lock, &ranks, staged).await?;
+        self.dispatch
+            .dirty
+            .lock()
+            .unwrap()
+            .insert((site, name.clone()));
+        self.dispatch.changed.notify_one();
+        Ok(Reply::Saved)
     }
 
     async fn dispatch_role(&self, site: &str, state: &Crawl) -> Result<(Vec<EndpointId>, usize)> {
@@ -179,7 +155,7 @@ impl Replication {
                 !matches!(
                     self.dispatch_request(
                         id,
-                        Message::Available(site.into(), serde_json::to_vec(state)?.len() as u64)
+                        Message::Available(site.into(), state.footprint()?.0)
                     )
                     .await,
                     Ok(Reply::Ready)
@@ -196,12 +172,12 @@ impl Replication {
         let (ranks, rank) = self.dispatch_role(&site, state).await?;
         let downstream = &ranks[rank + 1..];
         let lock = self.dispatch_lock(&site, name).await;
-        let mut next = state.clone();
         if let Some(old) = self.local_dispatch(&site, name).await? {
             ensure!(old.want == state.want, "want name already taken");
             if state.revision == 0 || old == *state {
                 if !downstream.is_empty() {
-                    self.pass_dispatch(&old, downstream).await?;
+                    self.pass_dispatch(&site, &store::path(&self.dir, &site, name), downstream)
+                        .await?;
                 }
                 return Ok(old);
             }
@@ -212,12 +188,12 @@ impl Replication {
         } else {
             ensure!(state.revision == 0, "missing want");
         }
+        let mut next = state.clone();
         next.revision = state
             .revision
             .checked_add(1)
             .context("checkpoint overflow")?;
-        self.store_dispatch(&next, lock, &ranks, downstream).await?;
-        Ok(next)
+        self.store_dispatch(next, lock, &ranks, downstream).await
     }
 
     #[cfg_attr(not(test), expect(dead_code))]
@@ -247,17 +223,10 @@ impl Replication {
         if id == self.endpoint.id() {
             return self.local_dispatch(site, name).await;
         }
-        match self
-            .dispatch_request(id, Message::Read(site.into(), name.into()))
+        Ok(self
+            .read_snapshot(id, site, name)
             .await?
-        {
-            Reply::Dispatch(state) => {
-                ensure!(state.validate()? == site && state.want.name == name && state.revision > 0);
-                Ok(Some(*state))
-            }
-            Reply::Missing => Ok(None),
-            _ => bail!("dispatcher refused the read"),
-        }
+            .map(|(state, _)| state))
     }
 
     pub(super) async fn dispatch_status(&self, site: &str, name: &str) -> Result<Option<Crawl>> {
@@ -287,7 +256,7 @@ impl Replication {
 
     #[cfg_attr(not(test), expect(dead_code))]
     pub(super) async fn resume_dispatch(&self, site: &str, name: &str) -> Result<Option<Crawl>> {
-        let Some(state) = self.dispatch_status(site, name).await? else {
+        let Some(mut state) = self.dispatch_status(site, name).await? else {
             return Ok(None);
         };
         let (ranks, _) = self.dispatch_role(site, &state).await?;
@@ -297,7 +266,7 @@ impl Replication {
             ensure!(old.is_none_or(|old| old.revision < state.revision
                 && old.want == state.want
                 && old.end.is_none()));
-            self.store_dispatch(&state, guard, &ranks, &[]).await?;
+            state = self.store_dispatch(state, guard, &ranks, &[]).await?;
         }
         Ok(state.end.is_none().then_some(state))
     }
@@ -309,7 +278,7 @@ impl Replication {
         let Some(state) = self.local_dispatch(site, name).await? else {
             return Ok(());
         };
-        let digest = state.digest()?;
+        let digest = state.footprint()?.1;
         let Some(rank) = ranks.iter().position(|id| *id == own) else {
             for &id in &ranks {
                 let copy = self
@@ -338,19 +307,21 @@ impl Replication {
                 {
                     Ok(Reply::DispatchHead(revision, hash)) if revision >= state.revision => {
                         if revision > state.revision {
-                            let newer = self
-                                .fetch_dispatch(id, site, name)
+                            let (newer, staged) = self
+                                .read_snapshot(id, site, name)
                                 .await?
                                 .context("missing dispatcher copy")?;
-                            self.receive_dispatch(id, Message::Copy(Box::new(newer)))
-                                .await?;
+                            self.accept_dispatch(id, newer, staged).await?;
                         } else {
                             ensure!(digest == hash, "conflicting dispatcher checkpoints");
                         }
                         break;
                     }
                     Ok(Reply::Missing | Reply::DispatchHead(..))
-                        if self.pass_dispatch(&state, &[id]).await.is_ok() =>
+                        if self
+                            .pass_dispatch(site, &store::path(&self.dir, site, name), &[id])
+                            .await
+                            .is_ok() =>
                     {
                         break;
                     }
