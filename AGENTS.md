@@ -37,4 +37,4 @@ For anything built on the [ranking design](docs/design/ranking.md):
 
 - Follow the three [principles](docs/principles.md). They come before everything else, and when something is open or can fail, try them first.
 - Code that already departs from this is [listed in the design](docs/design/ranking.md#where-the-program-does-not-follow-the-ranking-yet) as a fault. Don’t copy it and don’t add to it.
-- Once the ranking branch has landed, most work is on the board and the ranking. Anything else is the exception, so say why before starting.
+- Most work is on the board and the ranking. Anything else is the exception, so say why before starting.
