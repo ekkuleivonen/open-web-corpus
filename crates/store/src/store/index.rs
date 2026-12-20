@@ -1,5 +1,5 @@
 use super::*;
-use crate::{ArchiveFile, ReadView, writer};
+use crate::{ArchiveChunk, ReadView, writer};
 
 fn remove(path: &Path) -> io::Result<()> {
     if path.try_exists()? {
@@ -19,7 +19,7 @@ pub(super) fn finish(root: &Path) -> io::Result<()> {
     let hash = blake3::Hash::from_bytes(file.hash);
     let dir = root
         .join("parts")
-        .join(Part::whole_site(&site).dir())
+        .join(Segment::from_key(&site).dir())
         .join("indexed");
     make_dirs(&dir)?;
     let tmp = dir.join("pending");
@@ -27,7 +27,7 @@ pub(super) fn finish(root: &Path) -> io::Result<()> {
     fs::rename(tmp, dir.join(hash.to_hex().as_str()))?;
     sync_dir(&dir)?;
     remove(&writer::sealed(root, file.id, hash))?;
-    remove(&writer::piece_dir(root, &site).join(format!("{}-{hash}", file.id)))?;
+    remove(&writer::segment_dir(root, &site).join(format!("{}-{hash}", file.id)))?;
     remove(&writer::manifest(root, file.id))?;
     remove(&writer::written(root, file.id))?;
     remove(&writer::takeover(root, file.id))?;
@@ -42,14 +42,14 @@ impl Store {
     }
 
     pub fn indexed(&self, site: &str) -> bool {
-        self.part_dir(&Part::whole_site(site))
+        self.segment_dir(&Segment::from_key(site))
             .join(format!("parsed-v{}", owc_parse::PARSER_VERSION))
             .is_file()
     }
 
-    pub fn known_inputs(&self, site: &str) -> io::Result<Vec<ArchiveFile>> {
-        let mut files = self.sealed_archives(site)?;
-        let dir = self.part_dir(&Part::whole_site(site)).join("indexed");
+    pub fn known_inputs(&self, site: &str) -> io::Result<Vec<ArchiveChunk>> {
+        let mut files = self.sealed_chunks(site)?;
+        let dir = self.segment_dir(&Segment::from_key(site)).join("indexed");
         if dir.try_exists()? {
             let mut known: HashSet<_> = files.iter().map(|f| f.hash).collect();
             for entry in fs::read_dir(dir)? {
@@ -63,7 +63,7 @@ impl Store {
                     return Err(corrupt("invalid indexed file hash".into()));
                 }
                 if known.insert(file.hash) {
-                    files.push(ArchiveFile {
+                    files.push(ArchiveChunk {
                         id: file.id,
                         end: file.end,
                         hash: file.hash,
@@ -75,20 +75,20 @@ impl Store {
     }
 
     pub fn transient(&self, site: &str) -> bool {
-        self.part_dir(&Part::whole_site(site))
+        self.segment_dir(&Segment::from_key(site))
             .join("transient")
             .is_file()
     }
 
     pub fn select_storage(&mut self, site: &str, archive: bool) -> io::Result<()> {
         self.require_captures(site)?;
-        let dir = self.part_dir(&Part::whole_site(site));
+        let dir = self.segment_dir(&Segment::from_key(site));
         let marker = dir.join("transient");
         if archive {
             remove(&marker)?;
         } else if !marker.try_exists()?
-            && self.open_archive(site).is_none()
-            && self.sealed_archives(site)?.is_empty()
+            && self.open_chunk(site).is_none()
+            && self.sealed_chunks(site)?.is_empty()
         {
             make_dirs(&dir)?;
             File::create(marker)?.sync_all()?;
@@ -97,36 +97,36 @@ impl Store {
         Ok(())
     }
 
-    pub fn retain_index(&mut self, site: &str, confirmed: &[ArchiveFile]) -> io::Result<()> {
+    pub fn retain_index(&mut self, site: &str, confirmed: &[ArchiveChunk]) -> io::Result<()> {
         if self.transient(site)
-            || self.open_archive(site).is_some()
-            || self.sealed_archives(site)? != confirmed
+            || self.open_chunk(site).is_some()
+            || self.sealed_chunks(site)? != confirmed
             || self.historical_metadata(site)?
         {
             return Ok(());
         }
         let readers = self.publications.clone();
         let mut work = || {
-            let part = Part::whole_site(site);
-            let dir = self.part_dir(&part);
-            let (view, read) = ReadView::open(&self.dir, part.clone(), None)?;
+            let segment = Segment::from_key(site);
+            let dir = self.segment_dir(&segment);
+            let (view, read) = ReadView::open(&self.dir, segment.clone(), None)?;
             if view.ready != view.committed {
                 return Ok(());
             }
             read.check()?;
-            self.finish_index(&part)?;
-            for archive in archives_in(&dir)? {
+            self.finish_index(&segment)?;
+            for archive in index_chunks_in(&dir)? {
                 if archive.length.is_some() {
                     return Ok(());
                 }
-                let mut records = Records::open(&part, &archive, Bodies::All)?;
+                let mut records = Records::open(&segment, &archive, Bodies::All)?;
                 let tmp = dir.join("input.tmp");
                 let mut output = File::create(&tmp)?;
                 while let Some(row) = records.read()? {
                     let mut meta =
                         crate::archive::Metadata::signed(row.record.encode(), row.signature);
                     meta.sequence = row.sequence;
-                    meta.part = part.to_string();
+                    meta.segment = segment.to_string();
                     meta.write_rows(
                         &mut output,
                         &crate::archive::compress(row.document.as_deref())?,
@@ -149,17 +149,17 @@ impl Store {
     pub fn drop_inputs(
         &mut self,
         site: &str,
-        confirmed: impl Fn(&ArchiveFile) -> bool,
+        confirmed: impl Fn(&ArchiveChunk) -> bool,
     ) -> io::Result<u64> {
         if self.broken || !self.transient(site) || !self.indexed(site) {
             return Ok(0);
         }
-        let files = self.sealed_archives(site)?;
+        let files = self.sealed_chunks(site)?;
         if files.is_empty() {
             return Ok(0);
         }
-        let (view, read) = ReadView::open(&self.dir, Part::whole_site(site), None)?;
-        let dir = self.part_dir(&view.part);
+        let (view, read) = ReadView::open(&self.dir, Segment::from_key(site), None)?;
+        let dir = self.segment_dir(&view.segment);
         let ready = read.ready_prefix();
         read.check()?;
         let mut freed = 0;
@@ -196,8 +196,8 @@ impl Store {
     }
 
     pub fn discard_tables(&self, site: &str) -> io::Result<()> {
-        let part = Part::whole_site(site);
-        let dir = self.dir.join("index/parsed").join(part.dir());
+        let segment = Segment::from_key(site);
+        let dir = self.dir.join("index/parsed").join(segment.dir());
         let work = || {
             if dir.try_exists()? {
                 fs::remove_dir_all(&dir)?;
@@ -205,7 +205,7 @@ impl Store {
             }
             remove(
                 &self
-                    .part_dir(&part)
+                    .segment_dir(&segment)
                     .join(format!("parsed-v{}", owc_parse::PARSER_VERSION)),
             )
         };

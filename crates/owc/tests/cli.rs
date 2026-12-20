@@ -5,7 +5,7 @@ use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use owc_control::{ControlListener, MAX_SOCKET_PATH_BYTES, RUN_DIR, peer_dir, socket_path};
-use owc_store::{CaptureRecord, Part, Store};
+use owc_store::{CaptureRecord, Segment, Store};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::time::sleep;
@@ -135,7 +135,7 @@ async fn cli_peer_run_status_stop_and_lock_contention() {
 #[cfg(target_os = "linux")]
 fn store_with_failed_fetches(peer_dir: &Path) {
     let mut store = Store::open(peer_dir).unwrap();
-    let part = Part::whole_site("example.com");
+    let segment = Segment::from_key("example.com");
     for (url, status, flag) in [
         ("https://example.com/", Some(200), None),
         (
@@ -148,9 +148,9 @@ fn store_with_failed_fetches(peer_dir: &Path) {
         let mut record = CaptureRecord::new(url, 1_780_000_000_000_000_000, "crawl-1");
         record.http_status = status;
         record.flag = flag.map(str::to_owned);
-        store.record_response(&part, record, None, None).unwrap();
+        store.record_response(&segment, record, None, None).unwrap();
     }
-    store.finish_index(&part).unwrap();
+    store.finish_index(&segment).unwrap();
 }
 
 fn open_warc(peer: &Path) -> Option<std::path::PathBuf> {
@@ -184,7 +184,7 @@ async fn doctor_reports_a_recovered_peer_healthy_and_names_each_damaged_file() {
     assert!(!run_cli(&["--data", data, "doctor"]).await.status.success());
     create_stopped(data).await;
     let mut store = Store::open(&peer).unwrap();
-    let part = Part::whole_site("example.com");
+    let segment = Segment::from_key("example.com");
     for (n, url) in ["https://example.com/terms", "https://example.com/privacy"]
         .into_iter()
         .enumerate()
@@ -192,13 +192,13 @@ async fn doctor_reports_a_recovered_peer_healthy_and_names_each_damaged_file() {
         let mut record = CaptureRecord::new(url, n as i64 + 1, "r1");
         record.http_status = Some(200);
         store
-            .record_response(&part, record, Some(b"saved"), Some(b"saved"))
+            .record_response(&segment, record, Some(b"saved"), Some(b"saved"))
             .unwrap();
         if n == 0 {
             store.seal().unwrap().unwrap();
         }
     }
-    store.finish_index(&part).unwrap();
+    store.finish_index(&segment).unwrap();
     drop(store);
     let open = open_warc(&peer).unwrap();
     let committed = fs::metadata(&open).unwrap().len();
@@ -218,10 +218,10 @@ async fn doctor_reports_a_recovered_peer_healthy_and_names_each_damaged_file() {
         assert_eq!(fs::metadata(&open).unwrap().len(), committed);
     }
 
-    let (text, json) = wait::until("the recovered SQL part", || async {
+    let (text, json) = wait::until("the recovered SQL segment", || async {
         let (healthy, text, json) = doctor(data).await;
         assert!(healthy, "{text}");
-        (json["sql_parts"] == 1).then_some((text, json))
+        (json["sql_segments"] == 1).then_some((text, json))
     })
     .await;
     assert!(
@@ -744,7 +744,7 @@ impl Computer {
 }
 
 #[tokio::test]
-async fn the_network_age_seals_idle_tables_without_an_open_archive() {
+async fn the_network_age_seals_idle_tables_without_an_open_chunk() {
     let peer = Computer(short_dir());
     peer.run(&[
         "network",
@@ -757,16 +757,16 @@ async fn the_network_age_seals_idle_tables_without_an_open_archive() {
     .await;
     let dir = peer_dir(peer.0.path());
     let mut store = Store::open(&dir).unwrap();
-    let part = Part::whole_site("example.com");
+    let segment = Segment::from_key("example.com");
     let mut record = CaptureRecord::new("https://example.com/terms", 1, "crawl-1");
     record.http_status = Some(200);
     record.format = Some("html".into());
     let body = b"<h2>Cancellation</h2>";
     store
-        .record_response(&part, record, Some(body), Some(body))
+        .record_response(&segment, record, Some(body), Some(body))
         .unwrap();
     store.seal().unwrap().unwrap();
-    store.finish_index(&part).unwrap();
+    store.finish_index(&segment).unwrap();
     drop(store);
     peer.run(&["peer", "start"]).await;
     tokio::time::timeout(
@@ -871,8 +871,16 @@ async fn broken_contributions_stop_the_peer_and_prevent_restart() {
 async fn invitation_links_distinct_identities_and_exchanges_only_current_contributions() {
     let a = Computer(short_dir());
     let b = Computer(short_dir());
-    a.run(&["network", "create", "--yes", "--max-age-seconds", "60"])
-        .await;
+    a.run(&[
+        "network",
+        "create",
+        "--yes",
+        "--max-age-seconds",
+        "60",
+        "--segment-archive-bytes",
+        "65536",
+    ])
+    .await;
     let first = a.status().await;
     let alice = first["peerId"].as_str().unwrap();
     assert_ne!(first["networkId"], alice);
@@ -927,7 +935,7 @@ async fn invitation_links_distinct_identities_and_exchanges_only_current_contrib
     let bob = second["peerId"].as_str().unwrap();
     assert_eq!(
         first["protection"],
-        serde_json::json!({"max_age_seconds":60})
+        serde_json::json!({"max_age_seconds":60, "segment_archive_bytes":65536})
     );
     assert_eq!(first["protection"], second["protection"]);
     assert_ne!(alice, bob);

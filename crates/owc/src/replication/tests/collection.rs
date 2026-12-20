@@ -2,7 +2,7 @@ use super::{Peer as Node, *};
 use crate::{parse_program::parse_program, test_server::TestServer};
 use owc_crawl::{CEILING, CrawlRequest, Ending, Pattern, Report};
 use owc_logs::Logs;
-use owc_store::{Part, Store, Stored};
+use owc_store::{Segment, Store, Stored};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -96,7 +96,7 @@ impl Peer {
 
     fn stored(&self, site: &str) -> Vec<Stored> {
         self.store
-            .with_store(|s| s.captures(&Part::whole_site(site)))
+            .with_store(|s| s.captures(&Segment::from_key(site)))
             .unwrap()
     }
 }
@@ -136,17 +136,17 @@ fn requested(log: &[Value]) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn a_whole_site_is_captured_exactly_as_the_test_server_expects() {
-    whole_site("small.co.uk").await;
+async fn a_from_key_is_captured_exactly_as_the_test_server_expects() {
+    from_key("small.co.uk").await;
 }
 
 #[tokio::test]
 #[ignore]
 async fn a_crawl_of_the_hundred_thousand_page_host_captures_every_page_once() {
-    whole_site("big.test").await;
+    from_key("big.test").await;
 }
 
-async fn whole_site(site: &str) {
+async fn from_key(site: &str) {
     let pattern = format!("*.{site}/*");
     let server = TestServer::start().await;
     let mut peer = Peer::new(&server).await;
@@ -349,7 +349,7 @@ async fn invalid_gzip_leaves_a_failed_capture_and_the_next_text_can_still_be_rea
     let store = owc_store::Store::open(path.path()).unwrap();
     assert_eq!(store.verify().unwrap(), 2);
     let captures = store
-        .captures(&owc_store::Part::whole_site("size.test"))
+        .captures(&owc_store::Segment::from_key("size.test"))
         .unwrap();
     assert_eq!(captures[0].record.flag.as_deref(), Some("network_error"));
     assert!(captures[0].record.body_sha256.is_none());

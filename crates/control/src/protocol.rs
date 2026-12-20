@@ -4,7 +4,7 @@ use minicbor::data::Type;
 use minicbor::encode::Write;
 use minicbor::{Decode, Decoder, Encode, Encoder, decode, encode};
 
-pub const PROTOCOL_VERSION: u32 = 21;
+pub const PROTOCOL_VERSION: u32 = 22;
 
 pub const COMMAND_STATUS: u32 = 1;
 pub const COMMAND_CRAWL: u32 = 2;
@@ -17,7 +17,7 @@ pub const COMMAND_DOCTOR: u32 = 9;
 pub const COMMAND_LOGS: u32 = 10;
 pub const COMMAND_REMOVE: u32 = 11;
 pub const COMMAND_FLEET: u32 = 12;
-pub const COMMAND_WANT_STATUS: u32 = 14;
+pub const COMMAND_CRAWL_STATUS: u32 = 14;
 pub const COMMAND_LIST_CRAWLS: u32 = 15;
 pub const COMMAND_WATCH_CRAWL: u32 = 16;
 pub const COMMAND_REPORTS: u32 = 13;
@@ -34,8 +34,8 @@ pub const RESPONSE_DOCTOR: u32 = 11;
 pub const RESPONSE_LOGS: u32 = 12;
 pub const RESPONSE_REMOVED: u32 = 13;
 pub const RESPONSE_FLEET: u32 = 14;
-pub const RESPONSE_WANT: u32 = 16;
-pub const RESPONSE_WANT_STATUS: u32 = 17;
+pub const RESPONSE_CRAWL: u32 = 16;
+pub const RESPONSE_CRAWL_STATUS: u32 = 17;
 pub const RESPONSE_CRAWLS: u32 = 18;
 pub const RESPONSE_REPORTS: u32 = 15;
 
@@ -177,7 +177,7 @@ pub struct DoctorReport {
     #[n(1)]
     pub captures: u64,
     #[n(2)]
-    pub sql_parts: u64,
+    pub sql_segments: u64,
     #[n(5)]
     pub sealed: Vec<SealedFile>,
     #[n(6)]
@@ -245,7 +245,7 @@ pub struct Contribution {
     Ord,
 )]
 #[cbor(map)]
-pub struct CrawlBookmark {
+pub struct FleetCrawl {
     #[n(0)]
     pub site: String,
     #[n(1)]
@@ -267,7 +267,7 @@ pub struct CrawlBookmark {
 #[derive(
     Clone, Debug, PartialEq, Eq, Encode, Decode, serde::Serialize, serde::Deserialize, Copy,
 )]
-pub enum WantState {
+pub enum CrawlState {
     #[n(0)]
     Unknown,
     #[n(1)]
@@ -278,7 +278,7 @@ pub enum WantState {
     Finished,
 }
 
-impl fmt::Display for WantState {
+impl fmt::Display for CrawlState {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Unknown => "progress unknown",
@@ -292,11 +292,11 @@ impl fmt::Display for WantState {
 #[derive(
     Clone, Debug, PartialEq, Eq, Encode, Decode, serde::Serialize, serde::Deserialize, Copy,
 )]
-pub enum HolderRole {
+pub enum HolderJob {
     #[n(0)]
-    Archive,
+    Archiver,
     #[n(1)]
-    Index,
+    Indexer,
     #[n(2)]
     Both,
 }
@@ -307,7 +307,7 @@ pub struct HolderReadiness {
     #[n(0)]
     pub peer_id: String,
     #[n(1)]
-    pub role: HolderRole,
+    pub job: HolderJob,
     #[n(2)]
     pub ready: u64,
     #[n(3)]
@@ -316,7 +316,7 @@ pub struct HolderReadiness {
 
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, serde::Serialize, serde::Deserialize)]
 #[cbor(map)]
-pub struct WantStatus {
+pub struct CrawlStatus {
     #[n(0)]
     pub site: String,
     #[n(1)]
@@ -334,7 +334,7 @@ pub struct WantStatus {
     #[n(7)]
     pub updated: Option<i64>,
     #[n(8)]
-    pub state: WantState,
+    pub state: CrawlState,
     #[n(9)]
     pub partial: bool,
     #[n(10)]
@@ -346,21 +346,21 @@ pub struct WantStatus {
     #[n(13)]
     pub ready_captures: u64,
     #[n(14)]
-    pub want_copies: u64,
+    pub crawl_copies: u64,
     #[n(15)]
     pub end_note_copies: u64,
     #[n(16)]
-    pub dispatch_holders: u64,
+    pub dispatchers: u64,
     #[n(17)]
     pub dispatch_answered: u64,
     #[n(18)]
     pub archive_copies: u64,
     #[n(19)]
-    pub archive_holders: u64,
+    pub archivers: u64,
     #[n(20)]
     pub archive_answered: u64,
     #[n(21)]
-    pub index_holders: u64,
+    pub indexers: u64,
     #[n(22)]
     pub index_answered: u64,
     #[n(23)]
@@ -557,7 +557,7 @@ pub struct QueryAnswer {
 #[cbor(map)]
 pub struct Request {
     #[n(9)]
-    pub want: Option<String>,
+    pub crawl: Option<String>,
     #[n(0)]
     pub version: u32,
     #[n(1)]
@@ -579,7 +579,7 @@ impl Request {
         Request {
             version: PROTOCOL_VERSION,
             command,
-            want: None,
+            crawl: None,
             crawls: None,
             sql: None,
             logs: None,
@@ -599,12 +599,12 @@ impl Request {
     }
     pub fn watch_crawl(name: String) -> Request {
         let mut req = Request::base(COMMAND_WATCH_CRAWL);
-        req.want = Some(name);
+        req.crawl = Some(name);
         req
     }
-    pub fn want_status(name: String) -> Request {
-        let mut req = Request::base(COMMAND_WANT_STATUS);
-        req.want = Some(name);
+    pub fn crawl_status(name: String) -> Request {
+        let mut req = Request::base(COMMAND_CRAWL_STATUS);
+        req.crawl = Some(name);
         req
     }
 
@@ -684,11 +684,11 @@ pub struct RecentLogs {
 #[cbor(map)]
 pub struct Response {
     #[n(16)]
-    pub want_status: Option<Box<WantStatus>>,
+    pub crawl_status: Option<Box<CrawlStatus>>,
     #[n(17)]
-    pub crawls: Option<Vec<CrawlBookmark>>,
+    pub crawls: Option<Vec<FleetCrawl>>,
     #[n(15)]
-    pub want: Option<String>,
+    pub crawl: Option<String>,
     #[n(0)]
     pub version: u32,
     #[n(1)]
@@ -722,10 +722,10 @@ impl Response {
         Response {
             version: PROTOCOL_VERSION,
             kind,
-            want_status: None,
+            crawl_status: None,
             crawls: None,
             status: None,
-            want: None,
+            crawl: None,
             capture: None,
             crawl_done: None,
             error: None,
@@ -769,23 +769,23 @@ impl Response {
         resp
     }
 
-    pub fn want_status(status: WantStatus) -> Response {
-        let mut resp = Response::base(RESPONSE_WANT_STATUS);
-        resp.want_status = Some(Box::new(status));
+    pub fn crawl_status(status: CrawlStatus) -> Response {
+        let mut resp = Response::base(RESPONSE_CRAWL_STATUS);
+        resp.crawl_status = Some(Box::new(status));
         resp
     }
-    pub fn crawls(crawls: Vec<CrawlBookmark>) -> Response {
+    pub fn crawls(crawls: Vec<FleetCrawl>) -> Response {
         let mut resp = Response::base(RESPONSE_CRAWLS);
         resp.crawls = Some(crawls);
         resp
     }
-    pub fn want(message: String) -> Response {
-        let mut resp = Response::base(RESPONSE_WANT);
-        resp.want = Some(message);
+    pub fn crawl(message: String) -> Response {
+        let mut resp = Response::base(RESPONSE_CRAWL);
+        resp.crawl = Some(message);
         resp
     }
 
-    pub fn want_failed(error: ControlError) -> Response {
+    pub fn crawl_failed(error: ControlError) -> Response {
         let mut resp = Response::base(RESPONSE_CRAWL_DONE);
         resp.error = Some(error);
         resp

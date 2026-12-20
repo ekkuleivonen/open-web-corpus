@@ -45,7 +45,7 @@ enum State {
 
 struct Cursor {
     sealed: usize,
-    open: Option<ArchiveFile>,
+    open: Option<ArchiveChunk>,
 }
 
 impl Drop for Feed {
@@ -152,16 +152,16 @@ impl Keep {
 enum Frame {
     Site(String, Option<u64>, Hash),
     Position(String, u64),
-    Data(String, ArchiveFile, u64, bool),
+    Data(String, ArchiveChunk, u64, bool),
     Reply(Reply),
 }
 
 #[derive(Serialize, Deserialize)]
 enum Reply {
-    Ready(Option<ArchiveFile>),
+    Ready(Option<ArchiveChunk>),
     Seal,
     More,
-    Saved(ArchiveFile),
+    Saved(ArchiveChunk),
     Refused,
 }
 
@@ -277,10 +277,10 @@ impl Replication {
                             .received
                             .fetch_add(bytes.len() as u64, Ordering::Relaxed);
                         let result = self
-                            .receive_chunk(
+                            .receive_block(
                                 id,
                                 &site,
-                                Chunk {
+                                FeedBlock {
                                     file,
                                     offset,
                                     sealed,
@@ -395,7 +395,7 @@ impl Replication {
                     || previous.map(|f| f.id) != open.as_ref().map(|(f, _)| f.id)
                     || open.is_none()
                 {
-                    let files = s.sealed_archives(&name)?;
+                    let files = s.sealed_chunks(&name)?;
                     let seal =
                         previous.and_then(|old| files.iter().find(|f| f.id == old.id).copied());
                     let seal = match seal {
@@ -427,7 +427,7 @@ impl Replication {
         }
         if let Some(old) = previous.filter(|f| Some(f.id) != current) {
             let (file, generation) = seal.context("missing seal")?;
-            let input = tokio::fs::File::open(segment(file).path(&self.dir)).await?;
+            let input = tokio::fs::File::open(chunk(file).path(&self.dir)).await?;
             self.send_file(
                 id,
                 site,
@@ -489,7 +489,7 @@ impl Replication {
             let board = view.borrow();
             ensure!(holders(&board, &name).contains(&own));
             writer.with_store(|s| {
-                if !s.following(&name) && s.open_archive(&name).map(|f| f.id) == current {
+                if !s.following(&name) && s.open_chunk(&name).map(|f| f.id) == current {
                     s.seal_site(&name)?;
                 }
                 Ok::<_, anyhow::Error>(())
@@ -517,16 +517,13 @@ impl Replication {
         } = transfer;
         let sealed = generation.is_some();
         let mut prefix = previous;
-        if attached && self.keep.archive_holders(site).get(1) != Some(&id) {
+        if attached && self.keep.archivers(site).get(1) != Some(&id) {
             match exchange(turns, Frame::Position(site.into(), file.id), Vec::new()).await? {
                 Reply::Ready(open) => prefix = open,
                 Reply::Saved(saved) if saved == file && sealed => {
                     self.saved(site, id, file).await?;
                     if let Some(count) = generation
-                        && !self
-                            .keep
-                            .archive_holders(site)
-                            .contains(&self.endpoint.id())
+                        && !self.keep.archivers(site).contains(&self.endpoint.id())
                     {
                         self.keep.forwarded(site, count, id, &[file]);
                     }
@@ -570,10 +567,7 @@ impl Replication {
                 ensure!(matches!(reply, Reply::Saved(saved) if saved == file));
                 self.saved(site, id, file).await?;
                 if let Some(count) = generation
-                    && !self
-                        .keep
-                        .archive_holders(site)
-                        .contains(&self.endpoint.id())
+                    && !self.keep.archivers(site).contains(&self.endpoint.id())
                 {
                     self.keep.forwarded(site, count, id, &[file]);
                 }
@@ -585,22 +579,22 @@ impl Replication {
 }
 
 struct Transfer {
-    file: ArchiveFile,
+    file: ArchiveChunk,
     input: tokio::fs::File,
-    previous: Option<ArchiveFile>,
+    previous: Option<ArchiveChunk>,
     attached: bool,
     generation: Option<u32>,
 }
 
-struct Chunk {
-    file: ArchiveFile,
+struct FeedBlock {
+    file: ArchiveChunk,
     offset: u64,
     sealed: bool,
     bytes: Vec<u8>,
 }
 
 struct Partial {
-    file: ArchiveFile,
+    file: ArchiveChunk,
     start: u64,
     offset: u64,
     sealed: bool,
@@ -620,12 +614,12 @@ impl Replication {
         let writer = self.archive_writer()?;
         blocking(move || {
             writer.with_store(|s| {
-                let open = s.open_archive(&site);
+                let open = s.open_chunk(&site);
                 if open.is_none_or(|f| f.id != file)
                     && let Some(seal) = (if s.transient(&site) {
                         s.known_inputs(&site)?
                     } else {
-                        s.sealed_archives(&site)?
+                        s.sealed_chunks(&site)?
                     })
                     .into_iter()
                     .find(|f| f.id == file)
@@ -663,8 +657,8 @@ impl Replication {
         let name = site.clone();
         let (previous, known, recovered) = blocking(move || {
             writer.with_store(|s| {
-                let open = s.open_archive(&name);
-                let mut sealed = s.sealed_archives(&name)?;
+                let open = s.open_chunk(&name);
+                let mut sealed = s.sealed_chunks(&name)?;
                 let known = inventory(&sealed);
                 let mut recovered = None;
                 if open.is_none()
@@ -683,15 +677,12 @@ impl Replication {
         if previous.is_some_and(|f| Some(f.id) != file) {
             self.follow(&site, id, true).await?;
         }
-        if self
-            .keep
-            .archive_holders(&site)
-            .contains(&self.endpoint.id())
+        if self.keep.archivers(&site).contains(&self.endpoint.id())
             && let Some(old) = recovered.or(previous)
             && Some(old.id) != file
             && (recovered.is_some()
                 || self.archive_writer()?.with_store(|s| {
-                    s.open_archive(&site) == previous && (s.following(&site) || file.is_some())
+                    s.open_chunk(&site) == previous && (s.following(&site) || file.is_some())
                 }))
         {
             ensure!(
@@ -699,7 +690,7 @@ impl Replication {
                     &site,
                     id,
                     old,
-                    ArchiveFile {
+                    ArchiveChunk {
                         id: old.id,
                         end: 0,
                         hash: *blake3::hash(&[]).as_bytes(),
@@ -718,7 +709,7 @@ impl Replication {
                 let board = view.borrow();
                 ensure!(board.sends(&name, id, own));
                 writer.with_store(|s| {
-                    if s.open_archive(&name) == previous {
+                    if s.open_chunk(&name) == previous {
                         s.seal_site(&name)?;
                     }
                     Ok::<_, anyhow::Error>(())
@@ -730,44 +721,41 @@ impl Replication {
         if hash.is_some_and(|h| h != known)
             && previous.is_none_or(|f| Some(f.id) != file)
             && !self.follow(&site, id, false).await?
-            && self
-                .keep
-                .archive_holders(&site)
-                .contains(&self.endpoint.id())
+            && self.keep.archivers(&site).contains(&self.endpoint.id())
         {
             let _ = self.keep.offer_sealed(self, id, &site).await;
         }
         let writer = self.archive_writer()?;
         blocking(move || {
             writer.with_store(|s| {
-                if s.sealed_archives(&site)?.iter().any(|f| Some(f.id) == file) {
+                if s.sealed_chunks(&site)?.iter().any(|f| Some(f.id) == file) {
                     return Ok(Reply::Seal);
                 }
-                Ok(Reply::Ready(s.open_archive(&site)))
+                Ok(Reply::Ready(s.open_chunk(&site)))
             })
         })
         .await?
     }
 
-    async fn receive_chunk(
+    async fn receive_block(
         &self,
         id: EndpointId,
         site: &str,
-        chunk: Chunk,
+        block: FeedBlock,
         partial: &mut BTreeMap<String, Partial>,
     ) -> Result<Reply> {
         ensure!(self.receives_from(id, site));
-        let Chunk {
+        let FeedBlock {
             file,
             offset,
             sealed,
             mut bytes,
-        } = chunk;
+        } = block;
         let end = offset + bytes.len() as u64;
         if offset != 0
             && !partial.contains_key(site)
             && !self.archive_writer()?.with_store(|s| {
-                s.open_archive(site)
+                s.open_chunk(site)
                     .is_some_and(|f| f.id == file.id && f.end == offset)
             })
         {
@@ -778,7 +766,7 @@ impl Replication {
                 !partial.contains_key(site)
                     && self
                         .archive_writer()?
-                        .with_store(|s| s.open_archive(site) == Some(file))
+                        .with_store(|s| s.open_chunk(site) == Some(file))
             );
             return Ok(Reply::Saved(file));
         }
@@ -793,10 +781,7 @@ impl Replication {
             (part.start, part.space, Some(part.temp))
         } else {
             let length = file.end - offset;
-            let indexing = !self
-                .keep
-                .archive_holders(site)
-                .contains(&self.endpoint.id());
+            let indexing = !self.keep.archivers(site).contains(&self.endpoint.id());
             let needed = length * (1 + u64::from(end < file.end) + u64::from(indexing))
                 + owc_store::fingerprint::INPUT_BYTES;
             ensure!(self.admits(needed));
@@ -848,7 +833,7 @@ impl Replication {
                     s.select_storage(&name, holders(&board, &name).contains(&own))?;
                     inputs = s.follow(&name, file, offset, &bytes)?;
                 }
-                ensure!(s.open_archive(&name) == Some(file) && s.following(&name));
+                ensure!(s.open_chunk(&name) == Some(file) && s.following(&name));
                 if sealed {
                     s.seal_followed(&name, file)?;
                 }

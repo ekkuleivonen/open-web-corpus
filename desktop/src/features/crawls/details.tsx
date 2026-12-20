@@ -9,7 +9,7 @@ import { Timestamp } from "@/components/timestamp";
 import { Button } from "@/components/ui/button";
 import { RecentLogs } from "@/features/peer/details";
 import { inspection, members } from "@/features/peer/fleet";
-import type { Member, PeerStatus, Scope, WantStatus } from "@/lib/control";
+import type { Member, PeerStatus, Scope, CrawlStatus } from "@/lib/control";
 import { copyText } from "@/lib/native";
 import { formatNumber } from "@/lib/text";
 import { type Crawl, type Status, duration, statuses, timestamp } from "./history";
@@ -43,26 +43,26 @@ function RemoteLogs({ member }: { member: Member }) {
   return <RecentLogs logs={query.data.logs} />;
 }
 
-function Coverage({ progress: p, peer }: { progress: WantStatus; peer: PeerStatus }) {
+function Coverage({ progress: p, peer }: { progress: CrawlStatus; peer: PeerStatus }) {
   return (
     <InspectorSection title="Holder coverage">
       <PropertyList rows={[
-        ["Want copies", `${p.want_copies} of ${p.dispatch_holders}`],
-        ["End note copies", `${p.end_note_copies} of ${p.dispatch_holders}`],
-        ["Dispatch replies", `${p.dispatch_answered} of ${p.dispatch_holders}`],
-        ["Archive copies", p.archive_answered ? `${p.archive_copies} of ${p.archive_holders}` : "Unknown"],
-        ["Archive replies", `${p.archive_answered} of ${p.archive_holders}`],
-        ["Index replies", `${p.index_answered} of ${p.index_holders}`],
+        ["Crawl copies", `${p.crawl_copies} of ${p.dispatchers}`],
+        ["End note copies", `${p.end_note_copies} of ${p.dispatchers}`],
+        ["Dispatcher replies", `${p.dispatch_answered} of ${p.dispatchers}`],
+        ["Archive copies", p.archive_answered ? `${p.archive_copies} of ${p.archivers}` : "Unknown"],
+        ["Archiver replies", `${p.archive_answered} of ${p.archivers}`],
+        ["Indexer replies", `${p.index_answered} of ${p.indexers}`],
       ]} />
       {p.partial && <p className="text-xs text-warning-foreground">Partial coverage. Counts reflect only the replies received for this site.</p>}
       {!!p.holders.length && <table className="w-full text-right text-[11px] tabular-nums">
-        <thead><tr><th className="text-left">Peer</th><th>Role</th><th>Ready</th><th>Archived</th></tr></thead>
+        <thead><tr><th className="text-left">Peer</th><th>Job</th><th>Ready</th><th>Archived</th></tr></thead>
         <tbody>{p.holders.map((holder) => (
           <tr key={holder.peer_id} className="border-t">
             <td className="py-1 text-left"><PeerId peer={holder.peer_id} yours={peer.fleetIds[holder.peer_id] === peer.fleetId} /></td>
-            <td>{holder.role}</td>
-            <td>{holder.role === "Archive" ? "—" : formatNumber(holder.ready)}</td>
-            <td>{holder.role === "Index" ? "—" : formatNumber(holder.archived)}</td>
+            <td>{holder.job}</td>
+            <td>{holder.job === "Archiver" ? "—" : formatNumber(holder.ready)}</td>
+            <td>{holder.job === "Indexer" ? "—" : formatNumber(holder.archived)}</td>
           </tr>
         ))}</tbody>
       </table>}
@@ -81,14 +81,14 @@ export function CrawlDetails({ crawl, scope, peer, now, stale }: Props) {
     <>
       <InspectorSection>
         {pattern && <p className="font-mono text-xs font-medium wrap-anywhere select-text">{pattern}</p>}
-        <button className="text-left font-mono text-xs break-all hover:underline" title="Copy want key" onClick={() => copyText(crawl.id)}>
+        <button className="text-left font-mono text-xs break-all hover:underline" title="Copy crawl key" onClick={() => copyText(crawl.id)}>
           {crawl.id} <Copy className="inline size-3" />
         </button>
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
           <CrawlStatus crawl={crawl} />
           {crawl.updated && <span className="text-muted-foreground"><Timestamp value={timestamp(crawl.updated)} now={now} /></span>}
         </div>
-        {stale && <p className="text-xs text-warning-foreground">Showing the last bookmark list.</p>}
+        {stale && <p className="text-xs text-warning-foreground">Showing the last fleet crawl list.</p>}
         <div className="grid grid-cols-3 gap-2 py-1 wrap-anywhere">
           {[["Saved", savedCount(crawl)], ["Indexed", indexedCount(crawl)], ["Limit", limit === null ? "—" : formatNumber(limit)]].map(([label, value]) => (
             <div key={label}>

@@ -85,7 +85,7 @@ export type NewCrawl = {
   limit: number | null;
 };
 
-type Want = {
+type Crawl = {
   site: string;
   name: string;
   pattern: string | null;
@@ -94,9 +94,9 @@ type Want = {
   began: string | null;
 };
 
-export type CrawlBookmark = Want & { fleet_id: string; starter: string | null };
+export type FleetCrawl = Crawl & { fleet_id: string; starter: string | null };
 
-export type WantStatus = Want & {
+export type CrawlStatus = Crawl & {
   state: "Unknown" | "StillCollecting" | "LimitReached" | "Finished";
   ended: string | null;
   updated: string | null;
@@ -105,16 +105,16 @@ export type WantStatus = Want & {
   ready_captures: number;
   awaiting_indexing: number;
   over_limit: number | null;
-  want_copies: number;
+  crawl_copies: number;
   end_note_copies: number;
-  dispatch_holders: number;
+  dispatchers: number;
   dispatch_answered: number;
   archive_copies: number;
-  archive_holders: number;
+  archivers: number;
   archive_answered: number;
-  index_holders: number;
+  indexers: number;
   index_answered: number;
-  holders: { peer_id: string; role: "Archive" | "Index" | "Both"; ready: number; archived: number }[];
+  holders: { peer_id: string; job: "Archiver" | "Indexer" | "Both"; ready: number; archived: number }[];
   text: string;
 };
 

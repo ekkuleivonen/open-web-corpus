@@ -1,18 +1,18 @@
-mod bookmarks;
 mod capture;
 mod crawl;
 mod disk;
 mod dispatch;
 mod dispatcher;
 pub(crate) mod fleet;
+mod fleet_crawls;
 pub(crate) mod health;
 mod keep;
 pub(crate) mod management;
-mod pieces;
 mod protocol;
 mod recommend;
 pub(crate) mod reports;
 mod routes;
+mod segments;
 mod sql;
 pub(crate) use sql::Running;
 mod status;
@@ -47,15 +47,15 @@ use protocol::{Reply, Request, Session};
 const LIVE_BYTES: usize = 128 << 20;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
-struct Segment {
+struct SealedChunk {
     day: NaiveDate,
     hash: Hash,
 }
 
 pub(crate) struct Replication {
-    bookmarks: Arc<bookmarks::Bookmarks>,
+    fleet_crawls: Arc<fleet_crawls::FleetCrawls>,
     keep: keep::Keep,
-    piece_writes: Arc<Mutex<BTreeMap<String, u64>>>,
+    segment_writes: Arc<Mutex<BTreeMap<String, u64>>>,
     dispatch: dispatch::Store,
     dir: PathBuf,
     endpoint: Endpoint,
@@ -84,7 +84,7 @@ pub(crate) struct Replication {
     pub neighbours: Mutex<crate::discovery::Neighbours>,
     inviter: Option<EndpointAddr>,
     unreachable: Mutex<BTreeSet<EndpointId>>,
-    checked: Mutex<BTreeMap<Segment, disk::Stamp>>,
+    checked: Mutex<BTreeMap<SealedChunk, disk::Stamp>>,
     pub(crate) live_bytes: Arc<Semaphore>,
     used: Arc<AtomicU64>,
     uploaded: AtomicU64,
@@ -118,11 +118,12 @@ impl Replication {
         endpoint: Endpoint,
         fleets: Arc<fleet::Fleets>,
     ) -> Result<Self> {
-        let pieces = pieces::inventory(dir)?;
-        let (bookmarks, size) = bookmarks::Bookmarks::open(dir, fleets.own.binding.fleet_id)?;
-        let used = size + disk::stored(dir, network.network_id())? + pieces.values().sum::<u64>();
+        let segments = segments::inventory(dir)?;
+        let (fleet_crawls, size) =
+            fleet_crawls::FleetCrawls::open(dir, fleets.own.binding.fleet_id)?;
+        let used = size + disk::stored(dir, network.network_id())? + segments.values().sum::<u64>();
         Ok(Self {
-            bookmarks,
+            fleet_crawls,
             dir: dir.to_owned(),
             peer_reports: Mutex::default(),
             compare_board_now: Notify::new(),
@@ -131,7 +132,7 @@ impl Replication {
             report_changed: Notify::new(),
             peer_report_posted: Notify::new(),
             keep: keep::Keep::new(),
-            piece_writes: Arc::new(Mutex::new(pieces)),
+            segment_writes: Arc::new(Mutex::new(segments)),
             dispatch: Default::default(),
             requests: protocol::Requests::new(&endpoint, fleets.clone(), network.membership_key())?,
             endpoint,
@@ -216,18 +217,18 @@ impl Replication {
         Reservation::new(&self.used, &self.settings, bytes)
     }
 
-    async fn local(&self, segment: Segment) -> Result<(PathBuf, u64)> {
-        let path = segment.path(&self.dir);
+    async fn local(&self, chunk: SealedChunk) -> Result<(PathBuf, u64)> {
+        let path = chunk.path(&self.dir);
         let stamp = disk::Stamp::read(&path)?;
-        if self.checked.lock().unwrap().get(&segment) == Some(&stamp) {
+        if self.checked.lock().unwrap().get(&chunk) == Some(&stamp) {
             return Ok((path, stamp.size()));
         }
         let network_id = self.fleets.own.binding.network_id;
         let file = path.clone();
-        let checked = protocol::blocking(move || segment.check(&file, network_id)).await??;
+        let checked = protocol::blocking(move || chunk.check(&file, network_id)).await??;
         ensure!(stamp == checked);
         std::fs::File::open(path.parent().unwrap())?.sync_all()?;
-        self.checked.lock().unwrap().insert(segment, checked);
+        self.checked.lock().unwrap().insert(chunk, checked);
         Ok((path, stamp.size()))
     }
 }

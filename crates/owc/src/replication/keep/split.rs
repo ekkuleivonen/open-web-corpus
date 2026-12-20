@@ -2,8 +2,8 @@ use super::*;
 use crate::replication::{LIVE_BYTES, Ordering, protocol::MAX_METADATA};
 use bytes::Bytes;
 use iroh::endpoint::RecvStream;
-use owc_ranking::{piece_of_address, root_site, split_piece_key};
-use owc_store::Part;
+use owc_ranking::{root_site, segment_of_address, split_segment_key};
+use owc_store::Segment;
 use std::sync::atomic::AtomicU64;
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -11,15 +11,15 @@ pub(in crate::replication) struct Delivery {
     pub source: String,
     pub target: String,
     pub count: u32,
-    pub file: ArchiveFile,
+    pub file: ArchiveChunk,
 }
 
 impl Delivery {
     fn authorised(&self, board: &View, sender: EndpointId, own: EndpointId) -> bool {
-        let Some((root, p)) = split_piece_key(&self.source) else {
+        let Some((root, p)) = split_segment_key(&self.source) else {
             return false;
         };
-        let Some((site, q)) = split_piece_key(&self.target) else {
+        let Some((site, q)) = split_segment_key(&self.target) else {
             return false;
         };
         let ranks = holders(board, &self.target);
@@ -49,7 +49,7 @@ impl Keep {
             queue.ready.notified().await;
             let pending = std::mem::take(&mut *queue.pending.lock().unwrap());
             for ((site, _), _) in pending {
-                if let Err(error) = peer.split_piece(&site).await {
+                if let Err(error) = peer.split_segment(&site).await {
                     eprintln!("owc: keeping {site} until split confirmed: {error:#}");
                 }
             }
@@ -74,31 +74,31 @@ impl Replication {
         self.keep.changed(site);
     }
 
-    pub(in crate::replication) async fn split_piece(&self, site: &str) -> Result<()> {
+    pub(in crate::replication) async fn split_segment(&self, site: &str) -> Result<()> {
         let own = self.endpoint.id();
-        let ranks = self.keep.archive_holders(site);
+        let ranks = self.keep.archivers(site);
         let Some(rank) = ranks.iter().position(|id| *id == own) else {
             return Ok(());
         };
         if ranks.len() == 1 {
             return Ok(());
         }
-        let (root, p) = split_piece_key(site).context("invalid piece")?;
+        let (root, p) = split_segment_key(site).context("invalid segment")?;
         let (bytes, compacted, open) = self.archive_writer()?.with_store(|s| {
             Ok::<_, io::Error>((
-                s.sealed_archive_bytes(site)?,
+                s.sealed_chunk_bytes(site)?,
                 s.compacted_count(site)?,
-                s.open_archive(site).map_or(0, |f| f.end),
+                s.open_chunk(site).map_or(0, |f| f.end),
             ))
         })?;
         if bytes == 0 {
             return Ok(());
         }
-        let large = bytes >= self.policy.piece_archive_bytes.get();
-        if !large && p == 0 && !self.piece_writes.lock().unwrap().contains_key(root) {
+        let large = bytes >= self.policy.segment_archive_bytes.get();
+        if !large && p == 0 && !self.segment_writes.lock().unwrap().contains_key(root) {
             return Ok(());
         }
-        let count = self.piece_count(root).await?;
+        let count = self.segment_count(root).await?;
         ensure!(count > p && count >= compacted);
         if !large && count == 1 {
             return Ok(());
@@ -117,10 +117,10 @@ impl Replication {
             writer.with_store(|s| -> Result<_> {
                 let next = count.saturating_mul(2);
                 let (mut moves, mut stays, mut divides) = (false, false, false);
-                s.each_record(&Part::whole_site(&name), |row| {
-                    moves |= piece_of_address(&row.record.url, count) != p;
+                s.each_record(&Segment::from_key(&name), |row| {
+                    moves |= segment_of_address(&row.record.url, count) != p;
                     if large && next.is_power_of_two() {
-                        let half = piece_of_address(&row.record.url, next);
+                        let half = segment_of_address(&row.record.url, next);
                         stays |= half == p;
                         divides |= half == p + count;
                     }
@@ -141,10 +141,10 @@ impl Replication {
         else {
             return Ok(());
         };
-        ensure!(ranks == self.keep.archive_holders(site));
+        ensure!(ranks == self.keep.archivers(site));
         ensure!(
-            self.raise_piece_count(site, target).await? == target,
-            "piece count advanced"
+            self.raise_segment_count(site, target).await? == target,
+            "segment count advanced"
         );
         let destinations = self.deliver_moving(site, target, &split).await?;
         let holder = self.archive_writer()?;
@@ -180,7 +180,7 @@ impl Replication {
         let own = self.endpoint.id();
         let mut destinations = Vec::new();
         for (key, files) in &split.moving {
-            let destination = self.keep.archive_holders(key);
+            let destination = self.keep.archivers(key);
             for (file, path) in files {
                 let delivery = Delivery {
                     source: site.into(),
@@ -270,7 +270,7 @@ impl Replication {
         permit: Option<tokio::sync::SemaphorePermit<'_>>,
     ) -> Result<()> {
         self.validate_split(sender, delivery)?;
-        ensure!(self.piece_count(root_site(&delivery.target)).await? == delivery.count);
+        ensure!(self.segment_count(root_site(&delivery.target)).await? == delivery.count);
         let space = self.reserve(delivery.file.end + owc_store::fingerprint::INPUT_BYTES)?;
         ensure!(space.fits_capture(&self.settings));
         let own = self.endpoint.id();
@@ -291,14 +291,14 @@ impl Replication {
         drop(permit);
         let site = &delivery.target;
         let copy = delivery.source == *site;
-        let ranks = self.keep.archive_holders(site);
+        let ranks = self.keep.archivers(site);
         let onward = Delivery {
             source: site.clone(),
             ..delivery.clone()
         };
         for &next in after(&ranks, own).context("archive ranking changed")? {
             if self.send_split(next, &onward, bytes).await.is_ok() {
-                ensure!(ranks == self.keep.archive_holders(site));
+                ensure!(ranks == self.keep.archivers(site));
                 self.announce_split(site);
                 return Ok(());
             }
@@ -314,7 +314,7 @@ impl Replication {
         mut tx: SendStream,
         site: &str,
         count: u32,
-        files: Vec<ArchiveFile>,
+        files: Vec<ArchiveChunk>,
     ) -> Result<()> {
         ensure!(files.len() <= MAX_METADATA / 48);
         tx.write_all(&(files.len() as u64).to_le_bytes()).await?;
@@ -322,7 +322,7 @@ impl Replication {
             tx.write_all(&file.id.to_le_bytes()).await?;
             tx.write_all(&file.end.to_le_bytes()).await?;
             tx.write_all(&file.hash).await?;
-            timeout(TRANSFER, self.provide(&conn, segment(*file))).await??;
+            timeout(TRANSFER, self.provide(&conn, chunk(*file))).await??;
         }
         let mut ack = timeout(TRANSFER, conn.accept_uni()).await??;
         ensure!(timeout(TRANSFER, ack.read_to_end(32)).await?? == inventory(&files).as_bytes());
@@ -330,7 +330,7 @@ impl Replication {
             self.saved(site, conn.remote_id(), file).await?;
         }
         if downstream(
-            &self.keep.index_holders(site),
+            &self.keep.indexers(site),
             self.endpoint.id(),
             conn.remote_id(),
         ) {
@@ -351,18 +351,18 @@ impl Replication {
     ) -> Result<()> {
         let own = self.endpoint.id();
         let sender = conn.remote_id();
-        let ranks = self.keep.archive_holders(site);
+        let ranks = self.keep.archivers(site);
         let indexing = !ranks.contains(&own);
         ensure!(if indexing {
             self.accept_index(site, sender)
         } else {
             ranks.contains(&sender)
         });
-        let current = self.piece_count(root_site(site)).await?;
+        let current = self.segment_count(root_site(site)).await?;
         ensure!(current >= count);
         let original = self.archive_writer()?.with_store(|s| {
             s.seal_site(site)?;
-            s.sealed_archives(site)
+            s.sealed_chunks(site)
         })?;
         let mut length = [0; 8];
         timeout(HANDSHAKE, rx.read_exact(&mut length)).await??;
@@ -380,7 +380,7 @@ impl Replication {
             ensure!(self.admits(size));
             reservations.push(self.reserve(size)?);
             let blob = tempfile::NamedTempFile::new_in(temp.path())?;
-            receive_blob(conn.clone(), segment(file).hash, file.end, &blob).await?;
+            receive_blob(conn.clone(), chunk(file).hash, file.end, &blob).await?;
             files.push(file);
             incoming.push((file, blob.into_temp_path().keep()?));
         }
@@ -423,7 +423,7 @@ impl Replication {
                 ensure!(s.compacted_count(&name)? == previous);
                 account(
                     &used,
-                    s.replace_piece(&name, count, &original, &incoming, indexing)?,
+                    s.replace_segment(&name, count, &original, &incoming, indexing)?,
                 );
                 Ok(())
             })

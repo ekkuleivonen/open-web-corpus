@@ -242,7 +242,7 @@ def trial(world, way, result):
     result['holders'] = holders
     if holders:
         result['weights'] = world.weights
-    result['wants'] = world.wants
+    result['crawls'] = world.crawls
     if world.scenario.question:
         result['reader'] = world.reader(holders)
     before = world.each(world.traffic)

@@ -47,7 +47,7 @@ pub(super) enum Work {
 
 struct Tasks {
     plan: distributed::Distributed,
-    parts: Vec<owc_store::PartFiles>,
+    segments: Vec<owc_store::SegmentFiles>,
     guard: Arc<owc_store::ReaderGuard>,
     work: BTreeMap<EndpointId, (EndpointAddr, Work)>,
     status: QueryStatus,
@@ -285,7 +285,7 @@ impl Replication {
     ) -> Result<(Answer, Vec<Remote>, QueryStatus)> {
         let Tasks {
             plan,
-            parts,
+            segments,
             guard,
             work,
             mut status,
@@ -294,11 +294,11 @@ impl Replication {
         report.pattern = pattern(&plan.fragments);
         report.operations = plan.operations.clone();
         report.workers = work.len();
-        let local = if parts.is_empty() || plan.fragments.is_empty() {
+        let local = if segments.is_empty() || plan.fragments.is_empty() {
             None
         } else {
             let holder = plan
-                .local(parts, limits, &guard)
+                .local(segments, limits, &guard)
                 .await
                 .map_err(anyhow::Error::msg)?;
             report.costs.extend(holder.costs);
@@ -437,7 +437,7 @@ impl Replication {
                 if job.fragments.len() > distributed::MAX_INPUTS {
                     return Err(Reply::SqlError(Failure::Streams));
                 }
-                let (parts, progress) = self
+                let (segments, progress) = self
                     .site_inputs(job.work, &guard, deadline)
                     .await
                     .map_err(|_| Reply::Stale)?;
@@ -447,7 +447,7 @@ impl Replication {
                     Some(
                         distributed::holder(
                             &job.fragments,
-                            parts,
+                            segments,
                             limits,
                             &guard,
                             job.message_bytes,

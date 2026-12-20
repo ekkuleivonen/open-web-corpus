@@ -41,20 +41,21 @@ pub struct Protection {
         skip_serializing_if = "is_default_site_requests"
     )]
     pub site_requests_per_second: NonZeroU32,
-    #[arg(long, default_value_t = default_piece_archive_bytes(), help = "Target size of each site piece in sealed archive bytes (256 MiB by default)")]
+    #[arg(long, default_value_t = default_segment_archive_bytes(), help = "Target size of each site segment in sealed chunk bytes (256 MiB by default)")]
     #[serde(
-        default = "default_piece_archive_bytes",
-        skip_serializing_if = "is_default_piece_archive_bytes"
+        rename = "piece_archive_bytes",
+        default = "default_segment_archive_bytes",
+        skip_serializing_if = "is_default_segment_archive_bytes"
     )]
-    pub piece_archive_bytes: NonZeroU64,
+    pub segment_archive_bytes: NonZeroU64,
 }
 
-fn default_piece_archive_bytes() -> NonZeroU64 {
+fn default_segment_archive_bytes() -> NonZeroU64 {
     NonZeroU64::new(256 * 1024 * 1024).unwrap()
 }
 
-fn is_default_piece_archive_bytes(bytes: &NonZeroU64) -> bool {
-    *bytes == default_piece_archive_bytes()
+fn is_default_segment_archive_bytes(bytes: &NonZeroU64) -> bool {
+    *bytes == default_segment_archive_bytes()
 }
 
 fn default_site_requests() -> NonZeroU32 {
@@ -85,7 +86,7 @@ impl Default for Protection {
             max_age_seconds: 900.try_into().unwrap(),
             report_stay_up_seconds: default_stay_up(),
             site_requests_per_second: default_site_requests(),
-            piece_archive_bytes: default_piece_archive_bytes(),
+            segment_archive_bytes: default_segment_archive_bytes(),
         }
     }
 }

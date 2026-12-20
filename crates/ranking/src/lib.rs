@@ -1,11 +1,11 @@
 use std::cmp::Ordering;
 
-pub fn is_valid_piece_count(count: u32) -> bool {
+pub fn is_valid_segment_count(count: u32) -> bool {
     count.is_power_of_two()
 }
 
-pub fn piece_key(site: &str, piece: u32) -> String {
-    match piece {
+pub fn segment_key(site: &str, segment: u32) -> String {
+    match segment {
         0 => site.to_owned(),
         p => format!("{site}/{p}"),
     }
@@ -15,7 +15,7 @@ pub fn root_site(key: &str) -> &str {
     key.split_once('/').map_or(key, |(site, _)| site)
 }
 
-pub fn split_piece_key(key: &str) -> Option<(&str, u32)> {
+pub fn split_segment_key(key: &str) -> Option<(&str, u32)> {
     let site = root_site(key);
     if site.is_empty() {
         return None;
@@ -30,7 +30,7 @@ pub fn split_piece_key(key: &str) -> Option<(&str, u32)> {
     Some((site, suffix.parse().ok()?))
 }
 
-pub fn piece_of_address(address: &str, count: u32) -> u32 {
+pub fn segment_of_address(address: &str, count: u32) -> u32 {
     if count <= 1 {
         return 0;
     }
@@ -234,14 +234,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn piece_keys_have_one_spelling() {
-        for piece in [0, 1, 3, u32::MAX] {
-            let key = piece_key("example.com", piece);
+    fn segment_keys_have_one_spelling() {
+        for segment in [0, 1, 3, u32::MAX] {
+            let key = segment_key("example.com", segment);
             assert_eq!(root_site(&key), "example.com");
-            assert_eq!(split_piece_key(&key), Some(("example.com", piece)));
+            assert_eq!(split_segment_key(&key), Some(("example.com", segment)));
         }
-        assert_eq!(piece_key("example.com", 0), "example.com");
-        assert_eq!(piece_key("example.com", 3), "example.com/3");
+        assert_eq!(segment_key("example.com", 0), "example.com");
+        assert_eq!(segment_key("example.com", 3), "example.com/3");
         for key in [
             "",
             "/1",
@@ -254,19 +254,19 @@ mod tests {
             "a/1/2",
             "a/4294967296",
         ] {
-            assert_eq!(split_piece_key(key), None, "{key}");
+            assert_eq!(split_segment_key(key), None, "{key}");
         }
     }
 
     #[test]
     fn doubling_moves_only_the_half_with_the_next_bit_set() {
-        assert_eq!(piece_of_address("a", 0), 0);
+        assert_eq!(segment_of_address("a", 0), 0);
         for count in [1, 2, 4, 8] {
             let mut moved = 0;
             for i in 0..10000 {
                 let address = format!("https://example.com/{i}");
-                let old = piece_of_address(&address, count);
-                let new = piece_of_address(&address, 2 * count);
+                let old = segment_of_address(&address, count);
+                let new = segment_of_address(&address, 2 * count);
                 assert!(old < count);
                 if new != old {
                     assert_eq!(new, old + count);

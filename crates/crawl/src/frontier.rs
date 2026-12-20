@@ -17,7 +17,7 @@ pub struct Frontier {
     changed: tokio::sync::watch::Sender<()>,
 }
 
-pub struct Want {
+pub struct Crawl {
     frontier: Arc<Frontier>,
     id: i64,
     left: u64,
@@ -63,8 +63,11 @@ impl Frontier {
             .exists([url.as_str()])?)
     }
 
-    pub fn register(self: &Arc<Self>, request: &CrawlRequest, is_start: bool) -> Result<Want> {
-        ensure!((1..=CEILING).contains(&request.limit), "invalid want limit");
+    pub fn register(self: &Arc<Self>, request: &CrawlRequest, is_start: bool) -> Result<Crawl> {
+        ensure!(
+            (1..=CEILING).contains(&request.limit),
+            "invalid crawl limit"
+        );
         let mut db = self.db.lock().unwrap();
         let id = db.query_row("SELECT coalesce(max(want),0)+1 FROM interests", [], |row| {
             row.get(0)
@@ -78,7 +81,7 @@ impl Frontier {
         let tx = db.transaction()?;
         add(&tx, id, &start, None, keep, false)?;
         tx.commit()?;
-        Ok(Want {
+        Ok(Crawl {
             frontier: self.clone(),
             id,
             left: request.limit - u64::from(keep),
@@ -107,7 +110,7 @@ fn add(
     )? == 1)
 }
 
-impl Want {
+impl Crawl {
     pub fn changes(&self) -> tokio::sync::watch::Receiver<()> {
         self.frontier.changed.subscribe()
     }
@@ -274,7 +277,7 @@ impl Want {
     }
 }
 
-impl Want {
+impl Crawl {
     pub fn pending(&self) -> Result<Vec<Handoff>> {
         let db = self.frontier.db.lock().unwrap();
         let mut select = db.prepare("SELECT linked,follows,keep,jump FROM interests JOIN pages USING(address) WHERE want=? AND done IS NOT 1 ORDER BY interests.rowid")?;
@@ -346,7 +349,7 @@ impl Want {
     }
 }
 
-impl Drop for Want {
+impl Drop for Crawl {
     fn drop(&mut self) {
         let db = self.frontier.db.lock().unwrap();
         let _ = db.execute("DELETE FROM interests WHERE want=?", [self.id]);
@@ -368,7 +371,7 @@ mod tests {
     };
 
     #[test]
-    fn ending_a_want_keeps_a_shared_page_and_the_other_wants_next_address() -> Result<()> {
+    fn ending_a_crawl_keeps_a_shared_page_and_the_other_crawls_next_address() -> Result<()> {
         let frontier = Frontier::open()?;
         let request = CrawlRequest {
             name: None,
@@ -431,9 +434,9 @@ mod tests {
             from: None,
             limit: 2,
         };
-        let mut want = frontier.register(&request, true)?;
+        let mut crawl = frontier.register(&request, true)?;
         let mut page = ResultPage::filtered(
-            report(want.next_address()?.unwrap().url),
+            report(crawl.next_address()?.unwrap().url),
             None,
             [("https://example.com/next".parse()?, false)].into_iter(),
         )?;
@@ -441,10 +444,10 @@ mod tests {
         oversized.resize(MAX_REPORT + 1, 0);
         assert!(ResultPage::decode(&oversized).is_err());
         page.capture.count = 2;
-        assert!(want.accept(&request, &page).is_err());
+        assert!(crawl.accept(&request, &page).is_err());
         page.capture.count = 1;
         page.links = b"broken gzip".to_vec();
-        assert!(want.accept(&request, &page).is_err());
+        assert!(crawl.accept(&request, &page).is_err());
         for (count, lines) in [
             (1, "+https://example.com/next".to_owned()),
             (
@@ -460,13 +463,13 @@ mod tests {
             let mut gzip = GzEncoder::new(Vec::new(), Compression::fast());
             gzip.write_all(lines.as_bytes())?;
             page.links = gzip.finish()?;
-            assert!(want.accept(&request, &page).is_err());
+            assert!(crawl.accept(&request, &page).is_err());
         }
         Ok(())
     }
 
     #[test]
-    fn a_want_to_keep_the_start_cannot_reuse_a_result_with_only_links() -> Result<()> {
+    fn a_crawl_to_keep_the_start_cannot_reuse_a_result_with_only_links() -> Result<()> {
         let frontier = Frontier::open()?;
         let request = CrawlRequest {
             name: None,
@@ -501,9 +504,9 @@ mod tests {
             from: Some("http://a.test/".parse()?),
             limit: 3,
         };
-        let mut want = frontier.register(&request, true)?;
+        let mut crawl = frontier.register(&request, true)?;
         let page = ResultPage::new(
-            report(want.next_address()?.unwrap().url),
+            report(crawl.next_address()?.unwrap().url),
             &request.pattern,
             [
                 ("http://b.test/one".parse()?, false),
@@ -513,14 +516,14 @@ mod tests {
             ]
             .into_iter(),
         )?;
-        let links = want.accept(&request, &page)?;
+        let links = crawl.accept(&request, &page)?;
         assert_eq!(links.len(), 1);
         assert_eq!(links[0].linked.as_str(), "http://b.test/one");
         assert_eq!(
-            want.next_address()?.unwrap().url.as_str(),
+            crawl.next_address()?.unwrap().url.as_str(),
             "http://a.test/two"
         );
-        assert!(want.capped);
+        assert!(crawl.capped);
         Ok(())
     }
 }

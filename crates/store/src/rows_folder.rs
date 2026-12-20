@@ -21,12 +21,12 @@ use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use url::Url;
 
 use crate::archive::{Bodies, Cursor, Records};
+use crate::chunk::{IndexChunk, hex, index_chunks_in};
 use crate::parsed::Index;
-use crate::part::Part;
 use crate::readers::Readers;
 use crate::record::CaptureRecord;
-use crate::segment::{Archive, archives_in, hex};
-use crate::store::{Stored, parts_on_disk};
+use crate::segment::Segment;
+use crate::store::{Stored, segments_on_disk};
 use crate::{RowsFile, RowsFormat, RowsPolicy};
 
 pub(crate) const FORMATS: [Format; 5] = [
@@ -419,7 +419,7 @@ pub(crate) fn ids_of(batch: &RecordBatch) -> io::Result<&StringArray> {
         .ok_or_else(|| damage("the parsed capture IDs are malformed".to_owned()))
 }
 
-impl crate::PartFiles {
+impl crate::SegmentFiles {
     pub fn each_meta(&self, mut take: impl FnMut(&str, i64) -> io::Result<()>) -> io::Result<()> {
         self.each_node(RowsTable::Dom, 7, |capture, node, name| {
             if name == "meta" {
@@ -488,7 +488,7 @@ struct Builder {
     readers: Arc<Readers>,
     policy: RowsPolicy,
     deadline: Option<Duration>,
-    cursors: HashMap<Part, (u64, Cursor)>,
+    cursors: HashMap<Segment, (u64, Cursor)>,
     failed: HashSet<PathBuf>,
     superseded: HashMap<PathBuf, u64>,
     checked: HashSet<PathBuf>,
@@ -524,19 +524,19 @@ impl Builder {
         self.deadline = None;
         let mut worked = false;
         let guard = self.readers.enter();
-        for part in parts_on_disk(&self.dir)? {
-            if !(self.policy.index_site)(&part.site) {
+        for segment in segments_on_disk(&self.dir)? {
+            if !(self.policy.index_site)(&segment.site) {
                 continue;
             }
-            let root = self.dir.join("parts").join(part.dir());
+            let root = self.dir.join("parts").join(segment.dir());
             if self.failed.contains(&root) {
                 continue;
             }
-            match self.advance(&part, &root, stop, report) {
+            match self.advance(&segment, &root, stop, report) {
                 Ok(made) => {
                     if made {
                         self.readers.published();
-                        (self.policy.published)(&part.site);
+                        (self.policy.published)(&segment.site);
                     }
                     worked |= made;
                 }
@@ -586,17 +586,17 @@ impl Builder {
 
     fn advance(
         &mut self,
-        part: &Part,
+        segment: &Segment,
         root: &Path,
         stop: &AtomicBool,
         report: &mut dyn FnMut(io::Error),
     ) -> io::Result<bool> {
-        let mut index = Index::load(&self.dir, part)?;
+        let mut index = Index::load(&self.dir, segment)?;
         if self.checked.insert(root.to_owned()) {
             self.retire(index.recover()?);
             self.collect(report);
         }
-        index.describe(&self.dir, part, stop)?;
+        index.describe(&self.dir, segment, stop)?;
         self.maintain(&mut index, stop)?;
         if let Some(deadline) = index.deadline(&self.policy) {
             self.deadline = Some(
@@ -605,7 +605,7 @@ impl Builder {
             );
         }
         let ready = &index.through;
-        let archives = archives_in(root)?;
+        let archives = index_chunks_in(root)?;
         for archive in &archives {
             let first = archive.name.first;
             let through = ready.get(&first).copied().unwrap_or(first - 1);
@@ -615,7 +615,7 @@ impl Builder {
             if stop.load(Ordering::Relaxed) {
                 return Err(stopped());
             }
-            if let Err(error) = self.build(part, &mut index, archive, through, stop) {
+            if let Err(error) = self.build(segment, &mut index, archive, through, stop) {
                 if stop.load(Ordering::Relaxed) {
                     return Err(error);
                 }
@@ -640,15 +640,15 @@ impl Builder {
 
     fn build(
         &mut self,
-        part: &Part,
+        segment: &Segment,
         index: &mut Index,
-        archive: &Archive,
+        archive: &IndexChunk,
         through: u64,
         stop: &AtomicBool,
     ) -> io::Result<()> {
         let first = archive.name.first;
-        let mut records = Records::open(part, archive, Bodies::All)?;
-        if let Some((start, cursor)) = self.cursors.remove(part)
+        let mut records = Records::open(segment, archive, Bodies::All)?;
+        if let Some((start, cursor)) = self.cursors.remove(segment)
             && start == first
             && cursor.next == through + 1
         {
@@ -673,7 +673,7 @@ impl Builder {
             let row = records
                 .read()?
                 .ok_or_else(|| damage(format!("missing capture in {}", archive.path.display())))?;
-            index.append(part, first, row, &self.program, &self.policy, stop)?;
+            index.append(segment, first, row, &self.program, &self.policy, stop)?;
             self.built += 1;
             if records.cursor.next > archive.name.last
                 || started.elapsed() >= Duration::from_millis(100)
@@ -683,7 +683,8 @@ impl Builder {
             self.maintain(index, stop)?;
         }
         if records.cursor.next <= archive.name.last || archive.length.is_some() {
-            self.cursors.insert(part.clone(), (first, records.cursor));
+            self.cursors
+                .insert(segment.clone(), (first, records.cursor));
         }
         Ok(())
     }

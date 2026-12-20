@@ -95,7 +95,7 @@ enum Command {
             .args(["pattern", "file"])
     ))]
     Crawl {
-        #[arg(long, conflicts_with = "file", help = "Choose a name for this want")]
+        #[arg(long, conflicts_with = "file", help = "Choose a name for this crawl")]
         name: Option<String>,
         /// The address pattern, such as '*.example.com/*' or 'http://example.com/docs/*'.
         pattern: Option<String>,
@@ -149,12 +149,12 @@ enum CrawlCommand {
         #[arg(long)]
         json: bool,
     },
-    #[command(about = "Add a want to my fleet’s crawl list without fetching pages")]
+    #[command(about = "Add a crawl to my fleet’s crawl list without fetching pages")]
     Watch {
         #[arg(value_name = "SITE/NAME")]
         name: String,
     },
-    #[command(about = "Read a saved want without starting a crawl")]
+    #[command(about = "Check a saved crawl without fetching pages")]
     Status {
         #[arg(long)]
         json: bool,
@@ -471,7 +471,7 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
             let client = Client::connect(&peer_dir).await.map_err(client_error)?;
             match command {
                 CrawlCommand::Status { name, json } => {
-                    let status = client.want_status(name).await.map_err(client_error)?;
+                    let status = client.crawl_status(name).await.map_err(client_error)?;
                     Ok(Some(if json {
                         serde_json::json!(status).to_string()
                     } else {
@@ -516,7 +516,7 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
             Client::connect(&peer_dir)
                 .await
                 .map_err(client_error)?
-                .wants_until(
+                .crawls_with_updates_until(
                     crawls,
                     |event| eprint!("{}", log_line(&event) + "\n"),
                     |report| {

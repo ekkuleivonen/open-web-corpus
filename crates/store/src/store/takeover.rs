@@ -1,7 +1,7 @@
 use super::*;
-use crate::ArchiveFile;
+use crate::ArchiveChunk;
 use crate::archive::{Entry, Metadata, compress, read_entry};
-use crate::writer::{self, Input, Location, manifest, piece_dir, sealed};
+use crate::writer::{self, Input, Location, manifest, sealed, segment_dir};
 use std::io::{Read, Write};
 
 #[derive(minicbor::Encode, minicbor::Decode)]
@@ -41,7 +41,7 @@ pub(super) fn install(source: &Path, target: &Path) -> io::Result<()> {
 }
 
 pub(super) fn location(root: &Path, site: &str, file: Commit) -> PathBuf {
-    piece_dir(root, site).join(format!(
+    segment_dir(root, site).join(format!(
         "{}-{}",
         file.id,
         blake3::Hash::from_bytes(file.hash)
@@ -74,10 +74,10 @@ pub(super) fn finish(root: &Path) -> io::Result<()> {
             install(&manifest(&stage, file.id), &manifest(root, file.id))?;
             install(&location(&stage, &site, file), &location(root, &site, file))?;
         }
-        let part = Part::whole_site(&site).dir();
-        let target = root.join("parts").join(&part);
+        let segment = Segment::from_key(&site).dir();
+        let target = root.join("parts").join(&segment);
         if stage.join("offsets").try_exists()? {
-            remove(&root.join("index/parsed").join(part))?;
+            remove(&root.join("index/parsed").join(segment))?;
             remove(&target)?;
             install(&stage.join("offsets"), &target)?;
         }
@@ -108,10 +108,11 @@ fn stage_file(root: &Path, site: &str, id: u64, bytes: &[u8]) -> io::Result<Comm
         hash: *hash.as_bytes(),
     };
     let mut input = io::Cursor::new(bytes);
-    let part = Part::whole_site(site);
+    let segment = Segment::from_key(site);
     while input.position() < file.end {
-        if let Entry::Want = read_entry(&mut input, Some((&part, None)), Bodies::All, file.end)? {
-            return Err(corrupt("want in capture archive".into()));
+        if let Entry::Crawl = read_entry(&mut input, Some((&segment, None)), Bodies::All, file.end)?
+        {
+            return Err(corrupt("crawl in capture archive".into()));
         }
     }
     for (path, data) in [
@@ -145,7 +146,7 @@ impl Change {
             wanted.insert(row.capture_id);
             Ok(true)
         })?;
-        for file in writer::piece_files(root, &self.site)? {
+        for file in writer::segment_files(root, &self.site)? {
             if wanted.is_empty() {
                 break;
             }
@@ -173,8 +174,8 @@ impl Change {
     }
 
     fn offsets(&self, root: &Path, stage: &Path) -> io::Result<()> {
-        let part = Part::whole_site(&self.site);
-        let dir = root.join("parts").join(part.dir());
+        let segment = Segment::from_key(&self.site);
+        let dir = root.join("parts").join(segment.dir());
         let out = stage.join("offsets");
         make_dirs(&out)?;
         let head =
@@ -184,12 +185,12 @@ impl Change {
         let mut inputs = Builder::default();
         let mut next = 1;
         let mut last = None;
-        for archive in archives_in(&dir)? {
+        for archive in index_chunks_in(&dir)? {
             let first = next;
             let mut hash = Sha256::new();
             let path = open_path(&out, first);
             let mut output = File::create_new(&path)?;
-            let mut records = Records::open(&part, &archive, Bodies::All)?;
+            let mut records = Records::open(&segment, &archive, Bodies::All)?;
             while let Some((row, input)) = records.read_capture()? {
                 match input {
                     Input::Original(mut position) | Input::Followed(mut position, _) => {
@@ -214,12 +215,12 @@ impl Change {
                     Input::Rows => {
                         let mut meta = Metadata::signed(row.record.encode(), row.signature);
                         meta.sequence = next;
-                        meta.part = part.to_string();
+                        meta.segment = segment.to_string();
                         meta.write_rows(&mut output, &compress(row.document.as_deref())?)?;
                     }
                 }
                 hash.update(row.capture_id);
-                inputs.record(&part, &row.record, row.capture_id);
+                inputs.record(&segment, &row.record, row.capture_id);
                 next += 1;
             }
             output.sync_all()?;
@@ -227,7 +228,7 @@ impl Change {
             if next == first {
                 fs::remove_file(path)?;
             } else {
-                let name = SegmentName {
+                let name = ChunkName {
                     first,
                     last: next - 1,
                     id: hash.finalize().into(),
@@ -240,7 +241,7 @@ impl Change {
             name
         } else {
             File::create_new(open_path(&out, 1))?.sync_all()?;
-            SegmentName {
+            ChunkName {
                 first: 1,
                 last: 0,
                 id: sha256(&[]),
@@ -269,7 +270,7 @@ impl Store {
     pub fn record_receipt(
         &mut self,
         site: &str,
-        file: ArchiveFile,
+        file: ArchiveChunk,
         holder: EndpointId,
     ) -> io::Result<()> {
         if !self.written_here(site, file.id)? {
@@ -290,7 +291,7 @@ impl Store {
         sync_dir(dir)
     }
 
-    pub fn confirmed_past(&self, file: ArchiveFile, holders: &[EndpointId]) -> io::Result<bool> {
+    pub fn confirmed_past(&self, file: ArchiveChunk, holders: &[EndpointId]) -> io::Result<bool> {
         self.confirmed_through(file.id, file.end + 1, holders)
     }
 
@@ -309,14 +310,14 @@ impl Store {
     }
 
     pub fn written_here(&self, site: &str, id: u64) -> io::Result<bool> {
-        if self.open_archive(site).is_some_and(|f| f.id == id) {
+        if self.open_chunk(site).is_some_and(|f| f.id == id) {
             Ok(!self.following(site))
         } else {
             writer::written(&self.dir, id).try_exists()
         }
     }
 
-    pub fn take_seal(&mut self, site: &str, file: ArchiveFile) -> io::Result<u64> {
+    pub fn take_seal(&mut self, site: &str, file: ArchiveChunk) -> io::Result<u64> {
         let readers = self.publications.clone();
         let mut work = || self.replace_archive(site, file);
         match readers {
@@ -325,7 +326,7 @@ impl Store {
         }
     }
 
-    fn replace_archive(&mut self, site: &str, file: ArchiveFile) -> io::Result<u64> {
+    fn replace_archive(&mut self, site: &str, file: ArchiveChunk) -> io::Result<u64> {
         if self.broken {
             return Err(io::Error::other("the store must be opened again"));
         }
@@ -334,11 +335,11 @@ impl Store {
                 "cannot replace an archive with historical crawl metadata".into(),
             ));
         }
-        let open = self.open_archive(site).filter(|f| f.id == file.id);
+        let open = self.open_chunk(site).filter(|f| f.id == file.id);
         let old = match open {
             Some(f) => f,
             None => self
-                .sealed_archives(site)?
+                .sealed_chunks(site)?
                 .into_iter()
                 .find(|f| f.id == file.id)
                 .ok_or_else(|| corrupt("unknown archive".into()))?,
@@ -396,8 +397,9 @@ impl Store {
             fs::rename(plan, self.dir.join("takeover"))?;
             sync_dir(&self.dir)?;
             finish(&self.dir)?;
-            let part = Part::whole_site(site);
-            self.parts.insert(part.clone(), self.recover(&part)?);
+            let segment = Segment::from_key(site);
+            self.segments
+                .insert(segment.clone(), self.recover(&segment)?);
             self.replay_filter = None;
             self.tell();
             Ok(if keep { 0 } else { old.end - file.end })

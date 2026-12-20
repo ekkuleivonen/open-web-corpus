@@ -80,7 +80,7 @@ impl Replication {
                 self.keep.dispatch_copy(&site, self.endpoint.id(), peer)?;
                 let size = timeout(HANDSHAKE, rx.read_u64_le()).await??;
                 let (state, staged) = timeout(TRANSFER, self.receive_file(rx, size)).await??;
-                ensure!(state.want.site()? == site);
+                ensure!(state.crawl.site()? == site);
                 #[cfg(test)]
                 {
                     self.reached_gate.notify_one();
@@ -90,11 +90,7 @@ impl Replication {
                 send(tx, &reply).await?;
             }
             Transfer::Read(site, name) => {
-                ensure!(
-                    self.keep
-                        .dispatch_holders(&site)
-                        .contains(&self.endpoint.id())
-                );
+                ensure!(self.keep.dispatchers(&site).contains(&self.endpoint.id()));
                 ensure!(timeout(HANDSHAKE, rx.read_to_end(0)).await??.is_empty());
                 match File::open(store::path(&self.dir, &site, &name)).await {
                     Ok(file) => timeout(TRANSFER, send_file(tx, file)).await??,
@@ -170,7 +166,7 @@ impl Replication {
                 return Ok(None);
             }
             let (state, staged) = self.receive_file(&mut rx, size).await?;
-            ensure!(state.validate()? == site && state.want.name == name);
+            ensure!(state.validate()? == site && state.crawl.name == name);
             Ok(Some((state, staged)))
         })
         .await?

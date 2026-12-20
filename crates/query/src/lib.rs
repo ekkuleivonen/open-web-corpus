@@ -31,7 +31,7 @@ use datafusion::physical_plan::streaming::PartitionStream;
 use datafusion::prelude::{SQLOptions, SessionConfig, SessionContext};
 use futures::StreamExt;
 use owc_store::{
-    Archive, Bodies, DocumentsOf, Part, ReaderGuard, Readers, Records, RowsTable, Stored,
+    Bodies, DocumentsOf, IndexChunk, ReaderGuard, Readers, Records, RowsTable, Segment, Stored,
     documents_schema, snapshot,
 };
 use tokio::time::{Instant, timeout_at};
@@ -213,7 +213,7 @@ const CAPTURES_BATCH: usize = 1024;
 const CAPTURES_AT_ONCE: usize = 4;
 
 #[derive(Clone, Debug)]
-struct CapturesOf(Part, Archive);
+struct CapturesOf(Segment, IndexChunk);
 
 #[derive(Debug)]
 struct CapturesPartition {
@@ -223,13 +223,13 @@ struct CapturesPartition {
 }
 
 fn captures_batch(
-    part: &Part,
+    segment: &Segment,
     stored: Vec<Stored>,
     schema: &SchemaRef,
 ) -> Result<RecordBatch, DataFusionError> {
     let rows: Vec<Capture> = stored
         .into_iter()
-        .map(|stored| Capture::new(part.clone(), stored))
+        .map(|stored| Capture::new(segment.clone(), stored))
         .collect();
     let arrays = CAPTURES.iter().map(|column| column.array(&rows)).collect();
     Ok(RecordBatch::try_new(Arc::clone(schema), arrays)?)
@@ -240,20 +240,20 @@ fn send_captures(
     schema: &SchemaRef,
     sender: &tokio::sync::mpsc::Sender<Result<RecordBatch, DataFusionError>>,
 ) -> std::io::Result<bool> {
-    let send = |part: &Part, stored: Vec<Stored>| {
-        let batch = captures_batch(part, stored, schema);
+    let send = |segment: &Segment, stored: Vec<Stored>| {
+        let batch = captures_batch(segment, stored, schema);
         sender.blocking_send(batch).is_ok()
     };
-    let CapturesOf(part, archive) = item;
-    let mut records = Records::open(part, archive, Bodies::None)?;
+    let CapturesOf(segment, archive) = item;
+    let mut records = Records::open(segment, archive, Bodies::None)?;
     let mut stored = Vec::new();
     while let Some(record) = records.read()? {
         stored.push(record);
-        if stored.len() >= CAPTURES_BATCH && !send(part, std::mem::take(&mut stored)) {
+        if stored.len() >= CAPTURES_BATCH && !send(segment, std::mem::take(&mut stored)) {
             return Ok(false);
         }
     }
-    Ok(stored.is_empty() || send(part, stored))
+    Ok(stored.is_empty() || send(segment, stored))
 }
 
 impl PartitionStream for CapturesPartition {
@@ -318,26 +318,29 @@ fn captures_table(
     ))
 }
 
-async fn over_parts(
-    parts: Vec<owc_store::PartFiles>,
+async fn over_segments(
+    segments: Vec<owc_store::SegmentFiles>,
     limits: QueryLimits,
     guard: &Arc<ReaderGuard>,
     shared: Option<&SessionContext>,
 ) -> Result<(SessionContext, bool), String> {
-    let pending = parts.iter().flat_map(|p| &p.archives).any(|of| !of.ready());
+    let pending = segments
+        .iter()
+        .flat_map(|p| &p.archives)
+        .any(|of| !of.ready());
     if pending {
         guard.readers().check_rows()?;
     }
-    let parsed_bytes: u64 = parts.iter().map(|p| p.parsed_bytes).sum();
+    let parsed_bytes: u64 = segments.iter().map(|p| p.parsed_bytes).sum();
     let mut captures = Vec::new();
     let mut rows = Vec::new();
-    let mut documents: Vec<(Part, DocumentsOf)> = Vec::new();
-    for files in parts {
+    let mut documents: Vec<(Segment, DocumentsOf)> = Vec::new();
+    for files in segments {
         rows.extend(files.ranges.into_iter().flatten());
         for of in files.archives {
-            captures.push(CapturesOf(files.part.clone(), of.archive.clone()));
+            captures.push(CapturesOf(files.segment.clone(), of.archive.clone()));
             if !of.files.is_empty() {
-                documents.push((files.part.clone(), of));
+                documents.push((files.segment.clone(), of));
             }
         }
     }
@@ -447,26 +450,26 @@ pub async fn ask(
     let guard = readers.enter();
     timeout_at(deadline, async {
         let dir = data.to_path_buf();
-        let parts = tokio::task::spawn_blocking(move || {
+        let segments = tokio::task::spawn_blocking(move || {
             snapshot(&dir).map_err(|error| format!("reading the store: {error}"))
         })
         .await
         .map_err(|e| e.to_string())??;
 
-        ask_snapshot(parts, sql, limits, deadline, guard).await
+        ask_snapshot(segments, sql, limits, deadline, guard).await
     })
     .await
     .unwrap_or_else(|_| Err(limits.time_exceeded()))
 }
 
 pub async fn ask_snapshot(
-    parts: Vec<owc_store::PartFiles>,
+    segments: Vec<owc_store::SegmentFiles>,
     sql: &str,
     limits: QueryLimits,
     deadline: Instant,
     guard: Arc<ReaderGuard>,
 ) -> Result<Answer, String> {
-    let (context, _) = over_parts(parts, limits, &guard, None).await?;
+    let (context, _) = over_segments(segments, limits, &guard, None).await?;
     let frame = context
         .sql_with_options(sql, only_questions())
         .await

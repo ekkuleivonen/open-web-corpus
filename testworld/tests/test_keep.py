@@ -69,13 +69,13 @@ class FollowingAnArchive(RankedWorld):
             time.sleep(0.2)
 
     def test_the_next_dispatcher_collects_after_a_stop_with_an_open_archive(self):
-        ids, pieces = self.predict(['big.test'], age=20, stay_up=24)
+        ids, segments = self.predict(['big.test'], age=20, stay_up=24)
         peers = {id: peer for peer, id in ids.items()}
         first = self.world.peers[0]
         board = json.loads(self.world.owc(first, 'board', '--json'))['board']
         dispatch = self.ranking(first, board, ['big.test'], 'dispatch')['big.test']
         dispatcher = peers[dispatch[0]]
-        holders = [peers[id] for id in pieces['big.test'] if peers[id] != dispatcher]
+        holders = [peers[id] for id in segments['big.test'] if peers[id] != dispatcher]
         asker = next(p for p in ids if p not in holders and p != dispatcher)
         after = self.ranking(asker, [row for row in board if row['peerId'] != ids[dispatcher]], ['big.test'])
         query = "SELECT count(*), count(DISTINCT capture_id) FROM captures WHERE site='big.test'"
@@ -116,9 +116,9 @@ print(max((json.loads(p.read_text())['checkpoint']['matched'] for p in pathlib.P
         self.wait_for_count(asker, "SELECT count(*) FROM captures WHERE site='big.test'", count + 2)
 
     def test_only_the_holders_follow_and_a_returning_holder_finishes_the_same_files(self):
-        ids, pieces = self.predict(['big.test', 'status.test', 'other.test'])
+        ids, segments = self.predict(['big.test', 'status.test', 'other.test'])
         peers = {id: peer for peer, id in ids.items()}
-        holders = [peers[id] for id in pieces['big.test']]
+        holders = [peers[id] for id in segments['big.test']]
         dispatch = self.ranking(self.world.peers[0], self.board(ids), ['big.test'], 'dispatch')['big.test']
         returning = min(holders[1:], key=lambda p: (ids[p] == dispatch[0], ids[p] == dispatch[1]))
         second, third = [p for p in holders if p != returning]
@@ -195,13 +195,13 @@ assert prefix and any((root / name).read_bytes().startswith(prefix) for name in 
         deadline = time.monotonic() + 45
         while True:
             files = {p: self.files(p) for p in self.world.peers}
-            if all(len(files[p]) == sum(ids[p] in group for group in pieces.values())
+            if all(len(files[p]) == sum(ids[p] in group for group in segments.values())
                    + (len(expected) - 1 if p in holders else 0)
                    and not any('open-' in path for path in files[p]) for p in self.world.peers):
                 break
             self.assertLess(time.monotonic(), deadline, files)
             time.sleep(0.5)
-        indexes = self.wait_for_indexes(ids, list(pieces))
+        indexes = self.wait_for_indexes(ids, list(segments))
         for site in ['status.test', 'other.test']:
             question = f"SELECT url, capture_id FROM captures WHERE site='{site}'"
             answers = set()
@@ -218,8 +218,8 @@ assert prefix and any((root / name).read_bytes().startswith(prefix) for name in 
             self.world.owc(peers[id], 'peer', 'stop')
         code, answer = self.world.run_owc(other, ['sql', query])
         self.assertNotEqual(code, 0, answer)
-        if set(pieces['big.test']) == set(indexes['big.test']):
-            self.assertEqual(answer.strip(), 'owc: no root archive holder confirmed the piece count for big.test')
+        if set(segments['big.test']) == set(indexes['big.test']):
+            self.assertEqual(answer.strip(), 'owc: no root archiver confirmed the segment count for big.test')
         else:
             self.assertEqual(answer.strip(), 'owc: 0 of 1 peers answered; no holder could be read for big.test')
 
@@ -265,9 +265,9 @@ class FourPeers(RankedWorld):
     world = World(peers=0, open_peers=4, auto_start=False)
 
     def test_a_displaced_peer_never_answers_in_place_of_stopped_holders(self):
-        ids, pieces = self.predict(['big.test'], age=3)
-        replacement, = [p for p in ids if ids[p] not in pieces['big.test']]
-        asker = next(p for p in ids if ids[p] == pieces['big.test'][-1])
+        ids, segments = self.predict(['big.test'], age=3)
+        replacement, = [p for p in ids if ids[p] not in segments['big.test']]
+        asker = next(p for p in ids if ids[p] == segments['big.test'][-1])
         others = [p for p in ids if p != asker]
         query = "SELECT count(*) FROM captures WHERE site='big.test'"
         self.world.owc(asker, 'crawl', 'http://big.test/', '--limit', '1')
@@ -296,11 +296,11 @@ class FourPeers(RankedWorld):
         self.assertTrue(self.files(asker))
         code, answer = self.world.run_owc(asker, ['sql', query])
         self.assertNotEqual(code, 0, answer)
-        self.assertEqual(answer.strip(), 'owc: no root archive holder confirmed the piece count for big.test')
+        self.assertEqual(answer.strip(), 'owc: no root archiver confirmed the segment count for big.test')
 
     def test_only_the_three_predicted_holders_keep_the_same_files(self):
-        ids, pieces = self.predict(['big.test'], age=3, stay_up=32)
-        writer, = [p for p in ids if ids[p] not in pieces['big.test']]
+        ids, segments = self.predict(['big.test'], age=3, stay_up=32)
+        writer, = [p for p in ids if ids[p] not in segments['big.test']]
 
         def settled(outside, count, absent=False, retiring=None):
             deadline = time.monotonic() + 45
@@ -318,7 +318,7 @@ class FourPeers(RankedWorld):
         board = self.board(ids)
         dispatch = self.ranking(writer, board, ['big.test'], 'dispatch')['big.test']
         indexes = self.ranking(writer, board, ['big.test'], 'index')['big.test']
-        archives = [p for p in ids if ids[p] in pieces['big.test']]
+        archives = [p for p in ids if ids[p] in segments['big.test']]
         returning = next(p for p in archives if ids[p] not in dispatch[:2])
         dispatcher, second = [p for p in archives if p != returning]
         self.world.owc(dispatcher, 'crawl', 'http://big.test/', '--limit', '1')
@@ -356,8 +356,8 @@ class FourPeers(RankedWorld):
 class TenPeers(RankedWorld):
     world = World(peers=0, open_peers=10, auto_start=False)
 
-    def check_sites(self, ids, pieces, names):
-        expected = {peer: sorted(site for site in pieces if ids[peer] in pieces[site]) for peer in ids}
+    def check_sites(self, ids, segments, names):
+        expected = {peer: sorted(site for site in segments if ids[peer] in segments[site]) for peer in ids}
         self.assertGreaterEqual(sum(bool(group) for group in expected.values()), 6)
         self.assertEqual(sum(map(len, expected.values())), 60)
         deadline = time.monotonic() + 60
@@ -384,7 +384,7 @@ for file in pathlib.Path(sys.argv[1]).rglob('*.warc.gz'):
             held = []
             for line in rows.splitlines():
                 site, name = line.split()
-                if site not in pieces:
+                if site not in segments:
                     continue
                 held.append(site)
                 self.assertEqual(name, names.setdefault(site, name))

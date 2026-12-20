@@ -16,7 +16,7 @@ use owc_control::{
 };
 use owc_fetcher::{Fetcher, Limits, Pace};
 use owc_parse::{ParseLimits, ParseProgram};
-use owc_store::{Part, Store, snapshot};
+use owc_store::{Segment, Store, snapshot};
 use test_server::{OnlyThis, TestLookup, TestServer};
 use tokio::net::UnixStream;
 use tokio::sync::oneshot;
@@ -164,13 +164,16 @@ async fn one_request_crawls_every_pattern_at_once_and_status_stays_responsive() 
     let store = Store::open(dir.path()).unwrap();
     assert_eq!(
         store
-            .captures(&Part::whole_site("small.co.uk"))
+            .captures(&Segment::from_key("small.co.uk"))
             .unwrap()
             .len(),
         5
     );
     assert_eq!(
-        store.captures(&Part::whole_site("big.test")).unwrap().len(),
+        store
+            .captures(&Segment::from_key("big.test"))
+            .unwrap()
+            .len(),
         5
     );
 }
@@ -205,9 +208,9 @@ async fn client_disconnect_leaves_crawl_running_to_completion() {
     let first: Response = read_frame(&mut raw).await.unwrap().unwrap();
     assert!(
         first
-            .want
+            .crawl
             .unwrap()
-            .contains("1 of 1 holders; only on this computer")
+            .contains("1 of 1 dispatchers; only on this computer")
     );
     drop(raw);
 
@@ -223,7 +226,10 @@ async fn client_disconnect_leaves_crawl_running_to_completion() {
 
     let store = Store::open(dir.path()).unwrap();
     assert_eq!(
-        store.captures(&Part::whole_site("big.test")).unwrap().len(),
+        store
+            .captures(&Segment::from_key("big.test"))
+            .unwrap()
+            .len(),
         4
     );
 }
@@ -264,7 +270,7 @@ async fn interrupting_the_crawl_request_stops_watching_without_stopping_the_peer
         )
         .await;
     assert!(
-        matches!(result, Err(ClientError::Remote(e)) if e.error_code() == ErrorCode::Cancelled && e.message == "stopped watching; saved wants continue")
+        matches!(result, Err(ClientError::Remote(e)) if e.error_code() == ErrorCode::Cancelled && e.message == "stopped watching; saved crawls continue")
     );
     stop(dir.path(), peer).await;
 }
@@ -357,7 +363,7 @@ async fn protocol_errors_fail_cleanly_without_stopping_daemon() {
         &Request {
             version: PROTOCOL_VERSION + 1,
             command: 1,
-            want: None,
+            crawl: None,
             crawls: None,
             sql: None,
             logs: None,
@@ -379,7 +385,7 @@ async fn protocol_errors_fail_cleanly_without_stopping_daemon() {
         &Request {
             version: PROTOCOL_VERSION,
             command: 99,
-            want: None,
+            crawl: None,
             crawls: None,
             sql: None,
             logs: None,
@@ -566,7 +572,10 @@ async fn stalled_socket_subscriber_receives_the_end() {
 
     let store = Store::open(dir.path()).unwrap();
     assert_eq!(
-        store.captures(&Part::whole_site("big.test")).unwrap().len(),
+        store
+            .captures(&Segment::from_key("big.test"))
+            .unwrap()
+            .len(),
         200
     );
 }
@@ -601,11 +610,11 @@ async fn a_reader_that_pauses_mid_answer_still_gets_all_of_it() {
         .unwrap()
         .sql(
             "WITH t(n) AS (VALUES (1), (2), (3), (4), (5), (6), (7), (8), (9), (10)) SELECT repeat('x', 2000) AS x FROM t a, t b, t c".to_owned(),
-            |part| {
+            |segment| {
                 if rows == 0 {
                     std::thread::sleep(Duration::from_millis(500));
                 }
-                rows += part.rows.len();
+                rows += segment.rows.len();
             },
         )
         .await
@@ -678,13 +687,13 @@ async fn a_peer_answers_while_it_builds_rows_and_links_answer_once_they_are_buil
     let dir = short_dir();
     let programs = tempfile::tempdir().unwrap();
     let mut store = Store::open(dir.path()).unwrap();
-    let part = Part::whole_site("example.com");
+    let segment = Segment::from_key("example.com");
     let mut record = owc_store::CaptureRecord::new("https://example.com/", 1, "r1");
     record.format = Some("html".to_owned());
     record.http_status = Some(200);
     let body = Some(b"<a href=/next>next</a>".as_slice());
-    store.record_response(&part, record, body, body).unwrap();
-    store.finish_index(&part).unwrap();
+    store.record_response(&segment, record, body, body).unwrap();
+    store.finish_index(&segment).unwrap();
     drop(store);
 
     let started = programs.path().join("started");
@@ -950,18 +959,18 @@ async fn cli_lists_started_and_watched_crawls_after_restart() {
         let status = Client::connect(&data)
             .await
             .unwrap()
-            .want_status(key.into())
+            .crawl_status(key.into())
             .await
             .unwrap();
         (status.ready_captures == 1).then_some(())
     })
     .await;
     let text = cli(&["status", key]).await;
-    let status: owc_control::WantStatus =
+    let status: owc_control::CrawlStatus =
         serde_json::from_str(&cli(&["status", key, "--json"]).await).unwrap();
     assert_eq!(status.text, text.trim());
     assert_eq!(status.captures, 1);
-    assert_eq!(status.state, owc_control::WantState::LimitReached);
+    assert_eq!(status.state, owc_control::CrawlState::LimitReached);
     assert_eq!(status.holders[0].archived, 1);
     assert!(cli(&["list"]).await.contains(key));
     cli(&["watch", "other.test/later"]).await;

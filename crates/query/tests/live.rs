@@ -14,8 +14,8 @@ use std::time::{Duration, Instant};
 use owc_parse::{ParseLimits, ParseProgram};
 use owc_query::{Answer, QueryLimits, Value, ask};
 use owc_store::{
-    CaptureRecord, Part, Readers, RowsBuilder, RowsFile, RowsFormat, RowsPolicy, RowsTable, Store,
-    build_missing_rows, published_part, snapshot,
+    CaptureRecord, Readers, RowsBuilder, RowsFile, RowsFormat, RowsPolicy, RowsTable, Segment,
+    Store, build_missing_rows, published_segment, snapshot,
 };
 
 const EIGHT_TABLES: &[&str] = &[
@@ -48,8 +48,8 @@ fn program() -> ParseProgram {
     parse_program::parse_program(ParseLimits::default())
 }
 
-fn part() -> Part {
-    Part::whole_site("example.com")
+fn segment() -> Segment {
+    Segment::from_key("example.com")
 }
 
 fn open_store(dir: &Path) -> Store {
@@ -66,7 +66,9 @@ fn keep(store: &mut Store, at: usize, (path, format, document): (&str, &str, Opt
     record.http_status = Some(200);
     record.format = Some(format.to_owned());
     let body = document.map(str::as_bytes);
-    store.record_response(&part(), record, body, body).unwrap();
+    store
+        .record_response(&segment(), record, body, body)
+        .unwrap();
 }
 
 async fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
@@ -77,7 +79,7 @@ async fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
     }
 }
 
-fn pieced_through(dir: &Path) -> u64 {
+fn indexed_through(dir: &Path) -> u64 {
     snapshot(dir)
         .unwrap()
         .into_iter()
@@ -123,7 +125,7 @@ async fn sealed_and_parsed(pages: &[(&str, &str, Option<&str>)]) -> String {
     for (at, page) in pages.iter().enumerate() {
         keep(&mut store, at, *page);
     }
-    store.finish_index(&part()).unwrap();
+    store.finish_index(&segment()).unwrap();
     build_missing_rows(dir.path(), &program(), &AtomicBool::new(false)).unwrap();
     answers(dir.path(), &Readers::new()).await
 }
@@ -132,11 +134,11 @@ fn missing_program(dir: &Path) -> ParseProgram {
     ParseProgram::new(dir.join("no-such-program"), ParseLimits::default())
 }
 
-fn files_named(dir: &Path, part: &str) -> Vec<PathBuf> {
+fn files_named(dir: &Path, segment: &str) -> Vec<PathBuf> {
     fs::read_dir(dir.join("parts/-example.com/-"))
         .unwrap()
         .map(|entry| entry.unwrap().path())
-        .filter(|path| path.to_string_lossy().contains(part))
+        .filter(|path| path.to_string_lossy().contains(segment))
         .collect()
 }
 
@@ -149,15 +151,15 @@ async fn sealing_reuses_live_rows_without_a_second_parse() {
     store.tell_when_changed(running.waker());
     for (at, page) in PAGES.iter().enumerate() {
         keep(&mut store, at, *page);
-        wait_until("a piece through each capture", || {
-            pieced_through(dir.path()) == at as u64 + 1
+        wait_until("a batch through each capture", || {
+            indexed_through(dir.path()) == at as u64 + 1
         })
         .await;
     }
     drop(running);
     let expected = sealed_and_parsed(PAGES).await;
     assert_eq!(answers(dir.path(), &readers).await, expected);
-    store.finish_index(&part()).unwrap();
+    store.finish_index(&segment()).unwrap();
     assert_eq!(
         build_missing_rows(
             dir.path(),
@@ -172,34 +174,34 @@ async fn sealing_reuses_live_rows_without_a_second_parse() {
 
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
-async fn a_seal_while_the_builder_is_behind_keeps_the_pieced_rows_and_parses_only_the_rest() {
+async fn a_seal_while_the_builder_is_behind_keeps_the_indexed_rows_and_parses_only_the_rest() {
     let dir = tempfile::tempdir().unwrap();
     let readers = Readers::new();
     let mut store = open_store(dir.path());
-    let (pieced, rest) = PAGES.split_at(4);
+    let (indexed, rest) = PAGES.split_at(4);
     {
         let running = builder(dir.path(), &readers);
         store.tell_when_changed(running.waker());
-        for (at, page) in pieced.iter().enumerate() {
+        for (at, page) in indexed.iter().enumerate() {
             keep(&mut store, at, *page);
         }
-        wait_until("pieces through the first captures", || {
-            pieced_through(dir.path()) == pieced.len() as u64
+        wait_until("batches through the first captures", || {
+            indexed_through(dir.path()) == indexed.len() as u64
         })
         .await;
     }
     for (at, page) in rest.iter().enumerate() {
-        keep(&mut store, pieced.len() + at, *page);
+        keep(&mut store, indexed.len() + at, *page);
     }
-    store.finish_index(&part()).unwrap();
+    store.finish_index(&segment()).unwrap();
     let expected = sealed_and_parsed(PAGES).await;
     let question = "SELECT capture_id, text, parse_error FROM documents ORDER BY capture_id";
     let before = rows_of(ask(dir.path(), question, limits(), &readers).await.unwrap()).await;
-    let pieced_documents = pieced
+    let indexed_documents = indexed
         .iter()
         .filter(|(_, _, document)| document.is_some())
         .count();
-    assert_eq!(before.len(), pieced_documents);
+    assert_eq!(before.len(), indexed_documents);
     let crashing = ParseProgram::new("/usr/bin/false", ParseLimits::default());
     build_missing_rows(dir.path(), &crashing, &AtomicBool::new(false)).unwrap();
     let after = rows_of(ask(dir.path(), question, limits(), &readers).await.unwrap()).await;
@@ -247,7 +249,7 @@ async fn every_scan_of_one_query_reads_the_store_as_it_was_when_the_query_began(
             (&format!("/later{at}"), "html", None),
         );
     }
-    store.finish_index(&part()).unwrap();
+    store.finish_index(&segment()).unwrap();
     drop(paused);
     let counted = PAGES.len() as i64;
     assert_eq!(
@@ -257,7 +259,7 @@ async fn every_scan_of_one_query_reads_the_store_as_it_was_when_the_query_began(
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_sealed_archive_and_its_open_successor_are_each_read_once() {
+async fn a_sealed_chunk_and_its_open_successor_are_each_read_once() {
     let dir = tempfile::tempdir().unwrap();
     let readers = Readers::new();
     let mut store = open_store(dir.path());
@@ -266,7 +268,7 @@ async fn a_sealed_archive_and_its_open_successor_are_each_read_once() {
         keep(&mut store, at, *page);
     }
     store.seal().unwrap();
-    store.finish_index(&part()).unwrap();
+    store.finish_index(&segment()).unwrap();
     build_missing_rows(dir.path(), &program(), &AtomicBool::new(false)).unwrap();
     for (at, page) in newer.iter().enumerate() {
         keep(&mut store, sealed.len() + at, *page);
@@ -404,16 +406,16 @@ async fn terms_heading(local: bool) {
         .prepare(record.clone(), Some(&gzip), Some(text))
         .unwrap();
     let kept = if local {
-        store.archive(&part(), &signed).unwrap()
+        store.archive(&segment(), &signed).unwrap()
     } else {
-        let kept = store.keep_rows(&part(), &signed).unwrap();
+        let kept = store.keep_rows(&segment(), &signed).unwrap();
         assert!(!dir.path().join("archive").exists());
         assert_eq!(store.verify().unwrap(), 0);
         kept
     };
     keep(&mut store, 1, ("/other", "html", Some("<p>other</p>")));
-    wait_until("the terms rows", || pieced_through(dir.path()) == 2).await;
-    let original = store.captures(&part()).unwrap();
+    wait_until("the terms rows", || indexed_through(dir.path()) == 2).await;
+    let original = store.captures(&segment()).unwrap();
     assert_eq!(original[0].archived, local);
     let saved = &original[0].record;
     assert_eq!(saved.fetch_country, record.fetch_country);
@@ -440,12 +442,12 @@ async fn terms_heading(local: bool) {
     };
     check().await;
     drop(running);
-    store.finish_index(&part()).unwrap();
+    store.finish_index(&segment()).unwrap();
     check().await;
     drop(store);
     let store = Store::open(dir.path()).unwrap();
     build_missing_rows(dir.path(), &program(), &AtomicBool::new(false)).unwrap();
-    assert_eq!(store.captures(&part()).unwrap(), original);
+    assert_eq!(store.captures(&segment()).unwrap(), original);
     check().await;
 }
 
@@ -508,7 +510,9 @@ async fn a_heavy_wiki_page_sets_the_cut_and_late_captures_do_not_move_its_neighb
     assert_eq!(before.ranges.len(), 1);
     let folder = dom(&before.ranges[0]);
     let threshold = before.parsed_bytes;
-    let parent = published_part(dir, &part(), |_| false).unwrap().unwrap();
+    let parent = published_segment(dir, &segment(), |_| false)
+        .unwrap()
+        .unwrap();
     assert_eq!(parent.ranges.len(), 1);
     assert_eq!(parent.ranges[0].bytes, threshold);
     let expected = headings(dir, &readers).await;
@@ -533,7 +537,9 @@ async fn a_heavy_wiki_page_sets_the_cut_and_late_captures_do_not_move_its_neighb
     })
     .await;
     let split = snapshot(dir).unwrap().remove(0).ranges;
-    let children = published_part(dir, &part(), |_| false).unwrap().unwrap();
+    let children = published_segment(dir, &segment(), |_| false)
+        .unwrap()
+        .unwrap();
     assert_eq!(parent.source, children.source);
     assert_eq!(children.ranges.len(), 2);
     assert_eq!((children.ready, children.committed), (7, 7));
@@ -554,12 +560,12 @@ async fn a_heavy_wiki_page_sets_the_cut_and_late_captures_do_not_move_its_neighb
         }
     }
     assert_eq!(covered, expected);
-    let first_id = owc_store::hex(&store.records(&part()).unwrap()[6].capture_id);
+    let first_id = owc_store::hex(&store.records(&segment()).unwrap()[6].capture_id);
     assert_eq!(ids(&split[0]), [first_id]);
     assert_eq!(ids(&split[1]).len(), 6);
     let untouched = fs::read(dom(&split[0])).unwrap();
     keep(&mut store, 2, ("/wiki/C", "html", Some("<h2>Earlier</h2>")));
-    wait_until("the earlier capture", || pieced_through(dir) == 8).await;
+    wait_until("the earlier capture", || indexed_through(dir) == 8).await;
     let later = snapshot(dir).unwrap().remove(0).ranges;
     assert_eq!(later[0], split[0]);
     assert_eq!(fs::read(dom(&later[0])).unwrap(), untouched);
@@ -576,7 +582,7 @@ async fn a_heavy_wiki_page_sets_the_cut_and_late_captures_do_not_move_its_neighb
         .unwrap();
     after.remove(earlier);
     assert_eq!(after, expected);
-    wait_until("the old piece is released", || !folder.exists()).await;
+    wait_until("the old batch is released", || !folder.exists()).await;
     drop(builder);
     drop(store);
     let store = Store::open(dir).unwrap();
@@ -619,7 +625,9 @@ async fn one_history_splits_by_time_then_id_and_never_splits_a_single_capture() 
     .await;
     let ranges = snapshot(dir).unwrap().remove(0).ranges;
     assert_eq!(ranges.len(), 6);
-    let view = published_part(dir, &part(), |_| true).unwrap().unwrap();
+    let view = published_segment(dir, &segment(), |_| true)
+        .unwrap()
+        .unwrap();
     assert_eq!(view.ranges.len(), ranges.len());
     for ((range, description), pair) in ranges
         .iter()
@@ -746,7 +754,7 @@ async fn a_failed_split_cannot_hide_later_captures_behind_a_successful_answer() 
     fs::write(captures, saved).unwrap();
     running.waker().send(()).unwrap();
     wait_until("the new capture is published", || {
-        pieced_through(dir) == 3 && running.is_waiting()
+        indexed_through(dir) == 3 && running.is_waiting()
     })
     .await;
     assert_eq!(headings(dir, &readers).await.len(), 3);
@@ -792,7 +800,7 @@ async fn routes_by_reversed_host_then_path_and_query_without_combining_distinct_
         record.http_status = Some(200);
         record.format = Some("unparsed".into());
         let capture = store
-            .record_response(&part(), record, Some(b"x"), Some(b"x"))
+            .record_response(&segment(), record, Some(b"x"), Some(b"x"))
             .unwrap();
         expected.push(vec![owc_store::hex(&capture.capture_id)]);
     }
@@ -834,7 +842,7 @@ async fn a_hundred_live_captures_publish_every_heading_without_a_file_per_arriva
         record.http_status = page.status;
         record.format = Some("html".into());
         let kept = store
-            .record_response(&part(), record, Some(&page.body), Some(&page.body))
+            .record_response(&segment(), record, Some(&page.body), Some(&page.body))
             .unwrap();
         let id = Value::Text(owc_store::hex(&kept.capture_id));
         for heading in [
@@ -848,7 +856,7 @@ async fn a_hundred_live_captures_publish_every_heading_without_a_file_per_arriva
             expected.push((id.clone(), Value::Text(heading.into())));
         }
         let deadline = Instant::now() + Duration::from_secs(20);
-        while pieced_through(dir) != capture as u64 {
+        while indexed_through(dir) != capture as u64 {
             assert!(Instant::now() < deadline);
             tokio::time::sleep(Duration::from_millis(1)).await;
         }
@@ -890,7 +898,7 @@ async fn a_hundred_live_captures_publish_every_heading_without_a_file_per_arriva
         );
     }
     wait_until("the DOM passes 32 MiB", || {
-        pieced_through(dir) == 120 && running.is_waiting()
+        indexed_through(dir) == 120 && running.is_waiting()
     })
     .await;
     let files = snapshot(dir).unwrap().remove(0).ranges.remove(0);
@@ -940,7 +948,7 @@ async fn a_join_keeps_its_stream_ends_through_append_compaction_and_split() {
     let running = start(0, u64::MAX, u64::MAX, program());
     store.tell_when_changed(running.waker());
     keep(&mut store, 0, pages[0]);
-    wait_until("first capture", || pieced_through(dir) == 1).await;
+    wait_until("first capture", || indexed_through(dir) == 1).await;
     let original = snapshot(dir).unwrap().remove(0);
     let first = dom(&original.ranges[0]);
     let question = "SELECT c.capture_id, d.text, docs.text FROM captures c JOIN dom d USING (capture_id) JOIN documents docs USING (capture_id) WHERE d.name = 'h2'";
@@ -949,11 +957,11 @@ async fn a_join_keeps_its_stream_ends_through_append_compaction_and_split() {
     let pause = readers.pause();
     let old = ask(dir, question, limits(), &readers).await.unwrap();
     let guard = readers.enter();
-    let (version, pinned) = owc_store::snapshot_part(dir, part()).unwrap();
+    let (version, pinned) = owc_store::snapshot_segment(dir, segment()).unwrap();
     assert_eq!(version.ready, 1);
-    store.finish_index(&part()).unwrap();
+    store.finish_index(&segment()).unwrap();
     keep(&mut store, 1, pages[1]);
-    wait_until("second capture", || pieced_through(dir) == 2).await;
+    wait_until("second capture", || indexed_through(dir) == 2).await;
     drop(running);
     let second = snapshot(dir).unwrap().remove(0);
     assert_eq!(dom(&second.ranges[0]), first);
@@ -967,7 +975,7 @@ async fn a_join_keeps_its_stream_ends_through_append_compaction_and_split() {
     );
     store.tell_when_changed(running.waker());
     keep(&mut store, 2, pages[2]);
-    wait_until("third capture", || pieced_through(dir) == 3).await;
+    wait_until("third capture", || indexed_through(dir) == 3).await;
     drop(running);
     let compact = start(120, threshold, u64::MAX, missing_program(dir));
     wait_until("two small streams combined", || compact.is_waiting()).await;
@@ -993,7 +1001,7 @@ async fn a_join_keeps_its_stream_ends_through_append_compaction_and_split() {
         files.iter().map(|f| f.bytes).sum::<u64>()
     );
     let split = start(120, threshold, mixed.parsed_bytes, missing_program(dir));
-    wait_until("the mixed part splits", || split.is_waiting()).await;
+    wait_until("the mixed segment splits", || split.is_waiting()).await;
     assert!(snapshot(dir).unwrap()[0].ranges.len() > 1);
     assert!(first.exists());
     drop(pause);
@@ -1029,7 +1037,7 @@ async fn failed_append_publication_withholds_all_tables_and_retries_once() {
         ("/two", "html", Some("<h2>Two</h2><a href='/'>home</a>")),
     );
     assert!(build_missing_rows(dir, &program(), &AtomicBool::new(false)).is_err());
-    assert_eq!(pieced_through(dir), 1);
+    assert_eq!(indexed_through(dir), 1);
     assert_eq!(headings(dir, &readers).await, before);
     assert_eq!(snapshot(dir).unwrap()[0].ranges, files);
     fs::remove_dir(blocked).unwrap();
@@ -1064,9 +1072,9 @@ async fn a_redirect_target_answers_the_same_site_question_on_writer_and_holder()
     for address in [source, target] {
         assert!(pattern.matches(&url::Url::parse(address).unwrap()));
     }
-    let start = Part::of(&url::Url::parse(source).unwrap()).unwrap();
-    let destination = Part::of(&url::Url::parse(target).unwrap()).unwrap();
-    let piece = Part::whole_site("second.test");
+    let start = Segment::of(&url::Url::parse(source).unwrap()).unwrap();
+    let destination = Segment::of(&url::Url::parse(target).unwrap()).unwrap();
+    let segment = Segment::from_key("second.test");
     let a = tempfile::tempdir().unwrap();
     let b = tempfile::tempdir().unwrap();
     let mut writer = open_store(a.path());
@@ -1089,13 +1097,13 @@ async fn a_redirect_target_answers_the_same_site_question_on_writer_and_holder()
     writer.seal().unwrap().unwrap();
     let bytes = fs::read(writer.seal().unwrap().unwrap()).unwrap();
     let followed = owc_store::signed_capture(&bytes, capture.id()).unwrap();
-    holder.keep_rows(&piece, &followed).unwrap();
+    holder.keep_rows(&segment, &followed).unwrap();
     let mut answers = Vec::new();
-    for (store, part, dir) in [
+    for (store, segment, dir) in [
         (&mut writer, &destination, a.path()),
-        (&mut holder, &piece, b.path()),
+        (&mut holder, &segment, b.path()),
     ] {
-        store.finish_index(part).unwrap();
+        store.finish_index(segment).unwrap();
         build_missing_rows(dir, &program(), &AtomicBool::new(false)).unwrap();
         let sql = "SELECT url, capture_id FROM captures WHERE site = 'second.test'";
         answers.push(rows_of(ask(dir, sql, limits(), &Readers::new()).await.unwrap()).await);
@@ -1120,10 +1128,10 @@ async fn a_site_collected_again_has_the_same_rows_in_either_arrival_order() -> s
             let mut writer = Store::open(dir.path())?;
             writers.push(writer.peer());
             keep(&mut writer, n, PAGES[n]);
-            assert_eq!(writer.captures(&part())?[0].sequence, 1);
+            assert_eq!(writer.captures(&segment())?[0].sequence, 1);
             let path = writer.seal()?.unwrap();
             files.push((
-                writer.sealed_archives("example.com")?[0],
+                writer.sealed_chunks("example.com")?[0],
                 path.file_name().unwrap().to_owned(),
                 fs::read(path)?,
             ));

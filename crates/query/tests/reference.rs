@@ -14,7 +14,7 @@ use owc_flagger::flags as flags_of_record;
 use owc_parse::{Format, ParseLimits, ParseProgram, characters, parse};
 use owc_query::{QueryLimits, Value, ask};
 use owc_store::{
-    CaptureRecord, Part, Readers, RowsBuilder, Store, build_missing_rows, first_header, header,
+    CaptureRecord, Readers, RowsBuilder, Segment, Store, build_missing_rows, first_header, header,
     snapshot,
 };
 use rusqlite::types::ValueRef;
@@ -645,7 +645,7 @@ const OPEN_UNPIECED_BATCH: &[Fetch] = &[Fetch {
 
 struct StoredCapture {
     capture_id: String,
-    part: Part,
+    segment: Segment,
     record: CaptureRecord,
     document: Option<Vec<u8>>,
     rows_built: bool,
@@ -907,7 +907,7 @@ fn site_for_url(url: &str) -> String {
 }
 
 fn record_fetch(store: &mut Store, fetch: &Fetch, rows_built: bool) -> StoredCapture {
-    let part = Part::whole_site(&site_for_url(fetch.url));
+    let segment = Segment::from_key(&site_for_url(fetch.url));
     let at = (EPOCH_SECONDS + fetch.second) * NANOS_PER_SECOND + fetch.nanos;
     let mut record = CaptureRecord::new(fetch.url, at, fetch.crawl);
     if let Some(requested) = fetch.requested {
@@ -925,11 +925,11 @@ fn record_fetch(store: &mut Store, fetch: &Fetch, rows_built: bool) -> StoredCap
     record.media_type = fetch.media_type.map(str::to_owned);
     record.format = fetch.format.map(str::to_owned);
     let kept = store
-        .record_response(&part, record.clone(), fetch.document, fetch.document)
+        .record_response(&segment, record.clone(), fetch.document, fetch.document)
         .unwrap();
     StoredCapture {
         capture_id: hex(&kept.capture_id),
-        part,
+        segment,
         record,
         document: fetch.document.map(<[u8]>::to_vec),
         rows_built,
@@ -940,7 +940,7 @@ fn program() -> ParseProgram {
     parse_program::parse_program(ParseLimits::default())
 }
 
-fn open_pieced_counts(dir: &Path) -> HashMap<Part, u64> {
+fn open_indexed_counts(dir: &Path) -> HashMap<Segment, u64> {
     let mut counts = HashMap::new();
     for files in snapshot(dir).unwrap() {
         let count: u64 = files
@@ -950,22 +950,22 @@ fn open_pieced_counts(dir: &Path) -> HashMap<Part, u64> {
             .map(|of| of.count())
             .sum();
         if count > 0 {
-            counts.insert(files.part, count);
+            counts.insert(files.segment, count);
         }
     }
     counts
 }
 
-async fn wait_for_open_pieces(dir: &Path, expected: &HashMap<Part, u64>) {
+async fn wait_for_open_batches(dir: &Path, expected: &HashMap<Segment, u64>) {
     let started = Instant::now();
     loop {
-        if open_pieced_counts(dir) == *expected {
+        if open_indexed_counts(dir) == *expected {
             return;
         }
         assert!(
             started.elapsed() < Duration::from_secs(20),
-            "timed out waiting for open pieces: got {:?}, expected {:?}",
-            open_pieced_counts(dir),
+            "timed out waiting for open batches: got {:?}, expected {:?}",
+            open_indexed_counts(dir),
             expected
         );
         tokio::time::sleep(Duration::from_millis(10)).await;
@@ -976,27 +976,27 @@ async fn build_corpus(dir: &Path, readers: &Arc<Readers>) -> (Vec<StoredCapture>
     fixture::keys(dir);
     let mut store = Store::open(dir).unwrap();
     let mut captures = Vec::new();
-    let mut batch_one_parts = Vec::new();
+    let mut batch_one_segments = Vec::new();
     for fetch in SEALED_BATCH_ONE {
         let capture = record_fetch(&mut store, fetch, true);
-        if !batch_one_parts.contains(&capture.part) {
-            batch_one_parts.push(capture.part.clone());
+        if !batch_one_segments.contains(&capture.segment) {
+            batch_one_segments.push(capture.segment.clone());
         }
         captures.push(capture);
     }
-    for part in &batch_one_parts {
-        store.finish_index(part).unwrap();
+    for segment in &batch_one_segments {
+        store.finish_index(segment).unwrap();
     }
-    let mut batch_two_parts = Vec::new();
+    let mut batch_two_segments = Vec::new();
     for fetch in SEALED_BATCH_TWO {
         let capture = record_fetch(&mut store, fetch, true);
-        if !batch_two_parts.contains(&capture.part) {
-            batch_two_parts.push(capture.part.clone());
+        if !batch_two_segments.contains(&capture.segment) {
+            batch_two_segments.push(capture.segment.clone());
         }
         captures.push(capture);
     }
-    for part in &batch_two_parts {
-        store.finish_index(part).unwrap();
+    for segment in &batch_two_segments {
+        store.finish_index(segment).unwrap();
     }
     build_missing_rows(dir, &program(), &AtomicBool::new(false)).unwrap();
 
@@ -1008,10 +1008,10 @@ async fn build_corpus(dir: &Path, readers: &Arc<Readers>) -> (Vec<StoredCapture>
         store.tell_when_changed(running.waker());
         for fetch in OPEN_PIECED_BATCH {
             let capture = record_fetch(&mut store, fetch, true);
-            *expected_open.entry(capture.part.clone()).or_insert(0) += 1;
+            *expected_open.entry(capture.segment.clone()).or_insert(0) += 1;
             captures.push(capture);
         }
-        wait_for_open_pieces(dir, &expected_open).await;
+        wait_for_open_batches(dir, &expected_open).await;
     }
 
     for fetch in OPEN_UNPIECED_BATCH {
@@ -1191,7 +1191,7 @@ fn populate_reference_db(captures: &[StoredCapture], peer: &str) -> Connection {
             host: parsed_url
                 .as_ref()
                 .and_then(|u| u.host_str().map(str::to_owned)),
-            site: stored.part.site.clone(),
+            site: stored.segment.site.clone(),
             path: parsed_url.as_ref().map(|u| u.path().to_owned()),
             query: parsed_url
                 .as_ref()
@@ -1654,10 +1654,10 @@ async fn queries_return_the_same_answers_as_sqlite_on_the_same_corpus() {
             && subsecond[0].capture_id < subsecond[1].capture_id,
         "subsecond captures must have earlier.capture_id < later.capture_id so truncating nanoseconds changes pages selection"
     );
-    let parts = snapshot(dir.path()).unwrap();
-    let example = parts
+    let segments = snapshot(dir.path()).unwrap();
+    let example = segments
         .iter()
-        .find(|files| files.part == Part::whole_site("example.com"))
+        .find(|files| files.segment == Segment::from_key("example.com"))
         .unwrap();
     assert!(example.archives.iter().filter(|of| !of.open()).count() >= 2);
     assert!(

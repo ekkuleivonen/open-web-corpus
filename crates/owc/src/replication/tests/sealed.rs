@@ -1,7 +1,7 @@
 use super::*;
 use crate::parse_program;
 use owc_query::{Answer, QueryLimits, Value};
-use owc_store::{CaptureRecord, Part, RowsBuilder, RowsPolicy};
+use owc_store::{CaptureRecord, RowsBuilder, RowsPolicy, Segment};
 
 const SITE: &str = "example.com";
 const SQL: &str = "SELECT c.capture_id,c.url,c.observed_at,c.http_status,c.peer,d.text,t.text FROM captures c JOIN dom d USING(capture_id) JOIN documents t USING(capture_id) WHERE c.site='example.com' AND d.name='h2' ORDER BY c.observed_at";
@@ -22,7 +22,7 @@ fn add_capture(store: &CrawlStore, n: usize) -> Result<()> {
     let body = format!("<h2>Cancellation {n}</h2><p>Full text</p>");
     store.with_store(|s| {
         s.record_response(
-            &Part::whole_site(SITE),
+            &Segment::from_key(SITE),
             record,
             Some(body.as_bytes()),
             Some(body.as_bytes()),

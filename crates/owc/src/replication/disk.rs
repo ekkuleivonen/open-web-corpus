@@ -7,7 +7,7 @@ use anyhow::{Result, ensure};
 use serde::{Serialize, de::DeserializeOwned};
 use tempfile::NamedTempFile;
 
-use super::{Arc, AtomicU64, BTreeSet, Hash, Limits, Ordering, Segment, Settings};
+use super::{Arc, AtomicU64, BTreeSet, Hash, Limits, Ordering, SealedChunk, Settings};
 
 pub(crate) struct Reservation {
     used: Arc<AtomicU64>,
@@ -126,18 +126,18 @@ pub(super) fn files(root: &Path) -> Result<Vec<PathBuf>> {
     Ok(paths)
 }
 
-pub(super) fn inventory(dir: &Path) -> Result<BTreeSet<Segment>> {
-    let mut segments = BTreeSet::new();
+pub(super) fn inventory(dir: &Path) -> Result<BTreeSet<SealedChunk>> {
+    let mut chunks = BTreeSet::new();
     for path in files(&dir.join("archive"))? {
         let name = path.file_name().unwrap().to_string_lossy();
         if name.starts_with('.') {
             continue;
         }
-        let segment = Segment::parse(&path)
+        let chunk = SealedChunk::parse(&path)
             .ok_or_else(|| anyhow::anyhow!("invalid archive path: {}", path.display()))?;
-        segments.insert(segment);
+        chunks.insert(chunk);
     }
-    Ok(segments)
+    Ok(chunks)
 }
 
 pub(super) fn stored(dir: &Path, network: [u8; 32]) -> Result<u64> {
@@ -178,7 +178,7 @@ impl Stamp {
     }
 }
 
-impl Segment {
+impl SealedChunk {
     pub(super) fn parse(path: &Path) -> Option<Self> {
         let day = path.parent()?.file_name()?.to_str()?.parse().ok()?;
         let stem = path.file_name()?.to_str()?.strip_suffix(".warc.gz")?;

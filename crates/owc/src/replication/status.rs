@@ -4,9 +4,9 @@ use super::{
 };
 use anyhow::{Context, Result, ensure};
 use iroh::{EndpointId, endpoint::SendStream};
-use owc_control::{HolderReadiness, HolderRole, WantState, WantStatus};
+use owc_control::{CrawlState, CrawlStatus, HolderJob, HolderReadiness};
 use owc_crawl::Pattern;
-use owc_store::{Part, ReadView, SavedWant};
+use owc_store::{ReadView, SavedCrawl, Segment};
 use std::collections::HashMap;
 use tokio::time::timeout;
 
@@ -108,10 +108,10 @@ impl Coverage {
         }
         self.readiness.push(HolderReadiness {
             peer_id: id.to_string(),
-            role: match (archive, index) {
-                (true, true) => HolderRole::Both,
-                (true, false) => HolderRole::Archive,
-                _ => HolderRole::Index,
+            job: match (archive, index) {
+                (true, true) => HolderJob::Both,
+                (true, false) => HolderJob::Archiver,
+                _ => HolderJob::Indexer,
             },
             ready: indexed,
             archived,
@@ -123,33 +123,33 @@ impl Coverage {
 impl Replication {
     pub(super) async fn progress(
         &self,
-        want: SavedWant,
+        crawl: SavedCrawl,
         end: Option<i64>,
-        piece: u32,
+        number: u32,
         max_bytes: usize,
     ) -> Result<Vec<u8>> {
         self.settings.read()?;
         let _slot = self.inspections.try_acquire()?;
-        let pattern = Pattern::parse(&want.pattern)?;
-        let root = want.site()?;
-        if piece > 0 {
-            ensure!(piece < self.piece_count(&root).await?);
+        let pattern = Pattern::parse(&crawl.pattern)?;
+        let root = crawl.site()?;
+        if number > 0 {
+            ensure!(number < self.segment_count(&root).await?);
         }
-        let site = owc_ranking::piece_key(&root, piece);
+        let site = owc_ranking::segment_key(&root, number);
         let writer = self.archive_writer()?;
         let dir = self.dir.clone();
         let own = self.endpoint.id();
-        let index = self.keep.index_holders(&site).contains(&own);
-        ensure!(index || self.keep.archive_holders(&site).contains(&own));
-        let part = Part::whole_site(&site);
+        let index = self.keep.indexers(&site).contains(&own);
+        ensure!(index || self.keep.archivers(&site).contains(&own));
+        let segment = Segment::from_key(&site);
         blocking(move || {
             let guard = writer.readers().enter();
             let mut data = vec![u8::from(index && writer.readers().check_rows().is_err())];
-            if let Some(snapshot) = writer.with_store(|s| s.part_snapshot(&part))? {
+            if let Some(snapshot) = writer.with_store(|s| s.segment_snapshot(&segment))? {
                 let ready = if !index {
                     0
                 } else {
-                    match ReadView::open(&dir, part, Some(&guard)).and_then(|(_, read)| {
+                    match ReadView::open(&dir, segment, Some(&guard)).and_then(|(_, read)| {
                         read.check()?;
                         Ok(read.ready_prefix())
                     }) {
@@ -161,7 +161,7 @@ impl Replication {
                     }
                 };
                 snapshot.each_record(|row| {
-                    if row.record.observed_at >= want.began
+                    if row.record.observed_at >= crawl.began
                         && end.is_none_or(|until| row.record.observed_at <= until)
                         && row
                             .record
@@ -187,11 +187,11 @@ impl Replication {
     pub(super) async fn serve_progress(
         &self,
         mut tx: SendStream,
-        want: SavedWant,
+        crawl: SavedCrawl,
         end: Option<i64>,
-        piece: u32,
+        number: u32,
     ) -> Result<()> {
-        let bytes = self.progress(want, end, piece, MAX_BYTES).await?;
+        let bytes = self.progress(crawl, end, number, MAX_BYTES).await?;
         timeout(TRANSFER, tx.write_all(&bytes)).await??;
         tx.finish()?;
         timeout(HANDSHAKE, tx.stopped()).await??;
@@ -201,17 +201,17 @@ impl Replication {
     async fn holder_progress(
         &self,
         id: EndpointId,
-        want: &SavedWant,
+        crawl: &SavedCrawl,
         end: Option<i64>,
-        piece: u32,
+        number: u32,
     ) -> Result<Vec<u8>> {
         if id == self.endpoint.id() {
-            return self.progress(want.clone(), end, piece, MAX_BYTES).await;
+            return self.progress(crawl.clone(), end, number, MAX_BYTES).await;
         }
         let (_conn, mut rx) = self
             .begin(
                 self.address(id).await,
-                &Session::Progress(want.clone(), end, piece),
+                &Session::Progress(crawl.clone(), end, number),
             )
             .await?;
         let data = timeout(TRANSFER, rx.read_to_end(MAX_BYTES)).await??;
@@ -219,7 +219,7 @@ impl Replication {
         Ok(data)
     }
 
-    pub(crate) async fn want_status(&self, key: &str) -> Result<WantStatus> {
+    pub(crate) async fn crawl_status(&self, key: &str) -> Result<CrawlStatus> {
         let (site, name) = key.split_once('/').context("use the printed SITE/NAME")?;
         ensure!(
             !site.is_empty()
@@ -229,12 +229,12 @@ impl Replication {
             "use the printed SITE/NAME"
         );
 
-        let holders = self.keep.archive_holders(site);
-        let indexes = self.keep.index_holders(site);
+        let holders = self.keep.archivers(site);
+        let indexes = self.keep.indexers(site);
         let (state, looked_up, saved, ended) = self.dispatch_coverage(site, name).await?;
-        let dispatchers = self.keep.dispatch_holders(site).len();
-        let lookup = format!("{looked_up} of {dispatchers} holders answered about the want");
-        let mut result = WantStatus {
+        let dispatchers = self.keep.dispatchers(site).len();
+        let lookup = format!("{looked_up} of {dispatchers} dispatchers answered about the crawl");
+        let mut result = CrawlStatus {
             site: site.into(),
             name: name.into(),
             pattern: None,
@@ -243,59 +243,59 @@ impl Replication {
             began: None,
             ended: None,
             updated: None,
-            state: WantState::Unknown,
+            state: CrawlState::Unknown,
             partial: true,
             captures: 0,
             over_limit: None,
             awaiting_indexing: 0,
             ready_captures: 0,
-            want_copies: saved as u64,
+            crawl_copies: saved as u64,
             end_note_copies: ended as u64,
-            dispatch_holders: dispatchers as u64,
+            dispatchers: dispatchers as u64,
             dispatch_answered: looked_up as u64,
             archive_copies: 0,
-            archive_holders: holders.len() as u64,
+            archivers: holders.len() as u64,
             archive_answered: 0,
-            index_holders: indexes.len() as u64,
+            indexers: indexes.len() as u64,
             index_answered: 0,
             holders: Vec::new(),
-            text: format!("want {key}: progress unknown; {lookup}"),
+            text: format!("crawl {key}: progress unknown; {lookup}"),
         };
         let Some(state) = state else {
             return Ok(result);
         };
-        let want = &state.want;
+        let crawl = &state.crawl;
         let note = state.end.as_ref();
         let end = note.map(|note| note.ended);
-        result.pattern = Some(want.pattern.clone());
-        result.from = Some(want.from.clone());
-        result.limit = Some(want.limit);
-        result.began = Some(want.began);
+        result.pattern = Some(crawl.pattern.clone());
+        result.from = Some(crawl.from.clone());
+        result.limit = Some(crawl.limit);
+        result.began = Some(crawl.began);
         result.ended = end;
         result.state = match note {
-            None => WantState::StillCollecting,
-            Some(note) if note.capped => WantState::LimitReached,
-            Some(_) => WantState::Finished,
+            None => CrawlState::StillCollecting,
+            Some(note) if note.capped => CrawlState::LimitReached,
+            Some(_) => CrawlState::Finished,
         };
-        result.updated = Some(end.unwrap_or_else(|| state.checkpoint.clock.max(want.began)));
-        let scope = if Pattern::parse(&want.pattern)?.single_site().as_deref() == Some(site) {
+        result.updated = Some(end.unwrap_or_else(|| state.checkpoint.clock.max(crawl.began)));
+        let scope = if Pattern::parse(&crawl.pattern)?.single_site().as_deref() == Some(site) {
             ""
         } else {
             "; other sites not counted"
         };
-        let Ok(count) = self.piece_count(site).await else {
+        let Ok(count) = self.segment_count(site).await else {
             return Ok(result);
         };
         if count as usize > MAX_METADATA / size_of::<u32>() {
-            result.text.push_str("; too many pieces to inspect");
+            result.text.push_str("; too many segments to inspect");
             return Ok(result);
         }
         let mut work = Vec::new();
         let mut positions = HashMap::new();
-        for piece in 0..count {
-            let key = owc_ranking::piece_key(site, piece);
-            let archives = self.keep.archive_holders(&key);
-            let indexes = self.keep.index_holders(&key);
+        for number in 0..count {
+            let key = owc_ranking::segment_key(site, number);
+            let archives = self.keep.archivers(&key);
+            let indexes = self.keep.indexers(&key);
             for &id in archives
                 .iter()
                 .chain(indexes.iter().filter(|id| !archives.contains(id)))
@@ -306,7 +306,7 @@ impl Replication {
                 });
                 work[pos]
                     .1
-                    .push((piece, archives.contains(&id), indexes.contains(&id)));
+                    .push((number, archives.contains(&id), indexes.contains(&id)));
             }
         }
         let mut read = Coverage::default();
@@ -315,12 +315,12 @@ impl Replication {
         let mut answered = 0;
         let mut indexed = 0;
         let mut incomplete = false;
-        for (id, pieces) in work {
-            asked += usize::from(pieces.iter().any(|p| p.1));
-            expected += usize::from(pieces.iter().any(|p| p.2));
+        for (id, segments) in work {
+            asked += usize::from(segments.iter().any(|p| p.1));
+            expected += usize::from(segments.iter().any(|p| p.2));
             let mut totals = Holder::default();
-            for (piece, archive, index) in pieces {
-                match self.holder_progress(id, want, end, piece).await {
+            for (number, archive, index) in segments {
+                match self.holder_progress(id, crawl, end, number).await {
                     Ok(bytes) => read.include(&mut totals, &bytes, archive, index)?,
                     Err(error) => {
                         incomplete = true;
@@ -338,8 +338,8 @@ impl Replication {
                 read.record(id, totals);
             }
         }
-        result.archive_holders = asked as u64;
-        result.index_holders = expected as u64;
+        result.archivers = asked as u64;
+        result.indexers = expected as u64;
         read.captures.retain(|_, capture| capture.holders > 0);
         let Coverage {
             captures,
@@ -347,19 +347,19 @@ impl Replication {
             readiness,
             truncated,
         } = read;
-        let pieces = if count > 1 {
-            format!("; {count} pieces")
+        let segments = if count > 1 {
+            format!("; {count} segments")
         } else {
             String::new()
         };
         let coverage = format!(
-            "{lookup}; {answered} of {asked} holders answered about captures; {indexed} of {expected} index holders answered{pieces}{scope}"
+            "{lookup}; {answered} of {asked} archivers answered about captures; {indexed} of {expected} indexers answered{segments}{scope}"
         );
         result.archive_answered = answered as u64;
         result.index_answered = indexed as u64;
         result.holders = readiness;
         if answered == 0 {
-            result.text = format!("want {key}: progress unknown; {coverage}");
+            result.text = format!("crawl {key}: progress unknown; {coverage}");
             return Ok(result);
         }
         let copies = captures
@@ -368,7 +368,7 @@ impl Replication {
             .min()
             .unwrap_or(0);
         let behind = captures.values().filter(|capture| !capture.ready).count();
-        let over = (captures.len() as u64).saturating_sub(want.limit);
+        let over = (captures.len() as u64).saturating_sub(crawl.limit);
         let partial = incomplete || looked_up < dispatchers || truncated || !scope.is_empty();
         let (source, minimum) = if partial {
             ("partial: ", "at least ")
@@ -392,9 +392,9 @@ impl Replication {
         result.ready_captures = result.captures - result.awaiting_indexing;
         result.archive_copies = copies as u64;
         result.text = format!(
-            "want {key}: {source}{}, {minimum}{} {unit}, {excess}, {behind} awaiting indexing in these files; \
-             want on {saved} of {dispatchers} holders, latest end note on {ended} of {dispatchers}; \
-             captures on {copies} of {asked} holders; {coverage}; files read: {}",
+            "crawl {key}: {source}{}, {minimum}{} {unit}, {excess}, {behind} awaiting indexing in these files; \
+             crawl on {saved} of {dispatchers} dispatchers, latest end note on {ended} of {dispatchers}; \
+             captures on {copies} of {asked} archivers; {coverage}; files read: {}",
             result.state,
             captures.len(),
             files.join("; ")

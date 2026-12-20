@@ -23,7 +23,7 @@ fn keep(store: &CrawlStore, url: &str, n: i64, body: &[u8]) -> Result<()> {
     record.format = Some("html".into());
     store.with_store(|s| {
         s.record_response(
-            &Part::whole_site("wikipedia.org"),
+            &Segment::from_key("wikipedia.org"),
             record,
             Some(body),
             Some(body),
@@ -242,7 +242,7 @@ async fn wide_question_skips_a_missing_site_then_ranks_again_after_a_peer_stops(
         post_to(&peer, &reader)?;
         peers.insert(peer.id(), (peer, store));
     }
-    let order = reader.service.keep.index_holders(SITE);
+    let order = reader.service.keep.indexers(SITE);
     for id in &order[1..3] {
         let (peer, store) = &peers[id];
         add_capture(store, 1)?;
@@ -309,7 +309,7 @@ async fn a_named_question_rechecks_the_count_but_not_declined_indexes_after_a_di
         .iter()
         .map(|(id, _)| *id)
         .collect();
-    let root = reader.service.keep.archive_holders(SITE)[0];
+    let root = reader.service.keep.archivers(SITE)[0];
     assert_eq!(asked, [root, a.id(), b.id(), root]);
     assert!(run.status.to_string().contains(&reader.id().to_string()));
     assert_eq!(collect(run).await?.0, vec![vec![Value::Integer(1)]]);
@@ -558,7 +558,7 @@ async fn holders(net: &Network, lookup: &MemoryLookup) -> [Peer; 3] {
     for peer in &peers {
         peer.service.keep.refresh(offers(&board));
     }
-    let order = peers[0].service.keep.index_holders(SITE);
+    let order = peers[0].service.keep.indexers(SITE);
     peers.sort_by_key(|p| order.iter().position(|id| *id == p.id()).unwrap());
     peers
 }
@@ -662,22 +662,22 @@ async fn a_named_site_without_any_readable_holder_is_not_an_empty_answer() -> Re
     Ok(())
 }
 
-async fn four_pieces() -> Result<(Vec<Peer>, Vec<Arc<CrawlStore>>)> {
-    use owc_ranking::{piece_key, piece_of_address};
+async fn four_segments() -> Result<(Vec<Peer>, Vec<Arc<CrawlStore>>)> {
+    use owc_ranking::{segment_key, segment_of_address};
     let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
     let peers = split::network(&net, &lookup).await?;
     let stores = peers.iter().map(Peer::attach).collect::<Result<Vec<_>>>()?;
-    peers[0].service.raise_piece_count(SITE, 4).await?;
+    peers[0].service.raise_segment_count(SITE, 4).await?;
     for p in 0..4 {
-        let key = piece_key(SITE, p);
+        let key = segment_key(SITE, p);
         let url = (0..)
             .map(|i| format!("https://example.com/{i}"))
-            .find(|url| piece_of_address(url, 4) == p)
+            .find(|url| segment_of_address(url, 4) == p)
             .unwrap();
         let signed = delivery::prepare_capture(&stores[0], &url, 2);
         for store in &stores {
-            store.with_store(|s| s.archive(&Part::whole_site(&key), &signed))?;
+            store.with_store(|s| s.archive(&Segment::from_key(&key), &signed))?;
             store.with_store(|s| s.seal_site(&key))?;
         }
     }
@@ -688,16 +688,16 @@ async fn four_pieces() -> Result<(Vec<Peer>, Vec<Arc<CrawlStore>>)> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn split_site_queries_and_status_count_each_piece_once_after_index_failure() -> Result<()> {
-    use owc_ranking::piece_key;
-    let (peers, _stores) = four_pieces().await?;
+async fn split_site_queries_and_status_count_each_segment_once_after_index_failure() -> Result<()> {
+    use owc_ranking::segment_key;
+    let (peers, _stores) = four_segments().await?;
     let peer = |id| peers.iter().find(|p| p.id() == id).unwrap();
     let reader = &peers[0];
     let service = &reader.service;
-    let dispatcher = peer(service.keep.dispatch_holders(SITE)[0]);
+    let dispatcher = peer(service.keep.dispatchers(SITE)[0]);
     dispatcher
         .service
-        .route_dispatch(owc_store::SavedWant {
+        .route_dispatch(owc_store::SavedCrawl {
             name: "news".into(),
             pattern: "https://example.com/*".into(),
             from: "https://example.com/".into(),
@@ -706,8 +706,8 @@ async fn split_site_queries_and_status_count_each_piece_once_after_index_failure
         })
         .await?;
     let sql = "SELECT count(*), count(DISTINCT capture_id), count(DISTINCT url) FROM captures WHERE site = 'example.com'";
-    let key = piece_key(SITE, 2);
-    let indexes = service.keep.index_holders(&key);
+    let key = segment_key(SITE, 2);
+    let indexes = service.keep.indexers(&key);
     let wide = "SELECT site, count(*), count(DISTINCT capture_id) FROM captures GROUP BY site";
     assert_eq!(
         collect(start(reader, wide).await?).await?.0,
@@ -749,8 +749,8 @@ async fn split_site_queries_and_status_count_each_piece_once_after_index_failure
         assert_eq!(holders[&key], id.to_string());
         assert_eq!((captures.ready, captures.archived), (4, 4));
         assert_eq!(collect(run).await?.0, [vec![Value::Integer(4); 3]]);
-        let status = service.want_status("example.com/news").await?;
-        assert!(status.text.contains("4 pieces"), "{}", status.text);
+        let status = service.crawl_status("example.com/news").await?;
+        assert!(status.text.contains("4 segments"), "{}", status.text);
         assert_eq!(
             (status.captures, status.ready_captures, status.over_limit),
             (4, 4, Some(1))
@@ -773,7 +773,7 @@ async fn split_site_queries_and_status_count_each_piece_once_after_index_failure
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn doctor_checks_split_site_archives_and_signed_counts_after_a_witness_retires() -> Result<()>
 {
-    let (peers, _stores) = four_pieces().await?;
+    let (peers, _stores) = four_segments().await?;
     let reader = &peers[0];
     let service = &reader.service;
     peers[1].service.fleets.remove(peers[1].id())?;
@@ -794,13 +794,13 @@ async fn doctor_checks_split_site_archives_and_signed_counts_after_a_witness_ret
     let problems = reader.doctor().await?.problems;
     assert_eq!(problems.len(), 1);
     assert_eq!(problems[0].what, path.display().to_string());
-    assert!(problems[0].detail.contains("piece count"));
+    assert!(problems[0].detail.contains("segment count"));
     Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn split_site_requires_archive_confirmation_before_omitting_an_unindexed_piece() -> Result<()>
-{
+async fn split_site_requires_archive_confirmation_before_omitting_an_unindexed_segment()
+-> Result<()> {
     let peers = holders(&Network::new(None).unwrap(), &MemoryLookup::new()).await;
     for peer in &peers {
         for other in &peers {
@@ -813,17 +813,17 @@ async fn split_site_requires_archive_confirmation_before_omitting_an_unindexed_p
     let store = indexed(reader).await?;
     let _other = other.attach()?;
     let last_store = last.attach()?;
-    reader.service.raise_piece_count(SITE, 2).await?;
+    reader.service.raise_segment_count(SITE, 2).await?;
     let run = start(reader, COUNT_SITE).await?;
     assert!(matches!(&run.status, QueryStatus::Holders { missing, .. } if missing.is_empty()));
     assert_eq!(collect(run).await?.0, [vec![Value::Integer(1)]]);
     let url = (0..)
         .map(|i| format!("https://example.com/{i}"))
-        .find(|url| owc_ranking::piece_of_address(url, 2) == 1)
+        .find(|url| owc_ranking::segment_of_address(url, 2) == 1)
         .unwrap();
     let signed = delivery::prepare_capture(&store, &url, 2);
-    let key = owc_ranking::piece_key(SITE, 1);
-    last_store.with_store(|s| s.archive(&Part::whole_site(&key), &signed))?;
+    let key = owc_ranking::segment_key(SITE, 1);
+    last_store.with_store(|s| s.archive(&Segment::from_key(&key), &signed))?;
     for stopped in [false, true] {
         if stopped {
             last.router.shutdown().await?;

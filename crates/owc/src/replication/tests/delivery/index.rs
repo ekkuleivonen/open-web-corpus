@@ -55,8 +55,8 @@ impl Node {
     async fn indexed(&self, count: u64) -> Result<()> {
         ready(&self.peer.service, count).await?;
         ends::wait_for(&self.store, |s| {
-            s.open_archive(SITE).is_none()
-                && s.sealed_archives(SITE).unwrap().is_empty()
+            s.open_chunk(SITE).is_none()
+                && s.sealed_chunks(SITE).unwrap().is_empty()
                 && s.known_inputs(SITE).unwrap().len() == count as usize
         })
         .await
@@ -64,8 +64,8 @@ impl Node {
             anyhow::anyhow!(
                 "{}: {e}, open {:?}, sealed {:?}",
                 self.id(),
-                self.store.with_store(|s| s.open_archive(SITE)),
-                self.store.with_store(|s| s.sealed_archives(SITE))
+                self.store.with_store(|s| s.open_chunk(SITE)),
+                self.store.with_store(|s| s.sealed_chunks(SITE))
             )
         })
     }
@@ -74,7 +74,7 @@ impl Node {
         let report = self.peer.doctor().await?;
         assert!(report.problems.is_empty(), "{:?}", report.problems);
         assert_eq!(report.sealed.len(), usize::from(archive));
-        assert_eq!(report.sql_parts, u64::from(index));
+        assert_eq!(report.sql_segments, u64::from(index));
         assert_eq!(self.peer.dir.path().join("index/parsed").exists(), index);
         Ok(())
     }
@@ -171,9 +171,9 @@ async fn ranked_peers(
     }
     let keep = &peers[0].service.keep;
     keep.refresh(board.clone());
-    let mut order = keep.archive_holders(site);
-    order.extend(keep.index_holders(site));
-    order.extend(keep.dispatch_holders(site));
+    let mut order = keep.archivers(site);
+    order.extend(keep.indexers(site));
+    order.extend(keep.dispatchers(site));
     assert_eq!(
         order
             .iter()
@@ -223,14 +223,14 @@ async fn a_ranked_fetcher_archives_a_real_page_and_only_indexes_answer_sql() -> 
         );
     }
     assert_eq!(server.log().await.len(), 3);
-    let file = archive.store.with_store(|s| s.open_archive(site)).unwrap();
+    let file = archive.store.with_store(|s| s.open_chunk(site)).unwrap();
     archive.store.with_store(|s| s.seal_site(site))?;
     archive.peer.service.archive_sealed(Some(site));
     for node in &nodes[..3] {
-        ends::wait_for(&node.store, |s| s.sealed_archives(site).unwrap() == [file]).await?;
+        ends::wait_for(&node.store, |s| s.sealed_chunks(site).unwrap() == [file]).await?;
         let pages = node
             .store
-            .with_store(|s| s.captures(&Part::whole_site(site)))?;
+            .with_store(|s| s.captures(&Segment::from_key(site)))?;
         assert_eq!(pages.len(), 3);
         for page in pages {
             let fetcher = dispatch.keep.fetch_ranking(page.record.url.as_bytes())[0];
@@ -242,8 +242,8 @@ async fn a_ranked_fetcher_archives_a_real_page_and_only_indexes_answer_sql() -> 
     for node in &nodes[3..6] {
         ready(&node.peer.service, 3).await?;
         ends::wait_for(&node.store, |s| {
-            s.open_archive(site).is_none()
-                && s.sealed_archives(site).unwrap().is_empty()
+            s.open_chunk(site).is_none()
+                && s.sealed_chunks(site).unwrap().is_empty()
                 && s.known_inputs(site).unwrap() == [file]
         })
         .await?;
@@ -264,11 +264,11 @@ async fn a_ranked_fetcher_archives_a_real_page_and_only_indexes_answer_sql() -> 
     let run = start(&archive.peer, "SELECT d.text FROM captures c JOIN dom d USING(capture_id) WHERE c.site='formats.test' AND d.name='h1'").await?;
     assert!(run.status.to_string().contains(&nodes[3].id().to_string()));
     assert_eq!(collect(run).await?.0, [vec![Value::Text("Formats".into())]]);
-    let status = dispatch.want_status("formats.test/links").await?.text;
+    let status = dispatch.crawl_status("formats.test/links").await?.text;
     for expected in [
-        "want on 3 of 3 holders",
-        "captures on 3 of 3 holders",
-        "3 of 3 index holders answered",
+        "crawl on 3 of 3 dispatchers",
+        "captures on 3 of 3 archivers",
+        "3 of 3 indexers answered",
         "0 awaiting indexing",
     ] {
         assert!(status.contains(expected), "{status}");
@@ -358,7 +358,7 @@ async fn doctor_reports_an_index_promoted_before_its_archive_is_restored() -> Re
     i.peer.service.keep.refresh(offers(&[i.id()]));
     i.store.with_store(|s| s.select_storage(SITE, true))?;
     let report = i.peer.doctor().await?;
-    assert_eq!(report.sql_parts, 1);
+    assert_eq!(report.sql_segments, 1);
     assert!(
         report
             .problems
@@ -385,15 +385,15 @@ async fn only_indexes_build_tables_and_keep_query_inputs_after_forwarding() -> R
         .clone()
         .acquire_many_owned(LIVE_BYTES as u32)
         .await?;
-    d.peer.service.route_dispatch(unfinished_want()).await?;
+    d.peer.service.route_dispatch(unfinished_crawl()).await?;
     let capture = prepare_capture(&d.store, TERMS, 11);
     assert_eq!(d.peer.service.deliver_capture(&capture).await?, (a.id(), 1));
-    let file = a.store.with_store(|s| s.open_archive(SITE)).unwrap();
-    ends::wait_for(&i.store, |s| s.open_archive(SITE) == Some(file)).await?;
+    let file = a.store.with_store(|s| s.open_chunk(SITE)).unwrap();
+    ends::wait_for(&i.store, |s| s.open_chunk(SITE) == Some(file)).await?;
     ready(&i.peer.service, 1).await?;
     assert!(!k.store.with_store(|s| s.has_site(SITE)));
     a.seal()?;
-    ends::wait_for(&i.store, |s| s.sealed_archives(SITE).unwrap() == [file]).await?;
+    ends::wait_for(&i.store, |s| s.sealed_chunks(SITE).unwrap() == [file]).await?;
     assert!(!j.store.with_store(|s| s.has_site(SITE)));
     drop(gate);
     for node in &nodes[3..6] {
@@ -403,21 +403,21 @@ async fn only_indexes_build_tables_and_keep_query_inputs_after_forwarding() -> R
         node.doctor(rank < 3, (3..6).contains(&rank)).await?;
     }
     d.query(SITE, i.id(), 1).await?;
-    let status = d.peer.service.want_status("example.com/news").await?;
+    let status = d.peer.service.crawl_status("example.com/news").await?;
     assert_eq!(status.ready_captures, 1);
     assert_eq!(status.holders.len(), 6);
     for holder in &status.holders {
-        match holder.role {
-            owc_control::HolderRole::Archive => assert_eq!((holder.archived, holder.ready), (1, 0)),
-            owc_control::HolderRole::Index => assert_eq!((holder.archived, holder.ready), (0, 1)),
-            owc_control::HolderRole::Both => panic!("separate archive and index ranks"),
+        match holder.job {
+            owc_control::HolderJob::Archiver => assert_eq!((holder.archived, holder.ready), (1, 0)),
+            owc_control::HolderJob::Indexer => assert_eq!((holder.archived, holder.ready), (0, 1)),
+            owc_control::HolderJob::Both => panic!("separate archive and index ranks"),
         }
     }
     let status = status.text;
     assert!(
         status.contains("0 awaiting indexing")
-            && status.contains("captures on 3 of 3 holders")
-            && status.contains("3 of 3 index holders answered"),
+            && status.contains("captures on 3 of 3 archivers")
+            && status.contains("3 of 3 indexers answered"),
         "{status}"
     );
     let reader = i.store.readers().enter();
@@ -428,7 +428,7 @@ async fn only_indexes_build_tables_and_keep_query_inputs_after_forwarding() -> R
         .unwrap()
         .storage = 0;
     i.peer.service.keep.refresh(changed);
-    assert!(!i.peer.service.keep.index_holders(SITE).contains(&i.id()));
+    assert!(!i.peer.service.keep.indexers(SITE).contains(&i.id()));
     assert!(i.store.with_store(|s| s.indexed(SITE)));
     drop(reader);
     ends::wait_for(&i.store, |s| !s.has_site(SITE) && !s.indexed(SITE)).await?;
@@ -507,11 +507,16 @@ async fn a_lone_holder_keeps_both_copies_and_answers_from_its_tables() -> Result
     node.store.with_store(|s| s.seal_site("size.test"))?;
     ready(&node.peer.service, 1).await?;
     node.query("size.test", node.id(), 1).await?;
-    let status = node.peer.service.want_status("size.test/terms").await?.text;
+    let status = node
+        .peer
+        .service
+        .crawl_status("size.test/terms")
+        .await?
+        .text;
     for expected in [
-        "want on 1 of 1 holders",
-        "captures on 1 of 1 holders",
-        "1 of 1 index holders answered",
+        "crawl on 1 of 1 dispatchers",
+        "captures on 1 of 1 archivers",
+        "1 of 1 indexers answered",
         "0 awaiting indexing",
     ] {
         assert!(status.contains(expected), "{status}");
@@ -534,7 +539,7 @@ async fn a_retried_capture_on_overlapping_holders_is_indexed_once() -> Result<()
     }
     a.seal()?;
     for node in [&a, &b] {
-        ends::wait_for(&node.store, |s| s.sealed_archives(SITE).unwrap().len() == 1).await?;
+        ends::wait_for(&node.store, |s| s.sealed_chunks(SITE).unwrap().len() == 1).await?;
         assert_eq!(node.store.with_store(|s| s.verify())?, 1);
         ready(&node.peer.service, 1).await?;
         node.doctor(true, true).await?;
@@ -553,17 +558,14 @@ async fn losing_archive_rank_preserves_the_index_after_all_archives_confirm() ->
     i.peer.service.deliver_capture(&capture).await?;
     i.seal()?;
     ready(&i.peer.service, 1).await?;
-    let files = i.store.with_store(|s| s.sealed_archives(SITE))?;
+    let files = i.store.with_store(|s| s.sealed_chunks(SITE))?;
     assert_eq!(files.len(), 1);
     let reader = i.store.readers().enter();
     i.peer.service.keep.refresh(board);
     for archive in &nodes[..3] {
-        ends::wait_for(&archive.store, |s| {
-            s.sealed_archives(SITE).unwrap() == files
-        })
-        .await?;
+        ends::wait_for(&archive.store, |s| s.sealed_chunks(SITE).unwrap() == files).await?;
     }
-    assert_eq!(i.store.with_store(|s| s.sealed_archives(SITE))?, files);
+    assert_eq!(i.store.with_store(|s| s.sealed_chunks(SITE))?, files);
     drop(reader);
     i.indexed(1).await?;
     i.doctor(false, true).await?;
@@ -596,11 +598,11 @@ async fn missing_overlap(rank: usize) -> Result<()> {
         node.peer.service.keep.refresh(board.clone());
     }
     let keep = &a.peer.service.keep;
-    assert_eq!(keep.archive_holders(SITE)[rank], a.id());
-    let indexes = keep.index_holders(SITE);
+    assert_eq!(keep.archivers(SITE)[rank], a.id());
+    let indexes = keep.indexers(SITE);
     assert_eq!(indexes[0], a.id());
     let second = nodes.iter().find(|n| n.id() == indexes[1]).unwrap();
-    assert!(!keep.archive_holders(SITE).contains(&second.id()));
+    assert!(!keep.archivers(SITE).contains(&second.id()));
     a.peer
         .service
         .requests
@@ -645,13 +647,13 @@ async fn an_index_promoted_mid_file_recovers_the_earlier_archives() -> Result<()
     for n in &nodes {
         n.peer.service.keep.refresh(board.clone());
     }
-    assert_eq!(i.peer.service.keep.archive_holders(SITE)[2], i.id());
+    assert_eq!(i.peer.service.keep.archivers(SITE)[2], i.id());
     a.seal()?;
     let capture = prepare_capture(&d.store, TERMS, 4);
     d.peer.service.deliver_capture(&capture).await?;
     a.seal()?;
-    let files = a.store.with_store(|s| s.sealed_archives(SITE))?;
-    ends::wait_for(&i.store, |s| s.sealed_archives(SITE).unwrap() == files).await?;
+    let files = a.store.with_store(|s| s.sealed_chunks(SITE))?;
+    ends::wait_for(&i.store, |s| s.sealed_chunks(SITE).unwrap() == files).await?;
     ready(&i.peer.service, 4).await?;
     assert_eq!(i.store.with_store(|s| s.verify())?, 4);
     Ok(())

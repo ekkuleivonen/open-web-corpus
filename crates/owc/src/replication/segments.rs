@@ -2,7 +2,7 @@ use super::{Replication, Reply, Request, disk, fleet::Fleets, keep, protocol::bl
 use anyhow::{Context, Result, bail, ensure};
 use futures::{StreamExt, stream};
 use iroh::{EndpointId, SecretKey, Signature};
-use owc_ranking::{is_valid_piece_count, split_piece_key};
+use owc_ranking::{is_valid_segment_count, split_segment_key};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fs, io, path::Path, sync::atomic::Ordering};
 
@@ -10,8 +10,8 @@ use std::{collections::BTreeMap, fs, io, path::Path, sync::atomic::Ordering};
 pub(super) enum Action {
     Read,
     Raise(u32),
-    Copy(PieceRecord),
-    Handover(PieceRecord),
+    Copy(SegmentRecord),
+    Handover(SegmentRecord),
 }
 
 #[derive(Debug)]
@@ -19,29 +19,29 @@ pub(super) struct HandoverRefused;
 
 impl std::fmt::Display for HandoverRefused {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("piece count handover refused")
+        f.write_str("segment count handover refused")
     }
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
-pub(super) struct PieceRecord {
+pub(super) struct SegmentRecord {
     pub(super) count: u32,
-    witnesses: Vec<PieceWitness>,
+    witnesses: Vec<SegmentWitness>,
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
-struct PieceWitness {
+struct SegmentWitness {
     peer: EndpointId,
     signature: Signature,
 }
 
 pub(super) enum Stored {
     Missing,
-    Valid(PieceRecord),
+    Valid(SegmentRecord),
     Corrupt,
 }
 
-impl PieceRecord {
+impl SegmentRecord {
     pub(super) fn new(count: u32) -> Self {
         Self {
             count,
@@ -64,7 +64,7 @@ impl PieceRecord {
     }
 
     fn verify(&self, fleets: &Fleets, site: &str) -> Result<()> {
-        ensure!(is_valid_piece_count(self.count) && (1..=3).contains(&self.witnesses.len()));
+        ensure!(is_valid_segment_count(self.count) && (1..=3).contains(&self.witnesses.len()));
         let message = self.message(fleets, site);
         for (i, w) in self.witnesses.iter().enumerate() {
             ensure!(!self.witnesses[..i].iter().any(|other| other.peer == w.peer));
@@ -87,7 +87,7 @@ impl PieceRecord {
     ) {
         self.prune(fleets);
         if !self.signed_by(key.public()) {
-            self.witnesses.push(PieceWitness {
+            self.witnesses.push(SegmentWitness {
                 peer: key.public(),
                 signature: key.sign(&self.message(fleets, site)),
             });
@@ -103,12 +103,12 @@ impl PieceRecord {
 }
 
 fn root(key: &str) -> Result<(&str, u32)> {
-    let (site, piece) = split_piece_key(key).context("invalid piece key")?;
+    let (site, segment) = split_segment_key(key).context("invalid segment key")?;
     ensure!(
         site.len() <= 253 && !site.contains(['\\', '\0']),
         "invalid site"
     );
-    Ok((site, piece))
+    Ok((site, segment))
 }
 
 pub(super) fn stored(dir: &Path, fleets: &Fleets, site: &str) -> Stored {
@@ -118,7 +118,7 @@ pub(super) fn stored(dir: &Path, fleets: &Fleets, site: &str) -> Stored {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Stored::Missing,
         Err(_) => return Stored::Corrupt,
     };
-    match serde_json::from_slice::<PieceRecord>(&bytes) {
+    match serde_json::from_slice::<SegmentRecord>(&bytes) {
         Ok(record) if record.verify(fleets, site).is_ok() && record.signed_by(fleets.own.peer) => {
             Stored::Valid(record)
         }
@@ -130,7 +130,7 @@ pub(super) fn local_count(dir: &Path, fleets: &Fleets, site: &str) -> Result<u32
     match stored(dir, fleets, site) {
         Stored::Missing => Ok(1),
         Stored::Valid(record) => Ok(record.count),
-        Stored::Corrupt => bail!("corrupt piece count for {site}"),
+        Stored::Corrupt => bail!("corrupt segment count for {site}"),
     }
 }
 
@@ -150,46 +150,51 @@ pub(super) fn inventory(dir: &Path) -> Result<BTreeMap<String, u64>> {
 }
 
 impl Replication {
-    pub(super) async fn piece_count(&self, site: &str) -> Result<u32> {
-        self.route_pieces(site, Action::Read).await
+    pub(super) async fn segment_count(&self, site: &str) -> Result<u32> {
+        self.route_segments(site, Action::Read).await
     }
 
-    pub(super) async fn raise_piece_count(&self, site: &str, min_count: u32) -> Result<u32> {
+    pub(super) async fn raise_segment_count(&self, site: &str, min_count: u32) -> Result<u32> {
         ensure!(
-            is_valid_piece_count(min_count),
-            "piece count must be a power of two"
+            is_valid_segment_count(min_count),
+            "segment count must be a power of two"
         );
-        self.route_pieces(site, Action::Raise(min_count)).await
+        self.route_segments(site, Action::Raise(min_count)).await
     }
 
-    async fn route_pieces(&self, key: &str, action: Action) -> Result<u32> {
+    async fn route_segments(&self, key: &str, action: Action) -> Result<u32> {
         let (site, _) = root(key)?;
         let own = self.endpoint.id();
-        for id in self.keep.archive_holders(site) {
+        for id in self.keep.archivers(site) {
             let result = if id == own {
-                self.receive_pieces(own, key, action.clone()).await
+                self.receive_segments(own, key, action.clone()).await
             } else {
-                self.ask_pieces(id, key, action.clone()).await
+                self.ask_segments(id, key, action.clone()).await
             };
             if let Ok(record) = result {
                 return Ok(record.count);
             }
         }
-        bail!("no root archive holder confirmed the piece count for {site}")
+        bail!("no root archiver confirmed the segment count for {site}")
     }
 
-    async fn ask_pieces(&self, id: EndpointId, key: &str, action: Action) -> Result<PieceRecord> {
+    async fn ask_segments(
+        &self,
+        id: EndpointId,
+        key: &str,
+        action: Action,
+    ) -> Result<SegmentRecord> {
         let min = match &action {
             Action::Read => 1,
             Action::Raise(n) => *n,
             Action::Copy(record) | Action::Handover(record) => record.count,
         };
         let raise = matches!(action, Action::Raise(_));
-        let request = Request::Pieces(key.to_owned(), action);
+        let request = Request::Segments(key.to_owned(), action);
         let mut record = match self.ask(self.address(id).await, request).await? {
-            Reply::Pieces(record) => record,
+            Reply::Segments(record) => record,
             Reply::Refused => bail!(HandoverRefused),
-            _ => bail!("unexpected piece count reply"),
+            _ => bail!("unexpected segment count reply"),
         };
         ensure!(!self.fleets.removed(id));
         if record.count != 1 || !record.witnesses.is_empty() {
@@ -201,22 +206,22 @@ impl Replication {
         Ok(record)
     }
 
-    async fn load_pieces(&self, site: &str) -> Result<Stored> {
+    async fn load_segments(&self, site: &str) -> Result<Stored> {
         let dir = self.dir.clone();
         let fleets = self.fleets.clone();
         let site = site.to_owned();
         Ok(blocking(move || stored(&dir, &fleets, &site)).await?)
     }
 
-    async fn save_pieces(
+    async fn save_segments(
         &self,
         site: &str,
         ranks: &[EndpointId],
-        mut record: PieceRecord,
+        mut record: SegmentRecord,
         authorise: impl FnOnce(&keep::View, &Stored) -> Result<()> + Send + 'static,
-    ) -> Result<PieceRecord> {
+    ) -> Result<SegmentRecord> {
         let view = self.keep.board_view();
-        let lock = self.piece_writes.clone();
+        let lock = self.segment_writes.clone();
         let settings = self.settings.clone();
         let used = self.used.clone();
         let dir = self.dir.clone();
@@ -259,33 +264,33 @@ impl Replication {
         .await?
     }
 
-    pub(super) async fn receive_pieces(
+    pub(super) async fn receive_segments(
         &self,
         sender: EndpointId,
         key: &str,
         action: Action,
-    ) -> Result<PieceRecord> {
-        let (site, piece) = root(key)?;
+    ) -> Result<SegmentRecord> {
+        let (site, segment) = root(key)?;
         ensure!(!self.fleets.removed(sender));
         let own = self.endpoint.id();
-        let ranks = self.keep.archive_holders(site);
-        let rest = keep::after(&ranks, own).context("not a root archive holder")?;
+        let ranks = self.keep.archivers(site);
+        let rest = keep::after(&ranks, own).context("not a root archiver")?;
         let copy = matches!(action, Action::Copy(_));
         let handover = matches!(action, Action::Handover(_));
         let (incoming, multiple) = match action {
             Action::Read => {
-                return match self.load_pieces(site).await? {
-                    Stored::Missing => Ok(PieceRecord::new(1)),
+                return match self.load_segments(site).await? {
+                    Stored::Missing => Ok(SegmentRecord::new(1)),
                     Stored::Valid(record) => Ok(record),
-                    Stored::Corrupt => bail!("corrupt piece count for {site}"),
+                    Stored::Corrupt => bail!("corrupt segment count for {site}"),
                 };
             }
             Action::Raise(min) => {
-                ensure!(is_valid_piece_count(min));
-                (PieceRecord::new(min), false)
+                ensure!(is_valid_segment_count(min));
+                (SegmentRecord::new(min), false)
             }
             Action::Copy(mut record) | Action::Handover(mut record) => {
-                ensure!(piece == 0);
+                ensure!(segment == 0);
                 record.verify(&self.fleets, site)?;
                 let durable = record.witnesses.len() >= 2;
                 record.prune(&self.fleets);
@@ -302,24 +307,22 @@ impl Replication {
         let key = key.to_owned();
         let signed = incoming.signed_by(sender);
         let record = self
-            .save_pieces(site, &ranks, incoming, move |board, current| {
+            .save_segments(site, &ranks, incoming, move |board, current| {
                 if handover {
                     if !multiple {
                         ensure!(
                             signed
                                 && (expected.contains(&sender)
-                                    || board
-                                        .former_archive_holders(&key, &expected)
-                                        .contains(&sender)),
+                                    || board.former_archivers(&key, &expected).contains(&sender)),
                             HandoverRefused
                         );
                         ensure!(!matches!(current, Stored::Corrupt));
                     }
                 } else if !expected.contains(&sender) {
                     ensure!(
-                        matches!(current, Stored::Valid(old) if piece < old.count)
+                        matches!(current, Stored::Valid(old) if segment < old.count)
                             && keep::holders(board, &key).contains(&sender),
-                        "not an archive holder of this site"
+                        "not an archiver of this site"
                     );
                 }
                 Ok(())
@@ -327,38 +330,40 @@ impl Replication {
             .await?;
         for &next in rest {
             if let Ok(saved) = self
-                .ask_pieces(next, site, Action::Copy(record.clone()))
+                .ask_segments(next, site, Action::Copy(record.clone()))
                 .await
             {
-                let confirmed = self.save_pieces(site, &ranks, saved, |_, _| Ok(())).await?;
+                let confirmed = self
+                    .save_segments(site, &ranks, saved, |_, _| Ok(()))
+                    .await?;
                 ensure!(confirmed.witnesses.len() >= 2);
                 return Ok(confirmed);
             }
         }
         ensure!(
             copy || handover,
-            "only one archive holder saved the piece count"
+            "only one archiver saved the segment count"
         );
         Ok(record)
     }
 
     pub(super) async fn split_sites(&self) -> Vec<String> {
-        let lock = self.piece_writes.clone();
+        let lock = self.segment_writes.clone();
         blocking(move || lock.lock().unwrap().keys().cloned().collect())
             .await
             .unwrap_or_default()
     }
 
-    async fn hand_over_pieces(
+    async fn hand_over_segments(
         &self,
         site: &str,
         ranks: &[EndpointId],
-        record: PieceRecord,
+        record: SegmentRecord,
     ) -> Result<()> {
         let mut all_refused = true;
         for &id in ranks {
             match self
-                .ask_pieces(id, site, Action::Handover(record.clone()))
+                .ask_segments(id, site, Action::Handover(record.clone()))
                 .await
             {
                 Ok(_) => {
@@ -371,10 +376,10 @@ impl Replication {
         }
         if !all_refused || record.witnesses.len() >= 2 {
             for &id in ranks {
-                ensure!(self.ask_pieces(id, site, Action::Read).await?.count >= record.count);
+                ensure!(self.ask_segments(id, site, Action::Read).await?.count >= record.count);
             }
         }
-        let lock = self.piece_writes.clone();
+        let lock = self.segment_writes.clone();
         let view = self.keep.board_view();
         let used = self.used.clone();
         let dir = self.dir.clone();
@@ -397,8 +402,8 @@ impl Replication {
         .await?
     }
 
-    pub(super) async fn repair_pieces(&self, site: &str, only: Option<EndpointId>) {
-        let ranks = self.keep.archive_holders(site);
+    pub(super) async fn repair_segments(&self, site: &str, only: Option<EndpointId>) {
+        let ranks = self.keep.archivers(site);
         let own = self.endpoint.id();
         if ranks.is_empty()
             || only.is_some_and(|id| !ranks.contains(&id))
@@ -406,9 +411,9 @@ impl Replication {
         {
             return;
         }
-        let local = match self.load_pieces(site).await {
+        let local = match self.load_segments(site).await {
             Ok(Stored::Valid(record)) if !ranks.contains(&own) => {
-                let _ = self.hand_over_pieces(site, &ranks, record).await;
+                let _ = self.hand_over_segments(site, &ranks, record).await;
                 return;
             }
             Ok(Stored::Valid(record)) => record,
@@ -416,17 +421,20 @@ impl Replication {
                 let mut best = None;
                 for &id in &ranks {
                     if id != own
-                        && let Ok(record) = self.ask_pieces(id, site, Action::Read).await
+                        && let Ok(record) = self.ask_segments(id, site, Action::Read).await
                         && record.signed_by(id)
                         && best
                             .as_ref()
-                            .is_none_or(|old: &PieceRecord| old.count < record.count)
+                            .is_none_or(|old: &SegmentRecord| old.count < record.count)
                     {
                         best = Some(record);
                     }
                 }
                 let Some(record) = best else { return };
-                let Ok(saved) = self.save_pieces(site, &ranks, record, |_, _| Ok(())).await else {
+                let Ok(saved) = self
+                    .save_segments(site, &ranks, record, |_, _| Ok(()))
+                    .await
+                else {
                     return;
                 };
                 saved
@@ -435,18 +443,21 @@ impl Replication {
         };
         if ranks.last() == Some(&own)
             && !local.witnesses.iter().any(|w| self.fleets.removed(w.peer))
-            && self.piece_count(site).await.is_ok_and(|n| n == local.count)
+            && self
+                .segment_count(site)
+                .await
+                .is_ok_and(|n| n == local.count)
         {
             return;
         }
-        let _ = self.raise_piece_count(site, local.count).await;
+        let _ = self.raise_segment_count(site, local.count).await;
     }
 
-    pub(super) async fn reconcile_pieces(&self, only: Option<EndpointId>) {
+    pub(super) async fn reconcile_segments(&self, only: Option<EndpointId>) {
         stream::iter(self.split_sites().await)
             .for_each_concurrent(
                 8,
-                |site| async move { self.repair_pieces(&site, only).await },
+                |site| async move { self.repair_segments(&site, only).await },
             )
             .await;
     }

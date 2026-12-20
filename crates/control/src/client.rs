@@ -94,27 +94,27 @@ impl Client {
         Ok(response)
     }
 
-    pub async fn list_crawls(self) -> Result<Vec<crate::CrawlBookmark>, ClientError> {
+    pub async fn list_crawls(self) -> Result<Vec<crate::FleetCrawl>, ClientError> {
         self.crawl_response(Request::list_crawls(), crate::protocol::RESPONSE_CRAWLS)
             .await?
             .crawls
             .ok_or_else(|| ClientError::Protocol("missing crawl list".into()))
     }
 
-    pub async fn want_status(self, name: String) -> Result<crate::WantStatus, ClientError> {
-        self.read_want(Request::want_status(name)).await
+    pub async fn crawl_status(self, name: String) -> Result<crate::CrawlStatus, ClientError> {
+        self.read_crawl(Request::crawl_status(name)).await
     }
 
-    pub async fn watch_crawl(self, name: String) -> Result<crate::WantStatus, ClientError> {
-        self.read_want(Request::watch_crawl(name)).await
+    pub async fn watch_crawl(self, name: String) -> Result<crate::CrawlStatus, ClientError> {
+        self.read_crawl(Request::watch_crawl(name)).await
     }
 
-    async fn read_want(self, request: Request) -> Result<crate::WantStatus, ClientError> {
-        self.crawl_response(request, crate::protocol::RESPONSE_WANT_STATUS)
+    async fn read_crawl(self, request: Request) -> Result<crate::CrawlStatus, ClientError> {
+        self.crawl_response(request, crate::protocol::RESPONSE_CRAWL_STATUS)
             .await?
-            .want_status
+            .crawl_status
             .map(|s| *s)
-            .ok_or_else(|| ClientError::Protocol("missing want status".into()))
+            .ok_or_else(|| ClientError::Protocol("missing crawl status".into()))
     }
 
     async fn crawl_response(
@@ -317,16 +317,16 @@ impl Client {
         on_report: impl FnMut(CrawlReport),
         cancel: impl Future<Output = io::Result<()>>,
     ) -> Result<(), ClientError> {
-        self.wants_until(args, on_capture, on_report, |_| {}, |_| {}, cancel)
+        self.crawls_with_updates_until(args, on_capture, on_report, |_| {}, |_| {}, cancel)
             .await
     }
 
-    pub async fn wants_until(
+    pub async fn crawls_with_updates_until(
         mut self,
         args: Vec<CrawlArgs>,
         mut on_capture: impl FnMut(CaptureEvent),
         mut on_report: impl FnMut(CrawlReport),
-        mut on_want: impl FnMut(String),
+        mut on_crawl: impl FnMut(String),
         mut on_failure: impl FnMut(&ControlError),
         cancel: impl Future<Output = io::Result<()>>,
     ) -> Result<(), ClientError> {
@@ -349,10 +349,10 @@ impl Client {
                 }
             };
             match response.kind {
-                crate::protocol::RESPONSE_WANT => on_want(
+                crate::protocol::RESPONSE_CRAWL => on_crawl(
                     response
-                        .want
-                        .ok_or_else(|| ClientError::Protocol("missing want".into()))?,
+                        .crawl
+                        .ok_or_else(|| ClientError::Protocol("missing crawl".into()))?,
                 ),
                 RESPONSE_CAPTURE => {
                     let event = response.capture.ok_or_else(|| {
@@ -384,7 +384,7 @@ impl Client {
         if failed > 0 {
             return Err(ClientError::Remote(ControlError::new(
                 crate::ErrorCode::Internal,
-                format!("failed wants: {failed}"),
+                format!("failed crawls: {failed}"),
             )));
         }
         Ok(())

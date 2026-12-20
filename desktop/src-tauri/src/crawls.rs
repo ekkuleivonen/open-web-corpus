@@ -30,7 +30,7 @@ pub async fn list_crawls(
 }
 
 #[tauri::command]
-pub async fn want_status(
+pub async fn crawl_status(
     state: State<'_, Connections>,
     generation: u64,
     network_id: String,
@@ -38,7 +38,7 @@ pub async fn want_status(
 ) -> Result<Value, String> {
     let status = state
         .session(generation)?
-        .call(false, Some(&network_id), |client| client.want_status(key))
+        .call(false, Some(&network_id), |client| client.crawl_status(key))
         .await?;
     crawl_json(status)
 }
@@ -60,12 +60,12 @@ pub async fn watch_crawl(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use owc_control::{CrawlBookmark, HolderReadiness, HolderRole, WantState, WantStatus};
+    use owc_control::{CrawlState, CrawlStatus, FleetCrawl, HolderJob, HolderReadiness};
 
     #[test]
     fn neighbouring_nanoseconds_stay_distinct_in_desktop_json() {
         let began = 1_798_000_000_123_456_789;
-        let bookmark = CrawlBookmark {
+        let fleet_crawl = FleetCrawl {
             site: "example.org".into(),
             name: "news".into(),
             pattern: None,
@@ -75,37 +75,37 @@ mod tests {
             starter: None,
             fleet_id: "fleet".into(),
         };
-        let row = crawl_json(&bookmark).unwrap();
+        let row = crawl_json(&fleet_crawl).unwrap();
         assert_eq!(row["began"], "1798000000123456789");
         assert!(row.get("ended").is_none());
         assert_eq!(row["fleet_id"], "fleet");
-        let status = WantStatus {
-            site: bookmark.site,
-            name: bookmark.name,
+        let status = CrawlStatus {
+            site: fleet_crawl.site,
+            name: fleet_crawl.name,
             pattern: Some("https://example.org/*".into()),
             from: None,
             limit: Some(1),
             began: Some(began),
             ended: Some(began + 2),
             updated: Some(began + 1),
-            state: WantState::Finished,
+            state: CrawlState::Finished,
             partial: false,
             captures: 1,
             over_limit: Some(0),
             awaiting_indexing: 0,
             ready_captures: 1,
-            want_copies: 1,
+            crawl_copies: 1,
             end_note_copies: 1,
-            dispatch_holders: 1,
+            dispatchers: 1,
             dispatch_answered: 1,
             archive_copies: 1,
-            archive_holders: 1,
+            archivers: 1,
             archive_answered: 1,
-            index_holders: 1,
+            indexers: 1,
             index_answered: 1,
             holders: vec![HolderReadiness {
                 peer_id: "laptop".into(),
-                role: HolderRole::Both,
+                job: HolderJob::Both,
                 ready: 1,
                 archived: 1,
             }],
@@ -116,9 +116,9 @@ mod tests {
         assert_eq!(row["updated"], "1798000000123456790");
         assert_eq!(row["ended"], "1798000000123456791");
         assert_eq!(row["state"], "Finished");
-        assert_eq!(row["holders"][0]["role"], "Both");
+        assert_eq!(row["holders"][0]["job"], "Both");
         assert_eq!(row["ready_captures"], 1);
-        let pending = crawl_json(WantStatus {
+        let pending = crawl_json(CrawlStatus {
             ended: None,
             ..status
         })

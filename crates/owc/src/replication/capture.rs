@@ -6,17 +6,17 @@ use crate::discovery::Discovery;
 use anyhow::{Result, ensure};
 use iroh::{EndpointAddr, EndpointId};
 use owc_crawl::archival::{Archival, Pending};
-use owc_ranking::{is_valid_piece_count, piece_key, piece_of_address};
+use owc_ranking::{is_valid_segment_count, segment_key, segment_of_address};
 use owc_store::SignedCapture;
 use tokio::time::{Duration, Instant, timeout};
 
 pub(super) const CAPTURE: u8 = 0;
 const SAVED: &[u8] = b"Saved";
-const WRONG_PIECE: &[u8] = b"Piece";
+const WRONG_SEGMENT: &[u8] = b"Segment";
 
 pub(super) enum Receipt<T = ()> {
     Saved(T),
-    WrongPiece(u32),
+    WrongSegment(u32),
 }
 
 impl Archival for Discovery {
@@ -68,7 +68,7 @@ impl Replication {
         {
             return Ok(count);
         }
-        Ok(self.remember_count(site, self.piece_count(site).await?))
+        Ok(self.remember_count(site, self.segment_count(site).await?))
     }
 
     pub(super) async fn confirms_capture(
@@ -78,34 +78,34 @@ impl Replication {
         holder: EndpointId,
         saved: u32,
     ) -> Result<bool> {
-        if !is_valid_piece_count(saved) {
+        if !is_valid_segment_count(saved) {
             return Ok(false);
         }
         let mut current = self.delivery_count(site).await?;
         if saved > current {
-            current = self.remember_count(site, self.piece_count(site).await?);
+            current = self.remember_count(site, self.segment_count(site).await?);
         }
         if saved > current {
             return Ok(false);
         }
-        let key = piece_key(site, piece_of_address(url, saved));
-        Ok(self.keep.archive_holders(&key).contains(&holder))
+        let key = segment_key(site, segment_of_address(url, saved));
+        Ok(self.keep.archivers(&key).contains(&holder))
     }
 
     pub(super) async fn deliver_capture(
         &self,
         capture: &SignedCapture,
     ) -> Result<(EndpointId, u32)> {
-        let site = capture.part()?.site;
+        let site = capture.segment()?.site;
         let mut count = self.delivery_count(&site).await?;
         'route: for _ in 0..=8 {
-            let piece = piece_of_address(&capture.record().url, count);
-            let key = piece_key(&site, piece);
-            for id in self.keep.archive_holders(&key) {
+            let segment = segment_of_address(&capture.record().url, count);
+            let key = segment_key(&site, segment);
+            for id in self.keep.archivers(&key) {
                 match timeout(HANDSHAKE * 5, self.send_capture(id, capture, count)).await {
                     Ok(Ok(Receipt::Saved(()))) => return Ok((id, count)),
-                    Ok(Ok(Receipt::WrongPiece(actual)))
-                        if is_valid_piece_count(actual) && actual > count =>
+                    Ok(Ok(Receipt::WrongSegment(actual)))
+                        if is_valid_segment_count(actual) && actual > count =>
                     {
                         count = self.remember_count(&site, actual);
                         continue 'route;
@@ -113,9 +113,9 @@ impl Replication {
                     _ => (),
                 }
             }
-            anyhow::bail!("no archive holder confirmed saving the capture for {key}")
+            anyhow::bail!("no archiver confirmed saving the capture for {key}")
         }
-        anyhow::bail!("too many piece redirects for {site}")
+        anyhow::bail!("too many segment redirects for {site}")
     }
 
     async fn send_capture(
@@ -157,14 +157,14 @@ impl Replication {
         tx.write_all(record).await?;
         tx.write_all(body).await?;
         tx.finish()?;
-        let reply = rx.read_to_end(WRONG_PIECE.len() + 4).await?;
+        let reply = rx.read_to_end(WRONG_SEGMENT.len() + 4).await?;
         if reply == SAVED {
             return Ok(Receipt::Saved(()));
         }
         let count = reply
-            .strip_prefix(WRONG_PIECE)
+            .strip_prefix(WRONG_SEGMENT)
             .ok_or_else(|| anyhow::anyhow!("unexpected capture reply"))?;
-        Ok(Receipt::WrongPiece(u32::from_le_bytes(count.try_into()?)))
+        Ok(Receipt::WrongSegment(u32::from_le_bytes(count.try_into()?)))
     }
 
     pub(super) async fn receive_capture(
@@ -183,7 +183,7 @@ impl Replication {
             let record = u32::from_le_bytes(lengths[..4].try_into()?) as usize;
             let body = u32::from_le_bytes(lengths[4..8].try_into()?) as usize;
             let count = u32::from_le_bytes(lengths[8..].try_into()?);
-            ensure!(is_valid_piece_count(count));
+            ensure!(is_valid_segment_count(count));
             let space = SignedCapture::space_for(record, body)?;
             ensure!(self.admits(space));
             let permit = self
@@ -210,8 +210,8 @@ impl Replication {
         ensure!(!self.fleets.removed(peer));
         match self.keep.archive(self, capture, count, permit).await? {
             Receipt::Saved(()) => tx.write_all(SAVED).await?,
-            Receipt::WrongPiece(actual) => {
-                tx.write_all(WRONG_PIECE).await?;
+            Receipt::WrongSegment(actual) => {
+                tx.write_all(WRONG_SEGMENT).await?;
                 tx.write_all(&actual.to_le_bytes()).await?;
             }
         }

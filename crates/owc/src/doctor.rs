@@ -19,15 +19,15 @@ pub(crate) async fn examine(
     };
     let files = Arc::clone(&replication);
     let dir = replication.dir().to_owned();
-    let (captures, sql_parts, sealed, problems) = tokio::task::spawn_blocking(move || {
+    let (captures, sql_segments, sealed, problems) = tokio::task::spawn_blocking(move || {
         let _one = one;
         let mut problems = Vec::new();
-        files.check_piece_files(&mut problems);
+        files.check_segment_files(&mut problems);
         let captures = captures(&store, &mut problems);
-        let sql_parts = {
+        let sql_segments = {
             let _reading = readers.enter();
             match owc_store::snapshot(&dir) {
-                Ok(parts) => parts
+                Ok(segments) => segments
                     .iter()
                     .filter(|p| p.archives.iter().any(|a| a.count() > 0))
                     .count() as u64,
@@ -38,21 +38,21 @@ pub(crate) async fn examine(
             }
         };
         let sealed = files
-            .sealed_archives(&mut problems)
-            .map_err(|error| format!("listing sealed archives: {error:#}"))?;
-        Ok::<_, String>((captures, sql_parts, sealed, problems))
+            .sealed_chunks(&mut problems)
+            .map_err(|error| format!("listing sealed chunks: {error:#}"))?;
+        Ok::<_, String>((captures, sql_segments, sealed, problems))
     })
     .await
     .map_err(|error| error.to_string())??;
     report.captures = captures;
-    report.sql_parts = sql_parts;
+    report.sql_segments = sql_segments;
     report.sealed = sealed;
     report.problems = problems;
     Ok(report)
 }
 
 fn captures(store: &CrawlStore, problems: &mut Vec<Problem>) -> u64 {
-    let checks = match store.with_store(|store| store.part_checks()) {
+    let checks = match store.with_store(|store| store.segment_checks()) {
         Ok(checks) => checks,
         Err(error) => {
             problems.push(Problem {
@@ -66,7 +66,7 @@ fn captures(store: &CrawlStore, problems: &mut Vec<Problem>) -> u64 {
     let mut count = 0;
     for check in checks {
         let result = check.run().or_else(|_| {
-            match store.with_store(|store| store.part_check(check.part()))? {
+            match store.with_store(|store| store.segment_check(check.segment()))? {
                 Some(again) => again.run(),
                 None => Ok(0),
             }
@@ -74,7 +74,7 @@ fn captures(store: &CrawlStore, problems: &mut Vec<Problem>) -> u64 {
         match result {
             Ok(n) => count += n,
             Err(error) => problems.push(Problem {
-                what: format!("captures of {}", check.part()),
+                what: format!("captures of {}", check.segment()),
                 detail: error.to_string(),
                 next: crate::replication::health::KEEP.into(),
             }),

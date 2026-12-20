@@ -15,9 +15,9 @@ use sha2::{Digest, Sha256};
 use url::{Position, Url};
 use warc::{RawRecordHeader, WarcHeader as H, WarcWriter};
 
-use crate::Part;
+use crate::Segment;
+use crate::chunk::IndexChunk;
 use crate::record::{CaptureRecord, Header, sha256, signed_message};
-use crate::segment::Archive;
 use crate::store::{Stored, corrupt};
 
 pub(crate) const MAX_METADATA: u64 = 4 << 20;
@@ -26,7 +26,7 @@ pub const MAX_CAPTURE: u64 = 3 * MAX_METADATA + MAX_BODY + (1 << 20);
 #[derive(Clone, Debug, Encode, Decode)]
 pub(crate) struct Metadata {
     #[n(0)]
-    pub part: String,
+    pub segment: String,
     #[n(1)]
     pub sequence: u64,
     #[cbor(n(2), with = "minicbor::bytes")]
@@ -40,7 +40,7 @@ pub(crate) struct Metadata {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, serde::Serialize, serde::Deserialize)]
-pub struct SavedWant {
+pub struct SavedCrawl {
     #[n(0)]
     pub name: String,
     #[n(1)]
@@ -68,16 +68,16 @@ pub struct EndNote {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
-enum WantRecord {
+enum CrawlRecord {
     #[n(0)]
-    Start(#[n(0)] SavedWant),
+    Start(#[n(0)] SavedCrawl),
     #[n(1)]
     End(#[n(0)] EndNote),
 }
 
-const WANT: &[u8] = b"application/vnd.owc.want+cbor";
+const CRAWL: &[u8] = b"application/vnd.owc.want+cbor";
 
-impl SavedWant {
+impl SavedCrawl {
     pub fn site(&self) -> io::Result<String> {
         let url = Url::parse(&self.from).map_err(io::Error::other)?;
         if self.name.is_empty()
@@ -86,16 +86,16 @@ impl SavedWant {
             || self.limit == 0
             || !matches!(url.scheme(), "http" | "https")
         {
-            return Err(corrupt("invalid want".into()));
+            return Err(corrupt("invalid crawl".into()));
         }
-        Ok(Part::of(&url)?.site)
+        Ok(Segment::of(&url)?.site)
     }
 }
 
-impl WantRecord {
+impl CrawlRecord {
     fn site(&self) -> io::Result<String> {
         match self {
-            Self::Start(want) => want.site(),
+            Self::Start(crawl) => crawl.site(),
             Self::End(note)
                 if note.ended >= note.began && !note.name.is_empty() && !note.site.is_empty() =>
             {
@@ -107,7 +107,7 @@ impl WantRecord {
 
     fn date(&self) -> i64 {
         match self {
-            Self::Start(want) => want.began,
+            Self::Start(crawl) => crawl.began,
             Self::End(note) => note.ended,
         }
     }
@@ -127,7 +127,7 @@ impl WantRecord {
                         .to_rfc3339_opts(SecondsFormat::Nanos, true)
                         .into_bytes(),
                 ),
-                (H::ContentType, WANT.to_vec()),
+                (H::ContentType, CRAWL.to_vec()),
                 (H::ContentLength, bytes.len().to_string().into_bytes()),
             ]
             .into(),
@@ -137,7 +137,7 @@ impl WantRecord {
 
 pub(crate) enum Entry {
     Capture(Box<Stored>),
-    Want,
+    Crawl,
 }
 
 struct FullWrites<W>(W);
@@ -172,7 +172,7 @@ pub(crate) fn compress(document: Option<&[u8]>) -> io::Result<Vec<u8>> {
 impl Metadata {
     pub fn signed(record: Vec<u8>, signature: [u8; 64]) -> Self {
         Self {
-            part: String::new(),
+            segment: String::new(),
             sequence: 0,
             capture_id: sha256(&record),
             signature,
@@ -200,11 +200,11 @@ impl Metadata {
         }
     }
 
-    fn check(&self, expected: Option<(&Part, u64)>) -> io::Result<CaptureRecord> {
-        let at = format!("{} capture {}", self.part, self.sequence);
+    fn check(&self, expected: Option<(&Segment, u64)>) -> io::Result<CaptureRecord> {
+        let at = format!("{} capture {}", self.segment, self.sequence);
         if self.sequence == 0
-            || expected.is_some_and(|(part, sequence)| {
-                self.part != part.to_string() || self.sequence != sequence
+            || expected.is_some_and(|(segment, sequence)| {
+                self.segment != segment.to_string() || self.sequence != sequence
             })
         {
             return Err(corrupt(format!("{at} is in the wrong place")));
@@ -213,11 +213,11 @@ impl Metadata {
             return Err(corrupt(format!("{at} does not match its capture id")));
         }
         let record = self.decode_record()?;
-        if let Some((part, _)) = expected
-            && part.site.contains('/')
-            && !crate::capture::belongs_to(&record.url, &part.site)?
+        if let Some((segment, _)) = expected
+            && segment.site.contains('/')
+            && !crate::capture::belongs_to(&record.url, &segment.site)?
         {
-            return Err(corrupt(format!("{at} belongs to a different piece")));
+            return Err(corrupt(format!("{at} belongs to a different segment")));
         }
         let peer = EndpointId::from_bytes(&record.peer)
             .map_err(|_| corrupt(format!("{at} has an invalid peer id")))?;
@@ -233,13 +233,13 @@ impl Metadata {
         .map_err(|_| {
             corrupt(format!(
                 "{} capture {} has a signature that does not hold",
-                self.part, self.sequence
+                self.segment, self.sequence
             ))
         })
     }
 
     pub fn decode_record(&self) -> io::Result<CaptureRecord> {
-        let at = format!("{} capture {}", self.part, self.sequence);
+        let at = format!("{} capture {}", self.segment, self.sequence);
         let record = CaptureRecord::decode(&self.record)
             .ok_or_else(|| corrupt(format!("{at} cannot be read")))?;
         if record.version != 2 || record.encode() != self.record {
@@ -412,15 +412,15 @@ struct Member {
 }
 
 impl Member {
-    fn want(self) -> io::Result<WantRecord> {
-        let want: WantRecord = minicbor::decode(&self.block).map_err(io::Error::other)?;
-        if want.header(&self.block) != self.header
-            || minicbor::to_vec(&want).map_err(io::Error::other)? != self.block
+    fn crawl(self) -> io::Result<CrawlRecord> {
+        let crawl: CrawlRecord = minicbor::decode(&self.block).map_err(io::Error::other)?;
+        if crawl.header(&self.block) != self.header
+            || minicbor::to_vec(&crawl).map_err(io::Error::other)? != self.block
         {
-            return Err(corrupt("invalid saved want".into()));
+            return Err(corrupt("invalid saved crawl".into()));
         }
-        want.site()?;
-        Ok(want)
+        crawl.site()?;
+        Ok(crawl)
     }
 
     fn read(file: &mut impl BufRead, kind: &str) -> io::Result<Self> {
@@ -547,14 +547,14 @@ impl Bodies {
     }
 }
 
-impl Archive {
+impl IndexChunk {
     pub(crate) fn prefix(
         &self,
-        part: &Part,
+        segment: &Segment,
         through: u64,
         deadline: std::time::Instant,
     ) -> io::Result<Self> {
-        let mut records = Records::open(part, self, Bodies::None)?;
+        let mut records = Records::open(segment, self, Bodies::None)?;
         let mut prefix = self.clone();
         while let Some(row) = records.read_before(Some(deadline))? {
             if row.sequence == through {
@@ -568,8 +568,8 @@ impl Archive {
 }
 
 pub struct Records {
-    part: Part,
-    archive: Archive,
+    segment: Segment,
+    archive: IndexChunk,
     reader: BufReader<File>,
     source: Option<(u64, PathBuf, BufReader<File>)>,
     end: u64,
@@ -578,7 +578,7 @@ pub struct Records {
 }
 
 impl Records {
-    pub fn open(part: &Part, archive: &Archive, bodies: Bodies) -> io::Result<Self> {
+    pub fn open(segment: &Segment, archive: &IndexChunk, bodies: Bodies) -> io::Result<Self> {
         let file = archive.file()?;
         let size = file.metadata()?.len();
         let end = archive.length.unwrap_or(size);
@@ -589,7 +589,7 @@ impl Records {
             )));
         }
         Ok(Self {
-            part: part.clone(),
+            segment: segment.clone(),
             archive: archive.clone(),
             reader: BufReader::new(file),
             source: None,
@@ -679,7 +679,7 @@ impl Records {
         let length = u64::from_le_bytes(size);
         let bytes = limited((&mut self.reader).take(length), MAX_METADATA)?;
         let meta = Metadata::decode(&bytes)?;
-        let record = meta.check(Some((&self.part, self.cursor.next)))?;
+        let record = meta.check(Some((&self.segment, self.cursor.next)))?;
         let start = self.reader.stream_position()?;
         if bytes.len() as u64 != length
             || meta.following > self.end.saturating_sub(start)
@@ -731,18 +731,18 @@ impl Records {
         let limit = source.get_ref().metadata()?.len();
         let archive;
         let expected = if reference {
-            if self.part.parser().is_none() {
+            if self.segment.parser().is_none() {
                 return Err(corrupt("unexpected archive reference".into()));
             }
-            archive = crate::store::received(&self.part.site);
+            archive = crate::store::received(&self.segment.site);
             (&archive, Some(sequence))
         } else {
-            (&self.part, Some(sequence))
+            (&self.segment, Some(sequence))
         };
         let mut stored = read_entry(source, Some(expected), self.bodies, limit)
             .and_then(|entry| match entry {
                 Entry::Capture(row) => Ok(*row),
-                Entry::Want => Err(corrupt("expected a capture".into())),
+                Entry::Crawl => Err(corrupt("expected a capture".into())),
             })
             .map_err(|error| {
                 corrupt(format!(
@@ -762,12 +762,12 @@ impl Records {
 fn metadata(
     member: Member,
     reader: &mut (impl BufRead + Seek),
-    expected: Option<(&Part, Option<u64>)>,
+    expected: Option<(&Segment, Option<u64>)>,
     limit: u64,
 ) -> io::Result<(Metadata, CaptureRecord, u64)> {
     let meta = Metadata::decode(&member.block)?;
     let record =
-        meta.check(expected.map(|(part, number)| (part, number.unwrap_or(meta.sequence))))?;
+        meta.check(expected.map(|(segment, number)| (segment, number.unwrap_or(meta.sequence))))?;
     member.check(&meta, &record, "metadata")?;
     let end = reader
         .stream_position()?
@@ -806,7 +806,7 @@ pub fn signed_capture(bytes: &[u8], id: [u8; 32]) -> io::Result<crate::SignedCap
 
 pub(crate) fn read_entry(
     reader: &mut (impl BufRead + Seek),
-    expected: Option<(&Part, Option<u64>)>,
+    expected: Option<(&Segment, Option<u64>)>,
     bodies: Bodies,
     limit: u64,
 ) -> io::Result<Entry> {
@@ -815,15 +815,15 @@ pub(crate) fn read_entry(
         .header
         .headers
         .get(&H::ContentType)
-        .is_some_and(|v| v == WANT)
+        .is_some_and(|v| v == CRAWL)
     {
-        let want = member.want()?;
-        if let Some((part, _)) = expected
-            && want.site()? != part.site
+        let crawl = member.crawl()?;
+        if let Some((segment, _)) = expected
+            && crawl.site()? != segment.site
         {
-            return Err(corrupt("want for a different site".into()));
+            return Err(corrupt("crawl for a different site".into()));
         }
-        return Ok(Entry::Want);
+        return Ok(Entry::Crawl);
     }
     let (meta, record, end) = metadata(member, reader, expected, limit)?;
     let document = if bodies.includes(meta.capture_id) {
@@ -886,18 +886,18 @@ mod tests {
     fn historical_metadata_is_readable_but_not_accepted_for_replication() -> io::Result<()> {
         let root = crate::test_peer::folder()?;
         let site = "example.com";
-        let want = WantRecord::Start(SavedWant {
+        let crawl = CrawlRecord::Start(SavedCrawl {
             name: "news".into(),
             pattern: "example.com/news*".into(),
             from: "https://example.com/".into(),
             limit: 5,
             began: 42,
         });
-        let block = minicbor::to_vec(&want).unwrap();
+        let block = minicbor::to_vec(&crawl).unwrap();
         let mut gzip = GzEncoder::new(Vec::new(), Compression::fast());
-        WarcWriter::new(FullWrites(&mut gzip)).write_raw(want.header(&block), &block)?;
+        WarcWriter::new(FullWrites(&mut gzip)).write_raw(crawl.header(&block), &block)?;
         let bytes = gzip.finish()?;
-        let file = crate::ArchiveFile {
+        let file = crate::ArchiveChunk {
             id: 42,
             end: bytes.len() as u64,
             hash: *blake3::hash(&bytes).as_bytes(),
@@ -909,17 +909,17 @@ mod tests {
 
         let hash = blake3::Hash::from_bytes(file.hash);
         let path = crate::writer::sealed(root.path(), file.id, hash);
-        let pieces = crate::writer::piece_dir(root.path(), site);
+        let segments = crate::writer::segment_dir(root.path(), site);
         std::fs::create_dir_all(path.parent().unwrap())?;
-        std::fs::create_dir_all(&pieces)?;
+        std::fs::create_dir_all(&segments)?;
         std::fs::write(&path, &bytes)?;
         std::fs::write(crate::writer::manifest(root.path(), file.id), file.hash)?;
         std::fs::write(
-            pieces.join(format!("{}-{hash}", file.id)),
+            segments.join(format!("{}-{hash}", file.id)),
             0u64.to_le_bytes(),
         )?;
         let mut store = Store::open(root.path())?;
-        assert_eq!(store.sealed_archives(site)?, [file]);
+        assert_eq!(store.sealed_chunks(site)?, [file]);
         assert!(store.select_storage(site, true).is_err());
         assert_eq!(store.let_go(site, &[file])?, 0);
         read_warc(&path, |_, _| panic!("metadata counted as a capture"))?;
@@ -931,14 +931,14 @@ mod tests {
     fn signed_captures_must_be_canonical_in_their_own_place_and_signed_by_the_named_peer() {
         let key = SecretKey::generate();
         let other = SecretKey::generate();
-        let part = Part::whole_site("example.com");
+        let segment = Segment::from_key("example.com");
         let mut record = CaptureRecord::new("https://example.com/", 1, "r1");
         record.peer = (*key.public().as_bytes()).into();
         let fleet = owc_keys::FleetSecret::generate([0; 32]).bind(key.public());
         record.fleet_id = (*fleet.fleet_id.as_bytes()).into();
         record.fleet_signature = fleet.signature.to_bytes().into();
         let sign = |record: Vec<u8>| Metadata {
-            part: part.to_string(),
+            segment: segment.to_string(),
             sequence: 1,
             capture_id: sha256(&record),
             signature: key.sign(&signed_message(&record)).to_bytes(),
@@ -946,30 +946,34 @@ mod tests {
             following: 0,
         };
         let good = sign(record.encode());
-        assert_eq!(good.check(Some((&part, 1))).unwrap(), record);
+        assert_eq!(good.check(Some((&segment, 1))).unwrap(), record);
         assert!(
-            good.check(Some((&Part::whole_site("example.org"), 1)))
+            good.check(Some((&Segment::from_key("example.org"), 1)))
                 .is_err()
         );
-        assert!(good.check(Some((&part, 2))).is_err());
+        assert!(good.check(Some((&segment, 2))).is_err());
         let mut changed = good.clone();
         changed.capture_id[0] ^= 1;
-        assert!(changed.check(Some((&part, 1))).is_err());
+        assert!(changed.check(Some((&segment, 1))).is_err());
         changed = good.clone();
         changed.signature = other.sign(&signed_message(&good.record)).to_bytes();
-        assert!(changed.check(Some((&part, 1))).is_err());
+        assert!(changed.check(Some((&segment, 1))).is_err());
         let mut without_body = record.clone();
         without_body.fingerprint = Some(sha256(b"text").into());
-        assert!(sign(without_body.encode()).check(Some((&part, 1))).is_err());
+        assert!(
+            sign(without_body.encode())
+                .check(Some((&segment, 1)))
+                .is_err()
+        );
         record.fetch_country = Some(("FI".into(), "operator".into()));
         let mut changed = sign(record.encode());
         changed.signature = good.signature;
-        assert!(changed.check(Some((&part, 1))).is_err());
+        assert!(changed.check(Some((&segment, 1))).is_err());
         let mut padded = good.record;
         padded.push(0);
-        assert!(sign(padded).check(Some((&part, 1))).is_err());
+        assert!(sign(padded).check(Some((&segment, 1))).is_err());
         record.version = 7;
-        assert!(sign(record.encode()).check(Some((&part, 1))).is_err());
+        assert!(sign(record.encode()).check(Some((&segment, 1))).is_err());
     }
 
     #[test]
@@ -983,7 +987,7 @@ mod tests {
     fn valid_gzip_is_not_enough_to_replace_the_http_headers_or_the_original_binary_body() {
         let dir = crate::test_peer::folder().unwrap();
         let mut store = Store::open(dir.path()).unwrap();
-        let part = Part::whole_site("example.com");
+        let segment = Segment::from_key("example.com");
         let mut record = CaptureRecord::new("https://example.com/", 1, "r1");
         record.flag = Some("not_text".into());
         record.http_status = Some(200);
@@ -991,10 +995,10 @@ mod tests {
             .response_headers
             .push(crate::header(b"x-name", b"first"));
         store
-            .record_response(&part, record, Some(b"\0original"), None)
+            .record_response(&segment, record, Some(b"\0original"), None)
             .unwrap();
         let path = store.seal().unwrap().unwrap();
-        let captured = store.captures(&part).unwrap().pop().unwrap();
+        let captured = store.captures(&segment).unwrap().pop().unwrap();
         assert!(captured.document.is_none());
         assert_eq!(
             captured.record.body_sha256.as_deref(),

@@ -4,7 +4,7 @@ use std::path::Path;
 
 use owc::format::start_command_hint;
 use owc::network::Membership;
-use owc_control::{RecentLogs, StatusInfo, WantState, WantStatus};
+use owc_control::{CrawlState, CrawlStatus, RecentLogs, StatusInfo};
 use serde_json::{Map, Value, json};
 
 use super::{PROBE_TIMEOUT, ProbeError, probe_status};
@@ -147,13 +147,21 @@ pub async fn status(folder: &Path, data: Option<&Path>, json: bool) -> Result<St
             saved.fleet_id
         ));
     }
+    let mut protection = json!(saved.network.protection);
+    if let Some(bytes) = protection
+        .as_object_mut()
+        .unwrap()
+        .remove("piece_archive_bytes")
+    {
+        protection["segment_archive_bytes"] = bytes;
+    }
     result["peer"] = json!({
         "networkId": network, "name": saved.network.name, "peerId": peer, "state": state,
         "fleetId": saved.fleet_id.to_string(),
         "fleetIds": status.as_ref().map(|s| &s.fleet_ids),
         "removed": status.as_ref().map(|s| &s.removed),
         "activeCrawls": status.as_ref().map(|s| s.active_crawls),
-        "protection": saved.network.protection,
+        "protection": protection,
         "sql": status.as_ref().and_then(|s| s.sql.as_ref()),
         "contribution": status.as_ref().map(|s| &s.contribution),
         "neighbourCount": status.as_ref().map(|s| s.neighbours.len()),
@@ -232,7 +240,7 @@ pub async fn crawls(client: owc_control::Client, dir: &Path, json: bool) -> Resu
     for entry in entries {
         let key = format!("{}/{}", entry.site, entry.name);
         let status = match Client::connect(dir).await {
-            Ok(client) => client.want_status(key.clone()).await.ok(),
+            Ok(client) => client.crawl_status(key.clone()).await.ok(),
             Err(_) => None,
         };
         if json {
@@ -252,18 +260,18 @@ pub async fn crawls(client: owc_control::Client, dir: &Path, json: bool) -> Resu
     })
 }
 
-fn crawl_summary(status: Option<&WantStatus>) -> String {
+fn crawl_summary(status: Option<&CrawlStatus>) -> String {
     let Some(s) = status else {
         return "progress unavailable".into();
     };
     let state = s.state;
-    if state == WantState::Unknown {
+    if state == CrawlState::Unknown {
         return state.to_string();
     }
     let prefix = if s.partial { "partial: " } else { "" };
     if s.archive_answered == 0 {
         format!("{prefix}{state}, progress unknown")
-    } else if s.index_holders > 0 && s.index_answered == 0 {
+    } else if s.indexers > 0 && s.index_answered == 0 {
         format!("{prefix}{state}, {} saved, indexing unknown", s.captures)
     } else {
         format!(
@@ -275,10 +283,10 @@ fn crawl_summary(status: Option<&WantStatus>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{WantState, WantStatus, crawl_summary};
+    use super::{CrawlState, CrawlStatus, crawl_summary};
 
-    fn status() -> WantStatus {
-        WantStatus {
+    fn status() -> CrawlStatus {
+        CrawlStatus {
             site: "example.org".into(),
             name: "books".into(),
             pattern: None,
@@ -287,20 +295,20 @@ mod tests {
             began: None,
             ended: None,
             updated: None,
-            state: WantState::StillCollecting,
+            state: CrawlState::StillCollecting,
             partial: true,
             captures: 0,
             over_limit: None,
             awaiting_indexing: 0,
             ready_captures: 0,
-            want_copies: 1,
+            crawl_copies: 1,
             end_note_copies: 0,
-            dispatch_holders: 1,
+            dispatchers: 1,
             dispatch_answered: 1,
             archive_copies: 0,
-            archive_holders: 1,
+            archivers: 1,
             archive_answered: 0,
-            index_holders: 1,
+            indexers: 1,
             index_answered: 0,
             holders: Vec::new(),
             text: String::new(),
@@ -310,11 +318,11 @@ mod tests {
     #[test]
     fn crawl_summary_keeps_the_lifecycle_without_archive_replies() {
         for state in [
-            WantState::StillCollecting,
-            WantState::LimitReached,
-            WantState::Finished,
+            CrawlState::StillCollecting,
+            CrawlState::LimitReached,
+            CrawlState::Finished,
         ] {
-            let s = WantStatus { state, ..status() };
+            let s = CrawlStatus { state, ..status() };
             assert_eq!(
                 crawl_summary(Some(&s)),
                 format!("partial: {state}, progress unknown")
@@ -323,9 +331,9 @@ mod tests {
     }
 
     #[test]
-    fn crawl_summary_distinguishes_silent_index_holders_from_no_index_holders() {
-        let mut s = WantStatus {
-            archive_holders: 2,
+    fn crawl_summary_distinguishes_silent_indexers_from_no_indexers() {
+        let mut s = CrawlStatus {
+            archivers: 2,
             archive_answered: 1,
             captures: 7,
             ..status()
@@ -334,7 +342,7 @@ mod tests {
             crawl_summary(Some(&s)),
             "partial: still collecting, 7 saved, indexing unknown"
         );
-        s.index_holders = 0;
+        s.indexers = 0;
         assert_eq!(
             crawl_summary(Some(&s)),
             "partial: still collecting, 7 saved, 0 indexed"
@@ -342,8 +350,8 @@ mod tests {
     }
 
     #[test]
-    fn crawl_summary_shows_counts_when_both_roles_answer() {
-        let mut s = WantStatus {
+    fn crawl_summary_shows_counts_when_both_jobs_answer() {
+        let mut s = CrawlStatus {
             partial: false,
             archive_answered: 1,
             index_answered: 1,
@@ -355,7 +363,7 @@ mod tests {
             crawl_summary(Some(&s)),
             "still collecting, 7 saved, 5 indexed"
         );
-        s.archive_holders = 2;
+        s.archivers = 2;
         s.partial = true;
         assert_eq!(
             crawl_summary(Some(&s)),
@@ -365,8 +373,8 @@ mod tests {
 
     #[test]
     fn crawl_summary_distinguishes_unknown_from_unavailable_status() {
-        let s = WantStatus {
-            state: WantState::Unknown,
+        let s = CrawlStatus {
+            state: CrawlState::Unknown,
             ..status()
         };
         assert_eq!(crawl_summary(Some(&s)), "progress unknown");

@@ -313,7 +313,7 @@ Each lookup has its own [coverage and limits](schema.md#coverage-and-remote-work
 
 A site starts as one segment. The archive and index use the same segments, with separate rankings for each. The root archivers for `example.com` keep the segment count and pass it down their chain. Dispatch still covers the whole site.
 
-Set the target when creating the network, for example `owc network create --piece-archive-bytes 268435456`. The default is **256 MiB of sealed archive bytes per segment**. In our sample that meant about 0.9–1.1 GiB of tables. This is a target, not a disk limit.
+Set the target when creating the network, for example `owc network create --segment-archive-bytes 268435456`. The default is **256 MiB of sealed archive bytes per segment**. In our sample that meant about 0.9–1.1 GiB of tables. This is a target, not a disk limit.
 
 When a segment reaches the target and its addresses can be divided, the count doubles: **1 → 2 → 4** and so on. A hash of the address keeps roughly half the addresses in each old segment and moves the rest to a new one. All versions of a page stay together. The old holders keep the moving captures until the new archive chain confirms them. On a network of one, the site stays together because there is no second archiver to confirm the split.
 
@@ -377,7 +377,7 @@ After a crash, an error message or restoring a backup, start the peer and run `o
 - the local SQL inputs
 - the BLAKE3 hash of each sealed chunk
 
-`owc doctor` checks the signed segment counts stored here and checks each local segment according to this peer’s jobs. An archive-only peer can be healthy with sealed chunks and zero SQL parts. An index-only peer can be healthy with SQL parts but no sealed chunks after forwarding. A peer doing both checks both. If it joins the archive ranking before its copies have arrived, the doctor can report missing archive copies. Check again after catch-up. A peer that only dispatches or fetches may have neither files nor tables. The report describes this computer, not the whole network.
+`owc doctor` checks the signed segment counts stored here and checks each local segment according to this peer’s jobs. An archive-only peer can be healthy with sealed chunks and zero SQL segments. An index-only peer can be healthy with SQL segments but no sealed chunks after forwarding. A peer doing both checks both. If it joins the archive ranking before its copies have arrived, the doctor can report missing archive copies. Check again after catch-up. A peer that only dispatches or fetches may have neither files nor tables. The report describes this computer, not the whole network.
 
 The report ends with `healthy` or a list of problems. Each problem names the file or part and the next step. The command exits with a non-zero status if there is a problem. `owc doctor --json` gives the same report as the control socket. Its `captures` field counts signed captures checked in the archives.
 
