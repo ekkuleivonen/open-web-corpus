@@ -181,10 +181,7 @@ mod tests {
         let sent = Instant::now();
         advance(Duration::from_millis(100)).await;
         hint(&mut source).remember(&mut next, own, sent);
-        assert_eq!(
-            next.recommended[&id].expires,
-            sent + LIFETIME - Duration::from_millis(100)
-        );
+        assert_eq!(next.recommended[&id].expires, sent + LIFETIME);
         for _ in 0..3 {
             advance(Duration::from_millis(200)).await;
             hint(&mut next).remember(&mut last, own, Instant::now());
