@@ -604,7 +604,7 @@ Capture fingerprints and difference sketches are not used between holders, becau
 - A want, capture or end note that reached only the writer is not durable. An unconfirmed capture can be lost on takeover.
 - Frequent changes of dispatcher can mean more, smaller sealed files and sending the same bytes again.
 - In the first build every holder parses every capture. With separate rankings only index holders do that work.
-- During a fast crawl, questions about the newest captures wait for the tables. At full speed, holders had tables for 77 of 4,000 captures when the archive finished, and needed two and a half minutes more. The maintainer accepted this. If it comes to matter, the parser can be made faster, or the ranking can spread the building of tables over more index holders, as section 15 sets out.
+- During a fast crawl, questions about the newest captures wait for the tables. At full speed, holders had tables for 77 of 4,000 captures when the archive finished, and needed two and a half minutes more. The maintainer accepted this. If it comes to matter, the parser can be made faster, or a big site can split into more pieces so more index holders parse in parallel, as sections 6 and 15 set out.
 - A split can leave copies of the same capture in different files. Comparing them costs space and time.
 
 ### Still to decide
