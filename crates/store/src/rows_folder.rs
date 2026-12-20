@@ -538,6 +538,9 @@ impl Builder {
         let mut worked = false;
         let guard = self.readers.enter();
         for part in parts_on_disk(&self.dir)? {
+            if !(self.policy.index_site)(&part.site) {
+                continue;
+            }
             let root = self.dir.join("parts").join(part.dir());
             if self.failed.contains(&root) {
                 continue;
@@ -546,6 +549,7 @@ impl Builder {
                 Ok(made) => {
                     if made {
                         self.readers.published();
+                        (self.policy.published)(&part.site);
                     }
                     worked |= made;
                 }

@@ -36,7 +36,7 @@ impl Replication {
         }
         let own = self.endpoint.id();
         sites.retain(|site| {
-            self.keep.holders(site).contains(&own) && writer.with_store(|s| s.has_site(site))
+            self.keep.index_holders(site).contains(&own) && writer.with_store(|s| s.indexed(site))
         });
         Reply::Available(sites)
     }
@@ -54,7 +54,7 @@ impl Replication {
                 ensure!(
                     sites
                         .iter()
-                        .all(|site| self.keep.holders(site).contains(&own)),
+                        .all(|site| self.keep.index_holders(site).contains(&own)),
                     "not a holder"
                 );
                 let expected = sites.len();
@@ -77,10 +77,20 @@ impl Replication {
                         weight,
                     })
                     .collect();
+                let view = self.keep.board_view();
+                let local = own;
                 let own = own.to_string();
                 self.read_sites(
                     None,
-                    move |site| owc_ranking::ranking(&board, site.as_bytes()).first() == Some(&own),
+                    move |site| {
+                        view.borrow().indexes(site).contains(&local)
+                            && owc_ranking::ranking(
+                                &board,
+                                &owc_ranking::Job::Index.key(site.as_bytes()),
+                            )
+                            .first()
+                                == Some(&own)
+                    },
                     guard,
                     deadline,
                 )
@@ -112,7 +122,7 @@ impl Replication {
             let mut progress = Progress::default();
             let mut parts = Vec::new();
             for site in sites {
-                if !writer.with_store(|s| s.has_site(&site)) {
+                if !writer.with_store(|s| s.indexed(&site)) {
                     continue;
                 }
                 let (view, read) = ReadView::open(&dir, Part::whole_site(&site), Some(&guard))?;
@@ -258,7 +268,7 @@ impl Replication {
         let mut remaining: BTreeMap<_, _> = sites
             .into_iter()
             .map(|site| {
-                let holders = self.keep.holders(&site).into_iter();
+                let holders = self.keep.index_holders(&site).into_iter();
                 (site, holders)
             })
             .collect();

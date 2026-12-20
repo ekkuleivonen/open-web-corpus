@@ -1,6 +1,7 @@
 mod capture;
 mod crawl;
 mod disk;
+mod dispatch;
 mod dispatcher;
 pub(crate) mod fleet;
 pub(crate) mod health;
@@ -51,6 +52,7 @@ struct Segment {
 
 pub(crate) struct Replication {
     keep: keep::Keep,
+    dispatch: dispatch::Store,
     dir: PathBuf,
     endpoint: Endpoint,
     requests: protocol::Requests,
@@ -122,6 +124,7 @@ impl Replication {
             report_changed: Notify::new(),
             peer_report_posted: Notify::new(),
             keep: keep::Keep::new(),
+            dispatch: Default::default(),
             requests: protocol::Requests::new(&endpoint, fleets.clone(), network.membership_key())?,
             endpoint,
             fleets,
@@ -148,7 +151,7 @@ impl Replication {
             unreachable: Mutex::default(),
             checked: Mutex::default(),
             live_bytes: Arc::new(Semaphore::new(LIVE_BYTES)),
-            used: Arc::new(AtomicU64::new(disk::stored(dir)?)),
+            used: Arc::new(AtomicU64::new(disk::stored(dir, network.network_id())?)),
             uploaded: AtomicU64::default(),
             open: AtomicU64::default(),
             changed: Notify::new(),
@@ -188,7 +191,7 @@ impl Replication {
         }
     }
     pub async fn run(&self) {
-        self.keep.run(self).await;
+        tokio::join!(self.keep.run(self), self.run_dispatch());
     }
     pub fn resources(&self) -> (Option<u64>, Option<u64>) {
         let speed = self.uploaded.load(Ordering::Relaxed);

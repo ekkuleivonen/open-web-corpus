@@ -218,8 +218,12 @@ async fn doctor_reports_a_recovered_peer_healthy_and_names_each_damaged_file() {
         assert_eq!(fs::metadata(&open).unwrap().len(), committed);
     }
 
-    let (healthy, text, json) = doctor(data).await;
-    assert!(healthy, "{text}");
+    let (text, json) = wait::until("the recovered SQL part", || async {
+        let (healthy, text, json) = doctor(data).await;
+        assert!(healthy, "{text}");
+        (json["sql_parts"] == 1).then_some((text, json))
+    })
+    .await;
     assert!(
         text.contains("verified 2 signed captures and their bodies"),
         "{text}"

@@ -8,7 +8,7 @@ impl Replication {
         stream::iter(due)
             .map(Ok)
             .try_for_each_concurrent(8, |(site, file)| async move {
-                let ranks = self.keep.holders(&site);
+                let ranks = self.keep.archive_holders(&site);
                 let ready = || {
                     let view = self.network_view();
                     !view.catching_up && (ranks.len() > 1 || view.last_board_match.is_some())

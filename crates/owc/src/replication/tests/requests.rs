@@ -355,7 +355,7 @@ async fn frontier_queues_before_the_deadline_and_bounds_simultaneous_lookups() -
         .collect();
     let a = with_board(Peer::new(&net, &lookup).await, &ids, &net, &lookup).await?;
     let mut board = offers(&ids);
-    board[0].weight = 1;
+    board[0].storage = 1;
     a.service.keep.refresh(board);
     let pending = PendingLookups::hold(&a)?;
     let gate = a

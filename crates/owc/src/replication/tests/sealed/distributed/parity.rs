@@ -17,7 +17,7 @@ async fn saved_questions_match_local_answers_with_site_holders() -> Result<()> {
     let stores = [attach(&first)?, attach(&second)?];
     for fetch in FETCHES.iter().chain([&UNSEALED]) {
         let site = owc_fetcher::site(&fetch.url.parse().unwrap()).unwrap();
-        let holder = reader.service.keep.holders(&site)[0];
+        let holder = reader.service.keep.index_holders(&site)[0];
         stores[usize::from(holder == second.id())].with_store(|store| record(store, fetch));
     }
     for (peer, store) in [&first, &second].into_iter().zip(&stores) {

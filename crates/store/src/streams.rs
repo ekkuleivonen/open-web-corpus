@@ -23,6 +23,8 @@ pub(crate) const CAPTURE_FILE: &str = "visits";
 const SMALL_FILES: usize = 8;
 
 pub struct RowsPolicy {
+    pub published: Box<dyn Fn(&str) + Send>,
+    pub index_site: Box<dyn Fn(&str) -> bool + Send>,
     pub max_age: Duration,
     pub now: Box<dyn Fn() -> SystemTime + Send>,
     pub stream_bytes: u64,
@@ -32,6 +34,8 @@ pub struct RowsPolicy {
 impl Default for RowsPolicy {
     fn default() -> Self {
         Self {
+            published: Box::new(|_| ()),
+            index_site: Box::new(|_| true),
             max_age: ArchivePolicy::default().max_age,
             now: Box::new(SystemTime::now),
             stream_bytes: 32 << 20,

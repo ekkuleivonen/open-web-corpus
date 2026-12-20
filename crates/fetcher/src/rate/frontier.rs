@@ -12,13 +12,21 @@ pub struct FrontierPace {
 
 struct State {
     site: Site,
-    active: usize,
+    active: std::collections::BTreeMap<u64, Option<Instant>>,
+    serial: u64,
     releases: BinaryHeap<Reverse<Instant>>,
 }
 
 pub struct Place<'a> {
     frontier: &'a FrontierPace,
-    until: Option<Instant>,
+    id: u64,
+}
+
+fn wall_micros() -> i64 {
+    SystemTime::UNIX_EPOCH
+        .elapsed()
+        .unwrap_or_default()
+        .as_micros() as i64
 }
 
 impl FrontierPace {
@@ -38,10 +46,74 @@ impl FrontierPace {
                     next: None,
                     recent: VecDeque::new(),
                 },
-                active: 0,
+                active: Default::default(),
+                serial: 0,
                 releases: BinaryHeap::new(),
             }),
         }
+    }
+
+    pub fn snapshot(&self) -> (i64, u64, Vec<Duration>, Vec<i64>) {
+        let state = self.state.lock().unwrap();
+        let now = Instant::now();
+        let wall = wall_micros();
+        let stamp =
+            |t: Instant| wall.saturating_add(t.saturating_duration_since(now).as_micros() as i64);
+        let releases = state
+            .releases
+            .iter()
+            .map(|t| stamp(t.0))
+            .chain(
+                state
+                    .active
+                    .values()
+                    .map(|until| stamp(until.unwrap_or(now).max(now) + Duration::from_secs(1))),
+            )
+            .collect();
+        (
+            state.site.next.map_or(0, stamp),
+            state.site.interval.as_nanos().div_ceil(1000) as u64,
+            state.site.recent.iter().copied().collect(),
+            releases,
+        )
+    }
+
+    pub fn restore(&self, next: i64, interval: u64, recent: &[Duration], releases: &[i64]) {
+        let mut state = self.state.lock().unwrap();
+        let wall = wall_micros();
+        let now = Instant::now();
+        let instant = |t: i64| {
+            now + Duration::from_micros(t.saturating_sub(wall).clamp(0, 900_000_000) as u64)
+        };
+        if next > wall {
+            state.site.next = state.site.next.max(Some(instant(next)));
+        }
+        state.site.interval = state
+            .site
+            .interval
+            .max(Duration::from_micros(interval).min(self.pace.longest_wait));
+        if state.site.recent.is_empty() {
+            state.site.recent.extend(
+                recent
+                    .iter()
+                    .take(RECENT)
+                    .copied()
+                    .map(|d| d.min(self.pace.longest_wait)),
+            );
+        }
+        let mut old = state.releases.drain().map(|t| t.0).collect::<Vec<_>>();
+        old.sort_unstable_by(|a, b| b.cmp(a));
+        let mut saved = releases
+            .iter()
+            .filter(|&&t| t > wall)
+            .map(|&t| instant(t))
+            .collect::<Vec<_>>();
+        saved.sort_unstable_by(|a, b| b.cmp(a));
+        old.resize(old.len().max(saved.len()), now);
+        for (a, b) in old.iter_mut().zip(saved) {
+            *a = (*a).max(b);
+        }
+        state.releases.extend(old.into_iter().map(Reverse));
     }
 
     pub async fn start(&self) -> Place<'_> {
@@ -53,17 +125,16 @@ impl FrontierPace {
                 while state.releases.peek().is_some_and(|t| t.0 <= now) {
                     state.releases.pop();
                 }
-                if state.active + state.releases.len() >= self.limit {
+                if state.active.len() + state.releases.len() >= self.limit {
                     state.releases.peek().map(|t| t.0)
                 } else if state.site.next.is_some_and(|next| next > now) {
                     state.site.next
                 } else {
-                    state.active += 1;
+                    state.serial += 1;
+                    let id = state.serial;
+                    state.active.insert(id, None);
                     state.site.next = Some(now + state.site.interval);
-                    return Place {
-                        frontier: self,
-                        until: None,
-                    };
+                    return Place { frontier: self, id };
                 }
             };
             if let Some(when) = wake {
@@ -80,16 +151,26 @@ impl FrontierPace {
 
 impl Place<'_> {
     pub fn lent(&mut self, until: Instant) {
-        self.until = Some(until);
+        self.frontier
+            .state
+            .lock()
+            .unwrap()
+            .active
+            .insert(self.id, Some(until));
     }
 
-    pub fn lost(mut self) {
-        self.until = None;
+    pub fn lost(self) {
+        self.frontier
+            .state
+            .lock()
+            .unwrap()
+            .active
+            .insert(self.id, None);
     }
 
-    pub fn finish(mut self, outcome: Outcome) {
-        self.until = None;
+    pub fn finish(self, outcome: Outcome) {
         let mut state = self.frontier.state.lock().unwrap();
+        state.active.insert(self.id, None);
         let next = state.site.next;
         let strained = state
             .site
@@ -105,8 +186,8 @@ impl Place<'_> {
 impl Drop for Place<'_> {
     fn drop(&mut self) {
         let mut state = self.frontier.state.lock().unwrap();
-        state.active -= 1;
-        let end = self.until.unwrap_or_else(Instant::now).max(Instant::now());
+        let until = state.active.remove(&self.id).unwrap();
+        let end = until.unwrap_or_else(Instant::now).max(Instant::now());
         state.releases.push(Reverse(end + Duration::from_secs(1)));
         self.frontier.changed.notify_one();
     }
@@ -117,6 +198,19 @@ mod tests {
     use super::*;
     use tokio::time::{advance, timeout};
     const OK: Outcome = Outcome::Answered(Duration::ZERO);
+
+    #[tokio::test(start_paused = true)]
+    async fn a_restored_loan_holds_its_place_until_the_saved_deadline() {
+        let pace = FrontierPace::new(1.try_into().unwrap());
+        let mut loan = pace.start().await;
+        loan.lent(Instant::now() + Duration::from_secs(20));
+        let (next, interval, recent, releases) = pace.snapshot();
+        let restored = FrontierPace::new(1.try_into().unwrap());
+        restored.restore(next, interval, &recent, &releases);
+        let before = Instant::now();
+        restored.start().await.finish(OK);
+        assert!((20..=21).contains(&before.elapsed().as_secs()));
+    }
 
     #[tokio::test(start_paused = true)]
     async fn a_late_answer_and_a_lost_loan_each_keep_their_place() {

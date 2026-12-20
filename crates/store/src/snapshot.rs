@@ -107,6 +107,14 @@ impl ReadView {
         ))
     }
 
+    pub fn ready_prefix(&self) -> u64 {
+        self.archives
+            .iter()
+            .find(|a| !a.ready())
+            .or(self.archives.last())
+            .map_or(0, |a| a.through)
+    }
+
     pub fn check(&self) -> io::Result<()> {
         for of in self.archives.iter().filter(|a| !a.ready()) {
             crate::Records::open(&self.part, &of.archive, crate::Bodies::None)?;

@@ -26,7 +26,8 @@ async fn a_misdirected_want_cannot_split_a_healthy_site() -> Result<()> {
         peer.service
             .enable_crawling(Arc::new(server.fetcher()), Default::default());
     }
-    let board = offers(&[a.id(), b.id()]);
+    let mut board = offers(&[a.id(), b.id()]);
+    board[1].cpu_millicores = 0;
     a.service.keep.refresh(board.clone());
     b.service.keep.refresh(board.clone());
     c.service.keep.refresh(offers(&[b.id()]));
@@ -77,7 +78,7 @@ async fn a_version_change_preserves_holders_for_wants_links_and_queries() -> Res
         );
     }
     let mut board = offers(&peers.iter().map(Peer::id).collect::<Vec<_>>());
-    board[0].weight = 1;
+    board[0].storage = 1;
     let site = "other.test";
     for peer in &peers {
         peer.service.keep.refresh(board.clone());
@@ -90,7 +91,7 @@ async fn a_version_change_preserves_holders_for_wants_links_and_queries() -> Res
                 .is_ok()
         );
     }
-    let ranks = peers[0].service.keep.holders(site);
+    let ranks = peers[0].service.keep.archive_holders(site);
     peers.sort_by_key(|p| ranks.iter().position(|id| *id == p.id()).unwrap_or(3));
     let [a, b, c, d] = peers.as_slice() else {
         unreachable!()
@@ -117,17 +118,22 @@ async fn a_version_change_preserves_holders_for_wants_links_and_queries() -> Res
         assert_eq!(d.service.register(&request, tx.clone()).await?.captured, 1);
         assert!(second.with_store(|s| s.has_site(site)));
         assert!(!first.with_store(|s| s.has_site(site)));
-        ends::wait_for(&third, |s| {
-            s.wants(site).unwrap().iter().any(|(_, e)| e.is_some())
-        })
-        .await?;
-        ready(&b.service, 1).await?;
+        ends::wait_for(&third, |s| s.has_site(site)).await?;
+        let indexes = d.service.keep.index_holders(site);
+        for peer in [b, c, d] {
+            if indexes.contains(&peer.id()) {
+                ready(&peer.service, 1).await?;
+            }
+        }
         for sql in [
             "SELECT count(*) FROM captures WHERE site='other.test'",
             "SELECT count(*) FROM captures",
         ] {
             let run = start(d, sql).await?;
-            assert!(run.workers().contains(&b.id()));
+            if sql.contains("WHERE") {
+                let holder = indexes.iter().find(|&&id| id != a.id()).unwrap();
+                assert!(run.status.to_string().contains(&holder.to_string()));
+            }
             assert_eq!(collect(run).await?.0, [vec![Value::Integer(1)]]);
         }
         assert!(
@@ -142,8 +148,7 @@ async fn a_version_change_preserves_holders_for_wants_links_and_queries() -> Res
         let part = Part::whole_site(site);
         let pages = second.with_store(|s| s.captures(&part))?;
         assert_eq!(pages.len(), 2);
-        assert!(pages.iter().all(|p| *p.record.peer == *d.id().as_bytes()));
-        assert!(b.service.keep.may_write(site, b.id()).is_err());
+        assert!(pages.iter().all(|p| *p.record.peer != *a.id().as_bytes()));
         ends::wait_for(&third, |s| s.captures(&part).is_ok_and(|p| p.len() == 2)).await?;
         assert!(!first.with_store(|s| s.has_site(site)));
         a.service
@@ -152,8 +157,11 @@ async fn a_version_change_preserves_holders_for_wants_links_and_queries() -> Res
             .store(false, Ordering::Relaxed);
         b.service.keep.reconnected();
         ends::wait_for(&first, |s| s.captures(&part).is_ok_and(|p| p.len() == 2)).await?;
-        assert_eq!(d.service.keep.holders(site), ranks);
-        assert!(!outside.with_store(|s| s.has_site(site)));
+        assert_eq!(d.service.keep.archive_holders(site), ranks);
+        assert_eq!(
+            outside.with_store(|s| s.has_site(site)),
+            indexes.contains(&d.id())
+        );
         assert_eq!(server.log().await.len(), 3);
         Ok(())
     };

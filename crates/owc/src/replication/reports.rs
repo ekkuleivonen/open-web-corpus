@@ -157,13 +157,6 @@ pub(super) struct Reports {
 }
 
 impl Reports {
-    fn storage_offers(&self) -> impl Iterator<Item = (EndpointId, u64)> {
-        self.latest.iter().filter_map(|(&id, report)| {
-            let weight = report.contribution.disk_bytes?;
-            (weight > 0).then_some((id, weight))
-        })
-    }
-
     fn digest(&self) -> blake3::Hash {
         let mut hash = blake3::Hasher::new();
         for report in self.latest.values() {
@@ -219,10 +212,16 @@ impl Replication {
     fn refresh_holders(&self, reports: &Reports) {
         self.keep.refresh(
             reports
-                .storage_offers()
-                .map(|(id, weight)| owc_ranking::Peer {
-                    id: id.to_string(),
-                    weight,
+                .latest
+                .iter()
+                .map(|(id, report)| {
+                    let c = &report.contribution;
+                    owc_ranking::Offer {
+                        id: id.to_string(),
+                        storage: c.disk_bytes.unwrap_or_default(),
+                        cpu_millicores: c.cpu_millicores.unwrap_or_default(),
+                        memory_bytes: c.memory_bytes.unwrap_or_default(),
+                    }
                 })
                 .collect(),
         );

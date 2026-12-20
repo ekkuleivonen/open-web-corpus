@@ -131,13 +131,14 @@ where
         }
     };
     let readers = Readers::new();
+    let replication = discovery.replication.clone();
     let rows_builder = RowsBuilder::start_with(
         data.clone(),
         program.clone(),
         Arc::clone(&readers),
         RowsPolicy {
             max_age,
-            ..Default::default()
+            ..replication.rows_policy()
         },
         |error| {
             eprintln!("owc: building rows: {error}");

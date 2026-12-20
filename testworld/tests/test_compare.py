@@ -30,7 +30,7 @@ class Comparison(unittest.TestCase):
         records = by_capture({'a': {'1': 'url'}, 'b': {'2': 'url'}, 'c': {'3': 'url'}})
         self.assertEqual([len(r['peers']) for r in records.values()], [1, 1, 1])
 
-    def test_predict_uses_the_agreed_storage_weights_and_preserves_dispatcher_order(self):
+    def test_predict_uses_the_agreed_offers_and_preserves_archive_order(self):
         import json
         from unittest.mock import patch
         from testworld.comparison import ComparisonWorld, SCENARIOS
@@ -43,6 +43,11 @@ class Comparison(unittest.TestCase):
                 'testworld.comparison.run', return_value='nanoseconds 3\nsample.test d b a\n') as ranking:
             self.assertEqual(world.predict(ids, ['sample.test']), {'sample.test': [world.peers[i] for i in (3, 1, 0)]})
             self.assertEqual(ranking.call_args.kwargs['input'], 'peer a 1\npeer b 2\npeer c 3\npeer d 4\nkey sample.test\ntake 3\n')
+            for row in rows:
+                row.update(cpuMillicores=500, memoryBytes=4000)
+            with patch.object(world, 'owc', return_value=json.dumps({'board': rows})):
+                world.predict(ids, ['sample.test'])
+                self.assertTrue(ranking.call_args.kwargs['input'].startswith('job archive\noffer a 1 500 4000\n'))
             ranking.return_value = 'nanoseconds 3\nsample.test d b b\n'
             with self.assertRaisesRegex(ValueError, 'ranking'):
                 world.predict(ids, ['sample.test'])

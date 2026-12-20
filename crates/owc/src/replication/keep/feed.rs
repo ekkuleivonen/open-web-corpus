@@ -14,6 +14,11 @@ const HEADER: usize = 2048;
 const READY: [u8; 1] = [1];
 const YIELD: [u8; 1] = [2];
 
+fn offers_storage(board: &[Offer<String>], id: EndpointId) -> bool {
+    let id = id.to_string();
+    board.iter().any(|peer| peer.storage > 0 && peer.id == id)
+}
+
 pub(super) struct Feed {
     id: EndpointId,
     announcements: Arc<Announcements>,
@@ -25,7 +30,6 @@ pub(super) struct Feed {
 
 #[derive(Default)]
 struct Sites {
-    following: BTreeSet<String>,
     queue: VecDeque<String>,
     attached: BTreeMap<String, State>,
 }
@@ -47,9 +51,6 @@ struct Cursor {
 impl Drop for Feed {
     fn drop(&mut self) {
         let sites = self.sites.get_mut().unwrap();
-        for site in &sites.following {
-            self.announcements.schedule(site, Action::FromTop);
-        }
         for site in sites.attached.keys() {
             self.announcements.announce(site, true, Some(self.id));
         }
@@ -88,6 +89,15 @@ impl Feed {
 }
 
 impl Keep {
+    pub(super) fn connected_feed(&self, id: EndpointId) -> bool {
+        self.links
+            .lock()
+            .unwrap()
+            .get(&id)
+            .and_then(Weak::upgrade)
+            .is_some_and(|f| f.active.load(Ordering::Acquire))
+    }
+
     pub(super) async fn queue_site(&self, id: EndpointId, site: &str, live: bool) -> bool {
         let feed = {
             let mut links = self.links.lock().unwrap();
@@ -182,13 +192,7 @@ impl Replication {
             ensure!(id != self.endpoint.id());
             feed
         } else {
-            ensure!(
-                self.keep
-                    .view
-                    .borrow()
-                    .iter()
-                    .any(|p| p.id == id.to_string())
-            );
+            ensure!(offers_storage(&self.keep.view.borrow().board, id));
             let feed = Feed::new(id, &self.keep);
             links.insert(id, Arc::downgrade(&feed));
             feed
@@ -257,11 +261,7 @@ impl Replication {
                         continue;
                     }
                     Frame::Site(site, file, hash) => {
-                        let result = self.attach_site(id, site.clone(), file, Some(hash)).await;
-                        if matches!(result, Ok(Reply::Ready(_))) {
-                            feed.sites.lock().unwrap().following.insert(site);
-                        }
-                        result
+                        self.attach_site(id, site, file, Some(hash)).await
                     }
                     Frame::Position(site, file) => self.position(id, site, file).await,
                     Frame::Data(site, file, offset, sealed) => {
@@ -342,7 +342,7 @@ impl Replication {
             tokio::select! {
                 _ = feed.ready.notified(), if active.len() < TRANSFERS => (),
                 Ok(()) = view.changed() => {
-                    ensure!(view.borrow().iter().any(|p| p.id == id.to_string()));
+                    ensure!(offers_storage(&view.borrow().board, id));
                     let mut sites = feed.sites.lock().unwrap();
                     sites.attached.retain(|name, state| !matches!(state, State::Idle) || self.sends_to(id, name));
                     cursors.retain(|name, _| sites.attached.contains_key(name));
@@ -370,7 +370,7 @@ impl Replication {
     }
 
     fn sends_to(&self, id: EndpointId, site: &str) -> bool {
-        downstream(&self.keep.holders(site), self.endpoint.id(), id)
+        self.keep.view.borrow().sends(site, self.endpoint.id(), id)
             && !self.fleets.removed(id)
             && self.settings.read().is_ok()
     }
@@ -388,7 +388,7 @@ impl Replication {
         let mut previous = cursor.as_ref().and_then(|c| c.open);
         let first = cursor.is_none();
         let count = cursor.map_or(0, |c| c.sealed);
-        let (open, seal, hash, sealed, unfinished) = blocking(move || {
+        let (open, seal, hash, sealed) = blocking(move || {
             writer.with_store(|s| {
                 let open = s.open_bytes(&name)?;
                 let (seal, hash, sealed) = if first
@@ -402,14 +402,12 @@ impl Replication {
                 } else {
                     (None, inventory(&[]), count)
                 };
-                let unfinished =
-                    open.is_none() && s.wants(&name)?.iter().any(|(_, end)| end.is_none());
-                Ok::<_, io::Error>((open, seal, hash, sealed, unfinished))
+                Ok::<_, io::Error>((open, seal, hash, sealed))
             })
         })
         .await??;
         let current = open.as_ref().map(|(f, _)| f.id);
-        if first && current.is_none() && !unfinished {
+        if first && current.is_none() {
             self.keep.offer_sealed(self, id, site).await?;
             return Ok(None);
         }
@@ -468,11 +466,11 @@ impl Replication {
                 sealed,
             }))
         } else {
-            Ok(unfinished.then_some(Cursor { open: None, sealed }))
+            Ok(None)
         }
     }
 
-    async fn seal_for_holder(
+    pub(super) async fn seal_for_holder(
         &self,
         site: &str,
         id: EndpointId,
@@ -482,11 +480,10 @@ impl Replication {
         let name = site.to_owned();
         let view = self.keep.view.subscribe();
         let own = self.endpoint.id();
-        let dispatch = self.keep.dispatch(site);
+
         blocking(move || {
             let board = view.borrow();
-            let role = dispatch.borrow();
-            ensure!(role.allows(&holders(&board, &name), own));
+            ensure!(holders(&board, &name).contains(&own));
             writer.with_store(|s| {
                 if !s.following(&name) && s.open_archive(&name).map(|f| f.id) == current {
                     s.seal_site(&name)?;
@@ -515,11 +512,19 @@ impl Replication {
             sealed,
         } = transfer;
         let mut prefix = previous;
-        if attached && self.keep.holders(site).get(1) != Some(&id) {
+        if attached && self.keep.archive_holders(site).get(1) != Some(&id) {
             match exchange(turns, Frame::Position(site.into(), file.id), Vec::new()).await? {
                 Reply::Ready(open) => prefix = open,
                 Reply::Saved(saved) if saved == file && sealed => {
                     self.saved(site, id, file).await?;
+                    if sealed
+                        && !self
+                            .keep
+                            .archive_holders(site)
+                            .contains(&self.endpoint.id())
+                    {
+                        self.keep.forwarded(site, id, &[file]);
+                    }
                     return Ok(true);
                 }
                 Reply::Saved(saved) if saved.id == file.id && !sealed => {
@@ -559,6 +564,14 @@ impl Replication {
             if offset == file.end {
                 ensure!(matches!(reply, Reply::Saved(saved) if saved == file));
                 self.saved(site, id, file).await?;
+                if sealed
+                    && !self
+                        .keep
+                        .archive_holders(site)
+                        .contains(&self.endpoint.id())
+                {
+                    self.keep.forwarded(site, id, &[file]);
+                }
                 return Ok(true);
             }
             ensure!(matches!(reply, Reply::More));
@@ -592,8 +605,7 @@ struct Partial {
 
 impl Replication {
     fn receives_from(&self, id: EndpointId, site: &str) -> bool {
-        let ranks = self.keep.holders(site);
-        downstream(&ranks, id, self.endpoint.id())
+        self.keep.view.borrow().sends(site, id, self.endpoint.id())
             && self.fleets.fleet_id(id).is_some()
             && !self.fleets.removed(id)
     }
@@ -605,7 +617,13 @@ impl Replication {
             writer.with_store(|s| {
                 let open = s.open_archive(&site);
                 if open.is_none_or(|f| f.id != file)
-                    && let Some(seal) = s.sealed_archives(&site)?.into_iter().find(|f| f.id == file)
+                    && let Some(seal) = (if s.transient(&site) {
+                        s.known_inputs(&site)?
+                    } else {
+                        s.sealed_archives(&site)?
+                    })
+                    .into_iter()
+                    .find(|f| f.id == file)
                 {
                     return Ok(Reply::Saved(seal));
                 }
@@ -629,15 +647,13 @@ impl Replication {
             drop(
                 timeout(
                     HANDSHAKE,
-                    view.wait_for(|board| {
-                        downstream(&holders(board, &site), id, self.endpoint.id())
-                    }),
+                    view.wait_for(|board| board.sends(&site, id, self.endpoint.id())),
                 )
                 .await??,
             );
         }
         ensure!(self.receives_from(id, &site));
-        ensure!(*self.keep.dispatch(&site).borrow() != Dispatch::Active);
+
         let writer = self.archive_writer()?;
         let name = site.clone();
         let (previous, known, recovered) = blocking(move || {
@@ -662,7 +678,11 @@ impl Replication {
         if previous.is_some_and(|f| Some(f.id) != file) {
             self.follow(&site, id, true).await?;
         }
-        if let Some(old) = recovered.or(previous)
+        if self
+            .keep
+            .archive_holders(&site)
+            .contains(&self.endpoint.id())
+            && let Some(old) = recovered.or(previous)
             && Some(old.id) != file
             && (recovered.is_some()
                 || self.archive_writer()?.with_store(|s| {
@@ -691,8 +711,7 @@ impl Replication {
             let own = self.endpoint.id();
             blocking(move || {
                 let board = view.borrow();
-                let ranks = holders(&board, &name);
-                ensure!(downstream(&ranks, id, own));
+                ensure!(board.sends(&name, id, own));
                 writer.with_store(|s| {
                     if s.open_archive(&name) == previous {
                         s.seal_site(&name)?;
@@ -706,11 +725,12 @@ impl Replication {
         if hash.is_some_and(|h| h != known)
             && previous.is_none_or(|f| Some(f.id) != file)
             && !self.follow(&site, id, false).await?
+            && self
+                .keep
+                .archive_holders(&site)
+                .contains(&self.endpoint.id())
         {
             let _ = self.keep.offer_sealed(self, id, &site).await;
-        }
-        if hash.is_some() && !self.join_next(&site, id).await {
-            return Ok(Reply::Seal);
         }
         let writer = self.archive_writer()?;
         blocking(move || {
@@ -768,8 +788,12 @@ impl Replication {
             (part.start, part.space, Some(part.temp))
         } else {
             let length = file.end - offset;
-            let needed =
-                length * if end < file.end { 2 } else { 1 } + owc_store::fingerprint::INPUT_BYTES;
+            let indexing = !self
+                .keep
+                .archive_holders(site)
+                .contains(&self.endpoint.id());
+            let needed = length * (1 + u64::from(end < file.end) + u64::from(indexing))
+                + owc_store::fingerprint::INPUT_BYTES;
             ensure!(self.admits(needed));
             let space = self.reserve(needed)?;
             if end < file.end {
@@ -812,19 +836,20 @@ impl Replication {
         blocking(move || {
             let _permit = permit;
             let board = view.borrow();
-            let ranks = holders(&board, &name);
-            ensure!(downstream(&ranks, id, own));
-            writer.with_store(|s| {
+            ensure!(board.sends(&name, id, own));
+            let inputs = writer.with_store(|s| {
+                let mut inputs = 0;
                 if !bytes.is_empty() {
-                    s.follow(&name, file, offset, &bytes)?;
+                    s.select_storage(&name, holders(&board, &name).contains(&own))?;
+                    inputs = s.follow(&name, file, offset, &bytes)?;
                 }
                 ensure!(s.open_archive(&name) == Some(file) && s.following(&name));
                 if sealed {
                     s.seal_followed(&name, file)?;
                 }
-                Ok::<_, anyhow::Error>(())
+                Ok::<_, anyhow::Error>(inputs)
             })?;
-            space.commit(length);
+            space.commit(length + inputs);
             announcements.committed(&name, !sealed);
             Ok::<_, anyhow::Error>(())
         })

@@ -1,0 +1,535 @@
+mod store;
+mod transfer;
+use super::{Hash, Replication, Reply, Request, dispatcher::Running};
+use anyhow::{Context, Result, ensure};
+use iroh::{EndpointId, Signature};
+use owc_store::{EndNote, SavedWant};
+use serde::{Deserialize, Serialize};
+use std::{collections::BTreeMap, time::Duration};
+pub(super) use store::{Store, inventory};
+pub(super) use transfer::SNAPSHOT;
+use url::Url;
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub(super) struct Pending {
+    pub linked: Url,
+    pub jump: bool,
+    pub keep: bool,
+    pub follows: Option<Hash>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub(super) struct Checkpoint {
+    pub visited: BTreeMap<String, Option<Hash>>,
+    pub matched: u64,
+    pub pending: Vec<Pending>,
+    pub clock: i64,
+    pub next_at: i64,
+    pub interval_micros: u64,
+    pub recent: Vec<Duration>,
+    pub releases: Vec<i64>,
+    pub capped: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub(super) struct Crawl {
+    author: EndpointId,
+    signature: Option<Signature>,
+    revision: u64,
+    pub want: SavedWant,
+    pub checkpoint: Checkpoint,
+    pub end: Option<EndNote>,
+}
+
+impl Replication {
+    pub(super) fn new_dispatch(&self, want: SavedWant) -> Crawl {
+        Crawl {
+            author: self.endpoint.id(),
+            signature: None,
+            revision: 0,
+            want,
+            checkpoint: Default::default(),
+            end: None,
+        }
+    }
+}
+
+impl Crawl {
+    fn message(&self, network: [u8; 32]) -> Result<Vec<u8>> {
+        Ok(serde_json::to_vec(&(
+            "owc:dispatch:1",
+            network,
+            self.author,
+            &self.want,
+            self.revision,
+            &self.checkpoint,
+            &self.end,
+        ))?)
+    }
+
+    fn priority(&self, ranks: &[EndpointId]) -> (bool, u64) {
+        (ranks.contains(&self.author), self.revision)
+    }
+
+    fn supersedes(&self, old: &Self, ranks: &[EndpointId]) -> bool {
+        let next = self.priority(ranks);
+        let previous = old.priority(ranks);
+        self.want == old.want && next > previous && (old.end.is_none() || next.0 != previous.0)
+    }
+
+    fn validate(&self) -> Result<String> {
+        let site = self.want.site()?;
+        ensure!(!self.want.name.contains('/') && self.want.limit <= owc_crawl::CEILING);
+        owc_crawl::Pattern::parse(&self.want.pattern)?;
+        ensure!(self.checkpoint.matched <= self.want.limit);
+        if let Some(end) = &self.end {
+            ensure!(
+                end.site == site
+                    && end.name == self.want.name
+                    && end.began == self.want.began
+                    && end.ended >= end.began
+            );
+        }
+        Ok(site)
+    }
+    pub(super) fn footprint(&self) -> Result<(u64, Hash)> {
+        let mut hash = blake3::Hasher::new();
+        let mut writer = std::io::BufWriter::new(&mut hash);
+        serde_json::to_writer(&mut writer, self)?;
+        writer.into_inner().map_err(|e| e.into_error())?;
+        Ok((hash.count(), hash.finalize().into()))
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) enum Message {
+    Head(String, String),
+    Running(String, String),
+    Available(String, u64),
+}
+
+impl Replication {
+    async fn dispatch_request(&self, id: EndpointId, msg: Message) -> Result<Reply> {
+        self.ask(self.address(id).await, Request::Dispatch(Box::new(msg)))
+            .await
+    }
+
+    pub(super) async fn receive_dispatch(&self, message: Message) -> Result<Reply> {
+        self.settings.read()?;
+        match message {
+            Message::Available(site, bytes) => {
+                ensure!(
+                    self.keep
+                        .dispatch_holders(&site)
+                        .contains(&self.endpoint.id())
+                        && self.admits(bytes)
+                );
+                Ok(Reply::Ready)
+            }
+            Message::Running(site, name) => Ok(
+                if self.dispatch.active.lock().unwrap().contains(&(site, name)) {
+                    Reply::Busy
+                } else {
+                    Reply::Ready
+                },
+            ),
+            Message::Head(site, name) => {
+                ensure!(
+                    self.keep
+                        .dispatch_holders(&site)
+                        .contains(&self.endpoint.id())
+                );
+                Ok(match self.local_dispatch(&site, &name).await? {
+                    Some(state) => {
+                        Reply::DispatchHead(state.author, state.revision, state.footprint()?.1)
+                    }
+                    None => Reply::Missing,
+                })
+            }
+        }
+    }
+
+    async fn dispatch_head(&self, id: EndpointId, site: &str, name: &str) -> Result<Reply> {
+        self.dispatch_request(id, Message::Head(site.into(), name.into()))
+            .await
+    }
+
+    async fn accept_dispatch(
+        &self,
+        peer: EndpointId,
+        state: Crawl,
+        staged: store::Staged,
+    ) -> Result<Reply> {
+        let site = state.validate()?;
+        let name = &state.want.name;
+        let own = self.endpoint.id();
+        let ranks = self.keep.dispatch_copy(&site, own, peer)?;
+        let handback = !ranks.contains(&peer);
+        ensure!(!handback || (peer == state.author && state.revision > 1));
+        if !ranks.contains(&state.author) {
+            for &id in ranks.iter().take_while(|&&id| id != own) {
+                if let Ok(Reply::DispatchHead(author, ..)) =
+                    self.dispatch_head(id, &site, name).await
+                    && ranks.contains(&author)
+                {
+                    drop(staged);
+                    let (higher, file) = self
+                        .read_snapshot(id, &site, name)
+                        .await?
+                        .context("missing dispatcher copy")?;
+                    ensure!(ranks.contains(&higher.author));
+                    self.install_dispatch(higher, file, &ranks, false).await?;
+                    return Ok(Reply::Stale);
+                }
+            }
+        }
+        self.install_dispatch(state, staged, &ranks, handback).await
+    }
+
+    async fn install_dispatch(
+        &self,
+        state: Crawl,
+        staged: store::Staged,
+        ranks: &[EndpointId],
+        handback: bool,
+    ) -> Result<Reply> {
+        let site = state.want.site()?;
+        let name = &state.want.name;
+        let lock = self.dispatch_lock(&site, name).await;
+        if let Some(old) = self.local_dispatch(&site, name).await? {
+            if old == state && !handback {
+                return Ok(Reply::Saved);
+            }
+            if !state.supersedes(&old, ranks) {
+                return Ok(Reply::Stale);
+            }
+        }
+        self.publish_dispatch(&state, lock, ranks, staged).await?;
+        self.dispatch
+            .dirty
+            .lock()
+            .unwrap()
+            .insert((site, name.clone()));
+        self.dispatch.changed.notify_one();
+        Ok(Reply::Saved)
+    }
+
+    pub(super) async fn dispatch_role(
+        &self,
+        site: &str,
+        bytes: u64,
+    ) -> Result<(Vec<EndpointId>, usize)> {
+        let ranks = self.keep.dispatch_holders(site);
+        let rank = ranks
+            .iter()
+            .position(|id| *id == self.endpoint.id())
+            .context("not a dispatcher")?;
+        for &id in &ranks[..rank] {
+            ensure!(
+                !matches!(
+                    self.dispatch_request(id, Message::Available(site.into(), bytes))
+                        .await,
+                    Ok(Reply::Ready)
+                ),
+                "higher dispatcher available"
+            );
+        }
+        Ok((ranks, rank))
+    }
+
+    pub(super) async fn save_dispatch(&self, state: &Crawl) -> Result<Crawl> {
+        let site = state.validate()?;
+        let (ranks, rank) = self.dispatch_role(&site, state.footprint()?.0).await?;
+        self.commit_dispatch(state, &ranks, &ranks[rank + 1..])
+            .await
+    }
+
+    pub(super) async fn commit_dispatch(
+        &self,
+        state: &Crawl,
+        ranks: &[EndpointId],
+        downstream: &[EndpointId],
+    ) -> Result<Crawl> {
+        let site = state.validate()?;
+        let name = &state.want.name;
+        let lock = self.dispatch_lock(&site, name).await;
+        if let Some(old) = self.local_dispatch(&site, name).await? {
+            ensure!(old.want == state.want, "want name already taken");
+            if state.revision == 0 || old == *state {
+                if !downstream.is_empty() {
+                    self.pass_dispatch(&site, &store::path(&self.dir, &site, name), downstream)
+                        .await?;
+                }
+                return Ok(old);
+            }
+            ensure!(
+                old.end.is_none() && old.revision == state.revision,
+                "stale checkpoint"
+            );
+        } else {
+            ensure!(state.revision == 0, "missing want");
+        }
+        let mut next = state.clone();
+        next.revision = state
+            .revision
+            .checked_add(1)
+            .context("checkpoint overflow")?;
+        next.author = self.endpoint.id();
+        next.signature = Some(
+            self.endpoint
+                .secret_key()
+                .sign(&next.message(self.fleets.own.binding.network_id)?),
+        );
+        self.store_dispatch(next, lock, ranks, downstream).await
+    }
+
+    pub(super) async fn route_dispatch(&self, want: SavedWant) -> Result<(Crawl, bool)> {
+        let site = want.site()?;
+        if let Some(old) = self.dispatch_status(&site, &want.name).await? {
+            self.dispatch_role(&site, old.footprint()?.0).await?;
+            return Ok((old, true));
+        }
+        Ok((self.save_dispatch(&self.new_dispatch(want)).await?, false))
+    }
+    async fn fetch_dispatch(
+        &self,
+        id: EndpointId,
+        site: &str,
+        name: &str,
+    ) -> Result<Option<Crawl>> {
+        if id == self.endpoint.id() {
+            return self.local_dispatch(site, name).await;
+        }
+        Ok(self
+            .read_snapshot(id, site, name)
+            .await?
+            .map(|(state, _)| state))
+    }
+
+    pub(super) async fn dispatch_status(&self, site: &str, name: &str) -> Result<Option<Crawl>> {
+        let (state, answered, _, _) = self.dispatch_coverage(site, name).await?;
+        ensure!(answered > 0, "no dispatcher answered");
+        Ok(state)
+    }
+
+    pub(super) async fn dispatch_coverage(
+        &self,
+        site: &str,
+        name: &str,
+    ) -> Result<(Option<Crawl>, usize, usize, usize)> {
+        let mut found: Option<Crawl> = None;
+        let mut answered = 0;
+        let mut notes = Vec::new();
+        let ranks = self.keep.dispatch_holders(site);
+        for &id in &ranks {
+            if let Ok(reply) = self.fetch_dispatch(id, site, name).await {
+                answered += 1;
+                if let Some(state) = reply {
+                    notes.push(state.end.clone());
+                    if let Some(old) = &found {
+                        ensure!(
+                            old.want == state.want
+                                && (old.priority(&ranks) != state.priority(&ranks)
+                                    || old == &state),
+                            "conflicting dispatcher checkpoints"
+                        );
+                        if old.priority(&ranks) >= state.priority(&ranks) {
+                            continue;
+                        }
+                    }
+                    found = Some(state);
+                }
+            }
+        }
+        let ended = notes
+            .iter()
+            .filter(|n| n.is_some() && found.as_ref().is_some_and(|s| s.end == **n))
+            .count();
+        Ok((found, answered, notes.len(), ended))
+    }
+
+    pub(super) async fn resume_dispatch(
+        &self,
+        site: &str,
+        name: &str,
+    ) -> Result<Option<(Crawl, Running<'_>)>> {
+        let size = tokio::fs::metadata(store::path(&self.dir, site, name))
+            .await
+            .map_or(1, |info| info.len());
+        let (ranks, rank) = self.dispatch_role(site, size).await?;
+        let Some(running) = self.claim(site, name) else {
+            return Ok(None);
+        };
+        #[cfg(test)]
+        {
+            self.reached_gate.notify_one();
+            drop(self.reply_gate.lock().await);
+        }
+        for &id in &ranks[rank + 1..] {
+            if matches!(
+                self.dispatch_request(id, Message::Running(site.into(), name.into()))
+                    .await,
+                Ok(Reply::Busy)
+            ) {
+                return Ok(None);
+            }
+        }
+        let Some(mut state) = self.dispatch_status(site, name).await? else {
+            return Ok(None);
+        };
+        if ranks.len() == 1 && state.author != self.endpoint.id() && state.end.is_none() {
+            let mut view = self.keep.board_view();
+            if tokio::time::timeout(
+                super::protocol::HANDSHAKE,
+                view.wait_for(|board| board.dispatch_holders(site) != ranks),
+            )
+            .await
+            .is_ok()
+            {
+                return Ok(None);
+            }
+        }
+        let guard = self.dispatch_lock(site, name).await;
+        let old = self.local_dispatch(site, name).await?;
+        if old.as_ref() != Some(&state) {
+            ensure!(old.is_none_or(|old| state.supersedes(&old, &ranks)));
+            state = self.store_dispatch(state, guard, &ranks, &[]).await?;
+        } else {
+            self.keep.board_view().borrow().hand_over(
+                site,
+                store::key(site, name),
+                &ranks,
+                None,
+                || Ok(()),
+            )?;
+        }
+        Ok(state.end.is_none().then_some((state, running)))
+    }
+
+    pub(super) async fn repair_dispatch(&self, site: &str, name: &str) -> Result<()> {
+        let ranks = self.keep.dispatch_holders(site);
+        ensure!(!ranks.is_empty());
+        let own = self.endpoint.id();
+        let Some(state) = self.local_dispatch(site, name).await? else {
+            return Ok(());
+        };
+        let digest = state.footprint()?.1;
+        let Some(rank) = ranks.iter().position(|id| *id == own) else {
+            if self
+                .dispatch
+                .active
+                .lock()
+                .unwrap()
+                .contains(&(site.into(), name.into()))
+            {
+                return Ok(());
+            }
+            for &id in &ranks {
+                let copy = self
+                    .fetch_dispatch(id, site, name)
+                    .await?
+                    .context("missing dispatcher copy")?;
+                ensure!(copy == state || copy.supersedes(&state, &ranks));
+            }
+            let guard = self.dispatch_lock(site, name).await;
+            ensure!(
+                ranks == self.keep.dispatch_holders(site)
+                    && self.local_dispatch(site, name).await? == Some(state)
+            );
+            self.remove_dispatch(site, name, guard).await?;
+            self.dispatch.track(site.to_owned(), name.to_owned(), false);
+            return Ok(());
+        };
+        for neighbours in [&ranks[rank + 1..], &ranks[..rank]] {
+            for &id in neighbours {
+                match self.dispatch_head(id, site, name).await {
+                    Ok(Reply::DispatchHead(author, revision, hash))
+                        if (ranks.contains(&author), revision) >= state.priority(&ranks) =>
+                    {
+                        if digest != hash {
+                            ensure!(
+                                (ranks.contains(&author), revision) > state.priority(&ranks),
+                                "conflicting dispatcher checkpoints"
+                            );
+                            let (newer, staged) = self
+                                .read_snapshot(id, site, name)
+                                .await?
+                                .context("missing dispatcher copy")?;
+                            self.accept_dispatch(id, newer, staged).await?;
+                        }
+                        break;
+                    }
+                    Ok(Reply::Missing | Reply::DispatchHead(..))
+                        if self
+                            .pass_dispatch(site, &store::path(&self.dir, site, name), &[id])
+                            .await
+                            .is_ok() =>
+                    {
+                        break;
+                    }
+                    _ => (),
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) async fn run_dispatch(&self) {
+        tokio::join!(self.reconcile_dispatch(), self.collect_dispatch());
+    }
+
+    async fn collect_dispatch(&self) {
+        use futures::{StreamExt, stream::FuturesUnordered};
+        let mut active = FuturesUnordered::new();
+        let mut retry = tokio::time::interval(Duration::from_secs(3));
+        let mut pending = std::collections::BTreeSet::new();
+        let mut checking = std::collections::BTreeSet::new();
+        loop {
+            tokio::select! {
+                Some(key) = active.next() => { checking.remove(&key); }
+                _ = retry.tick() => {
+                    if self.helper.get().is_some() {
+                        pending.extend(self.dispatch.unfinished.lock().unwrap().iter().cloned());
+                    }
+                }
+            }
+            while active.len() < super::routes::MAX_ROOTS
+                && let Some(key) = pending.pop_first()
+            {
+                if !self.dispatch.active.lock().unwrap().contains(&key)
+                    && checking.insert(key.clone())
+                {
+                    active.push(async move {
+                        let _ = self.recover_dispatch(&key.0, &key.1).await;
+                        key
+                    });
+                }
+            }
+        }
+    }
+
+    async fn reconcile_dispatch(&self) {
+        let mut retry = tokio::time::interval(Duration::from_secs(30));
+        loop {
+            let scan = tokio::select! {
+                _ = self.dispatch.changed.notified() => false,
+                _ = retry.tick() => true,
+                _ = self.keep.dispatch_changed.notified() => true,
+            };
+            let mut keys = std::mem::take(&mut *self.dispatch.dirty.lock().unwrap());
+            if scan && let Ok(all) = self.dispatch_keys().await {
+                keys.extend(all);
+            }
+            for (site, name) in keys {
+                if scan && let Ok(state) = self.local_dispatch(&site, &name).await {
+                    self.dispatch.track(
+                        site.clone(),
+                        name.clone(),
+                        state.is_some_and(|s| s.end.is_none()),
+                    );
+                }
+                let _ = self.repair_dispatch(&site, &name).await;
+            }
+        }
+    }
+}

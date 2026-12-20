@@ -40,7 +40,7 @@ class InviteBehindARouter(WorldTest):
         self.world.join("laptop-1", ticket)
         _, laptop, open_peer = self.wait_for_contributions(30)
         board = self.board(self.world.peers)
-        dispatcher, borrower = self.ranking("laptop-1", board, ["big.test"])["big.test"]
+        dispatcher, borrower = self.ranking("laptop-1", board, ["big.test"], "dispatch")["big.test"]
         addresses = {laptop: self.world.router_outside, open_peer: self.world.peer_address("open-1")}
         printed = self.world.owc("laptop-1", "crawl", "http://big.test/*", "--limit", "5")
         captured = self.world.captured(printed)
@@ -49,7 +49,9 @@ class InviteBehindARouter(WorldTest):
         requests = self.world.requests()
         self.assertEqual(len(requests), 5)
         seen_from = {request["client"].rsplit(":", 1)[0] for request in requests}
-        self.assertIn(addresses[borrower], seen_from)
+        start = "http://big.test/"
+        fetcher = self.ranking("laptop-1", board, [start], "fetch")[start][0]
+        self.assertEqual(addresses[fetcher], requests[0]["client"].rsplit(":", 1)[0])
         self.assertLessEqual(seen_from, {addresses[dispatcher], addresses[borrower]})
 
     def wait_for_contributions(self, timeout):

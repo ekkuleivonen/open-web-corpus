@@ -18,17 +18,17 @@
 
 **Piece** — A fixed part of one site’s captures that is kept, copied and compared as a whole. A small site is one piece. A bigger site is cut into 2, 4, 8 or more pieces by a hash of the address, so any peer can work out a capture’s piece and one address’s captures stay together. This build writes separate archive files by site. Cutting a site into pieces is not built yet.
 
-**Holder** — A peer that the ranking names to keep a piece. A holder keeps the piece’s captures, builds its tables and answers questions about it. The piece is a whole site.
+**Holder** — A peer ranked to keep something for a site. Archive holders keep original captures, Index holders build tables and answer SQL, and Dispatch holders keep wants, checkpoints and end notes. One peer can do several jobs. [How holders keep a site](running-a-peer.md#how-holders-keep-a-site).
 
-**Feed** — One stream between two holders for all the sites they share. It carries changes to open files, seals and confirmations. A site stays on the feed while a file is open or a want is unfinished.
+**Feed** — One stream between two holders for all the sites they share. It carries changes to open files, seals and confirmations.
 
-**Frontier** — The addresses the network still means to fetch. It covers the whole network and is kept site by site, each site’s part by that site’s dispatcher. It is working memory, not a record. If the dispatcher stops, the next holder rebuilds the queue from unfinished wants, captures and indexed links.
+**Frontier** — The addresses still to fetch. Each site’s dispatcher saves the state of its queue in checkpoints so another dispatcher can continue without reading the archive.
 
-**Want** — A named request to the frontier. The dispatcher saves its name, pattern, starting address, page limit and start time in the site’s file before lending the first address. Any peer can register one or look it up by the printed `site/name`. Choosing how deep to follow links or how fresh the pages must be is not built yet.
+**Want** — A named request to the frontier. The dispatcher saves its name, pattern, starting address, page limit and start time in the dispatch store before lending the first address. Any peer can register one or look it up by the printed `site/name`. Choosing how deep to follow links or how fresh the pages must be is not built yet.
 
-**End note** — A record in the site’s file saying when a want finished or reached its limit. If two groups wrote notes for the same want, the later one counts.
+**End note** — The part of a saved want saying when it finished or reached its limit.
 
-**Dispatcher** — The peer the ranking names to keep one site’s part of the frontier. It hands out addresses at the site’s pace and writes the captures for the site’s holders. This is the first holder in ranking order that takes the work.
+**Dispatcher** — The first available peer in a site’s dispatch ranking. It hands out addresses at the site’s pace. Fetchers send captures to the archive holders.
 
 **Page freshness target** — A network setting for how old the newest capture of an address may get before the network fetches it again. A capture that ended in a timeout or a server error does not count as the newest. An address that no page links to any more and that keeps answering "not found" waits longer. Not built yet.
 
@@ -76,7 +76,7 @@
 
 **Capture** — The record of one attempt to fetch a URL, including a redirect, a failure or an attempt with no response. The site’s dispatcher supplies the clock, even when another peer fetches. Copies share the same **capture ID**. Fetching the same URL again creates a new capture. The `captures` table contains indexed captures.
 
-**Capture fingerprint** — An order-independent summary of capture IDs. A holder checks its tables against its own archive using the count, fingerprint and sketch cells. The same count alone would not catch a different set of captures.
+**Capture fingerprint** — An order-independent summary of capture IDs. An index holder checks its tables against its signed inputs using the count, fingerprint and sketch cells. The same count alone would not catch a different set of captures.
 
 **Difference sketch** — A fixed set of cells summarising capture IDs. A holder keeps these cells with the fingerprint as part of its local evidence check.
 

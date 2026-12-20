@@ -26,7 +26,10 @@ pub(crate) async fn examine(
         let sql_parts = {
             let _reading = readers.enter();
             match owc_store::snapshot(&dir) {
-                Ok(parts) => parts.len() as u64,
+                Ok(parts) => parts
+                    .iter()
+                    .filter(|p| p.archives.iter().any(|a| a.count() > 0))
+                    .count() as u64,
                 Err(error) => {
                     problems.push(damaged(&dir.join("parts"), error));
                     0

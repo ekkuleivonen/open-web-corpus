@@ -27,7 +27,15 @@ impl Replication {
     }
 
     pub(in crate::replication) fn post_for_test(&self) {
-        self.publish(now(), Contribution::default(), Usage::default());
+        self.publish(
+            now(),
+            Contribution {
+                cpu_millicores: Some(1000),
+                memory_bytes: Some(2 << 30),
+                ..Default::default()
+            },
+            Usage::default(),
+        );
     }
 }
 
@@ -1030,7 +1038,7 @@ async fn the_ranking_changes_on_arrival_expiry_and_return_but_not_before_expiry(
     }
     let sites = || {
         (0..20)
-            .map(|n| keep.holders(&format!("site-{n}.test")))
+            .map(|n| keep.archive_holders(&format!("site-{n}.test")))
             .collect::<Vec<_>>()
     };
     let before = sites();
@@ -1074,5 +1082,68 @@ async fn the_ranking_changes_on_arrival_expiry_and_return_but_not_before_expiry(
     assert_eq!(sites(), before);
     report(4, 128, 128)?;
     assert_eq!(sites(), after);
+    Ok(())
+}
+
+#[tokio::test]
+async fn all_four_rankings_use_the_hardware_in_signed_reports() -> Result<()> {
+    use owc_ranking::{Job, Offer, ranking_for};
+
+    let dir = tempfile::tempdir()?;
+    let local = peer(dir.path(), Network::new(None).unwrap()).await;
+    let service = &local.replication;
+    let fleet = FleetSecret::load(dir.path())?;
+    let mut board = Vec::new();
+    for (n, disk, cpu, ram) in [
+        (1, 8192, 1, 8),
+        (2, 128, 16, 32),
+        (3, 4096, 32, 64),
+        (4, 1024, 32, 1),
+        (5, 0, 8, 16),
+    ] {
+        let key = SecretKey::from_bytes(&[n; 32]);
+        let id = key.public();
+        service
+            .fleets
+            .admit(id, SignedFleetBinding::new(&key, &fleet))?;
+        service
+            .neighbours
+            .lock()
+            .unwrap()
+            .set_contribution(id, Contribution::default());
+        let offer = Offer {
+            id: id.to_string(),
+            storage: disk << 30,
+            cpu_millicores: cpu * 1000,
+            memory_bytes: ram << 30,
+        };
+        let contribution = Contribution {
+            disk_bytes: (disk > 0).then_some(offer.storage),
+            cpu_millicores: Some(offer.cpu_millicores),
+            memory_bytes: Some(offer.memory_bytes),
+            ..Default::default()
+        };
+        service.receive_reports(id, vec![make(&key, &fleet, 105, contribution)], false, 105)?;
+        board.push(offer);
+    }
+    let keep = &service.keep;
+    assert_eq!(keep.peers_for_everything().len(), 4);
+    for n in 0..16 {
+        let site = format!("site-{n}.test");
+        let expected = |job, count| {
+            ranking_for(&board, job, site.as_bytes())
+                .into_iter()
+                .take(count)
+                .map(|id| id.parse::<EndpointId>().unwrap())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(keep.archive_holders(&site), expected(Job::Archive, 3));
+        assert_eq!(keep.index_holders(&site), expected(Job::Index, 3));
+        assert_eq!(keep.dispatch_holders(&site), expected(Job::Dispatch, 3));
+        assert_eq!(
+            keep.fetch_ranking(site.as_bytes()),
+            expected(Job::Fetch, board.len())
+        );
+    }
     Ok(())
 }

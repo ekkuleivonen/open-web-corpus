@@ -1,5 +1,5 @@
 use super::{
-    Replication, Reply, Request, Session,
+    Replication, Session,
     protocol::{HANDSHAKE, TRANSFER, blocking},
 };
 use anyhow::{Context, Result, ensure};
@@ -30,7 +30,7 @@ struct Coverage {
 }
 
 impl Coverage {
-    fn include(&mut self, id: EndpointId, bytes: &[u8]) -> Result<()> {
+    fn include(&mut self, id: EndpointId, bytes: &[u8], archive: bool, index: bool) -> Result<()> {
         let holder = self.files.len() + 1;
         let mut archived = 0;
         let mut indexed = 0;
@@ -38,18 +38,22 @@ impl Coverage {
             let capture = self.captures.entry(row[..32].try_into()?).or_default();
             if capture.last != holder {
                 archived += 1;
-                capture.holders += 1;
+                capture.holders += usize::from(archive);
                 capture.last = holder;
                 capture.ready_here = false;
             }
-            if row[32] != 0 && !capture.ready_here {
+            if index && row[32] != 0 && !capture.ready_here {
                 indexed += 1;
                 capture.ready_here = true;
                 capture.ready = true;
             }
         }
         let unit = if archived == 1 { "capture" } else { "captures" };
-        let mut file = format!("{id}: {indexed} of {archived} archived {unit} ready");
+        let mut file = match (archive, index) {
+            (true, true) => format!("{id}: {indexed} of {archived} archived {unit} ready"),
+            (true, false) => format!("{id}: {archived} archived {unit}"),
+            _ => format!("{id}: {indexed} indexed"),
+        };
         if bytes[0] & TRUNCATED != 0 {
             self.truncated = true;
             file.push_str(" (partial: reply cut at the size limit)");
@@ -63,17 +67,6 @@ impl Coverage {
 }
 
 impl Replication {
-    pub(super) async fn read_want(&self, site: String, name: String) -> Result<Reply> {
-        self.settings.read()?;
-        ensure!(self.keep.holders(&site).contains(&self.endpoint.id()));
-        let writer = self.archive_writer()?;
-        let found = blocking(move || writer.with_store(|s| s.wants(&site)))
-            .await??
-            .into_iter()
-            .find(|(want, _)| want.name == name);
-        Ok(found.map_or(Reply::Missing, |(want, end)| Reply::Want(want, end)))
-    }
-
     pub(super) async fn progress(
         &self,
         want: SavedWant,
@@ -86,16 +79,18 @@ impl Replication {
         let site = want.site()?;
         let writer = self.archive_writer()?;
         let dir = self.dir.clone();
-        ensure!(self.keep.holders(&site).contains(&self.endpoint.id()));
+        let own = self.endpoint.id();
+        let index = self.keep.index_holders(&site).contains(&own);
+        ensure!(index || self.keep.archive_holders(&site).contains(&own));
         let parts = writer
             .with_store(|s| s.parts())
             .into_iter()
             .filter(|part| part.site == site)
             .collect::<Vec<_>>();
-        ensure!(!parts.is_empty(), "no files for {site}");
+
         blocking(move || {
             let guard = writer.readers().enter();
-            let mut data = vec![u8::from(writer.readers().check_rows().is_err())];
+            let mut data = vec![u8::from(index && writer.readers().check_rows().is_err())];
             for part in parts {
                 if data[0] & TRUNCATED != 0 {
                     break;
@@ -103,17 +98,20 @@ impl Replication {
                 let snapshot = writer
                     .with_store(|s| s.part_snapshot(&part))?
                     .context("site files changed")?;
-                let ready =
-                    match ReadView::open(&dir, part, Some(&guard)).and_then(|(view, read)| {
+                let ready = if !index {
+                    0
+                } else {
+                    match ReadView::open(&dir, part, Some(&guard)).and_then(|(_, read)| {
                         read.check()?;
-                        Ok(view.ready)
+                        Ok(read.ready_prefix())
                     }) {
                         Ok(ready) => ready,
                         Err(_) => {
                             data[0] |= INDEX_ERROR;
                             0
                         }
-                    };
+                    }
+                };
                 snapshot.each_record(|row| {
                     if row.record.observed_at >= want.began
                         && end.is_none_or(|until| row.record.observed_at <= until)
@@ -171,37 +169,6 @@ impl Replication {
         Ok(data)
     }
 
-    pub(super) async fn saved_copies(
-        &self,
-        holders: &[EndpointId],
-        site: &str,
-        name: &str,
-    ) -> (Vec<(SavedWant, Option<owc_store::EndNote>)>, usize) {
-        let mut answered = 0;
-        let mut found = Vec::new();
-        for &id in holders {
-            let result = if id == self.endpoint.id() {
-                self.read_want(site.into(), name.into()).await
-            } else {
-                self.ask(
-                    self.address(id).await,
-                    Request::FindWant(site.into(), name.into()),
-                )
-                .await
-            };
-            if matches!(result, Ok(Reply::Missing)) {
-                answered += 1;
-            } else if let Ok(Reply::Want(want, note)) = result
-                && want.name == name
-                && want.site().ok().as_deref() == Some(site)
-            {
-                answered += 1;
-                found.push((want, note));
-            }
-        }
-        (found, answered)
-    }
-
     pub(crate) async fn want_status(&self, key: &str) -> Result<String> {
         let (site, name) = key.split_once('/').context("use the printed SITE/NAME")?;
         ensure!(
@@ -209,20 +176,16 @@ impl Replication {
             "use the printed SITE/NAME"
         );
 
-        let holders = self.keep.holders(site);
-        let (found, looked_up) = self.saved_copies(&holders, site, name).await;
-        let lookup = format!(
-            "{looked_up} of {} holders answered about the want",
-            holders.len()
-        );
-        let Some((want, _)) = found.iter().min_by_key(|(want, _)| want.began) else {
+        let holders = self.keep.archive_holders(site);
+        let indexes = self.keep.index_holders(site);
+        let (state, looked_up, saved, ended) = self.dispatch_coverage(site, name).await?;
+        let dispatchers = self.keep.dispatch_holders(site).len();
+        let lookup = format!("{looked_up} of {dispatchers} holders answered about the want");
+        let Some(state) = state else {
             return Ok(format!("want {key}: progress unknown; {lookup}"));
         };
-        let note = found
-            .iter()
-            .filter(|(w, _)| w == want)
-            .filter_map(|(_, end)| end.as_ref())
-            .max_by_key(|note| (note.ended, note.capped));
+        let want = &state.want;
+        let note = state.end.as_ref();
         let end = note.map(|note| note.ended);
         let scope = if Pattern::parse(&want.pattern)?.single_site().as_deref() == Some(site) {
             ""
@@ -231,19 +194,30 @@ impl Replication {
         };
         let asked = holders.len();
         let mut read = Coverage::default();
-        for &id in &holders {
+        let mut answered = 0;
+        let mut indexed = 0;
+        for &id in holders
+            .iter()
+            .chain(indexes.iter().filter(|id| !holders.contains(id)))
+        {
             if let Ok(bytes) = self.holder_progress(id, want, end).await {
-                read.include(id, &bytes)?;
+                let archive = holders.contains(&id);
+                let index = indexes.contains(&id);
+                answered += usize::from(archive);
+                indexed += usize::from(index);
+                read.include(id, &bytes, archive, index)?;
             }
         }
+        read.captures.retain(|_, capture| capture.holders > 0);
         let Coverage {
             captures,
             files,
             truncated,
         } = read;
-        let answered = files.len();
-        let coverage =
-            format!("{lookup}; {answered} of {asked} holders answered about captures{scope}");
+        let expected = indexes.len();
+        let coverage = format!(
+            "{lookup}; {answered} of {asked} holders answered about captures; {indexed} of {expected} index holders answered{scope}"
+        );
         if answered == 0 {
             return Ok(format!("want {key}: progress unknown; {coverage}"));
         }
@@ -259,12 +233,11 @@ impl Replication {
             .unwrap_or(0);
         let behind = captures.values().filter(|capture| !capture.ready).count();
         let over = (captures.len() as u64).saturating_sub(want.limit);
-        let saved = found.iter().filter(|(w, _)| w == want).count();
-        let ended = found
-            .iter()
-            .filter(|(w, e)| w == want && e.as_ref() == note && note.is_some())
-            .count();
-        let partial = answered < asked || looked_up < asked || truncated || !scope.is_empty();
+        let partial = indexed < expected
+            || answered < asked
+            || looked_up < dispatchers
+            || truncated
+            || !scope.is_empty();
         let (source, minimum) = if partial {
             ("partial: ", "at least ")
         } else {
@@ -282,7 +255,7 @@ impl Replication {
         };
         Ok(format!(
             "want {key}: {source}{state}, {minimum}{} {unit}, {excess}, {behind} awaiting indexing in these files; \
-             want on {saved} of {asked} holders, latest end note on {ended} of {asked}; \
+             want on {saved} of {dispatchers} holders, latest end note on {ended} of {dispatchers}; \
              captures on {copies} of {asked} holders; {coverage}; files read: {}",
             captures.len(),
             files.join("; ")

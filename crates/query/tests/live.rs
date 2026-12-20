@@ -932,6 +932,7 @@ async fn a_join_keeps_its_stream_ends_through_append_compaction_and_split() {
                 max_age: Duration::from_secs(60),
                 stream_bytes,
                 split_bytes,
+                ..Default::default()
             },
             |error| panic!("{error}"),
         )
