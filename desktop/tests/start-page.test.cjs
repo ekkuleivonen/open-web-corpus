@@ -137,11 +137,11 @@ test("menu switches use the shared selection, reject old menu events and disconn
 test("restoring the measured contribution clears custom limits without capping rounded recommendations", () => {
   const { ContributionReview, editedLimits } = loader({})("@/features/network/contribution");
   const MiB = 2 ** 20;
-  const recommended = { cpu_millicores: 375, memory_bytes: 750 * MiB + 600, disk_bytes: 4095 * MiB + 33 };
+  const recommended = { cpu_millicores: 375, memory_bytes: 750 * MiB + 600, disk_bytes: 40 * 2 ** 30 + 33 };
   const draft = new FormData();
   draft.set("cpu_millicores", "25");
   draft.set("memory_bytes", "512");
-  draft.set("disk_bytes", "4095");
+  draft.set("disk_bytes", "40");
   const limits = editedLimits(draft, recommended);
   assert.deepEqual(limits, { cpu_millicores: 25, memory_bytes: 512 * MiB });
   const render = (limits) => renderToStaticMarkup(React.createElement(ContributionReview, { name: "Nordic news", recommended, limits }));

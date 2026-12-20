@@ -11,15 +11,17 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import type { Contribution, Limits, Edit } from "@/lib/control";
+import { amount } from "@/lib/text";
 
 const fields = [
   { key: "cpu_millicores", label: "CPU", Icon: Cpu, unit: "millicores", scale: 1 },
   { key: "memory_bytes", label: "Memory", Icon: MemoryStick, unit: "MiB", scale: 2 ** 20 },
-  { key: "disk_bytes", label: "Storage", Icon: HardDrive, unit: "MiB", scale: 2 ** 20 },
+  { key: "disk_bytes", label: "Storage", Icon: HardDrive, unit: "GiB", scale: 2 ** 30 },
 ] as const;
 
 function units(field: (typeof fields)[number], value?: number | null) {
-  return value != null && value > 0 && value < field.scale ? { scale: 1, unit: "bytes" } : field;
+  if (value == null || value <= 0 || value >= field.scale) return field;
+  return value >= 2 ** 20 ? { scale: 2 ** 20, unit: "MiB" } : { scale: 1, unit: "bytes" };
 }
 
 type Props = { name: string; recommended: Contribution; limits: Limits; save: (limits: Limits) => void };
@@ -162,7 +164,7 @@ export function Editor({
         {storedBytes > 0 && (
           <p className="text-xs text-muted-foreground">
             The storage limit includes{" "}
-            {(storedBytes / 2 ** 20).toLocaleString(undefined, { maximumFractionDigits: 1 })} MiB already stored.
+            {amount("disk_bytes", storedBytes)} already stored.
             Lowering it won’t delete data.
           </p>
         )}
