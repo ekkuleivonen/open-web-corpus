@@ -162,6 +162,20 @@ async fn surviving_witnesses_restore_the_count_after_total_offline_turnover() ->
     for retire_b in [false, true] {
         let [a, b, c, _] = ranked(&net, &lookup).await;
         a.service.raise_piece_count(SITE, 8).await?;
+        let mut all_retired = signed(&a, 8);
+        all_retired.sign(
+            &b.service.fleets,
+            SITE,
+            b.service.endpoint.secret_key(),
+            &[a.id(), b.id()],
+        );
+        assert_eq!(
+            serde_json::to_value(&all_retired)?["witnesses"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
         a.service.fleets.remove(a.id())?;
         let mut removals = a.service.fleets.removals();
         if retire_b {
@@ -197,12 +211,12 @@ async fn surviving_witnesses_restore_the_count_after_total_offline_turnover() ->
                 .is_err()
         );
         if retire_b {
-            let mut all_retired = signed(&a, 8);
-            all_retired.sign(
-                &b.service.fleets,
-                SITE,
-                b.service.endpoint.secret_key(),
-                &[a.id(), b.id()],
+            assert_eq!(
+                serde_json::to_value(&all_retired)?["witnesses"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                2
             );
             assert!(
                 d.service
