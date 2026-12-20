@@ -41,7 +41,7 @@ Use plain British English. Keep instructions for people using the software separ
 
 Install Rust through `rustup` using `rust-toolchain.toml`, plus `cargo-nextest`, `make`, Python 3 and `tar`. The desktop app also needs Node.js and the system libraries for Tauri. On Linux, include WebKitGTK. The test world needs Docker. See [CI](.github/workflows/) for the jobs run on each change.
 
-`make test`, `make slow-test` and `make desktop-lint` set `OWC_DIRECT_ONLY=1` for peer tests so they don’t contact n0’s relays and address lookup services. Set it yourself when running those tests directly with Cargo. The isolated Docker world tests the default settings.
+`make test`, `make slow-test` and `make desktop-lint` set `OWC_DIRECT_ONLY=1` for peer tests so they don’t contact n0’s relays and address lookup services. Set it yourself when running those tests directly with Cargo. `make` also installs the pinned browser into `target/browser` and sets `OWC_BROWSER_HOME` to it. Set that too for direct Cargo runs, and `OWC_BROWSER_CHECK_PAGES` to a local address for desktop tests, so no test peer contacts the real check pages. The isolated Docker world tests the default settings.
 
 To run one crate’s tests between `make test` runs, filter the workspace with nextest. For example:
 

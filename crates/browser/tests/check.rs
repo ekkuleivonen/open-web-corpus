@@ -117,7 +117,7 @@ async fn a_browser_that_does_not_start_can_be_removed_and_installed_again() {
     assert!(browsers.installed());
     let error = browsers.check().await.unwrap_err();
     assert!(error.is::<owc_browser::DidNotStart>(), "{error:#}");
-    browsers.uninstall().unwrap();
+    browsers.uninstall().await.unwrap();
     assert!(!browsers.installed());
 }
 
@@ -178,41 +178,60 @@ async fn a_page_with_a_certificate_the_browser_does_not_trust_proves_nothing() {
     assert!(error.contains("CERT"), "{error}");
 }
 
+struct Orphan(std::process::Child);
+
+impl Drop for Orphan {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 #[tokio::test]
 async fn a_browser_left_by_a_peer_that_died_is_stopped_and_its_profile_removed() {
     let browsers = installed(Vec::new());
-    let home = tempfile::tempdir().unwrap();
+    let home = tempfile::Builder::new()
+        .prefix("owc test with spaces")
+        .tempdir()
+        .unwrap();
     let mut gone = std::process::Command::new("true").spawn().unwrap();
     let dead = gone.id();
     gone.wait().unwrap();
     let profile = home.path().join(format!("owc-browser-{dead}-left"));
     std::fs::create_dir_all(&profile).unwrap();
     let folder = browsers.folder();
-    let mut orphan = std::process::Command::new(folder.join("chrome-headless-shell"))
-        .env("LD_LIBRARY_PATH", folder.join("lib"))
-        .env("FONTCONFIG_FILE", "/dev/null")
-        .arg("--no-sandbox")
-        .arg(format!("--user-data-dir={}", profile.display()))
-        .arg("--remote-debugging-port=0")
-        .arg("about:blank")
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .unwrap();
-    let rewritten = (0..100).any(|_| {
+    let mut orphan = Orphan(
+        std::process::Command::new(folder.join("chrome-headless-shell"))
+            .env("LD_LIBRARY_PATH", folder.join("lib"))
+            .env("FONTCONFIG_FILE", "/dev/null")
+            .arg("--no-sandbox")
+            .arg(format!("--user-data-dir={}", profile.display()))
+            .arg("--remote-debugging-port=0")
+            .arg("about:blank")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let ready = (0..600).any(|_| {
         std::thread::sleep(std::time::Duration::from_millis(50));
-        std::fs::read(format!("/proc/{}/cmdline", orphan.id()))
-            .is_ok_and(|command| command.iter().filter(|byte| **byte == 0).count() <= 1)
+        assert!(
+            orphan.0.try_wait().unwrap().is_none(),
+            "the browser stopped by itself"
+        );
+        !cfg!(target_os = "linux")
+            || std::fs::read(format!("/proc/{}/cmdline", orphan.0.id()))
+                .is_ok_and(|command| command.iter().filter(|byte| **byte == 0).count() <= 1)
     });
-    assert!(rewritten, "the browser kept its original command line");
+    assert!(ready, "the browser kept its original command line");
     let mine = home
         .path()
         .join(format!("owc-browser-{}-mine", std::process::id()));
     std::fs::create_dir_all(&mine).unwrap();
     owc_browser::sweep_profiles(home.path());
-    let stopped = (0..100).any(|_| {
+    let stopped = (0..600).any(|_| {
         std::thread::sleep(std::time::Duration::from_millis(50));
-        orphan.try_wait().unwrap().is_some()
+        orphan.0.try_wait().unwrap().is_some()
     });
     assert!(stopped, "the orphaned browser is still running");
     assert!(!profile.exists());

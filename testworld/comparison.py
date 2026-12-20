@@ -184,6 +184,8 @@ class ComparisonWorld(World):
     def predict(self, ids, sites):
         def weights(peer):
             rows = json.loads(self.owc(peer, 'board', '--json'))['board']
+            if not all(r.get('rendersPages', True) for r in rows):
+                return {}
             return {r['peerId']: (r['storageOffered'], r.get('cpuMillicores'), r.get('memoryBytes')) for r in rows}
 
         names = {key: peer for peer, key in ids.items()}

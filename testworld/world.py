@@ -119,6 +119,10 @@ def build_owc(release=False):
 
 
 def install_browser(mount, owc):
+    commands = run("docker", "run", "--rm", "--volume", mount, IMAGE, owc, "--help")
+    if not re.search(r"^\s+browser\s", commands, re.MULTILINE):
+        say("This owc has no browser command, so its peers start without one.")
+        return
     say("Installing the browser for the peers. The first time downloads about 130 MB.")
     run("docker", "run", "--rm", "--volume", mount, "--volume", f"{BROWSER_VOLUME}:/browser",
         "--env", "OWC_BROWSER_HOME=/browser", IMAGE, owc, "browser", "install", shown=True)

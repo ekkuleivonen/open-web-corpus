@@ -168,8 +168,7 @@ impl Browsers {
         tokio::fs::create_dir_all(&self.home)
             .await
             .with_context(|| format!("cannot create {}", self.home.display()))?;
-        let home = self.home.clone();
-        let _lock = tokio::task::spawn_blocking(move || lock(&home)).await??;
+        let _lock = lock(&self.home).await?;
         if self.installed() {
             return Ok(folder);
         }
@@ -201,9 +200,9 @@ impl Browsers {
         Ok(folder)
     }
 
-    pub fn uninstall(&self) -> Result<()> {
+    pub async fn uninstall(&self) -> Result<()> {
         let folder = self.folder();
-        let _lock = lock(&self.home)?;
+        let _lock = lock(&self.home).await?;
         if folder.exists() {
             std::fs::remove_dir_all(&folder)
                 .with_context(|| format!("cannot remove {}", folder.display()))?;
@@ -312,19 +311,26 @@ pub fn sweep_profiles(profiles: &Path) {
     }
 }
 
-fn lock(home: &Path) -> Result<File> {
+async fn lock(home: &Path) -> Result<File> {
     let file = File::options()
         .create(true)
         .truncate(false)
         .write(true)
         .open(home.join(LOCK))
         .with_context(|| format!("cannot open the install lock in {}", home.display()))?;
-    rustix::fs::flock(&file, rustix::fs::FlockOperation::LockExclusive)?;
-    Ok(file)
+    loop {
+        match rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
+            Ok(()) => return Ok(file),
+            Err(rustix::io::Errno::WOULDBLOCK) => {
+                tokio::time::sleep(Duration::from_millis(100)).await
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
 }
 
 fn manifest(sum: &str, folder: &Path) -> Result<String> {
-    let mut lines = vec![sum.to_owned()];
+    let mut lines = Vec::new();
     let mut folders = vec![folder.to_owned()];
     while let Some(current) = folders.pop() {
         for entry in std::fs::read_dir(&current)? {
@@ -342,6 +348,7 @@ fn manifest(sum: &str, folder: &Path) -> Result<String> {
         }
     }
     lines.sort();
+    lines.insert(0, sum.to_owned());
     Ok(lines.join("\n") + "\n")
 }
 
@@ -369,9 +376,8 @@ fn fonts_conf(folder: &Path, profile: &Path) -> String {
 }
 
 fn using(profile: &Path) -> Vec<u32> {
-    let profile = format!("--user-data-dir={}", profile.to_string_lossy());
-    let browser = |path: &str| Path::new(path).file_name() == Some(EXECUTABLE.as_ref());
-    let processes: Vec<(u32, Vec<String>)> = if cfg!(target_os = "linux") {
+    let wanted = format!("--user-data-dir={}", profile.to_string_lossy());
+    let processes: Vec<(u32, String)> = if cfg!(target_os = "linux") {
         std::fs::read_dir("/proc")
             .into_iter()
             .flatten()
@@ -379,16 +385,12 @@ fn using(profile: &Path) -> Vec<u32> {
             .filter_map(|entry| {
                 let pid = entry.file_name().to_str()?.parse().ok()?;
                 let executable = std::fs::read_link(entry.path().join("exe")).ok()?;
-                if executable.file_name() != Some(EXECUTABLE.as_ref()) {
+                let name = executable.file_name()?.to_string_lossy();
+                if name.strip_suffix(" (deleted)").unwrap_or(&name) != EXECUTABLE {
                     return None;
                 }
                 let command = std::fs::read(entry.path().join("cmdline")).ok()?;
-                let arguments = String::from_utf8_lossy(&command)
-                    .split(['\0', ' '])
-                    .filter(|argument| !argument.is_empty())
-                    .map(String::from)
-                    .collect();
-                Some((pid, arguments))
+                Some((pid, String::from_utf8_lossy(&command).replace('\0', " ")))
             })
             .collect()
     } else {
@@ -399,9 +401,10 @@ fn using(profile: &Path) -> Vec<u32> {
                 String::from_utf8_lossy(&output.stdout)
                     .lines()
                     .filter_map(|line| {
-                        let mut words = line.split_whitespace();
-                        let pid = words.next()?.parse().ok()?;
-                        Some((pid, words.map(String::from).collect()))
+                        let (pid, command) = line.trim_start().split_once(' ')?;
+                        let executable = command.split(" --").next()?;
+                        (Path::new(executable).file_name() == Some(EXECUTABLE.as_ref()))
+                            .then(|| Some((pid.parse().ok()?, command.to_owned())))?
                     })
                     .collect()
             })
@@ -409,11 +412,17 @@ fn using(profile: &Path) -> Vec<u32> {
     };
     processes
         .into_iter()
-        .filter(|(_, arguments)| {
-            arguments.first().is_some_and(|first| browser(first)) && arguments.contains(&profile)
-        })
+        .filter(|(_, command)| names(command.trim_end(), &wanted))
         .map(|(pid, _)| pid)
         .collect()
+}
+
+fn names(command: &str, argument: &str) -> bool {
+    command.match_indices(argument).any(|(at, _)| {
+        let before = command[..at].chars().next_back();
+        let after = command[at + argument.len()..].chars().next();
+        matches!(before, None | Some(' ')) && matches!(after, None | Some(' '))
+    })
 }
 
 async fn fetch(from: &str, to: &Path) -> Result<()> {
@@ -534,6 +543,19 @@ fn blank(png: &[u8]) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_pinned_archive_gets_a_manifest_that_names_its_checksum_first() {
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::write(folder.path().join(EXECUTABLE), "browser").unwrap();
+        std::fs::create_dir(folder.path().join("fonts")).unwrap();
+        std::fs::write(folder.path().join("fonts/Sans.ttf"), "font").unwrap();
+        for (archive, sum) in pin().archives {
+            let manifest = manifest(sum, folder.path()).unwrap();
+            assert_eq!(manifest.lines().next(), Some(sum), "{archive}");
+            assert_eq!(manifest.lines().count(), 3, "{archive}");
+        }
+    }
 
     #[test]
     fn the_pin_names_an_archive_for_every_released_target() {
