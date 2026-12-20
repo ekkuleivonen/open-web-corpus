@@ -212,7 +212,7 @@ impl Replication {
                 0
             };
             view.borrow()
-                .hand_over(&target, crawl, &ranks, former, || {
+                .hand_over(&target, crawl, &ranks, former, old == 0, || {
                     staged.persist(&file)?;
                     Ok(())
                 })?;

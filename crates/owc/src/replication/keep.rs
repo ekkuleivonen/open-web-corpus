@@ -60,12 +60,21 @@ impl View {
         former
     }
 
+    fn joined_above(&self, site: &str, ranks: &[EndpointId], peer: EndpointId) -> bool {
+        let id = peer.to_string();
+        !self.previous.iter().any(|offer| offer.id == id)
+            && first_three(&ranking_for(&self.previous, Job::Dispatch, site.as_bytes())) != ranks
+            && ranking_for(&self.board, Job::Dispatch, site.as_bytes()).get(ranks.len())
+                == Some(&id)
+    }
+
     pub(super) fn hand_over(
         &self,
         site: &str,
         key: Hash,
         ranks: &[EndpointId],
         former: Option<EndpointId>,
+        missing: bool,
         publish: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
         const MAX_HANDOVERS: usize = 4096;
@@ -75,12 +84,12 @@ impl View {
         );
         let displaced = self.former_dispatchers(site, ranks);
         if let Some(peer) = former {
-            ensure!(displaced.contains(&peer));
+            ensure!(displaced.contains(&peer) || (missing && self.joined_above(site, ranks, peer)));
             let done = self.handed_over.lock().unwrap();
             ensure!(done.len() < MAX_HANDOVERS && !done.contains(&key));
         }
         publish()?;
-        if !displaced.is_empty() {
+        if former.is_some() || !displaced.is_empty() {
             let mut done = self.handed_over.lock().unwrap();
             if done.len() < MAX_HANDOVERS {
                 done.insert(key);
@@ -306,6 +315,7 @@ impl Keep {
             ranks.contains(&peer)
                 || (view.former_dispatchers(site, &ranks).contains(&peer)
                     && view.board.iter().any(|offer| offer.id == peer.to_string()))
+                || view.joined_above(site, &ranks, peer)
         );
         Ok(ranks)
     }

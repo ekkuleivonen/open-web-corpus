@@ -166,7 +166,7 @@ impl Replication {
         let own = self.endpoint.id();
         let ranks = self.keep.dispatch_copy(&site, own, peer)?;
         let handback = !ranks.contains(&peer);
-        ensure!(!handback || (peer == state.author && state.revision > 1));
+        ensure!(!handback || peer == state.author);
         if !ranks.contains(&state.author) {
             for &id in ranks.iter().take_while(|&&id| id != own) {
                 if let Ok(Reply::DispatchHead(author, ..)) =
@@ -409,6 +409,7 @@ impl Replication {
                 store::key(site, name),
                 &ranks,
                 None,
+                false,
                 || Ok(()),
             )?;
         }
@@ -433,13 +434,17 @@ impl Replication {
             {
                 return Ok(());
             }
+            let path = store::path(&self.dir, site, name);
+            let mut confirmed = true;
             for &id in &ranks {
-                let copy = self
-                    .fetch_dispatch(id, site, name)
-                    .await?
-                    .context("missing dispatcher copy")?;
-                ensure!(copy == state || copy.supersedes(&state, &ranks));
+                confirmed &= match self.fetch_dispatch(id, site, name).await {
+                    Ok(Some(copy)) if copy == state || copy.supersedes(&state, &ranks) => true,
+                    Ok(Some(copy)) if !state.supersedes(&copy, &ranks) => false,
+                    Ok(_) => matches!(self.pass_dispatch(site, &path, id).await, Ok(Reply::Saved)),
+                    Err(_) => false,
+                };
             }
+            ensure!(confirmed, "missing dispatcher copy");
             let guard = self.dispatch_lock(site, name).await;
             ensure!(
                 ranks == self.keep.dispatchers(site)

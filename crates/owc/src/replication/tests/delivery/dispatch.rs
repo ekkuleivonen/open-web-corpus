@@ -258,6 +258,36 @@ async fn a_displaced_dispatcher_passes_the_only_copy_of_an_ended_crawl_to_a_newc
 }
 
 #[tokio::test]
+async fn a_displaced_dispatcher_passes_on_the_initial_save_before_any_checkpoint() -> Result<()> {
+    let (net, lookup, [a, b, c]) = ranked().await?;
+    let old = Peer::new(&net, &lookup).await;
+    let mut board = offers(&[a.id(), b.id(), c.id(), old.id()]);
+    board[3].cpu_millicores = 0;
+    for peer in [&a, &b, &c, &old] {
+        peer.service.keep.refresh(offers(&[old.id()]));
+    }
+    let (saved, _) = old.service.route_dispatch(crawl()).await?;
+    for peer in [&a, &b, &c, &old] {
+        peer.service.keep.refresh(board.clone());
+    }
+    old.service.repair_dispatch(SITE, NAME).await?;
+    let sent = old
+        .service
+        .traffic
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(id, _)| *id)
+        .collect::<Vec<_>>();
+    assert_eq!(sent, [a.id(), b.id(), c.id()]);
+    for peer in [&a, &b, &c] {
+        assert_eq!(here(peer).await?.as_ref(), Some(&saved));
+    }
+    assert_eq!(here(&old).await?, None);
+    Ok(())
+}
+
+#[tokio::test]
 async fn displaced_dispatcher_keeps_its_copy_until_all_current_holders_have_it() -> Result<()> {
     let (_, _, [a, b, c]) = ranked().await?;
     let used = a.service.used();
@@ -410,7 +440,7 @@ async fn reject_overwrite(sender: &Peer, first: &Peer, live: Crawl) -> Result<()
 }
 
 #[tokio::test]
-async fn a_board_peer_that_never_ranked_cannot_overwrite_a_live_crawl() -> Result<()> {
+async fn a_board_peer_that_never_ranked_cannot_add_or_overwrite_a_crawl() -> Result<()> {
     let (net, lookup, [a, b, c]) = ranked().await?;
     let sender = Peer::new(&net, &lookup).await;
     let mut board = offers(&[a.id(), b.id(), c.id(), sender.id()]);
@@ -419,6 +449,17 @@ async fn a_board_peer_that_never_ranked_cannot_overwrite_a_live_crawl() -> Resul
         peer.service.keep.refresh(board.clone());
     }
     assert_eq!(a.service.keep.dispatchers(SITE), [a.id(), b.id(), c.id()]);
+    sender
+        .service
+        .commit_dispatch(
+            &sender.service.new_dispatch(crawl()),
+            &a.service.keep.dispatchers(SITE),
+        )
+        .await?;
+    assert!(sender.service.repair_dispatch(SITE, NAME).await.is_err());
+    for peer in [&a, &b, &c] {
+        assert_eq!(here(peer).await?, None);
+    }
     let live = a
         .service
         .save_dispatch(&a.service.new_dispatch(crawl()))
