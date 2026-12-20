@@ -354,15 +354,14 @@ impl Replication {
         let saved = saved_crawl(&request, name, began);
         let running = self.claim(&site, name);
         let (state, existing) = self.route_dispatch(saved).await?;
-        let (_, _, copies, _) = self.dispatch_coverage(&site, name).await?;
         let _ = updates.try_send(Update::Saved {
             name: format!("{site}/{name}"),
-            existing: existing.then(|| Box::new(state.crawl.clone())),
-            copies,
+            existing: existing.map(|_| Box::new(state.crawl.clone())),
+            copies: existing.unwrap_or(1),
             holders: self.keep.dispatchers(&site).len(),
             local: true,
         });
-        if existing || running.is_none() {
+        if existing.is_some() || running.is_none() {
             return Ok(Report {
                 captured: 0,
                 ending: Ending::Existing,
@@ -513,12 +512,7 @@ impl Replication {
                     }
                     if give_back {
                         ensure!(!ranks.is_empty(), "no dispatcher available");
-                        let rank = ranks
-                            .iter()
-                            .position(|id| *id == self.endpoint.id())
-                            .unwrap_or(ranks.len());
-                        self.commit_dispatch(dispatch, &ranks, &ranks[..rank])
-                            .await?;
+                        self.hand_back_dispatch(dispatch, &ranks).await?;
                         return Ok(None);
                     }
                     *dispatch = self.save_dispatch(dispatch).await?;

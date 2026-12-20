@@ -778,7 +778,10 @@ impl Keep {
                 Ok(())=view.changed()=>work.push(self.reconcile(peer,None)),
                 _=peer.changed.notified()=>{
                     let current:BTreeSet<_>=peer.neighbours.lock().unwrap().direct_ids().collect();
-                    for id in current.difference(&connected) {work.push(self.reconcile(peer,Some(*id)));}
+                    for id in current.difference(&connected) {
+                        self.dispatch_changed.notify_one();
+                        work.push(self.reconcile(peer,Some(*id)));
+                    }
                     connected=current;
                 }
             }

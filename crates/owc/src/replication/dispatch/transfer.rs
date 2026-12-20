@@ -1,6 +1,6 @@
 use super::{Crawl, Replication, Reply, store};
 use crate::replication::protocol::{HANDSHAKE, MAX_METADATA, TRANSFER, blocking, send};
-use anyhow::{Result, bail, ensure};
+use anyhow::{Result, ensure};
 use iroh::{
     EndpointId,
     endpoint::{RecvStream, SendStream},
@@ -110,38 +110,29 @@ impl Replication {
         &self,
         site: &str,
         path: &Path,
-        ranks: &[EndpointId],
-    ) -> Result<()> {
-        for &id in ranks {
-            let opened = timeout(HANDSHAKE, self.frontier_stream(self.address(id).await)).await;
-            let Ok(Ok((_conn, mut tx, mut rx))) = opened else {
-                continue;
-            };
-            let transfer = async {
-                header(
-                    &mut tx,
-                    self.requests.version(),
-                    Transfer::Copy(site.into()),
-                )
-                .await?;
-                let file = File::open(path).await?;
-                #[cfg(test)]
-                {
-                    let size = file.metadata().await?.len();
-                    self.traffic.lock().unwrap().push((id, size as usize));
-                }
-                send_file(&mut tx, file).await?;
-                anyhow::Ok(serde_json::from_slice::<Reply>(
-                    &timeout(HANDSHAKE * 2, rx.read_to_end(MAX_METADATA)).await??,
-                )?)
-            };
-            match timeout(TRANSFER, transfer).await {
-                Ok(Ok(Reply::Saved)) => return Ok(()),
-                Ok(Ok(Reply::Stale)) => bail!("dispatcher has a different checkpoint"),
-                _ => (),
+        id: EndpointId,
+    ) -> Result<Reply> {
+        let (_conn, mut tx, mut rx) =
+            timeout(HANDSHAKE, self.frontier_stream(self.address(id).await)).await??;
+        timeout(TRANSFER, async {
+            header(
+                &mut tx,
+                self.requests.version(),
+                Transfer::Copy(site.into()),
+            )
+            .await?;
+            let file = File::open(path).await?;
+            #[cfg(test)]
+            {
+                let size = file.metadata().await?.len();
+                self.traffic.lock().unwrap().push((id, size as usize));
             }
-        }
-        bail!("no downstream dispatcher confirmed saving the checkpoint")
+            send_file(&mut tx, file).await?;
+            Ok(serde_json::from_slice(
+                &timeout(HANDSHAKE * 2, rx.read_to_end(MAX_METADATA)).await??,
+            )?)
+        })
+        .await?
     }
 
     pub(super) async fn read_snapshot(

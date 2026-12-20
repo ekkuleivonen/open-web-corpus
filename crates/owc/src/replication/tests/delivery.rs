@@ -953,8 +953,8 @@ async fn losing_the_reply_does_not_stop_or_repeat_a_saved_crawl() -> Result<()> 
             tokio::select! {
                 result=&mut run=>panic!("finished before receipt: {result:?}"),
                 update=rx.recv()=>{
-                    assert!(matches!(update,Some(owc_crawl::Update::Saved{name,copies:2,holders:2,local:false,existing:None}) if name==key));
-                    assert!(b.service.local_dispatch("big.test","news").await?.is_some());
+                    assert!(matches!(update,Some(owc_crawl::Update::Saved{name,copies:1,holders:2,local:false,existing:None}) if name==key));
+                    assert!(a.service.local_dispatch("big.test","news").await?.is_some());
                 }
             }
             let connection = starter.service.requests.pool.get_or_connect(a.id()).await?;
@@ -1070,6 +1070,7 @@ async fn status_uses_dispatch_end_and_counts_each_capture_once() -> Result<()> {
         capped: true,
     });
     primary.save_dispatch(&state).await?;
+    primary.repair_dispatch("example.com", "news").await?;
     a.service.note_other_version(&b.service);
     let status = a.service.crawl_status(key).await?;
     assert_eq!(

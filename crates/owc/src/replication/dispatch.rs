@@ -200,12 +200,6 @@ impl Replication {
             }
         }
         self.publish_dispatch(&state, lock, ranks, staged).await?;
-        self.dispatch
-            .dirty
-            .lock()
-            .unwrap()
-            .insert((site, name.clone()));
-        self.dispatch.changed.notify_one();
         Ok(Reply::Saved)
     }
 
@@ -234,16 +228,14 @@ impl Replication {
 
     pub(super) async fn save_dispatch(&self, state: &Crawl) -> Result<Crawl> {
         let site = state.validate()?;
-        let (ranks, rank) = self.dispatch_job(&site, state.footprint()?.0).await?;
-        self.commit_dispatch(state, &ranks, &ranks[rank + 1..])
-            .await
+        let (ranks, _) = self.dispatch_job(&site, state.footprint()?.0).await?;
+        self.commit_dispatch(state, &ranks).await
     }
 
     pub(super) async fn commit_dispatch(
         &self,
         state: &Crawl,
         ranks: &[EndpointId],
-        downstream: &[EndpointId],
     ) -> Result<Crawl> {
         let site = state.validate()?;
         let name = &state.crawl.name;
@@ -251,10 +243,6 @@ impl Replication {
         if let Some(old) = self.local_dispatch(&site, name).await? {
             ensure!(old.crawl == state.crawl, "crawl name already taken");
             if state.revision == 0 || old == *state {
-                if !downstream.is_empty() {
-                    self.pass_dispatch(&site, &store::path(&self.dir, &site, name), downstream)
-                        .await?;
-                }
                 return Ok(old);
             }
             ensure!(
@@ -275,16 +263,36 @@ impl Replication {
                 .secret_key()
                 .sign(&next.message(self.fleets.own.binding.network_id)?),
         );
-        self.store_dispatch(next, lock, ranks, downstream).await
+        self.store_dispatch(next, lock, ranks).await
     }
 
-    pub(super) async fn route_dispatch(&self, crawl: SavedCrawl) -> Result<(Crawl, bool)> {
-        let site = crawl.site()?;
-        if let Some(old) = self.dispatch_status(&site, &crawl.name).await? {
-            self.dispatch_job(&site, old.footprint()?.0).await?;
-            return Ok((old, true));
+    pub(super) async fn hand_back_dispatch(
+        &self,
+        state: &Crawl,
+        ranks: &[EndpointId],
+    ) -> Result<Crawl> {
+        let saved = self.commit_dispatch(state, ranks).await?;
+        let site = saved.crawl.site()?;
+        let file = store::path(&self.dir, &site, &saved.crawl.name);
+        for &id in ranks.iter().take_while(|&&id| id != self.endpoint.id()) {
+            match self.pass_dispatch(&site, &file, id).await {
+                Ok(Reply::Saved) => return Ok(saved),
+                Ok(Reply::Stale) => anyhow::bail!("dispatcher has a different checkpoint"),
+                _ => (),
+            }
         }
-        Ok((self.save_dispatch(&self.new_dispatch(crawl)).await?, false))
+        anyhow::bail!("no higher dispatcher accepted the handback")
+    }
+
+    pub(super) async fn route_dispatch(&self, crawl: SavedCrawl) -> Result<(Crawl, Option<usize>)> {
+        let site = crawl.site()?;
+        let (old, answered, copies, _) = self.dispatch_coverage(&site, &crawl.name).await?;
+        ensure!(answered > 0, "no dispatcher answered");
+        if let Some(old) = old {
+            self.dispatch_job(&site, old.footprint()?.0).await?;
+            return Ok((old, Some(copies)));
+        }
+        Ok((self.save_dispatch(&self.new_dispatch(crawl)).await?, None))
     }
     async fn fetch_dispatch(
         &self,
@@ -388,7 +396,7 @@ impl Replication {
         let old = self.local_dispatch(site, name).await?;
         if old.as_ref() != Some(&state) {
             ensure!(old.is_none_or(|old| state.supersedes(&old, &ranks)));
-            state = self.store_dispatch(state, guard, &ranks, &[]).await?;
+            state = self.store_dispatch(state, guard, &ranks).await?;
         } else {
             self.keep.board_view().borrow().hand_over(
                 site,
@@ -455,10 +463,11 @@ impl Replication {
                         break;
                     }
                     Ok(Reply::Missing | Reply::DispatchHead(..))
-                        if self
-                            .pass_dispatch(site, &store::path(&self.dir, site, name), &[id])
-                            .await
-                            .is_ok() =>
+                        if matches!(
+                            self.pass_dispatch(site, &store::path(&self.dir, site, name), id)
+                                .await,
+                            Ok(Reply::Saved)
+                        ) =>
                     {
                         break;
                     }

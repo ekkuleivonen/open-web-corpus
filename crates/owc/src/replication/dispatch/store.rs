@@ -158,9 +158,8 @@ impl Replication {
         state: Crawl,
         guard: OwnedMutexGuard<()>,
         ranks: &[iroh::EndpointId],
-        downstream: &[iroh::EndpointId],
     ) -> Result<Crawl> {
-        let site = state.validate()?;
+        state.validate()?;
         let (snapshot, size) = blocking(move || {
             let size = state.footprint()?.0;
             anyhow::Ok((state, size))
@@ -177,10 +176,6 @@ impl Replication {
             anyhow::Ok((snapshot, staged))
         })
         .await??;
-        if !downstream.is_empty() {
-            self.pass_dispatch(&site, staged.file.path(), downstream)
-                .await?;
-        }
         self.publish_dispatch(&state, guard, ranks, staged).await?;
         Ok(state)
     }
@@ -225,7 +220,13 @@ impl Replication {
         })
         .await??;
         self.dispatch
-            .track(site, state.crawl.name.clone(), state.end.is_none());
+            .track(site.clone(), state.crawl.name.clone(), state.end.is_none());
+        self.dispatch
+            .dirty
+            .lock()
+            .unwrap()
+            .insert((site, state.crawl.name.clone()));
+        self.dispatch.changed.notify_one();
         Ok(())
     }
 
