@@ -239,7 +239,13 @@ impl Replication {
             .await;
         let (_conn, mut rx) = self
             .frontier_request(self.address(dispatcher).await, session)
-            .await?;
+            .await
+            .map_err(|error| {
+                anyhow::anyhow!(
+                    "the dispatcher for {} did not answer ({error})",
+                    start(request).unwrap_or_default()
+                )
+            })?;
         let mut count = 0;
         loop {
             let mut size = [0; 4];
