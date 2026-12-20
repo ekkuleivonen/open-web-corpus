@@ -18,7 +18,7 @@ impl Drop for Tunnel {
 }
 
 pub use owc_control::remote::remote_command;
-use owc_control::remote::{ssh, validate_alias};
+use owc_control::remote::{KEY_LOGIN, refused_key_login, ssh, validate_alias};
 
 const FAILED: &str = "SSH could not connect. Check the computer’s identity, your SSH agent and socket forwarding, then retry.";
 
@@ -48,7 +48,12 @@ impl Tunnel {
                     .await
                     .map_err(|e| e.to_string())?;
                 if !output.status.success() {
-                    return Err(FAILED.into());
+                    return Err(if refused_key_login(&output.stderr) {
+                        KEY_LOGIN
+                    } else {
+                        FAILED
+                    }
+                    .into());
                 }
                 PathBuf::from(
                     String::from_utf8(output.stdout)

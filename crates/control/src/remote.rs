@@ -3,6 +3,7 @@ use std::{process::Stdio, time::Duration};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, Take},
     process::{Child, ChildStdout, Command},
+    task::JoinHandle,
     time::timeout,
 };
 
@@ -10,6 +11,11 @@ pub const LOST: &str =
     "Setup interrupted. Check Find peer first. If the peer is missing, repeat setup.";
 const UPDATE: &str = "Check the data folder and update owc to a release compatible with this app. No existing installation was replaced.";
 pub const INVALID: &str = "Could not read the remote computer’s details.";
+pub const KEY_LOGIN: &str = "This computer refused key login, and OWC doesn’t use passwords. Set up key login in a terminal with ssh-copy-id user@computer, then retry.";
+
+pub fn refused_key_login(errors: &[u8]) -> bool {
+    String::from_utf8_lossy(errors).contains("Permission denied (")
+}
 
 #[derive(Serialize, Deserialize, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -99,6 +105,7 @@ pub struct Remote {
     pub lost: &'static str,
     pub child: Child,
     output: BufReader<Take<ChildStdout>>,
+    errors: Option<JoinHandle<Vec<u8>>>,
 }
 
 impl Remote {
@@ -164,14 +171,22 @@ impl Remote {
             .kill_on_drop(true)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| e.to_string())?;
         let output = BufReader::new(child.stdout.take().unwrap().take(8 << 20));
+        let mut stderr = child.stderr.take().unwrap();
+        let errors = tokio::spawn(async move {
+            let mut kept = Vec::new();
+            let _ = (&mut stderr).take(64 << 10).read_to_end(&mut kept).await;
+            let _ = tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await;
+            kept
+        });
         Ok(Self {
             lost: LOST,
             child,
             output,
+            errors: Some(errors),
         })
     }
 
@@ -191,6 +206,17 @@ impl Remote {
             Some(31) => "Another change is in progress. Check again when it finishes.",
             Some(32) => "Could not replace owc. Check the installation and the stopped peer.",
             Some(255) => {
+                let errors = match self.errors.take() {
+                    Some(errors) => timeout(Duration::from_secs(1), errors)
+                        .await
+                        .ok()
+                        .and_then(Result::ok)
+                        .unwrap_or_default(),
+                    None => Vec::new(),
+                };
+                if refused_key_login(&errors) {
+                    return Err(KEY_LOGIN.into());
+                }
                 return Err(format!(
                     "SSH failed. Check the computer’s identity and login. {}",
                     self.lost
@@ -397,5 +423,30 @@ impl crate::fleet::Amounts {
         .into_iter()
         .filter_map(|(flag, value)| value.map(|n| format!("{flag}={n}")))
         .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn failed_ssh(errors: &str) -> String {
+        let mut command = Command::new("sh");
+        command.args(["-c", &format!("printf '%s\\n' '{errors}' >&2; exit 255")]);
+        let mut remote = Remote::spawn(command, "ssh".into()).unwrap();
+        remote.finish().await.unwrap_err()
+    }
+
+    #[tokio::test]
+    async fn a_refused_key_login_says_to_set_up_key_login() {
+        assert_eq!(
+            failed_ssh("user@computer: Permission denied (publickey,password).").await,
+            KEY_LOGIN
+        );
+        assert!(
+            failed_ssh("Host key verification failed.")
+                .await
+                .starts_with("SSH failed. Check the computer’s identity and login.")
+        );
     }
 }
