@@ -1,5 +1,5 @@
 use super::{
-    Replication, Reply, Request, Session,
+    Replication, Session,
     protocol::{HANDSHAKE, TRANSFER, blocking},
 };
 use anyhow::{Context, Result, ensure};
@@ -63,17 +63,6 @@ impl Coverage {
 }
 
 impl Replication {
-    pub(super) async fn read_want(&self, site: String, name: String) -> Result<Reply> {
-        self.settings.read()?;
-        ensure!(self.keep.holders(&site).contains(&self.endpoint.id()));
-        let writer = self.archive_writer()?;
-        let found = blocking(move || writer.with_store(|s| s.wants(&site)))
-            .await??
-            .into_iter()
-            .find(|(want, _)| want.name == name);
-        Ok(found.map_or(Reply::Missing, |(want, end)| Reply::Want(want, end)))
-    }
-
     pub(super) async fn progress(
         &self,
         want: SavedWant,
@@ -92,7 +81,7 @@ impl Replication {
             .into_iter()
             .filter(|part| part.site == site)
             .collect::<Vec<_>>();
-        ensure!(!parts.is_empty(), "no files for {site}");
+
         blocking(move || {
             let guard = writer.readers().enter();
             let mut data = vec![u8::from(writer.readers().check_rows().is_err())];
@@ -171,37 +160,6 @@ impl Replication {
         Ok(data)
     }
 
-    pub(super) async fn saved_copies(
-        &self,
-        holders: &[EndpointId],
-        site: &str,
-        name: &str,
-    ) -> (Vec<(SavedWant, Option<owc_store::EndNote>)>, usize) {
-        let mut answered = 0;
-        let mut found = Vec::new();
-        for &id in holders {
-            let result = if id == self.endpoint.id() {
-                self.read_want(site.into(), name.into()).await
-            } else {
-                self.ask(
-                    self.address(id).await,
-                    Request::FindWant(site.into(), name.into()),
-                )
-                .await
-            };
-            if matches!(result, Ok(Reply::Missing)) {
-                answered += 1;
-            } else if let Ok(Reply::Want(want, note)) = result
-                && want.name == name
-                && want.site().ok().as_deref() == Some(site)
-            {
-                answered += 1;
-                found.push((want, note));
-            }
-        }
-        (found, answered)
-    }
-
     pub(crate) async fn want_status(&self, key: &str) -> Result<String> {
         let (site, name) = key.split_once('/').context("use the printed SITE/NAME")?;
         ensure!(
@@ -210,19 +168,14 @@ impl Replication {
         );
 
         let holders = self.keep.holders(site);
-        let (found, looked_up) = self.saved_copies(&holders, site, name).await;
-        let lookup = format!(
-            "{looked_up} of {} holders answered about the want",
-            holders.len()
-        );
-        let Some((want, _)) = found.iter().min_by_key(|(want, _)| want.began) else {
+        let (state, looked_up, saved, ended) = self.dispatch_coverage(site, name).await?;
+        let dispatchers = self.keep.dispatch_holders(site).len();
+        let lookup = format!("{looked_up} of {dispatchers} holders answered about the want");
+        let Some(state) = state else {
             return Ok(format!("want {key}: progress unknown; {lookup}"));
         };
-        let note = found
-            .iter()
-            .filter(|(w, _)| w == want)
-            .filter_map(|(_, end)| end.as_ref())
-            .max_by_key(|note| (note.ended, note.capped));
+        let want = &state.want;
+        let note = state.end.as_ref();
         let end = note.map(|note| note.ended);
         let scope = if Pattern::parse(&want.pattern)?.single_site().as_deref() == Some(site) {
             ""
@@ -259,12 +212,7 @@ impl Replication {
             .unwrap_or(0);
         let behind = captures.values().filter(|capture| !capture.ready).count();
         let over = (captures.len() as u64).saturating_sub(want.limit);
-        let saved = found.iter().filter(|(w, _)| w == want).count();
-        let ended = found
-            .iter()
-            .filter(|(w, e)| w == want && e.as_ref() == note && note.is_some())
-            .count();
-        let partial = answered < asked || looked_up < asked || truncated || !scope.is_empty();
+        let partial = answered < asked || looked_up < dispatchers || truncated || !scope.is_empty();
         let (source, minimum) = if partial {
             ("partial: ", "at least ")
         } else {
@@ -282,7 +230,7 @@ impl Replication {
         };
         Ok(format!(
             "want {key}: {source}{state}, {minimum}{} {unit}, {excess}, {behind} awaiting indexing in these files; \
-             want on {saved} of {asked} holders, latest end note on {ended} of {asked}; \
+             want on {saved} of {dispatchers} holders, latest end note on {ended} of {dispatchers}; \
              captures on {copies} of {asked} holders; {coverage}; files read: {}",
             captures.len(),
             files.join("; ")

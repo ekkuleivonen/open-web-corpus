@@ -15,6 +15,18 @@ pub enum Job {
     Fetch,
 }
 
+impl Job {
+    pub fn key(self, key: &[u8]) -> Vec<u8> {
+        let domain: &[u8] = match self {
+            Self::Archive => b"archive",
+            Self::Index => b"index",
+            Self::Dispatch => b"dispatch",
+            Self::Fetch => b"fetch",
+        };
+        [domain, key].concat()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Offer<I> {
     pub id: I,
@@ -59,13 +71,7 @@ pub fn weighted_peers<I>(board: &[Offer<I>], job: Job) -> Vec<Peer<&I>> {
 }
 
 pub fn ranking_for<I: AsRef<[u8]> + Clone>(board: &[Offer<I>], job: Job, key: &[u8]) -> Vec<I> {
-    let domain: &[u8] = match job {
-        Job::Archive => b"archive",
-        Job::Index => b"index",
-        Job::Dispatch => b"dispatch",
-        Job::Fetch => b"fetch",
-    };
-    let key = [domain, key].concat();
+    let key = job.key(key);
     rank(
         board.iter().map(|offer| (&offer.id, offer.weight(job))),
         &key,

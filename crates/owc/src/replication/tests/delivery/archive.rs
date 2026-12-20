@@ -26,7 +26,7 @@ async fn deliver(refuse: Option<usize>) -> Result<()> {
         peer.service.keep.refresh(board.clone());
     }
     let ranks = sender.service.keep.archive_holders(SITE);
-    assert_ne!(ranks[0], sender.service.keep.holders(SITE)[0]);
+    assert_eq!(ranks, sender.service.keep.holders(SITE));
     peers.sort_by_key(|p| ranks.iter().position(|id| *id == p.id()));
     let [a, b, c] = peers.as_slice() else {
         unreachable!()

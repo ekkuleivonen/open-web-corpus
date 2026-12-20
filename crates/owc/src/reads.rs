@@ -20,6 +20,8 @@ pub fn board(view: owc_control::reports::NetworkView, json: bool) -> String {
                     "peerId": report.peer_id,
                     "postedAtSeconds": report.published,
                     "storageOffered": report.contribution.disk_bytes,
+                    "cpuMillicores":report.contribution.cpu_millicores,
+                    "memoryBytes":report.contribution.memory_bytes,
                     "bytesStored": report.usage.stored_bytes,
                     "softwareVersion": report.software_version,
                 })

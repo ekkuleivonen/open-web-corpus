@@ -80,7 +80,14 @@ impl Replication {
                 let own = own.to_string();
                 self.read_sites(
                     None,
-                    move |site| owc_ranking::ranking(&board, site.as_bytes()).first() == Some(&own),
+                    move |site| {
+                        owc_ranking::ranking(
+                            &board,
+                            &owc_ranking::Job::Archive.key(site.as_bytes()),
+                        )
+                        .first()
+                            == Some(&own)
+                    },
                     guard,
                     deadline,
                 )

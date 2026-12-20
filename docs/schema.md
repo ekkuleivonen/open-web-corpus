@@ -159,7 +159,7 @@ A flagged capture never replaces a page. If the last attempt was flagged, `captu
 
 ### `captures`
 
-One row per fetch. Saved wants and end notes are separate WARC metadata records, not captures or rows in SQL. The [WARC archive](running-a-peer.md#read-a-saved-response-offline) keeps the original body of a complete response. The SQL columns below still describe the document after content decoding. A binary response can be in the archive without a `documents` row. Refused, failed and incomplete captures remain visible here even when there is no response body.
+One row per fetch. Dispatchers store wants, checkpoints and end notes separately. They are not WARC records or SQL rows. The [WARC archive](running-a-peer.md#read-a-saved-response-offline) keeps the original body of a complete response. The SQL columns below still describe the document after content decoding. A binary response can be in the archive without a `documents` row. Refused, failed and incomplete captures remain visible here even when there is no response body.
 
 | Column | Type | Meaning |
 |---|---|---|

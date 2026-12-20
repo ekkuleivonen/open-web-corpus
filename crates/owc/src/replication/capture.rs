@@ -45,7 +45,6 @@ impl Replication {
         })
     }
 
-    #[cfg_attr(not(test), expect(dead_code))]
     pub(super) async fn deliver_capture(&self, capture: &SignedCapture) -> Result<EndpointId> {
         let site = capture.part()?.site;
         let record = capture.encoded();

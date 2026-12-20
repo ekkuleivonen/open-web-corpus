@@ -1,7 +1,7 @@
 mod store;
 mod transfer;
 use super::{Hash, Replication, Reply, Request};
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use iroh::EndpointId;
 use owc_store::{EndNote, SavedWant};
 use serde::{Deserialize, Serialize};
@@ -63,7 +63,7 @@ impl Crawl {
         }
         Ok(site)
     }
-    fn footprint(&self) -> Result<(u64, Hash)> {
+    pub(super) fn footprint(&self) -> Result<(u64, Hash)> {
         let mut hash = blake3::Hasher::new();
         let mut writer = std::io::BufWriter::new(&mut hash);
         serde_json::to_writer(&mut writer, self)?;
@@ -74,24 +74,32 @@ impl Crawl {
 
 #[derive(Serialize, Deserialize)]
 pub(super) enum Message {
-    Start(SavedWant),
     Head(String, String),
+    Running(String, String),
     Available(String, u64),
 }
 
 impl Replication {
     async fn dispatch_request(&self, id: EndpointId, msg: Message) -> Result<Reply> {
-        self.ask(self.address(id).await, Request::Dispatch(Box::new(msg)))
-            .await
+        let available = matches!(msg, Message::Available(..));
+        ensure!(
+            !available || !self.dispatch.retry_later(id),
+            "dispatcher unavailable"
+        );
+        let reply = self
+            .ask(self.address(id).await, Request::Dispatch(Box::new(msg)))
+            .await;
+        if reply.is_ok() {
+            self.dispatch.connected(id);
+        } else if available {
+            self.dispatch.failed(id);
+        }
+        reply
     }
 
     pub(super) async fn receive_dispatch(&self, message: Message) -> Result<Reply> {
         self.settings.read()?;
         match message {
-            Message::Start(want) => {
-                self.save_dispatch(&Crawl::new(want)).await?;
-                Ok(Reply::Saved)
-            }
             Message::Available(site, bytes) => {
                 ensure!(
                     self.keep
@@ -101,6 +109,13 @@ impl Replication {
                 );
                 Ok(Reply::Ready)
             }
+            Message::Running(site, name) => Ok(
+                if self.dispatch.active.lock().unwrap().contains(&(site, name)) {
+                    Reply::Busy
+                } else {
+                    Reply::Ready
+                },
+            ),
             Message::Head(site, name) => {
                 ensure!(
                     self.keep
@@ -144,7 +159,11 @@ impl Replication {
         Ok(Reply::Saved)
     }
 
-    async fn dispatch_role(&self, site: &str, state: &Crawl) -> Result<(Vec<EndpointId>, usize)> {
+    pub(super) async fn dispatch_role(
+        &self,
+        site: &str,
+        bytes: u64,
+    ) -> Result<(Vec<EndpointId>, usize)> {
         let ranks = self.keep.dispatch_holders(site);
         let rank = ranks
             .iter()
@@ -153,11 +172,8 @@ impl Replication {
         for &id in &ranks[..rank] {
             ensure!(
                 !matches!(
-                    self.dispatch_request(
-                        id,
-                        Message::Available(site.into(), state.footprint()?.0)
-                    )
-                    .await,
+                    self.dispatch_request(id, Message::Available(site.into(), bytes))
+                        .await,
                     Ok(Reply::Ready)
                 ),
                 "higher dispatcher available"
@@ -168,9 +184,19 @@ impl Replication {
 
     pub(super) async fn save_dispatch(&self, state: &Crawl) -> Result<Crawl> {
         let site = state.validate()?;
+        let (ranks, rank) = self.dispatch_role(&site, state.footprint()?.0).await?;
+        self.commit_dispatch(state, &ranks, &ranks[rank + 1..])
+            .await
+    }
+
+    pub(super) async fn commit_dispatch(
+        &self,
+        state: &Crawl,
+        ranks: &[EndpointId],
+        downstream: &[EndpointId],
+    ) -> Result<Crawl> {
+        let site = state.validate()?;
         let name = &state.want.name;
-        let (ranks, rank) = self.dispatch_role(&site, state).await?;
-        let downstream = &ranks[rank + 1..];
         let lock = self.dispatch_lock(&site, name).await;
         if let Some(old) = self.local_dispatch(&site, name).await? {
             ensure!(old.want == state.want, "want name already taken");
@@ -193,26 +219,16 @@ impl Replication {
             .revision
             .checked_add(1)
             .context("checkpoint overflow")?;
-        self.store_dispatch(next, lock, &ranks, downstream).await
+        self.store_dispatch(next, lock, ranks, downstream).await
     }
 
-    #[cfg_attr(not(test), expect(dead_code))]
-    pub(super) async fn route_dispatch(&self, want: SavedWant) -> Result<EndpointId> {
-        for id in self.keep.dispatch_holders(&want.site()?) {
-            let saved = if id == self.endpoint.id() {
-                self.save_dispatch(&Crawl::new(want.clone())).await.is_ok()
-            } else {
-                matches!(
-                    self.dispatch_request(id, Message::Start(want.clone()))
-                        .await,
-                    Ok(Reply::Saved)
-                )
-            };
-            if saved {
-                return Ok(id);
-            }
+    pub(super) async fn route_dispatch(&self, want: SavedWant) -> Result<(Crawl, bool)> {
+        let site = want.site()?;
+        if let Some(old) = self.dispatch_status(&site, &want.name).await? {
+            self.dispatch_role(&site, old.footprint()?.0).await?;
+            return Ok((old, true));
         }
-        bail!("no dispatcher confirmed saving the want")
+        Ok((self.save_dispatch(&Crawl::new(want)).await?, false))
     }
     async fn fetch_dispatch(
         &self,
@@ -230,12 +246,24 @@ impl Replication {
     }
 
     pub(super) async fn dispatch_status(&self, site: &str, name: &str) -> Result<Option<Crawl>> {
+        let (state, answered, _, _) = self.dispatch_coverage(site, name).await?;
+        ensure!(answered > 0, "no dispatcher answered");
+        Ok(state)
+    }
+
+    pub(super) async fn dispatch_coverage(
+        &self,
+        site: &str,
+        name: &str,
+    ) -> Result<(Option<Crawl>, usize, usize, usize)> {
         let mut found: Option<Crawl> = None;
-        let mut answered = false;
+        let mut answered = 0;
+        let mut notes = Vec::new();
         for id in self.keep.dispatch_holders(site) {
             if let Ok(reply) = self.fetch_dispatch(id, site, name).await {
-                answered = true;
+                answered += 1;
                 if let Some(state) = reply {
+                    notes.push(state.end.clone());
                     if let Some(old) = &found {
                         ensure!(
                             old.want == state.want
@@ -250,16 +278,30 @@ impl Replication {
                 }
             }
         }
-        ensure!(answered, "no dispatcher answered");
-        Ok(found)
+        let ended = notes
+            .iter()
+            .filter(|n| n.is_some() && found.as_ref().is_some_and(|s| s.end == **n))
+            .count();
+        Ok((found, answered, notes.len(), ended))
     }
 
-    #[cfg_attr(not(test), expect(dead_code))]
     pub(super) async fn resume_dispatch(&self, site: &str, name: &str) -> Result<Option<Crawl>> {
+        let size = tokio::fs::metadata(store::path(&self.dir, site, name))
+            .await
+            .map_or(1, |info| info.len());
+        let (ranks, rank) = self.dispatch_role(site, size).await?;
+        for &id in &ranks[rank + 1..] {
+            if matches!(
+                self.dispatch_request(id, Message::Running(site.into(), name.into()))
+                    .await,
+                Ok(Reply::Busy)
+            ) {
+                return Ok(None);
+            }
+        }
         let Some(mut state) = self.dispatch_status(site, name).await? else {
             return Ok(None);
         };
-        let (ranks, _) = self.dispatch_role(site, &state).await?;
         let guard = self.dispatch_lock(site, name).await;
         let old = self.local_dispatch(site, name).await?;
         if old.as_ref() != Some(&state) {
@@ -297,7 +339,9 @@ impl Replication {
                 ranks == self.keep.dispatch_holders(site)
                     && self.local_dispatch(site, name).await? == Some(state)
             );
-            return self.remove_dispatch(site, name, guard).await;
+            self.remove_dispatch(site, name, guard).await?;
+            self.dispatch.track(site.to_owned(), name.to_owned(), false);
+            return Ok(());
         };
         for neighbours in [&ranks[rank + 1..], &ranks[..rank]] {
             for &id in neighbours {
@@ -333,6 +377,40 @@ impl Replication {
     }
 
     pub(super) async fn run_dispatch(&self) {
+        tokio::join!(self.reconcile_dispatch(), self.collect_dispatch());
+    }
+
+    async fn collect_dispatch(&self) {
+        use futures::{StreamExt, stream::FuturesUnordered};
+        let mut active = FuturesUnordered::new();
+        let mut retry = tokio::time::interval(Duration::from_secs(3));
+        let mut pending = std::collections::BTreeSet::new();
+        let mut checking = std::collections::BTreeSet::new();
+        loop {
+            tokio::select! {
+                Some(key) = active.next() => { checking.remove(&key); }
+                _ = retry.tick() => {
+                    if self.helper.get().is_some() {
+                        pending.extend(self.dispatch.unfinished.lock().unwrap().iter().cloned());
+                    }
+                }
+            }
+            while active.len() < super::routes::MAX_ROOTS
+                && let Some(key) = pending.pop_first()
+            {
+                if !self.dispatch.active.lock().unwrap().contains(&key)
+                    && checking.insert(key.clone())
+                {
+                    active.push(async move {
+                        let _ = self.recover_dispatch(&key.0, &key.1).await;
+                        key
+                    });
+                }
+            }
+        }
+    }
+
+    async fn reconcile_dispatch(&self) {
         let mut retry = tokio::time::interval(Duration::from_secs(30));
         loop {
             let scan = tokio::select! {
@@ -345,6 +423,13 @@ impl Replication {
                 keys.extend(all);
             }
             for (site, name) in keys {
+                if scan && let Ok(state) = self.local_dispatch(&site, &name).await {
+                    self.dispatch.track(
+                        site.clone(),
+                        name.clone(),
+                        state.is_some_and(|s| s.end.is_none()),
+                    );
+                }
                 let _ = self.repair_dispatch(&site, &name).await;
             }
         }

@@ -117,9 +117,16 @@ impl Replication {
         path: &Path,
         ranks: &[EndpointId],
     ) -> Result<()> {
-        for &id in ranks {
+        let mut order = ranks.to_vec();
+        order.sort_by_key(|&id| self.dispatch.retry_later(id));
+        for id in order {
+            let opened = timeout(HANDSHAKE, self.frontier_stream(self.address(id).await)).await;
+            let Ok(Ok((_conn, mut tx, mut rx))) = opened else {
+                self.dispatch.failed(id);
+                continue;
+            };
+            self.dispatch.connected(id);
             let transfer = async {
-                let (_conn, mut tx, mut rx) = self.frontier_stream(self.address(id).await).await?;
                 header(
                     &mut tx,
                     self.requests.version(),
@@ -134,7 +141,7 @@ impl Replication {
                 }
                 send_file(&mut tx, file).await?;
                 anyhow::Ok(serde_json::from_slice::<Reply>(
-                    &rx.read_to_end(MAX_METADATA).await?,
+                    &timeout(HANDSHAKE * 2, rx.read_to_end(MAX_METADATA)).await??,
                 )?)
             };
             match timeout(TRANSFER, transfer).await {
@@ -153,7 +160,8 @@ impl Replication {
         name: &str,
     ) -> Result<Option<(Crawl, store::Staged)>> {
         timeout(TRANSFER, async {
-            let (_conn, mut tx, mut rx) = self.frontier_stream(self.address(id).await).await?;
+            let (_conn, mut tx, mut rx) =
+                timeout(HANDSHAKE, self.frontier_stream(self.address(id).await)).await??;
             header(
                 &mut tx,
                 self.requests.version(),

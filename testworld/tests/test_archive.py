@@ -30,10 +30,8 @@ class OriginalResponse(WorldTest):
         output = run("docker", "exec", self.world.container(peer), "python3", "/opt/read_warc.py",
                      "/root/.local/share/owc/peer/archive")
         records = [json.loads(line) for line in output.splitlines()]
-        self.assertEqual(len(records), 10)
-        for index in (0, 4, 5, 9):
-            self.assertEqual(records[index]["content_type"], "application/vnd.owc.want+cbor")
-        records = [record for record in records if record["content_type"] != "application/vnd.owc.want+cbor"]
+        self.assertEqual(len(records), 6)
+        self.assertNotIn("application/vnd.owc.want+cbor", [record["content_type"] for record in records])
         self.assertNotEqual(records[2]["id"], records[5]["id"])
         for start in (0, 3):
             self.check_response(url, *records[start:start + 3])

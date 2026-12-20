@@ -114,7 +114,7 @@ async fn full_or_incompatible_second_dispatcher_is_skipped() -> Result<()> {
         ..Default::default()
     }
     .save(b.dir.path())?;
-    assert_eq!(c.service.route_dispatch(want()).await?, a.id());
+    a.service.route_dispatch(want()).await?;
     let mut state = here(&a).await?.unwrap();
     assert_eq!(here(&c).await?, Some(state.clone()));
     fs::remove_file(b.dir.path().join("contribution.json"))?;
@@ -230,7 +230,8 @@ async fn a_full_first_dispatcher_gives_way_and_an_unranked_sender_cannot_copy() 
         ..Default::default()
     }
     .save(a.dir.path())?;
-    assert_eq!(sender.service.route_dispatch(want()).await?, b.id());
+    assert!(a.service.route_dispatch(want()).await.is_err());
+    b.service.route_dispatch(want()).await?;
     let saved = here(&b).await?.unwrap();
     assert_eq!(here(&c).await?, Some(saved.clone()));
     assert_eq!(here(&a).await?, None);

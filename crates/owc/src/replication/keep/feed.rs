@@ -30,7 +30,6 @@ pub(super) struct Feed {
 
 #[derive(Default)]
 struct Sites {
-    following: BTreeSet<String>,
     queue: VecDeque<String>,
     attached: BTreeMap<String, State>,
 }
@@ -52,9 +51,6 @@ struct Cursor {
 impl Drop for Feed {
     fn drop(&mut self) {
         let sites = self.sites.get_mut().unwrap();
-        for site in &sites.following {
-            self.announcements.schedule(site, Action::FromTop);
-        }
         for site in sites.attached.keys() {
             self.announcements.announce(site, true, Some(self.id));
         }
@@ -93,6 +89,15 @@ impl Feed {
 }
 
 impl Keep {
+    pub(super) fn connected_feed(&self, id: EndpointId) -> bool {
+        self.links
+            .lock()
+            .unwrap()
+            .get(&id)
+            .and_then(Weak::upgrade)
+            .is_some_and(|f| f.active.load(Ordering::Acquire))
+    }
+
     pub(super) async fn queue_site(&self, id: EndpointId, site: &str, live: bool) -> bool {
         let feed = {
             let mut links = self.links.lock().unwrap();
@@ -256,7 +261,7 @@ impl Replication {
                         continue;
                     }
                     Frame::Site(site, file, hash, archive) => {
-                        let result = async {
+                        async {
                             if archive {
                                 ensure!(downstream(
                                     &self.keep.archive_holders(&site),
@@ -269,11 +274,7 @@ impl Replication {
                             }
                             self.attach_site(id, site.clone(), file, Some(hash)).await
                         }
-                        .await;
-                        if matches!(result, Ok(Reply::Ready(_))) {
-                            feed.sites.lock().unwrap().following.insert(site);
-                        }
-                        result
+                        .await
                     }
                     Frame::Position(site, file) => self.position(id, site, file).await,
                     Frame::Data(site, file, offset, sealed) => {
@@ -400,7 +401,7 @@ impl Replication {
         let mut previous = cursor.as_ref().and_then(|c| c.open);
         let first = cursor.is_none();
         let count = cursor.map_or(0, |c| c.sealed);
-        let (open, seal, hash, sealed, unfinished) = blocking(move || {
+        let (open, seal, hash, sealed) = blocking(move || {
             writer.with_store(|s| {
                 let open = s.open_bytes(&name)?;
                 let (seal, hash, sealed) = if first
@@ -414,14 +415,12 @@ impl Replication {
                 } else {
                     (None, inventory(&[]), count)
                 };
-                let unfinished =
-                    open.is_none() && s.wants(&name)?.iter().any(|(_, end)| end.is_none());
-                Ok::<_, io::Error>((open, seal, hash, sealed, unfinished))
+                Ok::<_, io::Error>((open, seal, hash, sealed))
             })
         })
         .await??;
         let current = open.as_ref().map(|(f, _)| f.id);
-        if first && current.is_none() && !unfinished {
+        if first && current.is_none() {
             self.keep.offer_sealed(self, id, site).await?;
             return Ok(None);
         }
@@ -486,11 +485,11 @@ impl Replication {
                 sealed,
             }))
         } else {
-            Ok(unfinished.then_some(Cursor { open: None, sealed }))
+            Ok(None)
         }
     }
 
-    async fn seal_for_holder(
+    pub(super) async fn seal_for_holder(
         &self,
         site: &str,
         id: EndpointId,
@@ -500,15 +499,10 @@ impl Replication {
         let name = site.to_owned();
         let view = self.keep.view.subscribe();
         let own = self.endpoint.id();
-        let dispatch = self.keep.dispatch(site);
+
         blocking(move || {
             let board = view.borrow();
-            let role = dispatch.borrow();
-            ensure!(if board.archives.contains(&name) {
-                holders(&board, &name).contains(&own)
-            } else {
-                role.allows(&holders(&board, &name), own)
-            });
+            ensure!(holders(&board, &name).contains(&own));
             writer.with_store(|s| {
                 if !s.following(&name) && s.open_archive(&name).map(|f| f.id) == current {
                     s.seal_site(&name)?;
@@ -659,7 +653,7 @@ impl Replication {
             );
         }
         ensure!(self.receives_from(id, &site));
-        ensure!(*self.keep.dispatch(&site).borrow() != Dispatch::Active);
+
         let writer = self.archive_writer()?;
         let name = site.clone();
         let (previous, known, recovered) = blocking(move || {

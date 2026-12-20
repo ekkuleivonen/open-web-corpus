@@ -181,7 +181,7 @@ class ComparisonWorld(World):
     def predict(self, ids, sites):
         def weights(peer):
             rows = json.loads(self.owc(peer, 'board', '--json'))['board']
-            return {r['peerId']: r['storageOffered'] for r in rows}
+            return {r['peerId']: (r['storageOffered'], r.get('cpuMillicores'), r.get('memoryBytes')) for r in rows}
 
         names = {key: peer for peer, key in ids.items()}
         deadline = time.monotonic() + 90
@@ -195,7 +195,11 @@ class ComparisonWorld(World):
                     raise TimeoutError(f'Expected matching weights for {len(ids)} peers, board sizes: {[len(b) for b in boards]}')
                 time.sleep(0.5)
         self.weights = {names[key]: weight for key, weight in board.items()}
-        lines = [f'peer {key} {weight}' for key, weight in board.items()]
+        if any(cpu is not None or memory is not None for _, cpu, memory in board.values()):
+            lines = ['job archive'] + [f'offer {key} {storage or 0} {cpu or 0} {memory or 0}'
+                                       for key, (storage, cpu, memory) in board.items()]
+        else:
+            lines = [f'peer {key} {storage}' for key, (storage, _, _) in board.items()]
         lines.extend(f'key {site}' for site in sorted(sites))
         output = run('docker', 'exec', '-i', self.container(self.writer), '/target/release/owc-ranking',
                      input='\n'.join(lines) + '\ntake 3\n')

@@ -480,7 +480,7 @@ async fn a_large_list_of_links_caps_discovery_without_losing_the_capture() -> Re
 }
 
 #[tokio::test]
-async fn frontier_shares_a_site_between_wants_and_spaces_ten_fetchers() -> Result<()> {
+async fn frontier_shares_a_site_between_wants_and_ignores_unranked_neighbours() -> Result<()> {
     let mut net = Network::new(None).unwrap();
     net.protection.site_requests_per_second = 1.try_into()?;
     let lookup = MemoryLookup::new();
@@ -517,6 +517,7 @@ async fn frontier_shares_a_site_between_wants_and_spaces_ten_fetchers() -> Resul
             attempt: 1,
         }),
         1,
+        true,
     );
     let (_conn, mut rx) = peers[1]
         .service
@@ -561,7 +562,7 @@ async fn frontier_shares_a_site_between_wants_and_spaces_ten_fetchers() -> Resul
         assert!(
             originals
                 .iter()
-                .any(|r| *r.record.peer != *peers[0].id().as_bytes())
+                .all(|r| *r.record.peer == *peers[0].id().as_bytes())
         );
         for (store, _) in &stores[1..] {
             assert_eq!(store.with_store(|s| s.verify())?, 0);
@@ -619,6 +620,7 @@ async fn frontier_hands_a_redirect_to_the_other_dispatcher_then_falls_back_local
         assert_eq!(landing[0].record.follows.as_deref(), Some(&parent));
         assert_eq!(next_page(&mut rx).address.path(), "/landing");
         b.router.shutdown().await?;
+        a.service.keep.refresh(offers(&[a.id()]));
         assert_eq!(a.service.register(&request, tx).await?.captured, 2);
         assert_eq!(server.log().await.len(), 5);
         Ok::<_, anyhow::Error>(())
@@ -818,7 +820,7 @@ async fn frontier_wants_share_one_session_while_another_dispatcher_is_silent() -
     let submit = |id, count| {
         let names = (0..)
             .map(|i| format!("site-{i}.test"))
-            .filter(move |name| keep.holders(name)[0] == id)
+            .filter(move |name| keep.dispatch_holders(name)[0] == id)
             .take(count);
         names
             .map(|site| {
@@ -987,6 +989,11 @@ async fn losing_the_reply_does_not_stop_or_repeat_a_saved_want() -> Result<()> {
     let a = with_board(a, &board, &net, &lookup).await?;
     let b = with_board(b, &board, &net, &lookup).await?;
     let starter = with_board(Peer::new(&net, &lookup).await, &board, &net, &lookup).await?;
+    let mut ranks = offers(&board);
+    ranks[1].cpu_millicores = 0;
+    for p in [&a, &b, &starter] {
+        p.service.keep.refresh(ranks.clone());
+    }
     let (source, _rows) = writer(&a.service, None)?;
     let copy = b.attach()?;
     a.service
@@ -1005,18 +1012,12 @@ async fn losing_the_reply_does_not_stop_or_repeat_a_saved_want() -> Result<()> {
         {
             let run = starter.service.register(&request, tx);
             tokio::pin!(run);
-            for n in [1, 2] {
-                loop {
-                    tokio::select! {
-                        result=&mut run=>panic!("finished before receipt: {result:?}"),
-                        update=rx.recv()=>if let owc_crawl::Update::Saved{name,copies,holders,local}=update.unwrap(){
-                            assert_eq!(name,key);
-                            assert_eq!((copies,holders,local),(n,2,false));
-                            let store=if n==1 {&source} else {&copy};
-                            assert_eq!(store.with_store(|s|s.wants("big.test"))?[0].0.name,"news");
-                            break;
-                        }
-                    }
+            tokio::select! {
+                result=&mut run=>panic!("finished before receipt: {result:?}"),
+                update=rx.recv()=>{
+                    assert!(matches!(update,Some(owc_crawl::Update::Saved{name,copies:2,holders:2,local:false}) if name==key));
+                    assert!(source.with_store(|s|s.wants("big.test"))?.is_empty());
+                    assert!(b.service.local_dispatch("big.test","news").await?.is_some());
                 }
             }
             let connection = starter.service.requests.pool.get_or_connect(a.id()).await?;
@@ -1045,15 +1046,15 @@ async fn losing_the_reply_does_not_stop_or_repeat_a_saved_want() -> Result<()> {
             }
         ));
         assert_eq!(server.log().await.len(), 2);
-        assert_eq!(copy.with_store(|s| s.wants("big.test"))?.len(), 1);
+        assert!(copy.with_store(|s| s.wants("big.test"))?.is_empty());
         Ok::<_, anyhow::Error>(())
     };
     tokio::select! {_=a.service.run()=>unreachable!(),_=b.service.run()=>unreachable!(),result=timeout(Duration::from_secs(15),work)=>result?}
 }
 
 #[tokio::test]
-async fn status_uses_the_later_end_and_counts_each_capture_once() -> Result<()> {
-    use owc_store::{EndNote, SavedWant, WantRecord};
+async fn status_uses_dispatch_end_and_counts_each_capture_once() -> Result<()> {
+    use owc_store::{EndNote, SavedWant};
     let network = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
     let a = Peer::new(&network, &lookup).await;
@@ -1071,9 +1072,12 @@ async fn status_uses_the_later_end_and_counts_each_capture_once() -> Result<()> 
         limit: 2,
         began: 10,
     };
-    for store in [&left, &right] {
-        store.with_store(|s| s.save_want(&WantRecord::Start(want.clone())))?;
-    }
+    let primary = if a.service.keep.dispatch_holders("example.com")[0] == a.id() {
+        &a.service
+    } else {
+        &b.service
+    };
+    let mut state = primary.route_dispatch(want.clone()).await?.0;
     assert!(
         a.service
             .want_status(key)
@@ -1085,16 +1089,15 @@ async fn status_uses_the_later_end_and_counts_each_capture_once() -> Result<()> 
         pattern: "https://example.com/missing".into(),
         ..want.clone()
     };
-    left.with_store(|s| s.save_want(&WantRecord::Start(empty.clone())))?;
-    left.with_store(|s| {
-        s.save_want(&WantRecord::End(EndNote {
-            site: "example.com".into(),
-            name: empty.name,
-            began: empty.began,
-            ended: 12,
-            capped: false,
-        }))
-    })?;
+    let mut other = primary.route_dispatch(empty.clone()).await?.0;
+    other.end = Some(EndNote {
+        site: "example.com".into(),
+        name: empty.name,
+        began: empty.began,
+        ended: 12,
+        capped: false,
+    });
+    primary.save_dispatch(&other).await?;
     assert!(
         a.service
             .want_status("example.com/empty")
@@ -1102,7 +1105,7 @@ async fn status_uses_the_later_end_and_counts_each_capture_once() -> Result<()> 
             .contains("finished, 0 captures")
     );
     let common = prepare_capture(&left, TERMS, 11);
-    for (store, ended, capped) in [(&left, 15, false), (&right, 20, true)] {
+    for (store, ended) in [(&left, 15), (&right, 20)] {
         let captures = [
             prepare_capture(store, TERMS, 9),
             common.clone(),
@@ -1110,16 +1113,15 @@ async fn status_uses_the_later_end_and_counts_each_capture_once() -> Result<()> 
             prepare_capture(store, TERMS, 21),
         ];
         store.with_store(|s| s.archive_group(&captures))?;
-        store.with_store(|s| {
-            s.save_want(&WantRecord::End(EndNote {
-                site: "example.com".into(),
-                name: want.name.clone(),
-                began: want.began,
-                ended,
-                capped,
-            }))
-        })?;
     }
+    state.end = Some(EndNote {
+        site: "example.com".into(),
+        name: want.name,
+        began: want.began,
+        ended: 20,
+        capped: true,
+    });
+    primary.save_dispatch(&state).await?;
     a.service.note_other_version(&b.service);
     let answer = a.service.want_status(key).await?;
     assert!(
@@ -1128,14 +1130,14 @@ async fn status_uses_the_later_end_and_counts_each_capture_once() -> Result<()> 
     );
     assert!(
         answer.contains(
-            "want on 2 of 2 holders, latest end note on 1 of 2; captures on 1 of 2 holders"
+            "want on 2 of 2 holders, latest end note on 2 of 2; captures on 1 of 2 holders"
         ),
         "{answer}"
     );
     b.router.shutdown().await?;
     let answer = a.service.want_status(key).await?;
     assert!(
-        answer.contains("partial: finished, at least 2 captures"),
+        answer.contains("partial: limit reached, at least 2 captures"),
         "{answer}"
     );
     assert!(answer.contains("1 of 2 holders answered"), "{answer}");
@@ -1193,7 +1195,6 @@ async fn a_clock_step_backwards_keeps_both_captures_inside_the_want() -> Result<
     let observed = want.began + 1_000_000_000;
     {
         let store = a.attach()?;
-        store.with_store(|s| s.save_want(&owc_store::WantRecord::Start(want.clone())))?;
         let capture = prepare_capture(&store, first.as_str(), observed);
         store.with_store(|s| s.archive_group(&[capture]))?;
     }
@@ -1208,29 +1209,24 @@ async fn a_clock_step_backwards_keeps_both_captures_inside_the_want() -> Result<
         follows: None,
         attempt: 1,
     };
-    let (_, capture, _) = a.service.visit(job).await?;
-    store.with_store(|s| s.archive_group(&[capture]))?;
+    let mut state = a.service.route_dispatch(want.clone()).await?.0;
     a.service
-        .end_want(
-            &want,
-            &owc_crawl::Report {
-                captured: 2,
-                ending: owc_crawl::Ending::Finished,
-            },
-        )
-        .await?;
+        .keep
+        .clock("status.test")
+        .store(observed, std::sync::atomic::Ordering::Relaxed);
+    tokio::select! {_=a.service.keep.run(&a.service)=>unreachable!(),r=a.service.visit(job,true)=>{r?;}}
+    state.end = Some(owc_store::EndNote {
+        site: "status.test".into(),
+        name: want.name,
+        began: want.began,
+        ended: observed,
+        capped: false,
+    });
+    a.service.save_dispatch(&state).await?;
     let answer = a.service.want_status("status.test/future").await?;
     assert!(answer.contains("finished, 2 captures"), "{answer}");
     let pages = store.with_store(|s| s.captures(&Part::whole_site("status.test")))?;
     assert_eq!(pages[1].record.observed_at, observed);
-    assert_eq!(
-        store.with_store(|s| s.wants("status.test"))?[0]
-            .1
-            .as_ref()
-            .unwrap()
-            .ended,
-        observed
-    );
     Ok(())
 }
 
@@ -1249,7 +1245,7 @@ async fn status_counts_only_the_starting_site_even_when_a_holder_keeps_both() ->
         limit: 2,
         began: 10,
     };
-    store.with_store(|s| s.save_want(&owc_store::WantRecord::Start(want)))?;
+    a.service.route_dispatch(want).await?;
     for url in ["https://one.test/", "https://two.test/"] {
         let capture = prepare_capture(&store, url, 11);
         store.with_store(|s| s.archive_group(&[capture]))?;
@@ -1274,39 +1270,7 @@ fn unfinished_want() -> owc_store::SavedWant {
 }
 
 #[tokio::test]
-async fn restarting_between_files_attaches_the_unfinished_site() -> Result<()> {
-    let net = Network::new(None).unwrap();
-    let lookup = MemoryLookup::new();
-    let a = Peer::new(&net, &lookup).await;
-    let b = Peer::new(&net, &lookup).await;
-    let board = [a.id(), b.id()];
-    let source = a.attach()?;
-    source.with_store(|s| s.save_want(&owc_store::WantRecord::Start(unfinished_want())))?;
-    source.with_store(|s| s.seal())?;
-    drop(source);
-    let a = with_board(a, &board, &net, &lookup).await?;
-    let b = with_board(b, &board, &net, &lookup).await?;
-    let _source = a.attach()?;
-    let copy = b.attach()?;
-    let mut receipts = a.service.keep.receipts("example.com");
-    let check = async {
-        drop(receipts.wait_for(|r| r.contains_key(&b.id())).await?);
-        assert!(copy.with_store(|s| s.wants("example.com"))?[0].1.is_none());
-        assert_eq!(
-            b.service
-                .keep
-                .feeds
-                .load(std::sync::atomic::Ordering::Relaxed),
-            1
-        );
-        Ok(())
-    };
-    tokio::select! { _=a.service.run()=>unreachable!(),result=timeout(Duration::from_secs(10),check)=>result? }
-}
-
-#[tokio::test]
 async fn two_sites_and_the_next_file_share_one_feed() -> Result<()> {
-    use owc_store::WantRecord;
     use std::sync::atomic::Ordering;
     let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
@@ -1320,20 +1284,18 @@ async fn two_sites_and_the_next_file_share_one_feed() -> Result<()> {
     let keep = &a.service.keep;
     let site = "example.com";
     let check = async {
-        let want = unfinished_want();
-        let file = keep
-            .save_record(&a.service, WantRecord::Start(want))
-            .await?
-            .unwrap();
+        keep.write(&a.service, &prepare_capture(&source, TERMS, 10))
+            .await?;
+        let file = source.with_store(|s| s.open_archive(site)).unwrap();
         let mut receipts = keep.receipts(site);
-        keep.written(site);
+
         drop(receipts.wait_for(|r| r.get(&b.id()) == Some(&file)).await?);
         source.with_store(|s| s.seal())?;
         keep.changed(site);
         while copy.with_store(|s| s.open_archive(site)).is_some() {
             tokio::task::yield_now().await;
         }
-        assert!(copy.with_store(|s| s.wants(site))?[0].1.is_none());
+        assert!(copy.with_store(|s| s.wants(site))?.is_empty());
         for (name, url) in [(site, TERMS), ("other.test", "https://other.test/a")] {
             let mut receipts = keep.receipts(name);
             keep.write(&a.service, &prepare_capture(&source, url, 12))
@@ -1347,7 +1309,7 @@ async fn two_sites_and_the_next_file_share_one_feed() -> Result<()> {
             1
         );
         assert_eq!(keep.offers.load(Ordering::Relaxed), 0);
-        assert_eq!(b.service.keep.offers.load(Ordering::Relaxed), 2);
+        assert_eq!(b.service.keep.offers.load(Ordering::Relaxed), 3);
         Ok(())
     };
     tokio::select! { _ = a.service.run() => unreachable!(), _ = b.service.run()=>unreachable!(), result=timeout(Duration::from_secs(10),check)=>result? }
@@ -1450,7 +1412,6 @@ async fn chain() -> Result<[Peer; 3]> {
 
 #[tokio::test]
 async fn each_holder_confirms_before_the_next_saves() -> Result<()> {
-    use owc_store::{EndNote, WantRecord};
     let [a, b, c] = chain().await?;
     let site = "example.com";
     let source = a.attach()?;
@@ -1465,11 +1426,9 @@ async fn each_holder_confirms_before_the_next_saves() -> Result<()> {
     let mut first = keep.receipts(site);
     let mut second = b.service.keep.receipts(site);
     let check = async {
-        let file = keep
-            .save_record(&a.service, WantRecord::Start(unfinished_want()))
-            .await?
-            .unwrap();
-        keep.written(site);
+        keep.write(&a.service, &prepare_capture(&source, TERMS, 10))
+            .await?;
+        let file = source.with_store(|s| s.open_archive(site)).unwrap();
         drop(first.wait_for(|r| r.get(&b.id()) == Some(&file)).await?);
         assert_eq!(middle.with_store(|s| s.open_archive(site)), Some(file));
         assert!(last.with_store(|s| s.open_archive(site)).is_none());
@@ -1489,22 +1448,7 @@ async fn each_holder_confirms_before_the_next_saves() -> Result<()> {
             .await?;
         let page = source.with_store(|s| s.open_archive(site)).unwrap();
         drop(second.wait_for(|r| r.get(&c.id()) == Some(&page)).await?);
-        let end = keep
-            .save_record(
-                &a.service,
-                WantRecord::End(EndNote {
-                    site: site.into(),
-                    name: "news".into(),
-                    began: 10,
-                    ended: 13,
-                    capped: false,
-                }),
-            )
-            .await?
-            .unwrap();
-        keep.written(site);
-        drop(second.wait_for(|r| r.get(&c.id()) == Some(&end)).await?);
-        drop(first.wait_for(|r| r.get(&b.id()) == Some(&end)).await?);
+        drop(first.wait_for(|r| r.get(&b.id()) == Some(&page)).await?);
         assert_eq!(first.borrow().len(), 1);
         assert_eq!(
             c.service
@@ -1513,15 +1457,7 @@ async fn each_holder_confirms_before_the_next_saves() -> Result<()> {
                 .load(std::sync::atomic::Ordering::Relaxed),
             1
         );
-        assert_eq!(last.with_store(|s| s.verify())?, 1);
-        assert_eq!(
-            last.with_store(|s| s.wants(site))?[0]
-                .1
-                .as_ref()
-                .unwrap()
-                .ended,
-            13
-        );
+        assert_eq!(last.with_store(|s| s.verify())?, 2);
         Ok(())
     };
     tokio::select! { _=a.service.run()=>unreachable!(),_=b.service.run()=>unreachable!(), result=timeout(Duration::from_secs(10),check)=>result? }
@@ -1607,10 +1543,7 @@ async fn a_different_prefix_gets_no_suffix_open_or_sealed() -> Result<()> {
     let keep = &a.service.keep;
     let mut first = keep.receipts(site);
     let mut want = unfinished_want();
-    let file = keep
-        .save_record(&a.service, WantRecord::Start(want.clone()))
-        .await?
-        .unwrap();
+    let file = source.with_store(|s| s.save_want(&WantRecord::Start(want.clone())))?;
     want.name = "else".into();
     let bytes = WantRecord::Start(want).encode()?;
     let wrong = ArchiveFile {
@@ -1792,9 +1725,17 @@ async fn status_reads_the_second_holder_before_the_lagging_local_copy() -> Resul
     let last = c.attach()?;
     let first = prepare_capture(&middle, TERMS, 11);
     for store in [&middle, &last] {
-        store.with_store(|s| s.save_want(&owc_store::WantRecord::Start(unfinished_want())))?;
         store.with_store(|s| s.archive_group(std::slice::from_ref(&first)))?;
     }
+    let primary = [&a, &b, &c]
+        .into_iter()
+        .find(|p| p.id() == a.service.keep.dispatch_holders("example.com")[0])
+        .unwrap();
+    primary.service.route_dispatch(unfinished_want()).await?;
+    primary
+        .service
+        .repair_dispatch("example.com", "news")
+        .await?;
     let next = prepare_capture(&middle, TERMS, 12);
     middle.with_store(|s| s.archive_group(&[next]))?;
     ready(&b.service, 2).await?;

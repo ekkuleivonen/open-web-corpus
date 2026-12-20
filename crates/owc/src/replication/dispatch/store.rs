@@ -29,8 +29,42 @@ pub(super) fn decode(file: File) -> Result<Crawl> {
 #[derive(Default)]
 pub(in crate::replication) struct Store {
     locks: [Arc<Mutex<()>>; 32],
+    failed: std::sync::Mutex<std::collections::BTreeMap<iroh::EndpointId, tokio::time::Instant>>,
+    pub(in crate::replication) active:
+        std::sync::Mutex<std::collections::BTreeSet<(String, String)>>,
+    pub(super) unfinished: std::sync::Mutex<std::collections::BTreeSet<(String, String)>>,
     pub(super) changed: Notify,
     pub(super) dirty: std::sync::Mutex<std::collections::BTreeSet<(String, String)>>,
+}
+
+impl Store {
+    pub(super) fn failed(&self, id: iroh::EndpointId) {
+        let mut failed = self.failed.lock().unwrap();
+        let now = tokio::time::Instant::now();
+        failed.retain(|_, until| *until > now);
+        failed.insert(id, now + std::time::Duration::from_secs(15));
+    }
+
+    pub(super) fn retry_later(&self, id: iroh::EndpointId) -> bool {
+        self.failed
+            .lock()
+            .unwrap()
+            .get(&id)
+            .is_some_and(|until| *until > tokio::time::Instant::now())
+    }
+
+    pub(super) fn connected(&self, id: iroh::EndpointId) {
+        self.failed.lock().unwrap().remove(&id);
+    }
+
+    pub(super) fn track(&self, site: String, name: String, open: bool) {
+        let mut keys = self.unfinished.lock().unwrap();
+        if open {
+            keys.insert((site, name));
+        } else {
+            keys.remove(&(site, name));
+        }
+    }
 }
 
 fn key(site: &str, name: &str) -> Hash {
@@ -195,6 +229,8 @@ impl Replication {
             anyhow::Ok(())
         })
         .await??;
+        self.dispatch
+            .track(site, state.want.name.clone(), state.end.is_none());
         Ok(())
     }
 

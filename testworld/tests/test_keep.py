@@ -21,6 +21,8 @@ class RankedWorld(WorldTest):
         ids = {}
         for peer in self.world.peers:
             container = self.world.container(peer)
+            run('docker', 'exec', '-i', container, 'tee', f'{self.root}/contribution.json',
+                input=json.dumps({'cpu_millicores': 1000, 'memory_bytes': 2 << 30}))
             ids[peer] = json.loads(run('docker', 'exec', container, 'cat', f'{self.root}/network.json'))['peer']
         return ids
 
@@ -53,18 +55,27 @@ class FollowingAnArchive(RankedWorld):
             self.assertLess(time.monotonic(), deadline, neighbours)
             time.sleep(0.2)
 
-    def test_the_next_dispatcher_collects_after_the_writer_stops_in_an_open_file(self):
+    def test_the_next_dispatcher_collects_after_a_stop_with_an_open_archive(self):
         ids, pieces = self.predict(['big.test'], age=20, stay_up=24)
         peers = {id: peer for peer, id in ids.items()}
-        dispatcher, *holders = [peers[id] for id in pieces['big.test']]
-        asker, _ = self.askers(ids, [dispatcher, *holders])
-        board = json.loads(self.world.owc(asker, 'board', '--json'))['board']
+        first = self.world.peers[0]
+        board = json.loads(self.world.owc(first, 'board', '--json'))['board']
+        dispatch = self.ranking(first, board, ['big.test'], 'dispatch')['big.test']
+        dispatcher = peers[dispatch[0]]
+        holders = [peers[id] for id in pieces['big.test'] if peers[id] != dispatcher]
+        asker = next(p for p in ids if p not in holders and p != dispatcher)
         after = self.ranking(asker, [row for row in board if row['peerId'] != ids[dispatcher]], ['big.test'])
         query = "SELECT count(*), count(DISTINCT capture_id) FROM captures WHERE site='big.test'"
         with ThreadPoolExecutor(1) as pool:
             crawl = pool.submit(self.world.run_owc, asker, ['crawl', 'http://big.test/*', '--limit', '40'])
             deadline = time.monotonic() + 150
-            while len(self.world.requests()) < 3 or not all(
+            def checkpoint():
+                return int(run('docker', 'exec', self.world.container(peers[dispatch[1]]), 'python3', '-c', '''
+import json, pathlib, sys
+print(max((json.loads(p.read_text())['checkpoint']['matched'] for p in pathlib.Path(sys.argv[1]).glob('*.v1.json')), default=0))
+''', f'{self.root}/dispatch'))
+
+            while checkpoint() < 3 or not all(
                     any('open-' in f for f in self.files(p)) for p in holders):
                 self.assertLess(time.monotonic(), deadline)
                 time.sleep(0.1)
@@ -94,7 +105,9 @@ class FollowingAnArchive(RankedWorld):
         ids, pieces = self.predict(['big.test', 'status.test', 'other.test'])
         peers = {id: peer for peer, id in ids.items()}
         holders = [peers[id] for id in pieces['big.test']]
-        second, third, returning = holders
+        dispatch = self.ranking(self.world.peers[0], self.board(ids), ['big.test'], 'dispatch')['big.test']
+        returning = next(p for p in holders[1:] if ids[p] != dispatch[0])
+        second, third = [p for p in holders if p != returning]
         asker, other = self.askers(ids, holders)
         query = "SELECT count(*) FROM captures WHERE site='big.test'"
         join = ("SELECT count(*) FROM captures c JOIN dom d USING(capture_id) "
@@ -301,7 +314,7 @@ class FourPeers(RankedWorld):
         self.wait_for_count(returning, query, 2)
         displaced = next(p for p in ids if p != writer)
         run('docker', 'exec', '-i', self.world.container(displaced), 'tee', f'{self.root}/contribution.json',
-            input=json.dumps({'disk_bytes': 1}))
+            input=json.dumps({'cpu_millicores': 1000, 'memory_bytes': 2 << 30, 'disk_bytes': 1}))
         self.assertEqual(settled(displaced, 2), before)
 
 
@@ -362,7 +375,7 @@ for file in pathlib.Path(sys.argv[1]).rglob('*.warc.gz'):
             self.assertEqual(self.world.captured(self.world.owc(first, 'crawl', url, '--limit', '1')), {url})
         names = {}
         self.check_sites(original, before, names)
-        dispatcher = peers[order[0]]
+        archiver = peers[order[0]]
 
         def arrivals():
             return [r for r in self.world.requests() if r['host'].split(':')[0].split('.')[-2:] == ['big', 'test']]
@@ -372,7 +385,7 @@ for file in pathlib.Path(sys.argv[1]).rglob('*.warc.gz'):
 
         started = time.time()
         with ThreadPoolExecutor(1) as pool:
-            crawl = pool.submit(self.world.run_owc, dispatcher, ['crawl', 'http://big.test/*', '--limit', '100'])
+            crawl = pool.submit(self.world.run_owc, archiver, ['crawl', 'http://big.test/*', '--limit', '45'])
             deadline = time.monotonic() + 30
             while len(arrivals()) < 2:
                 self.assertLess(time.monotonic(), deadline)
@@ -398,24 +411,17 @@ for file in pathlib.Path(sys.argv[1]).rglob('*.warc.gz'):
             self.check_sites(ids, after, names)
             self.assertFalse(crawl.done())
             limit = 16 << 20
-            changed = time.time()
-            run('docker', 'exec', '-i', self.world.container(dispatcher), 'tee', f'{self.root}/contribution.json',
-                input=json.dumps({'disk_bytes': limit}))
-            code, answer = crawl.result(timeout=30)
-            self.assertNotEqual(code, 0, answer)
-        count = len(arrivals())
-        remaining = self.board(ids, (ids[dispatcher], limit))
-        current = self.ranking(first, remaining, ['big.test'])['big.test']
-        self.assertEqual(current[0], order[1])
-        result = self.world.owc(peers[current[0]], 'crawl', 'http://big.test/*', '--limit', '3')
-        self.assertEqual(len(self.world.captured(result)), 3)
-        requests = arrivals()
-        times = [received(r) for r in requests]
-        self.assertLess(times[count] - changed, 30)
-        for group in [requests[:count], requests[count:]]:
-            for request, next_request in zip(group, group[1:]):
-                self.assertGreaterEqual(received(next_request) - received(request), max(1, request['duration_ms'] / 1000))
-        self.check_unreachable_holder(dispatcher, ids, first, after, remaining, names)
+            run('docker', 'exec', '-i', self.world.container(archiver), 'tee', f'{self.root}/contribution.json',
+                input=json.dumps({'cpu_millicores': 1000, 'memory_bytes': 2 << 30, 'disk_bytes': limit}))
+            remaining = self.board(ids, (ids[archiver], limit))
+            current = self.ranking(first, remaining, ['big.test'])['big.test']
+            self.assertEqual(current[0], order[1])
+            code, answer = crawl.result(timeout=100)
+            self.assertEqual(code, 0, answer)
+        self.assertEqual(len(arrivals()), 45)
+        for request, next_request in zip(arrivals(), arrivals()[1:]):
+            self.assertGreaterEqual(received(next_request) - received(request), max(1, request['duration_ms'] / 1000))
+        self.check_unreachable_holder(archiver, ids, first, after, remaining, names)
 
     def check_unreachable_holder(self, dispatcher, ids, first, after, remaining, names):
         peers = {id: peer for peer, id in ids.items()}
@@ -425,7 +431,7 @@ for file in pathlib.Path(sys.argv[1]).rglob('*.warc.gz'):
         replacement, = set(self.ranking(first, rest, [site])[site]) - set(after[site])
         self.world.cut([displaced], [peers[replacement]])
         run('docker', 'exec', '-i', self.world.container(displaced), 'tee', f'{self.root}/contribution.json',
-            input=json.dumps({'disk_bytes': 1}))
+            input=json.dumps({'cpu_millicores': 1000, 'memory_bytes': 2 << 30, 'disk_bytes': 1}))
         deadline = time.monotonic() + 30
         while True:
             entries = json.loads(self.world.owc(displaced, 'logs', '--json', '--limit', '100'))['entries']

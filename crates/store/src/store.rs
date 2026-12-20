@@ -492,9 +492,13 @@ impl Store {
                 .part_dir(&Part::whole_site(site))
                 .with_file_name("captures-only");
             let dir = marker.parent().unwrap();
-            make_dirs(dir)?;
-            File::create(marker.as_path())?.sync_all()?;
-            sync_dir(dir)?;
+            let result = (|| {
+                make_dirs(dir)?;
+                File::create(marker.as_path())?.sync_all()?;
+                sync_dir(dir)
+            })();
+            self.broken |= result.is_err();
+            result?;
             self.archive_sites.insert(site.to_owned());
         }
         Ok(())

@@ -1,6 +1,6 @@
 # Your first query
 
-Start a network on Linux or macOS, collect a few pages and query them. If someone has already invited you, see [how to join](running-a-peer.md#invite-another-person). **Members share captures automatically.** The [dispatcher](glossary.md) writes each site’s archive and the other holders follow it. You can [ask from any peer](running-a-peer.md#ask-from-any-peer). [Check what you’ll share](running-a-peer.md#invite-another-computer) first.
+Start a network on Linux or macOS, collect a few pages and query them. If someone has already invited you, see [how to join](running-a-peer.md#invite-another-person). **Members share captures automatically.** The [dispatcher](glossary.md) hands out addresses and fetchers send captures to the site’s archive holders. You can [ask from any peer](running-a-peer.md#ask-from-any-peer). [Check what you’ll share](running-a-peer.md#invite-another-computer) first.
 
 ## Build owc
 

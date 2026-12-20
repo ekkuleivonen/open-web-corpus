@@ -711,8 +711,10 @@ class WorldTest(unittest.TestCase):
             time.sleep(0.2)
         return boards[0]
 
-    def ranking(self, first, board, sites):
-        lines = [f"peer {row['peerId']} {row['storageOffered']}" for row in board]
+    def ranking(self, first, board, sites, job='archive'):
+        lines = [f'job {job}']
+        lines += [f"offer {row['peerId']} {row['storageOffered'] or 0} {row.get('cpuMillicores') or 0} {row.get('memoryBytes') or 0}"
+                  for row in board]
         lines += [f'key {site}' for site in sites]
         result = run('docker', 'exec', '-i', self.world.container(first), '/target/debug/owc-ranking',
                      input='\n'.join(lines) + '\ntake 3\n')

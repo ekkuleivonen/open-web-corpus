@@ -29,17 +29,16 @@ pub(super) const TRANSFER: Duration = Duration::from_secs(3600);
 #[derive(Serialize, Deserialize)]
 pub(super) enum FrontierRequest {
     Want(super::dispatcher::Want),
-    Borrow(Box<owc_crawl::work::Job>, i64),
+    Borrow(Box<owc_crawl::work::Job>, i64, bool),
     Offer(String),
     ArchiveOffer(String),
-    Handback(String),
 }
 
 #[derive(Serialize, Deserialize)]
 pub(super) enum Session {
     #[serde(skip)]
     Feed,
-    Follow(String, super::Hash, Option<owc_store::ArchiveFile>, bool),
+    Follow(String, super::Hash, Option<owc_store::ArchiveFile>),
     Requests,
     Progress(owc_store::SavedWant, Option<i64>),
     SqlV2(super::sql::Job),
@@ -49,10 +48,7 @@ pub(super) enum Session {
 pub(super) enum Request {
     Dispatch(Box<super::dispatch::Message>),
     Frontier(Box<FrontierRequest>),
-    FindWant(String, String),
-    Resume(String, Option<(String, i64)>),
     CanAnswer(Vec<String>),
-    CanDispatch(String),
     AdmitGossip,
     ConfirmGossip([u8; 16], [u8; 32]),
     BoardDigest(Option<u64>),
@@ -66,7 +62,6 @@ pub(super) enum Request {
 pub(super) enum Reply {
     DispatchHead(u64, super::Hash),
     Saved,
-    Want(owc_store::SavedWant, Option<owc_store::EndNote>),
     Available(Vec<String>),
     Answering(super::sql::Progress),
     GossipApproval([u8; 16]),
@@ -248,24 +243,10 @@ async fn start(
 }
 
 impl Request {
-    fn reply_timeout(&self) -> Duration {
-        if matches!(self,Self::Dispatch(msg) if matches!(**msg,super::dispatch::Message::Start(_)))
-        {
-            HANDSHAKE * 5
-        } else {
-            HANDSHAKE
-        }
-    }
-
     fn work(&self) -> bool {
         matches!(
             self,
-            Self::Frontier(_)
-                | Self::Dispatch(_)
-                | Self::FindWant(..)
-                | Self::Resume(..)
-                | Self::CanDispatch(_)
-                | Self::CanAnswer(_)
+            Self::Frontier(_) | Self::Dispatch(_) | Self::CanAnswer(_)
         )
     }
 
@@ -377,9 +358,6 @@ impl Replication {
             || matches!(
                 request,
                 Request::Dispatch(_)
-                    | Request::FindWant(..)
-                    | Request::Resume(..)
-                    | Request::CanDispatch(_)
                     | Request::CanAnswer(_)
                     | Request::AdmitGossip
                     | Request::ConfirmGossip(..)
@@ -408,7 +386,7 @@ impl Replication {
             Ok::<_, anyhow::Error>(rx)
         })
         .await??;
-        let bytes = timeout(request.reply_timeout(), read_reply(&mut rx, remaining)).await??;
+        let bytes = timeout(HANDSHAKE, read_reply(&mut rx, remaining)).await??;
         #[cfg(test)]
         if matches!(request, Request::Recommend) {
             &self.lookups
@@ -441,7 +419,7 @@ impl Replication {
             let opening = self.requests.opening(id).await;
             ensure!(!self.fleets.removed(id), "unavailable frontier peer");
             let deadline = Instant::now() + HANDSHAKE;
-            let conn = match self.requests.pool.get_or_connect(id).await {
+            let conn = match timeout_at(deadline, self.requests.pool.get_or_connect(id)).await? {
                 Err(
                     PoolConnectError::TooManyPendingConnections { .. }
                     | PoolConnectError::TooManyConnections { .. },
@@ -558,20 +536,17 @@ impl Replication {
                 Some(result) = active.next() => match result {
                     Some((FrontierRequest::ArchiveOffer(site),tx)) if following.len()<routes::MAX_ROOTS => {
                         if self.keep.archive_holders(&site).contains(&self.endpoint.id()) && self.select_archive(&site).is_ok() {
-                            following.push(self.offer(conn.clone(),tx,site,false));
+                            following.push(self.offer(conn.clone(),tx,site));
                         }
                     }
                     Some((FrontierRequest::Offer(site), tx)) if following.len() < routes::MAX_ROOTS => {
-                        following.push(self.offer(conn.clone(), tx, site, false));
-                    }
-                    Some((FrontierRequest::Handback(site), tx)) if following.len() < routes::MAX_ROOTS => {
-                        following.push(self.offer(conn.clone(), tx, site, true));
+                        following.push(self.offer(conn.clone(), tx, site));
                     }
                     Some((FrontierRequest::Want(want), tx)) if wants.len() < routes::CONTACTS => {
                         wants.push(self.serve_want(tx, want));
                     }
-                    Some((FrontierRequest::Borrow(job,lent), tx)) if loans.len() < routes::CONTACTS => {
-                        loans.push(self.borrow(conn.clone(), tx, *job,lent,Instant::now()));
+                    Some((FrontierRequest::Borrow(job,lent,keep), tx)) if loans.len() < routes::CONTACTS => {
+                        loans.push(self.borrow(conn.clone(), tx, *job,lent,Instant::now(),keep));
                     }
                     Some((_,mut tx)) => { let _ = tx.reset(1u8.into()); }
                     None => (),
@@ -668,7 +643,7 @@ impl Replication {
             self.reached_gate.notify_one();
             drop(self.reply_gate.lock().await);
         }
-        let reply = timeout(request.reply_timeout(), self.reply(peer, request)).await??;
+        let reply = timeout(HANDSHAKE, self.reply(peer, request)).await??;
         #[cfg(test)]
         let reply = self.before_reply(conn, reply).await;
         Ok(reply)
@@ -678,22 +653,7 @@ impl Replication {
         Ok(match request {
             Request::Dispatch(msg) => self.receive_dispatch(*msg).await?,
             Request::Frontier(_) => Reply::Refused,
-            Request::Resume(site, missing) => {
-                if self.accept_site(peer, &site, missing).await? {
-                    Reply::Ready
-                } else {
-                    Reply::Refused
-                }
-            }
-            Request::FindWant(site, name) => self.read_want(site, name).await?,
             Request::BoardDigest(known) => self.board_digest(peer, known)?,
-            Request::CanDispatch(site) => {
-                if self.keep.holders(&site).contains(&self.endpoint.id()) && self.can_dispatch()? {
-                    Reply::Ready
-                } else {
-                    Reply::Refused
-                }
-            }
             Request::CanAnswer(sites) => self.can_answer(sites),
             Request::PeerReports(entries) => self.report_reply(peer, entries)?,
             Request::CheckFleetUpdates(entries) => {
@@ -760,9 +720,8 @@ impl Replication {
         ensure!(!self.fleets.removed(conn.remote_id()), "removed peer ID");
         match request {
             Session::Feed => self.accept_feed(conn, tx, rx).await,
-            Session::Follow(site, known, prefix, handback) => {
-                self.serve_follow(conn, tx, site, known, prefix, handback)
-                    .await
+            Session::Follow(site, known, prefix) => {
+                self.serve_follow(conn, tx, site, known, prefix).await
             }
             Session::Progress(want, end) => self.serve_progress(tx, want, end).await,
             Session::Requests => self.serve_requests(conn, tx).await,

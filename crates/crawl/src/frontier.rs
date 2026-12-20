@@ -1,17 +1,9 @@
 use crate::{CEILING, CrawlRequest, work::ResultPage};
 use anyhow::{Result, ensure};
 use owc_parse::normal_form;
-use owc_store::{PartFiles, PartSnapshot, SavedWant};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::sync::{Arc, Mutex};
 use url::Url;
-
-pub struct Resumed {
-    pub saved: SavedWant,
-    pub request: CrawlRequest,
-    pub want: Want,
-    pub links: Vec<Handoff>,
-}
 
 struct Candidate {
     linked: Url,
@@ -34,6 +26,8 @@ pub struct Want {
 }
 
 pub struct Handoff {
+    pub jump: bool,
+    pub keep: bool,
     pub linked: Url,
     pub follows: Option<[u8; 32]>,
 }
@@ -51,7 +45,7 @@ impl Frontier {
         let db = Connection::open("")?;
         db.execute_batch("PRAGMA cache_size=-2048;
             CREATE TABLE pages(address TEXT PRIMARY KEY, linked TEXT NOT NULL, follows BLOB, result BLOB);
-            CREATE TABLE interests(want INTEGER, address TEXT, keep INTEGER, done INTEGER DEFAULT 0, UNIQUE(want,address));
+            CREATE TABLE interests(want INTEGER, address TEXT, keep INTEGER, jump INTEGER DEFAULT 0, done INTEGER DEFAULT 0, UNIQUE(want,address));
             CREATE INDEX ready ON interests(want,done);
             CREATE INDEX wanted ON interests(address);")?;
         Ok(Arc::new(Self {
@@ -82,7 +76,7 @@ impl Frontier {
         let keep = request.pattern.matches(&normal_form(&start));
         ensure!(is_start || keep, "handed link outside the pattern");
         let tx = db.transaction()?;
-        add(&tx, id, &start, None, keep)?;
+        add(&tx, id, &start, None, keep, false)?;
         tx.commit()?;
         Ok(Want {
             frontier: self.clone(),
@@ -100,6 +94,7 @@ fn add(
     linked: &Url,
     follows: Option<[u8; 32]>,
     keep: bool,
+    jump: bool,
 ) -> Result<bool> {
     let url = normal_form(linked);
     db.execute(
@@ -107,8 +102,8 @@ fn add(
         params![url.as_str(), linked.as_str(), follows],
     )?;
     Ok(db.execute(
-        "INSERT OR IGNORE INTO interests(want,address,keep) VALUES (?,?,?)",
-        params![id, url.as_str(), keep],
+        "INSERT OR IGNORE INTO interests(want,address,keep,jump) VALUES (?,?,?,?)",
+        params![id, url.as_str(), keep, jump],
     )? == 1)
 }
 
@@ -247,13 +242,18 @@ impl Want {
                 return Ok(());
             }
             if owc_fetcher::site(&address) == site {
-                ensure!(add(tx, self.id, &linked, follows, keep)?);
+                ensure!(add(tx, self.id, &linked, follows, keep, jump)?);
             } else {
                 tx.execute(
                     "INSERT INTO interests(want,address,keep,done) VALUES (?,?,1,1)",
                     params![self.id, address.as_str()],
                 )?;
-                handoffs.push(Handoff { linked, follows });
+                handoffs.push(Handoff {
+                    jump,
+                    linked,
+                    follows,
+                    keep,
+                });
             }
             self.left -= u64::from(keep);
             Ok(())
@@ -274,146 +274,75 @@ impl Want {
     }
 }
 
-impl Frontier {
-    pub fn rebuild(
-        self: &Arc<Self>,
-        wants: Vec<SavedWant>,
-        snapshot: Option<PartSnapshot>,
-        tables: &PartFiles,
-    ) -> Result<Vec<Resumed>> {
-        let mut work = Vec::new();
-        for saved in wants {
-            let request = CrawlRequest {
-                name: Some(saved.name.clone()),
-                from: Some(saved.from.parse()?),
-                pattern: crate::Pattern::parse(&saved.pattern)?,
-                limit: saved.limit,
-            };
-            let want = self.register(&request, true)?;
-            work.push(Resumed {
-                saved,
-                request,
-                want,
-                links: Vec::new(),
+impl Want {
+    pub fn pending(&self) -> Result<Vec<Handoff>> {
+        let db = self.frontier.db.lock().unwrap();
+        let mut select = db.prepare("SELECT linked,follows,keep,jump FROM interests JOIN pages USING(address) WHERE want=? AND done IS NOT 1 ORDER BY interests.rowid")?;
+        let mut rows = select.query([self.id])?;
+        let mut pending = Vec::new();
+        while let Some(row) = rows.next()? {
+            pending.push(Handoff {
+                jump: row.get(3)?,
+                linked: row.get::<_, String>(0)?.parse()?,
+                follows: row.get(1)?,
+                keep: row.get(2)?,
             });
         }
-        let Some(snapshot) = snapshot.filter(|_| !work.is_empty()) else {
-            return Ok(work);
-        };
-        let mut db = self.db.lock().unwrap();
+        Ok(pending)
+    }
+
+    pub fn restore<'a>(
+        &mut self,
+        request: &CrawlRequest,
+        visited: impl Iterator<Item = &'a String>,
+        matched: u64,
+        pending: impl Iterator<Item = Handoff>,
+    ) -> Result<Vec<Handoff>> {
+        let mut db = self.frontier.db.lock().unwrap();
         let tx = db.transaction()?;
-        tx.execute_batch(
-            "CREATE TEMP TABLE kept(capture TEXT,want INTEGER,PRIMARY KEY(capture,want));
-            CREATE TEMP TABLE meta(capture TEXT,node INTEGER,PRIMARY KEY(capture,node));
-            CREATE TEMP TABLE candidates(want INTEGER, address TEXT, source BLOB);
-            CREATE INDEX next ON candidates(want);",
-        )?;
-        let mut fallback = std::collections::BTreeSet::new();
-        snapshot.each_record(|row| {
-            let record = &row.record;
-            let address = Url::parse(&record.url).map_err(std::io::Error::other)?;
-            for Resumed {
-                saved,
-                request,
-                want,
-                ..
-            } in &mut work
-            {
-                if record.observed_at < saved.began || !request.pattern.matches(&address) {
-                    continue;
-                }
-                let id = want.id;
-                let start = normal_form(request.from.as_ref().unwrap()) == address;
-                if start && want.front.take().is_some() && record.flag.is_some() {
-                    fallback.insert(id);
-                }
-                let added = tx
-                    .execute(
-                        "INSERT OR IGNORE INTO interests(want,address,keep,done) VALUES (?,?,1,1)",
-                        params![id, record.url],
-                    )
-                    .map_err(std::io::Error::other)?;
-                if added == 1 {
-                    if want.left == 0 {
-                        want.capped = true;
-                    }
-                    want.left = want.left.saturating_sub(1);
-                } else if start {
-                    tx.execute(
-                        "UPDATE interests SET done=1 WHERE want=? AND address=?",
-                        params![id, record.url],
-                    )
-                    .map_err(std::io::Error::other)?;
-                }
-                tx.execute(
-                    "INSERT INTO kept VALUES(?,?)",
-                    params![owc_store::hex(&row.capture_id), id],
-                )
-                .map_err(std::io::Error::other)?;
-                for jump in crate::crawl::jumps(record, &address) {
-                    tx.execute(
-                        "INSERT INTO candidates VALUES(?,?,?)",
-                        params![id, jump.as_str(), row.capture_id],
-                    )
-                    .map_err(std::io::Error::other)?;
-                }
-            }
-            Ok(())
-        })?;
-        {
-            let mut meta = tx.prepare("INSERT OR IGNORE INTO meta VALUES(?,?)")?;
-            tables.each_meta(|capture, node| {
-                meta.execute(params![capture, node])
-                    .map_err(std::io::Error::other)?;
-                Ok(())
-            })?;
-            let mut insert = tx.prepare(
-                "INSERT INTO candidates(want,address,source)
-                 SELECT want,?,unhex(meta.capture) FROM kept
-                 LEFT JOIN meta ON meta.capture=kept.capture AND meta.node=? WHERE kept.capture=?",
+        tx.execute("DELETE FROM interests WHERE want=?", [self.id])?;
+        self.left = request
+            .limit
+            .checked_sub(matched)
+            .ok_or_else(|| anyhow::anyhow!("invalid checkpoint count"))?;
+        for address in visited {
+            self.front = None;
+            tx.execute(
+                "INSERT INTO interests(want,address,keep,done) VALUES (?,?,0,1)",
+                params![self.id, address],
             )?;
-            tables.each_link(|capture, node, target| {
-                insert
-                    .execute(params![target, node, capture])
-                    .map_err(std::io::Error::other)?;
-                Ok(())
-            })?;
         }
-        for Resumed {
-            request,
-            want,
-            links,
-            ..
-        } in &mut work
-        {
-            let id = want.id;
-            if want.capped {
-                tx.execute("UPDATE interests SET done=1 WHERE want=? AND done=0", [id])?;
-                continue;
+        let start = request
+            .from
+            .clone()
+            .unwrap_or_else(|| request.pattern.start());
+        let mut links = Vec::new();
+        for link in pending {
+            ensure!(request.pattern.matches(&normal_form(&link.linked)) == link.keep);
+            if link.keep {
+                ensure!(self.left > 0);
+                self.left -= 1;
             }
-            let front = request.from.clone().filter(|_| fallback.contains(&id));
-            *links = want.discover(&tx, request, front, |consider| {
-                let mut next = tx.prepare(
-                    "SELECT address,source FROM candidates WHERE want=?
-                    ORDER BY source IS NOT NULL,rowid",
+            if owc_fetcher::site(&link.linked) == owc_fetcher::site(&start) {
+                ensure!(add(
+                    &tx,
+                    self.id,
+                    &link.linked,
+                    link.follows,
+                    link.keep,
+                    link.jump
+                )?);
+            } else {
+                ensure!(link.keep);
+                tx.execute(
+                    "INSERT INTO interests(want,address,keep,done) VALUES (?,?,1,1)",
+                    params![self.id, normal_form(&link.linked).as_str()],
                 )?;
-                let mut rows = next.query([id])?;
-                while let Some(row) = rows.next()? {
-                    let follows: Option<[u8; 32]> = row.get(1)?;
-                    consider(Candidate {
-                        linked: row.get::<_, String>(0)?.parse()?,
-                        jump: follows.is_some(),
-                        follows,
-                        front: false,
-                    })?;
-                }
-                Ok(())
-            })?;
+                links.push(link);
+            }
         }
-        tx.execute_batch("DROP TABLE kept; DROP TABLE meta; DROP TABLE candidates;")?;
         tx.commit()?;
-        drop(db);
-        Ok(work)
+        Ok(links)
     }
 }
 
