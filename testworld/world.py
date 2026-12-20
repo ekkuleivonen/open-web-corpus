@@ -720,8 +720,8 @@ class WorldTest(unittest.TestCase):
                      input='\n'.join(lines) + '\ntake 3\n')
         return {site: group for site, *group in (line.split() for line in result.splitlines()[1:])}
 
-    def wait_for_count(self, peer, query, expected):
-        deadline = time.monotonic() + 5
+    def wait_for_count(self, peer, query, expected, timeout=5):
+        deadline = time.monotonic() + timeout
         while True:
             try:
                 answer = self.world.owc(peer, "sql", query)

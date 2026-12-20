@@ -242,7 +242,7 @@ async fn wide_question_skips_a_missing_site_then_ranks_again_after_a_peer_stops(
         post_to(&peer, &reader)?;
         peers.insert(peer.id(), (peer, store));
     }
-    let order = reader.service.keep.holders(SITE);
+    let order = reader.service.keep.index_holders(SITE);
     for id in &order[1..3] {
         let (peer, store) = &peers[id];
         add_capture(store, 1)?;
@@ -556,7 +556,7 @@ async fn holders(net: &Network, lookup: &MemoryLookup) -> [Peer; 3] {
     for peer in &peers {
         peer.service.keep.refresh(offers(&board));
     }
-    let order = peers[0].service.keep.holders(SITE);
+    let order = peers[0].service.keep.index_holders(SITE);
     peers.sort_by_key(|p| order.iter().position(|id| *id == p.id()).unwrap());
     peers
 }

@@ -134,7 +134,7 @@ impl World {
                 })
                 .await?;
                 assert!(store.with_store(|s| s.archive_sites().contains(site)));
-            } else {
+            } else if !self.keep().index_holders(site).contains(&p.id()) {
                 assert!(!store.with_store(|s| s.has_site(site)));
                 assert!(!p.dir.path().join("archive").exists());
             }
@@ -145,7 +145,7 @@ impl World {
 }
 
 #[tokio::test]
-async fn only_archive_holders_receive_captures_and_the_first_free_fetcher_signs() -> Result<()> {
+async fn archive_holders_receive_captures_and_the_first_free_fetcher_signs() -> Result<()> {
     let world = World::new().await?;
     let site = "other.test";
     let ranks = world.keep().dispatch_holders(site);

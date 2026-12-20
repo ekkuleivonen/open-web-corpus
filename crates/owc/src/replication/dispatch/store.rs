@@ -201,7 +201,7 @@ impl Replication {
         } = staged;
         let former = (state.author != self.endpoint.id() && !ranks.contains(&state.author))
             .then_some(state.author);
-        let view = self.keep.dispatch_view();
+        let view = self.keep.board_view();
         let ranks = ranks.to_vec();
         let crawl = key(&site, &state.want.name);
         let target = site.clone();

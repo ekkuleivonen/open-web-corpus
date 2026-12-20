@@ -27,7 +27,15 @@ impl Replication {
     }
 
     pub(in crate::replication) fn post_for_test(&self) {
-        self.publish(now(), Contribution::default(), Usage::default());
+        self.publish(
+            now(),
+            Contribution {
+                cpu_millicores: Some(1000),
+                memory_bytes: Some(2 << 30),
+                ..Default::default()
+            },
+            Usage::default(),
+        );
     }
 }
 

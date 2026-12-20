@@ -119,13 +119,21 @@ async fn a_version_change_preserves_holders_for_wants_links_and_queries() -> Res
         assert!(second.with_store(|s| s.has_site(site)));
         assert!(!first.with_store(|s| s.has_site(site)));
         ends::wait_for(&third, |s| s.has_site(site)).await?;
-        ready(&b.service, 1).await?;
+        let indexes = d.service.keep.index_holders(site);
+        for peer in [b, c, d] {
+            if indexes.contains(&peer.id()) {
+                ready(&peer.service, 1).await?;
+            }
+        }
         for sql in [
             "SELECT count(*) FROM captures WHERE site='other.test'",
             "SELECT count(*) FROM captures",
         ] {
             let run = start(d, sql).await?;
-            assert!(run.workers().contains(&b.id()));
+            if sql.contains("WHERE") {
+                let holder = indexes.iter().find(|&&id| id != a.id()).unwrap();
+                assert!(run.status.to_string().contains(&holder.to_string()));
+            }
             assert_eq!(collect(run).await?.0, [vec![Value::Integer(1)]]);
         }
         assert!(
@@ -151,7 +159,10 @@ async fn a_version_change_preserves_holders_for_wants_links_and_queries() -> Res
         b.service.keep.reconnected();
         ends::wait_for(&first, |s| s.captures(&part).is_ok_and(|p| p.len() == 2)).await?;
         assert_eq!(d.service.keep.holders(site), ranks);
-        assert!(!outside.with_store(|s| s.has_site(site)));
+        assert_eq!(
+            outside.with_store(|s| s.has_site(site)),
+            indexes.contains(&d.id())
+        );
         assert_eq!(server.log().await.len(), 3);
         Ok(())
     };

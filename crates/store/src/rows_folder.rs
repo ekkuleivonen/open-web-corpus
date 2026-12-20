@@ -549,6 +549,7 @@ impl Builder {
                 Ok(made) => {
                     if made {
                         self.readers.published();
+                        (self.policy.published)(&part.site);
                     }
                     worked |= made;
                 }

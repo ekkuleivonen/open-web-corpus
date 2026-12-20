@@ -4,6 +4,7 @@ use super::*;
 mod archive;
 mod dispatch;
 mod ends;
+mod index;
 mod pace;
 mod resume;
 mod versions;

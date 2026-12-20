@@ -263,14 +263,21 @@ impl Replication {
                     Frame::Site(site, file, hash, archive) => {
                         async {
                             if archive {
-                                ensure!(downstream(
-                                    &self.keep.archive_holders(&site),
+                                ensure!(self.keep.view.borrow().sends(
+                                    &site,
                                     id,
                                     self.endpoint.id()
                                 ));
                                 self.select_archive(&site)?;
                             } else {
-                                ensure!(!self.keep.pure(&site));
+                                ensure!(
+                                    !self.keep.pure(&site)
+                                        && downstream(
+                                            &self.keep.archive_holders(&site),
+                                            id,
+                                            self.endpoint.id()
+                                        )
+                                );
                             }
                             self.attach_site(id, site.clone(), file, Some(hash)).await
                         }
@@ -383,7 +390,7 @@ impl Replication {
     }
 
     fn sends_to(&self, id: EndpointId, site: &str) -> bool {
-        downstream(&self.keep.chain(site), self.endpoint.id(), id)
+        self.keep.view.borrow().sends(site, self.endpoint.id(), id)
             && !self.fleets.removed(id)
             && self.settings.read().is_ok()
     }
@@ -536,6 +543,9 @@ impl Replication {
                 Reply::Ready(open) => prefix = open,
                 Reply::Saved(saved) if saved == file && sealed => {
                     self.saved(site, id, file).await?;
+                    if sealed && !self.keep.chain(site).contains(&self.endpoint.id()) {
+                        self.keep.forwarded(site, id, &[file]);
+                    }
                     return Ok(true);
                 }
                 Reply::Saved(saved) if saved.id == file.id && !sealed => {
@@ -575,6 +585,9 @@ impl Replication {
             if offset == file.end {
                 ensure!(matches!(reply, Reply::Saved(saved) if saved == file));
                 self.saved(site, id, file).await?;
+                if sealed && !self.keep.chain(site).contains(&self.endpoint.id()) {
+                    self.keep.forwarded(site, id, &[file]);
+                }
                 return Ok(true);
             }
             ensure!(matches!(reply, Reply::More));
@@ -608,8 +621,7 @@ struct Partial {
 
 impl Replication {
     fn receives_from(&self, id: EndpointId, site: &str) -> bool {
-        let ranks = self.keep.chain(site);
-        downstream(&ranks, id, self.endpoint.id())
+        self.keep.view.borrow().sends(site, id, self.endpoint.id())
             && self.fleets.fleet_id(id).is_some()
             && !self.fleets.removed(id)
     }
@@ -621,7 +633,13 @@ impl Replication {
             writer.with_store(|s| {
                 let open = s.open_archive(&site);
                 if open.is_none_or(|f| f.id != file)
-                    && let Some(seal) = s.sealed_archives(&site)?.into_iter().find(|f| f.id == file)
+                    && let Some(seal) = (if s.transient(&site) {
+                        s.known_inputs(&site)?
+                    } else {
+                        s.sealed_archives(&site)?
+                    })
+                    .into_iter()
+                    .find(|f| f.id == file)
                 {
                     return Ok(Reply::Saved(seal));
                 }
@@ -645,9 +663,7 @@ impl Replication {
             drop(
                 timeout(
                     HANDSHAKE,
-                    view.wait_for(|board| {
-                        downstream(&holders(board, &site), id, self.endpoint.id())
-                    }),
+                    view.wait_for(|board| board.sends(&site, id, self.endpoint.id())),
                 )
                 .await??,
             );
@@ -678,7 +694,8 @@ impl Replication {
         if previous.is_some_and(|f| Some(f.id) != file) {
             self.follow(&site, id, true).await?;
         }
-        if let Some(old) = recovered.or(previous)
+        if self.keep.chain(&site).contains(&self.endpoint.id())
+            && let Some(old) = recovered.or(previous)
             && Some(old.id) != file
             && (recovered.is_some()
                 || self.archive_writer()?.with_store(|s| {
@@ -707,8 +724,7 @@ impl Replication {
             let own = self.endpoint.id();
             blocking(move || {
                 let board = view.borrow();
-                let ranks = holders(&board, &name);
-                ensure!(downstream(&ranks, id, own));
+                ensure!(board.sends(&name, id, own));
                 writer.with_store(|s| {
                     if s.open_archive(&name) == previous {
                         s.seal_site(&name)?;
@@ -722,6 +738,7 @@ impl Replication {
         if hash.is_some_and(|h| h != known)
             && previous.is_none_or(|f| Some(f.id) != file)
             && !self.follow(&site, id, false).await?
+            && self.keep.chain(&site).contains(&self.endpoint.id())
         {
             let _ = self.keep.offer_sealed(self, id, &site).await;
         }
@@ -784,8 +801,9 @@ impl Replication {
             (part.start, part.space, Some(part.temp))
         } else {
             let length = file.end - offset;
-            let needed =
-                length * if end < file.end { 2 } else { 1 } + owc_store::fingerprint::INPUT_BYTES;
+            let indexing = !self.keep.chain(site).contains(&self.endpoint.id());
+            let needed = length * (1 + u64::from(end < file.end) + u64::from(indexing))
+                + owc_store::fingerprint::INPUT_BYTES;
             ensure!(self.admits(needed));
             let space = self.reserve(needed)?;
             if end < file.end {
@@ -828,22 +846,23 @@ impl Replication {
         blocking(move || {
             let _permit = permit;
             let board = view.borrow();
-            let ranks = holders(&board, &name);
-            ensure!(downstream(&ranks, id, own));
-            writer.with_store(|s| {
+            ensure!(board.sends(&name, id, own));
+            ensure!(board.archives.contains(&name) || holders(&board, &name).contains(&own));
+            let inputs = writer.with_store(|s| {
+                let mut inputs = 0;
                 if !bytes.is_empty() {
                     if board.archives.contains(&name) {
-                        s.require_captures(&name)?;
+                        s.select_storage(&name, holders(&board, &name).contains(&own))?;
                     }
-                    s.follow(&name, file, offset, &bytes)?;
+                    inputs = s.follow(&name, file, offset, &bytes)?;
                 }
                 ensure!(s.open_archive(&name) == Some(file) && s.following(&name));
                 if sealed {
                     s.seal_followed(&name, file)?;
                 }
-                Ok::<_, anyhow::Error>(())
+                Ok::<_, anyhow::Error>(inputs)
             })?;
-            space.commit(length);
+            space.commit(length + inputs);
             announcements.committed(&name, !sealed);
             Ok::<_, anyhow::Error>(())
         })

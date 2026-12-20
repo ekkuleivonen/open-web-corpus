@@ -371,7 +371,7 @@ impl Replication {
             ensure!(old.is_none_or(|old| state.supersedes(&old, &ranks)));
             state = self.store_dispatch(state, guard, &ranks, &[]).await?;
         } else {
-            self.keep.dispatch_view().borrow().hand_over(
+            self.keep.board_view().borrow().hand_over(
                 site,
                 store::key(site, name),
                 &ranks,
