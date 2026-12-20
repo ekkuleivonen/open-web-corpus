@@ -140,6 +140,7 @@ async fn a_version_change_preserves_holders_for_wants_links_and_queries() -> Res
             d.service
                 .want_status("other.test/news")
                 .await?
+                .text
                 .contains("1 capture")
         );
         request.from = Some(server.url("status.test/redirect/other-site"));

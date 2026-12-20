@@ -1,4 +1,5 @@
 mod connection;
+mod crawls;
 #[cfg(target_os = "macos")]
 mod menu_bar;
 mod owc_command;
@@ -315,10 +316,11 @@ const MENU_EVENT: &str = "menu";
 const NEW_CRAWL: &str = "new-crawl";
 const REFRESH: &str = "refresh";
 
-const GO_ITEMS: [(&str, &str, &str); 5] = [
+const GO_ITEMS: [(&str, &str, &str); 6] = [
     ("go-network", "Network", "CmdOrCtrl+6"),
     ("go-explore", "Explore", "CmdOrCtrl+5"),
     ("go-query", "Query", "CmdOrCtrl+1"),
+    ("go-crawls", "Crawls", "CmdOrCtrl+2"),
     ("go-peer", "My fleet", "CmdOrCtrl+3"),
     ("go-logs", "Logs", "CmdOrCtrl+4"),
 ];
@@ -457,6 +459,9 @@ pub fn run() {
             connection::select_connection,
             connection::confirm_connection,
             crawl,
+            crawls::list_crawls,
+            crawls::want_status,
+            crawls::watch_crawl,
             logs,
             status,
             peer_reports,

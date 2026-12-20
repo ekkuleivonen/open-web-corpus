@@ -1,3 +1,4 @@
+mod bookmarks;
 mod capture;
 mod crawl;
 mod disk;
@@ -51,6 +52,7 @@ struct Segment {
 }
 
 pub(crate) struct Replication {
+    bookmarks: Arc<bookmarks::Bookmarks>,
     keep: keep::Keep,
     dispatch: dispatch::Store,
     dir: PathBuf,
@@ -115,7 +117,9 @@ impl Replication {
         endpoint: Endpoint,
         fleets: Arc<fleet::Fleets>,
     ) -> Result<Self> {
+        let (bookmarks, size) = bookmarks::Bookmarks::open(dir, fleets.own.binding.fleet_id)?;
         Ok(Self {
+            bookmarks,
             dir: dir.to_owned(),
             peer_reports: Mutex::default(),
             compare_board_now: Notify::new(),
@@ -151,7 +155,9 @@ impl Replication {
             unreachable: Mutex::default(),
             checked: Mutex::default(),
             live_bytes: Arc::new(Semaphore::new(LIVE_BYTES)),
-            used: Arc::new(AtomicU64::new(disk::stored(dir, network.network_id())?)),
+            used: Arc::new(AtomicU64::new(
+                size + disk::stored(dir, network.network_id())?,
+            )),
             uploaded: AtomicU64::default(),
             open: AtomicU64::default(),
             changed: Notify::new(),
@@ -191,7 +197,11 @@ impl Replication {
         }
     }
     pub async fn run(&self) {
-        tokio::join!(self.keep.run(self), self.run_dispatch());
+        tokio::join!(
+            self.keep.run(self),
+            self.run_dispatch(),
+            self.share_crawls()
+        );
     }
     pub fn resources(&self) -> (Option<u64>, Option<u64>) {
         let speed = self.uploaded.load(Ordering::Relaxed);

@@ -144,8 +144,20 @@ enum Command {
 
 #[derive(Subcommand)]
 enum CrawlCommand {
+    #[command(about = "List crawls started or watched by my fleet")]
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+    #[command(about = "Add a want to my fleet’s crawl list without fetching pages")]
+    Watch {
+        #[arg(value_name = "SITE/NAME")]
+        name: String,
+    },
     #[command(about = "Read a saved want without starting a crawl")]
     Status {
+        #[arg(long)]
+        json: bool,
         #[arg(value_name = "SITE/NAME")]
         name: String,
     },
@@ -453,15 +465,28 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
             Ok(Some(answer_table(&answer, started.elapsed(), status)))
         }
         Command::Crawl {
-            command: Some(CrawlCommand::Status { name }),
+            command: Some(command),
             ..
-        } => Client::connect(&peer_dir)
-            .await
-            .map_err(client_error)?
-            .want(name)
-            .await
-            .map(Some)
-            .map_err(client_error),
+        } => {
+            let client = Client::connect(&peer_dir).await.map_err(client_error)?;
+            match command {
+                CrawlCommand::Status { name, json } => {
+                    let status = client.want_status(name).await.map_err(client_error)?;
+                    Ok(Some(if json {
+                        serde_json::json!(status).to_string()
+                    } else {
+                        status.text
+                    }))
+                }
+                CrawlCommand::Watch { name } => {
+                    let status = client.watch_crawl(name).await.map_err(client_error)?;
+                    Ok(Some(format!("Watching {}/{}", status.site, status.name)))
+                }
+                CrawlCommand::List { json } => {
+                    reads::crawls(client, &peer_dir, json).await.map(Some)
+                }
+            }
+        }
         Command::Crawl {
             command: None,
             name,

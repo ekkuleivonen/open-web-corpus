@@ -7,6 +7,7 @@
     network: ["Network", icons.Globe, network, "Northern Atlas"],
     explore: ["Explore", icons.Compass, explore],
     query: ["Query", icons.SquareTerminal, query, "Read-only SQL over indexed data on this network"],
+    crawls: ["Crawls", icons.Workflow, crawls, "Active first, then newest"],
     fleet: ["My fleet", icons.Server, fleet, "Northern Atlas"],
     logs: ["Logs", icons.ScrollText, logs, "This computer · Northern Atlas · Newest first"],
   };
@@ -64,6 +65,8 @@
     ran = true,
     member = 1,
     log = 0,
+    crawl = 0,
+    interval = 24,
     metric = 0,
     region = "",
     dispose = () => {},
@@ -728,6 +731,104 @@
       </div>`;
   }
 
+  function crawls() {
+    const totalSaved = [3039, 11809, 11273, 10737, 10201, 9665, 9129, 8593, 8057];
+    const rows = sites
+      .map((s, i) =>
+        button(
+          "crawl:" + i,
+          `<span class="mono truncate">${s}/*</span><span><span class="bullet" style="background:${i === 0 ? "var(--blue)" : "var(--green)"}"></span> ${i === 0 ? "Still collecting" : i === 1 ? "Limit reached" : "Finished"}</span><span class="mono r">${num(totalSaved[i])}</span>`,
+          "col" + (i === crawl ? " picked" : ""),
+        ),
+      )
+      .join("");
+    box.innerHTML = `
+      <div class="group vertical">
+        <div class="scroll list expand">
+          <div class="col minor"><span>Pattern</span><span>Status</span><span class="r">Saved</span></div>
+          ${rows}
+        </div>
+        <div class="aside scroll">
+          <div class="split">Activity<span class="mono truncate">${sites[crawl]}</span></div>
+          <div class="note">Indexed captures by fetch time</div>
+          <div id="charts"></div><div class="chip" id="reading"></div>
+        </div>
+      </div>`;
+    const n = 48;
+    const series = [[], []];
+    const limits = [80, 8];
+    for (let i = 0; i < n; i++) {
+      const v = 4 + 2.4 * Math.sin(i / 4.2 + crawl) + 1.2 * Math.sin(i / 2 + crawl);
+      series[0].push(Math.round(v * 8 + 9 + 5 * Math.sin(i * 1.76)));
+      series[1].push(Math.round(v));
+    }
+    if (!crawl) {
+      series[0][24] = 24;
+      series[1][24] = 2;
+    }
+    const x = (i) => 18 + (196 * i) / (n - 1);
+    $("#charts").innerHTML = series
+      .map((values, k) => {
+        const col = k ? "var(--green)" : "var(--blue)",
+          name = k ? "Fetching peers" : "Captures",
+          max = limits[k],
+          y = (v) => 4 + 54 * (1 - v / max);
+        const ticks = [0, max / 2, max].map(
+          (v) => `
+          <path d="M18 ${y(v)}H214" stroke="#343434"/>
+          <text x="13" y="${y(v) + 3}" text-anchor="end" font-size="9" fill="#aaa">${v}</text>`,
+        );
+        const points = values.map((v, i) => `${x(i)},${y(v)}`).join("L");
+        return `
+          <div class="split">
+            <span><span class="bar" style="background:${col}"></span>${name}</span><span id="v${k}"></span>
+          </div>
+          <svg class="chart" role="slider" tabindex="0" aria-label="${name} by interval" aria-valuemin="1"
+            aria-valuemax="${n}" viewBox="0 0 220 75" preserveAspectRatio="none">
+            ${ticks.join("")}
+            <path fill="none" stroke="${col}" stroke-width="1.45" d="M${points}"/>
+            <path class="cursor" stroke-dasharray="2 2" stroke="silver"/>
+            <circle r="3" class="point" fill="${col}" stroke="#111"/>
+            <g font-size="9" fill="#aaa"><text x="18" y="71">01:48</text><text x="214" y="71" text-anchor="end">02:35</text></g>
+          </svg>`;
+      })
+      .join("");
+    const charts = all(".chart");
+    const show = () => {
+      const v = 108 + interval,
+        label = `${String(Math.floor(v / 60)).padStart(2, "0")}:${String(v % 60).padStart(2, "0")} UTC`;
+      charts.forEach((plot, k) => {
+        const value = series[k][interval],
+          dot = plot.querySelector("circle");
+        dot.setAttribute("cx", x(interval));
+        dot.setAttribute("cy", 4 + 54 * (1 - value / limits[k]));
+        plot.querySelector(".cursor").setAttribute("d", `M${x(interval)} 3V60`);
+        plot.setAttribute("aria-valuenow", interval + 1);
+        plot.setAttribute("aria-valuetext", label + " · " + value);
+        $("#v" + k).textContent = value;
+      });
+      $("#reading").textContent = `${label} · ${series[0][interval]} captures · ${series[1][interval]} fetching peers`;
+    };
+    charts.forEach((plot) => {
+      plot.onpointermove = plot.onpointerdown = (e) => {
+        const r = plot.getBoundingClientRect();
+        interval = Math.max(
+          0,
+          Math.min(n - 1, Math.round(((((e.clientX - r.left) / r.width) * 220 - 18) / 196) * (n - 1))),
+        );
+        show();
+      };
+      plot.onkeydown = (e) => {
+        if (["ArrowRight", "ArrowLeft"].includes(e.key)) {
+          e.preventDefault();
+          interval = Math.max(0, Math.min(n - 1, interval + (e.key === "ArrowRight" ? 1 : -1)));
+          show();
+        }
+      };
+    });
+    show();
+  }
+
   function logs() {
     const rows = Array.from({ length: 18 }, (_, i) => {
       const fetch = i % 3 === 0;
@@ -846,13 +947,17 @@
         metric = i;
         display();
         break;
+      case "crawl":
+        crawl = i;
+        display();
+        break;
       case "log":
         log = i;
         display();
         break;
     }
-    if (listScroll && cmd === "log") $(".list").scrollTop = listScroll;
-    if (byKey && ["metric", "table", "run", "peer", "tree", "log"].includes(cmd))
+    if (listScroll && ["crawl", "log"].includes(cmd)) $(".list").scrollTop = listScroll;
+    if (byKey && ["metric", "table", "run", "peer", "tree", "crawl", "log"].includes(cmd))
       $(`[data-action="${hit.dataset.action}"]`)?.focus({ preventScroll: true });
   });
   root.addEventListener("keydown", (e) => {

@@ -243,7 +243,11 @@ async fn second_dispatcher_finishes_the_saved_frontier_without_an_archive() -> R
         }
         wait(second, site, 3, true).await?;
         world.captures(site, 3).await?;
-        let answer = world.peers[0].service.want_status("big.test/first").await?;
+        let answer = world.peers[0]
+            .service
+            .want_status("big.test/first")
+            .await?
+            .text;
         assert!(answer.contains("limit reached, 3 captures"), "{answer}");
         assert_eq!(world.server.log().await.len(), 3);
         anyhow::Ok(())
