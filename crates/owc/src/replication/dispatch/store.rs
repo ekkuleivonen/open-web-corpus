@@ -2,6 +2,7 @@ use super::{Crawl, Replication};
 use crate::replication::{Hash, Reservation, disk, protocol::blocking};
 use anyhow::{Context, Result, ensure};
 use std::{
+    collections::{BTreeMap, BTreeSet},
     fs::{self, File},
     io::{BufReader, BufWriter},
     path::{Path, PathBuf},
@@ -33,14 +34,16 @@ pub(super) fn decode(file: File, network: [u8; 32]) -> Result<Crawl> {
     Ok(state)
 }
 
+type Key = (String, String);
+type Confirmation = tokio::sync::mpsc::OwnedPermit<owc_crawl::Update>;
+
 #[derive(Default)]
 pub(in crate::replication) struct Store {
     locks: [Arc<Mutex<()>>; 32],
-    pub(in crate::replication) active:
-        std::sync::Mutex<std::collections::BTreeSet<(String, String)>>,
-    pub(super) unfinished: std::sync::Mutex<std::collections::BTreeSet<(String, String)>>,
+    pub(in crate::replication) active: std::sync::Mutex<BTreeMap<Key, Option<Confirmation>>>,
+    pub(super) unfinished: std::sync::Mutex<BTreeSet<Key>>,
     pub(super) changed: Notify,
-    pub(super) dirty: std::sync::Mutex<std::collections::BTreeSet<(String, String)>>,
+    pub(super) dirty: std::sync::Mutex<BTreeSet<Key>>,
 }
 
 impl Store {

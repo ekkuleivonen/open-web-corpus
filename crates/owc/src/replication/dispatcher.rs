@@ -138,12 +138,12 @@ impl Drop for Running<'_> {
 impl Replication {
     pub(super) fn claim(&self, site: &str, name: &str) -> Option<Running<'_>> {
         let key = (site.to_string(), name.to_string());
-        self.dispatch
-            .active
-            .lock()
-            .unwrap()
-            .insert(key.clone())
-            .then(|| Running(self, key))
+        let mut active = self.dispatch.active.lock().unwrap();
+        let std::collections::btree_map::Entry::Vacant(entry) = active.entry(key.clone()) else {
+            return None;
+        };
+        entry.insert(None);
+        Some(Running(self, key))
     }
     pub(super) async fn register(
         &self,
@@ -361,12 +361,17 @@ impl Replication {
             holders: self.keep.dispatchers(&site).len(),
             local: true,
         });
-        if existing.is_some() || running.is_none() {
+        let Some(running) = running.filter(|_| existing.is_none()) else {
             return Ok(Report {
                 captured: 0,
                 ending: Ending::Existing,
             });
-        }
+        };
+        self.dispatch
+            .active
+            .lock()
+            .unwrap()
+            .insert(running.1.clone(), updates.clone().try_reserve_owned().ok());
         let result = self
             .collect_crawl(
                 &request,

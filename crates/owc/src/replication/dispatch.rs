@@ -126,7 +126,13 @@ impl Replication {
                 Ok(Reply::Ready)
             }
             Message::Running(site, name) => Ok(
-                if self.dispatch.active.lock().unwrap().contains(&(site, name)) {
+                if self
+                    .dispatch
+                    .active
+                    .lock()
+                    .unwrap()
+                    .contains_key(&(site, name))
+                {
                     Reply::Busy
                 } else {
                     Reply::Ready
@@ -423,7 +429,7 @@ impl Replication {
                 .active
                 .lock()
                 .unwrap()
-                .contains(&(site.into(), name.into()))
+                .contains_key(&(site.into(), name.into()))
             {
                 return Ok(());
             }
@@ -459,20 +465,36 @@ impl Replication {
                                 .await?
                                 .context("missing dispatcher copy")?;
                             self.accept_dispatch(id, newer, staged).await?;
+                            break;
                         }
-                        break;
                     }
-                    Ok(Reply::Missing | Reply::DispatchHead(..))
-                        if matches!(
-                            self.pass_dispatch(site, &store::path(&self.dir, site, name), id)
-                                .await,
-                            Ok(Reply::Saved)
-                        ) =>
-                    {
-                        break;
+                    Ok(Reply::Missing | Reply::DispatchHead(..)) => {
+                        let path = store::path(&self.dir, site, name);
+                        if !matches!(self.pass_dispatch(site, &path, id).await, Ok(Reply::Saved)) {
+                            continue;
+                        }
                     }
-                    _ => (),
+                    _ => continue,
                 }
+                if super::keep::downstream(&ranks, own, id)
+                    && self.keep.dispatchers(site) == ranks
+                    && let Some(confirmation) = self
+                        .dispatch
+                        .active
+                        .lock()
+                        .unwrap()
+                        .get_mut(&(site.into(), name.into()))
+                        .and_then(Option::take)
+                {
+                    confirmation.send(owc_crawl::Update::Saved {
+                        name: format!("{site}/{name}"),
+                        existing: None,
+                        copies: 2,
+                        holders: ranks.len(),
+                        local: true,
+                    });
+                }
+                break;
             }
         }
         Ok(())
@@ -500,7 +522,7 @@ impl Replication {
             while active.len() < super::routes::MAX_ROOTS
                 && let Some(key) = pending.pop_first()
             {
-                if !self.dispatch.active.lock().unwrap().contains(&key)
+                if !self.dispatch.active.lock().unwrap().contains_key(&key)
                     && checking.insert(key.clone())
                 {
                     active.push(async move {

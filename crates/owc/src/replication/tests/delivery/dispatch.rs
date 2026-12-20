@@ -349,10 +349,7 @@ async fn reject_overwrite(sender: &Peer, first: &Peer, live: Crawl) -> Result<()
     let copy = sender.service.commit_dispatch(&copy, &ranks).await?;
     let file = sender.dir.path().join("copy.json");
     fs::write(&file, serde_json::to_vec(&copy)?)?;
-    let result = sender
-        .service
-        .pass_dispatch(SITE, &file, first.id())
-        .await;
+    let result = sender.service.pass_dispatch(SITE, &file, first.id()).await;
     assert_eq!(here(first).await?, Some(live));
     assert!(!matches!(result, Ok(Reply::Saved)));
     Ok(())
@@ -553,12 +550,7 @@ async fn a_changed_checkpoint_is_invalid_on_disk_and_on_both_transfers() -> Resu
     state.checkpoint.clock += 1;
     fs::write(&file, serde_json::to_vec(&state)?)?;
     assert!(here(&b).await.is_err());
-    assert!(
-        b.service
-            .pass_dispatch(SITE, &file, c.id())
-            .await
-            .is_err()
-    );
+    assert!(b.service.pass_dispatch(SITE, &file, c.id()).await.is_err());
     assert_eq!(here(&c).await?, None);
     let (found, answered, copies, _) = c.service.dispatch_coverage(SITE, NAME).await?;
     assert_eq!(found, here(&a).await?);

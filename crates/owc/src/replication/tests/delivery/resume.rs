@@ -64,8 +64,7 @@ async fn alone_after_restart() -> Result<()> {
 }
 
 async fn dispatchers() -> Result<[Peer; 3]> {
-    let mut net = Network::new(None).unwrap();
-    net.protection.site_requests_per_second = 1.try_into()?;
+    let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
     let mut peers = [
         Peer::new(&net, &lookup).await,
@@ -81,7 +80,10 @@ async fn dispatchers() -> Result<[Peer; 3]> {
     for peer in &peers {
         peer.service.keep.refresh(board.clone());
     }
-    assert_eq!(first.service.keep.dispatchers(SITE), [first.id(), last.id()]);
+    assert_eq!(
+        first.service.keep.dispatchers(SITE),
+        [first.id(), last.id()]
+    );
     assert_eq!(first.service.keep.archivers(SITE), [last.id(), first.id()]);
     Ok(peers)
 }
@@ -95,9 +97,11 @@ async fn a_crawl_reaches_its_limit_without_a_second_dispatcher_reply() -> Result
     let _held = last.service.reply_gate.lock().await;
     let work = async {
         let (tx, mut updates) = tokio::sync::mpsc::channel(8);
-        let request = request(&server, "first")?;
+        let mut request = request(&server, "first")?;
+        request.limit = 1;
         let report = first.service.register(&request, tx).await?;
         assert_eq!(report.captured, request.limit);
+        assert_eq!(report.ending, owc_crawl::Ending::Capped);
         last.service.reached_gate.notified().await;
         let mut counts = Vec::new();
         while let Some(update) = updates.recv().await {
@@ -112,7 +116,7 @@ async fn a_crawl_reaches_its_limit_without_a_second_dispatcher_reply() -> Result
         let status = first.service.crawl_status("resume.test/first").await?;
         assert_eq!((status.crawl_copies, status.end_note_copies), (1, 1));
         assert!(status.text.contains("not durable yet"), "{}", status.text);
-        once(&server).await;
+        assert_eq!(server.log().await.len(), 1);
         Ok(())
     };
     tokio::select! {
@@ -129,7 +133,11 @@ async fn the_starter_sees_the_second_dispatcher_save_without_another_checkpoint(
     let (_store, _rows) = enable(&first, &server)?;
     let _archive = last.attach()?;
     let held = last.service.reply_gate.lock().await;
-    let pause = last.service.live_bytes.acquire_many(LIVE_BYTES as u32).await?;
+    let pause = last
+        .service
+        .live_bytes
+        .acquire_many(LIVE_BYTES as u32)
+        .await?;
     let work = async {
         let (tx, mut updates) = tokio::sync::mpsc::channel(8);
         let request = request(&server, "first")?;

@@ -44,11 +44,12 @@ function RemoteLogs({ member }: { member: Member }) {
 }
 
 function Coverage({ progress: p, peer }: { progress: CrawlStatus; peer: PeerStatus }) {
+  const copies = (count: number) => `${count} of ${p.dispatchers}${count === 1 ? " · Not durable yet" : ""}`;
   return (
     <InspectorSection title="Holder coverage">
       <PropertyList rows={[
-        ["Crawl copies", `${p.crawl_copies} of ${p.dispatchers}`],
-        ["End note copies", `${p.end_note_copies} of ${p.dispatchers}`],
+        ["Crawl copies", copies(p.crawl_copies)],
+        ["End note copies", copies(p.end_note_copies)],
         ["Dispatcher replies", `${p.dispatch_answered} of ${p.dispatchers}`],
         ["Archive copies", p.archive_answered ? `${p.archive_copies} of ${p.archivers}` : "Unknown"],
         ["Archiver replies", `${p.archive_answered} of ${p.archivers}`],

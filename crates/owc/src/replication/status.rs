@@ -234,6 +234,14 @@ impl Replication {
         let (state, looked_up, saved, ended) = self.dispatch_coverage(site, name).await?;
         let dispatchers = self.keep.dispatchers(site).len();
         let lookup = format!("{looked_up} of {dispatchers} dispatchers answered about the crawl");
+        let warning = match (saved, ended) {
+            (1, _) => "; crawl not durable yet",
+            (_, 1) => "; end note not durable yet",
+            _ => "",
+        };
+        let dispatch_copies = format!(
+            "crawl on {saved} of {dispatchers} dispatchers, latest end note on {ended} of {dispatchers}{warning}"
+        );
         let mut result = CrawlStatus {
             site: site.into(),
             name: name.into(),
@@ -264,6 +272,7 @@ impl Replication {
         let Some(state) = state else {
             return Ok(result);
         };
+        result.text = format!("crawl {key}: progress unknown; {dispatch_copies}; {lookup}");
         let crawl = &state.crawl;
         let note = state.end.as_ref();
         let end = note.map(|note| note.ended);
@@ -359,7 +368,7 @@ impl Replication {
         result.index_answered = indexed as u64;
         result.holders = readiness;
         if answered == 0 {
-            result.text = format!("crawl {key}: progress unknown; {coverage}");
+            result.text = format!("crawl {key}: progress unknown; {dispatch_copies}; {coverage}");
             return Ok(result);
         }
         let copies = captures
@@ -393,7 +402,7 @@ impl Replication {
         result.archive_copies = copies as u64;
         result.text = format!(
             "crawl {key}: {source}{}, {minimum}{} {unit}, {excess}, {behind} awaiting indexing in these files; \
-             crawl on {saved} of {dispatchers} dispatchers, latest end note on {ended} of {dispatchers}; \
+             {dispatch_copies}; \
              captures on {copies} of {asked} archivers; {coverage}; files read: {}",
             result.state,
             captures.len(),
