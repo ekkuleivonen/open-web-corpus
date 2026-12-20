@@ -475,6 +475,7 @@ async fn cli_peer_start_survives_sighup_and_handles_concurrent_starters() {
     assert!(!sock.exists());
 
     let mut launcher = Command::new("python3")
+        .env("OWC_BROWSER_CHECK_PAGES", check_page::check_page())
         .args([
             "-c",
             "import signal, subprocess, sys, time; \

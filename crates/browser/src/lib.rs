@@ -15,7 +15,11 @@ const RELEASES: &str = "https://github.com/ekkuleivonen/open-web-corpus/releases
 const EXECUTABLE: &str = "chrome-headless-shell";
 const INSTALLED: &str = ".installed";
 const STAGING: &str = ".install-";
+const PROFILE: &str = ".profile-";
+const FONTS_CONF: &str = "owc-fonts.conf";
 const PAGE_TIMEOUT: Duration = Duration::from_secs(30);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+const READ_TIMEOUT: Duration = Duration::from_secs(60);
 
 pub const CHECK_PAGES: [&str; 3] = [
     "https://www.wikipedia.org/",
@@ -76,6 +80,17 @@ fn target() -> Result<&'static str> {
         (arch, os) => bail!("no browser is available for {os} on {arch}"),
     })
 }
+
+#[derive(Debug)]
+pub struct DidNotStart(pub String);
+
+impl std::fmt::Display for DidNotStart {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the browser did not start: {}", self.0)
+    }
+}
+
+impl std::error::Error for DidNotStart {}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Proof {
@@ -157,6 +172,15 @@ impl Browsers {
         Ok(folder)
     }
 
+    pub fn uninstall(&self) -> Result<()> {
+        let folder = self.folder();
+        if folder.exists() {
+            std::fs::remove_dir_all(&folder)
+                .with_context(|| format!("cannot remove {}", folder.display()))?;
+        }
+        Ok(())
+    }
+
     pub fn remove_others(&self) -> Result<()> {
         let Ok(entries) = std::fs::read_dir(&self.home) else {
             return Ok(());
@@ -166,7 +190,7 @@ impl Browsers {
             let entry = entry?;
             let name = entry.file_name();
             let name = name.to_string_lossy();
-            if name != keep && !name.starts_with(STAGING) && entry.file_type()?.is_dir() {
+            if name != keep && !name.starts_with('.') && entry.file_type()?.is_dir() {
                 std::fs::remove_dir_all(entry.path())?;
             }
         }
@@ -179,25 +203,29 @@ impl Browsers {
             "the browser for this release is not installed"
         );
         let folder = self.folder();
-        let profile = tempfile::tempdir()?;
+        self.sweep_profiles();
+        let profile = tempfile::Builder::new()
+            .prefix(&format!("{PROFILE}{}-", std::process::id()))
+            .tempdir_in(&self.home)?;
         let mut config = BrowserConfig::builder()
             .chrome_executable(folder.join(EXECUTABLE))
             .no_sandbox()
+            .respect_https_errors()
             .user_data_dir(profile.path())
             .window_size(1280, 800)
             .launch_timeout(PAGE_TIMEOUT);
         if cfg!(target_os = "linux") {
+            let fonts = folder.join(FONTS_CONF);
+            std::fs::write(&fonts, fonts_conf(&folder))?;
             config = config
                 .env("LD_LIBRARY_PATH", folder.join("lib").to_string_lossy())
-                .env(
-                    "FONTCONFIG_FILE",
-                    folder.join("fonts.conf").to_string_lossy(),
-                );
+                .env("FONTCONFIG_FILE", fonts.to_string_lossy());
         }
         let (mut browser, mut handler) =
-            Browser::launch(config.build().map_err(|error| anyhow!(error))?)
-                .await
-                .context("the browser did not start")?;
+            match Browser::launch(config.build().map_err(|error| anyhow!(error))?).await {
+                Ok(launched) => launched,
+                Err(error) => return Err(DidNotStart(error.to_string()).into()),
+            };
         let events = tokio::spawn(async move { while handler.next().await.is_some() {} });
         let result = prove(&browser, &self.pages).await;
         let _ = browser.close().await;
@@ -205,12 +233,103 @@ impl Browsers {
         events.abort();
         result
     }
+
+    pub fn sweep_profiles(&self) {
+        let Ok(entries) = std::fs::read_dir(&self.home) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(owner) = name
+                .to_str()
+                .and_then(|name| name.strip_prefix(PROFILE))
+                .and_then(|rest| rest.split_once('-'))
+                .and_then(|(pid, _)| pid.parse::<u32>().ok())
+            else {
+                continue;
+            };
+            if alive(owner) {
+                continue;
+            }
+            let profile = entry.path();
+            for pid in using(&profile) {
+                if let Some(pid) = rustix::process::Pid::from_raw(pid as i32) {
+                    let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
+                }
+            }
+            let _ = std::fs::remove_dir_all(profile);
+        }
+    }
+}
+
+fn alive(pid: u32) -> bool {
+    rustix::process::Pid::from_raw(pid as i32).is_some_and(|pid| {
+        !matches!(
+            rustix::process::test_kill_process(pid),
+            Err(rustix::io::Errno::SRCH)
+        )
+    })
+}
+
+fn fonts_conf(folder: &Path) -> String {
+    let path = |name: &str| {
+        folder
+            .join(name)
+            .to_string_lossy()
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+    };
+    format!(
+        "<?xml version=\"1.0\"?>\n<!DOCTYPE fontconfig SYSTEM \"urn:fontconfig:fonts.dtd\">\n<fontconfig>\n  <dir>{}</dir>\n  <cachedir>{}</cachedir>\n</fontconfig>\n",
+        path("fonts"),
+        path("fontcache")
+    )
+}
+
+fn using(profile: &Path) -> Vec<u32> {
+    let profile = format!("--user-data-dir={}", profile.to_string_lossy());
+    let commands: Vec<(u32, String)> = if cfg!(target_os = "linux") {
+        std::fs::read_dir("/proc")
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|entry| {
+                let pid = entry.file_name().to_str()?.parse().ok()?;
+                let command = std::fs::read(entry.path().join("cmdline")).ok()?;
+                Some((pid, String::from_utf8_lossy(&command).replace('\0', " ")))
+            })
+            .collect()
+    } else {
+        std::process::Command::new("ps")
+            .args(["-axo", "pid=,command="])
+            .output()
+            .map(|output| {
+                String::from_utf8_lossy(&output.stdout)
+                    .lines()
+                    .filter_map(|line| {
+                        let (pid, command) = line.trim_start().split_once(' ')?;
+                        Some((pid.parse().ok()?, command.to_owned()))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    commands
+        .into_iter()
+        .filter(|(_, command)| command.contains(&profile))
+        .map(|(pid, _)| pid)
+        .collect()
 }
 
 async fn fetch(from: &str, to: &Path) -> Result<()> {
     let mut out = tokio::fs::File::create(to).await?;
     if from.starts_with("https://") || from.starts_with("http://") {
-        let mut response = reqwest::get(from).await?.error_for_status()?;
+        let client = reqwest::Client::builder()
+            .connect_timeout(CONNECT_TIMEOUT)
+            .read_timeout(READ_TIMEOUT)
+            .build()?;
+        let mut response = client.get(from).send().await?.error_for_status()?;
         while let Some(chunk) = response.chunk().await? {
             out.write_all(&chunk).await?;
         }
@@ -284,6 +403,10 @@ async fn render(browser: &Browser, url: &str) -> Result<()> {
     let result = async {
         page.goto(url).await?;
         let (location, status): (String, u16) = page.evaluate(PROBE).await?.into_value()?;
+        ensure!(
+            !url.starts_with("https://") || location.starts_with("https://"),
+            "{url} ended at {location}, which is not HTTPS"
+        );
         ensure!(
             (200..300).contains(&status),
             "{location} answered with status {status}"

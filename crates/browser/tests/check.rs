@@ -84,3 +84,125 @@ async fn an_archive_that_does_not_match_the_pin_is_not_installed() {
     assert!(!browsers.folder().exists());
     assert!(!browsers.installed());
 }
+
+#[tokio::test]
+async fn a_browser_that_does_not_start_can_be_removed_and_installed_again() {
+    let (_, sum) = pin().archive().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let browsers = Browsers {
+        home: home.path().to_owned(),
+        archives: String::new(),
+        pages: vec!["http://127.0.0.1:9/".into()],
+    };
+    let folder = browsers.folder();
+    std::fs::create_dir_all(&folder).unwrap();
+    let executable = folder.join("chrome-headless-shell");
+    std::fs::write(&executable, "#!/bin/sh\nexit 1\n").unwrap();
+    std::fs::set_permissions(
+        &executable,
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
+    std::fs::write(folder.join(".installed"), sum).unwrap();
+    assert!(browsers.installed());
+    let error = browsers.check().await.unwrap_err();
+    assert!(error.is::<owc_browser::DidNotStart>(), "{error:#}");
+    browsers.uninstall().unwrap();
+    assert!(!browsers.installed());
+}
+
+#[tokio::test]
+async fn a_page_with_a_certificate_the_browser_does_not_trust_proves_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (key, cert) = (dir.path().join("key.pem"), dir.path().join("cert.pem"));
+    let made = std::process::Command::new("openssl")
+        .args([
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-days",
+            "1",
+            "-subj",
+            "/CN=127.0.0.1",
+        ])
+        .arg("-keyout")
+        .arg(&key)
+        .arg("-out")
+        .arg(&cert)
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "{made:?}");
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+    let script = format!(
+        "import http.server, ssl\n\
+         class H(http.server.BaseHTTPRequestHandler):\n\
+         \x20   def do_GET(self):\n\
+         \x20       body = b'<!doctype html><h1>self-signed</h1>'\n\
+         \x20       self.send_response(200); self.send_header('Content-Length', str(len(body))); self.end_headers(); self.wfile.write(body)\n\
+         \x20   def log_message(self, *a): pass\n\
+         s = http.server.HTTPServer(('127.0.0.1', {port}), H)\n\
+         c = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); c.load_cert_chain({cert:?}, {key:?})\n\
+         s.socket = c.wrap_socket(s.socket, server_side=True)\n\
+         print('ready', flush=True)\n\
+         s.serve_forever()\n",
+        cert = cert.to_string_lossy(),
+        key = key.to_string_lossy(),
+    );
+    let mut server = std::process::Command::new("python3")
+        .args(["-I", "-c", &script])
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut ready = String::new();
+    BufReader::new(server.stdout.take().unwrap())
+        .read_line(&mut ready)
+        .unwrap();
+    let browsers = installed(vec![format!("https://127.0.0.1:{port}/")]);
+    let error = format!("{:#}", browsers.check().await.unwrap_err());
+    server.kill().unwrap();
+    server.wait().unwrap();
+    assert!(error.contains("CERT"), "{error}");
+}
+
+#[tokio::test]
+async fn a_browser_left_by_a_peer_that_died_is_stopped_and_its_profile_removed() {
+    let browsers = installed(Vec::new());
+    let home = tempfile::tempdir().unwrap();
+    let mut gone = std::process::Command::new("true").spawn().unwrap();
+    let dead = gone.id();
+    gone.wait().unwrap();
+    let profile = home.path().join(format!(".profile-{dead}-left"));
+    std::fs::create_dir_all(&profile).unwrap();
+    let folder = browsers.folder();
+    let mut orphan = std::process::Command::new(folder.join("chrome-headless-shell"))
+        .env("LD_LIBRARY_PATH", folder.join("lib"))
+        .env("FONTCONFIG_FILE", folder.join("fonts.conf"))
+        .arg("--no-sandbox")
+        .arg(format!("--user-data-dir={}", profile.display()))
+        .arg("--remote-debugging-port=0")
+        .arg("about:blank")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let mine = home
+        .path()
+        .join(format!(".profile-{}-mine", std::process::id()));
+    std::fs::create_dir_all(&mine).unwrap();
+    Browsers {
+        home: home.path().to_owned(),
+        ..browsers
+    }
+    .sweep_profiles();
+    let stopped = (0..100).any(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        orphan.try_wait().unwrap().is_some()
+    });
+    assert!(stopped, "the orphaned browser is still running");
+    assert!(!profile.exists());
+    assert!(mine.exists());
+}

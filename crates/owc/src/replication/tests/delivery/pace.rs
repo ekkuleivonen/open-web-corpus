@@ -140,3 +140,59 @@ async fn the_dispatcher_dates_loans_and_rejects_dates_outside_them() -> Result<(
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn a_fetcher_that_has_not_rendered_a_page_declines_a_loan() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let server = TestServer::start().await;
+    let dispatcher = Peer::new(&net, &lookup).await;
+    let board = [dispatcher.id()];
+    let fetcher = with_board(Peer::new(&net, &lookup).await, &board, &net, &lookup).await?;
+    let dispatcher = with_board(dispatcher, &board, &net, &lookup).await?;
+    let _remote = fetcher.attach()?;
+    assert!(
+        fetcher
+            .service
+            .capacity
+            .set(Capacity::controlled(8000, 4 << 30))
+            .is_ok()
+    );
+    fetcher
+        .service
+        .enable_crawling(Arc::new(server.fetcher()), Default::default());
+    let _store = dispatcher.attach()?;
+    let url = server.url("status.test/");
+    let job = owc_crawl::work::Job {
+        address: url.clone(),
+        linked: url,
+        crawl: String::new(),
+        follows: None,
+        attempt: 1,
+    };
+    let complete = fetcher.service.browser_check();
+    fetcher
+        .service
+        .set_browser_check(owc_control::BrowserCheck {
+            page: None,
+            problem: Some("no check page rendered".into()),
+            ..complete.clone()
+        });
+    let borrow = async || {
+        let sent = std::time::SystemTime::UNIX_EPOCH
+            .elapsed()
+            .unwrap()
+            .as_nanos() as i64;
+        let started = Instant::now();
+        let request = protocol::FrontierRequest::Borrow(Box::new(job.clone()), sent, false);
+        let (_conn, mut rx) = dispatcher
+            .service
+            .frontier_request(fetcher.id().into(), request)
+            .await?;
+        Replication::loan_reply(&mut rx, sent, started).await
+    };
+    assert!(borrow().await?.is_none());
+    fetcher.service.set_browser_check(complete);
+    assert!(borrow().await?.is_some());
+    Ok(())
+}

@@ -758,6 +758,7 @@ impl Replication {
         self.keep.loans.fetch_add(1, Ordering::Relaxed);
         let permit = self.fetching.try_lock();
         if permit.is_err()
+            || !self.renders_pages()
             || !helper.ready(&name)
             || !keep.dispatchers(&name).contains(&conn.remote_id())
             || !super::crawl::willing(&self.capacity()?)

@@ -4286,6 +4286,7 @@ dependencies = [
  "futures",
  "png",
  "reqwest",
+ "rustix",
  "sha2",
  "tar",
  "tempfile",

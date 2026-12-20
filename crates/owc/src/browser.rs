@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use owc_browser::{Browsers, pin};
+use owc_browser::{Browsers, DidNotStart, pin};
 use owc_control::BrowserCheck;
 use owc_logs::{Line, Logs};
 
@@ -12,11 +12,22 @@ const LONGEST_WAIT: Duration = Duration::from_secs(10 * 60);
 
 pub(crate) async fn keep_checking(browsers: Browsers, replication: Arc<Replication>, logs: Logs) {
     let mut wait = FIRST_WAIT;
+    let mut reinstalled = false;
     loop {
         let result = match browsers.install().await {
             Ok(_) => browsers.check().await,
             Err(error) => Err(error),
         };
+        if let Err(error) = &result
+            && error.is::<DidNotStart>()
+            && !reinstalled
+        {
+            reinstalled = true;
+            logs.write(Line::new("browser_reinstalled").text("problem", format!("{error:#}")));
+            if browsers.uninstall().is_ok() {
+                continue;
+            }
+        }
         let checked_at = SystemTime::UNIX_EPOCH
             .elapsed()
             .map(|elapsed| elapsed.as_secs())
