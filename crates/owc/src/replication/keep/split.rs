@@ -143,6 +143,38 @@ impl Replication {
             self.raise_piece_count(site, target).await? == target,
             "piece count advanced"
         );
+        let destinations = self.deliver_moving(site, target, &split).await?;
+        let holder = self.archive_writer()?;
+        let name = site.to_owned();
+        let view = self.keep.view.subscribe();
+        let used = self.used.clone();
+        blocking(move || {
+            let _scratch = scratch;
+            holder.readers().wait_until_free();
+            let board = view.borrow();
+            ensure!(ranks == holders(&board, &name));
+            ensure!(
+                destinations
+                    .iter()
+                    .all(|(key, confirmed)| holders(&board, key) == *confirmed)
+            );
+            holder.with_store(|s| -> Result<()> {
+                account(&used, s.compact_split(&split)?);
+                Ok(())
+            })
+        })
+        .await??;
+        self.announce_split(site);
+        Ok(())
+    }
+
+    async fn deliver_moving(
+        &self,
+        site: &str,
+        target: u32,
+        split: &owc_store::Split,
+    ) -> Result<Vec<(String, Vec<EndpointId>)>> {
+        let own = self.endpoint.id();
         let mut destinations = Vec::new();
         for (key, files) in &split.moving {
             let destination = self.keep.archive_holders(key);
@@ -170,28 +202,7 @@ impl Replication {
             }
             destinations.push((key.clone(), destination));
         }
-        let holder = self.archive_writer()?;
-        let name = site.to_owned();
-        let view = self.keep.view.subscribe();
-        let used = self.used.clone();
-        blocking(move || {
-            let _scratch = scratch;
-            holder.readers().wait_until_free();
-            let board = view.borrow();
-            ensure!(ranks == holders(&board, &name));
-            ensure!(
-                destinations
-                    .iter()
-                    .all(|(key, confirmed)| holders(&board, key) == *confirmed)
-            );
-            holder.with_store(|s| -> Result<()> {
-                account(&used, s.compact_split(&split)?);
-                Ok(())
-            })
-        })
-        .await??;
-        self.announce_split(site);
-        Ok(())
+        Ok(destinations)
     }
 
     pub(in crate::replication) async fn send_split(
@@ -276,24 +287,22 @@ impl Replication {
         .await??;
         drop(permit);
         let site = &delivery.target;
-        if delivery.source == *site {
-            self.keep.changed(site);
-            return Ok(());
-        }
+        let copy = delivery.source == *site;
         let ranks = self.keep.archive_holders(site);
-        let copy = Delivery {
+        let onward = Delivery {
             source: site.clone(),
             ..delivery.clone()
         };
         for &next in after(&ranks, own).context("archive ranking changed")? {
-            if self.send_split(next, &copy, bytes).await.is_ok() {
+            if self.send_split(next, &onward, bytes).await.is_ok() {
                 ensure!(ranks == self.keep.archive_holders(site));
                 self.announce_split(site);
                 return Ok(());
             }
         }
         self.keep.changed(site);
-        anyhow::bail!("only one holder saved {site}")
+        ensure!(copy, "only one holder saved {site}");
+        Ok(())
     }
 
     pub(super) async fn send_replacement(
@@ -301,6 +310,7 @@ impl Replication {
         conn: Connection,
         mut tx: SendStream,
         site: &str,
+        count: u32,
         files: Vec<ArchiveFile>,
     ) -> Result<()> {
         ensure!(files.len() <= MAX_METADATA / 48);
@@ -321,7 +331,7 @@ impl Replication {
             self.endpoint.id(),
             conn.remote_id(),
         ) {
-            self.keep.forwarded(site, conn.remote_id(), &files);
+            self.keep.forwarded(site, count, conn.remote_id(), &files);
         }
         tx.finish()?;
         let _ = timeout(HANDSHAKE, tx.stopped()).await;
@@ -345,7 +355,8 @@ impl Replication {
         } else {
             ranks.contains(&sender)
         });
-        ensure!(self.piece_count(root_site(site)).await? >= count);
+        let current = self.piece_count(root_site(site)).await?;
+        ensure!(current >= count);
         let original = self.archive_writer()?.with_store(|s| {
             s.seal_site(site)?;
             s.sealed_archives(site)
@@ -370,6 +381,24 @@ impl Replication {
             files.push(file);
             incoming.push((file, blob.into_temp_path().keep()?));
         }
+        let (original, destinations) = if indexing || original.is_empty() {
+            (original, Vec::new())
+        } else {
+            let _space = self.reserve(original.iter().map(|f| f.end).sum())?;
+            let scratch = self.split_scratch()?;
+            let holder = self.archive_writer()?;
+            let name = site.to_owned();
+            let (split, _scratch) = blocking(move || {
+                holder
+                    .with_store(|s| {
+                        s.prepare_moving(&name, count, current, original, scratch.path())
+                    })
+                    .map(|split| (split, scratch))
+            })
+            .await??;
+            let destinations = self.deliver_moving(site, current, &split).await?;
+            (split.into_original(), destinations)
+        };
         let hash = inventory(&files);
         let name = site.to_owned();
         let holder = self.archive_writer()?;
@@ -382,6 +411,9 @@ impl Replication {
             ensure!(
                 holders(&board, &name) == ranks
                     && (!indexing || board.index_source(&name, sender, own))
+                    && destinations
+                        .iter()
+                        .all(|(key, confirmed)| holders(&board, key) == *confirmed)
             );
             let _temp = temp;
             holder.with_store(|s| -> Result<()> {

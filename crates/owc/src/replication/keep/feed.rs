@@ -398,6 +398,10 @@ impl Replication {
                     let files = s.sealed_archives(&name)?;
                     let seal =
                         previous.and_then(|old| files.iter().find(|f| f.id == old.id).copied());
+                    let seal = match seal {
+                        Some(file) => Some((file, s.compacted_count(&name)?)),
+                        None => None,
+                    };
                     (seal, inventory(&files), files.len())
                 } else {
                     (None, inventory(&[]), count)
@@ -422,7 +426,7 @@ impl Replication {
             }
         }
         if let Some(old) = previous.filter(|f| Some(f.id) != current) {
-            let file = seal.context("missing seal")?;
+            let (file, generation) = seal.context("missing seal")?;
             let input = tokio::fs::File::open(segment(file).path(&self.dir)).await?;
             self.send_file(
                 id,
@@ -432,7 +436,7 @@ impl Replication {
                     input,
                     previous: Some(old),
                     attached: true,
-                    sealed: true,
+                    generation: Some(generation),
                 },
                 turns,
             )
@@ -453,7 +457,7 @@ impl Replication {
                             input: tokio::fs::File::from_std(input),
                             previous,
                             attached: !first,
-                            sealed: false,
+                            generation: None,
                         },
                         turns,
                     )
@@ -509,21 +513,22 @@ impl Replication {
             mut input,
             previous,
             attached,
-            sealed,
+            generation,
         } = transfer;
+        let sealed = generation.is_some();
         let mut prefix = previous;
         if attached && self.keep.archive_holders(site).get(1) != Some(&id) {
             match exchange(turns, Frame::Position(site.into(), file.id), Vec::new()).await? {
                 Reply::Ready(open) => prefix = open,
                 Reply::Saved(saved) if saved == file && sealed => {
                     self.saved(site, id, file).await?;
-                    if sealed
+                    if let Some(count) = generation
                         && !self
                             .keep
                             .archive_holders(site)
                             .contains(&self.endpoint.id())
                     {
-                        self.keep.forwarded(site, id, &[file]);
+                        self.keep.forwarded(site, count, id, &[file]);
                     }
                     return Ok(true);
                 }
@@ -564,13 +569,13 @@ impl Replication {
             if offset == file.end {
                 ensure!(matches!(reply, Reply::Saved(saved) if saved == file));
                 self.saved(site, id, file).await?;
-                if sealed
+                if let Some(count) = generation
                     && !self
                         .keep
                         .archive_holders(site)
                         .contains(&self.endpoint.id())
                 {
-                    self.keep.forwarded(site, id, &[file]);
+                    self.keep.forwarded(site, count, id, &[file]);
                 }
                 return Ok(true);
             }
@@ -584,7 +589,7 @@ struct Transfer {
     input: tokio::fs::File,
     previous: Option<ArchiveFile>,
     attached: bool,
-    sealed: bool,
+    generation: Option<u32>,
 }
 
 struct Chunk {

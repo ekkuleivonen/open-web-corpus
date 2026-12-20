@@ -1,6 +1,6 @@
 use super::*;
 use owc_ranking::{piece_key, piece_of_address};
-use owc_store::{Part, RowsBuilder, Store};
+use owc_store::{Part, RowsBuilder, SignedCapture, Store};
 
 const SITE: &str = "example.com";
 
@@ -251,6 +251,190 @@ async fn split_takeover_requires_a_second_save_and_rejects_an_index_sender() -> 
     for store in &stores {
         assert!(store.with_store(|s| correct(s, SITE, 0, 2, 1)));
         assert!(store.with_store(|s| correct(s, &key, 1, 2, 1)));
+    }
+    Ok(())
+}
+
+async fn separate_archives(net: &Network, lookup: &MemoryLookup) -> Result<(Vec<Peer>, String)> {
+    let mut peers = network(net, lookup).await?;
+    let mut board = offers(&peers.iter().map(Peer::id).collect::<Vec<_>>());
+    for offer in &mut board {
+        offer.storage = 1 << 40;
+    }
+    for peer in &peers {
+        peer.service.keep.refresh(board.clone());
+    }
+    let keep = &peers[0].service.keep;
+    let (site, order) = (0..1000)
+        .find_map(|i| {
+            let site = format!("split{i}.test");
+            let mut order = keep.archive_holders(&site);
+            let target = keep.archive_holders(&piece_key(&site, 1));
+            if target.iter().any(|id| order.contains(id)) {
+                return None;
+            }
+            order.extend(target);
+            Some((site, order))
+        })
+        .unwrap();
+    peers.sort_by_key(|p| order.iter().position(|id| *id == p.id()));
+    Ok((peers, site))
+}
+
+fn capture(store: &CrawlStore, site: &str, p: u32) -> Result<SignedCapture> {
+    let url = (0..)
+        .map(|i| format!("https://{site}/{i}"))
+        .find(|url| piece_of_address(url, 2) == p)
+        .unwrap();
+    let signed = delivery::prepare_capture(store, &url, 1);
+    store.with_store(|s| s.archive(&Part::whole_site(site), &signed))?;
+    store.with_store(|s| s.seal_site(site))?;
+    Ok(signed)
+}
+
+#[tokio::test]
+async fn returning_holder_keeps_unique_moving_capture_until_destination_confirms() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let (peers, site) = separate_archives(&net, &lookup).await?;
+    for peer in &peers[3..] {
+        lookup.remove_endpoint_info(peer.id());
+    }
+    let targets = peers[3..]
+        .iter()
+        .map(Peer::attach)
+        .collect::<Result<Vec<_>>>()?;
+    let upstream = peers[0].attach()?;
+    let local = peers[1].attach()?;
+    let staying = capture(&upstream, &site, 0)?;
+    let moving = capture(&local, &site, 1)?;
+    let first = &peers[0].service;
+    first.raise_piece_count(&site, 2).await?;
+    let scratch = tempfile::tempdir()?;
+    upstream.with_store(|s| {
+        let split = s.prepare_split(&site, 2, scratch.path())?;
+        s.compact_split(&split)
+    })?;
+    let follow = || peers[1].service.follow(&site, peers[0].id(), false);
+    let ids = |store: &CrawlStore, key: &str| {
+        store.with_store(|s| {
+            s.records(&Part::whole_site(key))
+                .unwrap()
+                .into_iter()
+                .map(|r| r.capture_id)
+                .collect::<Vec<_>>()
+        })
+    };
+    assert!(
+        follow()
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("no durable receipt")
+    );
+    assert_eq!(ids(&local, &site), [moving.id()]);
+    assert_eq!(local.with_store(|s| s.compacted_count(&site))?, 1);
+    for peer in &peers[3..] {
+        lookup.add_endpoint_info(peer.service.endpoint.addr());
+    }
+    follow().await?;
+    assert_eq!(ids(&local, &site), [staying.id()]);
+    for store in targets {
+        assert_eq!(ids(&store, &piece_key(&site, 1)), [moving.id()]);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn split_receipt_covers_every_reachable_archive_rank() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    for offline in [None, Some(4usize), Some(5)] {
+        let lookup = MemoryLookup::new();
+        let (peers, site) = separate_archives(&net, &lookup).await?;
+        let stores = peers.iter().map(Peer::attach).collect::<Result<Vec<_>>>()?;
+        if let Some(i) = offline {
+            peers[i].router.shutdown().await?;
+            lookup.remove_endpoint_info(peers[i].id());
+        }
+        let first = &peers[0].service;
+        first.raise_piece_count(&site, 2).await?;
+        capture(&stores[0], &site, 1)?;
+        first.split_piece(&site).await?;
+        for (i, store) in stores.iter().enumerate().skip(3) {
+            assert_eq!(
+                store.with_store(|s| correct(s, &piece_key(&site, 1), 1, 2, 1)),
+                Some(i) != offline,
+                "rank {} offline {offline:?}",
+                i - 2
+            );
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn live_compaction_keeps_inputs_until_the_next_index_pulls() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let peers = network(&net, &MemoryLookup::new()).await?;
+    let stores = peers.iter().map(Peer::attach).collect::<Result<Vec<_>>>()?;
+    let staying = capture(&stores[0], SITE, 0)?;
+    let incoming = stores[0].with_store(|s| -> Result<_> {
+        Ok([(s.sealed_archives(SITE)?[0], s.sealed_files(SITE)?.remove(0))])
+    })?;
+    capture(&stores[0], SITE, 1)?;
+    for i in 3..6 {
+        let peer = &peers[i].service;
+        let from = if i == 3 { 0 } else { i - 1 };
+        peer.follow(SITE, peers[from].id(), false).await?;
+        peer.keep.followed.lock().unwrap().clear();
+        rebuild(&peers[i])?;
+    }
+    peers[0].service.raise_piece_count(SITE, 2).await?;
+    stores[0]
+        .with_store(|s| s.replace_piece(SITE, 2, &s.sealed_archives(SITE)?, &incoming, false))?;
+    for i in 3..6 {
+        let peer = &peers[i].service;
+        let from = if i == 3 { 0 } else { i - 1 };
+        if i == 3 {
+            let first = &peers[0].service;
+            first.keep.index_reconcile(first, SITE, None, false).await;
+            assert!(
+                peers[4..]
+                    .iter()
+                    .all(|p| p.service.keep.followed.lock().unwrap().is_empty())
+            );
+        } else {
+            peer.keep.index_reconcile(peer, SITE, None, false).await;
+        }
+        assert_eq!(*peer.keep.followed.lock().unwrap(), [peers[from].id()]);
+        rebuild(&peers[i])?;
+        peer.keep.cleanup_index(peer, SITE.into()).await?;
+        assert_eq!(
+            stores[i]
+                .with_store(|s| s.sealed_archives(SITE))?
+                .is_empty(),
+            i == 5
+        );
+        assert!(stores[i].with_store(|s| correct(s, SITE, 0, 2, 1) && s.indexed(SITE)));
+        assert_eq!(
+            stores[i].with_store(|s| s.records(&Part::whole_site(SITE)))?[0].capture_id,
+            staying.id()
+        );
+        assert_eq!(
+            owc_store::snapshot_part(peers[i].dir.path(), Part::whole_site(SITE))?
+                .0
+                .ready,
+            1
+        );
+    }
+    for i in 3..5 {
+        let peer = &peers[i].service;
+        peer.keep.cleanup_index(peer, SITE.into()).await?;
+        assert!(
+            stores[i]
+                .with_store(|s| s.sealed_archives(SITE))?
+                .is_empty()
+        );
     }
     Ok(())
 }

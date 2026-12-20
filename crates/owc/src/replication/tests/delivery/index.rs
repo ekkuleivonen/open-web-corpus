@@ -333,7 +333,7 @@ async fn sealed_index_chain_uses_archives_only_after_earlier_indexes_fail() -> R
     }
     assert_eq!(sources(i), [a.id()]);
     assert_eq!(sources(j), [i.id()]);
-    assert_eq!(sources(k), [i.id()]);
+    assert_eq!(sources(k), [j.id()]);
     i.service
         .requests
         .other_version
@@ -349,7 +349,7 @@ async fn sealed_index_chain_uses_archives_only_after_earlier_indexes_fail() -> R
         .keep
         .index_reconcile(&k.service, SITE, None, false)
         .await;
-    assert_eq!(sources(k), [i.id(), j.id()]);
+    assert_eq!(sources(k), [j.id()]);
     assert_eq!(stores[5].with_store(|s| s.known_inputs(SITE))?.len(), 2);
     Ok(())
 }

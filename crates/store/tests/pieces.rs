@@ -480,3 +480,35 @@ fn splitting_keeps_signed_bodies_and_new_arrivals_and_replaces_published_rows()
     }
     Ok(())
 }
+
+#[test]
+fn missing_staying_capture_discards_uncommitted_replacement() -> std::io::Result<()> {
+    let dir = test_peer::folder()?;
+    let mut store = Store::open(dir.path())?;
+    let site = "example.com";
+    let url = (0..)
+        .map(|i| format!("https://example.com/{i}"))
+        .find(|url| owc_ranking::piece_of_address(url, 2) == 0)
+        .unwrap();
+    store.record_response(&part(), CaptureRecord::new(&url, 1, "crawl"), None, None)?;
+    store.seal_site(site)?;
+    let incoming = [(
+        store.sealed_archives(site)?[0],
+        store.sealed_files(site)?.remove(0),
+    )];
+    store.record_response(&part(), CaptureRecord::new(&url, 2, "crawl"), None, None)?;
+    store.seal_site(site)?;
+    let original = store.sealed_archives(site)?;
+    let error = store
+        .replace_piece(site, 2, &original, &incoming, false)
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("missing staying capture"),
+        "{error}"
+    );
+    assert!(!dir.path().join("compacting.tmp").exists());
+    assert!(!dir.path().join("compacting").exists());
+    assert_eq!(store.sealed_archives(site)?, original);
+    assert_eq!(store.verify()?, 2);
+    Ok(())
+}

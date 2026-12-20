@@ -137,7 +137,7 @@ struct Piece {
     receipts: watch::Sender<BTreeMap<EndpointId, ArchiveFile>>,
     pace: Option<Arc<owc_fetcher::rate::FrontierPace>>,
     frontier: Weak<owc_crawl::frontier::Frontier>,
-    forwarded: BTreeMap<[u8; 32], EndpointId>,
+    forwarded: BTreeMap<(u32, [u8; 32]), EndpointId>,
     confirmed: BTreeMap<EndpointId, BTreeSet<Hash>>,
 }
 
@@ -1092,7 +1092,7 @@ impl Replication {
                 inputs.is_none() || inventory(advertised) == inventory(&sealed),
                 "index retired compacted inputs"
             );
-            return self.send_replacement(conn, tx, &site, sealed).await;
+            return self.send_replacement(conn, tx, &site, count, sealed).await;
         }
         let same = inventory(advertised) == inventory_hash;
         tx.write_all(&[u8::from(same)]).await?;
@@ -1206,7 +1206,7 @@ impl Replication {
         if !holders.contains(&self.endpoint.id())
             && keep.index_holders(&site).contains(&self.endpoint.id())
         {
-            self.keep.forwarded(&site, conn.remote_id(), &files);
+            self.keep.forwarded(&site, count, conn.remote_id(), &files);
         }
         if !self.archive_writer()?.with_store(|s| s.transient(&site)) {
             keep.confirm(self, &site, conn.remote_id(), files).await?;

@@ -50,11 +50,11 @@ impl Announcements {
 }
 
 impl Keep {
-    pub(super) fn forwarded(&self, site: &str, id: EndpointId, files: &[ArchiveFile]) {
+    pub(super) fn forwarded(&self, site: &str, count: u32, id: EndpointId, files: &[ArchiveFile]) {
         let mut pieces = self.pieces.lock().unwrap();
         let piece = pieces.entry(site.into()).or_default();
         for file in files {
-            piece.forwarded.insert(file.hash, id);
+            piece.forwarded.insert((count, file.hash), id);
         }
         self.announcements.cleanup(site);
     }
@@ -71,7 +71,11 @@ impl Keep {
         }
     }
 
-    async fn cleanup_index(&self, peer: &Replication, site: String) -> Result<()> {
+    pub(in crate::replication) async fn cleanup_index(
+        &self,
+        peer: &Replication,
+        site: String,
+    ) -> Result<()> {
         let writer = peer.archive_writer()?;
         let own = peer.endpoint.id();
         let view = self.view.subscribe();
@@ -106,13 +110,16 @@ impl Keep {
                             announcements.archive.push(&site, false, None);
                             return Ok(0);
                         }
+                        let count = s.compacted_count(&site)?;
                         let bytes = s.drop_inputs(&site, |f| {
                             rest.is_empty()
-                                || forwarded.get(&f.hash).is_some_and(|id| rest.contains(id))
+                                || forwarded
+                                    .get(&(count, f.hash))
+                                    .is_some_and(|id| rest.contains(id))
                         })?;
                         if bytes > 0 {
                             for file in s.sealed_archives(&site)? {
-                                forwarded.remove(&file.hash);
+                                forwarded.remove(&(count, file.hash));
                             }
                         }
                         return Ok(bytes);
@@ -262,6 +269,7 @@ impl Keep {
         let archives = self.archive_holders(site);
         for &id in earlier
             .iter()
+            .rev()
             .chain(archives.iter().filter(|id| !earlier.contains(id)))
         {
             if Some(id) != failed

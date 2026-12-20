@@ -3,6 +3,19 @@ use crate::{ArchiveFile, writer};
 use owc_ranking::{piece_key, piece_of_address, split_piece_key};
 use takeover::{install, location, remove};
 
+struct Staging<'a> {
+    path: &'a Path,
+    committed: bool,
+}
+
+impl Drop for Staging<'_> {
+    fn drop(&mut self) {
+        if !self.committed {
+            let _ = remove(self.path);
+        }
+    }
+}
+
 pub struct Split {
     site: String,
     count: u32,
@@ -12,6 +25,10 @@ pub struct Split {
 }
 
 impl Split {
+    pub fn into_original(self) -> Vec<ArchiveFile> {
+        self.original
+    }
+
     pub fn divides(&self) -> bool {
         !self.staying.is_empty() && !self.moving.is_empty()
     }
@@ -94,12 +111,35 @@ impl Store {
     }
 
     pub fn prepare_split(&mut self, site: &str, count: u32, scratch: &Path) -> io::Result<Split> {
+        self.seal_site(site)?;
+        self.partition(site, count, self.sealed_archives(site)?, scratch, None)
+    }
+
+    pub fn prepare_moving(
+        &self,
+        site: &str,
+        count: u32,
+        current: u32,
+        original: Vec<ArchiveFile>,
+        scratch: &Path,
+    ) -> io::Result<Split> {
+        piece(site, count)?;
+        self.partition(site, current, original, scratch, Some(count))
+    }
+
+    fn partition(
+        &self,
+        site: &str,
+        count: u32,
+        original: Vec<ArchiveFile>,
+        scratch: &Path,
+        replacement: Option<u32>,
+    ) -> io::Result<Split> {
         let (root, p) = piece(site, count)?;
         if self.transient(site) || self.historical_metadata(site)? || self.broken {
             return Err(corrupt("cannot split incomplete archives".into()));
         }
-        self.seal_site(site)?;
-        let original = self.sealed_archives(site)?;
+
         let mut seen = HashSet::new();
         let mut moving = BTreeMap::<_, Vec<_>>::new();
         let mut staying = Vec::new();
@@ -122,6 +162,9 @@ impl Store {
                     || *signed.record.network_id != self.fleet.network_id
                 {
                     return Err(corrupt("wrong split source".into()));
+                }
+                if replacement.is_some_and(|n| piece_of_address(&row.record.url, n) == p) {
+                    return Ok(true);
                 }
                 let target = piece_of_address(&row.record.url, count);
                 signed.meta.part = Part::whole_site(&piece_key(root, target)).to_string();
@@ -275,6 +318,10 @@ impl Store {
         let part = Part::whole_site(site);
         let stage = self.dir.join("compacting.tmp");
         remove(&stage)?;
+        let mut staging = Staging {
+            path: &stage,
+            committed: false,
+        };
         make_dirs(&stage)?;
         let mut next = Store::open_bound(
             &stage,
@@ -328,6 +375,7 @@ impl Store {
         let readers = self.publications.clone();
         let work = || {
             fs::rename(plan, self.dir.join("compacting"))?;
+            staging.committed = true;
             self.broken = true;
             sync_dir(&self.dir)?;
             finish(&self.dir)?;
@@ -371,13 +419,23 @@ fn reopen_finishes_an_interrupted_install_but_ignores_uncommitted_staging() -> i
             io::ErrorKind::WouldBlock
         );
         assert_eq!(store.verify()?, 2);
-        drop((guard, store));
+        drop(guard);
         let stage = root.join("compacting.tmp");
         if committed {
-            fs::rename(stage.join("plan"), root.join("compacting"))?;
+            let (file, _) = &split.staying[0];
+            let blocked = writer::sealed(root, file.id, file.hash.into());
+            fs::create_dir(&blocked)?;
+            assert!(store.compact_split(&split).is_err());
+            assert!(root.join("compacting").exists());
+            fs::remove_dir(blocked)?;
             let file = writer::piece_files(&stage, site)?.pop().unwrap();
             install(&file.path, &writer::sealed(root, file.id, file.hash))?;
+        } else {
+            assert!(!stage.exists());
+            fs::create_dir(&stage)?;
+            fs::write(stage.join("plan"), b"partial")?;
         }
+        drop(store);
         for _ in 0..2 {
             let store = Store::open(root)?;
             assert_eq!(store.compacted_count(site)?, if committed { 2 } else { 1 });
