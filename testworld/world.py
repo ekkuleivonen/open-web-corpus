@@ -22,6 +22,7 @@ IMAGE = os.environ.get("WORLD_IMAGE", "owc-world")
 TARGET_VOLUME = "owc-world-target"
 CARGO_VOLUME = "owc-world-cargo"
 BROWSER_VOLUME = "owc-world-browser"
+BROWSER_MOUNT = f"{BROWSER_VOLUME}:/browser:ro"
 CANARY_PORT = 8082
 CONTROL = "http://127.0.0.1:8081"
 ROUTER = "router-1"
@@ -117,13 +118,14 @@ def build_owc(release=False):
     return str(target)
 
 
-def install_browser(target):
+def install_browser(mount, owc):
     say("Installing the browser for the peers. The first time downloads about 130 MB.")
-    run("docker", "run", "--rm", "--volume", f"{target}:/target:ro", "--volume", f"{BROWSER_VOLUME}:/browser",
-        "--env", "OWC_BROWSER_HOME=/browser", IMAGE, "owc", "browser", "install", shown=True)
+    run("docker", "run", "--rm", "--volume", mount, "--volume", f"{BROWSER_VOLUME}:/browser",
+        "--env", "OWC_BROWSER_HOME=/browser", IMAGE, owc, "browser", "install", shown=True)
 
 
 prepared_target = None
+installed_browsers = set()
 
 
 def prepare():
@@ -326,20 +328,19 @@ class World:
                 "healthcheck": READY,
                 "networks": {"internet": {"ipv4_address": self.carrier_outside}, "cgnat": {"ipv4_address": self.carrier_inside}},
             }
-        browser = {"OWC_BROWSER_HOME": "/browser", "OWC_BROWSER_CHECK_PAGES": f"http://{self.server_address}:8081/"}
         for peer in self.home_peers:
             home_net = self.home_network_name(self.router_index_for(peer))
             services[peer] = {
-                "volumes": [f"{target}:/target:ro", f"{BROWSER_VOLUME}:/browser:ro"],
-                "environment": browser,
+                "volumes": [f"{target}:/target:ro", BROWSER_MOUNT],
+                "environment": self.browser_environment(),
                 "command": ["python3", "-u", "/opt/canary.py", str(CANARY_PORT), "127.0.0.1", "::1"],
                 "healthcheck": READY,
                 "networks": {home_net: {"ipv4_address": self.peer_address(peer)}},
             }
         for peer in self.open_peers:
             services[peer] = {
-                "volumes": [f"{target}:/target:ro", f"{BROWSER_VOLUME}:/browser:ro"],
-                "environment": browser,
+                "volumes": [f"{target}:/target:ro", BROWSER_MOUNT],
+                "environment": self.browser_environment(),
                 "command": ["python3", "-u", "/opt/canary.py", str(CANARY_PORT), "127.0.0.1", "::1"],
                 "healthcheck": READY,
                 "networks": {"internet": {"ipv4_address": self.peer_address(peer)}},
@@ -352,10 +353,19 @@ class World:
             described["volumes"][TARGET_VOLUME] = {"external": True}
         return described
 
+    def browser_environment(self):
+        return {"OWC_BROWSER_HOME": "/browser", "OWC_BROWSER_CHECK_PAGES": f"http://{self.server_address}:8081/"}
+
+    def owc_for_install(self, target):
+        return f"{target}:/target:ro", "owc"
+
     def up(self, name="default", numbers=range(60)):
         self.name = checked(name)
         target = self.target or prepare()
-        install_browser(target)
+        install = self.owc_for_install(target)
+        if install not in installed_browsers:
+            install_browser(*install)
+            installed_browsers.add(install)
         self.down()
         self.number = free_number(len(self.routers), numbers)
         self.folder.mkdir(parents=True)
@@ -717,6 +727,7 @@ class WorldTest(unittest.TestCase):
             boards = [json.loads(self.world.owc(p, 'board', '--json'))['board'] for p in ids]
             offers = {r['peerId']: r['storageOffered'] for r in boards[0]}
             if (len(offers) == len(ids) and all(b == boards[0] for b in boards)
+                    and all(row.get('rendersPages') for row in boards[0])
                     and (offer is None or offer in offers.items())):
                 break
             self.assertLess(time.monotonic(), deadline, [len(b) for b in boards])
@@ -725,7 +736,7 @@ class WorldTest(unittest.TestCase):
 
     def ranking(self, first, board, sites, job='archive'):
         lines = [f'job {job}']
-        lines += [f"offer {row['peerId']} {row['storageOffered'] or 0} {row.get('cpuMillicores') or 0} {row.get('memoryBytes') or 0}"
+        lines += [f"offer {row['peerId']} {row['storageOffered'] or 0} {row.get('cpuMillicores') or 0} {row.get('memoryBytes') or 0} {int(bool(row.get('rendersPages')))}"
                   for row in board]
         lines += [f'key {site}' for site in sites]
         result = run('docker', 'exec', '-i', self.world.container(first), '/target/debug/owc-ranking',

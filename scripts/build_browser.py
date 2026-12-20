@@ -147,7 +147,7 @@ def bundle_linux(browser: Path, docker_platform: str) -> None:
              "-e", "HOME=/tmp", "-v", f"{browser}:/browser:ro", image, "sh", "-c", SMOKE_SCRIPT],
             capture_output=True, text=True,
         )
-        if "Success" not in result.stdout:
+        if result.returncode != 0 or "Success" not in result.stdout:
             raise SystemExit(f"the bundled browser did not render {SMOKE_PAGE} on {image}: {result.stderr[-500:]}")
         sizes = dict(zip(*[iter(result.stdout.split()[-4:])] * 2))
         if int(sizes.get("text", 0)) < 2 * int(sizes.get("blank", 0)) + 1000:

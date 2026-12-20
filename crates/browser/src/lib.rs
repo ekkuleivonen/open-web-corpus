@@ -15,6 +15,7 @@ const RELEASES: &str = "https://github.com/ekkuleivonen/open-web-corpus/releases
 const EXECUTABLE: &str = "chrome-headless-shell";
 const INSTALLED: &str = ".installed";
 const STAGING: &str = ".install-";
+const LOCK: &str = ".install.lock";
 const PROFILE: &str = "owc-browser-";
 const FONTS_CONF: &str = "owc-fonts.conf";
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -136,8 +137,26 @@ impl Browsers {
         let Ok((_, sum)) = pin().archive() else {
             return false;
         };
-        folder.join(EXECUTABLE).is_file()
-            && std::fs::read_to_string(folder.join(INSTALLED)).is_ok_and(|text| text.trim() == sum)
+        let Ok(manifest) = std::fs::read_to_string(folder.join(INSTALLED)) else {
+            return false;
+        };
+        let mut lines = manifest.lines();
+        if lines.next() != Some(sum) {
+            return false;
+        }
+        let mut listed = false;
+        for line in lines {
+            let Some((size, path)) = line.split_once(' ') else {
+                return false;
+            };
+            let fits = std::fs::symlink_metadata(folder.join(path))
+                .is_ok_and(|meta| meta.is_file() && size.parse() == Ok(meta.len()));
+            if !fits {
+                return false;
+            }
+            listed |= path == EXECUTABLE;
+        }
+        listed
     }
 
     pub async fn install(&self) -> Result<PathBuf> {
@@ -149,6 +168,11 @@ impl Browsers {
         tokio::fs::create_dir_all(&self.home)
             .await
             .with_context(|| format!("cannot create {}", self.home.display()))?;
+        let home = self.home.clone();
+        let _lock = tokio::task::spawn_blocking(move || lock(&home)).await??;
+        if self.installed() {
+            return Ok(folder);
+        }
         let staging = tempfile::Builder::new()
             .prefix(STAGING)
             .tempdir_in(&self.home)?;
@@ -159,11 +183,12 @@ impl Browsers {
             .with_context(|| format!("cannot download the browser from {from}"))?;
         let unpacked = staging.path().join("browser");
         let target = unpacked.clone();
-        tokio::task::spawn_blocking(move || unpack(&archive, sum, &target)).await??;
-        tokio::fs::write(unpacked.join(INSTALLED), sum).await?;
-        if self.installed() {
-            return Ok(folder);
-        }
+        tokio::task::spawn_blocking(move || {
+            unpack(&archive, sum, &target)?;
+            std::fs::write(target.join(INSTALLED), manifest(sum, &target)?)?;
+            anyhow::Ok(())
+        })
+        .await??;
         if folder.exists() {
             tokio::fs::remove_dir_all(&folder).await?;
         }
@@ -178,6 +203,7 @@ impl Browsers {
 
     pub fn uninstall(&self) -> Result<()> {
         let folder = self.folder();
+        let _lock = lock(&self.home)?;
         if folder.exists() {
             std::fs::remove_dir_all(&folder)
                 .with_context(|| format!("cannot remove {}", folder.display()))?;
@@ -260,17 +286,63 @@ pub fn sweep_profiles(profiles: &Path) {
         else {
             continue;
         };
-        if alive(owner) {
+        let mine = entry.metadata().is_ok_and(|meta| {
+            std::os::unix::fs::MetadataExt::uid(&meta) == rustix::process::getuid().as_raw()
+        });
+        if !mine || owner == std::process::id() || alive(owner) {
             continue;
         }
         let profile = entry.path();
-        for pid in using(&profile) {
-            if let Some(pid) = rustix::process::Pid::from_raw(pid as i32) {
+        let left: Vec<u32> = using(&profile)
+            .into_iter()
+            .filter(|pid| *pid != std::process::id())
+            .collect();
+        for pid in &left {
+            if let Some(pid) = rustix::process::Pid::from_raw(*pid as i32) {
                 let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
             }
         }
+        for _ in 0..100 {
+            if !left.iter().any(|pid| alive(*pid)) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
         let _ = std::fs::remove_dir_all(profile);
     }
+}
+
+fn lock(home: &Path) -> Result<File> {
+    let file = File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(home.join(LOCK))
+        .with_context(|| format!("cannot open the install lock in {}", home.display()))?;
+    rustix::fs::flock(&file, rustix::fs::FlockOperation::LockExclusive)?;
+    Ok(file)
+}
+
+fn manifest(sum: &str, folder: &Path) -> Result<String> {
+    let mut lines = vec![sum.to_owned()];
+    let mut folders = vec![folder.to_owned()];
+    while let Some(current) = folders.pop() {
+        for entry in std::fs::read_dir(&current)? {
+            let entry = entry?;
+            let kind = entry.file_type()?;
+            if kind.is_dir() {
+                folders.push(entry.path());
+            } else if kind.is_file() {
+                let path = entry.path();
+                let relative = path.strip_prefix(folder)?.to_string_lossy().into_owned();
+                if relative != INSTALLED && !relative.contains('\n') {
+                    lines.push(format!("{} {relative}", entry.metadata()?.len()));
+                }
+            }
+        }
+    }
+    lines.sort();
+    Ok(lines.join("\n") + "\n")
 }
 
 fn alive(pid: u32) -> bool {
@@ -298,15 +370,25 @@ fn fonts_conf(folder: &Path, profile: &Path) -> String {
 
 fn using(profile: &Path) -> Vec<u32> {
     let profile = format!("--user-data-dir={}", profile.to_string_lossy());
-    let commands: Vec<(u32, String)> = if cfg!(target_os = "linux") {
+    let browser = |path: &str| Path::new(path).file_name() == Some(EXECUTABLE.as_ref());
+    let processes: Vec<(u32, Vec<String>)> = if cfg!(target_os = "linux") {
         std::fs::read_dir("/proc")
             .into_iter()
             .flatten()
             .flatten()
             .filter_map(|entry| {
                 let pid = entry.file_name().to_str()?.parse().ok()?;
+                let executable = std::fs::read_link(entry.path().join("exe")).ok()?;
+                if executable.file_name() != Some(EXECUTABLE.as_ref()) {
+                    return None;
+                }
                 let command = std::fs::read(entry.path().join("cmdline")).ok()?;
-                Some((pid, String::from_utf8_lossy(&command).replace('\0', " ")))
+                let arguments = String::from_utf8_lossy(&command)
+                    .split(['\0', ' '])
+                    .filter(|argument| !argument.is_empty())
+                    .map(String::from)
+                    .collect();
+                Some((pid, arguments))
             })
             .collect()
     } else {
@@ -317,16 +399,19 @@ fn using(profile: &Path) -> Vec<u32> {
                 String::from_utf8_lossy(&output.stdout)
                     .lines()
                     .filter_map(|line| {
-                        let (pid, command) = line.trim_start().split_once(' ')?;
-                        Some((pid.parse().ok()?, command.to_owned()))
+                        let mut words = line.split_whitespace();
+                        let pid = words.next()?.parse().ok()?;
+                        Some((pid, words.map(String::from).collect()))
                     })
                     .collect()
             })
             .unwrap_or_default()
     };
-    commands
+    processes
         .into_iter()
-        .filter(|(_, command)| command.contains(&profile))
+        .filter(|(_, arguments)| {
+            arguments.first().is_some_and(|first| browser(first)) && arguments.contains(&profile)
+        })
         .map(|(pid, _)| pid)
         .collect()
 }

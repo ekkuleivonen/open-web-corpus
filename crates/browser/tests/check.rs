@@ -85,17 +85,15 @@ async fn an_archive_that_does_not_match_the_pin_is_not_installed() {
     assert!(!browsers.installed());
 }
 
-#[tokio::test]
-async fn a_browser_that_does_not_start_can_be_removed_and_installed_again() {
+fn fake_install(home: &std::path::Path) -> Browsers {
     let (_, sum) = pin().archive().unwrap();
-    let home = tempfile::tempdir().unwrap();
     let browsers = Browsers {
-        home: home.path().to_owned(),
+        home: home.to_owned(),
         archives: String::new(),
         pages: vec!["http://127.0.0.1:9/".into()],
     };
     let folder = browsers.folder();
-    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::create_dir_all(folder.join("fonts")).unwrap();
     let executable = folder.join("chrome-headless-shell");
     std::fs::write(&executable, "#!/bin/sh\nexit 1\n").unwrap();
     std::fs::set_permissions(
@@ -103,7 +101,19 @@ async fn a_browser_that_does_not_start_can_be_removed_and_installed_again() {
         std::os::unix::fs::PermissionsExt::from_mode(0o755),
     )
     .unwrap();
-    std::fs::write(folder.join(".installed"), sum).unwrap();
+    std::fs::write(folder.join("fonts/Sans.ttf"), "font").unwrap();
+    std::fs::write(
+        folder.join(".installed"),
+        format!("{sum}\n17 chrome-headless-shell\n4 fonts/Sans.ttf\n"),
+    )
+    .unwrap();
+    browsers
+}
+
+#[tokio::test]
+async fn a_browser_that_does_not_start_can_be_removed_and_installed_again() {
+    let home = tempfile::tempdir().unwrap();
+    let browsers = fake_install(home.path());
     assert!(browsers.installed());
     let error = browsers.check().await.unwrap_err();
     assert!(error.is::<owc_browser::DidNotStart>(), "{error:#}");
@@ -180,7 +190,7 @@ async fn a_browser_left_by_a_peer_that_died_is_stopped_and_its_profile_removed()
     let folder = browsers.folder();
     let mut orphan = std::process::Command::new(folder.join("chrome-headless-shell"))
         .env("LD_LIBRARY_PATH", folder.join("lib"))
-        .env("FONTCONFIG_FILE", folder.join("fonts.conf"))
+        .env("FONTCONFIG_FILE", "/dev/null")
         .arg("--no-sandbox")
         .arg(format!("--user-data-dir={}", profile.display()))
         .arg("--remote-debugging-port=0")
@@ -189,6 +199,12 @@ async fn a_browser_left_by_a_peer_that_died_is_stopped_and_its_profile_removed()
         .stderr(std::process::Stdio::null())
         .spawn()
         .unwrap();
+    let rewritten = (0..100).any(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        std::fs::read(format!("/proc/{}/cmdline", orphan.id()))
+            .is_ok_and(|command| command.iter().filter(|byte| **byte == 0).count() <= 1)
+    });
+    assert!(rewritten, "the browser kept its original command line");
     let mine = home
         .path()
         .join(format!("owc-browser-{}-mine", std::process::id()));
@@ -201,4 +217,62 @@ async fn a_browser_left_by_a_peer_that_died_is_stopped_and_its_profile_removed()
     assert!(stopped, "the orphaned browser is still running");
     assert!(!profile.exists());
     assert!(mine.exists());
+}
+
+#[test]
+fn a_missing_or_changed_file_means_the_browser_must_be_installed_again() {
+    let home = tempfile::tempdir().unwrap();
+    let browsers = fake_install(home.path());
+    assert!(browsers.installed());
+    std::fs::write(browsers.folder().join("fonts/Sans.ttf"), "changed").unwrap();
+    assert!(!browsers.installed());
+    std::fs::remove_file(browsers.folder().join("fonts/Sans.ttf")).unwrap();
+    assert!(!browsers.installed());
+}
+
+#[tokio::test]
+async fn an_install_waits_for_another_install_to_finish() {
+    let home = tempfile::tempdir().unwrap();
+    let browsers = fake_install(home.path());
+    std::fs::remove_file(browsers.folder().join(".installed")).unwrap();
+    let held = std::fs::File::create(home.path().join(".install.lock")).unwrap();
+    rustix::fs::flock(&held, rustix::fs::FlockOperation::LockExclusive).unwrap();
+    let waiting = tokio::spawn({
+        let browsers = browsers.clone();
+        async move { browsers.install().await }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert!(
+        !waiting.is_finished(),
+        "the install did not wait for the lock"
+    );
+    let finished = fake_install(home.path());
+    drop(held);
+    let folder = waiting.await.unwrap().unwrap();
+    assert_eq!(folder, finished.folder());
+    assert!(finished.installed());
+}
+
+#[test]
+fn the_sweep_only_stops_the_browser_that_used_a_dead_peers_profile() {
+    let home = tempfile::tempdir().unwrap();
+    let mut gone = std::process::Command::new("true").spawn().unwrap();
+    let dead = gone.id();
+    gone.wait().unwrap();
+    let profile = home.path().join(format!("owc-browser-{dead}-decoy"));
+    std::fs::create_dir_all(&profile).unwrap();
+    let mut decoy = std::process::Command::new("python3")
+        .args(["-c", "import time; time.sleep(30)"])
+        .arg(format!("--user-data-dir={}", profile.display()))
+        .spawn()
+        .unwrap();
+    owc_browser::sweep_profiles(home.path());
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert!(
+        decoy.try_wait().unwrap().is_none(),
+        "the sweep stopped a process that is not a browser"
+    );
+    decoy.kill().unwrap();
+    decoy.wait().unwrap();
+    assert!(!profile.exists());
 }

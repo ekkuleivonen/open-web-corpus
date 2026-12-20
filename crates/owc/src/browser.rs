@@ -23,8 +23,10 @@ pub(crate) async fn keep_checking(browsers: Browsers, replication: Arc<Replicati
             && !reinstalled
         {
             reinstalled = true;
-            logs.write(Line::new("browser_reinstalled").text("problem", format!("{error:#}")));
             if browsers.uninstall().is_ok() {
+                logs.write(
+                    Line::new("browser_removed_to_reinstall").text("problem", format!("{error:#}")),
+                );
                 continue;
             }
         }
