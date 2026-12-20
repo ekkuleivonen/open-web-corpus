@@ -1061,9 +1061,9 @@ async fn the_ranking_changes_on_arrival_expiry_and_return_but_not_before_expiry(
     ));
     service.receive_reports(key.public(), vec![other], false, 106)?;
     assert_eq!(sites(), after);
-    assert!(!service.same_version(key.public()));
+    assert!(!service.peer_reports.lock().unwrap().latest[&key.public()].same_version());
     report(4, 107, 107)?;
-    assert!(service.same_version(key.public()));
+    assert!(service.peer_reports.lock().unwrap().latest[&key.public()].same_version());
     assert_eq!(sites(), after);
     for n in 1..=3 {
         report(n, 110, 110)?;

@@ -36,11 +36,11 @@ These were settled with the maintainer. Nothing that goes against one of them is
 
 ## Where the program does not follow the ranking yet
 
-**Found on 19 December 2026 by reading the code.** Six of the seven places now follow the [principles](../principles.md). The remaining row concerns peers on another version.
+**Found on 19 December 2026 by reading the code.** All seven places now follow the [principles](../principles.md).
 
 | Where | What the program does | What the maintainer has said |
 |---|---|---|
-| Peers on another version | It ranks them as holders and then skips them, so a site can have two working holders | Such a peer stays in the ranking as a holder that does not answer. That is a failure, so the next in line takes its place for each delivery and each question, and it catches up once it has upgraded. An upgrade moves no data. Decided 19 December 2026. Leaving such peers out of the ranking was considered first and not taken: every site with a holder that had not upgraded yet would have been copied to a stand-in and deleted again |
+| Peers on another version | **Fixed.** They keep their places. Crawls, links, deliveries and questions try the next holder when a version differs. The returning holder catches up without a stand-in | Such a peer stays in the ranking as a holder that does not answer. That is a failure, so the next in line takes its place for each delivery and each question, and it catches up once it has upgraded. An upgrade moves no data. Decided 19 December 2026. Leaving such peers out of the ranking was considered first and not taken: every site with a holder that had not upgraded yet would have been copied to a stand-in and deleted again |
 | A question about everything | **Fixed.** The asker asks the ranking which peers to contact. Each answers for the sites it holds and ranks first for among those that answered | The ranking names the peers to ask. For now it names every peer that offers storage, since each could be a holder of some site. For each site, the first holder in line that answers then answers for it. Decided 19 December 2026. To revisit soon after the integration: naming only the peers whose report says they hold data |
 | A writer that stops in an open file | **Fixed.** The next holder seals its own copy and carries on with the site’s unfinished wants | The writer gives up its unconfirmed tail. Another holder with extra captures sets them aside in a file of its own. Decided 19 December 2026 |
 | Which holder answers a question | **Fixed.** The asker tries holders in ranking order, including itself only in turn | If a holder is busy, unreachable or cannot answer, try the next. Decided 19 December 2026 |

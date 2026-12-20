@@ -45,6 +45,17 @@ fn unfinished(store: &owc_store::Store, site: &str) -> io::Result<Vec<SavedWant>
         .collect())
 }
 
+pub(in crate::replication) struct Routed<'a> {
+    keep: &'a Keep,
+    site: &'a str,
+}
+
+impl Drop for Routed<'_> {
+    fn drop(&mut self) {
+        self.keep.release(self.site, None);
+    }
+}
+
 impl Keep {
     pub(super) fn joining(&self, site: &str) -> Arc<tokio::sync::Mutex<()>> {
         self.pieces
@@ -56,22 +67,30 @@ impl Keep {
             .clone()
     }
 
-    pub(super) async fn hand_back(&self, peer: &Replication, site: &str, ranks: &[EndpointId]) {
+    pub(super) async fn hand_back(
+        &self,
+        peer: &Replication,
+        site: &str,
+        ranks: &[EndpointId],
+        local: bool,
+    ) {
         let own = peer.endpoint.id();
         if !ranks.contains(&own) || ranks.first() == Some(&own) {
             return;
         }
         let mut role = self.dispatch(site).subscribe();
-        if !matches!(
-            role.wait_for(|r| !matches!(r, Dispatch::Rebuilding { .. }))
-                .await
-                .as_deref(),
-            Ok(Dispatch::Active)
-        ) {
+        let Ok(current) = role
+            .wait_for(|r| !matches!(r, Dispatch::Rebuilding { .. }))
+            .await
+            .map(|r| *r)
+        else {
+            return;
+        };
+        if current != Dispatch::Active && !(local && current == Dispatch::Ranked) {
             return;
         }
         for &id in ranks {
-            if id == own || self.holders(site) != ranks || *role.borrow() != Dispatch::Active {
+            if id == own || self.holders(site) != ranks || *role.borrow() != current {
                 return;
             }
             if self
@@ -81,7 +100,7 @@ impl Keep {
             {
                 return;
             }
-            if *role.borrow() == Dispatch::Ranked {
+            if current == Dispatch::Active && *role.borrow() == Dispatch::Ranked {
                 self.announcements.schedule(site, Action::FromTop);
                 return;
             }
@@ -99,11 +118,20 @@ impl Keep {
     }
 
     pub(in crate::replication) fn finished(&self, site: &str, want: &SavedWant) {
-        let live = self.live_wants(site);
-        self.dispatch(site).send_if_modified(|role| {
-            let mut running = live.lock().unwrap();
-            running.remove(&(want.name.clone(), want.began));
-            if *role != Dispatch::Active || !running.is_empty() {
+        self.release(site, Some(want));
+    }
+
+    fn release(&self, site: &str, want: Option<&SavedWant>) {
+        let mut pieces = self.pieces.lock().unwrap();
+        let piece = pieces.get_mut(site).unwrap();
+        piece.dispatch.send_if_modified(|role| {
+            let mut running = piece.live_wants.lock().unwrap();
+            if let Some(want) = want {
+                running.remove(&(want.name.clone(), want.began));
+            } else {
+                piece.routed -= 1;
+            }
+            if *role != Dispatch::Active || !running.is_empty() || piece.routed != 0 {
                 return false;
             }
             *role = Dispatch::Ranked;
@@ -167,6 +195,67 @@ impl Keep {
 }
 
 impl Replication {
+    pub(in crate::replication) fn can_dispatch(&self) -> Result<bool> {
+        Ok(self.helper.get().is_some() && self.admits(SignedCapture::space_for(1, 0)?))
+    }
+
+    pub(in crate::replication) async fn for_dispatch<'a>(
+        &'a self,
+        site: &'a str,
+    ) -> Result<Option<Routed<'a>>> {
+        let own = self.endpoint.id();
+        let ranks = self.keep.holders(site);
+        let rank = ranks
+            .iter()
+            .position(|id| *id == own)
+            .context("not a holder")?;
+        ensure!(self.can_dispatch()?, "dispatcher unavailable for {site}");
+        if rank == 0 {
+            self.keep.may_write(site, own)?;
+            return Ok(None);
+        }
+        let dispatch = self.keep.dispatch(site);
+        let active = *dispatch.borrow() == Dispatch::Active;
+        if !active {
+            for &id in &ranks[..rank] {
+                ensure!(
+                    !matches!(
+                        self.ask(
+                            self.address(id).await,
+                            Request::CanDispatch(site.to_owned())
+                        )
+                        .await,
+                        Ok(Reply::Ready)
+                    ),
+                    "higher dispatcher available for {site}"
+                );
+            }
+        }
+        let _joining = self.keep.joining(site).lock_owned().await;
+        let board = self.keep.view.borrow();
+        ensure!(
+            holders(&board, site) == ranks,
+            "dispatcher changed for {site}"
+        );
+        let mut pieces = self.keep.pieces.lock().unwrap();
+        let piece = pieces.get_mut(site).unwrap();
+        let mut admitted = false;
+        dispatch.send_if_modified(|role| {
+            let promote = !active && *role == Dispatch::Ranked;
+            if promote || *role == Dispatch::Active {
+                *role = Dispatch::Active;
+                piece.routed += 1;
+                admitted = true;
+            }
+            promote
+        });
+        ensure!(admitted, "dispatcher changed for {site}");
+        Ok(Some(Routed {
+            keep: &self.keep,
+            site,
+        }))
+    }
+
     pub(in crate::replication) async fn accept_site(
         &self,
         from: EndpointId,

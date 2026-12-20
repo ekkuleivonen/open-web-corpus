@@ -116,16 +116,34 @@ async fn a_new_dispatcher_can_lend_as_soon_as_the_board_changes() -> Result<()> 
         from: None,
         limit: 1,
     };
-    let (tx, _rx) = tokio::sync::mpsc::channel(2);
+    let (tx, _rx) = tokio::sync::mpsc::channel(4);
     let keep = &new.service.keep;
-    assert_eq!(keep.dispatcher("status.test")?, old.id());
+    assert_eq!(keep.holders("status.test")[0], old.id());
     keep.refresh(offers(&[new.id()]));
+    let work = async {
+        old.service
+            .requests
+            .other_version
+            .store(true, Ordering::Relaxed);
+        assert_eq!(
+            new.service.register(&request, tx.clone()).await?.captured,
+            1
+        );
+        old.service
+            .requests
+            .other_version
+            .store(false, Ordering::Relaxed);
+        new.service.note_other_version(&old.service);
+        assert_eq!(new.service.register(&request, tx).await?.captured, 1);
+        anyhow::Ok(())
+    };
     tokio::select! {
         _ = keep.run(&new.service) => unreachable!(),
-        result = timeout(Duration::from_secs(1), new.service.register(&request, tx)) => assert_eq!(result??.captured, 1),
+        result = timeout(Duration::from_secs(5), work) => result??,
     }
     let pages = store.with_store(|s| s.captures(&Part::whole_site("status.test")))?;
-    assert_eq!(*pages[0].record.peer, *old.id().as_bytes());
+    assert_eq!(*pages[0].record.peer, *new.id().as_bytes());
+    assert_eq!(*pages[1].record.peer, *old.id().as_bytes());
     Ok(())
 }
 
@@ -178,7 +196,7 @@ async fn a_lost_loan_is_fetched_by_the_dispatcher_and_a_late_reply_is_not_read()
                 result = &mut run => panic!("loan did not reach fetcher: {result:?}"),
                 _ = fetcher.service.reached_gate.notified() => (),
             }
-            let held = service.frontier_stream(fetcher.id().into(), false).await?;
+            let held = service.frontier_stream(fetcher.id().into()).await?;
             if broken {
                 held.0.close(1u8.into(), b"lost loan");
             }

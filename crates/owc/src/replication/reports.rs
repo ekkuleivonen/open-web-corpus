@@ -212,15 +212,6 @@ impl Replication {
         reports
     }
 
-    pub(super) fn same_version(&self, peer: EndpointId) -> bool {
-        self.peer_reports
-            .lock()
-            .unwrap()
-            .latest
-            .get(&peer)
-            .is_none_or(Signed::same_version)
-    }
-
     pub(super) fn expire_reports(&self) {
         drop(self.current_reports(self.report_time()));
     }

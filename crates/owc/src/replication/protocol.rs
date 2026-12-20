@@ -50,6 +50,7 @@ pub(super) enum Request {
     FindWant(String, String),
     Resume(String, Option<(String, i64)>),
     CanAnswer(Vec<String>),
+    CanDispatch(String),
     AdmitGossip,
     ConfirmGossip([u8; 16], [u8; 32]),
     BoardDigest(Option<u64>),
@@ -112,6 +113,8 @@ pub(super) enum Place {
 }
 
 pub(super) struct Requests {
+    #[cfg(test)]
+    pub(super) other_version: std::sync::atomic::AtomicBool,
     places: Mutex<BTreeMap<(EndpointId, Place), Weak<Semaphore>>>,
     pub(super) openings: Semaphore,
     pub(super) pool: ConnectionPool,
@@ -126,13 +129,28 @@ pub(super) struct Requests {
 }
 
 impl Requests {
+    fn version(&self) -> &'static [u8] {
+        #[cfg(test)]
+        if self.other_version.load(super::Ordering::Relaxed) {
+            return b"\x01other\n";
+        }
+        concat!("\x01", env!("CARGO_PKG_VERSION"), "\n").as_bytes()
+    }
+
+    pub(super) async fn send_request(&self, tx: &mut SendStream, request: &Request) -> Result<()> {
+        if request.work() {
+            tx.write_all(self.version()).await?;
+        }
+        send(tx, request).await
+    }
+
     pub(super) fn new(endpoint: &Endpoint, fleets: Arc<Fleets>, secret: [u8; 32]) -> Result<Self> {
         let hints = MemoryLookup::new();
         endpoint.address_lookup()?.add(hints.clone());
         let mut options = Options::default().with_on_connected(move |_, conn| {
             let fleets = fleets.clone();
             async move {
-                let (_, mut rx) = start(&conn, &fleets, &secret, &Session::Requests)
+                let (_, mut rx) = start(&conn, &fleets, &secret, &Session::Requests, &[])
                     .await
                     .map_err(std::io::Error::other)?;
                 let bytes = rx.read_to_end(32).await.map_err(std::io::Error::other)?;
@@ -147,6 +165,8 @@ impl Requests {
         options.max_pending_connections = routes::CONTACTS;
         Ok(Self {
             places: Mutex::default(),
+            #[cfg(test)]
+            other_version: Default::default(),
             openings: Semaphore::new(routes::FANOUT),
             pool: ConnectionPool::new(endpoint.clone(), ALPN, options),
             #[cfg(test)]
@@ -210,9 +230,11 @@ async fn start(
     fleets: &Arc<Fleets>,
     secret: &[u8; 32],
     request: &Session,
+    version: &[u8],
 ) -> Result<(SendStream, RecvStream)> {
     let (mut tx, mut rx) = conn.open_bi().await?;
     fleets.authenticate(conn, &mut tx, &mut rx, secret).await?;
+    tx.write_all(version).await?;
     if matches!(request, Session::Feed) {
         tx.write_all(&[0]).await?;
     } else {
@@ -222,6 +244,17 @@ async fn start(
 }
 
 impl Request {
+    fn work(&self) -> bool {
+        matches!(
+            self,
+            Self::Frontier(_)
+                | Self::FindWant(..)
+                | Self::Resume(..)
+                | Self::CanDispatch(_)
+                | Self::CanAnswer(_)
+        )
+    }
+
     fn decode_reply(&self, bytes: &[u8]) -> Result<Reply> {
         let reply = serde_json::from_slice(bytes)?;
         if matches!(self, Self::PeerReports(..)) {
@@ -316,9 +349,6 @@ impl Replication {
     ) -> Result<Reply> {
         let id = peer.id;
         ensure!(!self.fleets.removed(id), "removed peer ID");
-        if matches!(request, Request::CanAnswer(_)) {
-            ensure!(self.same_version(id), "peer on another version");
-        }
         let fleet = matches!(
             request,
             Request::CheckFleetUpdates(..) | Request::FleetUpdates(..)
@@ -334,6 +364,7 @@ impl Replication {
                 request,
                 Request::FindWant(..)
                     | Request::Resume(..)
+                    | Request::CanDispatch(_)
                     | Request::CanAnswer(_)
                     | Request::AdmitGossip
                     | Request::ConfirmGossip(..)
@@ -358,7 +389,7 @@ impl Replication {
             if matches!(request, Request::BoardDigest(..) | Request::PeerReports(..)) {
                 ensure!(self.report_neighbour(id));
             }
-            send(&mut tx, &request).await?;
+            self.requests.send_request(&mut tx, &request).await?;
             Ok::<_, anyhow::Error>(rx)
         })
         .await??;
@@ -386,7 +417,6 @@ impl Replication {
     pub(super) async fn frontier_stream(
         &self,
         peer: EndpointAddr,
-        offer: bool,
     ) -> Result<(ConnectionRef, SendStream, RecvStream)> {
         let id = peer.id;
         self.requests.hint(peer);
@@ -394,10 +424,7 @@ impl Replication {
         let mut searched = false;
         loop {
             let opening = self.requests.opening(id).await;
-            ensure!(
-                !self.fleets.removed(id) && (offer || self.same_version(id)),
-                "unavailable frontier peer"
-            );
+            ensure!(!self.fleets.removed(id), "unavailable frontier peer");
             let deadline = Instant::now() + HANDSHAKE;
             let conn = match self.requests.pool.get_or_connect(id).await {
                 Err(
@@ -428,10 +455,7 @@ impl Replication {
                 result => result?,
             };
             let (tx, rx) = timeout_at(deadline, conn.open_bi()).await??;
-            ensure!(
-                !self.fleets.removed(id) && (offer || self.same_version(id)),
-                "unavailable frontier peer"
-            );
+            ensure!(!self.fleets.removed(id), "unavailable frontier peer");
             return Ok((conn, tx, rx));
         }
     }
@@ -441,18 +465,12 @@ impl Replication {
         peer: EndpointAddr,
         request: FrontierRequest,
     ) -> Result<(ConnectionRef, RecvStream)> {
-        let (conn, mut tx, mut rx) = self
-            .frontier_stream(
-                peer,
-                matches!(
-                    request,
-                    FrontierRequest::Offer(_) | FrontierRequest::Handback(_)
-                ),
-            )
-            .await?;
+        let (conn, mut tx, mut rx) = self.frontier_stream(peer).await?;
         let want = matches!(request, FrontierRequest::Want(_));
         timeout(HANDSHAKE, async {
-            send(&mut tx, &Request::Frontier(Box::new(request))).await?;
+            self.requests
+                .send_request(&mut tx, &Request::Frontier(Box::new(request)))
+                .await?;
             if want {
                 let mut ready = [0];
                 rx.read_exact(&mut ready).await?;
@@ -486,12 +504,6 @@ impl Replication {
         timeout(HANDSHAKE, async {
             ensure!(!self.fleets.removed(peer.id), "removed peer ID");
             let id = peer.id;
-            if !matches!(
-                request,
-                Session::Progress(..) | Session::Feed | Session::Follow(..)
-            ) {
-                ensure!(self.same_version(id), "peer on another version");
-            }
             let conn = match self.endpoint.connect(peer, ALPN).await {
                 Err(
                     error @ ConnectError::Connect {
@@ -504,7 +516,14 @@ impl Replication {
                 }
                 result => result?,
             };
-            let (tx, rx) = start(&conn, &self.fleets, &self.secret, request).await?;
+            let (tx, rx) = start(
+                &conn,
+                &self.fleets,
+                &self.secret,
+                request,
+                self.requests.version(),
+            )
+            .await?;
             Ok((conn, tx, rx))
         })
         .await?
@@ -573,13 +592,17 @@ impl Replication {
                 None => self.requests.streams.clone().acquire_owned().await?,
             };
             let slot = Arc::new(slot);
-            let bytes = timeout(HANDSHAKE, rx.read_to_end(MAX_METADATA)).await??;
-            let request: Request = serde_json::from_slice(&bytes)?;
+            let version = self.requests.version();
+            let bytes = timeout(HANDSHAKE, rx.read_to_end(MAX_METADATA + version.len())).await??;
+            let work = bytes.strip_prefix(version);
+            let body = work.unwrap_or(&bytes);
+            ensure!(body.len() <= MAX_METADATA);
+            let request: Request = serde_json::from_slice(body)?;
+            ensure!(request.work() == work.is_some(), "peer on another version");
             drop(bytes);
             let peer = conn.remote_id();
             ensure!(!self.fleets.removed(peer), "removed peer ID");
             if let Request::Frontier(request) = request {
-                ensure!(self.same_version(peer));
                 return Ok(Some(*request));
             }
             let reply = tokio::select! {
@@ -617,11 +640,6 @@ impl Replication {
     }
 
     async fn reply(&self, peer: EndpointId, request: Request) -> Result<Reply> {
-        if matches!(request, Request::FindWant(..) | Request::CanAnswer(_))
-            && !self.same_version(peer)
-        {
-            return Ok(Reply::Refused);
-        }
         Ok(match request {
             Request::Frontier(_) => Reply::Refused,
             Request::Resume(site, missing) => {
@@ -633,6 +651,13 @@ impl Replication {
             }
             Request::FindWant(site, name) => self.read_want(site, name).await?,
             Request::BoardDigest(known) => self.board_digest(peer, known)?,
+            Request::CanDispatch(site) => {
+                if self.keep.holders(&site).contains(&self.endpoint.id()) && self.can_dispatch()? {
+                    Reply::Ready
+                } else {
+                    Reply::Refused
+                }
+            }
             Request::CanAnswer(sites) => self.can_answer(sites),
             Request::PeerReports(entries) => self.report_reply(peer, entries)?,
             Request::CheckFleetUpdates(entries) => {
@@ -674,21 +699,29 @@ impl Replication {
                 .await?;
             let mut first = [0];
             rx.read_exact(&mut first).await?;
-            if first == [0] {
-                return Ok((tx, rx, Session::Feed, 1));
+            let work = first == [1];
+            if work {
+                let version = self.requests.version();
+                let mut rest = vec![0; version.len() - 1];
+                rx.read_exact(&mut rest).await?;
+                ensure!(rest == version[1..], "peer on another version");
+                rx.read_exact(&mut first).await?;
+                if first == [0] {
+                    return Ok((tx, rx, Session::Feed, 1));
+                }
             }
             let mut bytes = first.to_vec();
             bytes.extend(rx.read_to_end(MAX_METADATA - 1).await?);
             let size = bytes.len();
             let request = serde_json::from_slice(&bytes)?;
+            ensure!(
+                matches!(request, Session::Requests) != work,
+                "peer on another version"
+            );
             Ok::<_, anyhow::Error>((tx, rx, request, size))
         })
         .await??;
         ensure!(!self.fleets.removed(conn.remote_id()), "removed peer ID");
-        ensure!(
-            matches!(request, Session::Requests) || self.same_version(conn.remote_id()),
-            "peer on another version"
-        );
         match request {
             Session::Feed => self.accept_feed(conn, tx, rx).await,
             Session::Follow(site, known, prefix, handback) => {
