@@ -63,6 +63,44 @@ async fn alone_after_restart() -> Result<()> {
     Ok(())
 }
 
+#[tokio::test]
+async fn a_generated_crawl_name_does_not_wait_for_a_sleeping_dispatcher() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let first = Peer::new(&net, &lookup).await;
+    let starter = Peer::new(&net, &lookup).await;
+    let silent = SecretKey::generate().public();
+    let socket = std::net::UdpSocket::bind("127.0.0.1:0")?;
+    lookup.add_endpoint_info(EndpointAddr::new(silent).with_ip_addr(socket.local_addr()?));
+    let board = offers(&[first.id(), silent]);
+    for p in [&first, &starter] {
+        p.service.keep.refresh(board.clone());
+    }
+    let site = (0..)
+        .map(|i| format!("site-{i}.test"))
+        .find(|site| first.service.keep.dispatchers(site)[0] == first.id())
+        .unwrap();
+    let server = TestServer::start().await;
+    let (_store, _rows) = enable(&first, &server)?;
+    let request = CrawlRequest {
+        name: None,
+        pattern: Pattern::parse(&server.pattern(&format!("{site}/*")))?,
+        from: None,
+        limit: 1,
+    };
+    let (tx, mut updates) = tokio::sync::mpsc::channel(8);
+    tokio::select! {
+        _ = first.service.run() => unreachable!(),
+        result = starter.service.register(&request, tx) => panic!("no receipt: {result:?}"),
+        update = timeout(protocol::HANDSHAKE / 2, updates.recv()) => {
+            assert!(matches!(update?, Some(owc_crawl::Update::Saved {
+                copies: 1, holders: 2, local: false, ..
+            })));
+        }
+    }
+    Ok(())
+}
+
 async fn dispatchers() -> Result<[Peer; 3]> {
     let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
@@ -196,7 +234,8 @@ async fn an_ended_crawl_reaches_a_returning_dispatcher_then_a_new_higher_rank() 
         assert!(saved.as_ref().unwrap().end.is_some());
         assert!(last.service.local_dispatch(SITE, "first").await?.is_none());
         version.store(false, Ordering::Relaxed);
-        first.service.keep.reconnected();
+        connect(&first.service, last.id());
+        first.service.changed.notify_one();
         wait(&last, SITE, 2, true).await?;
         assert_eq!(last.service.local_dispatch(SITE, "first").await?, saved);
         let status = first.service.crawl_status("resume.test/first").await?;
