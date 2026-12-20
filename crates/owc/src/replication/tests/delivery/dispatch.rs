@@ -303,3 +303,20 @@ async fn ten_thousand_pages_replicate_and_resume_after_restart() -> Result<()> {
     assert!(a.service.resume_dispatch(SITE, NAME).await?.as_ref() == Some(&saved));
     Ok(())
 }
+
+#[tokio::test]
+async fn recovered_second_dispatcher_gets_the_very_next_checkpoint() -> Result<()> {
+    let (net, lookup, [a, b, c]) = ranked().await?;
+    let order = [a.id(), b.id(), c.id()];
+    b.router.shutdown().await?;
+    let mut state = a.service.save_dispatch(&Crawl::new(want())).await?;
+    assert_eq!(here(&c).await?, Some(state.clone()));
+    let b = with_board(b, &order, &net, &lookup).await?;
+    a.service.traffic.lock().unwrap().clear();
+    state.checkpoint = progress();
+    let saved = a.service.save_dispatch(&state).await?;
+    assert_eq!(a.service.traffic.lock().unwrap()[0].0, b.id());
+    assert_eq!(here(&b).await?, Some(saved));
+    assert_eq!(here(&c).await?.unwrap().checkpoint.matched, 0);
+    Ok(())
+}

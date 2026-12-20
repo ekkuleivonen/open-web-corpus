@@ -335,3 +335,46 @@ async fn returning_first_dispatcher_takes_the_checkpoint_before_lending() -> Res
     };
     tokio::select! {_=world.run(None)=>unreachable!(),r=timeout(Duration::from_secs(20),work)=>r?}
 }
+
+#[tokio::test]
+async fn displaced_dispatcher_hands_the_live_frontier_to_the_new_first() -> Result<()> {
+    let world = World::new().await?;
+    let site = "big.test";
+    let ranks = world.keep().dispatch_holders(site);
+    let first = world.peer(ranks[0]);
+    let old = &world.peers[0];
+    assert_eq!(ranks.len(), 3);
+    assert!(!ranks.contains(&old.id()));
+    let mut board = world.board[..3].to_vec();
+    board[0].cpu_millicores = 1000;
+    for p in &world.peers {
+        p.service.keep.refresh(board.clone());
+    }
+    assert_eq!(world.keep().dispatch_holders(site)[0], old.id());
+    let request = CrawlRequest {
+        name: Some("first".into()),
+        pattern: Pattern::parse(&world.server.pattern("big.test/*"))?,
+        from: None,
+        limit: 3,
+    };
+    let (tx, _rx) = tokio::sync::mpsc::channel(8);
+    let work = async {
+        let run = old.service.register(&request, tx);
+        tokio::pin!(run);
+        tokio::select! {r=&mut run=>panic!("early end {r:?}"),r=wait(old,site,1,false)=>r?}
+        let before = old.service.local_dispatch(site, "first").await?.unwrap();
+        for p in &world.peers {
+            p.service.keep.refresh(world.board.clone());
+        }
+        tokio::select! {r=&mut run=>panic!("failed handback {r:?}"),r=wait(first,site,1,false)=>r?}
+        let handed = first.service.local_dispatch(site, "first").await?.unwrap();
+        assert!(handed.checkpoint.clock > before.checkpoint.clock);
+        assert_eq!(handed.checkpoint.visited, before.checkpoint.visited);
+        assert_eq!(run.await?.captured, 3);
+        wait(first, site, 3, true).await?;
+        assert!(first.service.keep.clock(site).load(Ordering::Relaxed) > 0);
+        assert_eq!(world.server.log().await.len(), 3);
+        world.captures(site, 3).await
+    };
+    tokio::select! {_=world.run(None)=>unreachable!(),r=timeout(Duration::from_secs(20),work)=>r?}
+}

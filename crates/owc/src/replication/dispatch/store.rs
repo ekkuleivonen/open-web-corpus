@@ -29,7 +29,6 @@ pub(super) fn decode(file: File) -> Result<Crawl> {
 #[derive(Default)]
 pub(in crate::replication) struct Store {
     locks: [Arc<Mutex<()>>; 32],
-    failed: std::sync::Mutex<std::collections::BTreeMap<iroh::EndpointId, tokio::time::Instant>>,
     pub(in crate::replication) active:
         std::sync::Mutex<std::collections::BTreeSet<(String, String)>>,
     pub(super) unfinished: std::sync::Mutex<std::collections::BTreeSet<(String, String)>>,
@@ -38,25 +37,6 @@ pub(in crate::replication) struct Store {
 }
 
 impl Store {
-    pub(super) fn failed(&self, id: iroh::EndpointId) {
-        let mut failed = self.failed.lock().unwrap();
-        let now = tokio::time::Instant::now();
-        failed.retain(|_, until| *until > now);
-        failed.insert(id, now + std::time::Duration::from_secs(15));
-    }
-
-    pub(super) fn retry_later(&self, id: iroh::EndpointId) -> bool {
-        self.failed
-            .lock()
-            .unwrap()
-            .get(&id)
-            .is_some_and(|until| *until > tokio::time::Instant::now())
-    }
-
-    pub(super) fn connected(&self, id: iroh::EndpointId) {
-        self.failed.lock().unwrap().remove(&id);
-    }
-
     pub(super) fn track(&self, site: String, name: String, open: bool) {
         let mut keys = self.unfinished.lock().unwrap();
         if open {

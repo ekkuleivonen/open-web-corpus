@@ -78,7 +78,7 @@ impl Replication {
         match request {
             Transfer::Copy(site) => {
                 let ranks = self.keep.dispatch_holders(&site);
-                ensure!(ranks.contains(&peer) && ranks.contains(&self.endpoint.id()));
+                ensure!(ranks.contains(&self.endpoint.id()) && self.keep.on_board(peer));
                 let size = timeout(HANDSHAKE, rx.read_u64_le()).await??;
                 let (state, staged) = timeout(TRANSFER, self.receive_file(rx, size)).await??;
                 ensure!(state.want.site()? == site);
@@ -117,15 +117,11 @@ impl Replication {
         path: &Path,
         ranks: &[EndpointId],
     ) -> Result<()> {
-        let mut order = ranks.to_vec();
-        order.sort_by_key(|&id| self.dispatch.retry_later(id));
-        for id in order {
+        for &id in ranks {
             let opened = timeout(HANDSHAKE, self.frontier_stream(self.address(id).await)).await;
             let Ok(Ok((_conn, mut tx, mut rx))) = opened else {
-                self.dispatch.failed(id);
                 continue;
             };
-            self.dispatch.connected(id);
             let transfer = async {
                 header(
                     &mut tx,

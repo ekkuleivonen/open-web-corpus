@@ -488,10 +488,11 @@ impl Replication {
                         });
                     }
                     if give_back {
+                        ensure!(!ranks.is_empty(), "no dispatcher available");
                         let rank = ranks
                             .iter()
                             .position(|id| *id == self.endpoint.id())
-                            .context("lost dispatcher rank")?;
+                            .unwrap_or(ranks.len());
                         self.commit_dispatch(crawl, &ranks, &ranks[..rank]).await?;
                         return Ok(None);
                     }

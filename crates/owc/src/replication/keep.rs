@@ -225,6 +225,11 @@ impl Keep {
         received
     }
 
+    pub(super) fn on_board(&self, id: EndpointId) -> bool {
+        let id = id.to_string();
+        self.view.borrow().board.iter().any(|offer| offer.id == id)
+    }
+
     pub(super) fn has_holders(&self) -> bool {
         self.view
             .borrow()

@@ -81,20 +81,8 @@ pub(super) enum Message {
 
 impl Replication {
     async fn dispatch_request(&self, id: EndpointId, msg: Message) -> Result<Reply> {
-        let available = matches!(msg, Message::Available(..));
-        ensure!(
-            !available || !self.dispatch.retry_later(id),
-            "dispatcher unavailable"
-        );
-        let reply = self
-            .ask(self.address(id).await, Request::Dispatch(Box::new(msg)))
-            .await;
-        if reply.is_ok() {
-            self.dispatch.connected(id);
-        } else if available {
-            self.dispatch.failed(id);
-        }
-        reply
+        self.ask(self.address(id).await, Request::Dispatch(Box::new(msg)))
+            .await
     }
 
     pub(super) async fn receive_dispatch(&self, message: Message) -> Result<Reply> {
@@ -139,7 +127,8 @@ impl Replication {
         let site = state.validate()?;
         let name = &state.want.name;
         let ranks = self.keep.dispatch_holders(&site);
-        ensure!(ranks.contains(&peer) && ranks.contains(&self.endpoint.id()) && state.revision > 0);
+        ensure!(ranks.contains(&self.endpoint.id()) && state.revision > 0);
+        ensure!(ranks.contains(&peer) || (state.revision > 1 && self.keep.on_board(peer)));
         let lock = self.dispatch_lock(&site, name).await;
         if let Some(old) = self.local_dispatch(&site, name).await? {
             if old == state {
@@ -322,6 +311,15 @@ impl Replication {
         };
         let digest = state.footprint()?.1;
         let Some(rank) = ranks.iter().position(|id| *id == own) else {
+            if self
+                .dispatch
+                .active
+                .lock()
+                .unwrap()
+                .contains(&(site.into(), name.into()))
+            {
+                return Ok(());
+            }
             for &id in &ranks {
                 let copy = self
                     .fetch_dispatch(id, site, name)
