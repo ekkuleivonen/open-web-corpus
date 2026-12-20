@@ -41,7 +41,6 @@ pub struct CaptureReport {
     pub id: Option<[u8; 32]>,
     pub archive: Archive,
     pub(crate) count: usize,
-    #[serde(default)]
     pub truncated: bool,
 }
 

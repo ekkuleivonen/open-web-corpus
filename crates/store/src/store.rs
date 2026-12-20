@@ -571,10 +571,6 @@ impl Store {
             }
             if file == "head.tmp" {
                 fs::remove_file(path)?;
-            } else if file.starts_with("rows-v")
-                && (file.contains("-piece-") || file.ends_with(".tmp"))
-            {
-                fs::remove_dir_all(path)?;
             }
         }
         let mut rebuild =

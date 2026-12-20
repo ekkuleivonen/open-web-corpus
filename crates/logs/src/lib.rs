@@ -10,7 +10,6 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const NEWEST: &str = "logs.jsonl";
 const OLDER: &str = "logs.older.jsonl";
-const RENAMED: [(&str, &str); 2] = [("diary.older.jsonl", OLDER), ("diary.jsonl", NEWEST)];
 const READ_BYTES: usize = 32 << 20;
 const FILE_BYTES: u64 = 16 << 20;
 const WAITING_LINES: usize = 4096;
@@ -99,7 +98,6 @@ impl Drop for Writer {
 }
 
 fn keep(folder: &Path, file_bytes: u64, waiting: Receiver<String>) {
-    carry_over(folder);
     let newest = folder.join(NEWEST);
     let mut file: Option<(File, u64)> = None;
     for line in waiting {
@@ -133,15 +131,6 @@ fn keep(folder: &Path, file_bytes: u64, waiting: Receiver<String>) {
             } else {
                 file = None;
             }
-        }
-    }
-}
-
-fn carry_over(folder: &Path) {
-    let missing = |name| matches!(fs::symlink_metadata(folder.join(name)), Err(error) if error.kind() == io::ErrorKind::NotFound);
-    if missing(NEWEST) && missing(OLDER) {
-        for (old, new) in RENAMED {
-            let _ = fs::rename(folder.join(old), folder.join(new));
         }
     }
 }
@@ -489,28 +478,6 @@ mod tests {
         }
         let one = recent(folder.path(), 1).unwrap();
         assert_eq!((one.len(), &one[0].id), (1, &entries[0].id));
-    }
-
-    #[test]
-    fn logs_kept_under_the_old_diary_names_are_carried_over() {
-        let folder = tempfile::tempdir().unwrap();
-        let line = |what: &str| format!("{{\"time\":\"a\",\"what\":\"{what}\"}}\n");
-        fs::write(folder.path().join("diary.older.jsonl"), line("oldest")).unwrap();
-        fs::write(folder.path().join("diary.jsonl"), line("before")).unwrap();
-        let logs = Logs::open_with(folder.path(), 1_000);
-        logs.write(Line::new("after"));
-        drop(logs);
-        let said: Vec<String> = recent(folder.path(), 250)
-            .unwrap()
-            .iter()
-            .map(|entry| {
-                serde_json::from_str::<serde_json::Value>(&entry.line).unwrap()["what"].to_string()
-            })
-            .collect();
-        assert_eq!(said, ["\"after\"", "\"before\"", "\"oldest\""]);
-        fs::write(folder.path().join("diary.jsonl"), line("stale")).unwrap();
-        drop(Logs::open_with(folder.path(), 1_000));
-        assert_eq!(recent(folder.path(), 250).unwrap().len(), 3);
     }
 
     #[test]
