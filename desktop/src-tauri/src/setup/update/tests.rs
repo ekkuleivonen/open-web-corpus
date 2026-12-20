@@ -45,6 +45,16 @@ esac"#
     linux
 }
 
+fn peer_actions(root: &std::path::Path) -> Option<String> {
+    let actions = fs::read_to_string(root.join("actions")).ok()?;
+    let peer: String = actions
+        .lines()
+        .filter(|line| !line.ends_with(" browser install"))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    (!peer.is_empty()).then_some(peer)
+}
+
 fn download(linux: &Linux) -> Command {
     let mut command = linux.command();
     command.env("SUMS", "e80b71cd14d3cbd65f4173abcbfcf01a545dbca32a72d575108b553a648cc96f  owc-aarch64-unknown-linux-gnu.tar.gz");
@@ -83,7 +93,30 @@ async fn only_running_peers_stop_with_the_old_program_and_start_with_the_new_one
     assert_eq!(new.peer, old.peer);
     assert_eq!(
         fs::read_to_string(linux.0.path().join("actions")).unwrap(),
-        format!("0.0.1 peer stop\n{VERSION} peer start\n")
+        format!("{VERSION} browser install\n0.0.1 peer stop\n{VERSION} peer start\n")
+    );
+}
+
+#[tokio::test]
+async fn a_browser_that_cannot_be_installed_leaves_the_old_peer_running() {
+    let linux = installation();
+    let old = inspect(linux.command(), "box").await.unwrap().installed;
+    let release = linux.0.path().join("release");
+    let program = fs::read_to_string(&release).unwrap();
+    fs::write(
+        release,
+        program.replace(
+            "set -eu\n",
+            "set -eu\n[ \"${3:-}\" != browser ] || exit 1\n",
+        ),
+    )
+    .unwrap();
+    let error = apply(download(&linux), &old).await.unwrap_err();
+    assert!(error.contains("Could not install the browser"), "{error}");
+    assert_eq!(peer_actions(linux.0.path()), None);
+    assert_eq!(
+        inspect(linux.command(), "box").await.unwrap().installed,
+        old
     );
 }
 
@@ -117,13 +150,7 @@ async fn failed_restart_leaves_the_peer_stopped_and_does_not_retry() {
     assert!(message.contains("Start peer"));
     let current = inspect(linux.command(), "box").await.unwrap().installed;
     assert_eq!(current.peer.unwrap().state, PeerState::Stopped);
-    assert_eq!(
-        fs::read_to_string(linux.0.path().join("actions"))
-            .unwrap()
-            .lines()
-            .count(),
-        2
-    );
+    assert_eq!(peer_actions(linux.0.path()).unwrap().lines().count(), 2);
 }
 
 #[tokio::test]
@@ -139,7 +166,7 @@ async fn wrong_release_cannot_stop_a_peer_even_with_a_valid_digest() {
             .unwrap_err()
             .contains("download does not match")
     );
-    assert!(!linux.0.path().join("actions").exists());
+    assert_eq!(peer_actions(linux.0.path()), None);
     assert_eq!(
         inspect(linux.command(), "box").await.unwrap().installed,
         old
@@ -206,7 +233,7 @@ async fn check_identity_and_boot_before_a_single_restart_and_leave_a_stopped_pee
     assert_eq!(stopped.peer.as_ref().unwrap().state, PeerState::Stopped);
     apply(download(&linux), &stopped).await.unwrap();
     assert_eq!(
-        fs::read_to_string(root.join("actions")).unwrap(),
+        peer_actions(root).unwrap(),
         "0.0.1 peer stop\n0.0.1 peer start\n0.0.1 peer stop\n"
     );
     let new = inspect(linux.command(), "helsinki")

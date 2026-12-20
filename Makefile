@@ -79,7 +79,7 @@ desktop-build: desktop/node_modules desktop-sidecar-release
 	cd desktop && npm run tauri build
 
 desktop-lint: SIDECAR_BUILD_FLAGS = $(if $(CI),--config 'profile.dev.package."*".opt-level=0')
-desktop-lint: desktop/node_modules version-check desktop-sidecar-dev
+desktop-lint: desktop/node_modules version-check desktop-sidecar-dev browser
 	cd desktop && npm run build
 	cd desktop && OWC_TEST_PEER="../$(SIDECAR_DEST)" npm test
 	cargo fmt $(DESKTOP_CARGO) --check

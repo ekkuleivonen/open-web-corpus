@@ -21,6 +21,7 @@ if [ "$1" = apply ]; then
   tmpbin=$(mktemp -d "$bin/.update.XXXXXXXX") || exit 22
   trap 'rm -rf "$tmpbin"' EXIT
   install_release </dev/null >/dev/null || exit 25
+  "$tmpbin/owc" --data "$data" browser install </dev/null >/dev/null 2>&1 || exit 28
   inventory "$tmpbin/owc"
   inventory "$owc"
 elif [ "$1" != manage ]; then

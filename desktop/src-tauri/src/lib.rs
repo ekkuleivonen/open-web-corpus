@@ -217,6 +217,29 @@ fn bundled_owc() -> Result<PathBuf, String> {
     Ok(tests::bundled_owc_of_this_build())
 }
 
+async fn install_browser(data: PathBuf) {
+    let installed = match bundled_owc() {
+        Ok(owc) => Command::new(owc)
+            .kill_on_drop(true)
+            .arg("--data")
+            .arg(&data)
+            .args(["browser", "install"])
+            .stdin(Stdio::null())
+            .output()
+            .await
+            .map_err(|error| error.to_string()),
+        Err(error) => Err(error),
+    };
+    match installed {
+        Ok(output) if output.status.success() => {}
+        Ok(output) => eprintln!(
+            "could not install the browser yet: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ),
+        Err(error) => eprintln!("could not install the browser yet: {error}"),
+    }
+}
+
 async fn start_peer(owc: &Path, data: &Path) -> Result<String, String> {
     let output = Command::new(owc)
         .kill_on_drop(true)
@@ -420,10 +443,12 @@ fn build_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
 pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
+            let data = resolve_data_dir(None)?;
             app.manage(Connections::load(
                 app.path().app_config_dir()?.join("computers.json"),
-                resolve_data_dir(None)?,
+                data.clone(),
             )?);
+            tauri::async_runtime::spawn(install_browser(data));
             #[cfg(target_os = "macos")]
             menu_bar::setup(app.handle())?;
             Ok(())

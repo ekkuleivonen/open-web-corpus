@@ -97,6 +97,10 @@ main() {
   printf 'Installed owc to %s/owc\n' "$INSTALL_DIR"
   printf '%s\n' "$installed_version"
 
+  if [ -z "${OWC_NO_BROWSER:-}" ] && ! "${INSTALL_DIR}/owc" browser install; then
+    printf '\nwarning: the browser for this release is not installed yet. The peer will keep trying when it starts.\n' >&2
+  fi
+
   case ":${PATH}:" in
     *":${INSTALL_DIR}:"*) ;;
     *)
