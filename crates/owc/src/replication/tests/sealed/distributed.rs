@@ -170,9 +170,11 @@ async fn asking_a_holder_counts_only_assigned_sites_and_reports_the_ready_prefix
     )
     .await;
     let mut offers = offers(&board);
-    offers.push(owc_ranking::Peer {
+    offers.push(owc_ranking::Offer {
         id: reader.id().to_string(),
-        weight: 0,
+        storage: 0,
+        cpu_millicores: 0,
+        memory_bytes: 0,
     });
     reader.service.keep.refresh(offers);
     let sql = "SELECT count(*) FROM captures";

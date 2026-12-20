@@ -77,7 +77,7 @@ async fn a_version_change_preserves_holders_for_wants_links_and_queries() -> Res
         );
     }
     let mut board = offers(&peers.iter().map(Peer::id).collect::<Vec<_>>());
-    board[0].weight = 1;
+    board[0].storage = 1;
     let site = "other.test";
     for peer in &peers {
         peer.service.keep.refresh(board.clone());

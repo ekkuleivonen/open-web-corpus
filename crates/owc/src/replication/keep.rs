@@ -13,6 +13,7 @@ use iroh::{
     endpoint::{Connection, SendStream},
 };
 use iroh_blobs::Hash;
+use owc_ranking::{Job, Offer, ranking_for};
 use owc_store::{ArchiveFile, SignedCapture};
 use resume::{Action, Dispatch};
 use std::{
@@ -29,13 +30,28 @@ use tokio::{
 const WINDOW: Duration = Duration::from_millis(50);
 const MAX_FILE: u64 = (256 << 20) + owc_store::MAX_CAPTURE;
 type Opening = (EndpointId, Arc<feed::Feed>);
-type Board = Vec<owc_ranking::Peer<String>>;
+type Board = Vec<Offer<String>>;
 
-fn holders(board: &[owc_ranking::Peer<String>], site: &str) -> Vec<EndpointId> {
-    let order = owc_ranking::ranking(board, site.as_bytes());
-    owc_ranking::choose(&order, |taken| taken.len() >= 3, |_| true)
+fn storage_peers(board: &[Offer<String>]) -> Vec<owc_ranking::Peer<&String>> {
+    board
+        .iter()
+        .filter(|offer| offer.storage > 0)
+        .map(|offer| owc_ranking::Peer {
+            id: &offer.id,
+            weight: offer.storage,
+        })
+        .collect()
+}
+
+fn holders(board: &[Offer<String>], site: &str) -> Vec<EndpointId> {
+    let order = owc_ranking::ranking(&storage_peers(board), site.as_bytes());
+    first_three(&order)
+}
+
+fn first_three(order: &[impl AsRef<str> + Clone]) -> Vec<EndpointId> {
+    owc_ranking::choose(order, |taken| taken.len() >= 3, |_| true)
         .into_iter()
-        .map(|id| id.parse().unwrap())
+        .map(|id| id.as_ref().parse().unwrap())
         .collect()
 }
 
@@ -51,9 +67,11 @@ fn downstream(ranks: &[EndpointId], from: EndpointId, to: EndpointId) -> bool {
 #[test]
 fn the_same_board_in_any_order_names_the_same_holders_in_order() {
     let mut board: Board = (1..=6)
-        .map(|i| owc_ranking::Peer {
+        .map(|i| Offer {
             id: iroh::SecretKey::from_bytes(&[i; 32]).public().to_string(),
-            weight: u64::from(i),
+            storage: u64::from(i),
+            cpu_millicores: 1,
+            memory_bytes: 1,
         })
         .collect();
     let first = holders(&board, "example.com");
@@ -152,6 +170,32 @@ pub(super) struct Keep {
     receive: Mutex<Option<mpsc::Receiver<Pending>>>,
 }
 
+#[cfg_attr(not(test), expect(dead_code))]
+impl Keep {
+    fn holders_for(&self, job: Job, site: &str) -> Vec<EndpointId> {
+        first_three(&ranking_for(&self.view.borrow(), job, site.as_bytes()))
+    }
+
+    pub(super) fn archive_holders(&self, site: &str) -> Vec<EndpointId> {
+        self.holders_for(Job::Archive, site)
+    }
+
+    pub(super) fn index_holders(&self, site: &str) -> Vec<EndpointId> {
+        self.holders_for(Job::Index, site)
+    }
+
+    pub(super) fn dispatch_holders(&self, site: &str) -> Vec<EndpointId> {
+        self.holders_for(Job::Dispatch, site)
+    }
+
+    pub(super) fn fetch_ranking(&self, key: &[u8]) -> Vec<EndpointId> {
+        ranking_for(&self.view.borrow(), Job::Fetch, key)
+            .into_iter()
+            .map(|id| id.parse().unwrap())
+            .collect()
+    }
+}
+
 impl Keep {
     pub(super) fn new() -> Self {
         let (dial, openings) = mpsc::channel(super::routes::MAX_ROOTS);
@@ -193,7 +237,7 @@ impl Keep {
     }
 
     pub(super) fn has_holders(&self) -> bool {
-        !self.view.borrow().is_empty()
+        self.view.borrow().iter().any(|offer| offer.storage > 0)
     }
 
     pub(super) fn holders(&self, site: &str) -> Vec<EndpointId> {
@@ -201,7 +245,7 @@ impl Keep {
     }
 
     pub(super) fn peers_for_everything(&self) -> BTreeMap<EndpointId, u64> {
-        owc_ranking::peers_for_everything(&self.view.borrow())
+        owc_ranking::peers_for_everything(&storage_peers(&self.view.borrow()))
             .into_iter()
             .map(|peer| (peer.id.parse().unwrap(), peer.weight))
             .collect()

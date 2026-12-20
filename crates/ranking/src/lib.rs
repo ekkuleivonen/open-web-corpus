@@ -2,6 +2,76 @@ use std::cmp::Ordering;
 
 const FRACTION_BITS: u32 = 32;
 
+const GIB: u64 = 1 << 30;
+const TABLE_BYTES_PER_CORE: u64 = 64 * GIB;
+const TABLE_BYTES_PER_MEMORY_BYTE: u64 = 32;
+const MEMORY_PER_CORE: u64 = 2 * GIB;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Job {
+    Archive,
+    Index,
+    Dispatch,
+    Fetch,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Offer<I> {
+    pub id: I,
+    pub storage: u64,
+    pub cpu_millicores: u64,
+    pub memory_bytes: u64,
+}
+
+impl<I> Offer<I> {
+    pub fn weight(&self, job: Job) -> u64 {
+        match job {
+            Job::Archive => self
+                .storage
+                .saturating_sub(self.weight(Job::Index))
+                .max(u64::from(self.storage > 0)),
+            Job::Index => {
+                let cpu = u128::from(self.cpu_millicores) * u128::from(TABLE_BYTES_PER_CORE) / 1000;
+                let memory = self
+                    .memory_bytes
+                    .saturating_mul(TABLE_BYTES_PER_MEMORY_BYTE);
+                cpu.min(u128::from(memory.min(self.storage))) as u64
+            }
+            Job::Dispatch | Job::Fetch => {
+                if self.memory_bytes == 0 || self.cpu_millicores == 0 {
+                    return 0;
+                }
+                let memory = u128::from(self.memory_bytes) * 1000 / u128::from(MEMORY_PER_CORE);
+                self.cpu_millicores.min((memory as u64).max(1))
+            }
+        }
+    }
+}
+
+pub fn weighted_peers<I>(board: &[Offer<I>], job: Job) -> Vec<Peer<&I>> {
+    board
+        .iter()
+        .map(|offer| Peer {
+            id: &offer.id,
+            weight: offer.weight(job),
+        })
+        .collect()
+}
+
+pub fn ranking_for<I: AsRef<[u8]> + Clone>(board: &[Offer<I>], job: Job, key: &[u8]) -> Vec<I> {
+    let domain: &[u8] = match job {
+        Job::Archive => b"archive",
+        Job::Index => b"index",
+        Job::Dispatch => b"dispatch",
+        Job::Fetch => b"fetch",
+    };
+    let key = [domain, key].concat();
+    rank(
+        board.iter().map(|offer| (&offer.id, offer.weight(job))),
+        &key,
+    )
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Peer<I> {
     pub id: I,
@@ -18,9 +88,15 @@ pub fn ranking<I>(board: &[Peer<I>], key: &[u8]) -> Vec<I>
 where
     I: AsRef<[u8]> + Clone,
 {
-    let mut draws: Vec<(Draw, &I)> = board
-        .iter()
-        .map(|peer| (Draw::new(key, peer.id.as_ref(), peer.weight), &peer.id))
+    rank(board.iter().map(|peer| (&peer.id, peer.weight)), key)
+}
+
+fn rank<'a, I: AsRef<[u8]> + Clone + 'a>(
+    peers: impl Iterator<Item = (&'a I, u64)>,
+    key: &[u8],
+) -> Vec<I> {
+    let mut draws: Vec<_> = peers
+        .map(|(id, weight)| (Draw::new(key, id.as_ref(), weight), id))
         .collect();
     draws.sort_by(|(left, left_id), (right, right_id)| {
         left.order(right)
@@ -111,6 +187,78 @@ fn log2(value: u128) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const JOBS: [Job; 4] = [Job::Archive, Job::Index, Job::Dispatch, Job::Fetch];
+
+    fn offer(id: &'static str, disk_gib: u64, cores: u64, ram_gib: u64) -> Offer<&'static str> {
+        Offer {
+            id,
+            storage: disk_gib * GIB,
+            cpu_millicores: cores * 1000,
+            memory_bytes: ram_gib * GIB,
+        }
+    }
+
+    #[test]
+    fn disk_beyond_table_capacity_counts_for_the_archive() {
+        let disk = offer("disk", 8192, 1, 8);
+        let laptop = offer("laptop", 128, 16, 32);
+        let server = offer("server", 4096, 32, 64);
+        let weights = |peer: &Offer<_>| JOBS.map(|job| peer.weight(job));
+        assert_eq!(weights(&disk), [8128 * GIB, 64 * GIB, 1000, 1000]);
+        assert_eq!(weights(&laptop), [1, 128 * GIB, 16000, 16000]);
+        assert_eq!(weights(&server), [2048 * GIB, 2048 * GIB, 32000, 32000]);
+        let limited = offer("limited", 1024, 32, 1);
+        assert_eq!(weights(&limited), [992 * GIB, 32 * GIB, 500, 500]);
+    }
+
+    #[test]
+    fn the_smallest_offer_can_do_every_job_alone() {
+        let board = [Offer {
+            id: "alone",
+            storage: 1,
+            cpu_millicores: 1,
+            memory_bytes: 1,
+        }];
+        let empty = offer("empty", 0, 0, 0);
+        for job in JOBS {
+            assert_eq!(board[0].weight(job), 1);
+            assert_eq!(ranking_for(&board, job, b"example.com"), ["alone"]);
+            assert_eq!(empty.weight(job), 0);
+        }
+    }
+
+    #[test]
+    fn unrestricted_questions_only_include_positive_offers_for_that_job() {
+        let board = [
+            offer("disk", 1, 0, 4),
+            offer("cpu", 0, 2, 4),
+            offer("no-ram", 1, 2, 0),
+        ];
+        let ids = |job| {
+            peers_for_everything(&weighted_peers(&board, job))
+                .into_iter()
+                .map(|peer| *peer.id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(Job::Archive), ["disk", "no-ram"]);
+        assert!(ids(Job::Index).is_empty());
+        assert_eq!(ids(Job::Dispatch), ["cpu"]);
+        assert_eq!(ids(Job::Fetch), ["cpu"]);
+    }
+
+    #[test]
+    fn each_job_has_its_own_draw_independent_of_board_order() {
+        let mut board = ["a", "b", "c", "d", "e", "f", "g", "h"].map(|id| offer(id, 128, 1, 2));
+        let ranks = |board: &[Offer<_>]| JOBS.map(|job| ranking_for(board, job, b"example.com"));
+        let before = ranks(&board);
+        for (i, order) in before.iter().enumerate() {
+            assert!(!before[..i].contains(order));
+        }
+        board.rotate_left(3);
+        board.reverse();
+        assert_eq!(ranks(&board), before);
+    }
 
     fn board(peers: &[(&'static str, u64)]) -> Vec<Peer<&'static str>> {
         peers

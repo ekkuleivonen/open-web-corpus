@@ -28,12 +28,14 @@ async fn with_board(
     Ok(peer)
 }
 
-fn offers(board: &[EndpointId]) -> Vec<owc_ranking::Peer<String>> {
+fn offers(board: &[EndpointId]) -> Vec<owc_ranking::Offer<String>> {
     board
         .iter()
-        .map(|id| owc_ranking::Peer {
+        .map(|id| owc_ranking::Offer {
             id: id.to_string(),
-            weight: if Some(id) == board.first() {
+            cpu_millicores: 1000,
+            memory_bytes: 2 << 30,
+            storage: if Some(id) == board.first() {
                 1 << 55
             } else {
                 1

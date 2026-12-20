@@ -583,7 +583,7 @@ async fn frontier_hands_a_redirect_to_the_other_dispatcher_then_falls_back_local
         unreachable!()
     };
     let mut board = offers(&[a.id(), b.id()]);
-    board[0].weight = 1;
+    board[0].storage = 1;
     for peer in [a, b] {
         peer.service.keep.refresh(board.clone());
     }
@@ -809,7 +809,7 @@ async fn frontier_wants_share_one_session_while_another_dispatcher_is_silent() -
     let socket = std::net::UdpSocket::bind("127.0.0.1:0")?;
     lookup.add_endpoint_info(EndpointAddr::new(silent).with_ip_addr(socket.local_addr()?));
     let mut board = offers(&[b.id(), silent]);
-    board[0].weight = 1;
+    board[0].storage = 1;
     let keep = &a.service.keep;
     keep.refresh(board);
     let (tx, mut rx) = tokio::sync::mpsc::channel(128);
@@ -1368,7 +1368,7 @@ async fn share_feed(delay_winning_dial: bool) -> Result<()> {
     let a = Peer::new(&net, &lookup).await;
     let b = Peer::new(&net, &lookup).await;
     let mut board = offers(&[a.id(), b.id()]);
-    board[0].weight = 1;
+    board[0].storage = 1;
     let a = a.restart(&net, &lookup).await;
     let b = b.restart(&net, &lookup).await;
     a.service.keep.refresh(board.clone());

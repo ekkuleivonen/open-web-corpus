@@ -14,6 +14,11 @@ const HEADER: usize = 2048;
 const READY: [u8; 1] = [1];
 const YIELD: [u8; 1] = [2];
 
+fn offers_storage(board: &[Offer<String>], id: EndpointId) -> bool {
+    let id = id.to_string();
+    board.iter().any(|peer| peer.storage > 0 && peer.id == id)
+}
+
 pub(super) struct Feed {
     id: EndpointId,
     announcements: Arc<Announcements>,
@@ -182,13 +187,7 @@ impl Replication {
             ensure!(id != self.endpoint.id());
             feed
         } else {
-            ensure!(
-                self.keep
-                    .view
-                    .borrow()
-                    .iter()
-                    .any(|p| p.id == id.to_string())
-            );
+            ensure!(offers_storage(&self.keep.view.borrow(), id));
             let feed = Feed::new(id, &self.keep);
             links.insert(id, Arc::downgrade(&feed));
             feed
@@ -342,7 +341,7 @@ impl Replication {
             tokio::select! {
                 _ = feed.ready.notified(), if active.len() < TRANSFERS => (),
                 Ok(()) = view.changed() => {
-                    ensure!(view.borrow().iter().any(|p| p.id == id.to_string()));
+                    ensure!(offers_storage(&view.borrow(), id));
                     let mut sites = feed.sites.lock().unwrap();
                     sites.attached.retain(|name, state| !matches!(state, State::Idle) || self.sends_to(id, name));
                     cursors.retain(|name, _| sites.attached.contains_key(name));
