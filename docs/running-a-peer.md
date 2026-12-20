@@ -27,6 +27,7 @@ Use `owc --help` and `owc <command> --help` to check your installed version. See
 | Ask a question | `owc sql 'SELECT count(*) FROM captures'` or `owc sql --file question.sql` |
 | Stop without deleting data | `owc peer stop` |
 | Check that the collection is healthy | `owc doctor` on the running peer, or `owc doctor --json` |
+| Install this release’s browser | `owc browser install`. The installers already do this. |
 
 One data folder holds one peer in one network. The default is `~/.local/share/owc`. Use `owc --data /path/to/folder` before each command to run a separate peer. OWC won’t replace a peer or convert older collections. Keep old data with its original program and use a fresh folder for this build. A name is a display label, not a way to select a folder or join a network.
 
@@ -226,6 +227,16 @@ OWC includes [DB-IP Country Lite](https://db-ip.com/db/download/ip-to-country-li
 
 OWC checks Iroh’s public direct addresses when they change, not the relay’s address. It sends no lookup request to a geolocation service. Without a usable database or agreeing results, `ip_country` is `null`. A code such as `FI` is a hint, not a person’s location or proof of where a particular page was fetched. When the hint is available, the fetching peer signs it with the capture and names `dbip-country-lite` as its source.
 
+### The browser and a complete peer
+
+Each OWC release comes with one headless browser, `chrome-headless-shell` from [Chrome for Testing](https://googlechromelabs.github.io/chrome-for-testing/). `install.sh`, the desktop app, **Add my computer** and **Update OWC** install it with OWC, and `owc browser install` does the same by hand. It does nothing if the browser is already there. The browser goes into `browser/<version>` in the data folder. On Linux it brings the libraries and fonts it needs, about 280 MB unpacked, and needs glibc 2.35 or newer. An upgrade installs the new browser and removes the old one once the peer has started. Fetching does not use the browser yet.
+
+The browser runs without Chrome’s sandbox. The sandbox needs root in Docker and on Ubuntu 23.10 and later, so OWC never uses it. The browser therefore opens pages from the open web with less isolation than a desktop browser has.
+
+When a peer starts, it opens `https://www.wikipedia.org/` in the browser, or `https://captive.apple.com/` or `https://detectportal.firefox.com/success.txt` if the first doesn’t load, and checks that the page answers and renders. These sites see your address each time a peer starts. Once a page has rendered, the peer is [complete](glossary.md). Until then it keeps holding and answering for the network, but `owc sql` and `owc crawl` are refused with the reason, and other peers don’t ask it to dispatch or fetch. A request made in the first seconds after starting waits up to 30 seconds for the first check. The peer tries again after 5 seconds, then waits twice as long each time, up to 10 minutes. It needs no restart.
+
+`owc status` shows `complete yes` and the page that rendered, or `complete no` and what went wrong. In `owc status --json`, look at `peer.complete` and `peer.browser`. `owc logs` records each attempt.
+
 ## Use the desktop app
 
 1. At **Welcome**, choose **Join a network** and paste, drop or open an invitation. Or choose **Start a new network**, give it a name such as **Nordic news** and choose **Review network**.
@@ -242,11 +253,11 @@ Remote control doesn’t copy pages home. The connected peer coordinates queries
 
 ### Read the board
 
-On a running peer, `owc board` shows the latest signed peer reports it holds. Use `owc board --json` for the same figures in bytes and posting times in seconds since the Unix epoch. The storage offer is half the filesystem size, capped by the saved storage limit. Filling the archive does not change that weight. A write still has to fit the current free space and contribution limits. The board also reports CPU and memory. OWC uses four separate rankings. It takes up to three peers per segment for Archive and Index, and up to three per site for Dispatch. Fetch ranks peers for each address.
+On a running peer, `owc board` shows the latest signed peer reports it holds. Use `owc board --json` for the same figures in bytes and posting times in seconds since the Unix epoch. The storage offer is half the filesystem size, capped by the saved storage limit. Filling the archive does not change that weight. A write still has to fit the current free space and contribution limits. The board also reports CPU and memory, and whether each peer renders pages (`rendersPages`). OWC uses four separate rankings. It takes up to three peers per segment for Archive and Index, and up to three per site for Dispatch. Fetch ranks peers for each address.
 
 - **Index** counts storage up to what both the offered CPU and memory can serve: 64 GiB per CPU core and 32 GiB per GiB of memory.
 - **Archive** counts the remaining storage. Any positive storage offer still gets a weight of at least one.
-- **Dispatch** and **Fetch** count CPU limited by memory, at 2 GiB per core. They use different draws, so the dispatcher need not fetch the page itself.
+- **Dispatch** and **Fetch** count CPU limited by memory, at 2 GiB per core. They use different draws, so the dispatcher need not fetch the page itself. They leave out peers whose report says they don’t render pages, because they aren’t [complete](#the-browser-and-a-complete-peer) yet. Those peers still count for Archive and Index.
 
 These weights affect the order, not a promise of work or a reservation of space. A large disk with little CPU favours Archive. A fast computer with little disk can dispatch and fetch. A balanced computer can build tables and answer SQL. You don’t select jobs.
 

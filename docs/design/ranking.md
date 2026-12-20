@@ -138,7 +138,7 @@ Use `owc status` to check the local peer. Not everything it shows is posted on t
 | W4 | Home or data-centre address | Sites treat them differently, and home peers sleep | Rarely | Partly, from its addresses |
 | W5 | Shares a public address with another peer | Same building, same power cut | When its network changes | Partly, from its addresses |
 | W6 | Windows, macOS or Linux | One fault can stop one platform, so mix holders | Never | No |
-| W7 | Can render pages in a browser; has IPv6 | Which fetching it can do | Rarely | Yes, by the result |
+| W7 | Can render pages in a browser; has IPv6 | Which fetching it can do. Rendering is on the board: a [complete peer](../glossary.md) says so in its report, and only such peers dispatch or fetch | At start-up | Yes, by the result |
 | W8 | Content it won’t hold | Leave it out for those files | Rarely | Yes: it refuses |
 | W9 | Sites its owner asks about | Put files near the people who query them | Weekly | No |
 
@@ -256,6 +256,7 @@ The signed report identifies the peer and the time of posting. Section 2 explain
 | IP country | As in the glossary | Where a fetch comes from, and where copies sit |
 | Software version | The one version of the program | It tells others how this peer behaves. See section 4 |
 | CPU and memory offered | What OWC may use on the peer. The program suggests both from the hardware and the owner can change them | How much table data a peer can serve, and how much it can dispatch and fetch at once. Rendering pages in a browser needs both |
+| Renders pages | Whether the peer’s browser for its release has rendered a real page since the peer started. Added 20 December 2026 | The Dispatch and Fetch rankings leave out a peer that does not, so the rule is on the board and nothing outside the rankings drops it |
 
 The original design also considered a lower storage weight above 90% full, usual running hours, CPU use and work done over 24 hours. These are not current report fields. Section 6 describes the proposed use of fullness and running hours.
 
@@ -791,8 +792,8 @@ The desktop app is built with Tauri, which has an updater that installs signed r
 
 | Job | Weighed by | Keeps |
 |---|---|---|
-| Fetch / Fetcher | CPU and memory offered | Nothing |
-| Dispatch / Dispatcher | CPU and memory offered | Crawls, checkpoints and end notes |
+| Fetch / Fetcher | CPU and memory offered, among peers that render pages | Nothing |
+| Dispatch / Dispatcher | CPU and memory offered, among peers that render pages | Crawls, checkpoints and end notes |
 | Archive / Archiver | Storage left after counting tables, with a minimum weight of one for positive offers | Captures in chunks |
 | Index / Indexer | Storage offered, capped by what the CPU and memory offered can serve | All tables, including `dom` |
 

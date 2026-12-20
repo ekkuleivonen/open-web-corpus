@@ -4216,7 +4216,7 @@ checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
 
 [[package]]
 name = "owc"
-version = "0.1.16"
+version = "0.1.17"
 dependencies = [
  "anyhow",
  "bao-tree",
@@ -4264,21 +4264,21 @@ dependencies = [
 
 [[package]]
 name = "owc-address"
-version = "0.1.16"
+version = "0.1.17"
 dependencies = [
  "psl",
 ]
 
 [[package]]
 name = "owc-body"
-version = "0.1.16"
+version = "0.1.17"
 dependencies = [
  "flate2",
 ]
 
 [[package]]
 name = "owc-browser"
-version = "0.1.16"
+version = "0.1.17"
 dependencies = [
  "anyhow",
  "chromiumoxide",
@@ -4294,7 +4294,7 @@ dependencies = [
 
 [[package]]
 name = "owc-control"
-version = "0.1.16"
+version = "0.1.17"
 dependencies = [
  "minicbor",
  "serde",
@@ -4305,7 +4305,7 @@ dependencies = [
 
 [[package]]
 name = "owc-crawl"
-version = "0.1.16"
+version = "0.1.17"
 dependencies = [
  "anyhow",
  "flate2",
@@ -4325,7 +4325,7 @@ dependencies = [
 
 [[package]]
 name = "owc-fetcher"
-version = "0.1.16"
+version = "0.1.17"
 dependencies = [
  "bytes",
  "httpdate",
@@ -4343,7 +4343,7 @@ dependencies = [
 
 [[package]]
 name = "owc-flagger"
-version = "0.1.16"
+version = "0.1.17"
 dependencies = [
  "owc-parse",
  "owc-store",
@@ -4353,7 +4353,7 @@ dependencies = [
 
 [[package]]
 name = "owc-keys"
-version = "0.1.16"
+version = "0.1.17"
 dependencies = [
  "iroh-base",
  "serde",
@@ -4362,7 +4362,7 @@ dependencies = [
 
 [[package]]
 name = "owc-logs"
-version = "0.1.16"
+version = "0.1.17"
 dependencies = [
  "serde_json",
  "tempfile",
@@ -4370,7 +4370,7 @@ dependencies = [
 
 [[package]]
 name = "owc-parse"
-version = "0.1.16"
+version = "0.1.17"
 dependencies = [
  "cap",
  "encoding_rs",
@@ -4388,7 +4388,7 @@ dependencies = [
 
 [[package]]
 name = "owc-query"
-version = "0.1.16"
+version = "0.1.17"
 dependencies = [
  "async-trait",
  "datafusion",
@@ -4416,14 +4416,14 @@ dependencies = [
 
 [[package]]
 name = "owc-ranking"
-version = "0.1.16"
+version = "0.1.17"
 dependencies = [
  "blake3",
 ]
 
 [[package]]
 name = "owc-store"
-version = "0.1.16"
+version = "0.1.17"
 dependencies = [
  "arrow-array",
  "arrow-cast",

@@ -85,9 +85,19 @@ FONTS_CONF = """<?xml version="1.0"?>
 </fontconfig>
 """
 
+CLEAN_IMAGES = [
+    "debian:stable-slim",
+    "debian:12-slim",
+    "ubuntu:22.04",
+    "ubuntu:24.04",
+    "fedora:latest",
+]
+
+SMOKE_PAGE = "https://captive.apple.com/"
+
 SMOKE_SCRIPT = (
     "cd /browser && LD_LIBRARY_PATH=/browser/lib FONTCONFIG_FILE=/browser/fonts.conf "
-    "./chrome-headless-shell --no-sandbox --dump-dom 'data:text/html,<p>owc</p>' 2>/dev/null"
+    f"./chrome-headless-shell --no-sandbox --dump-dom {SMOKE_PAGE} 2>/dev/null"
 )
 
 
@@ -127,13 +137,15 @@ def bundle_linux(browser: Path, docker_platform: str) -> None:
         check=True,
     )
     (browser / "fonts.conf").write_text(FONTS_CONF)
-    result = subprocess.run(
-        ["docker", "run", "--rm", "--platform", docker_platform, "--user", "1000:1000",
-         "-e", "HOME=/tmp", "-v", f"{browser}:/browser:ro", LINUX_BASE, "sh", "-c", SMOKE_SCRIPT],
-        check=True, capture_output=True, text=True,
-    )
-    if "<p>owc</p>" not in result.stdout:
-        raise SystemExit(f"the bundled browser did not render a page on {LINUX_BASE}")
+    for image in CLEAN_IMAGES:
+        result = subprocess.run(
+            ["docker", "run", "--rm", "--platform", docker_platform, "--user", "1000:1000",
+             "-e", "HOME=/tmp", "-v", f"{browser}:/browser:ro", image, "sh", "-c", SMOKE_SCRIPT],
+            capture_output=True, text=True,
+        )
+        if "Success" not in result.stdout:
+            raise SystemExit(f"the bundled browser did not render {SMOKE_PAGE} on {image}: {result.stderr[-500:]}")
+        print(f"rendered {SMOKE_PAGE} on {image}")
 
 
 def build(version: str, target: str, out_dir: Path) -> Path:
