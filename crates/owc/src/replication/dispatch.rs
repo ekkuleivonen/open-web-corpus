@@ -72,7 +72,9 @@ impl Crawl {
     }
 
     fn supersedes(&self, old: &Self, ranks: &[EndpointId]) -> bool {
-        self.want == old.want && self.priority(ranks) > old.priority(ranks) && old.end.is_none()
+        let next = self.priority(ranks);
+        let previous = old.priority(ranks);
+        self.want == old.want && next > previous && (old.end.is_none() || next.0 != previous.0)
     }
 
     fn validate(&self) -> Result<String> {
@@ -403,12 +405,7 @@ impl Replication {
                     .fetch_dispatch(id, site, name)
                     .await?
                     .context("missing dispatcher copy")?;
-                ensure!(
-                    copy == state
-                        || (copy.want == state.want
-                            && copy.revision > state.revision
-                            && state.end.is_none())
-                );
+                ensure!(copy == state || copy.supersedes(&state, &ranks));
             }
             let guard = self.dispatch_lock(site, name).await;
             ensure!(

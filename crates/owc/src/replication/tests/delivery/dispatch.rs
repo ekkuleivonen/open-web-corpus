@@ -404,15 +404,67 @@ async fn a_displaced_dispatcher_can_hand_back_only_once() -> Result<()> {
 
 #[tokio::test]
 async fn a_returning_third_dispatcher_cannot_relay_a_displaced_writers_fork() -> Result<()> {
-    displaced_fork(false).await
+    let (holders, _, advanced) = displaced_fork(false, None).await?;
+    repair_fork(holders.each_ref(), &advanced).await
 }
 
 #[tokio::test]
 async fn repair_prefers_the_current_writer_after_a_partition() -> Result<()> {
-    displaced_fork(true).await
+    let (holders, _, advanced) = displaced_fork(true, None).await?;
+    repair_fork(holders.each_ref(), &advanced).await
 }
 
-async fn displaced_fork(partition: bool) -> Result<()> {
+#[tokio::test]
+async fn repair_replaces_a_displaced_writers_end_note_after_a_partition() -> Result<()> {
+    let (holders, _, advanced) = displaced_fork(true, Some(end())).await?;
+    repair_fork(holders.each_ref(), &advanced).await
+}
+
+#[tokio::test]
+async fn resume_replaces_a_displaced_writers_end_note_after_a_partition() -> Result<()> {
+    let ([a, b, c], _, advanced) = displaced_fork(true, Some(end())).await?;
+    for peer in [&a, &b] {
+        Limits {
+            disk_bytes: Some(1),
+            ..Default::default()
+        }
+        .save(peer.dir.path())?;
+    }
+    assert_eq!(
+        c.service.resume_dispatch(SITE, NAME).await?.as_ref(),
+        Some(&advanced)
+    );
+    for peer in [&a, &b, &c] {
+        assert_eq!(here(peer).await?.as_ref(), Some(&advanced));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_displaced_writer_removes_its_higher_revision_only_after_all_holders_confirm()
+-> Result<()> {
+    let ([a, b, c], old, advanced) = displaced_fork(true, None).await?;
+    let fork = here(&old).await?.unwrap();
+    c.service
+        .requests
+        .other_version
+        .store(true, Ordering::Relaxed);
+    assert!(old.service.repair_dispatch(SITE, NAME).await.is_err());
+    assert_eq!(here(&old).await?, Some(fork));
+    c.service
+        .requests
+        .other_version
+        .store(false, Ordering::Relaxed);
+    repair_fork([&a, &b, &c], &advanced).await?;
+    old.service.repair_dispatch(SITE, NAME).await?;
+    assert_eq!(here(&old).await?, None);
+    Ok(())
+}
+
+async fn displaced_fork(
+    partition: bool,
+    note: Option<EndNote>,
+) -> Result<([Peer; 3], Peer, Crawl)> {
     let (net, lookup, [a, b, c]) = ranked().await?;
     let old = Peer::new(&net, &lookup).await;
     let mut board = offers(&[a.id(), b.id(), c.id(), old.id()]);
@@ -436,8 +488,9 @@ async fn displaced_fork(partition: bool) -> Result<()> {
     handed.checkpoint.clock = 4;
     let advanced = a.service.save_dispatch(&handed).await?;
     assert_eq!(here(&b).await?.as_ref(), Some(&advanced));
-    for clock in [90, 91] {
+    for (clock, note) in [(90, None), (91, note)] {
         fork.checkpoint.clock = clock;
+        fork.end = note;
         fork = old.service.commit_dispatch(&fork, &ranks, &[]).await?;
     }
     let c = with_board(c, &[old.id()], &net, &lookup).await?;
@@ -472,11 +525,15 @@ async fn displaced_fork(partition: bool) -> Result<()> {
             .await
             .is_err()
     );
-    for peer in [&c, &a, &b] {
+    Ok(([a, b, c], old, advanced))
+}
+
+async fn repair_fork([a, b, c]: [&Peer; 3], advanced: &Crawl) -> Result<()> {
+    for peer in [c, a, b] {
         peer.service.repair_dispatch(SITE, NAME).await?;
     }
-    for peer in [&a, &b, &c] {
-        assert_eq!(here(peer).await?.as_ref(), Some(&advanced));
+    for peer in [a, b, c] {
+        assert_eq!(here(peer).await?.as_ref(), Some(advanced));
     }
     Ok(())
 }
