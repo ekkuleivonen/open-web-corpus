@@ -704,16 +704,24 @@ impl Store {
         let Some(first) = captures.first() else {
             return Ok(Vec::new());
         };
-        let part = first.part()?;
-        if captures
-            .iter()
-            .any(|capture| capture.part().as_ref().ok() != Some(&part))
-        {
-            return Err(corrupt("a group must belong to one piece".into()));
+        self.archive_group_in(&first.part()?.site, captures)
+    }
+
+    pub fn archive_group_in<'a>(
+        &mut self,
+        site: &str,
+        captures: impl IntoIterator<Item = &'a SignedCapture>,
+    ) -> io::Result<Vec<Kept>> {
+        let part = Part::whole_site(site);
+        let captures: Vec<_> = captures.into_iter().collect();
+        for capture in &captures {
+            if !capture.belongs_to(&part)? {
+                return Err(corrupt("a group must belong to one piece".into()));
+            }
         }
         self.check_writer(&part.site, None)?;
         self.seal_due()?;
-        let mut seen = self.already_stored(&part, captures.iter())?;
+        let mut seen = self.already_stored(&part, captures.iter().copied())?;
         let fresh: Vec<_> = captures
             .iter()
             .map(|capture| seen.insert(capture.id()))

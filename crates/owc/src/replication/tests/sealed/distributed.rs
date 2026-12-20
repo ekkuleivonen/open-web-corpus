@@ -283,7 +283,8 @@ async fn wide_question_skips_a_missing_site_then_ranks_again_after_a_peer_stops(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_named_question_does_not_ask_again_after_a_refusal_and_a_disconnect() -> Result<()> {
+async fn a_named_question_rechecks_the_count_but_not_declined_indexes_after_a_disconnect()
+-> Result<()> {
     let [a, b, reader] = holders(&Network::new(None).unwrap(), &MemoryLookup::new()).await;
     let _stores = [a.attach()?, indexed(&b).await?, indexed(&reader).await?];
     let mut run = start(&reader, COUNT_SITE).await?;
@@ -308,7 +309,8 @@ async fn a_named_question_does_not_ask_again_after_a_refusal_and_a_disconnect() 
         .iter()
         .map(|(id, _)| *id)
         .collect();
-    assert_eq!(asked, [a.id(), b.id()]);
+    let root = reader.service.keep.archive_holders(SITE)[0];
+    assert_eq!(asked, [root, a.id(), b.id(), root]);
     assert!(run.status.to_string().contains(&reader.id().to_string()));
     assert_eq!(collect(run).await?.0, vec![vec![Value::Integer(1)]]);
     Ok(())
@@ -657,5 +659,222 @@ async fn a_named_site_without_any_readable_holder_is_not_an_empty_answer() -> Re
     peer.service.keep.refresh(offers(&[peer.id()]));
     let _store = peer.attach()?;
     fails(&peer, COUNT_SITE, "no holder could be read for example.com").await;
+    Ok(())
+}
+
+async fn four_pieces() -> Result<(Vec<Peer>, Vec<Arc<CrawlStore>>)> {
+    use owc_ranking::{piece_key, piece_of_address};
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let mut peers = Vec::new();
+    for i in 1..=6 {
+        peers.push(
+            Peer::open(
+                &net,
+                &lookup,
+                tempfile::tempdir()?,
+                SecretKey::from_bytes(&[i; 32]),
+            )
+            .await,
+        );
+    }
+    let mut board = offers(&peers.iter().map(Peer::id).collect::<Vec<_>>());
+    for (i, offer) in board.iter_mut().enumerate() {
+        if i < 3 {
+            offer.cpu_millicores = 0;
+            offer.storage = 1 << 50;
+        } else {
+            offer.storage = 1 << 20;
+        }
+    }
+    for peer in &peers {
+        for other in &peers {
+            peer.service
+                .fleets
+                .admit(other.id(), other.service.fleets.own)?;
+        }
+        peer.service.keep.refresh(board.clone());
+    }
+    let ranks = peers[0].service.keep.archive_holders(SITE);
+    peers[..3].sort_by_key(|p| ranks.iter().position(|id| *id == p.id()));
+    let stores = peers.iter().map(Peer::attach).collect::<Result<Vec<_>>>()?;
+    peers[0].service.raise_piece_count(SITE, 4).await?;
+    for p in 0..4 {
+        let key = piece_key(SITE, p);
+        let url = (0..)
+            .map(|i| format!("https://example.com/{i}"))
+            .find(|url| piece_of_address(url, 4) == p)
+            .unwrap();
+        let signed = delivery::prepare_capture(&stores[0], &url, 2);
+        for store in &stores {
+            store.with_store(|s| s.archive(&Part::whole_site(&key), &signed))?;
+            store.with_store(|s| s.seal_site(&key))?;
+        }
+    }
+    for i in 3..6 {
+        build(&peers[i], &stores[i], RowsPolicy::default()).await?;
+    }
+    Ok((peers, stores))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn split_site_queries_and_status_count_each_piece_once_after_index_failure() -> Result<()> {
+    use owc_ranking::piece_key;
+    let (peers, _stores) = four_pieces().await?;
+    let peer = |id| peers.iter().find(|p| p.id() == id).unwrap();
+    let reader = &peers[0];
+    let service = &reader.service;
+    let dispatcher = peer(service.keep.dispatch_holders(SITE)[0]);
+    dispatcher
+        .service
+        .route_dispatch(owc_store::SavedWant {
+            name: "news".into(),
+            pattern: "https://example.com/*".into(),
+            from: "https://example.com/".into(),
+            limit: 3,
+            began: 1,
+        })
+        .await?;
+    let sql = "SELECT count(*), count(DISTINCT capture_id), count(DISTINCT url) FROM captures WHERE site = 'example.com'";
+    let key = piece_key(SITE, 2);
+    let indexes = service.keep.index_holders(&key);
+    let wide = "SELECT site, count(*), count(DISTINCT capture_id) FROM captures GROUP BY site";
+    assert_eq!(
+        collect(start(reader, wide).await?).await?.0,
+        [vec![
+            Value::Text(SITE.into()),
+            Value::Integer(4),
+            Value::Integer(4)
+        ]]
+    );
+    for (rank, id) in indexes.iter().take(2).enumerate() {
+        if rank == 1 {
+            let mut interrupted = start(reader, sql).await?;
+            peer(indexes[0]).router.shutdown().await?;
+            let error = interrupted.next_rows().await.unwrap_err();
+            let retry = interrupted
+                .restart(
+                    service,
+                    sql,
+                    &Readers::new(),
+                    QueryLimits::of_this_machine().unwrap(),
+                    error,
+                )
+                .await
+                .map_err(anyhow::Error::msg)?;
+            assert_eq!(collect(retry).await?.0, [vec![Value::Integer(4); 3]]);
+        }
+        let run = start(reader, sql).await?;
+        let QueryStatus::Holders {
+            holders,
+            captures,
+            missing,
+            ..
+        } = &run.status
+        else {
+            panic!()
+        };
+        assert!(missing.is_empty());
+        assert_eq!(holders.len(), 4);
+        assert_eq!(holders[&key], id.to_string());
+        assert_eq!((captures.ready, captures.archived), (4, 4));
+        assert_eq!(collect(run).await?.0, [vec![Value::Integer(4); 3]]);
+        let status = service.want_status("example.com/news").await?;
+        assert!(status.text.contains("4 pieces"), "{}", status.text);
+        assert_eq!(
+            (status.captures, status.ready_captures, status.over_limit),
+            (4, 4, Some(1))
+        );
+        assert_eq!(
+            (
+                status.archive_copies,
+                status.archive_answered,
+                status.index_answered
+            ),
+            (3, 3, 3 - rank as u64)
+        );
+        assert_eq!(status.partial, rank == 1);
+        assert_eq!(status.holders.len(), 6 - rank);
+        assert!(status.holders.iter().all(|h| h.ready + h.archived == 4));
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn doctor_checks_split_site_archives_and_signed_counts_after_a_witness_retires() -> Result<()>
+{
+    let (peers, _stores) = four_pieces().await?;
+    let reader = &peers[0];
+    let service = &reader.service;
+    let store = service.archive_writer()?;
+    peers[1].service.fleets.remove(peers[1].id())?;
+    service
+        .fleets
+        .learn(&peers[1].service.fleets.removals(), false)?;
+    let doctor = || async {
+        crate::doctor::examine(
+            reader.id().to_string(),
+            store.clone(),
+            service.clone(),
+            store.readers().clone(),
+            Arc::new(tokio::sync::Mutex::new(())).lock_owned().await,
+        )
+        .await
+        .map_err(anyhow::Error::msg)
+    };
+    let report = doctor().await?;
+    assert!(report.problems.is_empty(), "{:?}", report.problems);
+    assert_eq!((report.captures, report.sealed.len()), (4, 4));
+    let path = reader.dir.path().join("pieces/-example.com");
+    let mut record: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
+    for count in [3, 8] {
+        record["count"] = count.into();
+        fs::write(&path, serde_json::to_vec(&record)?)?;
+        assert_eq!(doctor().await?.problems.len(), 1);
+    }
+    fs::write(&path, b"{")?;
+    let problems = doctor().await?.problems;
+    assert_eq!(problems.len(), 1);
+    assert_eq!(problems[0].what, path.display().to_string());
+    assert!(problems[0].detail.contains("piece count"));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn split_site_requires_archive_confirmation_before_omitting_an_unindexed_piece() -> Result<()>
+{
+    let peers = holders(&Network::new(None).unwrap(), &MemoryLookup::new()).await;
+    for peer in &peers {
+        for other in &peers {
+            peer.service
+                .fleets
+                .admit(other.id(), other.service.fleets.own)?;
+        }
+    }
+    let [reader, other, last] = &peers;
+    let store = indexed(reader).await?;
+    let _other = other.attach()?;
+    let last_store = last.attach()?;
+    reader.service.raise_piece_count(SITE, 2).await?;
+    let run = start(reader, COUNT_SITE).await?;
+    assert!(matches!(&run.status, QueryStatus::Holders { missing, .. } if missing.is_empty()));
+    assert_eq!(collect(run).await?.0, [vec![Value::Integer(1)]]);
+    let url = (0..)
+        .map(|i| format!("https://example.com/{i}"))
+        .find(|url| owc_ranking::piece_of_address(url, 2) == 1)
+        .unwrap();
+    let signed = delivery::prepare_capture(&store, &url, 2);
+    let key = owc_ranking::piece_key(SITE, 1);
+    last_store.with_store(|s| s.archive(&Part::whole_site(&key), &signed))?;
+    for stopped in [false, true] {
+        if stopped {
+            last.router.shutdown().await?;
+        }
+        let run = start(reader, COUNT_SITE).await?;
+        assert!(
+            matches!(&run.status, QueryStatus::Holders { missing, .. } if missing == std::slice::from_ref(&key))
+        );
+        assert_eq!(collect(run).await?.0, [vec![Value::Integer(1)]]);
+    }
     Ok(())
 }

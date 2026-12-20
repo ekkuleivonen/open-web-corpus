@@ -20,6 +20,29 @@ impl Replication {
         &self.dir
     }
 
+    pub(crate) fn check_piece_files(&self, problems: &mut Vec<Problem>) {
+        let _writes = self.piece_writes.lock().unwrap();
+        let dir = self.dir.join("pieces");
+        let sites = match pieces::inventory(&self.dir) {
+            Ok(sites) => sites,
+            Err(error) => {
+                problems.push(damaged(&dir, error));
+                return;
+            }
+        };
+        for site in sites.keys() {
+            if !matches!(
+                pieces::stored(&self.dir, &self.fleets, site),
+                pieces::Stored::Valid(_)
+            ) {
+                problems.push(damaged(
+                    &dir.join(format!("-{site}")),
+                    "unreadable or invalid signed piece count",
+                ));
+            }
+        }
+    }
+
     pub(crate) fn sealed_archives(&self, problems: &mut Vec<Problem>) -> Result<Vec<SealedFile>> {
         let mut files = Vec::new();
         for segment in disk::inventory(&self.dir)? {

@@ -4,6 +4,8 @@ mod index;
 mod split;
 use super::{
     Replication, Reservation, Segment, Session,
+    capture::Receipt,
+    pieces,
     protocol::{FrontierRequest, HANDSHAKE, Place, TRANSFER, blocking},
     transfer::receive_blob,
 };
@@ -14,7 +16,7 @@ use iroh::{
     endpoint::{Connection, SendStream},
 };
 use iroh_blobs::Hash;
-use owc_ranking::{Job, Offer, ranking_for};
+use owc_ranking::{Job, Offer, piece_key, piece_of_address, ranking_for, split_piece_key};
 use owc_store::{ArchiveFile, SignedCapture};
 pub(super) use split::Delivery;
 use std::{
@@ -184,13 +186,15 @@ impl Queue {
 }
 
 struct Pending {
+    count: u32,
     capture: SignedCapture,
     site: String,
     permit: tokio::sync::OwnedSemaphorePermit,
-    reply: oneshot::Sender<io::Result<(u64, u64)>>,
+    reply: oneshot::Sender<io::Result<Receipt<(u64, u64)>>>,
 }
 
 pub(super) struct Keep {
+    pub(super) delivery_counts: Mutex<BTreeMap<String, (u32, Instant)>>,
     #[cfg(test)]
     pub(super) feed_yielded: tokio::sync::Notify,
     #[cfg(test)]
@@ -273,6 +277,7 @@ impl Keep {
             view: watch::Sender::default(),
             dispatch_changed: Default::default(),
             pieces: Mutex::default(),
+            delivery_counts: Mutex::default(),
             submit,
             submissions: Mutex::new(Some(submissions)),
             announcements: Arc::default(),
@@ -520,11 +525,13 @@ impl Keep {
         &self,
         capture: SignedCapture,
         site: String,
+        count: u32,
         permit: tokio::sync::OwnedSemaphorePermit,
-    ) -> io::Result<(u64, u64)> {
+    ) -> io::Result<Receipt<(u64, u64)>> {
         let (reply, rx) = oneshot::channel();
         self.send
             .send(Pending {
+                count,
                 capture,
                 site,
                 permit,
@@ -539,17 +546,23 @@ impl Keep {
         &self,
         peer: &Replication,
         capture: SignedCapture,
+        count: u32,
         permit: tokio::sync::OwnedSemaphorePermit,
-    ) -> Result<()> {
+    ) -> Result<Receipt> {
+        ensure!(owc_ranking::is_valid_piece_count(count));
         ensure!(
             *capture.record().network_id == peer.fleets.own.binding.network_id,
             "wrong network"
         );
-        let site = capture.part()?.site;
+        let piece = piece_of_address(&capture.record().url, count);
+        let site = piece_key(&capture.part()?.site, piece);
         let own = peer.endpoint.id();
         ensure!(self.archive_holders(&site).contains(&own));
         let mut receipts = self.receipts(&site);
-        let (file, end) = self.enqueue(capture, site.clone(), permit).await?;
+        let (file, end) = match self.enqueue(capture, site.clone(), count, permit).await? {
+            Receipt::Saved(position) => position,
+            Receipt::WrongPiece(actual) => return Ok(Receipt::WrongPiece(actual)),
+        };
         let writer = peer.archive_writer()?;
         let ranks = self.archive_holders(&site);
         let rest = after(&ranks, own).context("archive ranking changed")?;
@@ -578,12 +591,12 @@ impl Keep {
                 }
             };
             if let Ok(result) = timeout(HANDSHAKE * 2, wait).await {
-                return result;
+                return result.map(Receipt::Saved);
             }
             self.announcements.announce(&site, true, Some(next));
         }
         ensure!(rest.is_empty(), "archive receipt missing");
-        Ok(())
+        Ok(Receipt::Saved(()))
     }
 
     async fn groups(&self, peer: &Replication) {
@@ -609,40 +622,51 @@ impl Keep {
                 groups.entry(item.site.clone()).or_default().push(item);
             }
             let announcements = self.announcements.clone();
+            let dir = peer.dir.clone();
+            let fleets = peer.fleets.clone();
             if let Err(e) = blocking(move || {
-                for (site, group) in groups {
-                    let bytes = group
-                        .iter()
-                        .map(|item| item.permit.num_permits() as u64)
-                        .sum();
-                    let (captures, replies): (Vec<_>, Vec<_>) = group
-                        .into_iter()
-                        .map(|item| (item.capture, (item.permit, item.reply)))
-                        .unzip();
+                for (site, mut group) in groups {
                     let result = (|| -> Result<Vec<owc_store::Kept>> {
-                        let space = Reservation::new(&used, &settings, bytes)?;
-                        ensure!(space.fits_capture(&settings), "insufficient contribution");
+                        let (root, piece) = split_piece_key(&site).context("invalid piece")?;
+                        let count = pieces::local_count(&dir, &fleets, root)?;
                         let board = view.borrow();
-
-                        let ranks = holders(&board, &site);
-                        ensure!(ranks.contains(&own), "writer changed for {site}");
-                        let (kept, opened) = writer.with_store(|store| {
+                        ensure!(
+                            holders(&board, &site).contains(&own),
+                            "writer changed for {site}"
+                        );
+                        writer.with_store(|store| {
+                            let bytes = group
+                                .iter()
+                                .map(|item| item.permit.num_permits() as u64)
+                                .sum();
+                            let space = Reservation::new(&used, &settings, bytes)?;
+                            ensure!(space.fits_capture(&settings), "insufficient contribution");
                             store.select_storage(&site, true)?;
+                            let actual = count.max(store.compacted_count(&site)?);
+                            for item in group.extract_if(.., |item| {
+                                actual > item.count
+                                    && piece_of_address(&item.capture.record().url, actual) != piece
+                            }) {
+                                let _ = item.reply.send(Ok(Receipt::WrongPiece(actual)));
+                            }
+                            if group.is_empty() {
+                                return Ok(Vec::new());
+                            }
                             if store.following(&site) {
                                 store.seal_site(&site)?;
                             }
-                            let kept = store.archive_group(&captures)?;
-                            Ok::<_, io::Error>((kept, store.open_archive(&site).is_some()))
-                        })?;
-                        space.commit(kept.iter().map(|k| k.warc_bytes).sum());
-                        announcements.committed(&site, opened);
-                        Ok(kept)
+                            let kept = store
+                                .archive_group_in(&site, group.iter().map(|item| &item.capture))?;
+                            space.commit(kept.iter().map(|k| k.warc_bytes).sum());
+                            announcements.committed(&site, store.open_archive(&site).is_some());
+                            Ok(kept)
+                        })
                     })();
-                    for (i, (_, reply)) in replies.into_iter().enumerate() {
-                        let _ = reply.send(
+                    for (i, item) in group.into_iter().enumerate() {
+                        let _ = item.reply.send(
                             result
                                 .as_ref()
-                                .map(|kept| kept[i].archive_end.unwrap())
+                                .map(|kept| Receipt::Saved(kept[i].archive_end.unwrap()))
                                 .map_err(|e| io::Error::other(e.to_string())),
                         );
                     }

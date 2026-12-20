@@ -41,7 +41,7 @@ pub(super) enum Session {
     Follow(String, super::Hash, Option<owc_store::ArchiveFile>, u32),
     Split(super::keep::Delivery),
     Requests,
-    Progress(owc_store::SavedWant, Option<i64>),
+    Progress(owc_store::SavedWant, Option<i64>, u32),
     SqlV2(super::sql::Job),
 }
 
@@ -51,6 +51,7 @@ pub(super) enum Request {
     Dispatch(Box<super::dispatch::Message>),
     Frontier(Box<FrontierRequest>),
     CanAnswer(Vec<String>),
+    EmptyPiece(String),
     AdmitGossip,
     ConfirmGossip([u8; 16], [u8; 32]),
     BoardDigest(Option<u64>),
@@ -258,7 +259,11 @@ impl Request {
     fn work(&self) -> bool {
         matches!(
             self,
-            Self::Pieces(..) | Self::Frontier(_) | Self::Dispatch(_) | Self::CanAnswer(_)
+            Self::Pieces(..)
+                | Self::Frontier(_)
+                | Self::Dispatch(_)
+                | Self::CanAnswer(_)
+                | Self::EmptyPiece(_)
         )
     }
 
@@ -372,6 +377,7 @@ impl Replication {
                 Request::Dispatch(_)
                     | Request::Pieces(..)
                     | Request::CanAnswer(_)
+                    | Request::EmptyPiece(_)
                     | Request::AdmitGossip
                     | Request::ConfirmGossip(..)
                     | Request::BoardDigest(..)
@@ -678,6 +684,7 @@ impl Replication {
             Request::Frontier(_) => Reply::Refused,
             Request::BoardDigest(known) => self.board_digest(peer, known)?,
             Request::CanAnswer(sites) => self.can_answer(sites),
+            Request::EmptyPiece(key) => self.empty_piece(&key).await,
             Request::PeerReports(entries) => self.report_reply(peer, entries)?,
             Request::CheckFleetUpdates(entries) => {
                 ensure!(self.neighbours.lock().unwrap().direct(&peer));
@@ -748,7 +755,7 @@ impl Replication {
                 self.serve_follow(conn, tx, site, known, prefix, count)
                     .await
             }
-            Session::Progress(want, end) => self.serve_progress(tx, want, end).await,
+            Session::Progress(want, end, piece) => self.serve_progress(tx, want, end, piece).await,
             Session::Requests => self.serve_requests(conn, tx).await,
             Session::SqlV2(job) => self.serve_sql(conn, tx, job, size).await,
         }

@@ -35,7 +35,7 @@ struct PieceWitness {
     signature: Signature,
 }
 
-enum Stored {
+pub(super) enum Stored {
     Missing,
     Valid(PieceRecord),
     Corrupt,
@@ -111,7 +111,7 @@ fn root(key: &str) -> Result<(&str, u32)> {
     Ok((site, piece))
 }
 
-fn stored(dir: &Path, fleets: &Fleets, site: &str) -> Stored {
+pub(super) fn stored(dir: &Path, fleets: &Fleets, site: &str) -> Stored {
     let path = dir.join("pieces").join(format!("-{site}"));
     let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
@@ -123,6 +123,14 @@ fn stored(dir: &Path, fleets: &Fleets, site: &str) -> Stored {
             Stored::Valid(record)
         }
         _ => Stored::Corrupt,
+    }
+}
+
+pub(super) fn local_count(dir: &Path, fleets: &Fleets, site: &str) -> Result<u32> {
+    match stored(dir, fleets, site) {
+        Stored::Missing => Ok(1),
+        Stored::Valid(record) => Ok(record.count),
+        Stored::Corrupt => bail!("corrupt piece count for {site}"),
     }
 }
 

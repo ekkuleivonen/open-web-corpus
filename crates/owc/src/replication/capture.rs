@@ -6,11 +6,18 @@ use crate::discovery::Discovery;
 use anyhow::{Result, ensure};
 use iroh::{EndpointAddr, EndpointId};
 use owc_crawl::archival::{Archival, Pending};
+use owc_ranking::{is_valid_piece_count, piece_key, piece_of_address};
 use owc_store::SignedCapture;
-use tokio::time::timeout;
+use tokio::time::{Duration, Instant, timeout};
 
 pub(super) const CAPTURE: u8 = 0;
 const SAVED: &[u8] = b"Saved";
+const WRONG_PIECE: &[u8] = b"Piece";
+
+pub(super) enum Receipt<T = ()> {
+    Saved(T),
+    WrongPiece(u32),
+}
 
 impl Archival for Discovery {
     fn register<'a>(
@@ -45,50 +52,119 @@ impl Replication {
         })
     }
 
-    pub(super) async fn deliver_capture(&self, capture: &SignedCapture) -> Result<EndpointId> {
+    fn remember_count(&self, site: &str, count: u32) -> u32 {
+        let mut counts = self.keep.delivery_counts.lock().unwrap();
+        if counts.len() >= 1024 && !counts.contains_key(site) {
+            counts.pop_first();
+        }
+        let entry = counts.entry(site.into()).or_insert((count, Instant::now()));
+        *entry = (entry.0.max(count), Instant::now());
+        entry.0
+    }
+
+    pub(super) async fn delivery_count(&self, site: &str) -> Result<u32> {
+        if let Some(&(count, at)) = self.keep.delivery_counts.lock().unwrap().get(site)
+            && at.elapsed() < Duration::from_secs(30)
+        {
+            return Ok(count);
+        }
+        Ok(self.remember_count(site, self.piece_count(site).await?))
+    }
+
+    pub(super) async fn confirms_capture(
+        &self,
+        site: &str,
+        url: &str,
+        holder: EndpointId,
+        saved: u32,
+    ) -> Result<bool> {
+        if !is_valid_piece_count(saved) {
+            return Ok(false);
+        }
+        let mut current = self.delivery_count(site).await?;
+        if saved > current {
+            current = self.remember_count(site, self.piece_count(site).await?);
+        }
+        if saved > current {
+            return Ok(false);
+        }
+        let key = piece_key(site, piece_of_address(url, saved));
+        Ok(self.keep.archive_holders(&key).contains(&holder))
+    }
+
+    pub(super) async fn deliver_capture(
+        &self,
+        capture: &SignedCapture,
+    ) -> Result<(EndpointId, u32)> {
         let site = capture.part()?.site;
+        let mut count = self.delivery_count(&site).await?;
+        'route: for _ in 0..=8 {
+            let piece = piece_of_address(&capture.record().url, count);
+            let key = piece_key(&site, piece);
+            for id in self.keep.archive_holders(&key) {
+                match timeout(HANDSHAKE * 5, self.send_capture(id, capture, count)).await {
+                    Ok(Ok(Receipt::Saved(()))) => return Ok((id, count)),
+                    Ok(Ok(Receipt::WrongPiece(actual)))
+                        if is_valid_piece_count(actual) && actual > count =>
+                    {
+                        count = self.remember_count(&site, actual);
+                        continue 'route;
+                    }
+                    _ => (),
+                }
+            }
+            anyhow::bail!("no archive holder confirmed saving the capture for {key}")
+        }
+        anyhow::bail!("too many piece redirects for {site}")
+    }
+
+    async fn send_capture(
+        &self,
+        id: EndpointId,
+        capture: &SignedCapture,
+        count: u32,
+    ) -> Result<Receipt> {
         let record = capture.encoded();
         let body = capture.body();
         let bytes = SignedCapture::space_for(record.len(), body.len())?;
-        for id in self.keep.archive_holders(&site) {
-            let deliver = async {
-                if id == self.endpoint.id() {
-                    ensure!(self.admits(bytes));
-                    let permit = self
-                        .live_bytes
-                        .clone()
-                        .acquire_many_owned(bytes.try_into()?)
-                        .await?;
-                    let capture = capture.clone();
-                    let checked = blocking(move || {
-                        SignedCapture::from_peer(
-                            id,
-                            capture.encoded().to_vec(),
-                            *capture.signature(),
-                            capture.body().to_vec().into(),
-                            None,
-                        )
-                    })
-                    .await??;
-                    return self.keep.archive(self, checked, permit).await;
-                }
-                let (_conn, mut tx, mut rx) = self.frontier_stream(self.address(id).await).await?;
-                tx.write_all(&[CAPTURE]).await?;
-                tx.write_all(self.requests.version()).await?;
-                tx.write_all(&(record.len() as u32).to_le_bytes()).await?;
-                tx.write_all(&(body.len() as u32).to_le_bytes()).await?;
-                tx.write_all(capture.signature()).await?;
-                tx.write_all(record).await?;
-                tx.write_all(body).await?;
-                tx.finish()?;
-                ensure!(rx.read_to_end(SAVED.len()).await? == SAVED);
-                Ok(())
-            };
-            if matches!(timeout(HANDSHAKE * 5, deliver).await, Ok(Ok(()))) {
-                return Ok(id);
-            }
+        if id == self.endpoint.id() {
+            ensure!(self.admits(bytes));
+            let permit = self
+                .live_bytes
+                .clone()
+                .acquire_many_owned(bytes.try_into()?)
+                .await?;
+            let capture = capture.clone();
+            let checked = blocking(move || {
+                SignedCapture::from_peer(
+                    id,
+                    capture.encoded().to_vec(),
+                    *capture.signature(),
+                    capture.body().to_vec().into(),
+                    None,
+                )
+            })
+            .await??;
+            return self.keep.archive(self, checked, count, permit).await;
         }
-        anyhow::bail!("no archive holder confirmed saving the capture for {site}")
+        let (_conn, mut tx, mut rx) = self.frontier_stream(self.address(id).await).await?;
+        tx.write_all(&[CAPTURE]).await?;
+        tx.write_all(self.requests.version()).await?;
+        tx.write_all(&(record.len() as u32).to_le_bytes()).await?;
+        tx.write_all(&(body.len() as u32).to_le_bytes()).await?;
+        tx.write_all(&count.to_le_bytes()).await?;
+        tx.write_all(capture.signature()).await?;
+        tx.write_all(record).await?;
+        tx.write_all(body).await?;
+        tx.finish()?;
+        let reply = rx.read_to_end(WRONG_PIECE.len() + 4).await?;
+        if reply == SAVED {
+            return Ok(Receipt::Saved(()));
+        }
+        let count = reply
+            .strip_prefix(WRONG_PIECE)
+            .ok_or_else(|| anyhow::anyhow!("unexpected capture reply"))?;
+        Ok(Receipt::WrongPiece(u32::from_le_bytes(count.try_into()?)))
     }
 
     pub(super) async fn receive_capture(
@@ -97,15 +173,17 @@ impl Replication {
         rx: &mut iroh::endpoint::RecvStream,
         tx: &mut iroh::endpoint::SendStream,
     ) -> Result<()> {
-        let (record, bytes, permit) = timeout(HANDSHAKE * 2, async {
+        let (record, count, bytes, permit) = timeout(HANDSHAKE * 2, async {
             let version = self.requests.version();
-            let mut header = vec![0; version.len() + 8];
+            let mut header = vec![0; version.len() + 12];
             rx.read_exact(&mut header).await?;
             let lengths = header
                 .strip_prefix(version)
                 .ok_or_else(|| anyhow::anyhow!("peer on another version"))?;
             let record = u32::from_le_bytes(lengths[..4].try_into()?) as usize;
-            let body = u32::from_le_bytes(lengths[4..].try_into()?) as usize;
+            let body = u32::from_le_bytes(lengths[4..8].try_into()?) as usize;
+            let count = u32::from_le_bytes(lengths[8..].try_into()?);
+            ensure!(is_valid_piece_count(count));
             let space = SignedCapture::space_for(record, body)?;
             ensure!(self.admits(space));
             let permit = self
@@ -116,7 +194,7 @@ impl Replication {
             let size = 64 + record + body;
             let bytes = bytes::Bytes::from(rx.read_to_end(size).await?);
             ensure!(bytes.len() == size);
-            Ok::<_, anyhow::Error>((record, bytes, permit))
+            Ok::<_, anyhow::Error>((record, count, bytes, permit))
         })
         .await??;
         let capture = blocking(move || {
@@ -130,8 +208,13 @@ impl Replication {
         })
         .await??;
         ensure!(!self.fleets.removed(peer));
-        self.keep.archive(self, capture, permit).await?;
-        tx.write_all(SAVED).await?;
+        match self.keep.archive(self, capture, count, permit).await? {
+            Receipt::Saved(()) => tx.write_all(SAVED).await?,
+            Receipt::WrongPiece(actual) => {
+                tx.write_all(WRONG_PIECE).await?;
+                tx.write_all(&actual.to_le_bytes()).await?;
+            }
+        }
         tx.finish()?;
         Ok(())
     }

@@ -32,7 +32,7 @@ pub const CAPTURES: &[Column<Capture>] = &[
     Column::Text("capture_id", |c| Some(hex(&c.stored.capture_id))),
     Column::Text("url", |c| Some(c.stored.record.url.clone())),
     Column::Text("host", |c| c.url.as_ref()?.host_str().map(str::to_owned)),
-    Column::Text("site", |c| Some(c.part.site.clone())),
+    Column::Text("site", |c| Some(c.part.site.split('/').next()?.to_owned())),
     Column::Text("path", |c| Some(c.url.as_ref()?.path().to_owned())),
     Column::Text("query", |c| c.url.as_ref()?.query().map(str::to_owned)),
     Column::Text("requested_url", |c| {

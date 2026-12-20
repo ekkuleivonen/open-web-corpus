@@ -67,7 +67,7 @@ async fn deliver(refuse: Option<usize>) -> Result<()> {
         let file = stores[first].with_store(|s| s.open_archive(SITE)).unwrap();
         assert_eq!(stores[next].with_store(|s| s.open_archive(SITE)), None);
         drop(gate);
-        assert_eq!(delivery.await?, ranks[first]);
+        assert_eq!(delivery.await?, (ranks[first], 1));
         assert_eq!(
             stores[next].with_store(|s| s.open_archive(SITE)),
             Some(file)
@@ -91,7 +91,7 @@ async fn deliver(refuse: Option<usize>) -> Result<()> {
             assert_eq!(later.id, file.id);
             assert!(later.end > file.end);
             drop(gate);
-            assert_eq!(delivery.await?, a.id());
+            assert_eq!(delivery.await?, (a.id(), 1));
             drop(onward.wait_for(|r| r.get(&c.id()) == Some(&later)).await?);
         }
         for (i, store) in stores.iter().enumerate() {
@@ -124,7 +124,7 @@ async fn a_lone_archive_saves_locally_without_building_tables() -> Result<()> {
     peer.service.keep.refresh(offers(&[peer.id()]));
     let store = peer.attach()?;
     let capture = prepare_capture(&store, TERMS, 1);
-    tokio::select! { _=peer.service.run()=>unreachable!(), result=timeout(Duration::from_secs(5),peer.service.deliver_capture(&capture))=>assert_eq!(result??,peer.id()) }
+    tokio::select! { _=peer.service.run()=>unreachable!(), result=timeout(Duration::from_secs(5),peer.service.deliver_capture(&capture))=>assert_eq!(result??,(peer.id(), 1)) }
     assert_eq!(store.with_store(|s| s.verify())?, 1);
     assert_eq!(
         store.with_store(|s| s.captures(&capture.part().unwrap()))?[0].capture_id,
@@ -187,7 +187,10 @@ async fn an_unranked_holder_another_version_or_a_different_signer_cannot_confirm
             .store(false, Ordering::Relaxed);
         assert!(sender.service.deliver_capture(&wrong).await.is_err());
         assert_eq!(store.with_store(|s| s.verify())?, 0);
-        assert_eq!(sender.service.deliver_capture(&signed).await?, holder.id());
+        assert_eq!(
+            sender.service.deliver_capture(&signed).await?,
+            (holder.id(), 1)
+        );
         Ok(())
     };
     tokio::select! {_=holder.service.run()=>unreachable!(),result=timeout(Duration::from_secs(10),work)=>result?}
@@ -218,7 +221,7 @@ async fn a_group_that_seals_during_commit_still_needs_a_receipt() -> Result<()> 
             a.service.deliver_capture(&one),
             a.service.deliver_capture(&two)
         )?;
-        assert_eq!((first, second), (a.id(), a.id()));
+        assert_eq!((first, second), ((a.id(), 1), (a.id(), 1)));
         assert_eq!(source.with_store(|s| s.sealed_archives(SITE))?.len(), 2);
         assert_eq!(target.with_store(|s| s.verify())?, 2);
         Ok(())
