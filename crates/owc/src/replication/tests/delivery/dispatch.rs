@@ -204,6 +204,60 @@ async fn lone_dispatcher_recovers_only_committed_state_and_accounts_for_disk() -
 }
 
 #[tokio::test]
+async fn a_displaced_dispatcher_passes_the_only_copy_of_an_ended_crawl_to_a_newcomer() -> Result<()>
+{
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let mut peers = [
+        Peer::new(&net, &lookup).await,
+        Peer::new(&net, &lookup).await,
+        Peer::new(&net, &lookup).await,
+        Peer::new(&net, &lookup).await,
+    ];
+    let board = offers(&peers.each_ref().map(Peer::id));
+    let order = owc_ranking::ranking_for(&board, owc_ranking::Job::Dispatch, SITE.as_bytes());
+    peers.sort_by_key(|p| order.iter().position(|id| *id == p.id().to_string()));
+    let [b, c, d, a] = peers;
+    for peer in [&a, &b, &c] {
+        peer.service.keep.refresh(offers(&[a.id(), b.id(), c.id()]));
+    }
+    for peer in [&b, &c] {
+        peer.service
+            .requests
+            .other_version
+            .store(true, Ordering::Relaxed);
+    }
+    let mut state = a.service.route_dispatch(crawl()).await?.0;
+    state.checkpoint = progress();
+    state.end = Some(end());
+    let saved = a.service.save_dispatch(&state).await?;
+    a.service.repair_dispatch(SITE, NAME).await?;
+    for peer in [&a, &b, &c, &d] {
+        peer.service.keep.refresh(board.clone());
+        assert_eq!(
+            peer.service.keep.dispatchers(SITE),
+            [b.id(), c.id(), d.id()]
+        );
+    }
+    assert!(a.service.repair_dispatch(SITE, NAME).await.is_err());
+    assert_eq!(here(&d).await?.as_ref(), Some(&saved));
+    assert_eq!(here(&a).await?.as_ref(), Some(&saved));
+    for peer in [&b, &c] {
+        assert_eq!(here(peer).await?, None);
+        peer.service
+            .requests
+            .other_version
+            .store(false, Ordering::Relaxed);
+    }
+    a.service.repair_dispatch(SITE, NAME).await?;
+    for peer in [&b, &c, &d] {
+        assert_eq!(here(peer).await?.as_ref(), Some(&saved));
+    }
+    assert_eq!(here(&a).await?, None);
+    Ok(())
+}
+
+#[tokio::test]
 async fn displaced_dispatcher_keeps_its_copy_until_all_current_holders_have_it() -> Result<()> {
     let (_, _, [a, b, c]) = ranked().await?;
     let used = a.service.used();
