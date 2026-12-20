@@ -527,19 +527,19 @@ async fn frontier_pace_is_shared_through_the_network_invitation() -> Result<()> 
 }
 
 #[tokio::test]
-async fn piece_size_is_omitted_by_default_and_preserved_in_invitations() -> Result<()> {
+async fn segment_size_is_omitted_by_default_and_preserved_in_invitations() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut network = Network::new(None).unwrap();
     let settings = serde_json::to_value(network.protection)?;
     assert!(settings.get("piece_archive_bytes").is_none());
     network.protection = serde_json::from_value(settings)?;
-    assert_eq!(network.protection.piece_archive_bytes.get(), 256 << 20);
+    assert_eq!(network.protection.segment_archive_bytes.get(), 256 << 20);
     let original = network.membership_key();
-    network.protection.piece_archive_bytes = 65536.try_into()?;
+    network.protection.segment_archive_bytes = 65536.try_into()?;
     assert_ne!(network.membership_key(), original);
     let local = peer(dir.path(), network).await;
     let joined = Network::join(&local.invite()).unwrap();
-    assert_eq!(joined.network.protection.piece_archive_bytes.get(), 65536);
+    assert_eq!(joined.network.protection.segment_archive_bytes.get(), 65536);
     Ok(())
 }
 
@@ -1049,7 +1049,7 @@ async fn the_ranking_changes_on_arrival_expiry_and_return_but_not_before_expiry(
     }
     let sites = || {
         (0..20)
-            .map(|n| keep.archive_holders(&format!("site-{n}.test")))
+            .map(|n| keep.archivers(&format!("site-{n}.test")))
             .collect::<Vec<_>>()
     };
     let before = sites();
@@ -1144,9 +1144,9 @@ async fn all_four_rankings_use_the_hardware_in_signed_reports() -> Result<()> {
                 .map(|id| id.parse::<EndpointId>().unwrap())
                 .collect::<Vec<_>>()
         };
-        assert_eq!(keep.archive_holders(&site), expected(Job::Archive, 3));
-        assert_eq!(keep.index_holders(&site), expected(Job::Index, 3));
-        assert_eq!(keep.dispatch_holders(&site), expected(Job::Dispatch, 3));
+        assert_eq!(keep.archivers(&site), expected(Job::Archive, 3));
+        assert_eq!(keep.indexers(&site), expected(Job::Index, 3));
+        assert_eq!(keep.dispatchers(&site), expected(Job::Dispatch, 3));
         assert_eq!(
             keep.fetch_ranking(site.as_bytes()),
             expected(Job::Fetch, board.len())

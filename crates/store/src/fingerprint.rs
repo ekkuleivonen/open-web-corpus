@@ -91,8 +91,13 @@ impl Default for Builder {
 }
 
 impl Builder {
-    pub(crate) fn record(&mut self, part: &crate::Part, record: &crate::CaptureRecord, id: Id) {
-        self.insert(scope(&record.network_id, &part.site, &record.crawl), id);
+    pub(crate) fn record(
+        &mut self,
+        segment: &crate::Segment,
+        record: &crate::CaptureRecord,
+        id: Id,
+    ) {
+        self.insert(scope(&record.network_id, &segment.site, &record.crawl), id);
     }
 
     pub fn insert(&mut self, scope: Id, id: Id) {

@@ -5,11 +5,11 @@ use std::sync::Arc;
 
 use crate::RowsFile;
 use crate::archive::{Bodies, Records};
-use crate::part::Part;
+use crate::chunk::hex;
 use crate::rows_folder::{
     FORMATS, RowsBatches, damage, documents_schema, first_header, read_rows_batches,
 };
-use crate::segment::hex;
+use crate::segment::Segment;
 use crate::snapshot::DocumentsOf;
 use crate::store::Stored;
 use arrow_array::{Array, ArrayRef, RecordBatch, StringArray};
@@ -224,7 +224,7 @@ impl Iterator for DocumentBatches {
 }
 
 pub fn read_document_batches(
-    part: &Part,
+    segment: &Segment,
     of: &DocumentsOf,
     projection: Option<&[usize]>,
     batch_size: usize,
@@ -262,7 +262,7 @@ pub fn read_document_batches(
         });
     }
     let archive = &of.archive;
-    let source = Records::open(part, archive, Bodies::All)?;
+    let source = Records::open(segment, archive, Bodies::All)?;
     Ok(DocumentBatches {
         kind: Kind::WithText(Box::new(TextBatches {
             label: archive.path.clone(),

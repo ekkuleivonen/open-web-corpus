@@ -365,7 +365,7 @@ async fn frontier_queues_before_the_deadline_and_bounds_simultaneous_lookups() -
         .acquire_many(routes::FANOUT as u32)
         .await?;
     let (tx, _rx) = tokio::sync::mpsc::channel(1);
-    let wants = futures::future::join_all((0..48).map(|i| {
+    let crawls = futures::future::join_all((0..48).map(|i| {
         let service = &a.service;
         let tx = tx.clone();
         async move {
@@ -378,21 +378,21 @@ async fn frontier_queues_before_the_deadline_and_bounds_simultaneous_lookups() -
             service.register(&request, tx).await
         }
     }));
-    tokio::pin!(wants);
-    assert!(futures::poll!(&mut wants).is_pending());
+    tokio::pin!(crawls);
+    assert!(futures::poll!(&mut crawls).is_pending());
     tokio::time::pause();
     tokio::time::advance(protocol::HANDSHAKE * 2).await;
     tokio::time::resume();
-    assert!(futures::poll!(&mut wants).is_pending());
+    assert!(futures::poll!(&mut crawls).is_pending());
     assert_eq!(pending.started.available_permits(), 0);
     drop(gate);
     tokio::select! {
-        _=&mut wants=>panic!("unresolved wants finished"),
+        _=&mut crawls=>panic!("unresolved crawls finished"),
         _=tokio::time::sleep(Duration::from_millis(200))=>(),
     }
     assert_eq!(pending.started.available_permits(), routes::FANOUT);
     pending.release.close();
-    let results = timeout(Duration::from_secs(4), wants).await?;
+    let results = timeout(Duration::from_secs(4), crawls).await?;
     assert_eq!(results.len(), 48);
     for result in results {
         let error = result.unwrap_err();

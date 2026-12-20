@@ -276,7 +276,7 @@ async fn fleet_startup_unites_offline_watches_and_refuses_an_outsiders_direct_re
     let request = async {
         let (_conn, mut tx, mut rx) = open(&c, &a).await?;
         tx.write_all(b"C").await?;
-        protocol::send(&mut tx, &Vec::<owc_control::CrawlBookmark>::new()).await?;
+        protocol::send(&mut tx, &Vec::<owc_control::FleetCrawl>::new()).await?;
         anyhow::Ok(rx.read_to_end(protocol::MAX_METADATA).await?)
     };
     assert!(request.await.is_err());
@@ -285,7 +285,7 @@ async fn fleet_startup_unites_offline_watches_and_refuses_an_outsiders_direct_re
 }
 
 #[tokio::test]
-async fn invalid_or_full_bookmark_merges_preserve_the_previous_file() -> Result<()> {
+async fn invalid_or_full_fleet_crawl_merges_preserve_the_previous_file() -> Result<()> {
     let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
     let a = Peer::new(&net, &lookup).await;
@@ -298,7 +298,7 @@ async fn invalid_or_full_bookmark_merges_preserve_the_previous_file() -> Result<
     wrong.fleet_id = "another fleet".into();
     assert!(service.merge_crawls(a.id(), vec![wrong]).await.is_err());
     let full = (0..1024)
-        .map(|i| owc_control::CrawlBookmark {
+        .map(|i| owc_control::FleetCrawl {
             name: i.to_string(),
             ..first.clone()
         })
@@ -307,13 +307,15 @@ async fn invalid_or_full_bookmark_merges_preserve_the_previous_file() -> Result<
     assert_eq!(fs::read(&file)?, before);
     assert_eq!(service.list_crawls()?, [first]);
     fs::write(&file, b"[")?;
-    assert!(bookmarks::Bookmarks::open(a.dir.path(), service.fleets.own.binding.fleet_id).is_err());
+    assert!(
+        fleet_crawls::FleetCrawls::open(a.dir.path(), service.fleets.own.binding.fleet_id).is_err()
+    );
     assert_eq!(fs::read(&file)?, b"[");
     Ok(())
 }
 
 #[tokio::test]
-async fn bookmark_exchange_retries_a_lost_reply_without_another_change() -> Result<()> {
+async fn fleet_crawl_exchange_retries_a_lost_reply_without_another_change() -> Result<()> {
     let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
     let starter = Peer::new(&net, &lookup).await;

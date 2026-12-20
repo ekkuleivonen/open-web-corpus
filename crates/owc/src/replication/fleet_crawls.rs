@@ -6,7 +6,7 @@ use super::{
 use anyhow::{Result, ensure};
 use futures::{StreamExt, stream};
 use iroh::EndpointId;
-use owc_control::{CrawlBookmark, WantStatus};
+use owc_control::{CrawlStatus, FleetCrawl};
 use std::{
     fs,
     path::Path,
@@ -17,13 +17,13 @@ use tokio::sync::Notify;
 const FILE: &str = "fleet-crawls.json";
 const MAX_CRAWLS: usize = 1024;
 
-pub(super) struct Bookmarks {
-    entries: Mutex<Vec<CrawlBookmark>>,
+pub(super) struct FleetCrawls {
+    entries: Mutex<Vec<FleetCrawl>>,
     size: std::sync::atomic::AtomicU64,
     changed: Notify,
 }
 
-fn validate(entries: &[CrawlBookmark], fleet: &str) -> Result<()> {
+fn validate(entries: &[FleetCrawl], fleet: &str) -> Result<()> {
     ensure!(entries.len() <= MAX_CRAWLS, "fleet crawl list is full");
     for item in entries {
         ensure!(item.fleet_id == fleet, "crawl belongs to another fleet");
@@ -53,7 +53,7 @@ fn validate(entries: &[CrawlBookmark], fleet: &str) -> Result<()> {
     Ok(())
 }
 
-impl Bookmarks {
+impl FleetCrawls {
     pub(super) fn open(dir: &Path, fleet: EndpointId) -> Result<(Arc<Self>, u64)> {
         let path = dir.join(FILE);
         let size = if path.try_exists()? {
@@ -62,7 +62,7 @@ impl Bookmarks {
             0
         };
         ensure!(size <= MAX_METADATA as u64, "fleet crawl list is too large");
-        let entries: Vec<CrawlBookmark> = disk::read(&path)?;
+        let entries: Vec<FleetCrawl> = disk::read(&path)?;
         validate(&entries, &fleet.to_string())?;
         Ok((
             Arc::new(Self {
@@ -76,28 +76,28 @@ impl Bookmarks {
 }
 
 impl Replication {
-    pub(crate) fn list_crawls(&self) -> Result<Vec<CrawlBookmark>> {
+    pub(crate) fn list_crawls(&self) -> Result<Vec<FleetCrawl>> {
         ensure!(
             self.fleets.in_my_fleet(self.endpoint.id()),
             "Not in this fleet."
         );
-        Ok(self.bookmarks.entries.lock().unwrap().clone())
+        Ok(self.fleet_crawls.entries.lock().unwrap().clone())
     }
 
     pub(super) async fn merge_crawls(
         &self,
         peer: EndpointId,
-        incoming: Vec<CrawlBookmark>,
+        incoming: Vec<FleetCrawl>,
     ) -> Result<()> {
         let fleets = self.fleets.clone();
         ensure!(fleets.in_my_fleet(peer));
         validate(&incoming, &fleets.own.binding.fleet_id.to_string())?;
-        let bookmarks = self.bookmarks.clone();
+        let fleet_crawls = self.fleet_crawls.clone();
         let used = self.used.clone();
         let settings = self.settings.clone();
         blocking(move || {
             fleets.while_member(peer, || {
-                let mut merged = bookmarks.entries.lock().unwrap().clone();
+                let mut merged = fleet_crawls.entries.lock().unwrap().clone();
                 merged.extend(incoming);
                 merged.sort_unstable_by(|a, b| {
                     (&a.site, &a.name)
@@ -107,7 +107,7 @@ impl Replication {
                 });
                 merged.dedup_by(|a, b| a.site == b.site && a.name == b.name);
                 merged.sort_by_key(|b| std::cmp::Reverse(b.began));
-                if merged == *bookmarks.entries.lock().unwrap() {
+                if merged == *fleet_crawls.entries.lock().unwrap() {
                     return Ok(());
                 }
                 let path = settings.dir.join(FILE);
@@ -121,10 +121,10 @@ impl Replication {
                     Reservation::new(&used, &settings, bytes as u64).map_err(|e| e.to_string())?;
                 disk::save(&path, &merged).map_err(|e| e.to_string())?;
                 reservation.commit(bytes as u64);
-                let old = bookmarks.size.swap(bytes as u64, Ordering::Relaxed);
+                let old = fleet_crawls.size.swap(bytes as u64, Ordering::Relaxed);
                 used.fetch_sub(old, Ordering::Relaxed);
-                *bookmarks.entries.lock().unwrap() = merged;
-                bookmarks.changed.notify_one();
+                *fleet_crawls.entries.lock().unwrap() = merged;
+                fleet_crawls.changed.notify_one();
                 Ok(())
             })
         })
@@ -135,18 +135,18 @@ impl Replication {
     pub(super) async fn remember_start(
         &self,
         site: &str,
-        want: &owc_store::SavedWant,
+        crawl: &owc_store::SavedCrawl,
         started: bool,
     ) -> Result<()> {
         self.merge_crawls(
             self.endpoint.id(),
-            vec![CrawlBookmark {
+            vec![FleetCrawl {
                 site: site.into(),
-                name: want.name.clone(),
-                pattern: Some(want.pattern.clone()),
-                from: Some(want.from.clone()),
-                limit: Some(want.limit),
-                began: Some(want.began),
+                name: crawl.name.clone(),
+                pattern: Some(crawl.pattern.clone()),
+                from: Some(crawl.from.clone()),
+                limit: Some(crawl.limit),
+                began: Some(crawl.began),
                 starter: started.then(|| self.endpoint.id().to_string()),
                 fleet_id: self.fleets.own.binding.fleet_id.to_string(),
             }],
@@ -154,11 +154,11 @@ impl Replication {
         .await
     }
 
-    pub(crate) async fn watch_crawl(&self, key: &str) -> Result<WantStatus> {
-        let status = self.want_status(key).await?;
+    pub(crate) async fn watch_crawl(&self, key: &str) -> Result<CrawlStatus> {
+        let status = self.crawl_status(key).await?;
         self.merge_crawls(
             self.endpoint.id(),
-            vec![CrawlBookmark {
+            vec![FleetCrawl {
                 site: status.site.clone(),
                 name: status.name.clone(),
                 pattern: status.pattern.clone(),
@@ -175,7 +175,7 @@ impl Replication {
 
     pub(crate) fn fleet_neighbour_changed(&self, peer: EndpointId) {
         if self.fleets.in_my_fleet(peer) {
-            self.bookmarks.changed.notify_one();
+            self.fleet_crawls.changed.notify_one();
         }
     }
 
@@ -204,14 +204,14 @@ impl Replication {
                 let deadline = tokio::time::Instant::now() + delay;
                 while !peers.is_empty() {
                     tokio::select! {
-                        _ = self.bookmarks.changed.notified() => continue 'refresh,
+                        _ = self.fleet_crawls.changed.notified() => continue 'refresh,
                         _ = membership.changed() => peers.retain(|&peer| self.fleets.in_my_fleet(peer)),
                         _ = tokio::time::sleep_until(deadline) => break,
                     }
                 }
                 delay = (delay * 2).min(MAX_RETRY);
             }
-            self.bookmarks.changed.notified().await;
+            self.fleet_crawls.changed.notified().await;
         }
     }
 }

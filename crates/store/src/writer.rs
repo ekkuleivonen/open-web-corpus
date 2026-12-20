@@ -7,10 +7,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use chrono::DateTime;
 
 use crate::archive::{Bodies, Entry, Metadata, read_entry};
+use crate::chunk::Checkpoint;
 use crate::disk::{make_dirs, sync_dir};
-use crate::segment::Checkpoint;
 use crate::store::corrupt;
-use crate::{CaptureRecord, Part};
+use crate::{CaptureRecord, Segment};
 use minicbor::{Decode, Encode};
 
 pub struct ArchivePolicy {
@@ -131,20 +131,20 @@ pub(crate) fn sealed(root: &Path, id: u64, hash: blake3::Hash) -> PathBuf {
         .join(format!("{hash}.warc.gz"))
 }
 
-pub(crate) fn piece_dir(root: &Path, piece: &str) -> PathBuf {
+pub(crate) fn segment_dir(root: &Path, segment_key: &str) -> PathBuf {
     root.join("locations/pieces")
-        .join(blake3::hash(piece.as_bytes()).to_hex().as_str())
+        .join(blake3::hash(segment_key.as_bytes()).to_hex().as_str())
 }
 
-pub(crate) struct PieceFile {
+pub(crate) struct SegmentFile {
     pub path: PathBuf,
     pub location: PathBuf,
     pub id: u64,
     pub hash: blake3::Hash,
 }
 
-pub(crate) fn piece_files(root: &Path, piece: &str) -> io::Result<Vec<PieceFile>> {
-    let dir = piece_dir(root, piece);
+pub(crate) fn segment_files(root: &Path, segment_key: &str) -> io::Result<Vec<SegmentFile>> {
+    let dir = segment_dir(root, segment_key);
     let mut files = Vec::new();
     if dir.try_exists()? {
         for entry in fs::read_dir(dir)? {
@@ -156,8 +156,8 @@ pub(crate) fn piece_files(root: &Path, piece: &str) -> io::Result<Vec<PieceFile>
                 .and_then(|(id, hash)| {
                     Some((id.parse::<u64>().ok()?, blake3::Hash::from_hex(hash).ok()?))
                 })
-                .ok_or_else(|| corrupt("invalid piece file location".into()))?;
-            files.push(PieceFile {
+                .ok_or_else(|| corrupt("invalid segment file location".into()))?;
+            files.push(SegmentFile {
                 path: sealed(root, id, hash),
                 location: entry.path(),
                 id,
@@ -208,7 +208,7 @@ struct Active {
     #[n(4)]
     start: u64,
     #[n(5)]
-    piece: Option<String>,
+    segment_key: Option<String>,
     #[n(6)]
     saved: Option<Commit>,
     #[n(7)]
@@ -240,11 +240,11 @@ impl Active {
             && let Ok(active) = minicbor::decode::<Self>(bytes)
             && active.id == id
         {
-            let part = Part {
+            let segment = Segment {
                 site: active.site.clone(),
                 prefix: active.prefix.clone(),
             };
-            if Checkpoint::read(&root.join("parts").join(part.dir()))?.is_some() {
+            if Checkpoint::read(&root.join("parts").join(segment.dir()))?.is_some() {
                 return Ok(active);
             }
         }
@@ -259,7 +259,7 @@ pub(crate) struct Writer {
     length: u64,
     active: Active,
     pub deadline: SystemTime,
-    pub wants: Vec<u64>,
+    pub crawls: Vec<u64>,
     pub pending: HashSet<[u8; 32]>,
     hash: blake3::Hasher,
 }
@@ -273,7 +273,7 @@ impl Writer {
             id,
             active,
             length: 0,
-            wants: Vec::new(),
+            crawls: Vec::new(),
             pending: HashSet::new(),
             deadline: UNIX_EPOCH + start.saturating_add(policy.max_age).min(midnight),
             hash: blake3::Hasher::new(),
@@ -283,8 +283,8 @@ impl Writer {
     pub fn start(
         root: &Path,
         policy: &ArchivePolicy,
-        part: &Part,
-        piece: &str,
+        segment: &Segment,
+        segment_key: &str,
         following: Option<u64>,
     ) -> io::Result<Self> {
         let dir = root.join("archive");
@@ -307,10 +307,10 @@ impl Writer {
         let active = Active {
             id,
             target: target((policy.resources)()),
-            site: part.site.clone(),
-            prefix: part.prefix.clone(),
+            site: segment.site.clone(),
+            prefix: segment.prefix.clone(),
             start: 0,
-            piece: Some(piece.to_owned()),
+            segment_key: Some(segment_key.to_owned()),
             saved: None,
             following: following.map(|_| true),
         };
@@ -325,10 +325,10 @@ impl Writer {
         self.active.save(root)
     }
 
-    pub fn select(&mut self, root: &Path, part: &Part) -> io::Result<()> {
-        if self.active.site != part.site || self.active.prefix != part.prefix {
-            self.active.site.clone_from(&part.site);
-            self.active.prefix.clone_from(&part.prefix);
+    pub fn select(&mut self, root: &Path, segment: &Segment) -> io::Result<()> {
+        if self.active.site != segment.site || self.active.prefix != segment.prefix {
+            self.active.site.clone_from(&segment.site);
+            self.active.prefix.clone_from(&segment.prefix);
             self.active.start = self.length;
             self.active.save(root)?;
         }
@@ -378,7 +378,7 @@ impl Writer {
                 if writer.length == 0 {
                     fs::remove_file(entry.path())?;
                     writer.remove_state(root)?;
-                } else if writer.active.piece.is_none()
+                } else if writer.active.segment_key.is_none()
                     || manifest(root, id).try_exists()?
                     || writer.due((policy.now)())
                 {
@@ -391,12 +391,12 @@ impl Writer {
         Ok(writers)
     }
 
-    pub fn piece(&self) -> &str {
-        self.active.piece.as_deref().unwrap()
+    pub fn segment_key(&self) -> &str {
+        self.active.segment_key.as_deref().unwrap()
     }
 
     fn remove_state(&self, root: &Path) -> io::Result<()> {
-        let name = if self.active.piece.is_some() {
+        let name = if self.active.segment_key.is_some() {
             format!("writer-{}", self.id)
         } else {
             "writer".to_owned()
@@ -429,7 +429,7 @@ impl Writer {
                 Entry::Capture(row) => {
                     self.pending.insert(row.capture_id);
                 }
-                Entry::Want => self.wants.push(offset),
+                Entry::Crawl => self.crawls.push(offset),
             }
         }
         Ok(())
@@ -504,11 +504,11 @@ impl Writer {
         map.write_all(hash.as_bytes())?;
         map.sync_all()?;
         sync_dir(location.parent().unwrap())?;
-        if let Some(piece) = &self.active.piece {
-            let dir = piece_dir(root, piece);
+        if let Some(segment_key) = &self.active.segment_key {
+            let dir = segment_dir(root, segment_key);
             make_dirs(&dir)?;
             let mut offsets = File::create(dir.join(format!("{}-{hash}", self.id)))?;
-            for offset in &self.wants {
+            for offset in &self.crawls {
                 offsets.write_all(&offset.to_le_bytes())?;
             }
             offsets.sync_all()?;

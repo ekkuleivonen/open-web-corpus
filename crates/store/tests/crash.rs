@@ -14,14 +14,14 @@ use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use owc_store::{
-    CaptureRecord, Part, Readers, RowsBuilder, RowsPolicy, RowsTable, Store, build_missing_rows,
+    CaptureRecord, Readers, RowsBuilder, RowsPolicy, RowsTable, Segment, Store, build_missing_rows,
     read_rows_batches, snapshot,
 };
 
 const KILLS: usize = 30;
 
-fn part() -> Part {
-    Part::whole_site("crash.test")
+fn segment() -> Segment {
+    Segment::from_key("crash.test")
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -58,7 +58,7 @@ fn keep_recording(dir: &Path) -> ! {
             writeln!(stdout, "kept {} {}", kept.sequence, hex(&kept.capture_id)).unwrap();
             stdout.flush().unwrap();
             if kept.sequence.is_multiple_of(23) {
-                store.finish_index(&part()).expect("sealing works");
+                store.finish_index(&segment()).expect("sealing works");
             }
             if kept.sequence.is_multiple_of(17) {
                 store.seal().expect("WARC sealing works");
@@ -124,9 +124,9 @@ fn kill_at_random_moments(dir: &Path) {
             }
         }
         let store = Store::open(dir).unwrap_or_else(|error| panic!("kill {kill}: {error}"));
-        let stored = if store.parts().contains(&part()) {
+        let stored = if store.segments().contains(&segment()) {
             store
-                .captures(&part())
+                .captures(&segment())
                 .unwrap_or_else(|error| panic!("kill {kill}: {error}"))
         } else {
             Vec::new()
@@ -141,20 +141,20 @@ fn kill_at_random_moments(dir: &Path) {
             );
         }
     }
-    let segments = Store::open(dir)
+    let chunks = Store::open(dir)
         .unwrap()
         .sealed_files("crash.test")
         .unwrap()
         .len();
     println!(
-        "crash test: {} captures recorded across {KILLS} kills, {segments} segments, none lost",
+        "crash test: {} captures recorded across {KILLS} kills, {chunks} chunks, none lost",
         acknowledged.len()
     );
     assert!(
         acknowledged.len() > 200,
         "too few captures to mean anything"
     );
-    assert!(segments > 2, "too few seals to mean anything");
+    assert!(chunks > 2, "too few seals to mean anything");
 }
 
 fn parse() -> owc_parse::ParseProgram {
@@ -204,7 +204,7 @@ fn restart_between_tables() {
         record.format = Some("html".into());
         record.http_status = Some(200);
         store
-            .record_response(&part(), record, Some(body), Some(body))
+            .record_response(&segment(), record, Some(body), Some(body))
             .unwrap();
     };
     keep(1, b"<h2>One</h2>");

@@ -25,7 +25,7 @@ async fn deliver(refuse: Option<usize>) -> Result<()> {
     for peer in peers.iter().chain([&sender]) {
         peer.service.keep.refresh(board.clone());
     }
-    let ranks = sender.service.keep.archive_holders(SITE);
+    let ranks = sender.service.keep.archivers(SITE);
     peers.sort_by_key(|p| ranks.iter().position(|id| *id == p.id()));
     let [a, b, c] = peers.as_slice() else {
         unreachable!()
@@ -64,16 +64,13 @@ async fn deliver(refuse: Option<usize>) -> Result<()> {
             }
         };
         tokio::select! { biased; result=&mut delivery=>panic!("early confirmation: {result:?}"), _=waiting=>() }
-        let file = stores[first].with_store(|s| s.open_archive(SITE)).unwrap();
-        assert_eq!(stores[next].with_store(|s| s.open_archive(SITE)), None);
+        let file = stores[first].with_store(|s| s.open_chunk(SITE)).unwrap();
+        assert_eq!(stores[next].with_store(|s| s.open_chunk(SITE)), None);
         drop(gate);
         assert_eq!(delivery.await?, (ranks[first], 1));
-        assert_eq!(
-            stores[next].with_store(|s| s.open_archive(SITE)),
-            Some(file)
-        );
+        assert_eq!(stores[next].with_store(|s| s.open_chunk(SITE)), Some(file));
         if let Some(last) = last {
-            assert_eq!(stores[2].with_store(|s| s.open_archive(SITE)), None);
+            assert_eq!(stores[2].with_store(|s| s.open_chunk(SITE)), None);
             drop(last);
             drop(onward.wait_for(|r| r.get(&c.id()) == Some(&file)).await?);
             assert!(!a.service.keep.receipts(SITE).borrow().contains_key(&c.id()));
@@ -87,7 +84,7 @@ async fn deliver(refuse: Option<usize>) -> Result<()> {
                 result=&mut delivery=>panic!("old receipt accepted: {result:?}"),
                 _=async {while b.service.keep.received.load(Ordering::Relaxed)==before {tokio::task::yield_now().await;}}=>()
             }
-            let later = stores[0].with_store(|s| s.open_archive(SITE)).unwrap();
+            let later = stores[0].with_store(|s| s.open_chunk(SITE)).unwrap();
             assert_eq!(later.id, file.id);
             assert!(later.end > file.end);
             drop(gate);
@@ -127,7 +124,7 @@ async fn a_lone_archive_saves_locally_without_building_tables() -> Result<()> {
     tokio::select! { _=peer.service.run()=>unreachable!(), result=timeout(Duration::from_secs(5),peer.service.deliver_capture(&capture))=>assert_eq!(result??,(peer.id(), 1)) }
     assert_eq!(store.with_store(|s| s.verify())?, 1);
     assert_eq!(
-        store.with_store(|s| s.captures(&capture.part().unwrap()))?[0].capture_id,
+        store.with_store(|s| s.captures(&capture.segment().unwrap()))?[0].capture_id,
         capture.id()
     );
     let (tx, rx) = std::sync::mpsc::channel();
@@ -222,7 +219,7 @@ async fn a_group_that_seals_during_commit_still_needs_a_receipt() -> Result<()> 
             a.service.deliver_capture(&two)
         )?;
         assert_eq!((first, second), ((a.id(), 1), (a.id(), 1)));
-        assert_eq!(source.with_store(|s| s.sealed_archives(SITE))?.len(), 2);
+        assert_eq!(source.with_store(|s| s.sealed_chunks(SITE))?.len(), 2);
         assert_eq!(target.with_store(|s| s.verify())?, 2);
         Ok(())
     };

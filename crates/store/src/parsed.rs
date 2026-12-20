@@ -15,8 +15,8 @@ use crate::fingerprint::{self, Evidence};
 use crate::record::sha256;
 use crate::rows_folder::{ids_of, parse_capture, stopped};
 use crate::store::corrupt;
-use crate::streams::{CAPTURE_FILE, Streams, piece_files, resume};
-use crate::{Part, RowsFile, RowsFormat, RowsPolicy, RowsTable, Stored, hex, read_rows_batches};
+use crate::streams::{CAPTURE_FILE, Streams, batch_files, resume};
+use crate::{RowsFile, RowsFormat, RowsPolicy, RowsTable, Segment, Stored, hex, read_rows_batches};
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Encode, Decode)]
 pub struct Key {
@@ -155,14 +155,14 @@ impl Summary {
                 current.sites.insert(site);
             }
         }
-        let mut summary = summary.ok_or_else(|| corrupt("empty parsed part".into()))?;
+        let mut summary = summary.ok_or_else(|| corrupt("empty parsed segment".into()))?;
         summary.digest = (*digest.finalize().as_bytes()).into();
         Ok(summary)
     }
 }
 
 #[derive(Encode, Decode)]
-pub(crate) struct Piece {
+pub(crate) struct Batch {
     #[n(0)]
     id: u64,
     #[n(1)]
@@ -177,14 +177,14 @@ pub(crate) struct Piece {
     summary: Option<Summary>,
 }
 
-impl Piece {
+impl Batch {
     pub(crate) fn folder(&self, root: &Path) -> PathBuf {
         root.join(self.id.to_string())
     }
 
     pub fn files(&self, root: &Path) -> io::Result<Vec<RowsFile>> {
         let folder = self.folder(root);
-        let files = piece_files(&folder)?;
+        let files = batch_files(&folder)?;
         if files.iter().map(|f| f.bytes).sum::<u64>() != self.bytes {
             return Err(corrupt(format!("{} has changed size", folder.display())));
         }
@@ -211,19 +211,19 @@ pub(crate) struct Range {
     #[n(0)]
     lower: Option<Key>,
     #[n(1)]
-    pub pieces: Vec<Piece>,
+    pub batches: Vec<Batch>,
     #[n(2)]
     pub streams: Option<Streams>,
 }
 
 impl Range {
     pub fn check_files(&self, root: &Path) -> io::Result<()> {
-        for piece in &self.pieces {
-            let path = piece.folder(root).join(CAPTURE_FILE);
+        for batch in &self.batches {
+            let path = batch.folder(root).join(CAPTURE_FILE);
             if fs::metadata(&path)?.len() < 32 {
                 return Err(damaged(&path));
             }
-            piece.files(root)?;
+            batch.files(root)?;
         }
         if let Some(streams) = &self.streams {
             let folder = streams.folder(root);
@@ -239,12 +239,12 @@ impl Range {
     }
 
     pub fn count(&self) -> usize {
-        self.pieces.iter().map(|p| p.count).sum::<usize>()
+        self.batches.iter().map(|p| p.count).sum::<usize>()
             + self.streams.as_ref().map_or(0, |s| s.count)
     }
 
     fn bytes(&self) -> u64 {
-        self.pieces.iter().map(|p| p.bytes).sum::<u64>()
+        self.batches.iter().map(|p| p.bytes).sum::<u64>()
             + self.streams.as_ref().map_or(0, Streams::bytes)
     }
 }
@@ -302,14 +302,14 @@ pub(crate) fn write(path: &Path, value: impl Encode<()>) -> io::Result<()> {
 }
 
 impl Index {
-    pub fn load(dir: &Path, part: &Part) -> io::Result<Self> {
+    pub fn load(dir: &Path, segment: &Segment) -> io::Result<Self> {
         let root = dir
             .join("index/parsed")
-            .join(part.dir())
+            .join(segment.dir())
             .join(format!("v{PARSER_VERSION}"));
         let head = dir
             .join("parts")
-            .join(part.dir())
+            .join(segment.dir())
             .join(format!("parsed-v{PARSER_VERSION}"));
         if !head.try_exists()? && !root.try_exists()? {
             return Ok(Self {
@@ -332,9 +332,9 @@ impl Index {
                     origin,
                 } = minicbor::decode(&data).map_err(|_| damaged(&head))?;
                 let mut through = BTreeMap::new();
-                for piece in ranges.iter().flat_map(|range| &range.pieces) {
-                    let last = through.entry(piece.archive).or_insert(0);
-                    *last = piece.through.max(*last);
+                for batch in ranges.iter().flat_map(|range| &range.batches) {
+                    let last = through.entry(batch.archive).or_insert(0);
+                    *last = batch.through.max(*last);
                 }
                 return Ok(Self {
                     next,
@@ -356,19 +356,24 @@ impl Index {
         self.origin.is_none_or(|id| *id == *peer.as_bytes())
     }
 
-    pub fn describe(&mut self, dir: &Path, part: &Part, stop: &AtomicBool) -> io::Result<bool> {
+    pub fn describe(
+        &mut self,
+        dir: &Path,
+        segment: &Segment,
+        stop: &AtomicBool,
+    ) -> io::Result<bool> {
         if self.origin.is_some() && (self.inputs.is_some() || self.through.is_empty()) {
             return Ok(false);
         }
         if self.origin.is_none() {
             self.origin = Some((*owc_keys::load(dir)?.public().as_bytes()).into());
-            for piece in self.ranges.iter_mut().flat_map(|r| &mut r.pieces) {
-                piece.summary = Some(Summary::extend(None, piece.captures(&self.root)?.iter())?);
+            for batch in self.ranges.iter_mut().flat_map(|r| &mut r.batches) {
+                batch.summary = Some(Summary::extend(None, batch.captures(&self.root)?.iter())?);
             }
         }
         if self.next != 0 {
             if self.inputs.is_none() {
-                self.inputs = Some(self.ready(part, stop)?.finish());
+                self.inputs = Some(self.ready(segment, stop)?.finish());
             }
             self.publish()?;
         }
@@ -388,15 +393,15 @@ impl Index {
         };
         for range in &self.ranges {
             range.check_files(&self.root)?;
-            for piece in &range.pieces {
-                let captures = piece.captures(&self.root)?;
+            for batch in &range.batches {
+                let captures = batch.captures(&self.root)?;
                 let summary = Summary::extend(None, captures.iter())?;
-                if piece
+                if batch
                     .summary
                     .as_ref()
                     .is_none_or(|s| s.digest != summary.digest)
                 {
-                    return Err(damaged(&piece.folder(&self.root).join(CAPTURE_FILE)));
+                    return Err(damaged(&batch.folder(&self.root).join(CAPTURE_FILE)));
                 }
                 for capture in captures {
                     record(capture)?;
@@ -427,13 +432,13 @@ impl Index {
         let mut live: HashSet<_> = self
             .ranges
             .iter()
-            .flat_map(|r| &r.pieces)
+            .flat_map(|r| &r.batches)
             .map(|p| p.id)
             .collect();
         let mut unused = Vec::new();
         for range in &self.ranges {
-            for piece in &range.pieces {
-                piece.files(&self.root)?;
+            for batch in &range.batches {
+                batch.files(&self.root)?;
             }
             if let Some(streams) = &range.streams {
                 live.insert(streams.id);
@@ -505,7 +510,7 @@ impl Index {
         Ok(())
     }
 
-    fn ready(&self, part: &Part, stop: &AtomicBool) -> io::Result<fingerprint::Builder> {
+    fn ready(&self, segment: &Segment, stop: &AtomicBool) -> io::Result<fingerprint::Builder> {
         if let Some(evidence) = &self.inputs {
             return evidence.resume();
         }
@@ -520,18 +525,18 @@ impl Index {
                 Ok(())
             })?;
             let mut archived = fingerprint::Fingerprint::default();
-            for archive in crate::segment::archives_in(self.head.parent().unwrap())? {
+            for archive in crate::chunk::index_chunks_in(self.head.parent().unwrap())? {
                 let Some(&through) = self.through.get(&archive.name.first) else {
                     continue;
                 };
-                let mut records = crate::Records::open(part, &archive, crate::Bodies::None)?;
+                let mut records = crate::Records::open(segment, &archive, crate::Bodies::None)?;
                 while records.cursor.next <= through {
                     if stop.load(Ordering::Relaxed) {
                         return Err(stopped());
                     }
                     let row = records.read()?.ok_or_else(|| damaged(&archive.path))?;
                     archived.insert([0; 32], row.capture_id);
-                    inputs.record(part, &row.record, row.capture_id);
+                    inputs.record(segment, &row.record, row.capture_id);
                 }
             }
             if visits != archived {
@@ -543,7 +548,7 @@ impl Index {
 
     pub fn append(
         &mut self,
-        part: &Part,
+        segment: &Segment,
         archive: u64,
         row: Stored,
         program: &ParseProgram,
@@ -552,8 +557,8 @@ impl Index {
     ) -> io::Result<()> {
         self.prepare()?;
         let through = row.sequence;
-        let mut inputs = self.ready(part, stop)?;
-        inputs.record(part, &row.record, row.capture_id);
+        let mut inputs = self.ready(segment, stop)?;
+        inputs.record(segment, &row.record, row.capture_id);
         let mut capture = Capture::new(&row)?;
         let at = self.route(&capture.key);
         let root = self.root.clone();
@@ -693,15 +698,15 @@ impl Index {
             let range = self.ranges.remove(at);
             let mut captures = Vec::new();
             let mut files = Vec::new();
-            for piece in range.pieces {
+            for batch in range.batches {
                 captures.extend(
-                    piece
+                    batch
                         .captures(&self.root)?
                         .into_iter()
-                        .map(|v| (piece.archive, v)),
+                        .map(|v| (batch.archive, v)),
                 );
-                files.extend(piece.files(&self.root)?);
-                retired.push(piece.folder(&self.root));
+                files.extend(batch.files(&self.root)?);
+                retired.push(batch.folder(&self.root));
             }
             if let Some(streams) = range.streams {
                 let folder = streams.folder(&self.root);
@@ -830,7 +835,7 @@ pub struct Published {
     pub origin: [u8; 32],
     pub scope: [u8; 32],
     pub pending_sites: Option<BTreeSet<String>>,
-    pub part: Part,
+    pub segment: Segment,
     pub committed: u64,
     pub ready: u64,
     pub ranges: Vec<ParsedRange>,
@@ -840,7 +845,7 @@ impl Index {
     pub fn published(
         &self,
         dir: &Path,
-        part: &Part,
+        segment: &Segment,
         committed: u64,
         ready: u64,
     ) -> io::Result<Published> {
@@ -849,11 +854,11 @@ impl Index {
             None => *owc_keys::load(dir)?.public().as_bytes(),
         };
         let scope = sha256(
-            &minicbor::to_vec(("owc:parsed:origin:v1", &part.site, &part.prefix))
+            &minicbor::to_vec(("owc:parsed:origin:v1", &segment.site, &segment.prefix))
                 .map_err(io::Error::other)?,
         );
         let source = parsed_source(&origin, &scope);
-        let head = crate::segment::Checkpoint::read(self.head.parent().unwrap())?;
+        let head = crate::chunk::Checkpoint::read(self.head.parent().unwrap())?;
         let inputs = match (head.as_ref().and_then(|h| h.inputs.as_ref()), &self.inputs) {
             (Some(all), Some(parsed)) if all.count == committed => {
                 if parsed.count != ready || (ready == committed && all != parsed) {
@@ -876,12 +881,12 @@ impl Index {
             if range.count() == 0 {
                 continue;
             }
-            let mut sites = BTreeSet::from([part.site.clone()]);
+            let mut sites = BTreeSet::from([segment.site.clone()]);
             let mut version = blake3::Hasher::new();
             version.update(&PARSER_VERSION.to_be_bytes());
             let mut bounds = None;
             let summaries = range
-                .pieces
+                .batches
                 .iter()
                 .map(|p| &p.summary)
                 .chain(range.streams.iter().map(|s| &s.summary));
@@ -913,7 +918,7 @@ impl Index {
             });
         }
         if ranges.iter().map(|r| r.captures).sum::<u64>() != ready {
-            return Err(corrupt(format!("wrong parsed coverage for {part}")));
+            return Err(corrupt(format!("wrong parsed coverage for {segment}")));
         }
         Ok(Published {
             inputs,
@@ -921,7 +926,7 @@ impl Index {
             origin,
             scope,
             pending_sites,
-            part: part.clone(),
+            segment: segment.clone(),
             committed,
             ready,
             ranges,

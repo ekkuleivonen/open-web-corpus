@@ -64,7 +64,7 @@ struct CrawlSubmission {
     pattern: String,
     request: CrawlRequest,
     progress: mpsc::Sender<Result<Response, ControlError>>,
-    wants: bool,
+    multiple_crawls: bool,
     done: mpsc::UnboundedSender<Result<CrawlReport, ControlError>>,
     signal: watch::Sender<owc_crawl::Signal>,
 }
@@ -399,8 +399,8 @@ async fn run_crawl_worker(
                     } else {
                         ""
                     };
-                    Response::want(format!(
-                        "want {name}: saved on {copies} of {holders} holders{warning}"
+                    Response::crawl(format!(
+                        "crawl {name}: saved on {copies} of {holders} holders{warning}"
                     ))
                 }
             };
@@ -434,7 +434,7 @@ async fn run_crawl_worker(
             let _ = done.send(Err(ControlError::new(
                 ErrorCode::Cancelled,
                 if *signal.borrow() == owc_crawl::Signal::Cancel {
-                    "stopped watching; saved wants continue"
+                    "stopped watching; saved crawls continue"
                 } else {
                     "peer is stopping"
                 },
@@ -451,7 +451,7 @@ async fn run_crawl_worker(
             } else {
                 let code = ErrorCode::Internal;
                 report_failure(
-                    submission.wants,
+                    submission.multiple_crawls,
                     submission.pattern,
                     progress,
                     done,
@@ -464,14 +464,14 @@ async fn run_crawl_worker(
 }
 
 async fn report_failure(
-    wants: bool,
+    multiple_crawls: bool,
     pattern: String,
     progress: mpsc::Sender<Result<Response, ControlError>>,
     done: mpsc::UnboundedSender<Result<CrawlReport, ControlError>>,
     mut error: ControlError,
 ) {
-    if wants {
-        error.message = format!("want for {pattern}: {}", error.message);
+    if multiple_crawls {
+        error.message = format!("crawl for {pattern}: {}", error.message);
         let _ = progress.send(Err(error)).await;
     } else {
         let _ = done.send(Err(error));
@@ -655,15 +655,16 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
             };
             let _ = write_bounded(&mut stream, &response, write_timeout).await;
         }
-        owc_control::protocol::COMMAND_WANT_STATUS | owc_control::protocol::COMMAND_WATCH_CRAWL => {
-            let key = request.want.as_deref().unwrap_or_default();
+        owc_control::protocol::COMMAND_CRAWL_STATUS
+        | owc_control::protocol::COMMAND_WATCH_CRAWL => {
+            let key = request.crawl.as_deref().unwrap_or_default();
             let result = if request.command == owc_control::protocol::COMMAND_WATCH_CRAWL {
                 discovery.replication.watch_crawl(key).await
             } else {
-                discovery.replication.want_status(key).await
+                discovery.replication.crawl_status(key).await
             };
             let response = match result {
-                Ok(status) => Response::want_status(status),
+                Ok(status) => Response::crawl_status(status),
                 Err(e) => Response::error(ErrorCode::InvalidRequest, e.to_string()),
             };
             let _ = write_bounded(&mut stream, &response, write_timeout).await;
@@ -684,12 +685,12 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
             let (progress_tx, mut progress_rx) = mpsc::channel(progress_capacity.max(1));
             let (done_tx, mut done_rx) = mpsc::unbounded_channel();
             let (signal, _) = watch::channel(owc_crawl::Signal::Running);
-            let wants = crawls.len() > 1;
+            let multiple_crawls = crawls.len() > 1;
             for (pattern, crawl_request) in crawls {
                 let submitted = crawl_req_tx.send(CrawlSubmission {
                     pattern,
                     request: crawl_request,
-                    wants,
+                    multiple_crawls,
                     progress: progress_tx.clone(),
                     done: done_tx.clone(),
                     signal: signal.clone(),
@@ -723,7 +724,7 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
                 let Some(event) = next else {
                     break;
                 };
-                let response = event.unwrap_or_else(Response::want_failed);
+                let response = event.unwrap_or_else(Response::crawl_failed);
                 if write_frame(&mut stream, &response).await.is_err() {
                     return;
                 }
@@ -1057,7 +1058,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_failed_want_reaches_the_client_before_another_sites_loan_expires() {
+    async fn a_failed_crawl_reaches_the_client_before_another_sites_loan_expires() {
         use owc_control::{Client, CrawlArgs};
         let (mut peer, client) = UnixStream::pair().unwrap();
         let (progress, mut events) = mpsc::channel(2);
@@ -1077,7 +1078,7 @@ mod tests {
             )
             .await;
             let failure = events.recv().await.unwrap().unwrap_err();
-            write_frame(&mut peer, &Response::want_failed(failure))
+            write_frame(&mut peer, &Response::crawl_failed(failure))
                 .await
                 .unwrap();
             tokio::time::sleep_until(start + Duration::from_secs(40)).await;
@@ -1103,7 +1104,7 @@ mod tests {
             from: None,
             limit: Some(1),
         });
-        let client = Client::from_stream(client).wants_until(
+        let client = Client::from_stream(client).crawls_with_updates_until(
             args.into(),
             |_| {},
             |report| finished = report.captured == 1,
@@ -1119,7 +1120,7 @@ mod tests {
         assert!(result.is_err() && finished);
         assert_eq!(
             seen,
-            [(5, "want for other.test: deadline has elapsed".into())]
+            [(5, "crawl for other.test: deadline has elapsed".into())]
         );
     }
 }

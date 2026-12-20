@@ -17,11 +17,11 @@ use sha2::{Digest, Sha256};
 
 use crate::SignedCapture;
 use crate::archive::{Bodies, Records};
+use crate::chunk::{Checkpoint, ChunkName, IndexChunk, hex, index_chunks_in, open_path};
 use crate::disk::{make_dirs, sync_dir};
 use crate::fingerprint::{self, Builder, Evidence};
-use crate::part::Part;
 use crate::record::{CaptureRecord, sha256};
-use crate::segment::{Archive, Checkpoint, SegmentName, archives_in, hex, open_path};
+use crate::segment::Segment;
 
 use crate::writer::{ArchivePolicy, Commit, Writer};
 
@@ -45,16 +45,16 @@ pub struct Stored {
 }
 
 #[derive(Clone, Debug)]
-pub struct PartSnapshot {
-    part: Part,
-    archives: Vec<Archive>,
+pub struct SegmentSnapshot {
+    segment: Segment,
+    archives: Vec<IndexChunk>,
 }
 
-impl PartSnapshot {
-    fn open(dir: &Path, part: &Part) -> io::Result<Self> {
+impl SegmentSnapshot {
+    fn open(dir: &Path, segment: &Segment) -> io::Result<Self> {
         Ok(Self {
-            part: part.clone(),
-            archives: archives_in(&dir.join("parts").join(part.dir()))?,
+            segment: segment.clone(),
+            archives: index_chunks_in(&dir.join("parts").join(segment.dir()))?,
         })
     }
 
@@ -97,22 +97,22 @@ impl PartSnapshot {
         mut take: impl FnMut(Stored) -> io::Result<()>,
     ) -> io::Result<u64> {
         let mut count = 0;
-        let part = &self.part;
+        let segment = &self.segment;
         let mut seen = HashSet::new();
         let mut sequence = 0;
         for archive in &self.archives {
-            let mut records = Records::open(part, archive, bodies)?;
+            let mut records = Records::open(segment, archive, bodies)?;
             while let Some(stored) = records.read()? {
                 sequence += 1;
                 if stored.sequence != sequence {
                     return Err(corrupt(format!(
-                        "{part} holds capture {} where {sequence} belongs",
+                        "{segment} holds capture {} where {sequence} belongs",
                         stored.sequence
                     )));
                 }
                 if !seen.insert(stored.capture_id) {
                     return Err(corrupt(format!(
-                        "{part} holds capture {} twice",
+                        "{segment} holds capture {} twice",
                         hex(&stored.capture_id)
                     )));
                 }
@@ -127,7 +127,7 @@ impl PartSnapshot {
 pub struct RowPlan<'a> {
     dir: PathBuf,
     peer: EndpointId,
-    part: Part,
+    segment: Segment,
     signed: &'a SignedCapture,
     next: u64,
     newest: Option<i64>,
@@ -149,7 +149,7 @@ impl<'a> RowPlan<'a> {
             return Err(corrupt("missing verified SQL input".into()));
         }
         if self.check_origin
-            && !crate::parsed::Index::load(&self.dir, &self.part)?.writable(self.peer)
+            && !crate::parsed::Index::load(&self.dir, &self.segment)?.writable(self.peer)
         {
             return Err(io::Error::other("cannot write to a parsed replica"));
         }
@@ -162,13 +162,13 @@ impl<'a> RowPlan<'a> {
                 .is_none_or(|time| signed.record.observed_at <= time)
         {
             let peer = EndpointId::from_bytes(&signed.record.peer).map_err(io::Error::other)?;
-            let snapshot = PartSnapshot::open(&self.dir, &self.part)?;
+            let snapshot = SegmentSnapshot::open(&self.dir, &self.segment)?;
             let mut filter = Sbbf::new_with_num_of_bytes(256 << 10);
             (existing, self.newest) =
                 snapshot.find(peer, signed.id(), |id| filter.insert(id.as_slice()))?;
             scanned = Some(filter);
         }
-        let text = if existing.is_none() && signed.reference(&self.part, self.peer).is_none() {
+        let text = if existing.is_none() && signed.reference(&self.segment, self.peer).is_none() {
             signed.compress()?
         } else {
             Vec::new()
@@ -187,7 +187,7 @@ struct Index {
     hash: Sha256,
 }
 
-struct PartState {
+struct SegmentState {
     inputs: Option<Evidence>,
     sites: Option<BTreeSet<String>>,
     next: u64,
@@ -221,14 +221,14 @@ pub struct Store {
     lock: File,
     policy: ArchivePolicy,
     writers: BTreeMap<u64, Writer>,
-    pieces: BTreeMap<String, u64>,
+    open_writers: BTreeMap<String, u64>,
     deadline: Option<ArchiveDeadline>,
     changed: Option<Sender<()>>,
     publications: Option<Arc<crate::Readers>>,
-    parts: BTreeMap<Part, PartState>,
-    replay_filter: Option<(Part, Sbbf)>,
+    segments: BTreeMap<Segment, SegmentState>,
+    replay_filter: Option<(Segment, Sbbf)>,
     broken: bool,
-    broken_rows: BTreeSet<Part>,
+    broken_rows: BTreeSet<Segment>,
     unconfirmed: bool,
 }
 
@@ -244,19 +244,22 @@ pub(crate) fn corrupt(what: String) -> io::Error {
 
 const RECEIVED: &str = "received";
 
-pub(crate) fn received(site: &str) -> Part {
-    Part {
+pub(crate) fn received(site: &str) -> Segment {
+    Segment {
         site: site.into(),
         prefix: RECEIVED.into(),
     }
 }
 
-fn sql_input(part: &Part) -> bool {
-    part.prefix != RECEIVED
+fn sql_input(segment: &Segment) -> bool {
+    segment.prefix != RECEIVED
 }
 
-fn parsed(part: &Part) -> bool {
-    sql_input(part) && part.parser().is_none_or(|v| v == owc_parse::PARSER_VERSION)
+fn parsed(segment: &Segment) -> bool {
+    sql_input(segment)
+        && segment
+            .parser()
+            .is_none_or(|v| v == owc_parse::PARSER_VERSION)
 }
 
 fn offsets(dir: &Path) -> io::Result<u64> {
@@ -273,37 +276,37 @@ fn offsets(dir: &Path) -> io::Result<u64> {
 pub fn index_input_bytes(dir: &Path) -> io::Result<u64> {
     let root = dir.join("parts");
     let mut size = 0;
-    for part in parts_in(&root)?.into_iter().filter(sql_input) {
-        size += offsets(&root.join(part.dir()))? + fingerprint::INPUT_BYTES;
+    for segment in segments_in(&root)?.into_iter().filter(sql_input) {
+        size += offsets(&root.join(segment.dir()))? + fingerprint::INPUT_BYTES;
     }
     Ok(size)
 }
 
-pub fn discovery_parts(dir: &Path) -> io::Result<BTreeSet<Part>> {
-    let mut parts: BTreeSet<_> = parts_in(&dir.join("parts"))?.into_iter().collect();
-    parts.extend(parts_in(&dir.join("index/parsed"))?);
-    parts.retain(parsed);
-    Ok(parts)
+pub fn discovery_segments(dir: &Path) -> io::Result<BTreeSet<Segment>> {
+    let mut segments: BTreeSet<_> = segments_in(&dir.join("parts"))?.into_iter().collect();
+    segments.extend(segments_in(&dir.join("index/parsed"))?);
+    segments.retain(parsed);
+    Ok(segments)
 }
 
-pub(crate) fn parts_on_disk(dir: &Path) -> io::Result<Vec<Part>> {
-    let indexed = parts_in(&dir.join("index/parsed"))?;
-    let mut parts = parts_in(&dir.join("parts"))?;
-    parts.retain(parsed);
-    let present: HashSet<_> = parts.iter().collect();
+pub(crate) fn segments_on_disk(dir: &Path) -> io::Result<Vec<Segment>> {
+    let indexed = segments_in(&dir.join("index/parsed"))?;
+    let mut segments = segments_in(&dir.join("parts"))?;
+    segments.retain(parsed);
+    let present: HashSet<_> = segments.iter().collect();
     if let Some(missing) = indexed
         .iter()
-        .find(|part| parsed(part) && !present.contains(part))
+        .find(|segment| parsed(segment) && !present.contains(segment))
     {
         return Err(corrupt(format!("missing archive for {missing}")));
     }
-    Ok(parts)
+    Ok(segments)
 }
 
-fn parts_in(root: &Path) -> io::Result<Vec<Part>> {
-    let mut parts = Vec::new();
+fn segments_in(root: &Path) -> io::Result<Vec<Segment>> {
+    let mut segments = Vec::new();
     if !root.try_exists()? {
-        return Ok(parts);
+        return Ok(segments);
     }
     for site in fs::read_dir(root)? {
         let site = site?.path();
@@ -320,14 +323,14 @@ fn parts_in(root: &Path) -> io::Result<Vec<Part>> {
                     .and_then(|name| name.to_str())
                     .map(str::to_owned)
             };
-            let part = name(&site)
+            let segment = name(&site)
                 .zip(name(&prefix))
-                .and_then(|(site, prefix)| Part::from_dir(&site, &prefix))
-                .ok_or_else(|| corrupt(format!("{} is not a part", prefix.display())))?;
-            parts.push(part);
+                .and_then(|(site, prefix)| Segment::from_dir(&site, &prefix))
+                .ok_or_else(|| corrupt(format!("{} is not a segment", prefix.display())))?;
+            segments.push(segment);
         }
     }
-    Ok(parts)
+    Ok(segments)
 }
 
 fn finish_retirement(dir: &Path) -> io::Result<()> {
@@ -337,15 +340,15 @@ fn finish_retirement(dir: &Path) -> io::Result<()> {
     }
     let site: String =
         minicbor::decode(&crate::parsed::checked(&marker)?).map_err(io::Error::other)?;
-    let part = Part::whole_site(&site);
+    let segment = Segment::from_key(&site);
     for root in ["index/parsed", "parts"] {
-        let path = dir.join(root).join(part.dir());
+        let path = dir.join(root).join(segment.dir());
         if path.try_exists()? {
             fs::remove_dir_all(&path)?;
             sync_dir(path.parent().unwrap())?;
         }
     }
-    for file in crate::writer::piece_files(dir, &site)? {
+    for file in crate::writer::segment_files(dir, &site)? {
         for path in [
             file.path,
             crate::writer::manifest(dir, file.id),
@@ -398,7 +401,7 @@ impl Store {
         takeover::finish(dir)?;
         split::finish(dir)?;
         takeover::remove(&dir.join("split-inputs.tmp"))?;
-        let parts = parts_in(&dir.join("parts"))?;
+        let segments = segments_in(&dir.join("parts"))?;
         let mut store = Store {
             archive_sites: BTreeSet::new(),
             dir: dir.to_owned(),
@@ -406,39 +409,43 @@ impl Store {
             key,
             lock,
             writers: BTreeMap::new(),
-            pieces: BTreeMap::new(),
+            open_writers: BTreeMap::new(),
             policy,
             deadline: None,
             changed: None,
             publications: None,
-            parts: BTreeMap::new(),
+            segments: BTreeMap::new(),
             replay_filter: None,
             broken: false,
             broken_rows: BTreeSet::new(),
             unconfirmed: false,
         };
         let mut latest = BTreeMap::new();
-        for part in parts {
+        for segment in segments {
             if store
-                .part_dir(&part)
+                .segment_dir(&segment)
                 .with_file_name("captures-only")
                 .try_exists()?
             {
-                store.archive_sites.insert(part.site.clone());
+                store.archive_sites.insert(segment.site.clone());
             }
-            let state = store.recover(&part)?;
+            let state = store.recover(&segment)?;
             if let Some(commit) = state.latest {
                 let last = latest.entry(commit.id).or_insert(commit);
                 if last.end < commit.end {
                     *last = commit;
                 }
             }
-            store.parts.insert(part, state);
+            store.segments.insert(segment, state);
         }
         store.writers = Writer::recover(dir, &store.policy, &latest)?;
         for (&id, writer) in &store.writers {
-            if store.pieces.insert(writer.piece().to_owned(), id).is_some() {
-                return Err(corrupt("multiple open WARCs for one piece".into()));
+            if store
+                .open_writers
+                .insert(writer.segment_key().to_owned(), id)
+                .is_some()
+            {
+                return Err(corrupt("multiple open WARCs for one segment".into()));
             }
         }
         store.seal_due()?;
@@ -500,7 +507,7 @@ impl Store {
                 ));
             }
             let marker = self
-                .part_dir(&Part::whole_site(site))
+                .segment_dir(&Segment::from_key(site))
                 .with_file_name("captures-only");
             let dir = marker.parent().unwrap();
             let result = (|| {
@@ -516,11 +523,11 @@ impl Store {
     }
 
     pub fn has_site(&self, site: &str) -> bool {
-        self.parts.contains_key(&Part::whole_site(site))
+        self.segments.contains_key(&Segment::from_key(site))
     }
 
-    pub fn parts(&self) -> Vec<Part> {
-        self.parts.keys().cloned().collect()
+    pub fn segments(&self) -> Vec<Segment> {
+        self.segments.keys().cloned().collect()
     }
 
     pub fn pending(&self, id: [u8; 32]) -> Option<bool> {
@@ -535,17 +542,17 @@ impl Store {
         self.broken
     }
 
-    fn part_dir(&self, part: &Part) -> PathBuf {
-        self.dir.join("parts").join(part.dir())
+    fn segment_dir(&self, segment: &Segment) -> PathBuf {
+        self.dir.join("parts").join(segment.dir())
     }
 
-    fn recover(&self, part: &Part) -> io::Result<PartState> {
-        let dir = self.part_dir(part);
-        let archives = archives_in(&dir)?;
+    fn recover(&self, segment: &Segment) -> io::Result<SegmentState> {
+        let dir = self.segment_dir(segment);
+        let archives = index_chunks_in(&dir)?;
         let next = archives.last().map_or(1, |archive| archive.name.last + 1);
         let open = archives.last().filter(|archive| archive.length.is_some());
         let checkpoint = Checkpoint::read(&dir)?;
-        let mut state = PartState {
+        let mut state = SegmentState {
             inputs: checkpoint.as_ref().and_then(|head| head.inputs.clone()),
             sites: checkpoint.as_ref().and_then(|head| head.sites.clone()),
             next,
@@ -574,25 +581,25 @@ impl Store {
             }
         }
         let mut rebuild =
-            (parsed(part) && next > 1 && state.inputs.is_none()).then(Builder::default);
+            (parsed(segment) && next > 1 && state.inputs.is_none()).then(Builder::default);
         if let Some(inputs) = &mut rebuild {
             for archive in archives.iter().filter(|a| a.length.is_none()) {
-                let mut records = Records::open(part, archive, Bodies::None)?;
+                let mut records = Records::open(segment, archive, Bodies::None)?;
                 while let Some(row) = records.read()? {
-                    inputs.record(part, &row.record, row.capture_id);
+                    inputs.record(segment, &row.record, row.capture_id);
                 }
             }
         }
         if let Some(archive) = open {
-            let mut records = Records::open(part, archive, Bodies::All)?;
+            let mut records = Records::open(segment, archive, Bodies::All)?;
             let mut seen = HashSet::new();
             while let Some(stored) = records.read()? {
                 if let Some(inputs) = &mut rebuild {
-                    inputs.record(part, &stored.record, stored.capture_id);
+                    inputs.record(segment, &stored.record, stored.capture_id);
                 }
                 if !seen.insert(stored.capture_id) {
                     return Err(corrupt(format!(
-                        "{part} holds capture {} twice",
+                        "{segment} holds capture {} twice",
                         hex(&stored.capture_id)
                     )));
                 }
@@ -643,36 +650,48 @@ impl Store {
 
     pub fn record_response(
         &mut self,
-        part: &Part,
+        segment: &Segment,
         record: CaptureRecord,
         body: Option<&[u8]>,
         document: Option<&[u8]>,
     ) -> io::Result<Kept> {
         let signed = self.prepare(record, body, document)?;
         self.seal_due()?;
-        self.commit(part, &signed, Write::Original, &mut Group::default(), true)
+        self.commit(
+            segment,
+            &signed,
+            Write::Original,
+            &mut Group::default(),
+            true,
+        )
     }
 
-    pub fn archive(&mut self, part: &Part, signed: &SignedCapture) -> io::Result<Kept> {
-        if part.parser().is_some() && !signed.belongs_to(part)? {
-            return Err(corrupt("capture belongs to a different piece".into()));
+    pub fn archive(&mut self, segment: &Segment, signed: &SignedCapture) -> io::Result<Kept> {
+        if segment.parser().is_some() && !signed.belongs_to(segment)? {
+            return Err(corrupt("capture belongs to a different segment".into()));
         }
         self.seal_due()?;
-        self.commit(part, signed, Write::Original, &mut Group::default(), true)
+        self.commit(
+            segment,
+            signed,
+            Write::Original,
+            &mut Group::default(),
+            true,
+        )
     }
 
     fn already_stored<'a>(
         &mut self,
-        part: &Part,
+        segment: &Segment,
         captures: impl Iterator<Item = &'a SignedCapture>,
     ) -> io::Result<HashSet<[u8; 32]>> {
         let mut possible = HashSet::new();
-        if let Some(state) = self.parts.get(part) {
+        if let Some(state) = self.segments.get(segment) {
             for capture in captures {
                 if state
                     .newest
                     .is_none_or(|time| capture.record.observed_at <= time)
-                    && self.plan_rows(part, capture).possible_replay
+                    && self.plan_rows(segment, capture).possible_replay
                 {
                     possible.insert(capture.id());
                 }
@@ -682,16 +701,17 @@ impl Store {
         if !possible.is_empty() {
             let mut filter = Sbbf::new_with_num_of_bytes(256 << 10);
             let mut newest = None;
-            self.part_snapshot_existing(part)?.each_record(|row| {
-                filter.insert(row.capture_id.as_slice());
-                if possible.contains(&row.capture_id) {
-                    seen.insert(row.capture_id);
-                }
-                newest = newest.max(Some(row.record.observed_at));
-                Ok(())
-            })?;
-            self.parts.get_mut(part).unwrap().newest = newest;
-            self.replay_filter = Some((part.clone(), filter));
+            self.segment_snapshot_existing(segment)?
+                .each_record(|row| {
+                    filter.insert(row.capture_id.as_slice());
+                    if possible.contains(&row.capture_id) {
+                        seen.insert(row.capture_id);
+                    }
+                    newest = newest.max(Some(row.record.observed_at));
+                    Ok(())
+                })?;
+            self.segments.get_mut(segment).unwrap().newest = newest;
+            self.replay_filter = Some((segment.clone(), filter));
         }
         Ok(seen)
     }
@@ -700,7 +720,7 @@ impl Store {
         let Some(first) = captures.first() else {
             return Ok(Vec::new());
         };
-        self.archive_group_in(&first.part()?.site, captures)
+        self.archive_group_in(&first.segment()?.site, captures)
     }
 
     pub fn archive_group_in<'a>(
@@ -708,16 +728,16 @@ impl Store {
         site: &str,
         captures: impl IntoIterator<Item = &'a SignedCapture>,
     ) -> io::Result<Vec<Kept>> {
-        let part = Part::whole_site(site);
+        let segment = Segment::from_key(site);
         let captures: Vec<_> = captures.into_iter().collect();
         for capture in &captures {
-            if !capture.belongs_to(&part)? {
-                return Err(corrupt("a group must belong to one piece".into()));
+            if !capture.belongs_to(&segment)? {
+                return Err(corrupt("a group must belong to one segment".into()));
             }
         }
-        self.check_writer(&part.site, None)?;
+        self.check_writer(&segment.site, None)?;
         self.seal_due()?;
-        let mut seen = self.already_stored(&part, captures.iter().copied())?;
+        let mut seen = self.already_stored(&segment, captures.iter().copied())?;
         let fresh: Vec<_> = captures
             .iter()
             .map(|capture| seen.insert(capture.id()))
@@ -729,7 +749,7 @@ impl Store {
             .enumerate()
             .map(|(i, capture)| {
                 self.commit(
-                    &part,
+                    &segment,
                     capture,
                     if fresh[i] {
                         Write::Original
@@ -743,25 +763,25 @@ impl Store {
             .collect()
     }
 
-    pub fn plan_rows<'a>(&self, part: &Part, signed: &'a SignedCapture) -> RowPlan<'a> {
-        let state = self.parts.get(part);
+    pub fn plan_rows<'a>(&self, segment: &Segment, signed: &'a SignedCapture) -> RowPlan<'a> {
+        let state = self.segments.get(segment);
         RowPlan {
             dir: self.dir.clone(),
             peer: self.peer(),
-            part: part.clone(),
+            segment: segment.clone(),
             signed,
             next: state.map_or(1, |s| s.next),
             newest: state.and_then(|s| s.newest),
             check_origin: state.is_some_and(|s| !s.writable),
             possible_replay: self.replay_filter.as_ref().is_none_or(|(cached, filter)| {
-                cached != part || filter.check(signed.id().as_slice())
+                cached != segment || filter.check(signed.id().as_slice())
             }),
         }
     }
 
     pub fn commit_rows(&mut self, rows: PreparedRows<'_>) -> io::Result<Kept> {
         let plan = rows.plan;
-        let state = self.parts.get_mut(&plan.part);
+        let state = self.segments.get_mut(&plan.segment);
         if self.broken
             || self.dir != plan.dir
             || self.key.public() != plan.peer
@@ -777,13 +797,13 @@ impl Store {
             state.newest = plan.newest;
         }
         if let Some(filter) = rows.scanned {
-            self.replay_filter = Some((plan.part.clone(), filter));
+            self.replay_filter = Some((plan.segment.clone(), filter));
         }
         if let Some(existing) = rows.existing {
             return Ok(existing);
         }
         self.commit(
-            &plan.part,
+            &plan.segment,
             plan.signed,
             Write::Rows(&rows.text),
             &mut Group::default(),
@@ -791,19 +811,19 @@ impl Store {
         )
     }
 
-    pub fn keep_rows(&mut self, part: &Part, signed: &SignedCapture) -> io::Result<Kept> {
-        self.commit_rows(self.plan_rows(part, signed).prepare()?)
+    pub fn keep_rows(&mut self, segment: &Segment, signed: &SignedCapture) -> io::Result<Kept> {
+        self.commit_rows(self.plan_rows(segment, signed).prepare()?)
     }
 
     fn commit(
         &mut self,
-        part: &Part,
+        segment: &Segment,
         signed: &SignedCapture,
         write: Write<'_>,
         group: &mut Group,
         last: bool,
     ) -> io::Result<Kept> {
-        if part
+        if segment
             .dir()
             .components()
             .any(|name| name.as_os_str().len() > 255)
@@ -815,21 +835,21 @@ impl Store {
                 "an earlier write failed: the store must be opened again",
             ));
         }
-        if (part.site.contains('/') || self.archive_sites.contains(&part.site))
-            && !signed.belongs_to(part)?
+        if (segment.site.contains('/') || self.archive_sites.contains(&segment.site))
+            && !signed.belongs_to(segment)?
         {
-            return Err(corrupt("capture belongs to a different piece".into()));
+            return Err(corrupt("capture belongs to a different segment".into()));
         }
         self.unconfirmed = false;
-        if self.broken_rows.contains(part) {
+        if self.broken_rows.contains(segment) {
             return Err(io::Error::other(
                 "reopen the store before indexing more captures here",
             ));
         }
-        let kept = self.append(part, signed, write, group, last);
+        let kept = self.append(segment, signed, write, group, last);
         if kept.is_err() {
-            if matches!(write, Write::Rows(_)) && parsed(part) {
-                self.broken_rows.insert(part.clone());
+            if matches!(write, Write::Rows(_)) && parsed(segment) {
+                self.broken_rows.insert(segment.clone());
             } else {
                 self.broken = true;
             }
@@ -837,13 +857,13 @@ impl Store {
         kept
     }
 
-    fn offset_file(&mut self, part: &Part, group: &mut Group) -> io::Result<(PathBuf, File)> {
-        let dir = self.part_dir(part);
-        if !self.parts.contains_key(part) {
+    fn offset_file(&mut self, segment: &Segment, group: &mut Group) -> io::Result<(PathBuf, File)> {
+        let dir = self.segment_dir(segment);
+        if !self.segments.contains_key(segment) {
             make_dirs(&dir)?;
-            self.parts.insert(
-                part.clone(),
-                PartState {
+            self.segments.insert(
+                segment.clone(),
+                SegmentState {
                     inputs: None,
                     sites: Some(BTreeSet::new()),
                     next: 1,
@@ -854,7 +874,7 @@ impl Store {
                 },
             );
         }
-        let state = self.parts.get_mut(part).unwrap();
+        let state = self.segments.get_mut(segment).unwrap();
         let file = if let Some(file) = group.offsets.take() {
             file
         } else if let Some(index) = &state.open {
@@ -867,7 +887,7 @@ impl Store {
             sync_dir(&dir)?;
             Checkpoint {
                 inputs: state.inputs.clone(),
-                name: SegmentName {
+                name: ChunkName {
                     first,
                     last: first - 1,
                     id: sha256(&[]),
@@ -888,14 +908,14 @@ impl Store {
 
     fn historical_metadata(&self, site: &str) -> io::Result<bool> {
         if self
-            .pieces
+            .open_writers
             .get(site)
-            .is_some_and(|id| !self.writers[id].wants.is_empty())
+            .is_some_and(|id| !self.writers[id].crawls.is_empty())
         {
             return Ok(true);
         }
-        for piece in crate::writer::piece_files(&self.dir, site)? {
-            if fs::metadata(piece.location)?.len() != 0 {
+        for key in crate::writer::segment_files(&self.dir, site)? {
+            if fs::metadata(key.location)?.len() != 0 {
                 return Ok(true);
             }
         }
@@ -904,27 +924,27 @@ impl Store {
 
     fn append(
         &mut self,
-        part: &Part,
+        segment: &Segment,
         signed: &SignedCapture,
         write: Write<'_>,
         group: &mut Group,
         last: bool,
     ) -> io::Result<Kept> {
-        let (dir, mut file) = self.offset_file(part, group)?;
-        let piece = url::Url::parse(&signed.record.url)
+        let (dir, mut file) = self.offset_file(segment, group)?;
+        let key = url::Url::parse(&signed.record.url)
             .ok()
             .and_then(|url| url.host_str().and_then(owc_address::site));
 
-        let state = self.parts.get_mut(part).unwrap();
+        let state = self.segments.get_mut(segment).unwrap();
         let mut meta = signed.meta.clone();
-        meta.part = part.to_string();
+        meta.segment = segment.to_string();
         meta.sequence = state.next;
         let open = state.open.as_mut().unwrap();
         let mut input_bytes = 0;
         let mut appended = None;
         let warc_bytes = if let Write::Rows(text) = write {
             let before = file.metadata()?.len();
-            if let Some((sequence, location)) = signed.reference(part, self.key.public()) {
+            if let Some((sequence, location)) = signed.reference(segment, self.key.public()) {
                 location.reference(&mut file, sequence)?;
             } else {
                 meta.write_rows(&mut file, text)?;
@@ -935,29 +955,28 @@ impl Store {
             }
             0
         } else {
-            let piece = if part.site.contains('/') {
-                &part.site
+            let key = if segment.site.contains('/') {
+                &segment.site
             } else {
-                piece
-                    .as_ref()
+                key.as_ref()
                     .ok_or_else(|| corrupt("capture has no site".into()))?
             };
             let followed = match write {
                 Write::Follow(id, bytes, ..) => Some((id, bytes)),
                 _ => None,
             };
-            let id = if let Some(&id) = self.pieces.get(piece) {
+            let id = if let Some(&id) = self.open_writers.get(key) {
                 if self.writers[&id].following() != followed.is_some()
                     || followed.is_some_and(|(expected, _)| expected != id)
                 {
-                    return Err(corrupt("different open archive file".into()));
+                    return Err(corrupt("different open chunk file".into()));
                 }
                 id
             } else {
                 let writer =
-                    Writer::start(&self.dir, &self.policy, part, piece, followed.map(|v| v.0))?;
+                    Writer::start(&self.dir, &self.policy, segment, key, followed.map(|v| v.0))?;
                 let id = writer.id;
-                self.pieces.insert(piece.clone(), id);
+                self.open_writers.insert(key.clone(), id);
                 self.writers.insert(id, writer);
                 id
             };
@@ -968,7 +987,7 @@ impl Store {
                 writer.save_commit(&self.dir)?;
             }
             let writer = self.writers.get_mut(&id).unwrap();
-            writer.select(&self.dir, part)?;
+            writer.select(&self.dir, segment)?;
             let (position, warc) = writer.append(
                 &self.dir,
                 &mut meta,
@@ -1021,28 +1040,28 @@ impl Store {
             file.sync_data()?;
         }
         open.hash.update(meta.capture_id);
-        let name = SegmentName {
+        let name = ChunkName {
             first: open.first,
             last: state.next,
             id: open.hash.clone().finalize().into(),
         };
-        if parsed(part)
+        if parsed(segment)
             && let Some(sites) = &mut state.sites
-            && let Some(site) = piece
-            && site != part.site
+            && let Some(site) = key
+            && site != segment.site
         {
             sites.insert(site);
             if sites.len() > 128 {
                 state.sites = None;
             }
         }
-        if parsed(part) {
+        if parsed(segment) {
             let mut inputs = match &state.inputs {
                 Some(previous) if previous.count == state.next - 1 => previous.resume()?,
                 None if state.next == 1 => Builder::default(),
                 _ => return Err(corrupt("wrong committed capture count".into())),
             };
-            inputs.record(part, &signed.record, meta.capture_id);
+            inputs.record(segment, &signed.record, meta.capture_id);
             state.inputs = Some(inputs.finish());
         }
         if confirm {
@@ -1061,12 +1080,12 @@ impl Store {
         }
         state.next += 1;
         if let Some((cached, filter)) = &mut self.replay_filter
-            && cached == part
+            && cached == segment
         {
             filter.insert(signed.id().as_slice());
         }
         if finish {
-            self.try_finish_index(part)?;
+            self.try_finish_index(segment)?;
         }
         let archive_end = appended.as_ref().map(|(p, _)| (p.id, p.end));
         if let Some((position, warc)) = appended {
@@ -1085,7 +1104,7 @@ impl Store {
             }
         }
         self.unconfirmed = false;
-        if confirm && parsed(part) {
+        if confirm && parsed(segment) {
             self.tell();
         }
         Ok(Kept {
@@ -1098,7 +1117,7 @@ impl Store {
     }
 
     fn check_writer(&self, site: &str, followed: Option<u64>) -> io::Result<()> {
-        if let Some(id) = self.pieces.get(site) {
+        if let Some(id) = self.open_writers.get(site) {
             let writer = &self.writers[id];
             if writer.following().then_some(*id) != followed {
                 return Err(io::Error::new(
@@ -1110,21 +1129,21 @@ impl Store {
         Ok(())
     }
 
-    pub fn open_archive(&self, site: &str) -> Option<crate::ArchiveFile> {
-        let id = self.pieces.get(site)?;
+    pub fn open_chunk(&self, site: &str) -> Option<crate::ArchiveChunk> {
+        let id = self.open_writers.get(site)?;
         let commit = self.writers[id].commit();
-        Some(crate::ArchiveFile {
+        Some(crate::ArchiveChunk {
             id: *id,
             end: commit.end,
             hash: commit.hash,
         })
     }
 
-    pub fn open_bytes(&self, site: &str) -> io::Result<Option<(crate::ArchiveFile, File)>> {
+    pub fn open_bytes(&self, site: &str) -> io::Result<Option<(crate::ArchiveChunk, File)>> {
         if self.broken {
             return Err(io::Error::other("the store must be opened again"));
         }
-        self.open_archive(site)
+        self.open_chunk(site)
             .map(|archive| {
                 Ok((
                     archive,
@@ -1137,7 +1156,7 @@ impl Store {
     pub fn follow(
         &mut self,
         site: &str,
-        file: crate::ArchiveFile,
+        file: crate::ArchiveChunk,
         offset: u64,
         bytes: &[u8],
     ) -> io::Result<u64> {
@@ -1147,7 +1166,7 @@ impl Store {
             || offset.checked_add(bytes.len() as u64) != Some(file.end)
             || id > i64::MAX as u64
             || self
-                .open_archive(site)
+                .open_chunk(site)
                 .map(|file| (file.id, file.end))
                 .unwrap_or((id, 0))
                 != (id, offset)
@@ -1155,10 +1174,10 @@ impl Store {
             return Err(corrupt("wrong archive file or offset".into()));
         }
         let hash = match self.writers.get(&id) {
-            Some(writer) if writer.following() && writer.piece() == site => {
+            Some(writer) if writer.following() && writer.segment_key() == site => {
                 writer.hash_after(bytes)
             }
-            Some(_) => return Err(corrupt("different open archive file".into())),
+            Some(_) => return Err(corrupt("different open chunk file".into())),
             None if crate::writer::manifest(&self.dir, id).try_exists()? => {
                 return Err(corrupt("archive file already sealed".into()));
             }
@@ -1167,26 +1186,26 @@ impl Store {
         if hash.as_bytes() != &file.hash {
             return Err(corrupt("wrong archive hash".into()));
         }
-        let part = Part::whole_site(site);
+        let segment = Segment::from_key(site);
 
         let transient = self.transient(site);
         let count = self.compacted_count(site)?;
-        let (_, piece) =
-            owc_ranking::split_piece_key(site).ok_or_else(|| corrupt("invalid piece".into()))?;
+        let (_, key) = owc_ranking::split_segment_key(site)
+            .ok_or_else(|| corrupt("invalid segment".into()))?;
         let mut cursor = io::Cursor::new(bytes);
         let mut captures = Vec::new();
         while cursor.position() < bytes.len() as u64 {
             let start = cursor.position() as usize;
             let entry = crate::archive::read_entry(
                 &mut cursor,
-                Some((&part, None)),
+                Some((&segment, None)),
                 Bodies::All,
                 bytes.len() as u64,
             )?;
             let stored = match entry {
                 crate::archive::Entry::Capture(stored) => stored,
-                crate::archive::Entry::Want => {
-                    return Err(corrupt("want in capture archive".into()));
+                crate::archive::Entry::Crawl => {
+                    return Err(corrupt("crawl in capture archive".into()));
                 }
             };
             let signed = SignedCapture {
@@ -1197,10 +1216,10 @@ impl Store {
                 document: None,
             };
             if *signed.record.network_id != self.fleet.network_id
-                || !signed.belongs_to(&part)?
-                || (count > 1 && owc_ranking::piece_of_address(&signed.record.url, count) != piece)
+                || !signed.belongs_to(&segment)?
+                || (count > 1 && owc_ranking::segment_of_address(&signed.record.url, count) != key)
             {
-                return Err(corrupt("wrong network or piece".into()));
+                return Err(corrupt("wrong network or segment".into()));
             }
             captures.push((
                 signed,
@@ -1211,7 +1230,8 @@ impl Store {
                     .transpose()?,
             ));
         }
-        let mut seen = self.already_stored(&part, captures.iter().map(|(capture, ..)| capture))?;
+        let mut seen =
+            self.already_stored(&segment, captures.iter().map(|(capture, ..)| capture))?;
         let mut group = Group::default();
         for (capture, _, sequence, _) in &mut captures {
             if !seen.insert(capture.id()) {
@@ -1225,7 +1245,7 @@ impl Store {
         for (i, (capture, raw, sequence, text)) in captures.iter().enumerate() {
             inputs += self
                 .commit(
-                    &part,
+                    &segment,
                     capture,
                     Write::Follow(id, raw, *sequence, text.as_deref()),
                     &mut group,
@@ -1239,7 +1259,7 @@ impl Store {
     pub fn receive_sealed(
         &mut self,
         site: &str,
-        mut file: crate::ArchiveFile,
+        mut file: crate::ArchiveChunk,
         bytes: &[u8],
     ) -> io::Result<u64> {
         file.id = self.free_archive_id(file.id)?;
@@ -1262,15 +1282,15 @@ impl Store {
         Ok(id)
     }
 
-    pub fn recovered_seal(&self, file: crate::ArchiveFile) -> io::Result<bool> {
+    pub fn recovered_seal(&self, file: crate::ArchiveChunk) -> io::Result<bool> {
         Self::marked(crate::writer::written(&self.dir, file.id), file)
     }
 
-    pub fn took_over(&self, file: crate::ArchiveFile) -> io::Result<bool> {
+    pub fn took_over(&self, file: crate::ArchiveChunk) -> io::Result<bool> {
         Self::marked(crate::writer::takeover(&self.dir, file.id), file)
     }
 
-    fn marked(path: PathBuf, file: crate::ArchiveFile) -> io::Result<bool> {
+    fn marked(path: PathBuf, file: crate::ArchiveChunk) -> io::Result<bool> {
         match fs::read(path) {
             Ok(hash) => Ok(hash == file.hash),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
@@ -1279,7 +1299,7 @@ impl Store {
     }
 
     pub fn seal_site(&mut self, site: &str) -> io::Result<()> {
-        if let Some(file) = self.open_archive(site) {
+        if let Some(file) = self.open_chunk(site) {
             if self.following(site) {
                 takeover::mark(&self.dir, file.id, &file.hash)?;
                 self.seal_followed(site, file)?;
@@ -1290,8 +1310,8 @@ impl Store {
         Ok(())
     }
 
-    pub fn seal_followed(&mut self, site: &str, file: crate::ArchiveFile) -> io::Result<PathBuf> {
-        if self.open_archive(site) != Some(file) || !self.writers[&file.id].following() {
+    pub fn seal_followed(&mut self, site: &str, file: crate::ArchiveChunk) -> io::Result<PathBuf> {
+        if self.open_chunk(site) != Some(file) || !self.writers[&file.id].following() {
             return Err(corrupt("wrong archive end or hash".into()));
         }
         let mut hash = blake3::Hasher::new();
@@ -1301,21 +1321,21 @@ impl Store {
         }
         let path = self.seal_writer(file.id)?;
         if self.transient(site) {
-            let part = Part::whole_site(site);
-            let dir = self.part_dir(&part);
+            let segment = Segment::from_key(site);
+            let dir = self.segment_dir(&segment);
             crate::parsed::write(
                 &dir.join(format!("through-{}", hex(&file.hash))),
-                self.parts[&part].next - 1,
+                self.segments[&segment].next - 1,
             )?;
             sync_dir(&dir)?;
         }
         Ok(path)
     }
 
-    pub fn sealed_archives(&self, site: &str) -> io::Result<Vec<crate::ArchiveFile>> {
+    pub fn sealed_chunks(&self, site: &str) -> io::Result<Vec<crate::ArchiveChunk>> {
         let mut files = Vec::new();
-        for file in crate::writer::piece_files(&self.dir, site)? {
-            files.push(crate::ArchiveFile {
+        for file in crate::writer::segment_files(&self.dir, site)? {
+            files.push(crate::ArchiveChunk {
                 id: file.id,
                 end: file.path.metadata()?.len(),
                 hash: *file.hash.as_bytes(),
@@ -1325,19 +1345,19 @@ impl Store {
         Ok(files)
     }
 
-    pub fn sealed_files(&self, piece: &str) -> io::Result<Vec<PathBuf>> {
-        Ok(crate::writer::piece_files(&self.dir, piece)?
+    pub fn sealed_files(&self, key: &str) -> io::Result<Vec<PathBuf>> {
+        Ok(crate::writer::segment_files(&self.dir, key)?
             .into_iter()
             .map(|file| file.path)
             .collect())
     }
 
-    pub fn delete_sealed_files(&mut self, piece: &str) -> io::Result<()> {
+    pub fn delete_sealed_files(&mut self, key: &str) -> io::Result<()> {
         if self.broken {
             return Err(io::Error::other("the store must be opened again"));
         }
-        for crate::writer::PieceFile { path, location, .. } in
-            crate::writer::piece_files(&self.dir, piece)?
+        for crate::writer::SegmentFile { path, location, .. } in
+            crate::writer::segment_files(&self.dir, key)?
         {
             match fs::remove_file(&path) {
                 Ok(()) => sync_dir(path.parent().unwrap())?,
@@ -1351,23 +1371,23 @@ impl Store {
     }
 
     pub fn following(&self, site: &str) -> bool {
-        self.pieces
+        self.open_writers
             .get(site)
             .is_some_and(|id| self.writers[id].following())
     }
 
-    pub fn let_go(&mut self, site: &str, confirmed: &[crate::ArchiveFile]) -> io::Result<u64> {
+    pub fn let_go(&mut self, site: &str, confirmed: &[crate::ArchiveChunk]) -> io::Result<u64> {
         if self.broken {
             return Err(io::Error::other("the store must be opened again"));
         }
         if (confirmed.is_empty() && !self.transient(site))
-            || self.open_archive(site).is_some()
-            || self.sealed_archives(site)? != confirmed
+            || self.open_chunk(site).is_some()
+            || self.sealed_chunks(site)? != confirmed
             || self.historical_metadata(site)?
         {
             return Ok(0);
         }
-        let part = Part::whole_site(site);
+        let segment = Segment::from_key(site);
         let work = || {
             let tmp = self.dir.join("retiring.tmp");
             crate::parsed::write(&tmp, site)?;
@@ -1381,19 +1401,24 @@ impl Store {
         };
         self.broken |= result.is_err();
         result?;
-        self.parts.remove(&part);
-        self.broken_rows.remove(&part);
+        self.segments.remove(&segment);
+        self.broken_rows.remove(&segment);
         self.replay_filter = None;
         Ok(confirmed.iter().map(|f| f.end).sum())
     }
 
-    pub fn followed_due(&self) -> Vec<(String, crate::ArchiveFile)> {
+    pub fn followed_due(&self) -> Vec<(String, crate::ArchiveChunk)> {
         let now = (self.policy.now)();
         self.writers
             .values()
             .take_while(|w| w.deadline <= now)
             .filter(|w| w.following())
-            .filter_map(|w| Some((w.piece().to_owned(), self.open_archive(w.piece())?)))
+            .filter_map(|w| {
+                Some((
+                    w.segment_key().to_owned(),
+                    self.open_chunk(w.segment_key())?,
+                ))
+            })
             .collect()
     }
 
@@ -1419,16 +1444,16 @@ impl Store {
             return Err(io::Error::other("the store must be opened again"));
         }
         let writer = self.writers.remove(&id).unwrap();
-        self.pieces.remove(writer.piece());
+        self.open_writers.remove(writer.segment_key());
         let sealed = writer.seal(&self.dir, false);
         self.broken |= sealed.is_err();
         let path = sealed?;
-        self.notify_deadline((!writer.following()).then_some(writer.piece()));
+        self.notify_deadline((!writer.following()).then_some(writer.segment_key()));
         Ok(path)
     }
 
-    pub fn finish_index(&mut self, part: &Part) -> io::Result<Option<String>> {
-        if self.broken_rows.contains(part) {
+    pub fn finish_index(&mut self, segment: &Segment) -> io::Result<Option<String>> {
+        if self.broken_rows.contains(segment) {
             return Ok(None);
         }
         if self.broken {
@@ -1436,14 +1461,14 @@ impl Store {
                 "an earlier write failed: the store must be opened again",
             ));
         }
-        let sealed = self.try_finish_index(part);
+        let sealed = self.try_finish_index(segment);
         self.broken |= sealed.is_err();
         sealed
     }
 
-    fn try_finish_index(&mut self, part: &Part) -> io::Result<Option<String>> {
-        let dir = self.part_dir(part);
-        let Some(state) = self.parts.get_mut(part) else {
+    fn try_finish_index(&mut self, segment: &Segment) -> io::Result<Option<String>> {
+        let dir = self.segment_dir(segment);
+        let Some(state) = self.segments.get_mut(segment) else {
             return Ok(None);
         };
         let Some(open) = state.open.take() else {
@@ -1453,7 +1478,7 @@ impl Store {
             state.open = Some(open);
             return Ok(None);
         }
-        let name = SegmentName {
+        let name = ChunkName {
             first: open.first,
             last: state.next - 1,
             id: open.hash.finalize().into(),
@@ -1464,115 +1489,116 @@ impl Store {
         Ok(Some(name.file_name()))
     }
 
-    fn part_snapshot_existing(&self, part: &Part) -> io::Result<PartSnapshot> {
-        PartSnapshot::open(&self.dir, part)
+    fn segment_snapshot_existing(&self, segment: &Segment) -> io::Result<SegmentSnapshot> {
+        SegmentSnapshot::open(&self.dir, segment)
     }
 
-    pub fn original(&mut self, part: &Part, signed: &mut SignedCapture) -> io::Result<Kept> {
-        let archive = received(&part.site);
+    pub fn original(&mut self, segment: &Segment, signed: &mut SignedCapture) -> io::Result<Kept> {
+        let archive = received(&segment.site);
         let kept = self.archive(&archive, signed)?;
-        let commit = self.parts[&archive].latest.unwrap();
+        let commit = self.segments[&archive].latest.unwrap();
         let location = crate::writer::Location {
             id: commit.id,
             start: commit.end - kept.warc_bytes,
             end: commit.end,
         };
-        signed.original = Some((part.site.clone(), kept.sequence, location));
+        signed.original = Some((segment.site.clone(), kept.sequence, location));
         Ok(kept)
     }
 
-    pub fn part_snapshot(&self, part: &Part) -> io::Result<Option<PartSnapshot>> {
-        if !self.parts.contains_key(part) {
+    pub fn segment_snapshot(&self, segment: &Segment) -> io::Result<Option<SegmentSnapshot>> {
+        if !self.segments.contains_key(segment) {
             return Ok(None);
         }
-        self.part_snapshot_existing(part).map(Some)
+        self.segment_snapshot_existing(segment).map(Some)
     }
 
     fn each_stored(
         &self,
-        part: &Part,
+        segment: &Segment,
         bodies: Bodies,
         take: impl FnMut(Stored) -> io::Result<()>,
     ) -> io::Result<u64> {
-        self.part_snapshot_existing(part)?.each_stored(bodies, take)
+        self.segment_snapshot_existing(segment)?
+            .each_stored(bodies, take)
     }
 
     pub fn each_record(
         &self,
-        part: &Part,
+        segment: &Segment,
         take: impl FnMut(Stored) -> io::Result<()>,
     ) -> io::Result<u64> {
-        self.each_stored(part, Bodies::None, take)
+        self.each_stored(segment, Bodies::None, take)
     }
 
     pub fn each_capture(
         &self,
-        part: &Part,
+        segment: &Segment,
         take: impl FnMut(Stored) -> io::Result<()>,
     ) -> io::Result<u64> {
-        self.each_stored(part, Bodies::All, take)
+        self.each_stored(segment, Bodies::All, take)
     }
 
-    pub fn records(&self, part: &Part) -> io::Result<Vec<Stored>> {
+    pub fn records(&self, segment: &Segment) -> io::Result<Vec<Stored>> {
         let mut all = Vec::new();
-        self.each_record(part, |stored| {
+        self.each_record(segment, |stored| {
             all.push(stored);
             Ok(())
         })?;
         Ok(all)
     }
 
-    pub fn captures(&self, part: &Part) -> io::Result<Vec<Stored>> {
+    pub fn captures(&self, segment: &Segment) -> io::Result<Vec<Stored>> {
         let mut all = Vec::new();
-        self.each_capture(part, |stored| {
+        self.each_capture(segment, |stored| {
             all.push(stored);
             Ok(())
         })?;
         Ok(all)
     }
 
-    pub fn part_check(&self, part: &Part) -> io::Result<Option<PartCheck>> {
-        let Some(state) = self.parts.get(part) else {
+    pub fn segment_check(&self, segment: &Segment) -> io::Result<Option<SegmentCheck>> {
+        let Some(state) = self.segments.get(segment) else {
             return Ok(None);
         };
-        if self.part_dir(part).join("indexed").is_dir() {
-            self.known_inputs(&part.site)?;
+        if self.segment_dir(segment).join("indexed").is_dir() {
+            self.known_inputs(&segment.site)?;
         }
-        Ok(Some(PartCheck {
-            part: part.clone(),
-            snapshot: self.part_snapshot_existing(part)?,
-            archive: (self.archive_sites.contains(&part.site) && !self.transient(&part.site))
+        Ok(Some(SegmentCheck {
+            segment: segment.clone(),
+            snapshot: self.segment_snapshot_existing(segment)?,
+            archive: (self.archive_sites.contains(&segment.site) && !self.transient(&segment.site))
                 .then(|| self.dir.clone()),
             recorded: state.next - 1,
         }))
     }
 
-    pub fn part_checks(&self) -> io::Result<Vec<PartCheck>> {
-        self.parts
+    pub fn segment_checks(&self) -> io::Result<Vec<SegmentCheck>> {
+        self.segments
             .keys()
-            .filter_map(|part| self.part_check(part).transpose())
+            .filter_map(|segment| self.segment_check(segment).transpose())
             .collect()
     }
 
     pub fn verify(&self) -> io::Result<u64> {
         let mut count = 0;
-        for check in self.part_checks()? {
+        for check in self.segment_checks()? {
             count += check.run()?;
         }
         Ok(count)
     }
 }
 
-pub struct PartCheck {
-    part: Part,
-    snapshot: PartSnapshot,
+pub struct SegmentCheck {
+    segment: Segment,
+    snapshot: SegmentSnapshot,
     archive: Option<PathBuf>,
     recorded: u64,
 }
 
-impl PartCheck {
-    pub fn part(&self) -> &Part {
-        &self.part
+impl SegmentCheck {
+    pub fn segment(&self) -> &Segment {
+        &self.segment
     }
 
     pub fn run(&self) -> io::Result<u64> {
@@ -1589,7 +1615,7 @@ impl PartCheck {
         if !rows.is_empty()
             && let Some(root) = &self.archive
         {
-            for file in crate::writer::piece_files(root, &self.part.site)? {
+            for file in crate::writer::segment_files(root, &self.segment.site)? {
                 crate::scan_warc(&file.path, 0, Bodies::None, |row, _| {
                     count += u64::from(rows.remove(&row.capture_id));
                     Ok(!rows.is_empty())
@@ -1602,14 +1628,14 @@ impl PartCheck {
         if !rows.is_empty() {
             return Err(corrupt(format!(
                 "{}: missing archive copies for {} signed captures",
-                self.part,
+                self.segment,
                 rows.len()
             )));
         }
         if held != self.recorded {
             return Err(corrupt(format!(
                 "{} holds {held} captures, but {} were recorded",
-                self.part, self.recorded
+                self.segment, self.recorded
             )));
         }
         Ok(count)
@@ -1620,7 +1646,7 @@ impl PartCheck {
 #[test]
 fn a_full_disk_stops_recording_before_the_next_capture_is_confirmed() {
     let dir = crate::test_peer::folder().unwrap();
-    let part = Part::whole_site("example.com");
+    let segment = Segment::from_key("example.com");
     let mut store = Store::open(dir.path()).unwrap();
     let record = |at| {
         let mut record = CaptureRecord::new("https://example.com/terms", at, "r1");
@@ -1628,9 +1654,9 @@ fn a_full_disk_stops_recording_before_the_next_capture_is_confirmed() {
         record
     };
     let first = store
-        .record_response(&part, record(1), Some(b"saved"), Some(b"saved"))
+        .record_response(&segment, record(1), Some(b"saved"), Some(b"saved"))
         .unwrap();
-    let id = store.pieces["example.com"];
+    let id = store.open_writers["example.com"];
     let path = dir.path().join(format!("archive/open-{id}.warc.gz"));
     let saved = path.with_extension("saved");
     fs::rename(&path, &saved).unwrap();
@@ -1644,17 +1670,21 @@ fn a_full_disk_stops_recording_before_the_next_capture_is_confirmed() {
     fs::rename(saved, path).unwrap();
     assert_eq!(error.kind(), io::ErrorKind::StorageFull);
     assert!(!store.unconfirmed());
-    assert!(store.record_response(&part, record(3), None, None).is_err());
+    assert!(
+        store
+            .record_response(&segment, record(3), None, None)
+            .is_err()
+    );
     drop(store);
     let mut store = Store::open(dir.path()).unwrap();
     assert_eq!(store.verify().unwrap(), 1);
     assert_eq!(
-        store.captures(&part).unwrap()[0].capture_id,
+        store.captures(&segment).unwrap()[0].capture_id,
         first.capture_id
     );
     assert_eq!(
         store
-            .record_response(&part, record(3), None, None)
+            .record_response(&segment, record(3), None, None)
             .unwrap()
             .sequence,
         2
@@ -1663,12 +1693,12 @@ fn a_full_disk_stops_recording_before_the_next_capture_is_confirmed() {
 
 #[cfg(test)]
 #[test]
-fn reopening_an_old_part_rebuilds_committed_inputs_once_across_sealed_and_open_offsets()
+fn reopening_an_old_segment_rebuilds_committed_inputs_once_across_sealed_and_open_offsets()
 -> io::Result<()> {
     let dir = crate::test_peer::folder()?;
     let mut store = Store::open(dir.path())?;
-    let part = Part::whole_site("example.com");
-    let root = store.part_dir(&part);
+    let segment = Segment::from_key("example.com");
+    let root = store.segment_dir(&segment);
     let mut sizes = Vec::new();
     for n in 1..=2 {
         let capture = store.prepare(
@@ -1676,9 +1706,9 @@ fn reopening_an_old_part_rebuilds_committed_inputs_once_across_sealed_and_open_o
             None,
             None,
         )?;
-        sizes.push(store.keep_rows(&part, &capture)?.input_bytes);
+        sizes.push(store.keep_rows(&segment, &capture)?.input_bytes);
         if n == 1 {
-            store.finish_index(&part)?;
+            store.finish_index(&segment)?;
         }
     }
     assert_eq!(sizes[0], sizes[1] + fingerprint::INPUT_BYTES);
@@ -1687,7 +1717,7 @@ fn reopening_an_old_part_rebuilds_committed_inputs_once_across_sealed_and_open_o
     let expected = old.inputs.take().unwrap();
     old.publish(&root)?;
     let restored = Store::open(dir.path())?;
-    assert_eq!(restored.records(&part)?.len(), 2);
+    assert_eq!(restored.records(&segment)?.len(), 2);
     assert_eq!(Checkpoint::read(&root)?.unwrap().inputs, Some(expected));
     Ok(())
 }
@@ -1697,7 +1727,7 @@ fn reopening_an_old_part_rebuilds_committed_inputs_once_across_sealed_and_open_o
 fn older_rows_share_one_replay_scan_but_a_racing_or_repeated_capture_still_checks_the_id() {
     let folder = crate::test_peer::folder().unwrap();
     let mut store = Store::open(folder.path()).unwrap();
-    let part = Part::whole_site("example.com");
+    let segment = Segment::from_key("example.com");
     let captures = (0..128)
         .rev()
         .map(|at| {
@@ -1712,7 +1742,7 @@ fn older_rows_share_one_replay_scan_but_a_racing_or_repeated_capture_still_check
         .collect::<Vec<_>>();
     let mut scans = 0;
     for capture in &captures {
-        let prepared = store.plan_rows(&part, capture).prepare().unwrap();
+        let prepared = store.plan_rows(&segment, capture).prepare().unwrap();
         scans += usize::from(prepared.scanned.is_some());
         assert!(store.commit_rows(prepared).unwrap().input_bytes > 0);
     }
@@ -1724,14 +1754,14 @@ fn older_rows_share_one_replay_scan_but_a_racing_or_repeated_capture_still_check
             None,
         )
         .unwrap();
-    let stalled = store.plan_rows(&part, &late).prepare().unwrap();
-    store.keep_rows(&part, &late).unwrap();
+    let stalled = store.plan_rows(&segment, &late).prepare().unwrap();
+    store.keep_rows(&segment, &late).unwrap();
     assert_eq!(
         store.commit_rows(stalled).unwrap_err().kind(),
         io::ErrorKind::WouldBlock
     );
     for capture in [&captures[0], &captures[63], &late] {
-        assert_eq!(store.keep_rows(&part, capture).unwrap().input_bytes, 0);
+        assert_eq!(store.keep_rows(&segment, capture).unwrap().input_bytes, 0);
     }
-    assert_eq!(store.records(&part).unwrap().len(), captures.len() + 1);
+    assert_eq!(store.records(&segment).unwrap().len(), captures.len() + 1);
 }

@@ -19,12 +19,12 @@ use datafusion::physical_plan::{
     DisplayAs, DisplayFormatType, ExecutionPlan, Partitioning, PlanProperties,
 };
 use owc_store::{
-    DocumentsOf, Part, ReaderGuard, RowsFile, RowsTable, documents_schema, read_document_batches,
-    read_rows_batches,
+    DocumentsOf, ReaderGuard, RowsFile, RowsTable, Segment, documents_schema,
+    read_document_batches, read_rows_batches,
 };
 use tokio::sync::mpsc;
 
-const MAX_OPEN_SEGMENTS: usize = 4;
+const MAX_OPEN_CHUNKS: usize = 4;
 const BATCH_SIZE: usize = 4096;
 const DOCUMENT_BATCH_SIZE: usize = 256;
 const CHANNEL_BATCHES: usize = 2;
@@ -47,7 +47,7 @@ pub fn rows_table(
 }
 
 pub fn documents_table(
-    sources: Vec<(Part, DocumentsOf)>,
+    sources: Vec<(Segment, DocumentsOf)>,
     guard: &Arc<ReaderGuard>,
 ) -> Arc<dyn TableProvider> {
     let schema = documents_schema();
@@ -59,7 +59,7 @@ pub fn documents_table(
         schema,
         items: sources
             .into_iter()
-            .map(|(part, of)| Item::Document { part, of })
+            .map(|(segment, of)| Item::Document { segment, of })
             .collect(),
         guard: Arc::clone(guard),
     })
@@ -68,7 +68,7 @@ pub fn documents_table(
 #[derive(Clone, Debug)]
 enum Item {
     File(RowsFile),
-    Document { part: Part, of: DocumentsOf },
+    Document { segment: Segment, of: DocumentsOf },
 }
 
 #[derive(Debug)]
@@ -100,7 +100,7 @@ impl TableProvider for RowsProvider {
             Some(indices) => Arc::new(self.schema.project(indices)?),
             None => Arc::clone(&self.schema),
         };
-        let count = self.items.len().min(MAX_OPEN_SEGMENTS);
+        let count = self.items.len().min(MAX_OPEN_CHUNKS);
         let mut partitions = vec![Vec::new(); count];
         for (index, item) in self.items.iter().enumerate() {
             partitions[index % count].push(item.clone());
@@ -256,11 +256,11 @@ fn open_batches(
             let batch_size = limit.map_or(BATCH_SIZE, |left| left.min(BATCH_SIZE));
             Ok(Box::new(read_rows_batches(file, projection, batch_size)?))
         }
-        Item::Document { part, of } => {
+        Item::Document { segment, of } => {
             let batch_size =
                 limit.map_or(DOCUMENT_BATCH_SIZE, |left| left.min(DOCUMENT_BATCH_SIZE));
             Ok(Box::new(read_document_batches(
-                part, of, projection, batch_size,
+                segment, of, projection, batch_size,
             )?))
         }
     }

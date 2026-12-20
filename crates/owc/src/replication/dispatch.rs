@@ -3,7 +3,7 @@ mod transfer;
 use super::{Hash, Replication, Reply, Request, dispatcher::Running};
 use anyhow::{Context, Result, ensure};
 use iroh::{EndpointId, Signature};
-use owc_store::{EndNote, SavedWant};
+use owc_store::{EndNote, SavedCrawl};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, time::Duration};
 pub(super) use store::{Store, inventory};
@@ -36,18 +36,19 @@ pub(super) struct Crawl {
     author: EndpointId,
     signature: Option<Signature>,
     revision: u64,
-    pub want: SavedWant,
+    #[serde(rename = "want")]
+    pub crawl: SavedCrawl,
     pub checkpoint: Checkpoint,
     pub end: Option<EndNote>,
 }
 
 impl Replication {
-    pub(super) fn new_dispatch(&self, want: SavedWant) -> Crawl {
+    pub(super) fn new_dispatch(&self, crawl: SavedCrawl) -> Crawl {
         Crawl {
             author: self.endpoint.id(),
             signature: None,
             revision: 0,
-            want,
+            crawl,
             checkpoint: Default::default(),
             end: None,
         }
@@ -60,7 +61,7 @@ impl Crawl {
             "owc:dispatch:1",
             network,
             self.author,
-            &self.want,
+            &self.crawl,
             self.revision,
             &self.checkpoint,
             &self.end,
@@ -74,19 +75,19 @@ impl Crawl {
     fn supersedes(&self, old: &Self, ranks: &[EndpointId]) -> bool {
         let next = self.priority(ranks);
         let previous = old.priority(ranks);
-        self.want == old.want && next > previous && (old.end.is_none() || next.0 != previous.0)
+        self.crawl == old.crawl && next > previous && (old.end.is_none() || next.0 != previous.0)
     }
 
     fn validate(&self) -> Result<String> {
-        let site = self.want.site()?;
-        ensure!(!self.want.name.contains('/') && self.want.limit <= owc_crawl::CEILING);
-        owc_crawl::Pattern::parse(&self.want.pattern)?;
-        ensure!(self.checkpoint.matched <= self.want.limit);
+        let site = self.crawl.site()?;
+        ensure!(!self.crawl.name.contains('/') && self.crawl.limit <= owc_crawl::CEILING);
+        owc_crawl::Pattern::parse(&self.crawl.pattern)?;
+        ensure!(self.checkpoint.matched <= self.crawl.limit);
         if let Some(end) = &self.end {
             ensure!(
                 end.site == site
-                    && end.name == self.want.name
-                    && end.began == self.want.began
+                    && end.name == self.crawl.name
+                    && end.began == self.crawl.began
                     && end.ended >= end.began
             );
         }
@@ -119,9 +120,7 @@ impl Replication {
         match message {
             Message::Available(site, bytes) => {
                 ensure!(
-                    self.keep
-                        .dispatch_holders(&site)
-                        .contains(&self.endpoint.id())
+                    self.keep.dispatchers(&site).contains(&self.endpoint.id())
                         && self.admits(bytes)
                 );
                 Ok(Reply::Ready)
@@ -134,11 +133,7 @@ impl Replication {
                 },
             ),
             Message::Head(site, name) => {
-                ensure!(
-                    self.keep
-                        .dispatch_holders(&site)
-                        .contains(&self.endpoint.id())
-                );
+                ensure!(self.keep.dispatchers(&site).contains(&self.endpoint.id()));
                 Ok(match self.local_dispatch(&site, &name).await? {
                     Some(state) => {
                         Reply::DispatchHead(state.author, state.revision, state.footprint()?.1)
@@ -161,7 +156,7 @@ impl Replication {
         staged: store::Staged,
     ) -> Result<Reply> {
         let site = state.validate()?;
-        let name = &state.want.name;
+        let name = &state.crawl.name;
         let own = self.endpoint.id();
         let ranks = self.keep.dispatch_copy(&site, own, peer)?;
         let handback = !ranks.contains(&peer);
@@ -193,8 +188,8 @@ impl Replication {
         ranks: &[EndpointId],
         handback: bool,
     ) -> Result<Reply> {
-        let site = state.want.site()?;
-        let name = &state.want.name;
+        let site = state.crawl.site()?;
+        let name = &state.crawl.name;
         let lock = self.dispatch_lock(&site, name).await;
         if let Some(old) = self.local_dispatch(&site, name).await? {
             if old == state && !handback {
@@ -214,12 +209,12 @@ impl Replication {
         Ok(Reply::Saved)
     }
 
-    pub(super) async fn dispatch_role(
+    pub(super) async fn dispatch_job(
         &self,
         site: &str,
         bytes: u64,
     ) -> Result<(Vec<EndpointId>, usize)> {
-        let ranks = self.keep.dispatch_holders(site);
+        let ranks = self.keep.dispatchers(site);
         let rank = ranks
             .iter()
             .position(|id| *id == self.endpoint.id())
@@ -239,7 +234,7 @@ impl Replication {
 
     pub(super) async fn save_dispatch(&self, state: &Crawl) -> Result<Crawl> {
         let site = state.validate()?;
-        let (ranks, rank) = self.dispatch_role(&site, state.footprint()?.0).await?;
+        let (ranks, rank) = self.dispatch_job(&site, state.footprint()?.0).await?;
         self.commit_dispatch(state, &ranks, &ranks[rank + 1..])
             .await
     }
@@ -251,10 +246,10 @@ impl Replication {
         downstream: &[EndpointId],
     ) -> Result<Crawl> {
         let site = state.validate()?;
-        let name = &state.want.name;
+        let name = &state.crawl.name;
         let lock = self.dispatch_lock(&site, name).await;
         if let Some(old) = self.local_dispatch(&site, name).await? {
-            ensure!(old.want == state.want, "want name already taken");
+            ensure!(old.crawl == state.crawl, "crawl name already taken");
             if state.revision == 0 || old == *state {
                 if !downstream.is_empty() {
                     self.pass_dispatch(&site, &store::path(&self.dir, &site, name), downstream)
@@ -267,7 +262,7 @@ impl Replication {
                 "stale checkpoint"
             );
         } else {
-            ensure!(state.revision == 0, "missing want");
+            ensure!(state.revision == 0, "missing crawl");
         }
         let mut next = state.clone();
         next.revision = state
@@ -283,13 +278,13 @@ impl Replication {
         self.store_dispatch(next, lock, ranks, downstream).await
     }
 
-    pub(super) async fn route_dispatch(&self, want: SavedWant) -> Result<(Crawl, bool)> {
-        let site = want.site()?;
-        if let Some(old) = self.dispatch_status(&site, &want.name).await? {
-            self.dispatch_role(&site, old.footprint()?.0).await?;
+    pub(super) async fn route_dispatch(&self, crawl: SavedCrawl) -> Result<(Crawl, bool)> {
+        let site = crawl.site()?;
+        if let Some(old) = self.dispatch_status(&site, &crawl.name).await? {
+            self.dispatch_job(&site, old.footprint()?.0).await?;
             return Ok((old, true));
         }
-        Ok((self.save_dispatch(&self.new_dispatch(want)).await?, false))
+        Ok((self.save_dispatch(&self.new_dispatch(crawl)).await?, false))
     }
     async fn fetch_dispatch(
         &self,
@@ -320,7 +315,7 @@ impl Replication {
         let mut found: Option<Crawl> = None;
         let mut answered = 0;
         let mut notes = Vec::new();
-        let ranks = self.keep.dispatch_holders(site);
+        let ranks = self.keep.dispatchers(site);
         for &id in &ranks {
             if let Ok(reply) = self.fetch_dispatch(id, site, name).await {
                 answered += 1;
@@ -328,7 +323,7 @@ impl Replication {
                     notes.push(state.end.clone());
                     if let Some(old) = &found {
                         ensure!(
-                            old.want == state.want
+                            old.crawl == state.crawl
                                 && (old.priority(&ranks) != state.priority(&ranks)
                                     || old == &state),
                             "conflicting dispatcher checkpoints"
@@ -356,7 +351,7 @@ impl Replication {
         let size = tokio::fs::metadata(store::path(&self.dir, site, name))
             .await
             .map_or(1, |info| info.len());
-        let (ranks, rank) = self.dispatch_role(site, size).await?;
+        let (ranks, rank) = self.dispatch_job(site, size).await?;
         let Some(running) = self.claim(site, name) else {
             return Ok(None);
         };
@@ -381,7 +376,7 @@ impl Replication {
             let mut view = self.keep.board_view();
             if tokio::time::timeout(
                 super::protocol::HANDSHAKE,
-                view.wait_for(|board| board.dispatch_holders(site) != ranks),
+                view.wait_for(|board| board.dispatchers(site) != ranks),
             )
             .await
             .is_ok()
@@ -407,7 +402,7 @@ impl Replication {
     }
 
     pub(super) async fn repair_dispatch(&self, site: &str, name: &str) -> Result<()> {
-        let ranks = self.keep.dispatch_holders(site);
+        let ranks = self.keep.dispatchers(site);
         ensure!(!ranks.is_empty());
         let own = self.endpoint.id();
         let Some(state) = self.local_dispatch(site, name).await? else {
@@ -433,7 +428,7 @@ impl Replication {
             }
             let guard = self.dispatch_lock(site, name).await;
             ensure!(
-                ranks == self.keep.dispatch_holders(site)
+                ranks == self.keep.dispatchers(site)
                     && self.local_dispatch(site, name).await? == Some(state)
             );
             self.remove_dispatch(site, name, guard).await?;

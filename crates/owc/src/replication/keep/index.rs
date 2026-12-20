@@ -28,7 +28,7 @@ impl Replication {
         let own = self.endpoint.id();
         let announcements = self.keep.announcements.clone();
         owc_store::RowsPolicy {
-            index_site: Box::new(move |site| peer.keep.index_holders(site).contains(&own)),
+            index_site: Box::new(move |site| peer.keep.indexers(site).contains(&own)),
             published: Box::new(move |site| announcements.cleanup(site)),
             ..Default::default()
         }
@@ -50,11 +50,11 @@ impl Announcements {
 }
 
 impl Keep {
-    pub(super) fn forwarded(&self, site: &str, count: u32, id: EndpointId, files: &[ArchiveFile]) {
-        let mut pieces = self.pieces.lock().unwrap();
-        let piece = pieces.entry(site.into()).or_default();
+    pub(super) fn forwarded(&self, site: &str, count: u32, id: EndpointId, files: &[ArchiveChunk]) {
+        let mut segments = self.segments.lock().unwrap();
+        let segment = segments.entry(site.into()).or_default();
         for file in files {
-            piece.forwarded.insert((count, file.hash), id);
+            segment.forwarded.insert((count, file.hash), id);
         }
         self.announcements.cleanup(site);
     }
@@ -81,7 +81,7 @@ impl Keep {
         let view = self.view.subscribe();
         let used = peer.used.clone();
         let mut forwarded = self
-            .pieces
+            .segments
             .lock()
             .unwrap()
             .get(&site)
@@ -118,7 +118,7 @@ impl Keep {
                                     .is_some_and(|id| rest.contains(id))
                         })?;
                         if bytes > 0 {
-                            for file in s.sealed_archives(&site)? {
+                            for file in s.sealed_chunks(&site)? {
                                 forwarded.remove(&(count, file.hash));
                             }
                         }
@@ -126,7 +126,7 @@ impl Keep {
                     }
                     if s.transient(&site) {
                         s.seal_site(&site)?;
-                        return s.let_go(&site, &s.sealed_archives(&site)?);
+                        return s.let_go(&site, &s.sealed_chunks(&site)?);
                     }
                     if s.indexed(&site) {
                         s.discard_tables(&site)?;
@@ -149,9 +149,9 @@ impl Keep {
         })
         .await??;
         if let Some((site, confirmed)) = removed
-            && let Some(piece) = self.pieces.lock().unwrap().get_mut(&site)
+            && let Some(segment) = self.segments.lock().unwrap().get_mut(&site)
         {
-            piece
+            segment
                 .forwarded
                 .retain(|hash, id| confirmed.get(hash) != Some(id));
         }
@@ -164,10 +164,10 @@ impl Keep {
             || archives.contains(&own)
                 && peer.archive_writer().is_ok_and(|w| {
                     w.with_store(|s| {
-                        if s.open_archive(site).is_some() {
+                        if s.open_chunk(site).is_some() {
                             return !s.following(site);
                         }
-                        s.sealed_archives(site).is_ok_and(|files| {
+                        s.sealed_chunks(site).is_ok_and(|files| {
                             files
                                 .iter()
                                 .any(|f| s.written_here(site, f.id).unwrap_or(false))
@@ -184,8 +184,8 @@ impl Keep {
         failed: Option<EndpointId>,
     ) {
         let own = peer.endpoint.id();
-        let archives = self.archive_holders(site);
-        let indexes = self.index_holders(site);
+        let archives = self.archivers(site);
+        let indexes = self.indexers(site);
         if !live {
             self.announcements.cleanup(site);
         }
@@ -236,8 +236,8 @@ impl Keep {
         live: bool,
     ) {
         let own = peer.endpoint.id();
-        let archives = self.archive_holders(site);
-        let indexes = self.index_holders(site);
+        let archives = self.archivers(site);
+        let indexes = self.indexers(site);
         self.announcements.cleanup(site);
         self.announcements.index.push(site, live, None);
         if self.feeds_index(peer, site, &archives) {
@@ -261,12 +261,12 @@ impl Keep {
         site: &str,
         failed: Option<EndpointId>,
     ) {
-        let indexes = self.index_holders(site);
+        let indexes = self.indexers(site);
         let Some(rank) = indexes.iter().position(|id| *id == peer.endpoint.id()) else {
             return;
         };
         let earlier = &indexes[..rank];
-        let archives = self.archive_holders(site);
+        let archives = self.archivers(site);
         for &id in earlier
             .iter()
             .rev()

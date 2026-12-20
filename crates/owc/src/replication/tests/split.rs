@@ -1,6 +1,6 @@
 use super::*;
-use owc_ranking::{piece_key, piece_of_address};
-use owc_store::{Part, RowsBuilder, SignedCapture, Store};
+use owc_ranking::{segment_key, segment_of_address};
+use owc_store::{RowsBuilder, Segment, SignedCapture, Store};
 
 const SITE: &str = "example.com";
 
@@ -38,18 +38,18 @@ async fn with_archives(net: &Network, lookup: &MemoryLookup, archives: u8) -> Re
         }
         peer.service.keep.refresh(board.clone());
     }
-    let ranks = peers[0].service.keep.archive_holders(SITE);
-    let indexes = peers[0].service.keep.index_holders(SITE);
+    let ranks = peers[0].service.keep.archivers(SITE);
+    let indexes = peers[0].service.keep.indexers(SITE);
     peers.sort_by_key(|p| ranks.iter().chain(&indexes).position(|id| *id == p.id()));
     Ok(peers)
 }
 
-fn add(store: &CrawlStore, pieces: u32, versions: i64) -> Result<()> {
-    for p in 0..pieces {
+fn add(store: &CrawlStore, segments: u32, versions: i64) -> Result<()> {
+    for p in 0..segments {
         let url = address(SITE, p);
         for version in 0..versions {
             let signed = delivery::prepare_capture(store, &url, version);
-            store.with_store(|s| s.archive(&Part::whole_site(SITE), &signed))?;
+            store.with_store(|s| s.archive(&Segment::from_key(SITE), &signed))?;
         }
     }
     store.with_store(|s| s.seal_site(SITE))?;
@@ -58,11 +58,11 @@ fn add(store: &CrawlStore, pieces: u32, versions: i64) -> Result<()> {
 
 fn correct(store: &mut Store, key: &str, p: u32, count: u32, n: usize) -> bool {
     store.has_site(key)
-        && store.records(&Part::whole_site(key)).is_ok_and(|rows| {
+        && store.records(&Segment::from_key(key)).is_ok_and(|rows| {
             rows.len() == n
                 && rows
                     .iter()
-                    .all(|row| piece_of_address(&row.record.url, count) == p)
+                    .all(|row| segment_of_address(&row.record.url, count) == p)
                 && rows
                     .iter()
                     .map(|row| row.capture_id)
@@ -84,7 +84,7 @@ fn rebuild(peer: &Peer) -> Result<()> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn sealed_bytes_split_both_chains_even_after_indexes_retire_the_input() -> Result<()> {
     let mut net = Network::new(None).unwrap();
-    net.protection.piece_archive_bytes = 16384.try_into()?;
+    net.protection.segment_archive_bytes = 16384.try_into()?;
     let peers = network(&net, &MemoryLookup::new()).await?;
     let stores = peers.iter().map(Peer::attach).collect::<Result<Vec<_>>>()?;
     add(&stores[0], 4, 10)?;
@@ -103,16 +103,16 @@ async fn sealed_bytes_split_both_chains_even_after_indexes_retire_the_input() ->
     let wait = async {
         loop {
             if (0..4).all(|p| {
-                let key = piece_key(SITE, p);
+                let key = segment_key(SITE, p);
                 stores.iter().enumerate().all(|(i, store)| {
                     store.with_store(|s| {
                         correct(s, &key, p, 4, 10)
                             && if i < 3 {
-                                s.sealed_archive_bytes(&key).unwrap() > 0
+                                s.sealed_chunk_bytes(&key).unwrap() > 0
                             } else {
                                 s.transient(&key)
                                     && s.indexed(&key)
-                                    && s.sealed_archives(&key).unwrap().is_empty()
+                                    && s.sealed_chunks(&key).unwrap().is_empty()
                             }
                     })
                 })
@@ -130,7 +130,7 @@ async fn sealed_bytes_split_both_chains_even_after_indexes_retire_the_input() ->
     for peer in &peers[..3] {
         assert_eq!(
             peer.service
-                .receive_pieces(peer.id(), SITE, crate::replication::pieces::Action::Read)
+                .receive_segments(peer.id(), SITE, crate::replication::segments::Action::Read)
                 .await?
                 .count,
             4
@@ -138,8 +138,10 @@ async fn sealed_bytes_split_both_chains_even_after_indexes_retire_the_input() ->
     }
     for peer in &peers[3..] {
         for p in 0..4 {
-            let (view, _) =
-                owc_store::snapshot_part(peer.dir.path(), Part::whole_site(&piece_key(SITE, p)))?;
+            let (view, _) = owc_store::snapshot_segment(
+                peer.dir.path(),
+                Segment::from_key(&segment_key(SITE, p)),
+            )?;
             assert_eq!(view.ready, 10);
         }
     }
@@ -149,13 +151,13 @@ async fn sealed_bytes_split_both_chains_even_after_indexes_retire_the_input() ->
 #[tokio::test]
 async fn one_oversized_address_does_not_double() -> Result<()> {
     let mut net = Network::new(None).unwrap();
-    net.protection.piece_archive_bytes = 1.try_into()?;
+    net.protection.segment_archive_bytes = 1.try_into()?;
     let peers = network(&net, &MemoryLookup::new()).await?;
     let first = &peers[0];
     let store = first.attach()?;
     add(&store, 1, 2)?;
-    first.service.split_piece(SITE).await?;
-    assert_eq!(first.service.piece_count(SITE).await?, 1);
+    first.service.split_segment(SITE).await?;
+    assert_eq!(first.service.segment_count(SITE).await?, 1);
     Ok(())
 }
 
@@ -174,8 +176,8 @@ async fn split_takeover_requires_a_second_save_and_rejects_an_index_sender() -> 
             .await?;
     }
     let first = &peers[0];
-    first.service.raise_piece_count(SITE, 2).await?;
-    let key = piece_key(SITE, 1);
+    first.service.raise_segment_count(SITE, 2).await?;
+    let key = segment_key(SITE, 1);
     let dir = tempfile::tempdir()?;
     let split = stores[0].with_store(|s| s.prepare_split(SITE, 2, dir.path()))?;
     let (file, path) = &split.moving[&key][0];
@@ -185,7 +187,7 @@ async fn split_takeover_requires_a_second_save_and_rejects_an_index_sender() -> 
         count: 2,
         file: *file,
     };
-    let target = first.service.keep.archive_holders(&key)[0];
+    let target = first.service.keep.archivers(&key)[0];
     assert!(
         peers[3]
             .service
@@ -204,11 +206,11 @@ async fn split_takeover_requires_a_second_save_and_rejects_an_index_sender() -> 
         ..Default::default()
     }
     .save(third.dir.path())?;
-    assert!(second.service.split_piece(SITE).await.is_err());
+    assert!(second.service.split_segment(SITE).await.is_err());
     assert!(stores[1].with_store(|s| correct(s, SITE, 0, 1, 2)));
     assert!(stores[1].with_store(|s| correct(s, &key, 1, 2, 1)));
     fs::remove_file(third.dir.path().join("contribution.json"))?;
-    second.service.split_piece(SITE).await?;
+    second.service.split_segment(SITE).await?;
     third.service.follow(SITE, second.id(), false).await?;
     for i in 3..6 {
         let from = if i == 3 { 1 } else { i - 1 };
@@ -255,8 +257,8 @@ async fn separate_archives(net: &Network, lookup: &MemoryLookup) -> Result<(Vec<
     let (site, order) = (0..1000)
         .find_map(|i| {
             let site = format!("split{i}.test");
-            let mut order = keep.archive_holders(&site);
-            let target = keep.archive_holders(&piece_key(&site, 1));
+            let mut order = keep.archivers(&site);
+            let target = keep.archivers(&segment_key(&site, 1));
             if target.iter().any(|id| order.contains(id)) {
                 return None;
             }
@@ -271,10 +273,10 @@ async fn separate_archives(net: &Network, lookup: &MemoryLookup) -> Result<(Vec<
 fn capture(store: &CrawlStore, site: &str, p: u32) -> Result<SignedCapture> {
     let url = (0..)
         .map(|i| format!("https://{site}/{i}"))
-        .find(|url| piece_of_address(url, 2) == p)
+        .find(|url| segment_of_address(url, 2) == p)
         .unwrap();
     let signed = delivery::prepare_capture(store, &url, 1);
-    store.with_store(|s| s.archive(&Part::whole_site(site), &signed))?;
+    store.with_store(|s| s.archive(&Segment::from_key(site), &signed))?;
     store.with_store(|s| s.seal_site(site))?;
     Ok(signed)
 }
@@ -296,7 +298,7 @@ async fn returning_holder_keeps_unique_moving_capture_until_destination_confirms
     let staying = capture(&upstream, &site, 0)?;
     let moving = capture(&local, &site, 1)?;
     let first = &peers[0].service;
-    first.raise_piece_count(&site, 2).await?;
+    first.raise_segment_count(&site, 2).await?;
     let scratch = tempfile::tempdir()?;
     upstream.with_store(|s| {
         let split = s.prepare_split(&site, 2, scratch.path())?;
@@ -305,7 +307,7 @@ async fn returning_holder_keeps_unique_moving_capture_until_destination_confirms
     let follow = || peers[1].service.follow(&site, peers[0].id(), false);
     let ids = |store: &CrawlStore, key: &str| {
         store.with_store(|s| {
-            s.records(&Part::whole_site(key))
+            s.records(&Segment::from_key(key))
                 .unwrap()
                 .into_iter()
                 .map(|r| r.capture_id)
@@ -327,7 +329,7 @@ async fn returning_holder_keeps_unique_moving_capture_until_destination_confirms
     follow().await?;
     assert_eq!(ids(&local, &site), [staying.id()]);
     for store in targets {
-        assert_eq!(ids(&store, &piece_key(&site, 1)), [moving.id()]);
+        assert_eq!(ids(&store, &segment_key(&site, 1)), [moving.id()]);
     }
     Ok(())
 }
@@ -344,12 +346,12 @@ async fn split_receipt_covers_every_reachable_archive_rank() -> Result<()> {
             lookup.remove_endpoint_info(peers[i].id());
         }
         let first = &peers[0].service;
-        first.raise_piece_count(&site, 2).await?;
+        first.raise_segment_count(&site, 2).await?;
         capture(&stores[0], &site, 1)?;
-        first.split_piece(&site).await?;
+        first.split_segment(&site).await?;
         for (i, store) in stores.iter().enumerate().skip(3) {
             assert_eq!(
-                store.with_store(|s| correct(s, &piece_key(&site, 1), 1, 2, 1)),
+                store.with_store(|s| correct(s, &segment_key(&site, 1), 1, 2, 1)),
                 Some(i) != offline,
                 "rank {} offline {offline:?}",
                 i - 2
@@ -366,7 +368,7 @@ async fn live_compaction_keeps_inputs_until_the_next_index_pulls() -> Result<()>
     let stores = peers.iter().map(Peer::attach).collect::<Result<Vec<_>>>()?;
     let staying = capture(&stores[0], SITE, 0)?;
     let incoming = stores[0].with_store(|s| -> Result<_> {
-        Ok([(s.sealed_archives(SITE)?[0], s.sealed_files(SITE)?.remove(0))])
+        Ok([(s.sealed_chunks(SITE)?[0], s.sealed_files(SITE)?.remove(0))])
     })?;
     capture(&stores[0], SITE, 1)?;
     for i in 3..6 {
@@ -376,9 +378,9 @@ async fn live_compaction_keeps_inputs_until_the_next_index_pulls() -> Result<()>
         peer.keep.followed.lock().unwrap().clear();
         rebuild(&peers[i])?;
     }
-    peers[0].service.raise_piece_count(SITE, 2).await?;
+    peers[0].service.raise_segment_count(SITE, 2).await?;
     stores[0]
-        .with_store(|s| s.replace_piece(SITE, 2, &s.sealed_archives(SITE)?, &incoming, false))?;
+        .with_store(|s| s.replace_segment(SITE, 2, &s.sealed_chunks(SITE)?, &incoming, false))?;
     for i in 3..6 {
         let peer = &peers[i].service;
         let from = if i == 3 { 0 } else { i - 1 };
@@ -397,18 +399,16 @@ async fn live_compaction_keeps_inputs_until_the_next_index_pulls() -> Result<()>
         rebuild(&peers[i])?;
         peer.keep.cleanup_index(peer, SITE.into()).await?;
         assert_eq!(
-            stores[i]
-                .with_store(|s| s.sealed_archives(SITE))?
-                .is_empty(),
+            stores[i].with_store(|s| s.sealed_chunks(SITE))?.is_empty(),
             i == 5
         );
         assert!(stores[i].with_store(|s| correct(s, SITE, 0, 2, 1) && s.indexed(SITE)));
         assert_eq!(
-            stores[i].with_store(|s| s.records(&Part::whole_site(SITE)))?[0].capture_id,
+            stores[i].with_store(|s| s.records(&Segment::from_key(SITE)))?[0].capture_id,
             staying.id()
         );
         assert_eq!(
-            owc_store::snapshot_part(peers[i].dir.path(), Part::whole_site(SITE))?
+            owc_store::snapshot_segment(peers[i].dir.path(), Segment::from_key(SITE))?
                 .0
                 .ready,
             1
@@ -417,11 +417,7 @@ async fn live_compaction_keeps_inputs_until_the_next_index_pulls() -> Result<()>
     for i in 3..5 {
         let peer = &peers[i].service;
         peer.keep.cleanup_index(peer, SITE.into()).await?;
-        assert!(
-            stores[i]
-                .with_store(|s| s.sealed_archives(SITE))?
-                .is_empty()
-        );
+        assert!(stores[i].with_store(|s| s.sealed_chunks(SITE))?.is_empty());
     }
     Ok(())
 }
@@ -444,10 +440,10 @@ fn builders(peers: &[Peer], stores: &[Arc<CrawlStore>]) -> Vec<RowsBuilder> {
         .collect()
 }
 
-fn address(site: &str, piece: u32) -> String {
+fn address(site: &str, segment: u32) -> String {
     (0..)
         .map(|i| format!("https://{site}/{i}"))
-        .find(|url| piece_of_address(url, 4) == piece)
+        .find(|url| segment_of_address(url, 4) == segment)
         .unwrap()
 }
 
@@ -459,14 +455,14 @@ async fn check_chains(
     peers: &[Peer],
     stores: &[Arc<CrawlStore>],
     site: &str,
-    piece: u32,
+    segment: u32,
     n: usize,
     offline: Option<EndpointId>,
 ) -> Result<()> {
-    let key = piece_key(site, piece);
+    let key = segment_key(site, segment);
     let keep = &peers[0].service.keep;
-    let archives = keep.archive_holders(&key);
-    let indexes = keep.index_holders(&key);
+    let archives = keep.archivers(&key);
+    let indexes = keep.indexers(&key);
     let first = rank(
         peers,
         *archives.iter().find(|&&id| Some(id) != offline).unwrap(),
@@ -484,11 +480,11 @@ async fn check_chains(
         }
         timeout(Duration::from_secs(15), async {
             while !store.with_store(|s| {
-                correct(s, &key, piece, 4, n)
+                correct(s, &key, segment, 4, n)
                     && if index {
                         s.indexed(&key)
                     } else {
-                        s.sealed_archive_bytes(&key).unwrap() > 0
+                        s.sealed_chunk_bytes(&key).unwrap() > 0
                     }
             }) {
                 tokio::time::sleep(Duration::from_millis(20)).await;
@@ -501,28 +497,29 @@ async fn check_chains(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn live_delivery_uses_each_piece_chain_and_falls_back_to_its_second_archive() -> Result<()> {
+async fn live_delivery_uses_each_segment_chain_and_falls_back_to_its_second_archive() -> Result<()>
+{
     let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
     let peers = with_archives(&net, &lookup, 6).await?;
     let stores = peers.iter().map(Peer::attach).collect::<Result<Vec<_>>>()?;
     let _builders = builders(&peers, &stores);
     let keep = &peers[0].service.keep;
-    let root = rank(&peers, keep.archive_holders(SITE)[0]);
-    peers[root].service.raise_piece_count(SITE, 4).await?;
-    let i = rank(&peers, keep.index_holders(SITE)[0]);
+    let root = rank(&peers, keep.archivers(SITE)[0]);
+    peers[root].service.raise_segment_count(SITE, 4).await?;
+    let i = rank(&peers, keep.indexers(SITE)[0]);
     let fetcher = &peers[i].service;
     let work = async {
         for p in 0..4 {
             let capture = delivery::prepare_capture(&stores[i], &address(SITE, p), 1);
-            let first = keep.archive_holders(&piece_key(SITE, p))[0];
+            let first = keep.archivers(&segment_key(SITE, p))[0];
             assert_eq!(fetcher.deliver_capture(&capture).await?, (first, 4));
             if p == 1 {
                 assert_eq!(fetcher.deliver_capture(&capture).await?, (first, 4));
             }
             check_chains(&peers, &stores, SITE, p, 1, None).await?;
         }
-        let ranks = keep.archive_holders(&piece_key(SITE, 3));
+        let ranks = keep.archivers(&segment_key(SITE, 3));
         peers[rank(&peers, ranks[0])].router.shutdown().await?;
         lookup.remove_endpoint_info(ranks[0]);
         let capture = delivery::prepare_capture(&stores[i], &address(SITE, 3), 2);
@@ -542,14 +539,14 @@ async fn stale_local_and_remote_deliveries_redirect_before_writing() -> Result<(
     for i in [0, 3] {
         assert_eq!(peers[i].service.delivery_count(SITE).await?, 1);
     }
-    peers[0].service.raise_piece_count(SITE, 4).await?;
+    peers[0].service.raise_segment_count(SITE, 4).await?;
     let work = async {
         for i in [0, 3] {
             let fetcher = &peers[i].service;
             let capture = delivery::prepare_capture(&stores[i], &address(SITE, 3), 1);
             assert_eq!(
                 fetcher.deliver_capture(&capture).await?,
-                (fetcher.keep.archive_holders(&piece_key(SITE, 3))[0], 4)
+                (fetcher.keep.archivers(&segment_key(SITE, 3))[0], 4)
             );
             assert_eq!(fetcher.delivery_count(SITE).await?, 4);
         }
@@ -565,7 +562,7 @@ async fn stale_local_and_remote_deliveries_redirect_before_writing() -> Result<(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn root_dispatch_accepts_remote_fetches_saved_on_other_piece_holders() -> Result<()> {
+async fn root_dispatch_accepts_remote_fetches_saved_on_other_segment_holders() -> Result<()> {
     let net = Network::new(None).unwrap();
     let server = crate::test_server::TestServer::start().await;
     let peers = with_archives(&net, &MemoryLookup::new(), 6).await?;
@@ -583,20 +580,20 @@ async fn root_dispatch_accepts_remote_fetches_saved_on_other_piece_holders() -> 
     }
     let keep = &peers[0].service.keep;
     let site = "other.test";
-    let roots = keep.archive_holders(site);
-    let dispatcher = keep.dispatch_holders(site)[0];
+    let roots = keep.archivers(site);
+    let dispatcher = keep.dispatchers(site)[0];
     let dispatch = &peers[rank(&peers, dispatcher)].service;
     peers[rank(&peers, roots[0])]
         .service
-        .raise_piece_count(site, 4)
+        .raise_segment_count(site, 4)
         .await?;
-    assert!((1..4).any(|p| !roots.contains(&keep.archive_holders(&piece_key(site, p))[0])));
+    assert!((1..4).any(|p| !roots.contains(&keep.archivers(&segment_key(site, p))[0])));
     let work = async {
         for p in 0..4 {
             let url = (0..)
                 .map(|i| server.url(&format!("{site}/?item={i}")))
                 .find(|url| {
-                    piece_of_address(url.as_str(), 4) == p
+                    segment_of_address(url.as_str(), 4) == p
                         && keep.fetch_ranking(url.as_str().as_bytes())[0] != dispatcher
                 })
                 .unwrap();
@@ -618,9 +615,9 @@ async fn root_dispatch_accepts_remote_fetches_saved_on_other_piece_holders() -> 
                     .is_some()
             );
             check_chains(&peers, &stores, site, p, 1, None).await?;
-            let key = piece_key(site, p);
-            let store = &stores[rank(&peers, keep.archive_holders(&key)[0])];
-            let pages = store.with_store(|s| s.records(&Part::whole_site(&key)))?;
+            let key = segment_key(site, p);
+            let store = &stores[rank(&peers, keep.archivers(&key)[0])];
+            let pages = store.with_store(|s| s.records(&Segment::from_key(&key)))?;
             assert_eq!(pages[0].record.url, url.as_str());
             assert_eq!(pages[0].record.http_status, Some(200));
             assert_eq!(
@@ -636,15 +633,15 @@ async fn root_dispatch_accepts_remote_fetches_saved_on_other_piece_holders() -> 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn sealed_higher_piece_redirects_without_a_local_root_record() -> Result<()> {
+async fn sealed_higher_segment_redirects_without_a_local_root_record() -> Result<()> {
     let mut net = Network::new(None).unwrap();
-    net.protection.piece_archive_bytes = 1.try_into()?;
+    net.protection.segment_archive_bytes = 1.try_into()?;
     let (peers, site) = separate_archives(&net, &MemoryLookup::new()).await?;
     let stores = peers.iter().map(Peer::attach).collect::<Result<Vec<_>>>()?;
     let fetcher = &peers[0].service;
-    fetcher.raise_piece_count(&site, 2).await?;
-    let source = piece_key(&site, 1);
-    let target = piece_key(&site, 3);
+    fetcher.raise_segment_count(&site, 2).await?;
+    let source = segment_key(&site, 1);
+    let target = segment_key(&site, 3);
     let work = async {
         for p in [1, 3] {
             let capture = delivery::prepare_capture(&stores[0], &address(&site, p), 1);
@@ -657,7 +654,7 @@ async fn sealed_higher_piece_redirects_without_a_local_root_record() -> Result<(
         }
         assert_eq!(fetcher.delivery_count(&site).await?, 2);
         let capture = delivery::prepare_capture(&stores[0], &address(&site, 3), 2);
-        let ranks = fetcher.keep.archive_holders(&target);
+        let ranks = fetcher.keep.archivers(&target);
         assert_eq!(fetcher.deliver_capture(&capture).await?, (ranks[0], 4));
         assert_eq!(fetcher.delivery_count(&site).await?, 4);
         assert!(stores[3].with_store(|s| correct(s, &source, 1, 4, 1)));
@@ -682,39 +679,39 @@ async fn dispatcher_accepts_a_saved_receipt_when_a_split_advances_before_validat
     let site = (0..)
         .map(|i| format!("race{i}.test"))
         .find(|site| {
-            let p1 = keep.archive_holders(&piece_key(site, 1));
-            let p3 = keep.archive_holders(&piece_key(site, 3));
+            let p1 = keep.archivers(&segment_key(site, 1));
+            let p3 = keep.archivers(&segment_key(site, 3));
             p1.iter().any(|id| !p3.contains(id))
                 && peers
                     .iter()
                     .any(|p| !p1.contains(&p.id()) && !p3.contains(&p.id()))
         })
         .unwrap();
-    let root_first = keep.archive_holders(&site)[0];
+    let root_first = keep.archivers(&site)[0];
     let fetcher = &peers[rank(&peers, root_first)].service;
     let dispatcher = &peers[(rank(&peers, root_first) + 1) % peers.len()].service;
-    fetcher.raise_piece_count(&site, 2).await?;
+    fetcher.raise_segment_count(&site, 2).await?;
     let url = address(&site, 3);
-    assert_eq!(piece_of_address(&url, 2), 1);
-    assert_eq!(piece_of_address(&url, 4), 3);
-    let piece_one = fetcher.keep.archive_holders(&piece_key(&site, 1));
-    let piece_three = fetcher.keep.archive_holders(&piece_key(&site, 3));
-    let saved_holder = piece_one
+    assert_eq!(segment_of_address(&url, 2), 1);
+    assert_eq!(segment_of_address(&url, 4), 3);
+    let segment_one = fetcher.keep.archivers(&segment_key(&site, 1));
+    let segment_three = fetcher.keep.archivers(&segment_key(&site, 3));
+    let saved_holder = segment_one
         .iter()
         .copied()
-        .find(|id| !piece_three.contains(id))
+        .find(|id| !segment_three.contains(id))
         .unwrap();
     let non_holder = peers
         .iter()
         .map(Peer::id)
-        .find(|id| !piece_one.contains(id) && !piece_three.contains(id))
+        .find(|id| !segment_one.contains(id) && !segment_three.contains(id))
         .unwrap();
     let work = async {
         let capture = delivery::prepare_capture(&stores[rank(&peers, root_first)], &url, 1);
         let (holder, saved_count) = fetcher.deliver_capture(&capture).await?;
         assert_eq!(saved_count, 2);
-        assert!(piece_one.contains(&holder));
-        fetcher.raise_piece_count(&site, 4).await?;
+        assert!(segment_one.contains(&holder));
+        fetcher.raise_segment_count(&site, 4).await?;
         assert_eq!(dispatcher.delivery_count(&site).await?, 4);
         assert!(
             dispatcher
@@ -748,42 +745,42 @@ async fn dispatcher_accepts_a_saved_receipt_when_a_split_advances_before_validat
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn progress_and_empty_piece_reject_out_of_range_and_invalid_pieces() -> Result<()> {
+async fn progress_and_empty_segment_reject_out_of_range_and_invalid_segments() -> Result<()> {
     let net = Network::new(None).unwrap();
     let peers = network(&net, &MemoryLookup::new()).await?;
     let _stores = peers.iter().map(Peer::attach).collect::<Result<Vec<_>>>()?;
-    peers[0].service.raise_piece_count(SITE, 2).await?;
-    let want = owc_store::SavedWant {
+    peers[0].service.raise_segment_count(SITE, 2).await?;
+    let crawl = owc_store::SavedCrawl {
         name: "bounds".into(),
         pattern: format!("https://{SITE}/*"),
         from: format!("https://{SITE}/"),
         limit: 10,
         began: 0,
     };
-    let holder_100 = peers[0].service.keep.archive_holders(&piece_key(SITE, 100))[0];
+    let holder_100 = peers[0].service.keep.archivers(&segment_key(SITE, 100))[0];
     let peer_100 = &peers[rank(&peers, holder_100)].service;
-    assert!(peer_100.progress(want, None, 100, 1024).await.is_err());
+    assert!(peer_100.progress(crawl, None, 100, 1024).await.is_err());
     for bad in [
-        piece_key(SITE, 100),
+        segment_key(SITE, 100),
         format!("{SITE}/0"),
         format!("{SITE}/abc"),
     ] {
         assert!(matches!(
-            peer_100.empty_piece(&bad).await,
+            peer_100.empty_segment(&bad).await,
             crate::replication::Reply::Refused
         ));
     }
-    let holder_1 = peers[0].service.keep.archive_holders(&piece_key(SITE, 1))[0];
+    let holder_1 = peers[0].service.keep.archivers(&segment_key(SITE, 1))[0];
     let peer_1 = &peers[rank(&peers, holder_1)].service;
     assert!(matches!(
-        peer_1.empty_piece(&piece_key(SITE, 1)).await,
+        peer_1.empty_segment(&segment_key(SITE, 1)).await,
         crate::replication::Reply::Missing
     ));
     Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn live_split_crawl_keeps_every_copy_and_falls_back_per_piece() -> Result<()> {
+async fn live_split_crawl_keeps_every_copy_and_falls_back_per_segment() -> Result<()> {
     live_split_crawl(4).await
 }
 
@@ -792,7 +789,7 @@ async fn live_split_crawl_on_one_peer_keeps_the_site_readable() -> Result<()> {
     live_split_crawl(1).await
 }
 
-async fn live_split_crawl(pieces: u32) -> Result<()> {
+async fn live_split_crawl(segments: u32) -> Result<()> {
     use super::sealed::distributed::{collect, start};
     use owc_control::QueryStatus;
     use owc_query::Value;
@@ -803,16 +800,16 @@ async fn live_split_crawl(pieces: u32) -> Result<()> {
     let first = (4..)
         .find(|&i| {
             (i - 3..=i)
-                .map(|j| piece_of_address(url(j).as_str(), 4))
+                .map(|j| segment_of_address(url(j).as_str(), 4))
                 .collect::<BTreeSet<_>>()
                 .len()
                 == 4
         })
         .unwrap();
     let mut net = Network::new(None).unwrap();
-    net.protection.piece_archive_bytes = 1.try_into()?;
+    net.protection.segment_archive_bytes = 1.try_into()?;
     let lookup = MemoryLookup::new();
-    let peers = if pieces == 1 {
+    let peers = if segments == 1 {
         let peer = Peer::new(&net, &lookup).await;
         peer.service.keep.refresh(offers(&[peer.id()]));
         vec![peer]
@@ -832,7 +829,7 @@ async fn live_split_crawl(pieces: u32) -> Result<()> {
             .enable_crawling(Arc::new(server.fetcher()), Default::default());
     }
     let keep = &peers[0].service.keep;
-    let roots = keep.archive_holders(site);
+    let roots = keep.archivers(site);
     let root = rank(&peers, roots[0]);
     let reader = &peers[root];
     let service = &reader.service;
@@ -846,10 +843,10 @@ async fn live_split_crawl(pieces: u32) -> Result<()> {
         let (tx, _rx) = tokio::sync::mpsc::channel(32);
         assert_eq!(service.register(&request, tx).await?.captured, 4);
         assert_eq!(server.log().await.len(), 4);
-        assert_eq!(service.piece_count(site).await?, 1);
+        assert_eq!(service.segment_count(site).await?, 1);
         let original = stores[root].with_store(|s| {
             s.seal_site(site)?;
-            s.records(&Part::whole_site(site))
+            s.records(&Segment::from_key(site))
         })?;
         assert_eq!(original.len(), 4);
         assert_eq!(
@@ -859,34 +856,34 @@ async fn live_split_crawl(pieces: u32) -> Result<()> {
                 .collect::<BTreeSet<_>>(),
             (first - 3..=first).map(|i| url(i).to_string()).collect()
         );
-        if pieces == 1 {
-            service.split_piece(site).await?;
+        if segments == 1 {
+            service.split_segment(site).await?;
         } else {
             service.archive_sealed(Some(site));
         }
-        for p in 0..pieces {
-            let key = piece_key(site, p);
+        for p in 0..segments {
+            let key = segment_key(site, p);
             let expected = original
                 .iter()
-                .filter(|row| piece_of_address(&row.record.url, pieces) == p)
+                .filter(|row| segment_of_address(&row.record.url, segments) == p)
                 .map(|row| row.capture_id)
                 .collect::<BTreeSet<_>>();
-            let indexes = keep.index_holders(&key);
-            for id in keep.archive_holders(&key).iter().chain(&indexes) {
+            let indexes = keep.indexers(&key);
+            for id in keep.archivers(&key).iter().chain(&indexes) {
                 let i = rank(&peers, *id);
                 let store = &stores[i];
                 while !store.with_store(|s| {
-                    correct(s, &key, p, pieces, expected.len())
+                    correct(s, &key, p, segments, expected.len())
                         && (!indexes.contains(id)
-                            || owc_store::snapshot_part(
+                            || owc_store::snapshot_segment(
                                 peers[i].dir.path(),
-                                Part::whole_site(&key),
+                                Segment::from_key(&key),
                             )
                             .is_ok_and(|(view, _)| view.ready == expected.len() as u64))
                 }) {
                     tokio::time::sleep(Duration::from_millis(50)).await;
                 }
-                let rows = store.with_store(|s| s.records(&Part::whole_site(&key)))?;
+                let rows = store.with_store(|s| s.records(&Segment::from_key(&key)))?;
                 assert_eq!(
                     rows.iter().map(|r| r.capture_id).collect::<BTreeSet<_>>(),
                     expected
@@ -897,17 +894,17 @@ async fn live_split_crawl(pieces: u32) -> Result<()> {
             assert_eq!(
                 peers[rank(&peers, id)]
                     .service
-                    .receive_pieces(id, site, crate::replication::pieces::Action::Read)
+                    .receive_segments(id, site, crate::replication::segments::Action::Read)
                     .await?
                     .count,
-                pieces
+                segments
             );
         }
-        let status = service.want_status("status.test/chain").await?;
+        let status = service.crawl_status("status.test/chain").await?;
         assert!(!status.partial, "{}", status.text);
         assert_eq!((status.captures, status.ready_captures), (4, 4));
-        if pieces == 4 {
-            assert!(status.text.contains("4 pieces"), "{}", status.text);
+        if segments == 4 {
+            assert!(status.text.contains("4 segments"), "{}", status.text);
         }
         for peer in &peers {
             let report = peer.doctor().await?;
@@ -923,8 +920,8 @@ async fn live_split_crawl(pieces: u32) -> Result<()> {
             ]]
         );
         let sql = "SELECT count(*), count(DISTINCT capture_id), count(DISTINCT url) FROM captures WHERE site = 'status.test'";
-        let key = piece_key(site, pieces - 1);
-        let indexes = keep.index_holders(&key);
+        let key = segment_key(site, segments - 1);
+        let indexes = keep.indexers(&key);
         for (i, id) in indexes.iter().take(2).enumerate() {
             if i == 1 {
                 peers[rank(&peers, indexes[0])].router.shutdown().await?;

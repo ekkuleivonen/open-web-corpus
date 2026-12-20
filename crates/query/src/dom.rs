@@ -26,7 +26,7 @@ use futures::stream::BoxStream;
 use owc_store::{ReaderGuard, RowsFile, RowsTable, read_rows_batches};
 use tokio::sync::mpsc::Sender;
 
-const MAX_OPEN_SEGMENTS: usize = 4;
+const MAX_OPEN_CHUNKS: usize = 4;
 const BATCHES_WAITING: usize = 2;
 const TEXT_BYTES: usize = 4 << 20;
 const MARK_EVERY: usize = 32;
@@ -188,7 +188,7 @@ struct DomExec {
 
 impl DisplayAs for DomExec {
     fn fmt_as(&self, _format: DisplayFormatType, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "DomExec: segments={}", self.scan.files.len())
+        write!(f, "DomExec: chunks={}", self.scan.files.len())
     }
 }
 
@@ -235,8 +235,8 @@ impl ExecutionPlan for DomExec {
         let batch_size = context.session_config().batch_size().max(1);
         let scan = Arc::clone(&self.scan);
         let batches = futures::stream::iter(scan.files.clone())
-            .map(move |file| segment(Arc::clone(&scan), file, batch_size))
-            .flatten_unordered(MAX_OPEN_SEGMENTS);
+            .map(move |file| chunk(Arc::clone(&scan), file, batch_size))
+            .flatten_unordered(MAX_OPEN_CHUNKS);
         Ok(Box::pin(RecordBatchStreamAdapter::new(
             Arc::clone(&self.scan.output),
             batches,
@@ -244,7 +244,7 @@ impl ExecutionPlan for DomExec {
     }
 }
 
-fn segment(
+fn chunk(
     scan: Arc<Scan>,
     file: RowsFile,
     batch_size: usize,

@@ -28,7 +28,7 @@ pub(super) const TRANSFER: Duration = Duration::from_secs(3600);
 
 #[derive(Serialize, Deserialize)]
 pub(super) enum FrontierRequest {
-    Want(super::dispatcher::Want),
+    Crawl(super::dispatcher::Crawl),
     Borrow(Box<owc_crawl::work::Job>, i64, bool),
     ArchiveOffer(String),
     IndexOffer(String),
@@ -38,20 +38,20 @@ pub(super) enum FrontierRequest {
 pub(super) enum Session {
     #[serde(skip)]
     Feed,
-    Follow(String, super::Hash, Option<owc_store::ArchiveFile>, u32),
+    Follow(String, super::Hash, Option<owc_store::ArchiveChunk>, u32),
     Split(super::keep::Delivery),
     Requests,
-    Progress(owc_store::SavedWant, Option<i64>, u32),
+    Progress(owc_store::SavedCrawl, Option<i64>, u32),
     Sql(super::sql::Job),
 }
 
 #[derive(Serialize, Deserialize)]
 pub(super) enum Request {
-    Pieces(String, super::pieces::Action),
+    Segments(String, super::segments::Action),
     Dispatch(Box<super::dispatch::Message>),
     Frontier(Box<FrontierRequest>),
     CanAnswer(Vec<String>),
-    EmptyPiece(String),
+    EmptySegment(String),
     AdmitGossip,
     ConfirmGossip([u8; 16], [u8; 32]),
     BoardDigest,
@@ -63,7 +63,7 @@ pub(super) enum Request {
 
 #[derive(Serialize, Deserialize)]
 pub(super) enum Reply {
-    Pieces(super::pieces::PieceRecord),
+    Segments(super::segments::SegmentRecord),
     DispatchHead(EndpointId, u64, super::Hash),
     Saved,
     Available(Vec<String>),
@@ -109,7 +109,7 @@ pub(super) fn blocking<T: Send + 'static>(
 #[derive(Clone, Copy, Ord, PartialOrd, Eq, PartialEq)]
 pub(super) enum Place {
     Opening,
-    Want,
+    Crawl,
     Link,
     Borrow,
     Offer,
@@ -248,10 +248,10 @@ async fn start(
 
 impl Request {
     fn reply_timeout(&self) -> Duration {
-        use super::pieces::Action;
+        use super::segments::Action;
         match self {
-            Self::Pieces(_, Action::Raise(_) | Action::Handover(_)) => HANDSHAKE * 6,
-            Self::Pieces(_, Action::Copy(_)) => HANDSHAKE * 3,
+            Self::Segments(_, Action::Raise(_) | Action::Handover(_)) => HANDSHAKE * 6,
+            Self::Segments(_, Action::Copy(_)) => HANDSHAKE * 3,
             _ => HANDSHAKE,
         }
     }
@@ -259,11 +259,11 @@ impl Request {
     fn work(&self) -> bool {
         matches!(
             self,
-            Self::Pieces(..)
+            Self::Segments(..)
                 | Self::Frontier(_)
                 | Self::Dispatch(_)
                 | Self::CanAnswer(_)
-                | Self::EmptyPiece(_)
+                | Self::EmptySegment(_)
         )
     }
 
@@ -375,9 +375,9 @@ impl Replication {
             || matches!(
                 request,
                 Request::Dispatch(_)
-                    | Request::Pieces(..)
+                    | Request::Segments(..)
                     | Request::CanAnswer(_)
-                    | Request::EmptyPiece(_)
+                    | Request::EmptySegment(_)
                     | Request::AdmitGossip
                     | Request::ConfirmGossip(..)
                     | Request::BoardDigest
@@ -478,15 +478,15 @@ impl Replication {
         request: FrontierRequest,
     ) -> Result<(ConnectionRef, RecvStream)> {
         let (conn, mut tx, mut rx) = self.frontier_stream(peer).await?;
-        let want = matches!(request, FrontierRequest::Want(_));
+        let crawl = matches!(request, FrontierRequest::Crawl(_));
         timeout(HANDSHAKE, async {
             self.requests
                 .send_request(&mut tx, &Request::Frontier(Box::new(request)))
                 .await?;
-            if want {
+            if crawl {
                 let mut ready = [0];
                 rx.read_exact(&mut ready).await?;
-                ensure!(ready == [1], "dispatcher refused want");
+                ensure!(ready == [1], "dispatcher refused crawl");
             }
             Ok::<_, anyhow::Error>(())
         })
@@ -553,7 +553,7 @@ impl Replication {
         timeout(HANDSHAKE, send(&mut tx, &Reply::Ready)).await??;
         drop(tx);
         let mut active = FuturesUnordered::new();
-        let mut wants = FuturesUnordered::new();
+        let mut crawls = FuturesUnordered::new();
         let mut loans = FuturesUnordered::new();
         let mut following = FuturesUnordered::new();
         loop {
@@ -566,8 +566,8 @@ impl Replication {
                     Some((FrontierRequest::ArchiveOffer(site), tx)) if following.len() < routes::MAX_ROOTS => {
                         following.push(self.offer(conn.clone(), tx, site, false));
                     }
-                    Some((FrontierRequest::Want(want), tx)) if wants.len() < routes::CONTACTS => {
-                        wants.push(self.serve_want(tx, want));
+                    Some((FrontierRequest::Crawl(crawl), tx)) if crawls.len() < routes::CONTACTS => {
+                        crawls.push(self.serve_crawl(tx, crawl));
                     }
                     Some((FrontierRequest::Borrow(job,lent,keep), tx)) if loans.len() < routes::CONTACTS => {
                         loans.push(self.borrow(conn.clone(), tx, *job,lent,Instant::now(),keep));
@@ -575,7 +575,7 @@ impl Replication {
                     Some((_,mut tx)) => { let _ = tx.reset(1u8.into()); }
                     None => (),
                 },
-                Some(_) = wants.next() => (),
+                Some(_) = crawls.next() => (),
                 Some(_) = loans.next() => (),
                 Some(_) = following.next() => (),
                 incoming = conn.accept_bi(), if active.len() <= routes::CONTACTS => {
@@ -587,11 +587,11 @@ impl Replication {
                     };
                     active.push(self.serve_request(&conn, tx, rx, slot));
                 }
-                _ = tokio::time::sleep(HANDSHAKE * 2), if active.is_empty() && wants.is_empty() && loans.is_empty() && following.is_empty() => return Ok(()),
+                _ = tokio::time::sleep(HANDSHAKE * 2), if active.is_empty() && crawls.is_empty() && loans.is_empty() && following.is_empty() => return Ok(()),
             }
         }
         drop(active);
-        drop(wants);
+        drop(crawls);
         drop(loans);
         drop(session);
         while following.next().await.is_some() {}
@@ -675,16 +675,17 @@ impl Replication {
 
     async fn reply(&self, peer: EndpointId, request: Request) -> Result<Reply> {
         Ok(match request {
-            Request::Pieces(key, action) => match self.receive_pieces(peer, &key, action).await {
-                Ok(record) => Reply::Pieces(record),
-                Err(error) if error.is::<super::pieces::HandoverRefused>() => Reply::Refused,
+            Request::Segments(key, action) => match self.receive_segments(peer, &key, action).await
+            {
+                Ok(record) => Reply::Segments(record),
+                Err(error) if error.is::<super::segments::HandoverRefused>() => Reply::Refused,
                 Err(error) => return Err(error),
             },
             Request::Dispatch(msg) => self.receive_dispatch(*msg).await?,
             Request::Frontier(_) => Reply::Refused,
             Request::BoardDigest => self.board_digest(peer)?,
             Request::CanAnswer(sites) => self.can_answer(sites),
-            Request::EmptyPiece(key) => self.empty_piece(&key).await,
+            Request::EmptySegment(key) => self.empty_segment(&key).await,
             Request::PeerReports(entries) => self.report_reply(peer, entries)?,
             Request::CheckFleetUpdates(entries) => {
                 ensure!(self.neighbours.lock().unwrap().direct(&peer));
@@ -755,7 +756,9 @@ impl Replication {
                 self.serve_follow(conn, tx, site, known, prefix, count)
                     .await
             }
-            Session::Progress(want, end, piece) => self.serve_progress(tx, want, end, piece).await,
+            Session::Progress(crawl, end, segment) => {
+                self.serve_progress(tx, crawl, end, segment).await
+            }
             Session::Requests => self.serve_requests(conn, tx).await,
             Session::Sql(job) => self.serve_sql(conn, tx, job, size).await,
         }

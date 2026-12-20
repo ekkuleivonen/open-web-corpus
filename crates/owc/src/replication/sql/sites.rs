@@ -1,6 +1,6 @@
 use super::*;
 use crate::replication::{Request, protocol::blocking, reports};
-use owc_store::{Part, PartFiles, ReadView, ReaderGuard};
+use owc_store::{ReadView, ReaderGuard, Segment, SegmentFiles};
 
 #[derive(Debug, Default, Serialize, Deserialize, Clone)]
 pub(in crate::replication) struct Progress {
@@ -27,19 +27,19 @@ impl Progress {
 }
 
 impl Replication {
-    pub(in crate::replication) async fn empty_piece(&self, key: &str) -> Reply {
-        let Some((root, piece)) = owc_ranking::split_piece_key(key) else {
+    pub(in crate::replication) async fn empty_segment(&self, key: &str) -> Reply {
+        let Some((root, segment)) = owc_ranking::split_segment_key(key) else {
             return Reply::Refused;
         };
-        if piece > 0
+        if segment > 0
             && !self
-                .piece_count(root)
+                .segment_count(root)
                 .await
-                .is_ok_and(|count| piece < count)
+                .is_ok_and(|count| segment < count)
         {
             return Reply::Refused;
         }
-        if self.keep.archive_holders(key).contains(&self.endpoint.id())
+        if self.keep.archivers(key).contains(&self.endpoint.id())
             && self
                 .archive_writer()
                 .is_ok_and(|writer| !writer.with_store(|s| s.has_site(key)))
@@ -51,13 +51,16 @@ impl Replication {
     }
 
     async fn confirmed_empty(&self, key: &str) -> bool {
-        let holders = self.keep.archive_holders(key);
+        let holders = self.keep.archivers(key);
         for &id in &holders {
             let reply = if id == self.endpoint.id() {
-                Ok(self.empty_piece(key).await)
+                Ok(self.empty_segment(key).await)
             } else {
-                self.ask(self.address(id).await, Request::EmptyPiece(key.to_owned()))
-                    .await
+                self.ask(
+                    self.address(id).await,
+                    Request::EmptySegment(key.to_owned()),
+                )
+                .await
             };
             if !matches!(reply, Ok(Reply::Missing)) {
                 return false;
@@ -75,7 +78,7 @@ impl Replication {
         }
         let own = self.endpoint.id();
         sites.retain(|site| {
-            self.keep.index_holders(site).contains(&own) && writer.with_store(|s| s.indexed(site))
+            self.keep.indexers(site).contains(&own) && writer.with_store(|s| s.indexed(site))
         });
         Reply::Available(sites)
     }
@@ -85,7 +88,7 @@ impl Replication {
         work: Work,
         guard: &Arc<ReaderGuard>,
         deadline: Instant,
-    ) -> Result<(Vec<PartFiles>, Progress)> {
+    ) -> Result<(Vec<SegmentFiles>, Progress)> {
         match work {
             Work::Sites { sites } => {
                 ensure!(!sites.is_empty(), "empty SQL assignment");
@@ -93,15 +96,15 @@ impl Replication {
                 ensure!(
                     sites
                         .iter()
-                        .all(|site| self.keep.index_holders(site).contains(&own)),
+                        .all(|site| self.keep.indexers(site).contains(&own)),
                     "not a holder"
                 );
                 let expected = sites.len();
-                let (parts, progress) = self
+                let (segments, progress) = self
                     .read_sites(Some(sites), |_| true, guard, deadline)
                     .await?;
-                ensure!(parts.len() == expected, "missing site files");
-                Ok((parts, progress))
+                ensure!(segments.len() == expected, "missing site files");
+                Ok((segments, progress))
             }
             Work::All { peers } => {
                 let own = self.endpoint.id();
@@ -144,32 +147,32 @@ impl Replication {
         include: impl Fn(&str) -> bool + Send + 'static,
         guard: &Arc<ReaderGuard>,
         deadline: Instant,
-    ) -> Result<(Vec<PartFiles>, Progress)> {
+    ) -> Result<(Vec<SegmentFiles>, Progress)> {
         let guard = guard.clone();
         let dir = self.dir.clone();
         let writer = self.archive_writer()?;
         blocking(move || {
             let sites = sites.unwrap_or_else(|| {
                 writer
-                    .with_store(|s| s.parts())
+                    .with_store(|s| s.segments())
                     .into_iter()
-                    .filter(|part| *part == Part::whole_site(&part.site))
-                    .map(|part| part.site)
+                    .filter(|segment| *segment == Segment::from_key(&segment.site))
+                    .map(|segment| segment.site)
                     .filter(|site| include(site))
                     .collect()
             });
             let mut progress = Progress::default();
-            let mut parts = Vec::new();
+            let mut segments = Vec::new();
             for site in sites {
                 if !writer.with_store(|s| s.indexed(&site)) {
                     continue;
                 }
-                let (view, read) = ReadView::open(&dir, Part::whole_site(&site), Some(&guard))?;
+                let (view, read) = ReadView::open(&dir, Segment::from_key(&site), Some(&guard))?;
                 progress.ready += view.ready;
                 progress.archived += view.committed;
-                parts.push(read.ready_files(&guard, deadline.into_std())?);
+                segments.push(read.ready_files(&guard, deadline.into_std())?);
             }
-            Ok((parts, progress))
+            Ok((segments, progress))
         })
         .await?
     }
@@ -242,16 +245,16 @@ impl Replication {
             holders,
         };
         let guard = readers.enter();
-        let mut parts = Vec::new();
+        let mut segments = Vec::new();
         if let Some(local) = assigned.remove(&own) {
             let named = matches!(local, Work::Sites { .. });
             let inputs = self.site_inputs(local, &guard, deadline).await;
             let (files, progress) = if named { inputs.context(own)? } else { inputs? };
             progress.add_to(&mut status)?;
-            parts = files;
+            segments = files;
         }
         if assigned.is_empty() {
-            let answer = owc_query::ask_snapshot(parts, sql, limits, deadline, guard)
+            let answer = owc_query::ask_snapshot(segments, sql, limits, deadline, guard)
                 .await
                 .map_err(anyhow::Error::msg)?;
             return Ok((answer, vec![], status));
@@ -268,7 +271,7 @@ impl Replication {
         self.execute_tasks(
             Tasks {
                 plan,
-                parts,
+                segments,
                 guard,
                 work,
                 status,
@@ -305,7 +308,7 @@ impl Replication {
         report: &mut Report,
     ) -> Result<(BTreeMap<EndpointId, Work>, Vec<String>)> {
         let mut counts = futures::stream::iter(sites)
-            .map(|site| async move { self.piece_count(&site).await.map(|count| (site, count)) })
+            .map(|site| async move { self.segment_count(&site).await.map(|count| (site, count)) })
             .buffer_unordered(CONTACTS);
         let mut remaining = BTreeMap::new();
         let mut split = BTreeSet::new();
@@ -316,10 +319,10 @@ impl Replication {
                 split.insert(site.clone());
             }
             for p in 0..count {
-                let key = owc_ranking::piece_key(&site, p);
+                let key = owc_ranking::segment_key(&site, p);
                 bytes += key.len() + 3;
                 ensure!(bytes <= MAX_METADATA, "SQL request limit exceeded");
-                remaining.insert(key.clone(), self.keep.index_holders(&key).into_iter());
+                remaining.insert(key.clone(), self.keep.indexers(&key).into_iter());
             }
         }
         let mut assigned = BTreeMap::<_, BTreeSet<_>>::new();

@@ -3,13 +3,13 @@ use std::io::Read;
 
 const SITE: &str = "example.com";
 
-fn append(store: &CrawlStore, n: i64) -> Result<owc_store::ArchiveFile> {
+fn append(store: &CrawlStore, n: i64) -> Result<owc_store::ArchiveChunk> {
     let page = prepare_capture(store, &format!("https://example.com/{n}"), n);
     store.with_store(|s| s.archive_group(&[page]))?;
-    Ok(store.with_store(|s| s.open_archive(SITE)).unwrap())
+    Ok(store.with_store(|s| s.open_chunk(SITE)).unwrap())
 }
 
-async fn confirm(from: &Peer, to: &Peer, file: owc_store::ArchiveFile) -> Result<()> {
+async fn confirm(from: &Peer, to: &Peer, file: owc_store::ArchiveChunk) -> Result<()> {
     let board = offers(&[from.id(), to.id()]);
     from.service.keep.refresh(board.clone());
     to.service.keep.refresh(board);
@@ -65,7 +65,7 @@ async fn two_first_holders_keep_both_ends_and_count_each_capture_once() -> Resul
     a.service.follow(SITE, b.id(), false).await?;
     b.service.follow(SITE, a.id(), false).await?;
     for (p, store) in [(&a, &first), (&b, &second)] {
-        assert_eq!(store.with_store(|s| s.sealed_archives(SITE))?.len(), 2);
+        assert_eq!(store.with_store(|s| s.sealed_chunks(SITE))?.len(), 2);
         counted(p, store, 3).await?;
     }
     Ok(())
@@ -117,7 +117,7 @@ async fn returning_writer(recovered: bool) -> Result<()> {
         },
     )?;
     if recovered {
-        assert_eq!(source.with_store(|s| s.sealed_archives(SITE))?, [nine]);
+        assert_eq!(source.with_store(|s| s.sealed_chunks(SITE))?, [nine]);
     } else {
         assert_eq!(append(&source, 10)?.id, eight.id);
     }
@@ -128,14 +128,11 @@ async fn returning_writer(recovered: bool) -> Result<()> {
         offer_open(&a, &b).await?;
         tokio::select! {
             _=a.service.keep.dial_feeds(&a.service)=>unreachable!(),
-            result=wait_for(&source,|s|s.sealed_archives(SITE).unwrap()==[eight,next])=>result?,
+            result=wait_for(&source,|s|s.sealed_chunks(SITE).unwrap()==[eight,next])=>result?,
         }
     }
-    assert_eq!(
-        source.with_store(|s| s.sealed_archives(SITE))?,
-        [eight, next]
-    );
-    let rows = source.with_store(|s| s.captures(&Part::whole_site(SITE)))?;
+    assert_eq!(source.with_store(|s| s.sealed_chunks(SITE))?, [eight, next]);
+    let rows = source.with_store(|s| s.captures(&Segment::from_key(SITE)))?;
     assert_eq!(
         rows.iter()
             .map(|row| row.record.observed_at)
@@ -195,14 +192,14 @@ async fn ahead(n: i64) -> Result<()> {
     b.service.compare_board(c.id()).await?;
     b.service.seal_followed_due().await?;
     assert_eq!(
-        short.with_store(|s| s.sealed_archives(SITE))?,
+        short.with_store(|s| s.sealed_chunks(SITE))?,
         prefix.into_iter().collect::<Vec<_>>()
     );
     let page = prepare_capture(&short, TERMS, 10);
     let check = async {
         b.service.deliver_capture(&page).await?;
         wait_for(&long, |s| s.verify().unwrap() == 10).await?;
-        let files = long.with_store(|s| s.sealed_archives(SITE))?;
+        let files = long.with_store(|s| s.sealed_chunks(SITE))?;
         assert_eq!(files.iter().find(|f| f.id == file.id).copied(), prefix);
         let extra = files.iter().find(|f| f.id != file.id).unwrap();
         let tail = &bytes[prefix.map_or(0, |f| f.end as usize)..];
@@ -250,17 +247,17 @@ async fn a_holder_returns_to_the_same_dispatcher_before_file_age() -> Result<()>
     let append = |store: &CrawlStore, n| {
         let page = prepare_capture(store, TERMS, n);
         store.with_store(|s| s.archive_group(&[page]))?;
-        Ok::<_, std::io::Error>(store.with_store(|s| s.open_archive(SITE)).unwrap())
+        Ok::<_, std::io::Error>(store.with_store(|s| s.open_chunk(SITE)).unwrap())
     };
     let check = async {
         let x = append(&first, 1)?;
         offer_open(&a, &c).await?;
-        wait_for(&copy, |s| s.open_archive(SITE) == Some(x)).await?;
+        wait_for(&copy, |s| s.open_chunk(SITE) == Some(x)).await?;
         keep.refresh(offers(&right));
         let y = append(&second, 2)?;
         offer_open(&b, &c).await?;
-        wait_for(&copy, |s| s.open_archive(SITE) == Some(y)).await?;
-        let aside = copy.with_store(|s| s.sealed_archives(SITE))?;
+        wait_for(&copy, |s| s.open_chunk(SITE) == Some(y)).await?;
+        let aside = copy.with_store(|s| s.sealed_chunks(SITE))?;
         assert_eq!(aside.len(), 1);
         assert_eq!(aside[0].hash, x.hash);
         assert_ne!(aside[0].id, x.id);
@@ -268,10 +265,10 @@ async fn a_holder_returns_to_the_same_dispatcher_before_file_age() -> Result<()>
         keep.refresh(offers(&left));
         offer_open(&a, &c).await?;
         wait_for(&copy, |s| s.verify().unwrap() == 3).await?;
-        assert_eq!(copy.with_store(|s| s.open_archive(SITE)), Some(longer));
+        assert_eq!(copy.with_store(|s| s.open_chunk(SITE)), Some(longer));
         let next = append(&first, 4)?;
         offer_open(&a, &c).await?;
-        wait_for(&copy, |s| s.open_archive(SITE) == Some(next)).await?;
+        wait_for(&copy, |s| s.open_chunk(SITE) == Some(next)).await?;
         assert_eq!(copy.with_store(|s| s.verify())?, 4);
         Ok(())
     };
@@ -295,7 +292,7 @@ async fn a_returning_followers_sealed_prefix_is_not_a_takeover() -> Result<()> {
     a.service.follow(SITE, c.id(), false).await?;
     b.service.follow(SITE, c.id(), false).await?;
     for store in [&source, &middle, &last] {
-        let files = store.with_store(|s| s.sealed_archives(SITE))?;
+        let files = store.with_store(|s| s.sealed_chunks(SITE))?;
         assert!(files.iter().any(|f| f.hash == full.hash));
         assert_eq!(store.with_store(|s| s.verify())?, 2);
     }
@@ -340,7 +337,7 @@ async fn takeover_reaches_the_next_holder_after_catching_up_or_shortening() -> R
             peer.service.keep.refresh(offers(&[c.id(), d.id()]));
         }
         d.service.follow(SITE, c.id(), false).await?;
-        let files = last.with_store(|s| s.sealed_archives(SITE))?;
+        let files = last.with_store(|s| s.sealed_chunks(SITE))?;
         assert!(files.contains(&eight));
         assert_eq!(files.len(), 2);
         let extra = files.iter().find(|f| f.id != eight.id).unwrap();
@@ -387,7 +384,7 @@ async fn empty_takeover_discards_only_the_returning_writers_file() -> Result<()>
             },
         )?;
         assert_eq!(
-            source.with_store(|s| s.open_archive(SITE)),
+            source.with_store(|s| s.open_chunk(SITE)),
             (!recovered).then_some(old)
         );
         let check = async {
@@ -408,10 +405,10 @@ async fn empty_takeover_discards_only_the_returning_writers_file() -> Result<()>
             Ok::<_, anyhow::Error>(())
         };
         tokio::select! { _=b.service.keep.dial_feeds(&b.service)=>unreachable!(), result=check=>result? }
-        assert_eq!(source.with_store(|s| s.open_archive(SITE)), Some(new));
-        assert!(source.with_store(|s| s.sealed_archives(SITE))?.is_empty());
+        assert_eq!(source.with_store(|s| s.open_chunk(SITE)), Some(new));
+        assert!(source.with_store(|s| s.sealed_chunks(SITE))?.is_empty());
         assert_eq!(source.with_store(|s| s.verify())?, 1);
-        let files = follower.with_store(|s| s.sealed_archives(SITE))?;
+        let files = follower.with_store(|s| s.sealed_chunks(SITE))?;
         assert_eq!(files.len(), 1);
         assert_ne!(files[0].id, old.id);
         assert_eq!(files[0].hash, old.hash);
@@ -465,9 +462,9 @@ async fn last_holder(expired: bool) -> Result<()> {
         *b.service.neighbours.lock().unwrap() = Default::default();
         b.service.keep.refresh(offers(&[b.id()]));
         assert!(b.service.network_view().last_board_match.is_some());
-        assert_eq!(b.service.keep.archive_holders(SITE), [b.id()]);
+        assert_eq!(b.service.keep.archivers(SITE), [b.id()]);
     } else {
-        assert_eq!(b.service.keep.archive_holders(SITE), board);
+        assert_eq!(b.service.keep.archivers(SITE), board);
     }
     drop(source);
     a.router.shutdown().await?;
@@ -477,11 +474,11 @@ async fn last_holder(expired: bool) -> Result<()> {
     let a = with_board(a, &board, &net, &lookup).await?;
     let source = a.attach()?;
     b.service.keep.refresh(offers(&board));
-    assert_eq!(source.with_store(|s| s.open_archive(SITE)), Some(nine));
+    assert_eq!(source.with_store(|s| s.open_chunk(SITE)), Some(nine));
     assert!(source.with_store(|s| s.confirmed_past(five, &[b.id()]))?);
     assert!(!source.with_store(|s| s.confirmed_past(eight, &[b.id()]))?);
     a.service.follow(SITE, b.id(), false).await?;
-    assert_eq!(source.with_store(|s| s.sealed_archives(SITE))?, [eight]);
+    assert_eq!(source.with_store(|s| s.sealed_chunks(SITE))?, [eight]);
     assert_eq!(source.with_store(|s| s.verify())?, 8);
     Ok(())
 }
@@ -498,7 +495,7 @@ async fn a_displaced_follower_seals_without_taking_over() -> Result<()> {
     copy_open(&source, &copy)?;
     c.service.keep.refresh(offers(&[a.id(), b.id()]));
     c.service.seal_followed_due().await?;
-    assert_eq!(copy.with_store(|s| s.sealed_archives(SITE))?, [file]);
+    assert_eq!(copy.with_store(|s| s.sealed_chunks(SITE))?, [file]);
     assert!(!copy.with_store(|s| s.took_over(file))?);
     Ok(())
 }
@@ -534,7 +531,7 @@ async fn returning_follower(state: Return) -> Result<()> {
     for p in [&a, &b, &c] {
         p.service.keep.refresh(offers(&board));
     }
-    let (b, c) = if a.service.keep.archive_holders(SITE)[1] == b.id() {
+    let (b, c) = if a.service.keep.archivers(SITE)[1] == b.id() {
         (b, c)
     } else {
         (c, b)
@@ -572,7 +569,7 @@ async fn returning_follower(state: Return) -> Result<()> {
     );
     if matches!(state, Return::Starting) {
         c.service.post_for_test();
-        assert_eq!(c.service.keep.archive_holders(SITE), [c.id()]);
+        assert_eq!(c.service.keep.archivers(SITE), [c.id()]);
     }
     if matches!(state, Return::CatchingUp) {
         connect(&c.service, a.id());
@@ -582,14 +579,14 @@ async fn returning_follower(state: Return) -> Result<()> {
     if matches!(state, Return::Partitioned) {
         assert!(last.with_store(|s| s.took_over(prefix))?);
     } else {
-        assert_eq!(last.with_store(|s| s.open_archive(SITE)), Some(prefix));
-        assert!(last.with_store(|s| s.sealed_archives(SITE))?.is_empty());
+        assert_eq!(last.with_store(|s| s.open_chunk(SITE)), Some(prefix));
+        assert!(last.with_store(|s| s.sealed_chunks(SITE))?.is_empty());
     }
     c.service.keep.refresh(offers(&board));
     lookup.add_endpoint_info(c.service.endpoint.addr());
     let (a, source) = if matches!(state, Return::Partitioned) {
         assert!(!a.service.follow(SITE, c.id(), false).await?);
-        assert_eq!(source.with_store(|s| s.sealed_archives(SITE))?, [full]);
+        assert_eq!(source.with_store(|s| s.sealed_chunks(SITE))?, [full]);
         drop(source);
         let a = with_board(a, &board, &net, &lookup).await?;
         let source = a.attach()?;
@@ -602,7 +599,7 @@ async fn returning_follower(state: Return) -> Result<()> {
     }
     if matches!(state, Return::Partitioned) {
         assert!(!a.service.follow(SITE, c.id(), false).await?);
-        assert_eq!(source.with_store(|s| s.sealed_archives(SITE))?, [full]);
+        assert_eq!(source.with_store(|s| s.sealed_chunks(SITE))?, [full]);
         c.service.follow(SITE, a.id(), false).await?;
     } else {
         connect(&a.service, c.id());
@@ -612,15 +609,15 @@ async fn returning_follower(state: Return) -> Result<()> {
         c.service.compare_board(a.id()).await?;
         c.service.keep.refresh(offers(&board));
         c.service.seal_followed_due().await?;
-        assert_eq!(last.with_store(|s| s.sealed_archives(SITE))?, [full]);
+        assert_eq!(last.with_store(|s| s.sealed_chunks(SITE))?, [full]);
     }
-    assert_eq!(source.with_store(|s| s.sealed_archives(SITE))?, [full]);
+    assert_eq!(source.with_store(|s| s.sealed_chunks(SITE))?, [full]);
     c.service.follow(SITE, b.id(), false).await?;
     for store in [&source, &middle] {
-        assert_eq!(store.with_store(|s| s.sealed_archives(SITE))?, [full]);
+        assert_eq!(store.with_store(|s| s.sealed_chunks(SITE))?, [full]);
     }
     assert!(
-        last.with_store(|s| s.sealed_archives(SITE))?
+        last.with_store(|s| s.sealed_chunks(SITE))?
             .iter()
             .any(|f| f.hash == full.hash)
     );
@@ -660,10 +657,10 @@ async fn rejoin_between_two_holders_keeps_the_last_readable() -> Result<()> {
         drop(receipts.wait_for(|r| r.get(&b.id()) == Some(&open)).await?);
         source.with_store(|s| s.seal_site(SITE))?;
         a.service.archive_sealed(Some(SITE));
-        wait_for(&middle, |s| s.open_archive(SITE).is_none()).await?;
+        wait_for(&middle, |s| s.open_chunk(SITE).is_none()).await?;
         c.service.keep.reconnected();
         wait_for(&middle, |s| {
-            let files = s.sealed_archives(SITE).unwrap();
+            let files = s.sealed_chunks(SITE).unwrap();
             files.contains(&left) && files.contains(&right) && files.contains(&open)
         })
         .await?;
@@ -685,14 +682,14 @@ async fn repair_starts_at_the_top_and_only_falls_back_on_failure() -> Result<()>
     b.service.note_other_version(&a.service);
     for _ in 0..2 {
         b.service.keep.repair(&b.service, SITE).await;
-        let files = middle.with_store(|s| s.sealed_archives(SITE))?;
+        let files = middle.with_store(|s| s.sealed_chunks(SITE))?;
         assert!(files.contains(&first) && !files.contains(&second));
     }
     a.router.shutdown().await?;
     b.service.keep.repair(&b.service, SITE).await;
     assert!(
         middle
-            .with_store(|s| s.sealed_archives(SITE))?
+            .with_store(|s| s.sealed_chunks(SITE))?
             .contains(&second)
     );
     Ok(())
@@ -711,11 +708,10 @@ async fn rejoin_with_an_open_prefix_and_a_missing_sealed_file() -> Result<()> {
     let current = append(&source, 3)?;
     let check = async {
         wait_for(&middle, |s| s.verify().unwrap() == 3).await?;
-        let files = middle.with_store(|s| s.sealed_archives(SITE))?;
+        let files = middle.with_store(|s| s.sealed_chunks(SITE))?;
         assert!(files.contains(&right));
         assert!(
-            files.contains(&current)
-                || middle.with_store(|s| s.open_archive(SITE)) == Some(current)
+            files.contains(&current) || middle.with_store(|s| s.open_chunk(SITE)) == Some(current)
         );
         Ok(())
     };

@@ -9,7 +9,7 @@ use std::sync::atomic::AtomicBool;
 use owc_parse::{Format, ParseLimits, parse};
 use owc_query::{QueryLimits, Value, ask};
 use owc_store::{
-    CaptureRecord, Part, Readers, RowsBuilder, RowsFile, RowsPolicy, RowsTable, Store,
+    CaptureRecord, Readers, RowsBuilder, RowsFile, RowsPolicy, RowsTable, Segment, Store,
     build_missing_rows,
 };
 use url::Url;
@@ -23,13 +23,13 @@ use query_cases::{FETCHES, QUESTIONS, UNSEALED, record};
 fn store_with_one_open_capture(dir: &Path) {
     fixture::keys(dir);
     let mut store = Store::open(dir).unwrap();
-    let mut parts = Vec::new();
+    let mut segments = Vec::new();
     for fetch in FETCHES {
-        parts.push(record(&mut store, fetch));
+        segments.push(record(&mut store, fetch));
     }
-    parts.dedup();
-    for part in &parts {
-        store.finish_index(part).unwrap();
+    segments.dedup();
+    for segment in &segments {
+        store.finish_index(segment).unwrap();
     }
     let program = parse_program::parse_program(ParseLimits::default());
     build_missing_rows(dir, &program, &AtomicBool::new(false)).unwrap();
@@ -161,11 +161,11 @@ async fn link_targets_can_be_grouped_by_site_without_exposing_the_suffix_helper(
 }
 
 #[tokio::test]
-async fn a_segment_in_another_sites_part_is_refused() {
+async fn a_chunk_in_another_sites_segment_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     store_with_one_open_capture(dir.path());
-    let parts = dir.path().join("parts");
-    let segment = fs::read_dir(parts.join("-example.org/-"))
+    let segments = dir.path().join("parts");
+    let chunk = fs::read_dir(segments.join("-example.org/-"))
         .unwrap()
         .map(|entry| entry.unwrap().path())
         .find(|path| {
@@ -174,10 +174,10 @@ async fn a_segment_in_another_sites_part_is_refused() {
         })
         .unwrap();
     fs::rename(
-        &segment,
-        parts
+        &chunk,
+        segments
             .join("-example.com/-")
-            .join(segment.file_name().unwrap()),
+            .join(chunk.file_name().unwrap()),
     )
     .unwrap();
     let answer = whole(dir.path(), "SELECT url, site FROM captures").await;
@@ -185,7 +185,7 @@ async fn a_segment_in_another_sites_part_is_refused() {
 }
 
 #[tokio::test]
-async fn a_missing_piece_is_an_error_not_a_smaller_answer() {
+async fn a_missing_batch_is_an_error_not_a_smaller_answer() {
     let dir = tempfile::tempdir().unwrap();
     store_with_one_open_capture(dir.path());
     let sql = "SELECT count(*) FROM dom";
@@ -258,11 +258,11 @@ fn separate_files(dir: &Path, table: RowsTable) -> Vec<RowsFile> {
 }
 
 #[tokio::test]
-async fn rows_tables_stream_across_many_segments_and_honor_limit() {
+async fn rows_tables_stream_across_many_chunks_and_honor_limit() {
     let dir = tempfile::tempdir().unwrap();
     fixture::keys(dir.path());
     let mut store = Store::open(dir.path()).unwrap();
-    let part = Part::whole_site("example.com");
+    let segment = Segment::from_key("example.com");
     for n in 0..6 {
         let mut record = CaptureRecord::new(
             &format!("https://example.com/{n}.csv"),
@@ -274,9 +274,14 @@ async fn rows_tables_stream_across_many_segments_and_honor_limit() {
         record.format = Some("csv".to_owned());
         let body = format!("row{n},\"v, {n}\"\n");
         store
-            .record_response(&part, record, Some(body.as_bytes()), Some(body.as_bytes()))
+            .record_response(
+                &segment,
+                record,
+                Some(body.as_bytes()),
+                Some(body.as_bytes()),
+            )
             .unwrap();
-        store.finish_index(&part).unwrap();
+        store.finish_index(&segment).unwrap();
     }
     let files = separate_files(dir.path(), RowsTable::Csv);
     assert_eq!(files.len(), 6);
@@ -293,11 +298,11 @@ async fn rows_tables_stream_across_many_segments_and_honor_limit() {
 }
 
 #[tokio::test]
-async fn documents_decodes_charset_and_skips_segment_when_text_is_not_selected() {
+async fn documents_decodes_charset_and_skips_chunk_when_text_is_not_selected() {
     let dir = tempfile::tempdir().unwrap();
     fixture::keys(dir.path());
     let mut store = Store::open(dir.path()).unwrap();
-    let part = Part::whole_site("example.com");
+    let segment = Segment::from_key("example.com");
     let mut plain = CaptureRecord::new(
         "https://example.com/cafe.txt",
         1_780_000_000_000_000_000,
@@ -311,7 +316,7 @@ async fn documents_decodes_charset_and_skips_segment_when_text_is_not_selected()
         b"text/plain; charset=windows-1252",
     )];
     store
-        .record_response(&part, plain, Some(b"caf\xE9"), Some(b"caf\xE9"))
+        .record_response(&segment, plain, Some(b"caf\xE9"), Some(b"caf\xE9"))
         .unwrap();
     let mut broken = CaptureRecord::new(
         "https://example.com/bad.xml",
@@ -322,9 +327,9 @@ async fn documents_decodes_charset_and_skips_segment_when_text_is_not_selected()
     broken.media_type = Some("application/xml".to_owned());
     broken.format = Some("xml".to_owned());
     store
-        .record_response(&part, broken, Some(b"<a><b>"), Some(b"<a><b>"))
+        .record_response(&segment, broken, Some(b"<a><b>"), Some(b"<a><b>"))
         .unwrap();
-    let segment_name = store.finish_index(&part).unwrap().unwrap();
+    let chunk_name = store.finish_index(&segment).unwrap().unwrap();
     let program = parse_program::parse_program(ParseLimits::default());
     build_missing_rows(dir.path(), &program, &AtomicBool::new(false)).unwrap();
 
@@ -350,8 +355,8 @@ async fn documents_decodes_charset_and_skips_segment_when_text_is_not_selected()
         ]
     );
 
-    let segment = dir.path().join("parts/-example.com/-").join(segment_name);
-    fs::write(&segment, b"damaged").unwrap();
+    let chunk = dir.path().join("parts/-example.com/-").join(chunk_name);
+    fs::write(&chunk, b"damaged").unwrap();
 
     let (_, counted) = whole(dir.path(), "SELECT count(*) FROM documents")
         .await
@@ -381,7 +386,7 @@ fn page_address(number: usize) -> String {
 fn store_with_pages(dir: &Path, pages: &[String]) {
     fixture::keys(dir);
     let mut store = Store::open(dir).unwrap();
-    let part = Part::whole_site("example.com");
+    let segment = Segment::from_key("example.com");
     for (number, page) in pages.iter().enumerate() {
         let second = i64::try_from(number).unwrap();
         let at = 1_780_000_000_000_000_000 + second * 1_000_000_000;
@@ -390,10 +395,15 @@ fn store_with_pages(dir: &Path, pages: &[String]) {
         record.media_type = Some("text/html".to_owned());
         record.format = Some("html".to_owned());
         store
-            .record_response(&part, record, Some(page.as_bytes()), Some(page.as_bytes()))
+            .record_response(
+                &segment,
+                record,
+                Some(page.as_bytes()),
+                Some(page.as_bytes()),
+            )
             .unwrap();
     }
-    store.finish_index(&part).unwrap();
+    store.finish_index(&segment).unwrap();
     let program = parse_program::parse_program(ParseLimits::default());
     build_missing_rows(dir, &program, &AtomicBool::new(false)).unwrap();
 }
@@ -455,11 +465,11 @@ async fn every_node_has_the_text_the_parser_gave_it() {
 }
 
 #[tokio::test]
-async fn documents_refuses_a_rows_folder_that_does_not_match_its_segment() {
+async fn documents_refuses_a_rows_folder_that_does_not_match_its_chunk() {
     let dir = tempfile::tempdir().unwrap();
     fixture::keys(dir.path());
     let mut store = Store::open(dir.path()).unwrap();
-    let part = Part::whole_site("example.com");
+    let segment = Segment::from_key("example.com");
     for (n, body) in [(1, b"first".as_slice()), (2, b"second".as_slice())] {
         let mut record = CaptureRecord::new(
             &format!("https://example.com/{n}.txt"),
@@ -470,9 +480,9 @@ async fn documents_refuses_a_rows_folder_that_does_not_match_its_segment() {
         record.media_type = Some("text/plain".to_owned());
         record.format = Some("unparsed".to_owned());
         store
-            .record_response(&part, record, Some(body), Some(body))
+            .record_response(&segment, record, Some(body), Some(body))
             .unwrap();
-        store.finish_index(&part).unwrap();
+        store.finish_index(&segment).unwrap();
     }
     let files = separate_files(dir.path(), RowsTable::Documents);
     fs::copy(&files[1].path, &files[0].path).unwrap();
@@ -484,12 +494,12 @@ async fn documents_refuses_a_rows_folder_that_does_not_match_its_segment() {
 }
 
 #[tokio::test]
-async fn documents_stops_before_reading_later_segments_under_limit() {
+async fn documents_stops_before_reading_later_chunks_under_limit() {
     let dir = tempfile::tempdir().unwrap();
     fixture::keys(dir.path());
     let mut store = Store::open(dir.path()).unwrap();
-    let part = Part::whole_site("example.com");
-    let mut segments = Vec::new();
+    let segment = Segment::from_key("example.com");
+    let mut chunks = Vec::new();
     for n in 0..6 {
         let mut record = CaptureRecord::new(
             &format!("https://example.com/{n}.txt"),
@@ -501,15 +511,20 @@ async fn documents_stops_before_reading_later_segments_under_limit() {
         record.format = Some("unparsed".to_owned());
         let body = format!("document {n}");
         store
-            .record_response(&part, record, Some(body.as_bytes()), Some(body.as_bytes()))
+            .record_response(
+                &segment,
+                record,
+                Some(body.as_bytes()),
+                Some(body.as_bytes()),
+            )
             .unwrap();
-        let name = store.finish_index(&part).unwrap().unwrap();
-        segments.push(dir.path().join("parts/-example.com/-").join(name));
+        let name = store.finish_index(&segment).unwrap().unwrap();
+        chunks.push(dir.path().join("parts/-example.com/-").join(name));
     }
     let program = parse_program::parse_program(ParseLimits::default());
     build_missing_rows(dir.path(), &program, &AtomicBool::new(false)).unwrap();
-    fs::write(&segments[4], b"damaged").unwrap();
-    fs::write(&segments[5], b"damaged").unwrap();
+    fs::write(&chunks[4], b"damaged").unwrap();
+    fs::write(&chunks[5], b"damaged").unwrap();
     let (_, limited) = whole(dir.path(), "SELECT text FROM documents LIMIT 1")
         .await
         .unwrap();

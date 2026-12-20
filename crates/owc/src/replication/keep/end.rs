@@ -8,7 +8,7 @@ impl Replication {
         stream::iter(due)
             .map(Ok)
             .try_for_each_concurrent(8, |(site, file)| async move {
-                let ranks = self.keep.archive_holders(&site);
+                let ranks = self.keep.archivers(&site);
                 let ready = || {
                     let view = self.network_view();
                     !view.catching_up && (ranks.len() > 1 || view.last_board_match.is_some())
@@ -38,7 +38,7 @@ impl Replication {
                         return Ok(());
                     }
                     store.with_store(|s| {
-                        if s.open_archive(&site) == Some(file) && s.following(&site) {
+                        if s.open_chunk(&site) == Some(file) && s.following(&site) {
                             if takeover {
                                 s.seal_site(&site)?;
                             } else {
@@ -59,7 +59,7 @@ impl Replication {
         &self,
         site: &str,
         holder: EndpointId,
-        file: ArchiveFile,
+        file: ArchiveChunk,
     ) -> Result<()> {
         let own = self.endpoint.id();
         let view = self.keep.view.subscribe();
@@ -67,7 +67,7 @@ impl Replication {
         let name = site.to_owned();
         let receipts = self
             .keep
-            .pieces
+            .segments
             .lock()
             .unwrap()
             .entry(name.clone())
@@ -92,8 +92,8 @@ impl Replication {
         &self,
         site: &str,
         peer: EndpointId,
-        old: ArchiveFile,
-        file: ArchiveFile,
+        old: ArchiveChunk,
+        file: ArchiveChunk,
     ) -> Result<bool> {
         ensure!(old.id == file.id && old.end <= MAX_FILE && file.end <= old.end);
         let store = self.archive_writer()?;
@@ -118,11 +118,11 @@ impl Replication {
                 let ranks = holders(&board, &name);
                 ensure!(ranks.contains(&own) && ranks.contains(&peer));
                 let result = store.with_store(|s| -> Result<_> {
-                    let current = s.open_archive(&name).filter(|f| f.id == file.id).or(s
-                        .sealed_archives(&name)?
+                    let current = s.open_chunk(&name).filter(|f| f.id == file.id).or(s
+                        .sealed_chunks(&name)?
                         .into_iter()
                         .find(|f| f.id == file.id));
-                    if current == Some(file) && s.open_archive(&name) != current {
+                    if current == Some(file) && s.open_chunk(&name) != current {
                         return Ok(Some(Ok(0)));
                     }
                     ensure!(current == Some(old));

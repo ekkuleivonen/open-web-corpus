@@ -1,22 +1,22 @@
 use owc_flagger::flags;
-use owc_store::{Part, Stored};
+use owc_store::{Segment, Stored};
 use url::Url;
 
 use crate::column::Column;
 
 pub struct Capture {
-    part: Part,
+    segment: Segment,
     stored: Stored,
     url: Option<Url>,
     flags: Vec<String>,
 }
 
 impl Capture {
-    pub fn new(part: Part, stored: Stored) -> Capture {
+    pub fn new(segment: Segment, stored: Stored) -> Capture {
         let url = Url::parse(&stored.record.url).ok();
         let flags = flags(&stored.record);
         Capture {
-            part,
+            segment,
             stored,
             url,
             flags,
@@ -32,7 +32,9 @@ pub const CAPTURES: &[Column<Capture>] = &[
     Column::Text("capture_id", |c| Some(hex(&c.stored.capture_id))),
     Column::Text("url", |c| Some(c.stored.record.url.clone())),
     Column::Text("host", |c| c.url.as_ref()?.host_str().map(str::to_owned)),
-    Column::Text("site", |c| Some(c.part.site.split('/').next()?.to_owned())),
+    Column::Text("site", |c| {
+        Some(c.segment.site.split('/').next()?.to_owned())
+    }),
     Column::Text("path", |c| Some(c.url.as_ref()?.path().to_owned())),
     Column::Text("query", |c| c.url.as_ref()?.query().map(str::to_owned)),
     Column::Text("requested_url", |c| {

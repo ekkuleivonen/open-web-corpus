@@ -13,7 +13,7 @@ use std::time::Instant;
 
 use owc_parse::ParseLimits;
 use owc_query::{QueryLimits, Value, ask};
-use owc_store::{CaptureRecord, Part, Readers, Store, build_missing_rows};
+use owc_store::{CaptureRecord, Readers, Segment, Store, build_missing_rows};
 
 const HISTORY: &str = "WITH history AS (
     SELECT capture_id AS newer,
@@ -55,7 +55,7 @@ async fn answer(dir: &Path, sql: &str, limits: QueryLimits) -> Vec<Vec<Value>> {
 async fn comparing_captures_and_counting_tag_sequences_give_the_same_answers_after_spilling() {
     let dir = test_peer::folder().unwrap();
     let mut store = Store::open(dir.path()).unwrap();
-    let part = Part::whole_site("wikipedia.org");
+    let segment = Segment::from_key("wikipedia.org");
     let pages: Vec<_> = saved_responses::saved_responses()
         .iter()
         .filter(|page| {
@@ -77,11 +77,11 @@ async fn comparing_captures_and_counting_tag_sequences_give_the_same_answers_aft
                 b"text/html; charset=utf-8",
             )];
             store
-                .record_response(&part, record, Some(&page.body), Some(&page.body))
+                .record_response(&segment, record, Some(&page.body), Some(&page.body))
                 .unwrap();
         }
         if capture % 4 == 3 {
-            store.finish_index(&part).unwrap();
+            store.finish_index(&segment).unwrap();
         }
     }
     let program = parse_program::parse_program(ParseLimits::default());

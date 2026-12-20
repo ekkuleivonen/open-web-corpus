@@ -76,7 +76,7 @@ fn length(path: &Path) -> io::Result<u64> {
         .map_err(|e| corrupt(format!("{}: {e}", path.display())))
 }
 
-pub(crate) fn piece_files(folder: &Path) -> io::Result<Vec<RowsFile>> {
+pub(crate) fn batch_files(folder: &Path) -> io::Result<Vec<RowsFile>> {
     ALL_TABLES
         .into_iter()
         .map(|table| {

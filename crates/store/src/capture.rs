@@ -128,24 +128,26 @@ impl SignedCapture {
 
     pub(crate) fn reference(
         &self,
-        part: &crate::Part,
+        segment: &crate::Segment,
         peer: EndpointId,
     ) -> Option<(u64, crate::writer::Location)> {
         let (site, sequence, location) = self.original.as_ref()?;
-        (part.parser().is_some() && site == &part.site && *self.record.peer == *peer.as_bytes())
-            .then_some((*sequence, *location))
+        (segment.parser().is_some()
+            && site == &segment.site
+            && *self.record.peer == *peer.as_bytes())
+        .then_some((*sequence, *location))
     }
 
     pub fn id(&self) -> [u8; 32] {
         self.meta.capture_id
     }
 
-    pub fn part(&self) -> io::Result<crate::Part> {
-        crate::Part::of(&Url::parse(&self.record.url).map_err(io::Error::other)?)
+    pub fn segment(&self) -> io::Result<crate::Segment> {
+        crate::Segment::of(&Url::parse(&self.record.url).map_err(io::Error::other)?)
     }
 
-    pub(crate) fn belongs_to(&self, part: &crate::Part) -> io::Result<bool> {
-        belongs_to(&self.record.url, &part.site)
+    pub(crate) fn belongs_to(&self, segment: &crate::Segment) -> io::Result<bool> {
+        belongs_to(&self.record.url, &segment.site)
     }
 
     pub fn record(&self) -> &CaptureRecord {
@@ -174,13 +176,13 @@ impl SignedCapture {
 }
 
 pub(crate) fn belongs_to(address: &str, key: &str) -> io::Result<bool> {
-    let Some((root, piece)) = owc_ranking::split_piece_key(key) else {
+    let Some((root, number)) = owc_ranking::split_segment_key(key) else {
         return Ok(false);
     };
-    let site = crate::Part::of(&Url::parse(address).map_err(io::Error::other)?)?.site;
+    let site = crate::Segment::of(&Url::parse(address).map_err(io::Error::other)?)?.site;
     Ok(site == root
-        && piece
+        && number
             .checked_add(1)
             .and_then(u32::checked_next_power_of_two)
-            .is_some_and(|count| owc_ranking::piece_of_address(address, count) == piece))
+            .is_some_and(|count| owc_ranking::segment_of_address(address, count) == number))
 }

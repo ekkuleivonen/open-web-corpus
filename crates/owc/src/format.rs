@@ -166,7 +166,7 @@ pub fn log_line(event: &CaptureEvent) -> String {
 
 pub fn crawl_summary(report: &CrawlReport) -> String {
     if report.existing {
-        return format!("want for {} already saved; no new crawl", report.pattern);
+        return format!("crawl for {} already saved; no new crawl", report.pattern);
     }
     let how = if report.capped { "capped" } else { "finished" };
     let pages = if report.captured == 1 {
@@ -179,7 +179,7 @@ pub fn crawl_summary(report: &CrawlReport) -> String {
         n => format!("; {} not shown", counted(n, "page", "pages")),
     };
     format!(
-        "want for {}: {how}, {} {pages} captured{missed}",
+        "crawl for {}: {how}, {} {pages} captured{missed}",
         report.pattern, report.captured
     )
 }
@@ -197,7 +197,7 @@ pub fn doctor_report(report: &DoctorReport) -> String {
         ),
         format!(
             "checked local SQL inputs for {}",
-            counted(report.sql_parts, "part", "parts")
+            counted(report.sql_segments, "segment", "segments")
         ),
         format!(
             "checked {}",

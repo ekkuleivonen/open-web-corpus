@@ -4,16 +4,16 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
+use crate::chunk::{IndexChunk, index_chunks_in};
 use crate::parsed::{Index, ParsedRange, Published};
-use crate::part::Part;
 use crate::readers::{FilePin, ReaderGuard};
-use crate::segment::{Archive, archives_in};
-use crate::store::{corrupt, parts_on_disk};
+use crate::segment::Segment;
+use crate::store::{corrupt, segments_on_disk};
 use crate::{RowsFile, RowsTable};
 
 #[derive(Clone, Debug)]
 pub struct DocumentsOf {
-    pub archive: Archive,
+    pub archive: IndexChunk,
     pub files: Vec<RowsFile>,
     pub through: u64,
 }
@@ -33,17 +33,17 @@ impl DocumentsOf {
 }
 
 #[derive(Clone, Debug)]
-pub struct PartFiles {
-    pub part: Part,
+pub struct SegmentFiles {
+    pub segment: Segment,
     pub archives: Vec<DocumentsOf>,
     pub ranges: Vec<Vec<RowsFile>>,
     pub parsed_bytes: u64,
 }
 
-fn coverage(dir: &Path, part: &Part, index: &Index) -> io::Result<Vec<DocumentsOf>> {
+fn coverage(dir: &Path, segment: &Segment, index: &Index) -> io::Result<Vec<DocumentsOf>> {
     let mut ready = index.through.clone();
     let mut archives = Vec::new();
-    for archive in archives_in(&dir.join("parts").join(part.dir()))? {
+    for archive in index_chunks_in(&dir.join("parts").join(segment.dir()))? {
         let first = archive.name.first;
         let through = ready.remove(&first).unwrap_or(first - 1);
         if through < first - 1 || through > archive.name.last {
@@ -59,14 +59,14 @@ fn coverage(dir: &Path, part: &Part, index: &Index) -> io::Result<Vec<DocumentsO
         });
     }
     if !ready.is_empty() {
-        return Err(corrupt(format!("missing archive for {part}")));
+        return Err(corrupt(format!("missing archive for {segment}")));
     }
     Ok(archives)
 }
 
 pub struct ReadView {
     index: Index,
-    part: Part,
+    segment: Segment,
     archives: Vec<DocumentsOf>,
     pin: Option<Arc<FilePin>>,
 }
@@ -74,18 +74,18 @@ pub struct ReadView {
 impl ReadView {
     pub fn open(
         dir: &Path,
-        part: Part,
+        segment: Segment,
         guard: Option<&ReaderGuard>,
     ) -> io::Result<(Published, Self)> {
-        let index = Index::load(dir, &part)?;
-        let archives = coverage(dir, &part, &index)?;
+        let index = Index::load(dir, &segment)?;
+        let archives = coverage(dir, &segment, &index)?;
         let committed = archives.last().map_or(0, |a| a.archive.name.last);
         let ready = archives.iter().map(DocumentsOf::count).sum();
-        let view = index.published(dir, &part, committed, ready)?;
+        let view = index.published(dir, &segment, committed, ready)?;
         let pin = guard.map(|reader| {
             let mut paths = Vec::new();
             for range in &index.ranges {
-                paths.extend(range.pieces.iter().map(|p| p.folder(&index.root)));
+                paths.extend(range.batches.iter().map(|p| p.folder(&index.root)));
                 if let Some(streams) = &range.streams {
                     let folder = streams.folder(&index.root);
                     paths.extend(streams.files.iter().map(|f| f.path(&folder)));
@@ -98,7 +98,7 @@ impl ReadView {
             view,
             Self {
                 index,
-                part,
+                segment,
                 archives,
                 pin,
             },
@@ -115,7 +115,7 @@ impl ReadView {
 
     pub fn check(&self) -> io::Result<()> {
         for of in self.archives.iter().filter(|a| !a.ready()) {
-            crate::Records::open(&self.part, &of.archive, crate::Bodies::None)?;
+            crate::Records::open(&self.segment, &of.archive, crate::Bodies::None)?;
         }
         for range in &self.index.ranges {
             range.check_files(&self.index.root)?;
@@ -123,7 +123,7 @@ impl ReadView {
         Ok(())
     }
 
-    pub fn ready_files(&self, guard: &ReaderGuard, deadline: Instant) -> io::Result<PartFiles> {
+    pub fn ready_files(&self, guard: &ReaderGuard, deadline: Instant) -> io::Result<SegmentFiles> {
         if let Some(pin) = &self.pin {
             guard.retain(pin.clone());
         }
@@ -133,18 +133,18 @@ impl ReadView {
         let mut archives = self.archives.clone();
         archives.retain(|a| a.count() != 0);
         for of in archives.iter_mut().filter(|a| !a.ready()) {
-            of.archive = of.archive.prefix(&self.part, of.through, deadline)?;
+            of.archive = of.archive.prefix(&self.segment, of.through, deadline)?;
         }
-        files(self.part.clone(), &self.index, archives)
+        files(self.segment.clone(), &self.index, archives)
     }
 }
 
-pub fn published_part(
+pub fn published_segment(
     dir: &Path,
-    part: &Part,
+    segment: &Segment,
     check: impl Fn(&ParsedRange) -> bool,
 ) -> io::Result<Option<Published>> {
-    let (view, read) = ReadView::open(dir, part.clone(), None)?;
+    let (view, read) = ReadView::open(dir, segment.clone(), None)?;
     if view.committed == 0 {
         return Ok(None);
     }
@@ -162,21 +162,25 @@ pub fn published_part(
     Ok(Some(view))
 }
 
-pub fn snapshot_part(dir: &Path, part: Part) -> io::Result<(Published, PartFiles)> {
-    let (view, read) = ReadView::open(dir, part, None)?;
-    Ok((view, files(read.part, &read.index, read.archives)?))
+pub fn snapshot_segment(dir: &Path, segment: Segment) -> io::Result<(Published, SegmentFiles)> {
+    let (view, read) = ReadView::open(dir, segment, None)?;
+    Ok((view, files(read.segment, &read.index, read.archives)?))
 }
 
-fn files(part: Part, index: &Index, mut archives: Vec<DocumentsOf>) -> io::Result<PartFiles> {
+fn files(
+    segment: Segment,
+    index: &Index,
+    mut archives: Vec<DocumentsOf>,
+) -> io::Result<SegmentFiles> {
     let mut by_archive = BTreeMap::<u64, Vec<RowsFile>>::new();
     let mut ranges = Vec::new();
     let mut parsed_bytes = 0;
     for range in &index.ranges {
         let mut files = Vec::new();
-        for piece in &range.pieces {
-            let sources = piece.files(&index.root)?;
-            parsed_bytes += piece.bytes;
-            by_archive.entry(piece.archive).or_default().extend(
+        for batch in &range.batches {
+            let sources = batch.files(&index.root)?;
+            parsed_bytes += batch.bytes;
+            by_archive.entry(batch.archive).or_default().extend(
                 sources
                     .iter()
                     .filter(|f| f.table == RowsTable::Documents)
@@ -206,22 +210,22 @@ fn files(part: Part, index: &Index, mut archives: Vec<DocumentsOf>) -> io::Resul
         of.files = by_archive.remove(&archive.name.first).unwrap_or_default();
     }
     if !by_archive.is_empty() {
-        return Err(corrupt(format!("missing archive for {part}")));
+        return Err(corrupt(format!("missing archive for {segment}")));
     }
-    Ok(PartFiles {
-        part,
+    Ok(SegmentFiles {
+        segment,
         archives,
         ranges,
         parsed_bytes,
     })
 }
 
-pub fn snapshot(dir: &Path) -> io::Result<Vec<PartFiles>> {
-    let mut parts = Vec::new();
-    for part in parts_on_disk(dir)? {
-        let index = Index::load(dir, &part)?;
-        let archives = coverage(dir, &part, &index)?;
-        parts.push(files(part, &index, archives)?);
+pub fn snapshot(dir: &Path) -> io::Result<Vec<SegmentFiles>> {
+    let mut segments = Vec::new();
+    for segment in segments_on_disk(dir)? {
+        let index = Index::load(dir, &segment)?;
+        let archives = coverage(dir, &segment, &index)?;
+        segments.push(files(segment, &index, archives)?);
     }
-    Ok(parts)
+    Ok(segments)
 }

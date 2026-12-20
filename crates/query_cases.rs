@@ -1,4 +1,4 @@
-use owc_store::{CaptureRecord, Part, Store, header};
+use owc_store::{CaptureRecord, Segment, Store, header};
 
 pub const QUESTIONS: &[&str] = &[
     "SELECT * FROM captures ORDER BY url, observed_at, capture_id",
@@ -357,8 +357,8 @@ fn site_of(url: &str) -> &'static str {
     }
 }
 
-pub fn record(store: &mut Store, fetch: &Fetch) -> Part {
-    let part = Part::whole_site(site_of(fetch.url));
+pub fn record(store: &mut Store, fetch: &Fetch) -> Segment {
+    let part = Segment::from_key(site_of(fetch.url));
     let at = 1_780_000_000_000_000_000 + fetch.second * 1_000_000_000;
     let mut record = CaptureRecord::new(fetch.url, at, "crawl-1");
     if let Some(requested) = fetch.requested {

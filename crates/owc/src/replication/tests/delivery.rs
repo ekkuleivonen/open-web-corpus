@@ -13,7 +13,7 @@ use crate::{parse_program, test_server};
 use owc_crawl::{CrawlRequest, Pattern};
 use owc_logs::Logs;
 use owc_query::{QueryLimits, Value, ask};
-use owc_store::{CaptureRecord, Part, Readers, RowsBuilder, SignedCapture, Store};
+use owc_store::{CaptureRecord, Readers, RowsBuilder, Segment, SignedCapture, Store};
 use test_server::TestServer;
 
 fn connect(peer: &Replication, id: EndpointId) {
@@ -130,11 +130,11 @@ async fn a_named_holder_catches_up_then_answers_before_the_next_seal() -> Result
                 ready(&b.service, 3).await?;
                 ready(&a.service, 3).await?;
                 assert_eq!(headings(&a.service,&source,"terms").await, headings(&b.service,&copy,"terms").await);
-                assert_eq!(source.with_store(|s|s.open_archive("example.com")),copy.with_store(|s|s.open_archive("example.com")));
+                assert_eq!(source.with_store(|s|s.open_chunk("example.com")),copy.with_store(|s|s.open_chunk("example.com")));
                 let path = source.with_store(|s|s.seal())?.unwrap();
                 keep.changed("example.com");
                 timeout(Duration::from_secs(5),async {
-                    while copy.with_store(|s|s.open_archive("example.com")).is_some(){ tokio::task::yield_now().await; }
+                    while copy.with_store(|s|s.open_chunk("example.com")).is_some(){ tokio::task::yield_now().await; }
                 }).await?;
                 assert_eq!(fs::read(&path)?,fs::read(b.dir.path().join(path.strip_prefix(a.dir.path())?))?);
                 Ok::<(),anyhow::Error>(())
@@ -162,7 +162,7 @@ async fn a_named_holder_must_confirm_every_file_before_the_writer_lets_go() -> R
         store.with_store(|s| s.archive_group(&[capture]))?;
         store.with_store(|s| s.seal())?;
     }
-    let files = store.with_store(|s| s.sealed_archives(site))?;
+    let files = store.with_store(|s| s.sealed_chunks(site))?;
     let (_conn, mut rx) = a
         .service
         .frontier_request(
@@ -173,7 +173,7 @@ async fn a_named_holder_must_confirm_every_file_before_the_writer_lets_go() -> R
     assert_eq!(rx.read_to_end(1).await?, [0]);
     keep.confirm(&a.service, site, b.id(), files.clone())
         .await?;
-    assert_eq!(store.with_store(|s| s.sealed_archives(site))?, files);
+    assert_eq!(store.with_store(|s| s.sealed_chunks(site))?, files);
     keep.confirm(&a.service, site, c.id(), files[..1].to_vec())
         .await?;
     assert_eq!(store.with_store(|s| s.verify())?, 2);
@@ -186,7 +186,7 @@ async fn a_named_holder_must_confirm_every_file_before_the_writer_lets_go() -> R
     assert_eq!(store.with_store(|s| s.verify())?, 2);
     keep.confirm(&a.service, site, b.id(), files).await?;
     assert_eq!(store.with_store(|s| s.verify())?, 0);
-    assert!(store.with_store(|s| s.sealed_archives(site))?.is_empty());
+    assert!(store.with_store(|s| s.sealed_chunks(site))?.is_empty());
     Ok(())
 }
 
@@ -217,13 +217,13 @@ async fn recover_from_holder(running: bool) -> Result<()> {
     let capture = prepare_capture(&source, "https://example.com/terms", 1);
     source.with_store(|s| s.archive_group(&[capture]))?;
     source.with_store(|s| s.seal())?;
-    let expected = source.with_store(|s| s.sealed_archives(site))?;
+    let expected = source.with_store(|s| s.sealed_chunks(site))?;
     assert_eq!(expected.len(), 1);
     let caught_up = |store: Arc<CrawlStore>| {
         let files = expected.clone();
         async move {
             timeout(Duration::from_secs(10), async {
-                while store.with_store(|s| s.sealed_archives(site)).unwrap() != files {
+                while store.with_store(|s| s.sealed_chunks(site)).unwrap() != files {
                     tokio::time::sleep(Duration::from_millis(20)).await;
                 }
             })
@@ -259,7 +259,7 @@ async fn recover_from_holder(running: bool) -> Result<()> {
     drop(conn);
     a.router.shutdown().await?;
     drop((a, source));
-    assert!(late.with_store(|s| s.sealed_archives(site))?.is_empty());
+    assert!(late.with_store(|s| s.sealed_chunks(site))?.is_empty());
     tokio::select! { _=b.service.run()=>unreachable!(), _=c.service.run()=>unreachable!(), result=caught_up(late.clone())=>result }
 }
 
@@ -290,10 +290,10 @@ async fn a_named_holder_returns_after_the_writer_has_started_the_next_file() -> 
     write(3)?;
     let b = with_board(b, &holders, &net, &lookup).await?;
     let copy = b.attach()?;
-    let open = source.with_store(|s| s.open_archive(site)).unwrap();
+    let open = source.with_store(|s| s.open_chunk(site)).unwrap();
     let check = async {
         timeout(Duration::from_secs(5), async {
-            while copy.with_store(|s| s.open_archive(site)) != Some(open) {
+            while copy.with_store(|s| s.open_chunk(site)) != Some(open) {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
         })
@@ -326,7 +326,7 @@ async fn frontier_start(pattern: &str, from: bool) -> Result<Vec<(String, u16)>>
         _ = peer.service.run() => unreachable!(),
         result = timeout(Duration::from_secs(10), peer.service.register(&request, tx)) => assert_eq!(result??.captured, 3),
     }
-    let pages = store.with_store(|s| s.captures(&Part::whole_site("small.co.uk")))?;
+    let pages = store.with_store(|s| s.captures(&Segment::from_key("small.co.uk")))?;
     let mut saved: Vec<_> = pages
         .iter()
         .map(|p| {
@@ -400,7 +400,7 @@ async fn a_large_list_of_links_caps_discovery_without_losing_the_capture() -> Re
         let first = next_page(&mut rx);
         assert_eq!(first.address, list);
         assert!(first.truncated, "{kind}");
-        let saved = store.with_store(|s| s.captures(&Part::whole_site("size.test")))?;
+        let saved = store.with_store(|s| s.captures(&Segment::from_key("size.test")))?;
         assert!(
             saved
                 .iter()
@@ -411,7 +411,7 @@ async fn a_large_list_of_links_caps_discovery_without_losing_the_capture() -> Re
 }
 
 #[tokio::test]
-async fn frontier_shares_a_site_between_wants_and_ignores_unranked_neighbours() -> Result<()> {
+async fn frontier_shares_a_site_between_crawls_and_ignores_unranked_neighbours() -> Result<()> {
     let mut net = Network::new(None).unwrap();
     net.protection.site_requests_per_second = 1.try_into()?;
     let lookup = MemoryLookup::new();
@@ -488,7 +488,7 @@ async fn frontier_shares_a_site_between_wants_and_ignores_unranked_neighbours() 
         }
         let originals = stores[0]
             .0
-            .with_store(|s| s.captures(&Part::whole_site("big.test")))?;
+            .with_store(|s| s.captures(&Segment::from_key("big.test")))?;
         assert_eq!(originals.len(), 4);
         assert!(
             originals
@@ -540,11 +540,11 @@ async fn frontier_hands_a_redirect_to_the_other_dispatcher_then_falls_back_local
         request.limit = 2;
         assert_eq!(a.service.register(&request, tx.clone()).await?.captured, 2);
         assert_eq!(
-            sa.with_store(|s| s.captures(&Part::whole_site("status.test")))?
+            sa.with_store(|s| s.captures(&Segment::from_key("status.test")))?
                 .len(),
             2
         );
-        let landing = sb.with_store(|s| s.captures(&Part::whole_site("other.test")))?;
+        let landing = sb.with_store(|s| s.captures(&Segment::from_key("other.test")))?;
         assert_eq!(landing.len(), 1);
         assert_eq!(next_page(&mut rx).status, Some(302));
         let parent = next_page(&mut rx).id.unwrap();
@@ -708,18 +708,18 @@ async fn the_slow_round_spaces_open_files_even_after_a_long_pause() -> Result<()
             tokio::time::advance(Duration::from_secs(seconds)).await;
             tokio::time::resume();
             timeout(Duration::from_secs(5), async {
-                while copy.with_store(|s| s.parts().len()) < count {
+                while copy.with_store(|s| s.segments().len()) < count {
                     tokio::task::yield_now().await;
                 }
             })
             .await?;
             tokio::time::sleep(Duration::from_millis(200)).await;
-            assert_eq!(copy.with_store(|s| s.parts().len()), count);
+            assert_eq!(copy.with_store(|s| s.segments().len()), count);
             let site = format!("site{:02}.com", count - 1);
             assert!(copy.with_store(|s| s.following(&site)));
             assert_eq!(
-                copy.with_store(|s| s.open_archive(&site)),
-                source.with_store(|s| s.open_archive(&site))
+                copy.with_store(|s| s.open_chunk(&site)),
+                source.with_store(|s| s.open_chunk(&site))
             );
         }
         Ok(())
@@ -728,7 +728,7 @@ async fn the_slow_round_spaces_open_files_even_after_a_long_pause() -> Result<()
 }
 
 #[tokio::test]
-async fn frontier_wants_share_one_session_while_another_dispatcher_is_silent() -> Result<()> {
+async fn frontier_crawls_share_one_session_while_another_dispatcher_is_silent() -> Result<()> {
     use futures::{StreamExt, stream::FuturesUnordered};
     let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
@@ -751,7 +751,7 @@ async fn frontier_wants_share_one_session_while_another_dispatcher_is_silent() -
     let submit = |id, count| {
         let names = (0..)
             .map(|i| format!("site-{i}.test"))
-            .filter(move |name| keep.dispatch_holders(name)[0] == id)
+            .filter(move |name| keep.dispatchers(name)[0] == id)
             .take(count);
         names
             .map(|site| {
@@ -812,7 +812,7 @@ async fn frontier_wants_share_one_session_while_another_dispatcher_is_silent() -
 }
 
 #[tokio::test]
-async fn a_warm_connection_does_not_hide_an_unanswered_want_or_offer() -> Result<()> {
+async fn a_warm_connection_does_not_hide_an_unanswered_crawl_or_offer() -> Result<()> {
     let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
     let server = TestServer::start().await;
@@ -909,7 +909,7 @@ fn next_page(
 }
 
 #[tokio::test]
-async fn losing_the_reply_does_not_stop_or_repeat_a_saved_want() -> Result<()> {
+async fn losing_the_reply_does_not_stop_or_repeat_a_saved_crawl() -> Result<()> {
     let mut net = Network::new(None).unwrap();
     net.protection.site_requests_per_second = 1.try_into()?;
     let lookup = MemoryLookup::new();
@@ -941,7 +941,7 @@ async fn losing_the_reply_does_not_stop_or_repeat_a_saved_want() -> Result<()> {
         assert!(
             starter
                 .service
-                .want_status(key)
+                .crawl_status(key)
                 .await?
                 .text
                 .contains("unknown")
@@ -964,7 +964,7 @@ async fn losing_the_reply_does_not_stop_or_repeat_a_saved_want() -> Result<()> {
         }
         starter.service.unreachable.lock().unwrap().insert(a.id());
         starter.service.note_other_version(&b.service);
-        let answer = starter.service.want_status(key).await?.text;
+        let answer = starter.service.crawl_status(key).await?.text;
         assert!(answer.contains("2 of 2"), "{answer}");
         starter.router.shutdown().await?;
         ready(&a.service, 2).await?;
@@ -975,7 +975,7 @@ async fn losing_the_reply_does_not_stop_or_repeat_a_saved_want() -> Result<()> {
         );
         assert!(
             b.service
-                .want_status(key)
+                .crawl_status(key)
                 .await?
                 .text
                 .contains("2 captures")
@@ -1000,7 +1000,7 @@ async fn losing_the_reply_does_not_stop_or_repeat_a_saved_want() -> Result<()> {
 
 #[tokio::test]
 async fn status_uses_dispatch_end_and_counts_each_capture_once() -> Result<()> {
-    use owc_store::{EndNote, SavedWant};
+    use owc_store::{EndNote, SavedCrawl};
     let network = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
     let a = Peer::new(&network, &lookup).await;
@@ -1011,30 +1011,30 @@ async fn status_uses_dispatch_end_and_counts_each_capture_once() -> Result<()> {
     let left = a.attach()?;
     let right = b.attach()?;
     let key = "example.com/news";
-    let want = SavedWant {
+    let crawl = SavedCrawl {
         name: "news".into(),
         pattern: "https://example.com/*".into(),
         from: TERMS.into(),
         limit: 2,
         began: 10,
     };
-    let primary = if a.service.keep.dispatch_holders("example.com")[0] == a.id() {
+    let primary = if a.service.keep.dispatchers("example.com")[0] == a.id() {
         &a.service
     } else {
         &b.service
     };
-    let mut state = primary.route_dispatch(want.clone()).await?.0;
+    let mut state = primary.route_dispatch(crawl.clone()).await?.0;
     assert!(
         a.service
-            .want_status(key)
+            .crawl_status(key)
             .await?
             .text
             .contains("still collecting")
     );
-    let empty = SavedWant {
+    let empty = SavedCrawl {
         name: "empty".into(),
         pattern: "https://example.com/missing".into(),
-        ..want.clone()
+        ..crawl.clone()
     };
     let mut other = primary.route_dispatch(empty.clone()).await?.0;
     other.end = Some(EndNote {
@@ -1047,7 +1047,7 @@ async fn status_uses_dispatch_end_and_counts_each_capture_once() -> Result<()> {
     primary.save_dispatch(&other).await?;
     assert!(
         a.service
-            .want_status("example.com/empty")
+            .crawl_status("example.com/empty")
             .await?
             .text
             .contains("finished, 0 captures")
@@ -1064,14 +1064,14 @@ async fn status_uses_dispatch_end_and_counts_each_capture_once() -> Result<()> {
     }
     state.end = Some(EndNote {
         site: "example.com".into(),
-        name: want.name,
-        began: want.began,
+        name: crawl.name,
+        began: crawl.began,
         ended: 20,
         capped: true,
     });
     primary.save_dispatch(&state).await?;
     a.service.note_other_version(&b.service);
-    let status = a.service.want_status(key).await?;
+    let status = a.service.crawl_status(key).await?;
     assert_eq!(
         (status.began, status.ended, status.updated),
         (Some(10), Some(20), Some(20))
@@ -1082,7 +1082,7 @@ async fn status_uses_dispatch_end_and_counts_each_capture_once() -> Result<()> {
     );
     assert_eq!(
         (
-            status.want_copies,
+            status.crawl_copies,
             status.end_note_copies,
             status.archive_copies
         ),
@@ -1096,12 +1096,12 @@ async fn status_uses_dispatch_end_and_counts_each_capture_once() -> Result<()> {
     );
     assert!(
         answer.contains(
-            "want on 2 of 2 holders, latest end note on 2 of 2; captures on 1 of 2 holders"
+            "crawl on 2 of 2 holders, latest end note on 2 of 2; captures on 1 of 2 holders"
         ),
         "{answer}"
     );
     b.router.shutdown().await?;
-    let status = a.service.want_status(key).await?;
+    let status = a.service.crawl_status(key).await?;
     assert!(status.partial);
     assert_eq!(status.over_limit, None);
     assert_eq!(
@@ -1118,12 +1118,12 @@ async fn status_uses_dispatch_end_and_counts_each_capture_once() -> Result<()> {
         "{answer}"
     );
     assert!(answer.contains("1 of 2 holders answered"), "{answer}");
-    let empty = a.service.want_status("example.com/empty").await?.text;
+    let empty = a.service.crawl_status("example.com/empty").await?.text;
     assert!(empty.contains("at least 0 captures"), "{empty}");
     a.service.keep.refresh(offers(&[b.id()]));
     assert_eq!(
-        a.service.want_status(key).await?.text,
-        "want example.com/news: progress unknown; 0 of 1 holders answered about the want"
+        a.service.crawl_status(key).await?.text,
+        "crawl example.com/news: progress unknown; 0 of 1 holders answered about the crawl"
     );
     Ok(())
 }
@@ -1141,20 +1141,20 @@ async fn status_keeps_whole_rows_up_to_the_bound() -> Result<()> {
         prepare_capture(&store, TERMS, 12),
     ];
     store.with_store(|s| s.archive_group(&captures))?;
-    let want = owc_store::SavedWant {
+    let crawl = owc_store::SavedCrawl {
         name: "limited".into(),
         pattern: TERMS.into(),
         from: TERMS.into(),
         limit: 2,
         began: 10,
     };
-    let bytes = a.service.progress(want, None, 0, 34).await?;
+    let bytes = a.service.progress(crawl, None, 0, 34).await?;
     assert_eq!((bytes.len(), bytes[0]), (34, 2));
     Ok(())
 }
 
 #[tokio::test]
-async fn a_clock_step_backwards_keeps_both_captures_inside_the_want() -> Result<()> {
+async fn a_clock_step_backwards_keeps_both_captures_inside_the_crawl() -> Result<()> {
     let network = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
     let server = TestServer::start().await;
@@ -1162,14 +1162,14 @@ async fn a_clock_step_backwards_keeps_both_captures_inside_the_want() -> Result<
     let board = [a.id()];
     let first = server.url("status.test/first");
     let second = server.url("status.test/second");
-    let want = owc_store::SavedWant {
+    let crawl = owc_store::SavedCrawl {
         name: "future".into(),
         pattern: server.pattern("status.test/*"),
         from: first.to_string(),
         limit: 2,
         began: i64::MAX - 2_000_000_000,
     };
-    let observed = want.began + 1_000_000_000;
+    let observed = crawl.began + 1_000_000_000;
     {
         let store = a.attach()?;
         let capture = prepare_capture(&store, first.as_str(), observed);
@@ -1186,7 +1186,7 @@ async fn a_clock_step_backwards_keeps_both_captures_inside_the_want() -> Result<
         follows: None,
         attempt: 1,
     };
-    let mut state = a.service.route_dispatch(want.clone()).await?.0;
+    let mut state = a.service.route_dispatch(crawl.clone()).await?.0;
     a.service
         .keep
         .clock("status.test")
@@ -1194,15 +1194,15 @@ async fn a_clock_step_backwards_keeps_both_captures_inside_the_want() -> Result<
     tokio::select! {_=a.service.keep.run(&a.service)=>unreachable!(),r=a.service.visit(job,true)=>{r?;}}
     state.end = Some(owc_store::EndNote {
         site: "status.test".into(),
-        name: want.name,
-        began: want.began,
+        name: crawl.name,
+        began: crawl.began,
         ended: observed,
         capped: false,
     });
     a.service.save_dispatch(&state).await?;
-    let answer = a.service.want_status("status.test/future").await?.text;
+    let answer = a.service.crawl_status("status.test/future").await?.text;
     assert!(answer.contains("finished, 2 captures"), "{answer}");
-    let pages = store.with_store(|s| s.captures(&Part::whole_site("status.test")))?;
+    let pages = store.with_store(|s| s.captures(&Segment::from_key("status.test")))?;
     assert_eq!(pages[1].record.observed_at, observed);
     Ok(())
 }
@@ -1215,19 +1215,19 @@ async fn status_counts_only_the_starting_site_even_when_a_holder_keeps_both() ->
     let board = [a.id()];
     let a = with_board(a, &board, &network, &lookup).await?;
     let store = a.attach()?;
-    let want = owc_store::SavedWant {
+    let crawl = owc_store::SavedCrawl {
         name: "wide".into(),
         pattern: "https://*.test/*".into(),
         from: "https://one.test/".into(),
         limit: 2,
         began: 10,
     };
-    a.service.route_dispatch(want).await?;
+    a.service.route_dispatch(crawl).await?;
     for url in ["https://one.test/", "https://two.test/"] {
         let capture = prepare_capture(&store, url, 11);
         store.with_store(|s| s.archive_group(&[capture]))?;
     }
-    let answer = a.service.want_status("one.test/wide").await?.text;
+    let answer = a.service.crawl_status("one.test/wide").await?.text;
     assert!(
         answer.contains("partial: still collecting, at least 1 capture, excess unknown"),
         "{answer}"
@@ -1236,8 +1236,8 @@ async fn status_counts_only_the_starting_site_even_when_a_holder_keeps_both() ->
     Ok(())
 }
 
-fn unfinished_want() -> owc_store::SavedWant {
-    owc_store::SavedWant {
+fn unfinished_crawl() -> owc_store::SavedCrawl {
+    owc_store::SavedCrawl {
         name: "news".into(),
         pattern: "https://example.com/*".into(),
         from: TERMS.into(),
@@ -1264,13 +1264,13 @@ async fn two_sites_and_the_next_file_share_one_feed() -> Result<()> {
         a.service
             .deliver_capture(&prepare_capture(&source, TERMS, 10))
             .await?;
-        let file = source.with_store(|s| s.open_archive(site)).unwrap();
+        let file = source.with_store(|s| s.open_chunk(site)).unwrap();
         let mut receipts = keep.receipts(site);
 
         drop(receipts.wait_for(|r| r.get(&b.id()) == Some(&file)).await?);
         source.with_store(|s| s.seal())?;
         keep.changed(site);
-        while copy.with_store(|s| s.open_archive(site)).is_some() {
+        while copy.with_store(|s| s.open_chunk(site)).is_some() {
             tokio::task::yield_now().await;
         }
         for (name, url) in [(site, TERMS), ("other.test", "https://other.test/a")] {
@@ -1278,9 +1278,9 @@ async fn two_sites_and_the_next_file_share_one_feed() -> Result<()> {
             a.service
                 .deliver_capture(&prepare_capture(&source, url, 12))
                 .await?;
-            let next = source.with_store(|s| s.open_archive(name)).unwrap();
+            let next = source.with_store(|s| s.open_chunk(name)).unwrap();
             drop(receipts.wait_for(|r| r.get(&b.id()) == Some(&next)).await?);
-            assert_eq!(copy.with_store(|s| s.open_archive(name)), Some(next));
+            assert_eq!(copy.with_store(|s| s.open_chunk(name)), Some(next));
         }
         assert_eq!(
             keep.feeds.load(Ordering::Relaxed) + b.service.keep.feeds.load(Ordering::Relaxed),
@@ -1320,7 +1320,7 @@ async fn share_feed(delay_winning_dial: bool) -> Result<()> {
     let write = |peer: &Peer, store: &CrawlStore| -> Result<_> {
         let site = (0..)
             .map(|n| format!("site-{n}.test"))
-            .find(|site| peer.service.keep.archive_holders(site)[0] == peer.id())
+            .find(|site| peer.service.keep.archivers(site)[0] == peer.id())
             .unwrap();
         let mut record = CaptureRecord::new(&format!("https://{site}/"), 12, "terms");
         record.http_status = Some(200);
@@ -1328,7 +1328,7 @@ async fn share_feed(delay_winning_dial: bool) -> Result<()> {
         blake3::Hasher::new().finalize_xof().fill(&mut body);
         let page = store.with_store(|s| s.prepare(record, Some(&body), Some(&body)))?;
         store.with_store(|s| s.archive_group(&[page]))?;
-        let file = store.with_store(|s| s.open_archive(&site)).unwrap();
+        let file = store.with_store(|s| s.open_chunk(&site)).unwrap();
         assert!(file.end > 512 << 10);
         Ok((site, file))
     };
@@ -1339,8 +1339,8 @@ async fn share_feed(delay_winning_dial: bool) -> Result<()> {
     let check = async {
         drop(first.wait_for(|r| r.get(&b.id()) == Some(&x)).await?);
         drop(second.wait_for(|r| r.get(&a.id()) == Some(&y)).await?);
-        assert_eq!(right.with_store(|s| s.open_archive(&one)), Some(x));
-        assert_eq!(left.with_store(|s| s.open_archive(&two)), Some(y));
+        assert_eq!(right.with_store(|s| s.open_chunk(&one)), Some(x));
+        assert_eq!(left.with_store(|s| s.open_chunk(&two)), Some(y));
         assert_eq!(
             a.service.keep.feeds.load(Ordering::Relaxed)
                 + b.service.keep.feeds.load(Ordering::Relaxed),
@@ -1380,7 +1380,7 @@ async fn chain() -> Result<[Peer; 3]> {
     let a = with_board(a, &board, &net, &lookup).await?;
     let b = with_board(b, &board, &net, &lookup).await?;
     let c = with_board(c, &board, &net, &lookup).await?;
-    let ranks = a.service.keep.archive_holders("example.com");
+    let ranks = a.service.keep.archivers("example.com");
     Ok(if ranks[1] == b.id() {
         [a, b, c]
     } else {
@@ -1407,10 +1407,10 @@ async fn each_holder_confirms_before_the_next_saves() -> Result<()> {
         a.service
             .deliver_capture(&prepare_capture(&source, TERMS, 10))
             .await?;
-        let file = source.with_store(|s| s.open_archive(site)).unwrap();
+        let file = source.with_store(|s| s.open_chunk(site)).unwrap();
         drop(first.wait_for(|r| r.get(&b.id()) == Some(&file)).await?);
-        assert_eq!(middle.with_store(|s| s.open_archive(site)), Some(file));
-        assert!(last.with_store(|s| s.open_archive(site)).is_none());
+        assert_eq!(middle.with_store(|s| s.open_chunk(site)), Some(file));
+        assert!(last.with_store(|s| s.open_chunk(site)).is_none());
         assert!(second.borrow().is_empty());
         drop(hold);
         tokio::select! {
@@ -1419,14 +1419,14 @@ async fn each_holder_confirms_before_the_next_saves() -> Result<()> {
         }
         source.with_store(|s| s.seal())?;
         keep.changed(site);
-        while last.with_store(|s| s.open_archive(site)).is_some() {
+        while last.with_store(|s| s.open_chunk(site)).is_some() {
             tokio::task::yield_now().await;
         }
-        assert_eq!(last.with_store(|s| s.sealed_archives(site))?, [file]);
+        assert_eq!(last.with_store(|s| s.sealed_chunks(site))?, [file]);
         a.service
             .deliver_capture(&prepare_capture(&source, TERMS, 12))
             .await?;
-        let page = source.with_store(|s| s.open_archive(site)).unwrap();
+        let page = source.with_store(|s| s.open_chunk(site)).unwrap();
         drop(second.wait_for(|r| r.get(&c.id()) == Some(&page)).await?);
         drop(first.wait_for(|r| r.get(&b.id()) == Some(&page)).await?);
         assert_eq!(first.borrow().len(), 1);
@@ -1475,7 +1475,7 @@ async fn interrupted_forwarding(stop: bool) -> Result<()> {
         a.service
             .deliver_capture(&prepare_capture(&source, TERMS, 12))
             .await?;
-        let prefix = source.with_store(|s| s.open_archive(site)).unwrap();
+        let prefix = source.with_store(|s| s.open_chunk(site)).unwrap();
         drop(second.wait_for(|r| r.get(&c.id()) == Some(&prefix)).await?);
         let used = c.service.used.load(Relaxed);
         let files = fs::read_dir(c.dir.path())?.count();
@@ -1483,9 +1483,9 @@ async fn interrupted_forwarding(stop: bool) -> Result<()> {
         a.service
             .deliver_capture(&large_capture(&source, 13)?)
             .await?;
-        let file = source.with_store(|s| s.open_archive(site)).unwrap();
+        let file = source.with_store(|s| s.open_chunk(site)).unwrap();
         interrupted.await?;
-        assert_eq!(last.with_store(|s| s.open_archive(site)), Some(prefix));
+        assert_eq!(last.with_store(|s| s.open_chunk(site)), Some(prefix));
         assert_eq!(c.service.used.load(Relaxed), used);
         assert_eq!(
             c.service.live_bytes.available_permits(),
@@ -1500,12 +1500,12 @@ async fn interrupted_forwarding(stop: bool) -> Result<()> {
             drop(first.wait_for(|r| r.get(&b.id()) == Some(&file)).await?);
             b.router.shutdown().await?;
             drop(first.wait_for(|r| r.get(&c.id()) == Some(&file)).await?);
-            assert_eq!(last.with_store(|s| s.open_archive(site)), Some(file));
+            assert_eq!(last.with_store(|s| s.open_chunk(site)), Some(file));
         } else {
             source.with_store(|s| s.seal())?;
             keep.changed(site);
             drop(second.wait_for(|r| r.get(&c.id()) == Some(&file)).await?);
-            assert_eq!(last.with_store(|s| s.sealed_archives(site))?, [file]);
+            assert_eq!(last.with_store(|s| s.sealed_chunks(site))?, [file]);
         }
         assert_eq!(c.service.keep.received.load(Relaxed), file.end - prefix.end);
         assert_eq!(last.with_store(|s| s.verify())?, 2);
@@ -1516,7 +1516,7 @@ async fn interrupted_forwarding(stop: bool) -> Result<()> {
 
 #[tokio::test]
 async fn a_different_prefix_gets_no_suffix_open_or_sealed() -> Result<()> {
-    use owc_store::ArchiveFile;
+    use owc_store::ArchiveChunk;
     use std::sync::atomic::Ordering::Relaxed;
     let [a, b, c] = chain().await?;
     let site = "example.com";
@@ -1527,12 +1527,12 @@ async fn a_different_prefix_gets_no_suffix_open_or_sealed() -> Result<()> {
     let mut first = keep.receipts(site);
     let page = prepare_capture(&source, TERMS, 1);
     source.with_store(|s| s.archive_group(&[page]))?;
-    let file = source.with_store(|s| s.open_archive(site)).unwrap();
+    let file = source.with_store(|s| s.open_chunk(site)).unwrap();
     let different = prepare_capture(&other, TERMS, 2);
     other.with_store(|s| s.archive_group(&[different]))?;
     let bytes = fs::read(other.with_store(|s| s.seal())?.unwrap())?;
-    other.with_store(|s| s.let_go(site, &s.sealed_archives(site)?))?;
-    let wrong = ArchiveFile {
+    other.with_store(|s| s.let_go(site, &s.sealed_chunks(site)?))?;
+    let wrong = ArchiveChunk {
         id: file.id,
         end: bytes.len() as u64,
         hash: *blake3::hash(&bytes).as_bytes(),
@@ -1542,13 +1542,13 @@ async fn a_different_prefix_gets_no_suffix_open_or_sealed() -> Result<()> {
         a.service
             .deliver_capture(&prepare_capture(&source, TERMS, 12))
             .await?;
-        let next = source.with_store(|s| s.open_archive(site)).unwrap();
+        let next = source.with_store(|s| s.open_chunk(site)).unwrap();
         drop(first.wait_for(|r| r.get(&c.id()) == Some(&next)).await?);
         assert_eq!(b.service.keep.received.load(Relaxed), 0);
         source.with_store(|s| s.seal())?;
         assert!(b.service.follow(site, a.id(), true).await.is_err());
         assert_eq!(b.service.keep.received.load(Relaxed), 0);
-        assert_eq!(middle.with_store(|s| s.open_archive(site)), Some(wrong));
+        assert_eq!(middle.with_store(|s| s.open_chunk(site)), Some(wrong));
         Ok(())
     };
     tokio::select! { _=a.service.run()=>unreachable!(), result=timeout(Duration::from_secs(8),check)=>result? }
@@ -1569,16 +1569,16 @@ async fn a_broken_feed_resumes_at_each_holders_saved_end() -> Result<()> {
         a.service
             .deliver_capture(&prepare_capture(&source, TERMS, 12))
             .await?;
-        let prefix = source.with_store(|s| s.open_archive(site)).unwrap();
+        let prefix = source.with_store(|s| s.open_chunk(site)).unwrap();
         drop(second.wait_for(|r| r.get(&c.id()) == Some(&prefix)).await?);
         let used = b.service.used.load(Relaxed);
         let interrupted = b.service.keep.interrupt_after_chunk();
         let page = large_capture(&source, 13)?;
         a.service.deliver_capture(&page).await?;
-        let file = source.with_store(|s| s.open_archive(site)).unwrap();
+        let file = source.with_store(|s| s.open_chunk(site)).unwrap();
         interrupted.await?;
         drop(first.wait_for(|r| r.get(&c.id()) == Some(&file)).await?);
-        assert_eq!(middle.with_store(|s| s.open_archive(site)), Some(prefix));
+        assert_eq!(middle.with_store(|s| s.open_chunk(site)), Some(prefix));
         assert_eq!(b.service.used.load(Relaxed), used);
         assert_eq!(
             b.service.live_bytes.available_permits(),
@@ -1588,13 +1588,13 @@ async fn a_broken_feed_resumes_at_each_holders_saved_end() -> Result<()> {
             b.service.keep.received.swap(0, Relaxed),
             prefix.end + (256 << 10)
         );
-        assert_eq!(last.with_store(|s| s.open_archive(site)), Some(file));
+        assert_eq!(last.with_store(|s| s.open_chunk(site)), Some(file));
         assert_eq!(c.service.keep.received.load(Relaxed), file.end);
         assert_eq!(last.with_store(|s| s.verify())?, 2);
         a.service
             .deliver_capture(&prepare_capture(&source, TERMS, 14))
             .await?;
-        let next = source.with_store(|s| s.open_archive(site)).unwrap();
+        let next = source.with_store(|s| s.open_chunk(site)).unwrap();
         drop(first.wait_for(|r| r.get(&b.id()) == Some(&next)).await?);
         assert_eq!(b.service.keep.received.load(Relaxed), next.end - prefix.end);
         drop(second.wait_for(|r| r.get(&c.id()) == Some(&next)).await?);
@@ -1631,9 +1631,9 @@ async fn fallback(offline: bool) -> Result<()> {
         a.service
             .deliver_capture(&prepare_capture(&source, TERMS, 12))
             .await?;
-        let file = source.with_store(|s| s.open_archive(site)).unwrap();
+        let file = source.with_store(|s| s.open_chunk(site)).unwrap();
         drop(receipts.wait_for(|r| r.get(&c.id()) == Some(&file)).await?);
-        assert_eq!(last.with_store(|s| s.open_archive(site)), Some(file));
+        assert_eq!(last.with_store(|s| s.open_chunk(site)), Some(file));
         if !offline {
             assert!(
                 b.service
@@ -1658,11 +1658,11 @@ async fn accepting_an_offer_without_saving_the_seal_is_a_failure() -> Result<()>
     let page = prepare_capture(&source, TERMS, 12);
     source.with_store(|s| s.archive_group(&[page]))?;
     source.with_store(|s| s.seal())?;
-    let file = source.with_store(|s| s.sealed_archives(site))?[0];
+    let file = source.with_store(|s| s.sealed_chunks(site))?[0];
     let mut receipts = a.service.keep.receipts(site);
     let check = async {
         drop(receipts.wait_for(|r| r.get(&c.id()) == Some(&file)).await?);
-        assert_eq!(last.with_store(|s| s.sealed_archives(site))?, [file]);
+        assert_eq!(last.with_store(|s| s.sealed_chunks(site))?, [file]);
         assert!(
             b.service
                 .keep
@@ -1687,7 +1687,7 @@ async fn status_reads_the_second_holder_before_the_lagging_local_copy() -> Resul
     for p in [&a, &b, &c] {
         p.service.keep.refresh(offers(&board));
     }
-    let (b, c) = if a.service.keep.archive_holders("example.com")[1] == b.id() {
+    let (b, c) = if a.service.keep.archivers("example.com")[1] == b.id() {
         (b, c)
     } else {
         (c, b)
@@ -1700,9 +1700,9 @@ async fn status_reads_the_second_holder_before_the_lagging_local_copy() -> Resul
     }
     let primary = [&a, &b, &c]
         .into_iter()
-        .find(|p| p.id() == a.service.keep.dispatch_holders("example.com")[0])
+        .find(|p| p.id() == a.service.keep.dispatchers("example.com")[0])
         .unwrap();
-    primary.service.route_dispatch(unfinished_want()).await?;
+    primary.service.route_dispatch(unfinished_crawl()).await?;
     primary
         .service
         .repair_dispatch("example.com", "news")
@@ -1711,7 +1711,7 @@ async fn status_reads_the_second_holder_before_the_lagging_local_copy() -> Resul
     middle.with_store(|s| s.archive_group(&[next]))?;
     ready(&b.service, 2).await?;
     a.router.shutdown().await?;
-    let answer = c.service.want_status("example.com/news").await?.text;
+    let answer = c.service.crawl_status("example.com/news").await?.text;
     assert!(
         answer.contains(&format!(
             "{}: 2 of 2 archived captures ready; {}: 0 of 1 archived capture ready",
@@ -1771,14 +1771,14 @@ async fn only_the_starters_fleet_lists_a_crawl_saved_on_another_fleets_dispatche
         assert_eq!(b.service.list_crawls()?, list);
         let key = "big.test/news";
         let status = loop {
-            let status = a.service.want_status(key).await?;
+            let status = a.service.crawl_status(key).await?;
             if status.ready_captures == 1 {
                 break status;
             }
             tokio::task::yield_now().await;
         };
         assert_eq!(status.began, list[0].began);
-        assert_eq!(status, b.service.want_status(key).await?);
+        assert_eq!(status, b.service.crawl_status(key).await?);
         assert!(c.service.list_crawls()?.is_empty());
         assert!(a.service.sync_crawls(c.id()).await.is_err());
         Ok(())
@@ -1792,27 +1792,27 @@ async fn only_the_starters_fleet_lists_a_crawl_saved_on_another_fleets_dispatche
 
 #[tokio::test]
 async fn dispatch_state_survives_an_unavailable_archive() -> Result<()> {
-    use owc_control::WantState;
+    use owc_control::CrawlState;
     let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
     let peer = Peer::new(&net, &lookup).await;
     let service = &peer.service;
     service.keep.refresh(offers(&[peer.id()]));
     for (name, capped, expected) in [
-        ("active", None, WantState::StillCollecting),
-        ("capped", Some(true), WantState::LimitReached),
-        ("done", Some(false), WantState::Finished),
+        ("active", None, CrawlState::StillCollecting),
+        ("capped", Some(true), CrawlState::LimitReached),
+        ("done", Some(false), CrawlState::Finished),
     ] {
-        let want = owc_store::SavedWant {
+        let crawl = owc_store::SavedCrawl {
             name: name.into(),
-            ..unfinished_want()
+            ..unfinished_crawl()
         };
-        let mut state = service.route_dispatch(want).await?.0;
+        let mut state = service.route_dispatch(crawl).await?.0;
         if let Some(capped) = capped {
             state.end = Some(owc_store::EndNote {
                 site: "example.com".into(),
                 name: name.into(),
-                began: state.want.began,
+                began: state.crawl.began,
                 ended: 20,
                 capped,
             });
@@ -1822,9 +1822,9 @@ async fn dispatch_state_survives_an_unavailable_archive() -> Result<()> {
             fs::create_dir_all(peer.dir.path().join("pieces"))?;
             fs::write(peer.dir.path().join("pieces/-example.com"), b"{")?;
         }
-        let status = service.want_status(&format!("example.com/{name}")).await?;
-        assert_eq!((status.dispatch_answered, status.want_copies), (1, 1));
-        assert_eq!((status.archive_answered, status.archive_holders), (0, 1));
+        let status = service.crawl_status(&format!("example.com/{name}")).await?;
+        assert_eq!((status.dispatch_answered, status.crawl_copies), (1, 1));
+        assert_eq!((status.archive_answered, status.archivers), (0, 1));
         assert_eq!(status.end_note_copies, u64::from(capped.is_some()));
         assert_eq!(status.ended, capped.map(|_| 20));
         assert!(status.partial && status.text.contains("progress unknown"));

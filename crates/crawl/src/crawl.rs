@@ -46,7 +46,7 @@ pub enum Update {
     Saved {
         name: String,
         #[serde(skip_serializing_if = "Option::is_none")]
-        existing: Option<Box<owc_store::SavedWant>>,
+        existing: Option<Box<owc_store::SavedCrawl>>,
         copies: usize,
         holders: usize,
         local: bool,

@@ -132,13 +132,13 @@ impl World {
             |_| true,
         );
         for (p, (store, _)) in self.peers.iter().zip(&self.stores) {
-            if self.keep().archive_holders(site).contains(&p.id()) {
+            if self.keep().archivers(site).contains(&p.id()) {
                 ends::wait_for(store, |s| {
-                    s.captures(&Part::whole_site(site))
+                    s.captures(&Segment::from_key(site))
                         .is_ok_and(|pages| pages.len() == count)
                 })
                 .await?;
-            } else if !self.keep().index_holders(site).contains(&p.id())
+            } else if !self.keep().indexers(site).contains(&p.id())
                 && !initial_index.iter().any(|id| id == &p.id().to_string())
             {
                 assert!(!store.with_store(|s| s.has_site(site)));
@@ -150,10 +150,10 @@ impl World {
 }
 
 #[tokio::test]
-async fn archive_holders_receive_captures_and_the_first_free_fetcher_signs() -> Result<()> {
+async fn archivers_receive_captures_and_the_first_free_fetcher_signs() -> Result<()> {
     let world = World::new().await?;
     let site = "other.test";
-    let ranks = world.keep().dispatch_holders(site);
+    let ranks = world.keep().dispatchers(site);
     let work = async {
         for (n, refuse) in [false, true].into_iter().enumerate() {
             let (url, fetch) = (n * 1000..)
@@ -205,7 +205,7 @@ async fn archive_holders_receive_captures_and_the_first_free_fetcher_signs() -> 
                     }
                 } else {
                     assert!(p.service.dispatch_keys().await?.is_empty());
-                    let pages = store.with_store(|s| s.captures(&Part::whole_site(site)))?;
+                    let pages = store.with_store(|s| s.captures(&Segment::from_key(site)))?;
                     assert_eq!(
                         *pages[n].record.peer,
                         *fetch[usize::from(refuse)].as_bytes()
@@ -223,7 +223,7 @@ async fn archive_holders_receive_captures_and_the_first_free_fetcher_signs() -> 
 async fn second_dispatcher_finishes_the_saved_frontier_without_an_archive() -> Result<()> {
     let world = World::new().await?;
     let site = "big.test";
-    let ranks = world.keep().dispatch_holders(site);
+    let ranks = world.keep().dispatchers(site);
     let first = world.peer(ranks[0]);
     let second = world.peer(ranks[1]);
     let request = CrawlRequest {
@@ -245,7 +245,7 @@ async fn second_dispatcher_finishes_the_saved_frontier_without_an_archive() -> R
         world.captures(site, 3).await?;
         let answer = world.peers[0]
             .service
-            .want_status("big.test/first")
+            .crawl_status("big.test/first")
             .await?
             .text;
         assert!(answer.contains("limit reached, 3 captures"), "{answer}");
@@ -266,8 +266,8 @@ async fn cross_site_redirect_uses_the_destination_dispatcher_and_archive() -> Re
     };
     let (tx, _rx) = tokio::sync::mpsc::channel(8);
     let work = async {
-        let start = world.keep().dispatch_holders("status.test")[0];
-        let dest = world.keep().dispatch_holders("other.test")[0];
+        let start = world.keep().dispatchers("status.test")[0];
+        let dest = world.keep().dispatchers("other.test")[0];
         assert_ne!(start, dest);
         assert_eq!(
             world.peers[0]
@@ -306,7 +306,7 @@ async fn cross_site_redirect_uses_the_destination_dispatcher_and_archive() -> Re
 async fn returning_first_dispatcher_takes_the_checkpoint_before_lending() -> Result<()> {
     let world = World::new().await?;
     let site = "big.test";
-    let ranks = world.keep().dispatch_holders(site);
+    let ranks = world.keep().dispatchers(site);
     let first = world.peer(ranks[0]);
     let second = world.peer(ranks[1]);
     let request = CrawlRequest {
@@ -349,7 +349,7 @@ async fn returning_first_dispatcher_takes_the_checkpoint_before_lending() -> Res
 async fn displaced_dispatcher_hands_the_live_frontier_to_the_new_first() -> Result<()> {
     let world = World::new().await?;
     let site = "big.test";
-    let ranks = world.keep().dispatch_holders(site);
+    let ranks = world.keep().dispatchers(site);
     let first = world.peer(ranks[0]);
     let old = &world.peers[0];
     assert_eq!(ranks.len(), 3);
@@ -359,7 +359,7 @@ async fn displaced_dispatcher_hands_the_live_frontier_to_the_new_first() -> Resu
     for p in &world.peers {
         p.service.keep.refresh(board.clone());
     }
-    let previous = world.keep().dispatch_holders(site);
+    let previous = world.keep().dispatchers(site);
     assert_eq!(previous[0], old.id());
     assert!(previous.iter().all(|id| !ranks.contains(id)));
     let request = CrawlRequest {
@@ -375,9 +375,9 @@ async fn displaced_dispatcher_hands_the_live_frontier_to_the_new_first() -> Resu
         tokio::select! {r=&mut run=>panic!("early end {r:?}"),r=wait(old,site,1,false)=>r?}
         let before = old.service.local_dispatch(site, "first").await?.unwrap();
         for p in &world.peers {
-            assert_eq!(p.service.keep.dispatch_holders(site), previous);
+            assert_eq!(p.service.keep.dispatchers(site), previous);
             p.service.keep.refresh(world.board.clone());
-            assert_eq!(p.service.keep.dispatch_holders(site), ranks);
+            assert_eq!(p.service.keep.dispatchers(site), ranks);
         }
         tokio::select! {r=&mut run=>panic!("failed handback {r:?}"),r=wait(first,site,1,false)=>r?}
         let handed = first.service.local_dispatch(site, "first").await?.unwrap();

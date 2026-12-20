@@ -70,7 +70,7 @@ fn read(file: &Path, network: [u8; 32]) -> Result<Crawl> {
     let state = decode(File::open(file)?, network)?;
     let site = state.validate()?;
     ensure!(
-        file.file_name().unwrap() == filename(&site, &state.want.name).as_str(),
+        file.file_name().unwrap() == filename(&site, &state.crawl.name).as_str(),
         "wrong dispatch file"
     );
     Ok(state)
@@ -95,7 +95,7 @@ pub(in crate::replication) fn inventory(
             } else if file.extension().is_some_and(|ext| ext == "json") {
                 let state = read(&file, network)?;
                 total += entry.metadata()?.len();
-                keys.push((state.want.site()?, state.want.name));
+                keys.push((state.crawl.site()?, state.crawl.name));
             }
         }
     }
@@ -192,8 +192,8 @@ impl Replication {
         ranks: &[iroh::EndpointId],
         staged: Staged,
     ) -> Result<()> {
-        let site = state.want.site()?;
-        let file = path(&self.dir, &site, &state.want.name);
+        let site = state.crawl.site()?;
+        let file = path(&self.dir, &site, &state.crawl.name);
         let Staged {
             file: staged,
             space,
@@ -203,7 +203,7 @@ impl Replication {
             .then_some(state.author);
         let view = self.keep.board_view();
         let ranks = ranks.to_vec();
-        let crawl = key(&site, &state.want.name);
+        let crawl = key(&site, &state.crawl.name);
         let target = site.clone();
         let used = self.used.clone();
         blocking(move || {
@@ -225,7 +225,7 @@ impl Replication {
         })
         .await??;
         self.dispatch
-            .track(site, state.want.name.clone(), state.end.is_none());
+            .track(site, state.crawl.name.clone(), state.end.is_none());
         Ok(())
     }
 

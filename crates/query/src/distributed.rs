@@ -14,11 +14,13 @@ use datafusion::physical_plan::{ExecutionPlan, execute_stream};
 use datafusion::physical_planner::{DefaultPhysicalPlanner, PhysicalPlanner};
 use datafusion::prelude::{SessionContext, col, lit};
 use datafusion_distributed::{DistributedConfig, DistributedExt};
-use owc_store::{PartFiles, ReaderGuard};
+use owc_store::{ReaderGuard, SegmentFiles};
 use tokio::time::Instant;
 use url::Url;
 
-use super::{Answer, QueryLimits, context_over, empty_tables, only_questions, over_parts, session};
+use super::{
+    Answer, QueryLimits, context_over, empty_tables, only_questions, over_segments, session,
+};
 pub use datafusion_distributed::{Worker, grpc::BoxCloneSyncChannel};
 pub use fragment::Fragment;
 use fragment::{aligned, can_ship};
@@ -283,12 +285,12 @@ pub struct Holder {
 
 pub async fn holder(
     fragments: &[Fragment],
-    parts: Vec<PartFiles>,
+    segments: Vec<SegmentFiles>,
     limits: QueryLimits,
     guard: &Arc<ReaderGuard>,
     message_bytes: usize,
 ) -> Result<Holder, String> {
-    let (context, pending) = over_parts(parts, limits, guard, None).await?;
+    let (context, pending) = over_segments(segments, limits, guard, None).await?;
     make_holder(
         fragments,
         context,
@@ -349,11 +351,12 @@ async fn make_holder(
 impl Distributed {
     pub async fn local(
         &self,
-        parts: Vec<PartFiles>,
+        segments: Vec<SegmentFiles>,
         limits: QueryLimits,
         guard: &Arc<ReaderGuard>,
     ) -> Result<Holder, String> {
-        let (context, pending) = over_parts(parts, limits, guard, Some(&self.context)).await?;
+        let (context, pending) =
+            over_segments(segments, limits, guard, Some(&self.context)).await?;
         make_holder(&self.fragments, context, pending, limits, None).await
     }
 

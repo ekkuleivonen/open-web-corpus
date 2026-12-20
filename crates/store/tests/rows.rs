@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use arrow_cast::display::{ArrayFormatter, FormatOptions};
 use owc_parse::{PARSER_VERSION, ParseLimits, ParseProgram};
 use owc_store::{
-    CaptureRecord, Part, Readers, RowsBuilder, RowsFile, RowsTable, Store, build_missing_rows,
+    CaptureRecord, Readers, RowsBuilder, RowsFile, RowsTable, Segment, Store, build_missing_rows,
     read_document_batches, read_rows_batches, snapshot,
 };
 use parquet::arrow::ArrowWriter;
@@ -22,11 +22,11 @@ fn program() -> ParseProgram {
     parse_program::parse_program(ParseLimits::default())
 }
 
-fn part() -> Part {
-    Part::whole_site("example.com")
+fn segment() -> Segment {
+    Segment::from_key("example.com")
 }
 
-fn part_dir(dir: &Path) -> PathBuf {
+fn segment_dir(dir: &Path) -> PathBuf {
     dir.join("parts/-example.com/-")
 }
 
@@ -35,23 +35,25 @@ fn keep(store: &mut Store, path: &str, format: &str, document: Option<&str>) {
     record.format = Some(format.to_owned());
     record.http_status = document.map(|_| 200);
     let body = document.map(str::as_bytes);
-    store.record_response(&part(), record, body, body).unwrap();
+    store
+        .record_response(&segment(), record, body, body)
+        .unwrap();
 }
 
 fn seal(dir: &Path, store: &mut Store) -> PathBuf {
-    part_dir(dir).join(store.finish_index(&part()).unwrap().unwrap())
+    segment_dir(dir).join(store.finish_index(&segment()).unwrap().unwrap())
 }
 
 fn build(dir: &Path, program: &ParseProgram) -> std::io::Result<u64> {
     build_missing_rows(dir, program, &AtomicBool::new(false))
 }
 
-fn file_for(dir: &Path, segment: &Path, table: RowsTable) -> Option<RowsFile> {
+fn file_for(dir: &Path, chunk: &Path, table: RowsTable) -> Option<RowsFile> {
     let snapshot = snapshot(dir).unwrap().remove(0);
     snapshot
         .archives
         .iter()
-        .find(|of| of.archive.path == segment && of.ready())?;
+        .find(|of| of.archive.path == chunk && of.ready())?;
     snapshot
         .ranges
         .into_iter()
@@ -114,9 +116,9 @@ fn each_table_keeps_the_rows_of_a_capture_in_index_order() {
     keep(&mut store, "/table.csv", "csv", Some("a,b\nc,\"d\"\n"));
     keep(&mut store, "/plain", "unparsed", Some("plain"));
     keep(&mut store, "/gone", "html", None);
-    let segment = seal(dir.path(), &mut store);
+    let chunk = seal(dir.path(), &mut store);
     let sequences: HashMap<String, u64> = store
-        .records(&part())
+        .records(&segment())
         .unwrap()
         .into_iter()
         .map(|stored| (hex(&stored.capture_id), stored.sequence))
@@ -133,7 +135,7 @@ fn each_table_keeps_the_rows_of_a_capture_in_index_order() {
     .map(|kind| {
         (
             kind.name(),
-            table(&file_for(dir.path(), &segment, kind).unwrap(), &sequences),
+            table(&file_for(dir.path(), &chunk, kind).unwrap(), &sequences),
         )
     })
     .collect();
@@ -191,14 +193,14 @@ fn finishing_an_index_while_the_archive_is_open_builds_its_rows() {
         "html",
         Some(&"<a href=/b>b</a>".repeat(5)),
     );
-    store.finish_index(&part()).unwrap();
+    store.finish_index(&segment()).unwrap();
     keep(
         &mut store,
         "/b",
         "html",
         Some(&"<a href=/a>a</a>".repeat(5)),
     );
-    let segment = snapshot(dir.path()).unwrap()[0].archives[0]
+    let chunk = snapshot(dir.path()).unwrap()[0].archives[0]
         .archive
         .path
         .clone();
@@ -213,7 +215,7 @@ fn finishing_an_index_while_the_archive_is_open_builds_its_rows() {
         std::thread::sleep(Duration::from_millis(10));
     }
     assert_eq!(
-        link_count(&file_for(dir.path(), &segment, RowsTable::Links).unwrap()),
+        link_count(&file_for(dir.path(), &chunk, RowsTable::Links).unwrap()),
         10
     );
 }
@@ -223,18 +225,18 @@ fn a_parse_program_that_cannot_start_publishes_nothing_and_a_later_pass_retries(
     let dir = test_peer::folder().unwrap();
     let mut store = Store::open(dir.path()).unwrap();
     keep(&mut store, "/a", "html", Some("<a href=/b>b</a>"));
-    let segment = seal(dir.path(), &mut store);
+    let chunk = seal(dir.path(), &mut store);
     let missing = ParseProgram::new(dir.path().join("missing"), ParseLimits::default());
     assert!(build(dir.path(), &missing).is_err());
-    assert_eq!(file_for(dir.path(), &segment, RowsTable::Links), None);
+    assert_eq!(file_for(dir.path(), &chunk, RowsTable::Links), None);
     assert_eq!(build(dir.path(), &program()).unwrap(), 1);
     assert_eq!(
-        link_count(&file_for(dir.path(), &segment, RowsTable::Links).unwrap()),
+        link_count(&file_for(dir.path(), &chunk, RowsTable::Links).unwrap()),
         1
     );
 }
 
-fn write_old_tables(dir: &Path, segment: &Path, old: &Path) {
+fn write_old_tables(dir: &Path, chunk: &Path, old: &Path) {
     fs::create_dir(old).unwrap();
     for table in [
         RowsTable::Documents,
@@ -245,7 +247,7 @@ fn write_old_tables(dir: &Path, segment: &Path, old: &Path) {
     ] {
         let out = File::create(old.join(format!("{}.parquet", table.name()))).unwrap();
         let mut writer = ArrowWriter::try_new(out, table.schema(), None).unwrap();
-        if let Some(file) = file_for(dir, segment, table) {
+        if let Some(file) = file_for(dir, chunk, table) {
             for batch in read_rows_batches(&file, None, 1024).unwrap() {
                 writer.write(&batch.unwrap()).unwrap();
             }
@@ -259,9 +261,9 @@ fn committed_streams_cannot_advance_coverage_until_the_parsed_head_is_published(
     let dir = test_peer::folder().unwrap();
     let dir = dir.path();
     let mut store = Store::open(dir).unwrap();
-    let head = part_dir(dir).join(format!("parsed-v{PARSER_VERSION}"));
+    let head = segment_dir(dir).join(format!("parsed-v{PARSER_VERSION}"));
     let inputs = || {
-        owc_store::published_part(dir, &part(), |_| true)
+        owc_store::published_segment(dir, &segment(), |_| true)
             .unwrap()
             .unwrap()
             .inputs
@@ -282,23 +284,23 @@ fn committed_streams_cannot_advance_coverage_until_the_parsed_head_is_published(
 }
 
 #[test]
-fn existing_parquet_pieces_and_new_streams_share_one_part_without_a_reparse() {
+fn existing_parquet_batches_and_new_streams_share_one_segment_without_a_reparse() {
     use owc_store::record::sha256;
     let dir = test_peer::folder().unwrap();
     let dir = dir.path();
     let mut store = Store::open(dir).unwrap();
     keep(&mut store, "/a", "html", Some("<a href=/b>b</a>"));
-    let segment = seal(dir, &mut store);
+    let chunk = seal(dir, &mut store);
     build(dir, &program()).unwrap();
-    let current = file_for(dir, &segment, RowsTable::Links).unwrap();
+    let current = file_for(dir, &chunk, RowsTable::Links).unwrap();
     let folder = current.path.parent().unwrap();
     let old = folder.with_file_name("1");
-    write_old_tables(dir, &segment, &old);
+    write_old_tables(dir, &chunk, &old);
     let bytes = fs::read_dir(&old)
         .unwrap()
         .map(|f| f.unwrap().metadata().unwrap().len())
         .sum::<u64>();
-    let id = store.records(&part()).unwrap()[0].capture_id;
+    let id = store.records(&segment()).unwrap()[0].capture_id;
     let key = owc_store::ParsedKey::new("https://example.com/a", Some((1, id))).unwrap();
     let mut captures = minicbor::to_vec([(key, bytes, true)]).unwrap();
     captures.extend(sha256(&captures));
@@ -306,21 +308,21 @@ fn existing_parquet_pieces_and_new_streams_share_one_part_without_a_reparse() {
     let mut head = minicbor::to_vec((2, vec![(None::<u8>, vec![(1, 1, 1, 1, bytes)])])).unwrap();
     head.extend(sha256(&head));
     fs::write(
-        part_dir(dir).join(format!("parsed-v{PARSER_VERSION}")),
+        segment_dir(dir).join(format!("parsed-v{PARSER_VERSION}")),
         head,
     )
     .unwrap();
     let missing = ParseProgram::new(dir.join("missing"), ParseLimits::default());
     assert_eq!(build(dir, &missing).unwrap(), 0);
     assert_eq!(
-        link_count(&file_for(dir, &segment, RowsTable::Links).unwrap()),
+        link_count(&file_for(dir, &chunk, RowsTable::Links).unwrap()),
         1
     );
-    let before = owc_store::published_part(dir, &part(), |_| true)
+    let before = owc_store::published_segment(dir, &segment(), |_| true)
         .unwrap()
         .unwrap();
     fs::remove_file(old.join("visits")).unwrap();
-    let after = owc_store::published_part(dir, &part(), |_| false)
+    let after = owc_store::published_segment(dir, &segment(), |_| false)
         .unwrap()
         .unwrap();
     assert_eq!(after.source, before.source);
@@ -347,9 +349,9 @@ fn restart_reclaims_only_superseded_parsed_versions() {
     let dir = dir.path();
     let mut store = Store::open(dir).unwrap();
     keep(&mut store, "/a", "html", Some("<a href=/b>b</a>"));
-    let segment = seal(dir, &mut store);
+    let chunk = seal(dir, &mut store);
     build(dir, &program()).unwrap();
-    let current = file_for(dir, &segment, RowsTable::Links).unwrap();
+    let current = file_for(dir, &chunk, RowsTable::Links).unwrap();
     let versions = current
         .path
         .parent()
@@ -361,7 +363,7 @@ fn restart_reclaims_only_superseded_parsed_versions() {
     let old = PARSER_VERSION - 1;
     let obsolete = versions.join(format!("v{old}"));
     let keep = versions.join(format!("v{}", PARSER_VERSION + 1));
-    let head = part_dir(dir).join(format!("parsed-v{old}"));
+    let head = segment_dir(dir).join(format!("parsed-v{old}"));
     fs::write(&head, b"old").unwrap();
     for path in [&obsolete, &keep] {
         fs::create_dir(path).unwrap();
@@ -376,14 +378,14 @@ fn restart_reclaims_only_superseded_parsed_versions() {
 }
 
 #[test]
-fn a_damaged_segment_does_not_keep_the_later_ones_from_their_rows() {
+fn a_damaged_chunk_does_not_keep_the_later_ones_from_their_rows() {
     let dir = test_peer::folder().unwrap();
     let mut store = Store::open(dir.path()).unwrap();
     keep(&mut store, "/a", "html", Some("<a href=/b>b</a>"));
     let damaged = seal(dir.path(), &mut store);
     keep(&mut store, "/b", "html", Some("<a href=/a>a</a>"));
     let healthy = seal(dir.path(), &mut store);
-    fs::write(&damaged, b"not a segment").unwrap();
+    fs::write(&damaged, b"not a chunk").unwrap();
     assert!(build(dir.path(), &program()).is_err());
     assert_eq!(file_for(dir.path(), &damaged, RowsTable::Links), None);
     assert_eq!(
@@ -397,9 +399,9 @@ fn a_stop_is_heard_between_captures_that_need_no_parse() {
     let dir = test_peer::folder().unwrap();
     let mut store = Store::open(dir.path()).unwrap();
     keep(&mut store, "/plain", "unparsed", Some("plain"));
-    let segment = seal(dir.path(), &mut store);
+    let chunk = seal(dir.path(), &mut store);
     assert!(build_missing_rows(dir.path(), &program(), &AtomicBool::new(true)).is_err());
-    assert_eq!(file_for(dir.path(), &segment, RowsTable::Links), None);
+    assert_eq!(file_for(dir.path(), &chunk, RowsTable::Links), None);
 }
 
 #[test]
@@ -412,9 +414,9 @@ fn read_rows_batches_preserves_unsorted_and_repeated_projections() {
         "html",
         Some("<a href='https://other.org/p'>go</a>"),
     );
-    let segment = seal(dir.path(), &mut store);
+    let chunk = seal(dir.path(), &mut store);
     assert_eq!(build(dir.path(), &program()).unwrap(), 1);
-    let file = file_for(dir.path(), &segment, RowsTable::Links).unwrap();
+    let file = file_for(dir.path(), &chunk, RowsTable::Links).unwrap();
     assert!(matches!(file.format, owc_store::RowsFormat::Open(_)));
     check_projection(&file);
     let builder = RowsBuilder::start_with(
@@ -432,7 +434,7 @@ fn read_rows_batches_preserves_unsorted_and_repeated_projections() {
         assert!(started.elapsed() < Duration::from_secs(10));
         std::thread::sleep(Duration::from_millis(10));
     }
-    let file = file_for(dir.path(), &segment, RowsTable::Links).unwrap();
+    let file = file_for(dir.path(), &chunk, RowsTable::Links).unwrap();
     assert_eq!(file.format, owc_store::RowsFormat::Parquet);
     check_projection(&file);
 }
@@ -482,7 +484,7 @@ fn read_document_batches_splits_large_documents_by_byte_budget() {
     seal(dir.path(), &mut store);
     assert_eq!(build(dir.path(), &program()).unwrap(), 3);
     let batches: Vec<_> = read_document_batches(
-        &part(),
+        &segment(),
         &snapshot(dir.path()).unwrap()[0].archives[0],
         None,
         256,

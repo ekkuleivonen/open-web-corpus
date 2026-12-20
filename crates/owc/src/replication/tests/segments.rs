@@ -1,4 +1,4 @@
-use super::super::pieces::{Action, PieceRecord};
+use super::super::segments::{Action, SegmentRecord};
 use super::*;
 
 const SITE: &str = "example.com";
@@ -20,14 +20,14 @@ async fn ranked(network: &Network, lookup: &MemoryLookup) -> [Peer; 4] {
         }
         peer.service.keep.refresh(board.clone());
     }
-    let holders = peers[0].service.keep.archive_holders(SITE);
+    let holders = peers[0].service.keep.archivers(SITE);
     peers.sort_by_key(|peer| holders.iter().position(|id| *id == peer.id()).unwrap_or(3));
     peers
 }
 
 async fn local(peer: &Peer) -> Result<u32> {
     peer.service
-        .receive_pieces(peer.id(), SITE, Action::Read)
+        .receive_segments(peer.id(), SITE, Action::Read)
         .await
         .map(|record| record.count)
 }
@@ -37,8 +37,8 @@ async fn only_holders_can_raise_and_only_higher_ranks_can_copy() -> Result<()> {
     let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
     let [first, second, third, other] = ranked(&net, &lookup).await;
-    assert_eq!(other.service.piece_count(SITE).await?, 1);
-    assert!(other.service.raise_piece_count(SITE, 4).await.is_err());
+    assert_eq!(other.service.segment_count(SITE).await?, 1);
+    assert!(other.service.raise_segment_count(SITE, 4).await.is_err());
     for (sender, action) in [
         (&third, Action::Copy(signed(&third, 4))),
         (&first, Action::Raise(3)),
@@ -47,7 +47,7 @@ async fn only_holders_can_raise_and_only_higher_ranks_can_copy() -> Result<()> {
         assert!(
             sender
                 .service
-                .ask(second.id().into(), Request::Pieces(SITE.into(), action))
+                .ask(second.id().into(), Request::Segments(SITE.into(), action))
                 .await
                 .is_err()
         );
@@ -59,7 +59,7 @@ async fn only_holders_can_raise_and_only_higher_ranks_can_copy() -> Result<()> {
         for peer in [&first, &second, &third] {
             peer.service.traffic.lock().unwrap().clear();
         }
-        assert_eq!(third.service.raise_piece_count(SITE, count).await?, count);
+        assert_eq!(third.service.raise_segment_count(SITE, count).await?, count);
         for (peer, next) in [(&third, &first), (&first, &second), (&second, &third)] {
             assert_eq!(local(peer).await?, count);
             let traffic = peer.service.traffic.lock().unwrap();
@@ -68,12 +68,12 @@ async fn only_holders_can_raise_and_only_higher_ranks_can_copy() -> Result<()> {
         }
     }
     for bad in [0, 3] {
-        assert!(first.service.raise_piece_count(SITE, bad).await.is_err());
+        assert!(first.service.raise_segment_count(SITE, bad).await.is_err());
     }
-    assert_eq!(second.service.raise_piece_count(SITE, 2).await?, 4);
+    assert_eq!(second.service.raise_segment_count(SITE, 2).await?, 4);
     first.router.shutdown().await?;
-    assert_eq!(other.service.piece_count("example.com/3").await?, 4);
-    assert_eq!(third.service.raise_piece_count(SITE, 8).await?, 8);
+    assert_eq!(other.service.segment_count("example.com/3").await?, 4);
+    assert_eq!(third.service.raise_segment_count(SITE, 8).await?, 8);
     assert_eq!(local(&second).await?, 8);
     assert_eq!(local(&third).await?, 8);
     Ok(())
@@ -85,9 +85,9 @@ async fn a_lone_copy_is_not_durable_and_a_restarted_holder_catches_up() -> Resul
     let lookup = MemoryLookup::new();
     let [first, second, third, _] = ranked(&net, &lookup).await;
     let board = [first.id(), second.id(), third.id()];
-    first.service.raise_piece_count(SITE, 2).await?;
+    first.service.raise_segment_count(SITE, 2).await?;
     second.router.shutdown().await?;
-    assert_eq!(first.service.raise_piece_count(SITE, 4).await?, 4);
+    assert_eq!(first.service.raise_segment_count(SITE, 4).await?, 4);
     assert_eq!(local(&third).await?, 4);
     let second = with_board(second, &board, &net, &lookup).await?;
     assert_eq!(local(&second).await?, 2);
@@ -100,44 +100,44 @@ async fn a_lone_copy_is_not_durable_and_a_restarted_holder_catches_up() -> Resul
         }) => result?,
     }
     first.service.keep.refresh(offers(&[first.id()]));
-    assert!(first.service.raise_piece_count(SITE, 8).await.is_err());
-    assert_eq!(first.service.piece_count(SITE).await?, 8);
+    assert!(first.service.raise_segment_count(SITE, 8).await.is_err());
+    assert_eq!(first.service.segment_count(SITE).await?, 8);
     Ok(())
 }
 
 #[tokio::test]
-async fn an_existing_piece_can_raise_the_count_and_a_new_first_holder_learns_it() -> Result<()> {
+async fn an_existing_segment_can_raise_the_count_and_a_new_first_holder_learns_it() -> Result<()> {
     let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
     let [first, second, third, other] = ranked(&net, &lookup).await;
-    let piece = (1..128)
-        .map(|n| owc_ranking::piece_key(SITE, n))
-        .find(|key| {
-            first
-                .service
-                .keep
-                .archive_holders(key)
-                .contains(&other.id())
-        })
+    let segment = (1..128)
+        .map(|n| owc_ranking::segment_key(SITE, n))
+        .find(|key| first.service.keep.archivers(key).contains(&other.id()))
         .unwrap();
-    assert!(other.service.raise_piece_count(&piece, 256).await.is_err());
-    first.service.raise_piece_count(SITE, 128).await?;
-    assert_eq!(other.service.raise_piece_count(&piece, 256).await?, 256);
-    first.service.raise_piece_count("small.org", 4).await?;
+    assert!(
+        other
+            .service
+            .raise_segment_count(&segment, 256)
+            .await
+            .is_err()
+    );
+    first.service.raise_segment_count(SITE, 128).await?;
+    assert_eq!(other.service.raise_segment_count(&segment, 256).await?, 256);
+    first.service.raise_segment_count("small.org", 4).await?;
     let board = offers(&[other.id(), first.id(), second.id()]);
     for peer in [&first, &second, &third, &other] {
         peer.service.keep.refresh(board.clone());
     }
-    assert_eq!(other.service.keep.archive_holders(SITE)[0], other.id());
+    assert_eq!(other.service.keep.archivers(SITE)[0], other.id());
     assert_eq!(local(&other).await?, 1);
-    first.service.reconcile_pieces(None).await;
+    first.service.reconcile_segments(None).await;
     assert_eq!(local(&other).await?, 256);
-    assert_eq!(other.service.piece_count("small.org").await?, 4);
+    assert_eq!(other.service.segment_count("small.org").await?, 4);
     Ok(())
 }
 
-fn signed(peer: &Peer, count: u32) -> PieceRecord {
-    let mut record = PieceRecord::new(count);
+fn signed(peer: &Peer, count: u32) -> SegmentRecord {
+    let mut record = SegmentRecord::new(count);
     record.sign(
         &peer.service.fleets,
         SITE,
@@ -161,7 +161,7 @@ async fn surviving_witnesses_restore_the_count_after_total_offline_turnover() ->
     let lookup = MemoryLookup::new();
     for retire_b in [false, true] {
         let [a, b, c, _] = ranked(&net, &lookup).await;
-        a.service.raise_piece_count(SITE, 8).await?;
+        a.service.raise_segment_count(SITE, 8).await?;
         let mut all_retired = signed(&a, 8);
         all_retired.sign(
             &b.service.fleets,
@@ -203,10 +203,10 @@ async fn surviving_witnesses_restore_the_count_after_total_offline_turnover() ->
             peer.service.fleets.learn(&removals, false)?;
             assert_eq!(local(peer).await?, 1);
         }
-        let historical: PieceRecord = serde_json::from_slice(&fs::read(file(&c))?)?;
+        let historical: SegmentRecord = serde_json::from_slice(&fs::read(file(&c))?)?;
         assert!(
             d.service
-                .receive_pieces(a.id(), SITE, Action::Handover(historical))
+                .receive_segments(a.id(), SITE, Action::Handover(historical))
                 .await
                 .is_err()
         );
@@ -220,7 +220,7 @@ async fn surviving_witnesses_restore_the_count_after_total_offline_turnover() ->
             );
             assert!(
                 d.service
-                    .receive_pieces(c.id(), SITE, Action::Handover(all_retired))
+                    .receive_segments(c.id(), SITE, Action::Handover(all_retired))
                     .await
                     .is_err()
             );
@@ -236,7 +236,7 @@ async fn surviving_witnesses_restore_the_count_after_total_offline_turnover() ->
         }
         let bytes = file(&survivor).metadata()?.len();
         let before = used(&survivor);
-        survivor.service.reconcile_pieces(None).await;
+        survivor.service.reconcile_segments(None).await;
         for peer in [&d, &e, &f] {
             assert_eq!(local(peer).await?, 8);
             let saved: serde_json::Value = serde_json::from_slice(&fs::read(file(peer))?)?;
@@ -262,20 +262,20 @@ async fn a_displaced_singleton_waits_for_every_new_holder_before_deleting() -> R
         peer.service.keep.refresh(offers(&[a.id()]));
     }
     let before = used(&a);
-    assert!(a.service.raise_piece_count(SITE, 8).await.is_err());
+    assert!(a.service.raise_segment_count(SITE, 8).await.is_err());
     let bytes = file(&a).metadata()?.len();
     let board = [d.id(), e.id(), f.id()];
     for peer in [&a, &d, &e, &f] {
         peer.service.keep.refresh(offers(&board));
     }
     f.router.shutdown().await?;
-    a.service.repair_pieces(SITE, None).await;
+    a.service.repair_segments(SITE, None).await;
     assert_eq!(local(&d).await?, 8);
     assert_eq!(local(&e).await?, 8);
     assert!(file(&a).exists());
     assert_eq!(used(&a), before + bytes);
     let f = with_board(f, &board, &net, &lookup).await?;
-    a.service.repair_pieces(SITE, Some(f.id())).await;
+    a.service.repair_segments(SITE, Some(f.id())).await;
     assert_eq!(local(&f).await?, 8);
     assert!(!file(&a).exists());
     assert_eq!(used(&a), before);
@@ -303,7 +303,7 @@ async fn a_non_holder_cannot_hand_over_its_own_count_or_reuse_a_signature() -> R
         assert!(
             first
                 .service
-                .receive_pieces(other.id(), SITE, Action::Handover(record))
+                .receive_segments(other.id(), SITE, Action::Handover(record))
                 .await
                 .is_err()
         );
@@ -320,30 +320,30 @@ async fn corrupt_counts_fail_reads_and_heal_by_copy_or_ranked_pull() -> Result<(
     let lookup = MemoryLookup::new();
     let [a, b, c, reader] = ranked(&net, &lookup).await;
     let before = used(&b);
-    a.service.raise_piece_count(SITE, 8).await?;
+    a.service.raise_segment_count(SITE, 8).await?;
     reader
         .service
         .keep
         .refresh(offers(&[b.id(), a.id(), c.id()]));
-    assert_eq!(reader.service.keep.archive_holders(SITE)[0], b.id());
+    assert_eq!(reader.service.keep.archivers(SITE)[0], b.id());
     fs::write(file(&b), b"")?;
     assert!(local(&b).await.is_err());
-    assert_eq!(reader.service.piece_count(SITE).await?, 8);
-    a.service.repair_pieces(SITE, None).await;
+    assert_eq!(reader.service.segment_count(SITE).await?, 8);
+    a.service.repair_segments(SITE, None).await;
     assert_eq!(local(&b).await?, 8);
     assert_eq!(used(&b), before + file(&b).metadata()?.len());
-    let mut invalid: PieceRecord = serde_json::from_slice(&fs::read(file(&b))?)?;
+    let mut invalid: SegmentRecord = serde_json::from_slice(&fs::read(file(&b))?)?;
     invalid.count = 16;
     fs::write(file(&b), serde_json::to_vec(&invalid)?)?;
     assert!(local(&b).await.is_err());
-    b.service.repair_pieces(SITE, None).await;
+    b.service.repair_segments(SITE, None).await;
     assert_eq!(local(&b).await?, 8);
     assert_eq!(used(&b), before + file(&b).metadata()?.len());
     for peer in [&a, &b, &c] {
         fs::write(file(peer), b"{")?;
     }
-    b.service.repair_pieces(SITE, None).await;
-    assert!(reader.service.piece_count(SITE).await.is_err());
+    b.service.repair_segments(SITE, None).await;
+    assert!(reader.service.segment_count(SITE).await.is_err());
     Ok(())
 }
 
@@ -353,7 +353,7 @@ async fn surviving_holders_refresh_retired_witnesses_even_when_only_one_survives
     let lookup = MemoryLookup::new();
     for retire_b in [false, true] {
         let [a, b, c, d] = ranked(&net, &lookup).await;
-        a.service.raise_piece_count(SITE, 8).await?;
+        a.service.raise_segment_count(SITE, 8).await?;
         a.service.fleets.remove(a.id())?;
         for peer in [&b, &c, &d] {
             peer.service
@@ -385,7 +385,7 @@ async fn surviving_holders_refresh_retired_witnesses_even_when_only_one_survives
             peer.service.keep.refresh(board.clone());
         }
         assert_eq!(local(&c).await?, 8);
-        c.service.repair_pieces(SITE, None).await;
+        c.service.repair_segments(SITE, None).await;
         for peer in holders {
             assert_eq!(local(peer).await?, 8);
             let saved: serde_json::Value = serde_json::from_slice(&fs::read(file(peer))?)?;
@@ -411,7 +411,7 @@ async fn a_displaced_singleton_needs_every_refusal_after_board_churn() -> Result
     for peer in [&a, &d, &e, &f] {
         peer.service.keep.refresh(offers(&[a.id()]));
     }
-    assert!(a.service.raise_piece_count(SITE, 8).await.is_err());
+    assert!(a.service.raise_segment_count(SITE, 8).await.is_err());
     a.router.shutdown().await?;
     let board = [d.id(), e.id(), f.id()];
     for peer in [&d, &e, &f] {
@@ -422,11 +422,11 @@ async fn a_displaced_singleton_needs_every_refusal_after_board_churn() -> Result
     let a = with_board(a, &board, &net, &lookup).await?;
     let before = used(&a);
     let bytes = file(&a).metadata()?.len();
-    a.service.repair_pieces(SITE, None).await;
+    a.service.repair_segments(SITE, None).await;
     assert!(file(&a).exists());
     assert_eq!(used(&a), before);
     let f = with_board(f, &board, &net, &lookup).await?;
-    a.service.repair_pieces(SITE, Some(f.id())).await;
+    a.service.repair_segments(SITE, Some(f.id())).await;
     for peer in [&d, &e, &f] {
         assert_eq!(local(peer).await?, 1);
     }

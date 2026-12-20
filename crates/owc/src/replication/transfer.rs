@@ -19,7 +19,7 @@ use iroh_blobs::{
 use tokio::io::AsyncWriteExt;
 use tokio::time::timeout;
 
-use super::{Replication, Segment};
+use super::{Replication, SealedChunk};
 
 pub(super) async fn cache(dir: &Path, interval: Duration) -> Result<FsStore> {
     let root = dir.join("blob-cache");
@@ -33,13 +33,13 @@ pub(super) async fn cache(dir: &Path, interval: Duration) -> Result<FsStore> {
 }
 
 impl Replication {
-    pub(super) async fn provide(&self, connection: &Connection, segment: Segment) -> Result<()> {
+    pub(super) async fn provide(&self, connection: &Connection, chunk: SealedChunk) -> Result<()> {
         self.settings.read()?;
-        self.serve(connection, segment).await?;
+        self.serve(connection, chunk).await?;
         Ok(())
     }
 
-    async fn serve(&self, connection: &Connection, segment: Segment) -> Result<Hash> {
+    async fn serve(&self, connection: &Connection, chunk: SealedChunk) -> Result<Hash> {
         let (mut writer, reader) = connection.accept_bi().await?;
         let mut pair = StreamPair::new(
             connection.stable_id() as u64,
@@ -51,8 +51,8 @@ impl Replication {
             bail!("expected a blob request")
         };
         let hash = request.hash;
-        ensure!(request == GetRequest::blob(segment.hash));
-        let (path, size) = self.local(segment).await?;
+        ensure!(request == GetRequest::blob(chunk.hash));
+        let (path, size) = self.local(chunk).await?;
         self.settings.read()?;
         let cache = self
             .cache
