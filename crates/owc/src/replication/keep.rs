@@ -1039,7 +1039,7 @@ impl Replication {
         let writer = conn.remote_id();
         let own = self.endpoint.id();
         let current = keep.archive_holders(&site);
-        if !index && current.contains(&writer) && !current.contains(&own) {
+        if !index && (current.is_empty() || current.contains(&writer)) && !current.contains(&own) {
             let mut view = keep.view.subscribe();
             drop(
                 timeout(
@@ -1048,7 +1048,20 @@ impl Replication {
                 )
                 .await??,
             );
+        } else if index
+            && (current.is_empty()
+                || current.contains(&writer)
+                || keep.index_holders(&site).contains(&writer))
+            && !self.accept_index(&site, writer)
+        {
+            let mut view = keep.view.subscribe();
+            let _ = timeout(
+                HANDSHAKE,
+                view.wait_for(|board| board.index_source(&site, writer, own)),
+            )
+            .await;
         }
+        let current = keep.archive_holders(&site);
         let accepted = if index {
             self.accept_index(&site, writer)
         } else {

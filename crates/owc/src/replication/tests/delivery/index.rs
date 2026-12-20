@@ -656,3 +656,82 @@ async fn an_index_promoted_mid_file_recovers_the_earlier_archives() -> Result<()
     assert_eq!(i.store.with_store(|s| s.verify())?, 4);
     Ok(())
 }
+
+#[tokio::test]
+async fn an_index_offer_waits_for_the_receivers_board_to_catch_up() -> Result<()> {
+    let network = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let (peers, board) = ranked_peers(&network, &lookup, SITE).await?;
+    let mut stores = Vec::new();
+    for peer in &peers {
+        peer.service.keep.refresh(board.clone());
+        stores.push(peer.attach()?);
+    }
+    let [a, _, _, i, ..] = peers.as_slice() else {
+        unreachable!()
+    };
+    let capture = prepare_capture(&stores[0], TERMS, 1);
+    stores[0].with_store(|s| s.archive_group(&[capture]))?;
+    stores[0].with_store(|s| s.seal_site(SITE))?;
+    let template = board
+        .iter()
+        .find(|p| p.id == i.id().to_string())
+        .unwrap()
+        .clone();
+    for initial in [Vec::new(), board.clone()] {
+        let mut newcomer = None;
+        let mut updated = Vec::new();
+        for _ in 0..100 {
+            let candidate = Peer::new(&network, &lookup).await;
+            let mut next = board.clone();
+            next.push(Offer {
+                id: candidate.id().to_string(),
+                ..template
+            });
+            let indexes = owc_ranking::choose(
+                &owc_ranking::ranking_for(&next, owc_ranking::Job::Index, SITE.as_bytes()),
+                |taken| taken.len() >= 3,
+                |_| true,
+            );
+            let archives = owc_ranking::choose(
+                &owc_ranking::ranking_for(&next, owc_ranking::Job::Archive, SITE.as_bytes()),
+                |taken| taken.len() >= 3,
+                |_| true,
+            );
+            if indexes[0] == candidate.id().to_string()
+                && !archives.contains(&candidate.id().to_string())
+            {
+                newcomer = Some(candidate);
+                updated = next;
+                break;
+            }
+            candidate.router.shutdown().await?;
+        }
+        let newcomer = newcomer.expect("newcomer index 1");
+        let store = newcomer.attach()?;
+        for peer in &peers {
+            peer.service
+                .fleets
+                .admit(newcomer.id(), newcomer.service.fleets.own)?;
+            newcomer
+                .service
+                .fleets
+                .admit(peer.id(), peer.service.fleets.own)?;
+        }
+        newcomer.service.keep.refresh(initial);
+        a.service.keep.refresh(updated.clone());
+        let receiver = newcomer.service.clone();
+        let next = updated.clone();
+        let refresh = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(80)).await;
+            receiver.keep.refresh(next);
+        });
+        a.service
+            .keep
+            .index_reconcile(&a.service, SITE, Some(newcomer.id()), false)
+            .await;
+        refresh.await?;
+        assert_eq!(store.with_store(|s| s.known_inputs(SITE))?.len(), 1);
+    }
+    Ok(())
+}
