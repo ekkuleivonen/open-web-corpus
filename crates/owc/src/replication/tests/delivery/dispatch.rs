@@ -203,9 +203,7 @@ async fn lone_dispatcher_recovers_only_committed_state_and_accounts_for_disk() -
     Ok(())
 }
 
-#[tokio::test]
-async fn a_displaced_dispatcher_passes_the_only_copy_of_an_ended_crawl_to_a_newcomer() -> Result<()>
-{
+async fn four_peers_in_dispatch_order() -> [Peer; 4] {
     let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
     let mut peers = [
@@ -217,7 +215,58 @@ async fn a_displaced_dispatcher_passes_the_only_copy_of_an_ended_crawl_to_a_newc
     let board = offers(&peers.each_ref().map(Peer::id));
     let order = owc_ranking::ranking_for(&board, owc_ranking::Job::Dispatch, SITE.as_bytes());
     peers.sort_by_key(|p| order.iter().position(|id| *id == p.id().to_string()));
-    let [b, c, d, a] = peers;
+    peers
+}
+
+#[tokio::test]
+async fn a_displaced_dispatcher_backfills_after_another_board_change() -> Result<()> {
+    let [b, c, d, a] = four_peers_in_dispatch_order().await;
+    let peers = [&a, &b, &c, &d];
+    for peer in peers {
+        peer.service.keep.refresh(offers(&[a.id()]));
+    }
+    let (mut state, _) = a.service.route_dispatch(crawl()).await?;
+    state.checkpoint = progress();
+    state.end = Some(end());
+    let saved = a.service.save_dispatch(&state).await?;
+    let mut board = offers(&[b.id(), c.id(), d.id(), a.id()]);
+    for peer in peers {
+        peer.service.keep.refresh(board.clone());
+        assert!(!peer.service.keep.dispatchers(SITE).contains(&a.id()));
+    }
+    for peer in [&b, &c, &d] {
+        peer.service
+            .requests
+            .other_version
+            .store(true, Ordering::Relaxed);
+    }
+    assert!(a.service.repair_dispatch(SITE, NAME).await.is_err());
+    assert_eq!(here(&a).await?.as_ref(), Some(&saved));
+    board[3].cpu_millicores /= 2;
+    for peer in peers {
+        peer.service.keep.refresh(board.clone());
+        assert!(!peer.service.keep.dispatchers(SITE).contains(&a.id()));
+    }
+    for peer in [&b, &c, &d] {
+        assert_eq!(here(peer).await?, None);
+        peer.service
+            .requests
+            .other_version
+            .store(false, Ordering::Relaxed);
+    }
+    a.service.repair_dispatch(SITE, NAME).await?;
+    for peer in [&b, &c, &d] {
+        assert_eq!(here(peer).await?.as_ref(), Some(&saved));
+    }
+    assert_eq!(here(&a).await?, None);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_displaced_dispatcher_passes_the_only_copy_of_an_ended_crawl_to_a_newcomer() -> Result<()>
+{
+    let [b, c, d, a] = four_peers_in_dispatch_order().await;
+    let board = offers(&[b.id(), c.id(), d.id(), a.id()]);
     for peer in [&a, &b, &c] {
         peer.service.keep.refresh(offers(&[a.id(), b.id(), c.id()]));
     }
