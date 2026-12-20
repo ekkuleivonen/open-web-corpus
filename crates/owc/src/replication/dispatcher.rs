@@ -33,7 +33,6 @@ pub(super) type Visit = (ResultPage, SignedCapture, Outcome);
 #[derive(Serialize, Deserialize)]
 pub(super) struct Crawl {
     name: Option<String>,
-    #[serde(default)]
     generated_name: bool,
     pattern: String,
     from: Option<Url>,
