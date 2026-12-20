@@ -670,44 +670,40 @@ async fn an_index_offer_waits_for_the_receivers_board_to_catch_up() -> Result<()
     let [a, _, _, i, ..] = peers.as_slice() else {
         unreachable!()
     };
-    let capture = prepare_capture(&stores[0], TERMS, 1);
-    stores[0].with_store(|s| s.archive_group(&[capture]))?;
-    stores[0].with_store(|s| s.seal_site(SITE))?;
     let template = board
         .iter()
         .find(|p| p.id == i.id().to_string())
         .unwrap()
         .clone();
-    for initial in [Vec::new(), board.clone()] {
-        let mut newcomer = None;
-        let mut updated = Vec::new();
-        for _ in 0..100 {
-            let candidate = Peer::new(&network, &lookup).await;
-            let mut next = board.clone();
-            next.push(Offer {
-                id: candidate.id().to_string(),
-                ..template
-            });
-            let indexes = owc_ranking::choose(
-                &owc_ranking::ranking_for(&next, owc_ranking::Job::Index, SITE.as_bytes()),
-                |taken| taken.len() >= 3,
-                |_| true,
-            );
-            let archives = owc_ranking::choose(
-                &owc_ranking::ranking_for(&next, owc_ranking::Job::Archive, SITE.as_bytes()),
-                |taken| taken.len() >= 3,
-                |_| true,
-            );
-            if indexes[0] == candidate.id().to_string()
-                && !archives.contains(&candidate.id().to_string())
-            {
-                newcomer = Some(candidate);
-                updated = next;
-                break;
-            }
-            candidate.router.shutdown().await?;
-        }
-        let newcomer = newcomer.expect("newcomer index 1");
+    for (round, initial) in [Vec::new(), board.clone()].into_iter().enumerate() {
+        let newcomer = Peer::new(&network, &lookup).await;
+        let mut updated = board.clone();
+        updated.push(Offer {
+            id: newcomer.id().to_string(),
+            ..template
+        });
+        let site = (0..)
+            .map(|n| format!("idx{round}-{n}.test"))
+            .find(|site| {
+                let indexes = owc_ranking::choose(
+                    &owc_ranking::ranking_for(&updated, owc_ranking::Job::Index, site.as_bytes()),
+                    |taken| taken.len() >= 3,
+                    |_| true,
+                );
+                let archives = owc_ranking::choose(
+                    &owc_ranking::ranking_for(&updated, owc_ranking::Job::Archive, site.as_bytes()),
+                    |taken| taken.len() >= 3,
+                    |_| true,
+                );
+                archives[0] == a.id().to_string()
+                    && indexes[0] == newcomer.id().to_string()
+                    && !archives.contains(&newcomer.id().to_string())
+            })
+            .unwrap();
+        let url = format!("https://{site}/terms");
+        let capture = prepare_capture(&stores[0], &url, 1);
+        stores[0].with_store(|s| s.archive_group(&[capture]))?;
+        stores[0].with_store(|s| s.seal_site(&site))?;
         let store = newcomer.attach()?;
         for peer in &peers {
             peer.service
@@ -720,18 +716,27 @@ async fn an_index_offer_waits_for_the_receivers_board_to_catch_up() -> Result<()
         }
         newcomer.service.keep.refresh(initial);
         a.service.keep.refresh(updated.clone());
-        let receiver = newcomer.service.clone();
-        let next = updated.clone();
-        let refresh = tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(80)).await;
-            receiver.keep.refresh(next);
+        let sender = a.service.clone();
+        let target = newcomer.id();
+        let offered = site.clone();
+        let offer = tokio::spawn(async move {
+            sender
+                .keep
+                .index_reconcile(&sender, &offered, Some(target), false)
+                .await;
         });
-        a.service
-            .keep
-            .index_reconcile(&a.service, SITE, Some(newcomer.id()), false)
-            .await;
-        refresh.await?;
-        assert_eq!(store.with_store(|s| s.known_inputs(SITE))?.len(), 1);
+        timeout(Duration::from_secs(5), async {
+            while newcomer.service.keep.offers.load(Ordering::Relaxed) == 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await?;
+        tokio::task::yield_now().await;
+        assert!(!offer.is_finished());
+        assert!(store.with_store(|s| s.known_inputs(&site))?.is_empty());
+        newcomer.service.keep.refresh(updated);
+        offer.await?;
+        assert_eq!(store.with_store(|s| s.known_inputs(&site))?.len(), 1);
     }
     Ok(())
 }
