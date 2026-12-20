@@ -944,7 +944,14 @@ async fn losing_the_reply_does_not_stop_or_repeat_a_saved_want() -> Result<()> {
     let work = async {
         let (tx, mut rx) = tokio::sync::mpsc::channel(8);
         let key = "big.test/news";
-        assert!(starter.service.want_status(key).await?.contains("unknown"));
+        assert!(
+            starter
+                .service
+                .want_status(key)
+                .await?
+                .text
+                .contains("unknown")
+        );
         assert!(server.log().await.is_empty());
         {
             let run = starter.service.register(&request, tx);
@@ -952,7 +959,7 @@ async fn losing_the_reply_does_not_stop_or_repeat_a_saved_want() -> Result<()> {
             tokio::select! {
                 result=&mut run=>panic!("finished before receipt: {result:?}"),
                 update=rx.recv()=>{
-                    assert!(matches!(update,Some(owc_crawl::Update::Saved{name,copies:2,holders:2,local:false}) if name==key));
+                    assert!(matches!(update,Some(owc_crawl::Update::Saved{name,copies:2,holders:2,local:false,existing:None}) if name==key));
                     assert!(b.service.local_dispatch("big.test","news").await?.is_some());
                 }
             }
@@ -963,7 +970,7 @@ async fn losing_the_reply_does_not_stop_or_repeat_a_saved_want() -> Result<()> {
         }
         starter.service.unreachable.lock().unwrap().insert(a.id());
         starter.service.note_other_version(&b.service);
-        let answer = starter.service.want_status(key).await?;
+        let answer = starter.service.want_status(key).await?.text;
         assert!(answer.contains("2 of 2"), "{answer}");
         starter.router.shutdown().await?;
         ready(&a.service, 2).await?;
@@ -972,7 +979,13 @@ async fn losing_the_reply_does_not_stop_or_repeat_a_saved_want() -> Result<()> {
             b.service.register(&request, tx).await?.ending,
             owc_crawl::Ending::Existing
         );
-        assert!(b.service.want_status(key).await?.contains("2 captures"));
+        assert!(
+            b.service
+                .want_status(key)
+                .await?
+                .text
+                .contains("2 captures")
+        );
         assert!(matches!(
             rx.try_recv()?,
             owc_crawl::Update::Saved {
@@ -981,6 +994,10 @@ async fn losing_the_reply_does_not_stop_or_repeat_a_saved_want() -> Result<()> {
                 ..
             }
         ));
+        let original = starter.service.list_crawls()?.remove(0);
+        let repeated = b.service.list_crawls()?.remove(0);
+        assert_eq!(repeated.began, original.began);
+        assert_eq!(repeated.starter, None);
         assert_eq!(server.log().await.len(), 2);
         Ok::<_, anyhow::Error>(())
     };
@@ -1017,6 +1034,7 @@ async fn status_uses_dispatch_end_and_counts_each_capture_once() -> Result<()> {
         a.service
             .want_status(key)
             .await?
+            .text
             .contains("still collecting")
     );
     let empty = SavedWant {
@@ -1037,6 +1055,7 @@ async fn status_uses_dispatch_end_and_counts_each_capture_once() -> Result<()> {
         a.service
             .want_status("example.com/empty")
             .await?
+            .text
             .contains("finished, 0 captures")
     );
     let common = prepare_capture(&left, TERMS, 11);
@@ -1058,7 +1077,25 @@ async fn status_uses_dispatch_end_and_counts_each_capture_once() -> Result<()> {
     });
     primary.save_dispatch(&state).await?;
     a.service.note_other_version(&b.service);
-    let answer = a.service.want_status(key).await?;
+    let status = a.service.want_status(key).await?;
+    assert_eq!(
+        (status.began, status.ended, status.updated),
+        (Some(10), Some(20), Some(20))
+    );
+    assert_eq!(
+        (status.captures, status.over_limit, status.awaiting_indexing),
+        (3, Some(1), 3)
+    );
+    assert_eq!(
+        (
+            status.want_copies,
+            status.end_note_copies,
+            status.archive_copies
+        ),
+        (2, 2, 1)
+    );
+    assert!(!status.partial);
+    let answer = status.text;
     assert!(
         answer.contains("limit reached, 3 captures, 1 over limit, 3 awaiting indexing"),
         "{answer}"
@@ -1070,17 +1107,28 @@ async fn status_uses_dispatch_end_and_counts_each_capture_once() -> Result<()> {
         "{answer}"
     );
     b.router.shutdown().await?;
-    let answer = a.service.want_status(key).await?;
+    let status = a.service.want_status(key).await?;
+    assert!(status.partial);
+    assert_eq!(status.over_limit, None);
+    assert_eq!(
+        (
+            status.dispatch_answered,
+            status.archive_answered,
+            status.index_answered
+        ),
+        (1, 1, 1)
+    );
+    let answer = status.text;
     assert!(
         answer.contains("partial: limit reached, at least 2 captures"),
         "{answer}"
     );
     assert!(answer.contains("1 of 2 holders answered"), "{answer}");
-    let empty = a.service.want_status("example.com/empty").await?;
+    let empty = a.service.want_status("example.com/empty").await?.text;
     assert!(empty.contains("at least 0 captures"), "{empty}");
     a.service.keep.refresh(offers(&[b.id()]));
     assert_eq!(
-        a.service.want_status(key).await?,
+        a.service.want_status(key).await?.text,
         "want example.com/news: progress unknown; 0 of 1 holders answered about the want"
     );
     Ok(())
@@ -1158,7 +1206,7 @@ async fn a_clock_step_backwards_keeps_both_captures_inside_the_want() -> Result<
         capped: false,
     });
     a.service.save_dispatch(&state).await?;
-    let answer = a.service.want_status("status.test/future").await?;
+    let answer = a.service.want_status("status.test/future").await?.text;
     assert!(answer.contains("finished, 2 captures"), "{answer}");
     let pages = store.with_store(|s| s.captures(&Part::whole_site("status.test")))?;
     assert_eq!(pages[1].record.observed_at, observed);
@@ -1185,7 +1233,7 @@ async fn status_counts_only_the_starting_site_even_when_a_holder_keeps_both() ->
         let capture = prepare_capture(&store, url, 11);
         store.with_store(|s| s.archive_group(&[capture]))?;
     }
-    let answer = a.service.want_status("one.test/wide").await?;
+    let answer = a.service.want_status("one.test/wide").await?.text;
     assert!(
         answer.contains("partial: still collecting, at least 1 capture, excess unknown"),
         "{answer}"
@@ -1669,7 +1717,7 @@ async fn status_reads_the_second_holder_before_the_lagging_local_copy() -> Resul
     middle.with_store(|s| s.archive_group(&[next]))?;
     ready(&b.service, 2).await?;
     a.router.shutdown().await?;
-    let answer = c.service.want_status("example.com/news").await?;
+    let answer = c.service.want_status("example.com/news").await?.text;
     assert!(
         answer.contains(&format!(
             "{}: 2 of 2 archived captures ready; {}: 0 of 1 archived capture ready",
@@ -1687,4 +1735,63 @@ async fn status_reads_the_second_holder_before_the_lagging_local_copy() -> Resul
         "{answer}"
     );
     Ok(())
+}
+
+#[tokio::test]
+async fn only_the_starters_fleet_lists_a_crawl_saved_on_another_fleets_dispatcher() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let server = TestServer::start().await;
+    let a = Peer::new(&net, &lookup).await;
+    let b = a.in_fleet(&net, &lookup).await?;
+    let c = Peer::new(&net, &lookup).await;
+    let board = [c.id()];
+    let c = with_board(c, &board, &net, &lookup).await?;
+    for peer in [&a, &b] {
+        peer.service.keep.refresh(offers(&board));
+    }
+    a.service.fleets.admit(b.id(), b.service.fleets.own)?;
+    a.service.fleets.admit(c.id(), c.service.fleets.own)?;
+    let (_store, _builder) = writer(&c.service, None)?;
+    c.service
+        .enable_crawling(Arc::new(server.fetcher()), Default::default());
+    let request = CrawlRequest {
+        name: Some("news".into()),
+        pattern: Pattern::parse(&server.pattern("big.test/*"))?,
+        from: None,
+        limit: 1,
+    };
+    let work = async {
+        let (tx, _rx) = tokio::sync::mpsc::channel(4);
+        assert_eq!(a.service.register(&request, tx).await?.captured, 1);
+        let list = a.service.list_crawls()?;
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].starter, Some(a.id().to_string()));
+        assert_eq!(
+            list[0].fleet_id,
+            a.service.fleets.own.binding.fleet_id.to_string()
+        );
+        while b.service.list_crawls()?.is_empty() {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(b.service.list_crawls()?, list);
+        let key = "big.test/news";
+        let status = loop {
+            let status = a.service.want_status(key).await?;
+            if status.ready_captures == 1 {
+                break status;
+            }
+            tokio::task::yield_now().await;
+        };
+        assert_eq!(status.began, list[0].began);
+        assert_eq!(status, b.service.want_status(key).await?);
+        assert!(c.service.list_crawls()?.is_empty());
+        assert!(a.service.sync_crawls(c.id()).await.is_err());
+        Ok(())
+    };
+    tokio::select! {
+        _=c.service.run()=>unreachable!(),
+        _=a.service.share_crawls()=>unreachable!(),
+        result=timeout(Duration::from_secs(15),work)=>result?,
+    }
 }

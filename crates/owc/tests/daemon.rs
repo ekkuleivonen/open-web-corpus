@@ -905,3 +905,78 @@ async fn network_reads_the_connected_peer_without_a_desktop_or_neighbours() {
     finish.send(()).unwrap();
     daemon.await.unwrap().unwrap();
 }
+
+#[tokio::test]
+async fn cli_lists_started_and_watched_crawls_after_restart() {
+    let server = TestServer::start().await;
+    let root = tempfile::tempdir_in("/tmp").unwrap();
+    let data = owc_control::peer_dir(root.path());
+    fs::create_dir(&data).unwrap();
+    Network::create(None, Protection::default())
+        .unwrap()
+        .initialise(&data)
+        .unwrap();
+    let start = || {
+        let data = data.clone();
+        let fetcher = server.fetcher();
+        tokio::spawn(
+            async move { serve(data, fetcher, parse_program(), std::future::pending()).await },
+        )
+    };
+    let cli = async |args: &[&str]| {
+        let out = tokio::process::Command::new(env!("CARGO_BIN_EXE_owc"))
+            .arg("--data")
+            .arg(root.path())
+            .arg("crawl")
+            .args(args)
+            .output()
+            .await
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let daemon = start();
+    wait::peer_answers(&data, &daemon).await;
+    cli(&[
+        &pattern_for(&server, "big.test/*"),
+        "--limit",
+        "1",
+        "--name",
+        "news",
+    ])
+    .await;
+    let key = "big.test/news";
+    wait::until("the capture to be indexed", || async {
+        let status = Client::connect(&data)
+            .await
+            .unwrap()
+            .want_status(key.into())
+            .await
+            .unwrap();
+        (status.ready_captures == 1).then_some(())
+    })
+    .await;
+    let text = cli(&["status", key]).await;
+    let status: owc_control::WantStatus =
+        serde_json::from_str(&cli(&["status", key, "--json"]).await).unwrap();
+    assert_eq!(status.text, text.trim());
+    assert_eq!(status.captures, 1);
+    assert_eq!(status.state, owc_control::WantState::LimitReached);
+    assert_eq!(status.holders[0].archived, 1);
+    assert!(cli(&["list"]).await.contains(key));
+    cli(&["watch", "other.test/later"]).await;
+    cli(&["watch", key]).await;
+    Client::connect(&data).await.unwrap().stop().await.unwrap();
+    daemon.await.unwrap().unwrap();
+    let daemon = start();
+    wait::peer_answers(&data, &daemon).await;
+    let rows: Vec<serde_json::Value> =
+        serde_json::from_str(&cli(&["list", "--json"]).await).unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["name"], "news");
+    assert_eq!(rows[0]["began"], status.began.unwrap());
+    assert_eq!(rows[0]["status"]["captures"], 1);
+    assert_eq!(rows[1]["status"]["state"], "Unknown");
+    Client::connect(&data).await.unwrap().stop().await.unwrap();
+    daemon.await.unwrap().unwrap();
+}

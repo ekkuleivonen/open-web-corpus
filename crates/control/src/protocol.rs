@@ -4,7 +4,7 @@ use minicbor::data::Type;
 use minicbor::encode::Write;
 use minicbor::{Decode, Decoder, Encode, Encoder, decode, encode};
 
-pub const PROTOCOL_VERSION: u32 = 20;
+pub const PROTOCOL_VERSION: u32 = 21;
 
 pub const COMMAND_STATUS: u32 = 1;
 pub const COMMAND_CRAWL: u32 = 2;
@@ -17,7 +17,9 @@ pub const COMMAND_DOCTOR: u32 = 9;
 pub const COMMAND_LOGS: u32 = 10;
 pub const COMMAND_REMOVE: u32 = 11;
 pub const COMMAND_FLEET: u32 = 12;
-pub const COMMAND_WANT: u32 = 14;
+pub const COMMAND_WANT_STATUS: u32 = 14;
+pub const COMMAND_LIST_CRAWLS: u32 = 15;
+pub const COMMAND_WATCH_CRAWL: u32 = 16;
 pub const COMMAND_REPORTS: u32 = 13;
 
 pub const RESPONSE_STATUS: u32 = 1;
@@ -33,6 +35,8 @@ pub const RESPONSE_LOGS: u32 = 12;
 pub const RESPONSE_REMOVED: u32 = 13;
 pub const RESPONSE_FLEET: u32 = 14;
 pub const RESPONSE_WANT: u32 = 16;
+pub const RESPONSE_WANT_STATUS: u32 = 17;
+pub const RESPONSE_CRAWLS: u32 = 18;
 pub const RESPONSE_REPORTS: u32 = 15;
 
 pub const MAX_LOG_ENTRIES: u16 = 250;
@@ -226,6 +230,143 @@ pub struct Contribution {
     pub outbound_bytes_per_second: Option<u64>,
     #[n(6)]
     pub ip_country: Option<String>,
+}
+
+#[derive(
+    Clone,
+    Debug,
+    PartialEq,
+    Eq,
+    Encode,
+    Decode,
+    serde::Serialize,
+    serde::Deserialize,
+    PartialOrd,
+    Ord,
+)]
+#[cbor(map)]
+pub struct CrawlBookmark {
+    #[n(0)]
+    pub site: String,
+    #[n(1)]
+    pub name: String,
+    #[n(2)]
+    pub pattern: Option<String>,
+    #[n(3)]
+    pub from: Option<String>,
+    #[n(4)]
+    pub limit: Option<u64>,
+    #[n(5)]
+    pub began: Option<i64>,
+    #[n(6)]
+    pub starter: Option<String>,
+    #[n(7)]
+    pub fleet_id: String,
+}
+
+#[derive(
+    Clone, Debug, PartialEq, Eq, Encode, Decode, serde::Serialize, serde::Deserialize, Copy,
+)]
+pub enum WantState {
+    #[n(0)]
+    Unknown,
+    #[n(1)]
+    StillCollecting,
+    #[n(2)]
+    LimitReached,
+    #[n(3)]
+    Finished,
+}
+
+impl fmt::Display for WantState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Unknown => "progress unknown",
+            Self::StillCollecting => "still collecting",
+            Self::LimitReached => "limit reached",
+            Self::Finished => "finished",
+        })
+    }
+}
+
+#[derive(
+    Clone, Debug, PartialEq, Eq, Encode, Decode, serde::Serialize, serde::Deserialize, Copy,
+)]
+pub enum HolderRole {
+    #[n(0)]
+    Archive,
+    #[n(1)]
+    Index,
+    #[n(2)]
+    Both,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, serde::Serialize, serde::Deserialize)]
+#[cbor(map)]
+pub struct HolderReadiness {
+    #[n(0)]
+    pub peer_id: String,
+    #[n(1)]
+    pub role: HolderRole,
+    #[n(2)]
+    pub ready: u64,
+    #[n(3)]
+    pub archived: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, serde::Serialize, serde::Deserialize)]
+#[cbor(map)]
+pub struct WantStatus {
+    #[n(0)]
+    pub site: String,
+    #[n(1)]
+    pub name: String,
+    #[n(2)]
+    pub pattern: Option<String>,
+    #[n(3)]
+    pub from: Option<String>,
+    #[n(4)]
+    pub limit: Option<u64>,
+    #[n(5)]
+    pub began: Option<i64>,
+    #[n(6)]
+    pub ended: Option<i64>,
+    #[n(7)]
+    pub updated: Option<i64>,
+    #[n(8)]
+    pub state: WantState,
+    #[n(9)]
+    pub partial: bool,
+    #[n(10)]
+    pub captures: u64,
+    #[n(11)]
+    pub over_limit: Option<u64>,
+    #[n(12)]
+    pub awaiting_indexing: u64,
+    #[n(13)]
+    pub ready_captures: u64,
+    #[n(14)]
+    pub want_copies: u64,
+    #[n(15)]
+    pub end_note_copies: u64,
+    #[n(16)]
+    pub dispatch_holders: u64,
+    #[n(17)]
+    pub dispatch_answered: u64,
+    #[n(18)]
+    pub archive_copies: u64,
+    #[n(19)]
+    pub archive_holders: u64,
+    #[n(20)]
+    pub archive_answered: u64,
+    #[n(21)]
+    pub index_holders: u64,
+    #[n(22)]
+    pub index_answered: u64,
+    #[n(23)]
+    pub holders: Vec<HolderReadiness>,
+    #[n(24)]
+    pub text: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
@@ -453,8 +594,16 @@ impl Request {
         req
     }
 
-    pub fn want(name: String) -> Request {
-        let mut req = Request::base(COMMAND_WANT);
+    pub fn list_crawls() -> Request {
+        Request::base(COMMAND_LIST_CRAWLS)
+    }
+    pub fn watch_crawl(name: String) -> Request {
+        let mut req = Request::base(COMMAND_WATCH_CRAWL);
+        req.want = Some(name);
+        req
+    }
+    pub fn want_status(name: String) -> Request {
+        let mut req = Request::base(COMMAND_WANT_STATUS);
         req.want = Some(name);
         req
     }
@@ -534,6 +683,10 @@ pub struct RecentLogs {
 #[derive(Clone, Debug, PartialEq, Encode, Decode)]
 #[cbor(map)]
 pub struct Response {
+    #[n(16)]
+    pub want_status: Option<Box<WantStatus>>,
+    #[n(17)]
+    pub crawls: Option<Vec<CrawlBookmark>>,
     #[n(15)]
     pub want: Option<String>,
     #[n(0)]
@@ -569,6 +722,8 @@ impl Response {
         Response {
             version: PROTOCOL_VERSION,
             kind,
+            want_status: None,
+            crawls: None,
             status: None,
             want: None,
             capture: None,
@@ -614,6 +769,16 @@ impl Response {
         resp
     }
 
+    pub fn want_status(status: WantStatus) -> Response {
+        let mut resp = Response::base(RESPONSE_WANT_STATUS);
+        resp.want_status = Some(Box::new(status));
+        resp
+    }
+    pub fn crawls(crawls: Vec<CrawlBookmark>) -> Response {
+        let mut resp = Response::base(RESPONSE_CRAWLS);
+        resp.crawls = Some(crawls);
+        resp
+    }
     pub fn want(message: String) -> Response {
         let mut resp = Response::base(RESPONSE_WANT);
         resp.want = Some(message);

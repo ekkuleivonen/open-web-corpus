@@ -223,3 +223,43 @@ fn readable(fields: &Map<String, Value>) -> String {
     }
     line.trim_end().to_owned()
 }
+
+pub async fn crawls(client: owc_control::Client, dir: &Path, json: bool) -> Result<String, String> {
+    use owc_control::Client;
+    let entries = client.list_crawls().await.map_err(|e| e.to_string())?;
+    let mut lines = Vec::new();
+    let mut rows = Vec::new();
+    for entry in entries {
+        let key = format!("{}/{}", entry.site, entry.name);
+        let status = match Client::connect(dir).await {
+            Ok(client) => client.want_status(key.clone()).await.ok(),
+            Err(_) => None,
+        };
+        if json {
+            let mut row = json!(entry);
+            row["status"] = json!(status);
+            rows.push(row);
+        } else {
+            use owc_control::WantState;
+            let summary = match status {
+                None => "progress unavailable".into(),
+                Some(s) if s.state == WantState::Unknown => s.state.to_string(),
+                Some(s) => {
+                    let state = s.state;
+                    let prefix = if s.partial { "partial: " } else { "" };
+                    format!(
+                        "{prefix}{state}, {} saved, {} indexed",
+                        s.captures, s.ready_captures
+                    )
+                }
+            };
+            let pattern = entry.pattern.as_deref().unwrap_or("");
+            lines.push(format!("{key}  {summary}  {pattern}").trim_end().to_owned());
+        }
+    }
+    Ok(if json {
+        Value::Array(rows).to_string()
+    } else {
+        lines.join("\n")
+    })
+}

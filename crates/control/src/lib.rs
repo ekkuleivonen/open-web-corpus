@@ -21,10 +21,11 @@ pub use frame::{
 pub use protocol::{
     COMMAND_CRAWL, COMMAND_DOCTOR, COMMAND_INVITE, COMMAND_LOGS, COMMAND_SQL, COMMAND_STATUS,
     COMMAND_STOP, CaptureCoverage, CaptureEvent, Contribution, ControlError, CrawlArgs,
-    CrawlReport, DoctorReport, ErrorCode, LogEntry, MAX_LOG_ENTRIES, PROTOCOL_VERSION, Problem,
-    QueryAnswer, QueryStatus, RESPONSE_ANSWER, RESPONSE_ANSWER_DONE, RESPONSE_CAPTURE,
-    RESPONSE_CRAWL_DONE, RESPONSE_ERROR, RESPONSE_STATUS, RESPONSE_STOPPED, RecentLogs, Request,
-    Response, SealedFile, StatusInfo, Value,
+    CrawlBookmark, CrawlReport, DoctorReport, ErrorCode, HolderReadiness, HolderRole, LogEntry,
+    MAX_LOG_ENTRIES, PROTOCOL_VERSION, Problem, QueryAnswer, QueryStatus, RESPONSE_ANSWER,
+    RESPONSE_ANSWER_DONE, RESPONSE_CAPTURE, RESPONSE_CRAWL_DONE, RESPONSE_ERROR, RESPONSE_STATUS,
+    RESPONSE_STOPPED, RecentLogs, Request, Response, SealedFile, StatusInfo, Value, WantState,
+    WantStatus,
 };
 
 #[cfg(unix)]

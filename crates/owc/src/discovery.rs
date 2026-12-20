@@ -433,6 +433,7 @@ impl Discovery {
                             if fleets.removed(id) || fleets.fleet_id(id).is_none() {
                                 continue;
                             }
+                            self.replication.fleet_connected(id);
                             let mut peers = self.neighbours();
                             peers.recommended.remove(&id);
                             peers.direct.entry(id).or_default();

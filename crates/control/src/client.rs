@@ -94,15 +94,41 @@ impl Client {
         Ok(response)
     }
 
-    pub async fn want(mut self, name: String) -> Result<String, ClientError> {
-        write_frame(&mut self.stream, &Request::want(name)).await?;
+    pub async fn list_crawls(self) -> Result<Vec<crate::CrawlBookmark>, ClientError> {
+        self.crawl_response(Request::list_crawls(), crate::protocol::RESPONSE_CRAWLS)
+            .await?
+            .crawls
+            .ok_or_else(|| ClientError::Protocol("missing crawl list".into()))
+    }
+
+    pub async fn want_status(self, name: String) -> Result<crate::WantStatus, ClientError> {
+        self.read_want(Request::want_status(name)).await
+    }
+
+    pub async fn watch_crawl(self, name: String) -> Result<crate::WantStatus, ClientError> {
+        self.read_want(Request::watch_crawl(name)).await
+    }
+
+    async fn read_want(self, request: Request) -> Result<crate::WantStatus, ClientError> {
+        self.crawl_response(request, crate::protocol::RESPONSE_WANT_STATUS)
+            .await?
+            .want_status
+            .map(|s| *s)
+            .ok_or_else(|| ClientError::Protocol("missing want status".into()))
+    }
+
+    async fn crawl_response(
+        mut self,
+        request: Request,
+        expected: u32,
+    ) -> Result<Response, ClientError> {
+        write_frame(&mut self.stream, &request).await?;
         let response = Self::read_response(&mut self.stream).await?;
-        if response.kind == RESPONSE_ERROR {
-            return Err(remote_error(response));
+        match response.kind {
+            RESPONSE_ERROR => Err(remote_error(response)),
+            kind if kind == expected => Ok(response),
+            _ => Err(ClientError::Protocol("unexpected crawl response".into())),
         }
-        response
-            .want
-            .ok_or_else(|| ClientError::Protocol("missing want".into()))
     }
 
     pub async fn status(mut self) -> Result<StatusInfo, ClientError> {
