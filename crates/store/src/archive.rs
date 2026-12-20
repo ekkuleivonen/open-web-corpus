@@ -39,6 +39,107 @@ pub(crate) struct Metadata {
     pub following: u64,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, serde::Serialize, serde::Deserialize)]
+pub struct SavedWant {
+    #[n(0)]
+    pub name: String,
+    #[n(1)]
+    pub pattern: String,
+    #[n(2)]
+    pub from: String,
+    #[n(3)]
+    pub limit: u64,
+    #[n(4)]
+    pub began: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, serde::Serialize, serde::Deserialize)]
+pub struct EndNote {
+    #[n(0)]
+    pub site: String,
+    #[n(1)]
+    pub name: String,
+    #[n(2)]
+    pub began: i64,
+    #[n(3)]
+    pub ended: i64,
+    #[n(4)]
+    pub capped: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
+enum WantRecord {
+    #[n(0)]
+    Start(#[n(0)] SavedWant),
+    #[n(1)]
+    End(#[n(0)] EndNote),
+}
+
+const WANT: &[u8] = b"application/vnd.owc.want+cbor";
+
+impl SavedWant {
+    pub fn site(&self) -> io::Result<String> {
+        let url = Url::parse(&self.from).map_err(io::Error::other)?;
+        if self.name.is_empty()
+            || self.name.len() > 256
+            || self.name.chars().any(char::is_control)
+            || self.limit == 0
+            || !matches!(url.scheme(), "http" | "https")
+        {
+            return Err(corrupt("invalid want".into()));
+        }
+        Ok(Part::of(&url)?.site)
+    }
+}
+
+impl WantRecord {
+    fn site(&self) -> io::Result<String> {
+        match self {
+            Self::Start(want) => want.site(),
+            Self::End(note)
+                if note.ended >= note.began && !note.name.is_empty() && !note.site.is_empty() =>
+            {
+                Ok(note.site.clone())
+            }
+            _ => Err(corrupt("invalid end note".into())),
+        }
+    }
+
+    fn date(&self) -> i64 {
+        match self {
+            Self::Start(want) => want.began,
+            Self::End(note) => note.ended,
+        }
+    }
+
+    fn header(&self, bytes: &[u8]) -> RawRecordHeader {
+        let at = self.date();
+        let id =
+            uuid::Builder::from_custom_bytes(sha256(bytes)[..16].try_into().unwrap()).into_uuid();
+        RawRecordHeader {
+            version: "1.1".into(),
+            headers: [
+                (H::WarcType, b"metadata".to_vec()),
+                (H::RecordID, format!("<urn:uuid:{id}>").into_bytes()),
+                (
+                    H::Date,
+                    DateTime::from_timestamp_nanos(at)
+                        .to_rfc3339_opts(SecondsFormat::Nanos, true)
+                        .into_bytes(),
+                ),
+                (H::ContentType, WANT.to_vec()),
+                (H::ContentLength, bytes.len().to_string().into_bytes()),
+            ]
+            .into(),
+        }
+    }
+}
+
+pub(crate) enum Entry {
+    Capture(Box<Stored>),
+    Want,
+}
+
 struct FullWrites<W>(W);
 
 impl<W: Write> Write for FullWrites<W> {
@@ -112,6 +213,12 @@ impl Metadata {
             return Err(corrupt(format!("{at} does not match its capture id")));
         }
         let record = self.decode_record()?;
+        if let Some((part, _)) = expected
+            && part.site.contains('/')
+            && !crate::capture::belongs_to(&record.url, &part.site)?
+        {
+            return Err(corrupt(format!("{at} belongs to a different piece")));
+        }
         let peer = EndpointId::from_bytes(&record.peer)
             .map_err(|_| corrupt(format!("{at} has an invalid peer id")))?;
         self.verify(peer)?;
@@ -305,6 +412,17 @@ struct Member {
 }
 
 impl Member {
+    fn want(self) -> io::Result<WantRecord> {
+        let want: WantRecord = minicbor::decode(&self.block).map_err(io::Error::other)?;
+        if want.header(&self.block) != self.header
+            || minicbor::to_vec(&want).map_err(io::Error::other)? != self.block
+        {
+            return Err(corrupt("invalid saved want".into()));
+        }
+        want.site()?;
+        Ok(want)
+    }
+
     fn read(file: &mut impl BufRead, kind: &str) -> io::Result<Self> {
         let bytes = Bytes::from(limited(GzDecoder::new(file), member_limit(kind))?);
         let Ok(([], ("1.1", fields, block))) = warc::parser::record(&bytes) else {
@@ -505,13 +623,15 @@ impl Records {
     }
 
     pub fn read(&mut self) -> io::Result<Option<Stored>> {
-        self.read_capture().map_err(|error| {
-            corrupt(format!(
-                "{} at byte {}: {error}",
-                self.archive.path.display(),
-                self.cursor.offset
-            ))
-        })
+        self.read_capture()
+            .map(|row| row.map(|(stored, _)| stored))
+            .map_err(|error| {
+                corrupt(format!(
+                    "{} at byte {}: {error}",
+                    self.archive.path.display(),
+                    self.cursor.offset
+                ))
+            })
     }
 
     fn check_end(&self) -> io::Result<()> {
@@ -525,20 +645,21 @@ impl Records {
         Ok(())
     }
 
-    fn read_capture(&mut self) -> io::Result<Option<Stored>> {
+    pub(crate) fn read_capture(&mut self) -> io::Result<Option<(Stored, Input)>> {
         if self.cursor.next > self.archive.name.last {
             self.check_end()?;
             return Ok(None);
         }
-        let stored = match Location::read(&mut self.reader)? {
+        let input = Location::read(&mut self.reader)?;
+        let stored = match input {
             Input::Rows => self.rows()?,
             _ if self.archive.standalone => {
                 return Err(corrupt("unexpected WARC reference in parsed copy".into()));
             }
-            Input::Original(position) => self.read_warc(position, None)?,
+            Input::Original(position) => self.read_warc(position, self.cursor.next, false)?,
+            Input::Followed(position, sequence) => self.read_warc(position, sequence, false)?,
             Input::Reference(position, sequence) => {
-                let mut stored = self.read_warc(position, Some(sequence))?;
-                stored.sequence = self.cursor.next;
+                let mut stored = self.read_warc(position, sequence, true)?;
                 stored.archived = false;
                 stored
             }
@@ -549,7 +670,7 @@ impl Records {
         if stored.sequence == self.archive.name.last {
             self.check_end()?;
         }
-        Ok(Some(stored))
+        Ok(Some((stored, input)))
     }
 
     fn rows(&mut self) -> io::Result<Stored> {
@@ -585,7 +706,12 @@ impl Records {
         Ok(meta.stored(record, document, false))
     }
 
-    fn read_warc(&mut self, position: Location, original: Option<u64>) -> io::Result<Stored> {
+    fn read_warc(
+        &mut self,
+        position: Location,
+        sequence: u64,
+        reference: bool,
+    ) -> io::Result<Stored> {
         if self
             .source
             .as_ref()
@@ -604,37 +730,44 @@ impl Records {
         source.seek(SeekFrom::Start(position.start))?;
         let limit = source.get_ref().metadata()?.len();
         let archive;
-        let expected = if let Some(sequence) = original {
+        let expected = if reference {
             if self.part.parser().is_none() {
                 return Err(corrupt("unexpected archive reference".into()));
             }
             archive = crate::store::received(&self.part.site);
-            (&archive, sequence)
+            (&archive, Some(sequence))
         } else {
-            (&self.part, self.cursor.next)
+            (&self.part, Some(sequence))
         };
-        let stored = read_capture(source, Some(expected), self.bodies, limit).map_err(|error| {
-            corrupt(format!(
-                "{} at byte {}: {error}",
-                path.display(),
-                position.start
-            ))
-        })?;
+        let mut stored = read_entry(source, Some(expected), self.bodies, limit)
+            .and_then(|entry| match entry {
+                Entry::Capture(row) => Ok(*row),
+                Entry::Want => Err(corrupt("expected a capture".into())),
+            })
+            .map_err(|error| {
+                corrupt(format!(
+                    "{} at byte {}: {error}",
+                    path.display(),
+                    position.start
+                ))
+            })?;
         if source.stream_position()? != position.end {
             return Err(corrupt("wrong compressed capture length".into()));
         }
+        stored.sequence = self.cursor.next;
         Ok(stored)
     }
 }
 
 fn metadata(
+    member: Member,
     reader: &mut (impl BufRead + Seek),
-    expected: Option<(&Part, u64)>,
+    expected: Option<(&Part, Option<u64>)>,
     limit: u64,
 ) -> io::Result<(Metadata, CaptureRecord, u64)> {
-    let member = Member::read(reader, "metadata")?;
     let meta = Metadata::decode(&member.block)?;
-    let record = meta.check(expected)?;
+    let record =
+        meta.check(expected.map(|(part, number)| (part, number.unwrap_or(meta.sequence))))?;
     member.check(&meta, &record, "metadata")?;
     let end = reader
         .stream_position()?
@@ -648,7 +781,12 @@ fn metadata(
 
 pub fn signed_capture(bytes: &[u8], id: [u8; 32]) -> io::Result<crate::SignedCapture> {
     let mut reader = io::Cursor::new(bytes);
-    let (meta, record, end) = metadata(&mut reader, None, bytes.len() as u64)?;
+    let (meta, record, end) = metadata(
+        Member::read(&mut reader, "metadata")?,
+        &mut reader,
+        None,
+        bytes.len() as u64,
+    )?;
     let body = response_body(&mut reader, &meta, &record)?.unwrap_or_default();
     if reader.position() != end || end != bytes.len() as u64 || id != meta.capture_id {
         return Err(corrupt(
@@ -666,13 +804,28 @@ pub fn signed_capture(bytes: &[u8], id: [u8; 32]) -> io::Result<crate::SignedCap
     )
 }
 
-pub(crate) fn read_capture(
+pub(crate) fn read_entry(
     reader: &mut (impl BufRead + Seek),
-    expected: Option<(&Part, u64)>,
+    expected: Option<(&Part, Option<u64>)>,
     bodies: Bodies,
     limit: u64,
-) -> io::Result<Stored> {
-    let (meta, record, end) = metadata(reader, expected, limit)?;
+) -> io::Result<Entry> {
+    let member = Member::read(reader, "metadata")?;
+    if member
+        .header
+        .headers
+        .get(&H::ContentType)
+        .is_some_and(|v| v == WANT)
+    {
+        let want = member.want()?;
+        if let Some((part, _)) = expected
+            && want.site()? != part.site
+        {
+            return Err(corrupt("want for a different site".into()));
+        }
+        return Ok(Entry::Want);
+    }
+    let (meta, record, end) = metadata(member, reader, expected, limit)?;
     let document = if bodies.includes(meta.capture_id) {
         let bytes = document(reader, &meta, &record)?;
         if reader.stream_position()? != end {
@@ -683,7 +836,9 @@ pub(crate) fn read_capture(
         reader.seek(SeekFrom::Start(end))?;
         None
     };
-    Ok(meta.stored(record, document, true))
+    Ok(Entry::Capture(Box::new(
+        meta.stored(record, document, true),
+    )))
 }
 
 pub fn read_warc(
@@ -709,9 +864,11 @@ pub fn scan_warc(
     }
     reader.seek(SeekFrom::Start(start))?;
     while start < end {
-        let stored = read_capture(&mut reader, None, bodies, end)?;
+        let entry = read_entry(&mut reader, None, bodies, end)?;
         let next = reader.stream_position()?;
-        if !take(stored, start..next)? {
+        if let Entry::Capture(stored) = entry
+            && !take(*stored, start..next)?
+        {
             break;
         }
         start = next;
@@ -724,6 +881,51 @@ mod tests {
     use super::*;
     use crate::Store;
     use iroh_base::SecretKey;
+
+    #[test]
+    fn historical_metadata_is_readable_but_not_accepted_for_replication() -> io::Result<()> {
+        let root = crate::test_peer::folder()?;
+        let site = "example.com";
+        let want = WantRecord::Start(SavedWant {
+            name: "news".into(),
+            pattern: "example.com/news*".into(),
+            from: "https://example.com/".into(),
+            limit: 5,
+            began: 42,
+        });
+        let block = minicbor::to_vec(&want).unwrap();
+        let mut gzip = GzEncoder::new(Vec::new(), Compression::fast());
+        WarcWriter::new(FullWrites(&mut gzip)).write_raw(want.header(&block), &block)?;
+        let bytes = gzip.finish()?;
+        let file = crate::ArchiveFile {
+            id: 42,
+            end: bytes.len() as u64,
+            hash: *blake3::hash(&bytes).as_bytes(),
+        };
+        let mut store = Store::open(root.path())?;
+        assert!(store.receive_sealed(site, file, &bytes).is_err());
+        assert!(!store.has_site(site));
+        drop(store);
+
+        let hash = blake3::Hash::from_bytes(file.hash);
+        let path = crate::writer::sealed(root.path(), file.id, hash);
+        let pieces = crate::writer::piece_dir(root.path(), site);
+        std::fs::create_dir_all(path.parent().unwrap())?;
+        std::fs::create_dir_all(&pieces)?;
+        std::fs::write(&path, &bytes)?;
+        std::fs::write(crate::writer::manifest(root.path(), file.id), file.hash)?;
+        std::fs::write(
+            pieces.join(format!("{}-{hash}", file.id)),
+            0u64.to_le_bytes(),
+        )?;
+        let mut store = Store::open(root.path())?;
+        assert_eq!(store.sealed_archives(site)?, [file]);
+        assert!(store.select_storage(site, true).is_err());
+        assert_eq!(store.let_go(site, &[file])?, 0);
+        read_warc(&path, |_, _| panic!("metadata counted as a capture"))?;
+        assert_eq!(std::fs::read(path)?, bytes);
+        Ok(())
+    }
 
     #[test]
     fn signed_captures_must_be_canonical_in_their_own_place_and_signed_by_the_named_peer() {

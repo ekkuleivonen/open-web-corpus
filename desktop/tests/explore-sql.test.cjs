@@ -64,14 +64,14 @@ test("each branch selects only immediate children and keeps overlapping URLs, wi
   for (const query of [sql.siteSql("shop.test"), sql.suggestionsSql("shop"), sql.hostsSql("shop.test", 0),
     sql.historySql("shop.test", "https://shop.test/", 0), sql.documentSql("shop.test", "id"),
     sql.nodesSql("shop.test", "id", "dom", null, 0), sql.nodesSql("shop.test", "id", "json", 3, 0),
-    sql.cellsSql("shop.test", "id", 1, 0)]) assert.deepEqual(ask(query), []);
+    sql.cellsSql("shop.test", "id", 1, 0)]) assert.deepEqual(ask(require("./peer.cjs").empty(query)), []);
 });
 
 test("history keeps failed attempts, breaks time ties and compares adjacent hashes across portions", sidecar, (t) => {
   const ask = peer(t);
   const source = `WITH captures AS (SELECT n AS capture_id, CASE WHEN n <= 3 THEN 54 ELSE 54 - n END AS observed_at,
     CASE WHEN n <> 2 THEN 200 END AS http_status, CASE WHEN n = 2 THEN '["refused"]' ELSE '[]' END AS flags,
-    NULL AS redirect_url, 'text/html' AS media_type, 'html' AS format, n AS crawl, 'fetcher' AS peer, n <> 2 AS has_body,
+    NULL AS redirect_url, 'text/html' AS media_type, 'html' AS format, 'fetcher' AS peer, n <> 2 AS has_body,
     CASE WHEN n = 2 THEN NULL WHEN n < 51 THEN 'a' ELSE 'b' END AS content_sha256,
     'shop.test' AS site, '/product' AS url FROM generate_series(1, 53) AS t(n)) `;
   const history = (offset) => ask(source + sql.historySql("shop.test", "/product", offset))

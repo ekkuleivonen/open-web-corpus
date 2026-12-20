@@ -1,6 +1,6 @@
 use std::fs;
 use std::io;
-use std::num::{NonZeroU8, NonZeroU32};
+use std::num::{NonZeroU32, NonZeroU64};
 use std::path::Path;
 
 use iroh::{Endpoint, EndpointId, SecretKey, Signature};
@@ -23,20 +23,54 @@ pub struct Membership {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, clap::Args)]
 pub struct Protection {
-    #[arg(long, default_value_t = Protection::default().copies, help = "Copies per WARC, sealed parsed part and crawl record, including the original")]
-    pub copies: NonZeroU8,
     #[arg(
         long,
         default_value_t = Protection::default().max_age_seconds,
         help = "Seal each open WARC or parsed table stream by this age in seconds"
     )]
     pub max_age_seconds: NonZeroU32,
-    #[arg(
-        long,
-        default_value_t = Protection::default().offline_grace_seconds,
-        help = "Wait this many seconds before replacing an offline copy"
+    #[arg(long, default_value_t = default_stay_up(), help = "How many seconds a peer report stays on the board")]
+    #[serde(
+        default = "default_stay_up",
+        skip_serializing_if = "is_default_stay_up"
     )]
-    pub offline_grace_seconds: u32,
+    pub report_stay_up_seconds: NonZeroU32,
+    #[arg(long, default_value_t = default_site_requests(), help = "Maximum requests per site in any second, per dispatcher")]
+    #[serde(
+        default = "default_site_requests",
+        skip_serializing_if = "is_default_site_requests"
+    )]
+    pub site_requests_per_second: NonZeroU32,
+    #[arg(long, default_value_t = default_piece_archive_bytes(), help = "Target size of each site piece in sealed archive bytes (256 MiB by default)")]
+    #[serde(
+        default = "default_piece_archive_bytes",
+        skip_serializing_if = "is_default_piece_archive_bytes"
+    )]
+    pub piece_archive_bytes: NonZeroU64,
+}
+
+fn default_piece_archive_bytes() -> NonZeroU64 {
+    NonZeroU64::new(256 * 1024 * 1024).unwrap()
+}
+
+fn is_default_piece_archive_bytes(bytes: &NonZeroU64) -> bool {
+    *bytes == default_piece_archive_bytes()
+}
+
+fn default_site_requests() -> NonZeroU32 {
+    NonZeroU32::new(100).unwrap()
+}
+
+fn is_default_site_requests(limit: &NonZeroU32) -> bool {
+    *limit == default_site_requests()
+}
+
+fn default_stay_up() -> NonZeroU32 {
+    NonZeroU32::new(3 * 86400).unwrap()
+}
+
+fn is_default_stay_up(seconds: &NonZeroU32) -> bool {
+    *seconds == default_stay_up()
 }
 
 impl Protection {
@@ -48,9 +82,10 @@ impl Protection {
 impl Default for Protection {
     fn default() -> Self {
         Self {
-            copies: 2.try_into().unwrap(),
             max_age_seconds: 900.try_into().unwrap(),
-            offline_grace_seconds: 86400,
+            report_stay_up_seconds: default_stay_up(),
+            site_requests_per_second: default_site_requests(),
+            piece_archive_bytes: default_piece_archive_bytes(),
         }
     }
 }

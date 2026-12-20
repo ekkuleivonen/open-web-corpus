@@ -136,12 +136,16 @@ impl SignedCapture {
             .then_some((*sequence, *location))
     }
 
-    pub fn document_size(&self) -> usize {
-        self.document.as_ref().map_or(0, Bytes::len)
-    }
-
     pub fn id(&self) -> [u8; 32] {
         self.meta.capture_id
+    }
+
+    pub fn part(&self) -> io::Result<crate::Part> {
+        crate::Part::of(&Url::parse(&self.record.url).map_err(io::Error::other)?)
+    }
+
+    pub(crate) fn belongs_to(&self, part: &crate::Part) -> io::Result<bool> {
+        belongs_to(&self.record.url, &part.site)
     }
 
     pub fn record(&self) -> &CaptureRecord {
@@ -167,4 +171,16 @@ impl SignedCapture {
         let members = 4096 + 6 * record as u64 + body as u64;
         Ok(members + members / 100)
     }
+}
+
+pub(crate) fn belongs_to(address: &str, key: &str) -> io::Result<bool> {
+    let Some((root, piece)) = owc_ranking::split_piece_key(key) else {
+        return Ok(false);
+    };
+    let site = crate::Part::of(&Url::parse(address).map_err(io::Error::other)?)?.site;
+    Ok(site == root
+        && piece
+            .checked_add(1)
+            .and_then(u32::checked_next_power_of_two)
+            .is_some_and(|count| owc_ranking::piece_of_address(address, count) == piece))
 }

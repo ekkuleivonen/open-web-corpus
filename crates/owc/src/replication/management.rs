@@ -8,7 +8,7 @@ use iroh::{
     EndpointId,
     endpoint::{
         ConnectError, ConnectWithOptsError, ConnectingError, Connection, ConnectionError,
-        TransportErrorCode,
+        RecvStream, SendStream, TransportErrorCode,
     },
     protocol::{AcceptError, ProtocolHandler},
 };
@@ -50,16 +50,79 @@ impl Replication {
             .await?;
         ensure!(self.fleets.in_my_fleet(peer));
         tx.write_all(b"+").await?;
-        let operation = serde_json::from_slice(&rx.read_to_end(REQUEST_BYTES).await?)?;
+        let mut tag = [0];
+        rx.read_exact(&mut tag).await?;
+        if tag == *b"C" {
+            let _permit = self.inspections.try_acquire()?;
+            let bytes = rx.read_to_end(MAX_METADATA).await?;
+            self.merge_crawls(peer, serde_json::from_slice(&bytes)?)
+                .await?;
+            let entries = self.list_crawls()?;
+            ensure!(self.fleets.in_my_fleet(peer));
+            return self.send_fleet_reply(tx, &entries).await;
+        }
+        let mut bytes = tag.to_vec();
+        bytes.extend(rx.read_to_end(REQUEST_BYTES - 1).await?);
+        let operation = serde_json::from_slice(&bytes)?;
         let reply = self.local_details(peer, operation).await;
         ensure!(self.fleets.in_my_fleet(peer));
+        self.send_fleet_reply(tx, &reply).await
+    }
+
+    async fn send_fleet_reply(
+        &self,
+        mut tx: SendStream,
+        reply: &impl serde::Serialize,
+    ) -> Result<()> {
         #[cfg(test)]
         if self.lose_acceptance.swap(false, super::Ordering::Relaxed) {
             anyhow::bail!("lost fleet reply");
         }
-        protocol::send(&mut tx, &reply).await?;
+        protocol::send(&mut tx, reply).await?;
         tx.stopped().await?;
         Ok(())
+    }
+
+    fn fleet_address(&self, peer: EndpointId) -> iroh::EndpointAddr {
+        self.neighbours
+            .lock()
+            .unwrap()
+            .recommended
+            .get(&peer)
+            .map(|c| c.addr.clone())
+            .or_else(|| self.inviter.clone().filter(|addr| addr.id == peer))
+            .unwrap_or_else(|| peer.into())
+    }
+
+    async fn open_fleet(&self, conn: &Connection) -> Result<(SendStream, RecvStream)> {
+        let (mut tx, mut rx) = conn.open_bi().await?;
+        self.fleets
+            .authenticate(conn, &mut tx, &mut rx, &self.secret)
+            .await?;
+        let mut ready = [0];
+        rx.read_exact(&mut ready).await?;
+        ensure!(&ready == b"+" && self.fleets.in_my_fleet(conn.remote_id()));
+        Ok((tx, rx))
+    }
+
+    pub(super) async fn sync_crawls(&self, peer: EndpointId) -> Result<()> {
+        ensure!(self.fleets.in_my_fleet(peer));
+        timeout(DEADLINE, async {
+            let conn = self
+                .endpoint
+                .connect(self.fleet_address(peer), ALPN)
+                .await?;
+            ensure!(conn.remote_id() == peer);
+            let (mut tx, mut rx) = self.open_fleet(&conn).await?;
+            let entries = self.list_crawls()?;
+            ensure!(self.fleets.in_my_fleet(peer));
+            tx.write_all(b"C").await?;
+            protocol::send(&mut tx, &entries).await?;
+            let bytes = rx.read_to_end(MAX_METADATA).await?;
+            self.merge_crawls(peer, serde_json::from_slice(&bytes)?)
+                .await
+        })
+        .await?
     }
 
     pub(crate) async fn manage(self: &Arc<Self>, peer: EndpointId, operation: Operation) -> Reply {
@@ -69,18 +132,7 @@ impl Replication {
         if peer == self.endpoint.id() {
             return self.local_details(peer, operation).await;
         }
-        let known = self.book.lock().unwrap().get(&peer).cloned();
-        let addr = known
-            .or_else(|| {
-                self.neighbours
-                    .lock()
-                    .unwrap()
-                    .recommended
-                    .get(&peer)
-                    .map(|c| c.addr.clone())
-            })
-            .or_else(|| self.inviter.clone().filter(|addr| addr.id == peer))
-            .unwrap_or_else(|| peer.into());
+        let addr = self.fleet_address(peer);
         let mut sent = false;
         let request = async {
             let conn = match self.endpoint.connect(addr, ALPN).await {
@@ -109,13 +161,7 @@ impl Replication {
                 }
                 _ => return Ok(Reply::Rejected),
             };
-            let (mut tx, mut rx) = conn.open_bi().await?;
-            self.fleets
-                .authenticate(&conn, &mut tx, &mut rx, &self.secret)
-                .await?;
-            let mut ready = [0];
-            rx.read_exact(&mut ready).await?;
-            ensure!(&ready == b"+" && self.fleets.in_my_fleet(peer));
+            let (mut tx, mut rx) = self.open_fleet(&conn).await?;
             sent = true;
             protocol::send(&mut tx, &operation).await?;
             let bytes = rx.read_to_end(MAX_METADATA).await?;
@@ -172,6 +218,7 @@ impl Replication {
         let recommended = measured.contribution(&Limits::default(), None);
         let stored_bytes = self.used();
         let (profile, limits) = self.fleets.while_member(peer, || {
+            let mut limits = self.settings.read().map_err(|_| SETTINGS)?;
             match operation {
                 Operation::Inspect => (),
                 Operation::Rename(mut value) => {
@@ -188,7 +235,6 @@ impl Replication {
                     memory_bytes,
                     disk_bytes,
                 } => {
-                    let mut limits = Limits::read(&self.dir).map_err(|_| SETTINGS)?;
                     limits.edit(
                         &recommended,
                         stored_bytes,
@@ -205,12 +251,9 @@ impl Replication {
             if !value.valid() {
                 return Err(SETTINGS.into());
             }
-            Ok((value, Limits::read(&self.dir).ok()))
+            Ok((value, limits))
         })?;
-        let contribution = limits
-            .clone()
-            .map(|l| measured.contribution(&l.after_storing(stored_bytes), None))
-            .unwrap_or_default();
+        let contribution = measured.contribution(&limits.clone().after_storing(stored_bytes), None);
         let (capacity, available) = measured.readings(&self.dir);
         let logs = owc_logs::recent(&self.dir, 20).ok().map(|entries| {
             let mut remaining: usize = 128 << 10;
@@ -229,7 +272,7 @@ impl Replication {
             profile,
             capacity,
             available,
-            limits: limits.map(|l| l.amounts()),
+            limits: Some(limits.amounts()),
             recommended,
             contribution,
             active_crawls: active.len() as u32,

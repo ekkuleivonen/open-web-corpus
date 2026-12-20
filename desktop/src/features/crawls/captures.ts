@@ -1,4 +1,5 @@
 import type { Value } from "@/lib/control";
+import type { Crawl } from "./history";
 import { quote } from "@/lib/sql";
 
 const conditions = {
@@ -15,8 +16,30 @@ export const outcomes = Object.keys(conditions) as Outcome[];
 export type CaptureFilters = { outcome: Outcome | ""; flagged: boolean };
 export const previewSize = 15;
 
-export function capturesSql(id: string, { outcome, flagged }: CaptureFilters, preview = false) {
-  const where = [`crawl = ${quote(id)}`];
+type Window = Pick<Crawl, "site" | "pattern" | "began" | "ended">;
+
+function captureWhere({ site, pattern, began, ended }: Window) {
+  if (!site || !pattern || !began) return null;
+  const parts = /^(?:https?:\/\/)?(\*\.)?(\[[^\]]+\]|[^:/?#*]+)(?::\d+)?(\/.*)?$/.exec(pattern);
+  if (!parts) return null;
+  const [, subdomains, host, path = "/"] = parts;
+  const hostname = `host = ${quote(host)}`;
+  const regex = path.split(/\*+/).map((literal) => literal.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join(".*");
+  const where = [
+    `site = ${quote(site)}`,
+    `CAST(observed_at AS BIGINT) >= ${BigInt(began)}`,
+    ...(ended == null ? [] : [`CAST(observed_at AS BIGINT) <= ${BigInt(ended)}`]),
+    "(url LIKE 'https://%' OR url LIKE 'http://%')",
+    subdomains ? `(${hostname} OR ends_with(host, ${quote(`.${host}`)}))` : hostname,
+    `regexp_like(path || coalesce('?' || query, ''), ${quote(`^${regex}$`)})`,
+  ];
+  return where.join(" AND ");
+}
+
+export function capturesSql(crawl: Window, { outcome, flagged }: CaptureFilters, preview = false) {
+  const match = captureWhere(crawl);
+  if (!match) return null;
+  const where = [match];
   if (outcome) where.push(conditions[outcome]);
   if (flagged) where.push("flagged");
   return `SELECT observed_at, url, http_status, flags${preview ? "" : ", peer, fleet_id, capture_id"}
@@ -29,11 +52,13 @@ LIMIT ${preview ? previewSize : 1000}`;
 const intervals = 80;
 const maxGroups = 8192;
 
-export function activitySql(id: string) {
+export function activitySql(crawl: Window) {
+  const match = captureWhere(crawl);
+  if (!match) return null;
   const counts = ["flagged", ...Object.values(conditions)].map((test) => `count(CASE WHEN ${test} THEN 1 END)`);
   return `WITH timed AS (
-  SELECT peer, fleet_id, flagged, http_status, CAST(date_part('epoch', observed_at) * 1000 AS BIGINT) AS ms
-  FROM captures WHERE crawl = ${quote(id)}
+  SELECT peer, fleet_id, flagged, http_status, CAST(observed_at AS BIGINT) / 1000000 AS ms
+  FROM captures WHERE ${match}
 ), span AS (
   SELECT *, min(ms) OVER () AS first_ms, max(ms) OVER () AS last_ms FROM timed
 )

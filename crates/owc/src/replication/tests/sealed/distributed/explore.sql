@@ -44,7 +44,7 @@ FROM (SELECT url, substr(path, 2) AS rest FROM (
 WHERE newest = 1 AND redirect_url IS NULL)
 ORDER BY branch, page_url LIMIT 51 OFFSET 0;
 
-SELECT capture_id, observed_at, http_status, flags, redirect_url, media_type, format, crawl, peer, has_body,
+SELECT capture_id, observed_at, http_status, flags, redirect_url, media_type, format, peer, has_body,
        content_sha256, lead(content_sha256) OVER (ORDER BY observed_at DESC, capture_id) AS previous_hash
 FROM captures WHERE site = 'example.com' AND url = 'https://example.com/product'
 ORDER BY observed_at DESC, capture_id LIMIT 51 OFFSET 0;

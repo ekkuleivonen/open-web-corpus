@@ -49,6 +49,11 @@ struct Owc {
 
 #[derive(Subcommand)]
 enum Command {
+    #[command(about = "Show current peer reports on this network’s board")]
+    Board {
+        #[arg(long)]
+        json: bool,
+    },
     /// Show this peer, its contribution and its direct neighbours.
     Status {
         #[arg(long)]
@@ -63,7 +68,7 @@ enum Command {
         #[arg(long, default_value_t = owc_control::MAX_LOG_ENTRIES, value_parser = clap::value_parser!(u16).range(1..=i64::from(owc_control::MAX_LOG_ENTRIES)))]
         limit: u16,
     },
-    /// Check the running peer's captures, sealed files, SQL inputs and copies.
+    /// Check the running peer's captures, sealed files and local SQL inputs.
     Doctor {
         #[arg(long)]
         json: bool,
@@ -83,15 +88,19 @@ enum Command {
         file: Option<PathBuf>,
     },
     /// Ask for a crawl of an address pattern.
-    #[command(group(
+    #[command(subcommand_negates_reqs=true, args_conflicts_with_subcommands=true, group(
         ArgGroup::new("crawl_input")
             .required(true)
             .multiple(false)
             .args(["pattern", "file"])
     ))]
     Crawl {
+        #[arg(long, conflicts_with = "file", help = "Choose a name for this want")]
+        name: Option<String>,
         /// The address pattern, such as '*.example.com/*' or 'http://example.com/docs/*'.
         pattern: Option<String>,
+        #[command(subcommand)]
+        command: Option<CrawlCommand>,
         /// The page to start from, instead of the pattern's own start.
         #[arg(long, conflicts_with = "file")]
         from: Option<String>,
@@ -130,6 +139,27 @@ enum Command {
     Network {
         #[command(subcommand)]
         command: NetworkCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum CrawlCommand {
+    #[command(about = "List crawls started or watched by my fleet")]
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+    #[command(about = "Add a want to my fleet’s crawl list without fetching pages")]
+    Watch {
+        #[arg(value_name = "SITE/NAME")]
+        name: String,
+    },
+    #[command(about = "Read a saved want without starting a crawl")]
+    Status {
+        #[arg(long)]
+        json: bool,
+        #[arg(value_name = "SITE/NAME")]
+        name: String,
     },
 }
 
@@ -372,6 +402,15 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
         Command::Status { json } => reads::status(&peer_dir, data_flag.as_deref(), json)
             .await
             .map(Some),
+        Command::Board { json } => {
+            let board = Client::connect(&peer_dir)
+                .await
+                .map_err(client_error)?
+                .reports()
+                .await
+                .map_err(client_error)?;
+            Ok(Some(reads::board(board, json)))
+        }
         Command::Logs { json, limit } => {
             let logs = Client::connect(&peer_dir)
                 .await
@@ -426,6 +465,31 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
             Ok(Some(answer_table(&answer, started.elapsed(), status)))
         }
         Command::Crawl {
+            command: Some(command),
+            ..
+        } => {
+            let client = Client::connect(&peer_dir).await.map_err(client_error)?;
+            match command {
+                CrawlCommand::Status { name, json } => {
+                    let status = client.want_status(name).await.map_err(client_error)?;
+                    Ok(Some(if json {
+                        serde_json::json!(status).to_string()
+                    } else {
+                        status.text
+                    }))
+                }
+                CrawlCommand::Watch { name } => {
+                    let status = client.watch_crawl(name).await.map_err(client_error)?;
+                    Ok(Some(format!("Watching {}/{}", status.site, status.name)))
+                }
+                CrawlCommand::List { json } => {
+                    reads::crawls(client, &peer_dir, json).await.map(Some)
+                }
+            }
+        }
+        Command::Crawl {
+            command: None,
+            name,
             pattern,
             from,
             limit,
@@ -439,6 +503,7 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
                 .map_err(|error| format!("{}: {error}", path.display()))?,
                 (Some(pattern), None) => {
                     let args = CrawlArgs {
+                        name,
                         pattern,
                         from,
                         limit,
@@ -451,13 +516,15 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
             Client::connect(&peer_dir)
                 .await
                 .map_err(client_error)?
-                .crawls_until(
+                .wants_until(
                     crawls,
                     |event| eprint!("{}", log_line(&event) + "\n"),
                     |report| {
                         let _ = std::io::stderr().flush();
                         println!("{}", crawl_summary(&report));
                     },
+                    |message| eprintln!("{message}"),
+                    |error| eprintln!("owc: {error}"),
                     tokio::signal::ctrl_c(),
                 )
                 .await

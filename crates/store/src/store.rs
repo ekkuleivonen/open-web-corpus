@@ -1,3 +1,7 @@
+mod index;
+mod split;
+pub use split::Split;
+mod takeover;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Seek};
@@ -23,6 +27,7 @@ use crate::writer::{ArchivePolicy, Commit, Writer};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Kept {
+    pub archive_end: Option<(u64, u64)>,
     pub capture_id: [u8; 32],
     pub sequence: u64,
     pub warc_bytes: u64,
@@ -41,18 +46,15 @@ pub struct Stored {
 
 #[derive(Clone, Debug)]
 pub struct PartSnapshot {
-    sources: Vec<(Part, Vec<Archive>)>,
-    fetcher: Option<EndpointId>,
+    part: Part,
+    archives: Vec<Archive>,
 }
 
 impl PartSnapshot {
     fn open(dir: &Path, part: &Part) -> io::Result<Self> {
         Ok(Self {
-            sources: vec![(
-                part.clone(),
-                archives_in(&dir.join("parts").join(part.dir()))?,
-            )],
-            fetcher: None,
+            part: part.clone(),
+            archives: archives_in(&dir.join("parts").join(part.dir()))?,
         })
     }
 
@@ -60,18 +62,15 @@ impl PartSnapshot {
         &self,
         peer: EndpointId,
         id: [u8; 32],
-        received: bool,
         mut observe: impl FnMut(&[u8; 32]),
     ) -> io::Result<(Option<Kept>, Option<i64>)> {
         let mut found = None;
         let mut newest = None;
         self.each_stored(Bodies::Only(id), |stored| {
             observe(&stored.capture_id);
-            if received && !stored.archived {
-                return Err(corrupt("received capture has no archive".into()));
-            }
             if stored.capture_id == id && *stored.record.peer == *peer.as_bytes() {
                 found = Some(Kept {
+                    archive_end: None,
                     capture_id: id,
                     sequence: stored.sequence,
                     warc_bytes: 0,
@@ -98,35 +97,27 @@ impl PartSnapshot {
         mut take: impl FnMut(Stored) -> io::Result<()>,
     ) -> io::Result<u64> {
         let mut count = 0;
-        let mut captures = HashSet::new();
-        for (part, archives) in &self.sources {
-            let mut seen = HashSet::new();
-            let mut sequence = 0;
-            for archive in archives {
-                let mut records = Records::open(part, archive, bodies)?;
-                while let Some(stored) = records.read()? {
-                    sequence += 1;
-                    if stored.sequence != sequence {
-                        return Err(corrupt(format!(
-                            "{part} holds capture {} where {sequence} belongs",
-                            stored.sequence
-                        )));
-                    }
-                    if !seen.insert(stored.capture_id) {
-                        return Err(corrupt(format!(
-                            "{part} holds capture {} twice",
-                            hex(&stored.capture_id)
-                        )));
-                    }
-                    if self.fetcher.is_some_and(|peer| {
-                        *stored.record.peer != *peer.as_bytes()
-                            || !captures.insert(stored.capture_id)
-                    }) {
-                        continue;
-                    }
-                    count += 1;
-                    take(stored)?;
+        let part = &self.part;
+        let mut seen = HashSet::new();
+        let mut sequence = 0;
+        for archive in &self.archives {
+            let mut records = Records::open(part, archive, bodies)?;
+            while let Some(stored) = records.read()? {
+                sequence += 1;
+                if stored.sequence != sequence {
+                    return Err(corrupt(format!(
+                        "{part} holds capture {} where {sequence} belongs",
+                        stored.sequence
+                    )));
                 }
+                if !seen.insert(stored.capture_id) {
+                    return Err(corrupt(format!(
+                        "{part} holds capture {} twice",
+                        hex(&stored.capture_id)
+                    )));
+                }
+                count += 1;
+                take(stored)?;
             }
         }
         Ok(count)
@@ -174,7 +165,7 @@ impl<'a> RowPlan<'a> {
             let snapshot = PartSnapshot::open(&self.dir, &self.part)?;
             let mut filter = Sbbf::new_with_num_of_bytes(256 << 10);
             (existing, self.newest) =
-                snapshot.find(peer, signed.id(), false, |id| filter.insert(id.as_slice()))?;
+                snapshot.find(peer, signed.id(), |id| filter.insert(id.as_slice()))?;
             scanned = Some(filter);
         }
         let text = if existing.is_none() && signed.reference(&self.part, self.peer).is_none() {
@@ -206,14 +197,32 @@ struct PartState {
     writable: bool,
 }
 
+type ArchiveDeadline = Box<dyn Fn(Option<SystemTime>, u64, Option<&str>) + Send>;
+
+#[derive(Default)]
+struct Group {
+    offsets: Option<File>,
+    warc: Option<File>,
+}
+
+#[derive(Clone, Copy)]
+enum Write<'a> {
+    Original,
+    Replay,
+    Rows(&'a [u8]),
+    Follow(u64, &'a [u8], Option<u64>, Option<&'a [u8]>),
+}
+
 pub struct Store {
+    archive_sites: BTreeSet<String>,
     dir: PathBuf,
     key: SecretKey,
     fleet: owc_keys::FleetBinding,
     lock: File,
     policy: ArchivePolicy,
-    writer: Option<Writer>,
-    deadline: Option<Box<dyn Fn(Option<SystemTime>) + Send>>,
+    writers: BTreeMap<u64, Writer>,
+    pieces: BTreeMap<String, u64>,
+    deadline: Option<ArchiveDeadline>,
     changed: Option<Sender<()>>,
     publications: Option<Arc<crate::Readers>>,
     parts: BTreeMap<Part, PartState>,
@@ -235,13 +244,6 @@ pub(crate) fn corrupt(what: String) -> io::Error {
 
 const RECEIVED: &str = "received";
 
-fn progress(crawl: &str) -> Part {
-    Part {
-        site: String::new(),
-        prefix: format!("crawl-{crawl}"),
-    }
-}
-
 pub(crate) fn received(site: &str) -> Part {
     Part {
         site: site.into(),
@@ -249,16 +251,8 @@ pub(crate) fn received(site: &str) -> Part {
     }
 }
 
-fn recovery_id(part: &Part) -> Option<&str> {
-    if part.site.is_empty() {
-        part.prefix.strip_prefix("crawl-")
-    } else {
-        None
-    }
-}
-
 fn sql_input(part: &Part) -> bool {
-    part.prefix != RECEIVED && recovery_id(part).is_none()
+    part.prefix != RECEIVED
 }
 
 fn parsed(part: &Part) -> bool {
@@ -336,6 +330,40 @@ fn parts_in(root: &Path) -> io::Result<Vec<Part>> {
     Ok(parts)
 }
 
+fn finish_retirement(dir: &Path) -> io::Result<()> {
+    let marker = dir.join("retiring");
+    if !marker.try_exists()? {
+        return Ok(());
+    }
+    let site: String =
+        minicbor::decode(&crate::parsed::checked(&marker)?).map_err(io::Error::other)?;
+    let part = Part::whole_site(&site);
+    for root in ["index/parsed", "parts"] {
+        let path = dir.join(root).join(part.dir());
+        if path.try_exists()? {
+            fs::remove_dir_all(&path)?;
+            sync_dir(path.parent().unwrap())?;
+        }
+    }
+    for file in crate::writer::piece_files(dir, &site)? {
+        for path in [
+            file.path,
+            crate::writer::manifest(dir, file.id),
+            crate::writer::written(dir, file.id),
+            crate::writer::receipts(dir, file.id),
+            crate::writer::takeover(dir, file.id),
+            file.location,
+        ] {
+            if path.try_exists()? {
+                fs::remove_file(&path)?;
+                sync_dir(path.parent().unwrap())?;
+            }
+        }
+    }
+    fs::remove_file(marker)?;
+    sync_dir(dir)
+}
+
 impl Store {
     pub fn open(dir: &Path) -> io::Result<Store> {
         Store::open_with(dir, ArchivePolicy::default())
@@ -345,6 +373,15 @@ impl Store {
         let key = owc_keys::load(dir)
             .map_err(|error| corrupt(format!("cannot load the collection’s peer key: {error}")))?;
         let fleet = owc_keys::FleetSecret::load(dir)?.bind(key.public());
+        Self::open_bound(dir, policy, key, fleet)
+    }
+
+    fn open_bound(
+        dir: &Path,
+        policy: ArchivePolicy,
+        key: SecretKey,
+        fleet: owc_keys::FleetBinding,
+    ) -> io::Result<Store> {
         let lock = OpenOptions::new()
             .create(true)
             .truncate(false)
@@ -356,13 +393,20 @@ impl Store {
                 "another program is using this store",
             )
         })?;
+        finish_retirement(dir)?;
+        index::finish(dir)?;
+        takeover::finish(dir)?;
+        split::finish(dir)?;
+        takeover::remove(&dir.join("split-inputs.tmp"))?;
         let parts = parts_in(&dir.join("parts"))?;
         let mut store = Store {
+            archive_sites: BTreeSet::new(),
             dir: dir.to_owned(),
             fleet,
             key,
             lock,
-            writer: Writer::recover(dir, &policy)?,
+            writers: BTreeMap::new(),
+            pieces: BTreeMap::new(),
             policy,
             deadline: None,
             changed: None,
@@ -373,29 +417,31 @@ impl Store {
             broken_rows: BTreeSet::new(),
             unconfirmed: false,
         };
-        let mut latest: Option<Commit> = None;
+        let mut latest = BTreeMap::new();
         for part in parts {
-            let state = store.recover(&part)?;
-            if let Some(commit) = state.latest
-                && store.writer.as_ref().is_some_and(|w| w.id == commit.id)
-                && latest.is_none_or(|last| last.end < commit.end)
+            if store
+                .part_dir(&part)
+                .with_file_name("captures-only")
+                .try_exists()?
             {
-                latest = Some(commit);
+                store.archive_sites.insert(part.site.clone());
+            }
+            let state = store.recover(&part)?;
+            if let Some(commit) = state.latest {
+                let last = latest.entry(commit.id).or_insert(commit);
+                if last.end < commit.end {
+                    *last = commit;
+                }
             }
             store.parts.insert(part, state);
         }
-        if let Some(writer) = store.writer.as_mut() {
-            writer.resume(latest)?;
-            if writer.length == 0 {
-                fs::remove_file(
-                    dir.join("archive")
-                        .join(format!("open-{}.warc.gz", writer.id)),
-                )?;
-                store.writer = None;
-            } else {
-                store.seal_due()?;
+        store.writers = Writer::recover(dir, &store.policy, &latest)?;
+        for (&id, writer) in &store.writers {
+            if store.pieces.insert(writer.piece().to_owned(), id).is_some() {
+                return Err(corrupt("multiple open WARCs for one piece".into()));
             }
         }
+        store.seal_due()?;
         Ok(store)
     }
 
@@ -406,9 +452,22 @@ impl Store {
         self.policy.resources = Box::new(read);
     }
 
-    pub fn on_deadline(&mut self, tell: impl Fn(Option<SystemTime>) + Send + 'static) {
-        tell(self.writer.as_ref().map(|w| w.deadline));
+    pub fn on_deadline(
+        &mut self,
+        tell: impl Fn(Option<SystemTime>, u64, Option<&str>) + Send + 'static,
+    ) {
         self.deadline = Some(Box::new(tell));
+        self.notify_deadline(None);
+    }
+
+    fn notify_deadline(&self, sealed: Option<&str>) {
+        if let Some(tell) = &self.deadline {
+            tell(
+                self.writers.values().next().map(|w| w.deadline),
+                self.writers.len() as u64,
+                sealed,
+            );
+        }
     }
 
     pub fn peer(&self) -> EndpointId {
@@ -433,16 +492,39 @@ impl Store {
         }
     }
 
+    fn require_captures(&mut self, site: &str) -> io::Result<()> {
+        if !self.archive_sites.contains(site) {
+            if self.historical_metadata(site)? {
+                return Err(corrupt(
+                    "historical crawl metadata in archive; keep the original files".into(),
+                ));
+            }
+            let marker = self
+                .part_dir(&Part::whole_site(site))
+                .with_file_name("captures-only");
+            let dir = marker.parent().unwrap();
+            let result = (|| {
+                make_dirs(dir)?;
+                File::create(marker.as_path())?.sync_all()?;
+                sync_dir(dir)
+            })();
+            self.broken |= result.is_err();
+            result?;
+            self.archive_sites.insert(site.to_owned());
+        }
+        Ok(())
+    }
+
+    pub fn has_site(&self, site: &str) -> bool {
+        self.parts.contains_key(&Part::whole_site(site))
+    }
+
     pub fn parts(&self) -> Vec<Part> {
         self.parts.keys().cloned().collect()
     }
 
     pub fn pending(&self, id: [u8; 32]) -> Option<bool> {
-        (!self.broken).then(|| {
-            self.writer
-                .as_ref()
-                .is_some_and(|w| w.pending.contains(&id))
-        })
+        (!self.broken).then(|| self.writers.values().any(|w| w.pending.contains(&id)))
     }
 
     pub fn unconfirmed(&self) -> bool {
@@ -571,11 +653,98 @@ impl Store {
         document: Option<&[u8]>,
     ) -> io::Result<Kept> {
         let signed = self.prepare(record, body, document)?;
-        self.archive(part, &signed)
+        self.seal_due()?;
+        self.commit(part, &signed, Write::Original, &mut Group::default(), true)
     }
 
     pub fn archive(&mut self, part: &Part, signed: &SignedCapture) -> io::Result<Kept> {
-        self.commit(part, signed, None)
+        if part.parser().is_some() && !signed.belongs_to(part)? {
+            return Err(corrupt("capture belongs to a different piece".into()));
+        }
+        self.seal_due()?;
+        self.commit(part, signed, Write::Original, &mut Group::default(), true)
+    }
+
+    fn already_stored<'a>(
+        &mut self,
+        part: &Part,
+        captures: impl Iterator<Item = &'a SignedCapture>,
+    ) -> io::Result<HashSet<[u8; 32]>> {
+        let mut possible = HashSet::new();
+        if let Some(state) = self.parts.get(part) {
+            for capture in captures {
+                if state
+                    .newest
+                    .is_none_or(|time| capture.record.observed_at <= time)
+                    && self.plan_rows(part, capture).possible_replay
+                {
+                    possible.insert(capture.id());
+                }
+            }
+        }
+        let mut seen = HashSet::new();
+        if !possible.is_empty() {
+            let mut filter = Sbbf::new_with_num_of_bytes(256 << 10);
+            let mut newest = None;
+            self.part_snapshot_existing(part)?.each_record(|row| {
+                filter.insert(row.capture_id.as_slice());
+                if possible.contains(&row.capture_id) {
+                    seen.insert(row.capture_id);
+                }
+                newest = newest.max(Some(row.record.observed_at));
+                Ok(())
+            })?;
+            self.parts.get_mut(part).unwrap().newest = newest;
+            self.replay_filter = Some((part.clone(), filter));
+        }
+        Ok(seen)
+    }
+
+    pub fn archive_group(&mut self, captures: &[SignedCapture]) -> io::Result<Vec<Kept>> {
+        let Some(first) = captures.first() else {
+            return Ok(Vec::new());
+        };
+        self.archive_group_in(&first.part()?.site, captures)
+    }
+
+    pub fn archive_group_in<'a>(
+        &mut self,
+        site: &str,
+        captures: impl IntoIterator<Item = &'a SignedCapture>,
+    ) -> io::Result<Vec<Kept>> {
+        let part = Part::whole_site(site);
+        let captures: Vec<_> = captures.into_iter().collect();
+        for capture in &captures {
+            if !capture.belongs_to(&part)? {
+                return Err(corrupt("a group must belong to one piece".into()));
+            }
+        }
+        self.check_writer(&part.site, None)?;
+        self.seal_due()?;
+        let mut seen = self.already_stored(&part, captures.iter().copied())?;
+        let fresh: Vec<_> = captures
+            .iter()
+            .map(|capture| seen.insert(capture.id()))
+            .collect();
+        let last_new = fresh.iter().rposition(|&new| new);
+        let mut group = Group::default();
+        captures
+            .iter()
+            .enumerate()
+            .map(|(i, capture)| {
+                self.commit(
+                    &part,
+                    capture,
+                    if fresh[i] {
+                        Write::Original
+                    } else {
+                        Write::Replay
+                    },
+                    &mut group,
+                    i + 1 == captures.len() || Some(i) == last_new,
+                )
+            })
+            .collect()
     }
 
     pub fn plan_rows<'a>(&self, part: &Part, signed: &'a SignedCapture) -> RowPlan<'a> {
@@ -617,60 +786,26 @@ impl Store {
         if let Some(existing) = rows.existing {
             return Ok(existing);
         }
-        self.commit(&plan.part, plan.signed, Some(&rows.text))
+        self.commit(
+            &plan.part,
+            plan.signed,
+            Write::Rows(&rows.text),
+            &mut Group::default(),
+            true,
+        )
     }
 
     pub fn keep_rows(&mut self, part: &Part, signed: &SignedCapture) -> io::Result<Kept> {
         self.commit_rows(self.plan_rows(part, signed).prepare()?)
     }
 
-    fn replay(&mut self, part: &Part, signed: &SignedCapture) -> io::Result<Option<Kept>> {
-        if self.parts.get(part).is_none_or(|state| {
-            state
-                .newest
-                .is_some_and(|time| signed.record.observed_at > time)
-        }) {
-            return Ok(None);
-        }
-        let peer = EndpointId::from_bytes(&signed.record.peer).map_err(io::Error::other)?;
-        self.find(part, peer, signed.id())
-    }
-
-    fn find(&mut self, part: &Part, peer: EndpointId, id: [u8; 32]) -> io::Result<Option<Kept>> {
-        if self.broken {
-            return Err(io::Error::other("the store must be opened again"));
-        }
-        if !self.parts.contains_key(part) {
-            return Ok(None);
-        }
-        let (found, newest) = self
-            .part_snapshot_existing(part)?
-            .find(peer, id, true, |_| {})?;
-        self.parts.get_mut(part).unwrap().newest = newest;
-        Ok(found)
-    }
-
-    pub fn has_original(&mut self, part: &Part, id: [u8; 32]) -> io::Result<bool> {
-        Ok(self.find(part, self.peer(), id)?.is_some())
-    }
-
-    pub fn has_received(&mut self, site: &str, peer: EndpointId, id: [u8; 32]) -> io::Result<bool> {
-        Ok(self.find(&received(site), peer, id)?.is_some())
-    }
-
-    pub fn receive(&mut self, site: &str, signed: &SignedCapture) -> io::Result<u64> {
-        let part = received(site);
-        if self.replay(&part, signed)?.is_some() {
-            return Ok(0);
-        }
-        Ok(self.archive(&part, signed)?.warc_bytes)
-    }
-
     fn commit(
         &mut self,
         part: &Part,
         signed: &SignedCapture,
-        text: Option<&[u8]>,
+        write: Write<'_>,
+        group: &mut Group,
+        last: bool,
     ) -> io::Result<Kept> {
         if part
             .dir()
@@ -684,15 +819,20 @@ impl Store {
                 "an earlier write failed: the store must be opened again",
             ));
         }
+        if (part.site.contains('/') || self.archive_sites.contains(&part.site))
+            && !signed.belongs_to(part)?
+        {
+            return Err(corrupt("capture belongs to a different piece".into()));
+        }
         self.unconfirmed = false;
         if self.broken_rows.contains(part) {
             return Err(io::Error::other(
                 "reopen the store before indexing more captures here",
             ));
         }
-        let kept = self.append(part, signed, text);
+        let kept = self.append(part, signed, write, group, last);
         if kept.is_err() {
-            if text.is_some() && parsed(part) {
+            if matches!(write, Write::Rows(_)) && parsed(part) {
                 self.broken_rows.insert(part.clone());
             } else {
                 self.broken = true;
@@ -701,12 +841,7 @@ impl Store {
         kept
     }
 
-    fn append(
-        &mut self,
-        part: &Part,
-        signed: &SignedCapture,
-        text: Option<&[u8]>,
-    ) -> io::Result<Kept> {
+    fn offset_file(&mut self, part: &Part, group: &mut Group) -> io::Result<(PathBuf, File)> {
         let dir = self.part_dir(part);
         if !self.parts.contains_key(part) {
             make_dirs(&dir)?;
@@ -723,11 +858,10 @@ impl Store {
                 },
             );
         }
-        if text.is_none() {
-            self.seal_due()?;
-        }
         let state = self.parts.get_mut(part).unwrap();
-        let mut file = if let Some(index) = &state.open {
+        let file = if let Some(file) = group.offsets.take() {
+            file
+        } else if let Some(index) = &state.open {
             OpenOptions::new()
                 .append(true)
                 .open(open_path(&dir, index.first))?
@@ -753,12 +887,46 @@ impl Store {
             });
             file
         };
+        Ok((dir, file))
+    }
+
+    fn historical_metadata(&self, site: &str) -> io::Result<bool> {
+        if self
+            .pieces
+            .get(site)
+            .is_some_and(|id| !self.writers[id].wants.is_empty())
+        {
+            return Ok(true);
+        }
+        for piece in crate::writer::piece_files(&self.dir, site)? {
+            if fs::metadata(piece.location)?.len() != 0 {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn append(
+        &mut self,
+        part: &Part,
+        signed: &SignedCapture,
+        write: Write<'_>,
+        group: &mut Group,
+        last: bool,
+    ) -> io::Result<Kept> {
+        let (dir, mut file) = self.offset_file(part, group)?;
+        let piece = url::Url::parse(&signed.record.url)
+            .ok()
+            .and_then(|url| url.host_str().and_then(owc_address::site));
+
+        let state = self.parts.get_mut(part).unwrap();
         let mut meta = signed.meta.clone();
         meta.part = part.to_string();
         meta.sequence = state.next;
         let open = state.open.as_mut().unwrap();
         let mut input_bytes = 0;
-        let warc_bytes = if let Some(text) = text {
+        let mut appended = None;
+        let warc_bytes = if let Write::Rows(text) = write {
             let before = file.metadata()?.len();
             if let Some((sequence, location)) = signed.reference(part, self.key.public()) {
                 location.reference(&mut file, sequence)?;
@@ -771,32 +939,100 @@ impl Store {
             }
             0
         } else {
-            if self.writer.is_none() {
-                let writer = Writer::start(&self.dir, &self.policy, part)?;
-                if let Some(tell) = &self.deadline {
-                    tell(Some(writer.deadline));
+            let piece = if part.site.contains('/') {
+                &part.site
+            } else {
+                piece
+                    .as_ref()
+                    .ok_or_else(|| corrupt("capture has no site".into()))?
+            };
+            let followed = match write {
+                Write::Follow(id, bytes, ..) => Some((id, bytes)),
+                _ => None,
+            };
+            let id = if let Some(&id) = self.pieces.get(piece) {
+                if self.writers[&id].following() != followed.is_some()
+                    || followed.is_some_and(|(expected, _)| expected != id)
+                {
+                    return Err(corrupt("different open archive file".into()));
                 }
-                self.writer = Some(writer);
+                id
+            } else {
+                let writer =
+                    Writer::start(&self.dir, &self.policy, part, piece, followed.map(|v| v.0))?;
+                let id = writer.id;
+                self.pieces.insert(piece.clone(), id);
+                self.writers.insert(id, writer);
+                id
+            };
+            if let Some(previous) = state.latest
+                && previous.id != id
+                && let Some(writer) = self.writers.get_mut(&previous.id)
+            {
+                writer.save_commit(&self.dir)?;
             }
-            let writer = self.writer.as_mut().unwrap();
+            let writer = self.writers.get_mut(&id).unwrap();
             writer.select(&self.dir, part)?;
-            let position = writer.append(&mut meta, &signed.record, signed.body.as_deref())?;
-            position.write(&mut file)?;
+            let (position, warc) = writer.append(
+                &self.dir,
+                &mut meta,
+                &signed.record,
+                signed.body.as_deref(),
+                followed.map(|v| v.1),
+                group.warc.take(),
+            )?;
+            if let Write::Follow(_, _, None, _) | Write::Replay = write {
+                if last {
+                    warc.sync_data()?;
+                    writer.save_commit(&self.dir)?;
+                } else {
+                    group.warc = Some(warc);
+                    group.offsets = Some(file);
+                }
+                return Ok(Kept {
+                    archive_end: Some((position.id, position.end)),
+                    capture_id: meta.capture_id,
+                    sequence: 0,
+                    warc_bytes: position.end - position.start,
+                    input_bytes: 0,
+                });
+            }
             state.latest = Some(writer.commit());
+            appended = Some((position, warc));
+            if let Write::Follow(_, _, _, Some(text)) = write {
+                let before = file.metadata()?.len();
+                meta.write_rows(&mut file, text)?;
+                input_bytes = file.stream_position()? - before;
+                if state.next == 1 {
+                    input_bytes += fingerprint::INPUT_BYTES;
+                }
+            } else if let Write::Follow(_, _, Some(sequence), _) = write {
+                position.followed(&mut file, sequence)?;
+            } else {
+                position.write(&mut file)?;
+            }
             position.end - position.start
         };
-        file.sync_data()?;
+        let finish = state.next + 1 - open.first >= 1024;
+        let seal = appended
+            .as_ref()
+            .is_some_and(|(position, _)| self.writers[&position.id].due((self.policy.now)()));
+        let confirm = last || finish || seal;
+        if confirm {
+            if let Some((_, warc)) = &appended {
+                warc.sync_data()?;
+            }
+            file.sync_data()?;
+        }
         open.hash.update(meta.capture_id);
         let name = SegmentName {
             first: open.first,
             last: state.next,
             id: open.hash.clone().finalize().into(),
         };
-        self.unconfirmed = true;
         if parsed(part)
             && let Some(sites) = &mut state.sites
-            && let Ok(url) = url::Url::parse(&signed.record.url)
-            && let Some(site) = url.host_str().and_then(owc_address::site)
+            && let Some(site) = piece
             && site != part.site
         {
             sites.insert(site);
@@ -813,14 +1049,17 @@ impl Store {
             inputs.record(part, &signed.record, meta.capture_id);
             state.inputs = Some(inputs.finish());
         }
-        Checkpoint {
-            inputs: state.inputs.clone(),
-            name,
-            sites: state.sites.clone(),
-            latest: state.latest,
-            length: file.stream_position()?,
+        if confirm {
+            self.unconfirmed = true;
+            Checkpoint {
+                inputs: state.inputs.clone(),
+                name,
+                sites: state.sites.clone(),
+                latest: state.latest,
+                length: file.stream_position()?,
+            }
+            .publish(&dir)?;
         }
-        .publish(&dir)?;
         if state.next == 1 || state.newest.is_some() {
             state.newest = state.newest.max(Some(signed.record.observed_at));
         }
@@ -830,22 +1069,31 @@ impl Store {
         {
             filter.insert(signed.id().as_slice());
         }
-        if state.next - open.first >= 1024 {
+        if finish {
             self.try_finish_index(part)?;
         }
-        if text.is_none() {
-            self.seal_due()?;
+        let archive_end = appended.as_ref().map(|(p, _)| (p.id, p.end));
+        if let Some((position, warc)) = appended {
+            if !confirm {
+                group.offsets = Some(file);
+                group.warc = Some(warc);
+            }
+            if position.start == 0 {
+                self.notify_deadline(None);
+            }
+            if seal {
+                self.seal_writer(position.id)?;
+            }
+            if last {
+                self.seal_due()?;
+            }
         }
         self.unconfirmed = false;
-        if parsed(part)
-            && let Some(readers) = &self.publications
-        {
-            readers.changed(part);
-        }
-        if parsed(part) {
+        if confirm && parsed(part) {
             self.tell();
         }
         Ok(Kept {
+            archive_end,
             capture_id: meta.capture_id,
             sequence: meta.sequence,
             warc_bytes,
@@ -853,31 +1101,334 @@ impl Store {
         })
     }
 
-    pub fn seal_due(&mut self) -> io::Result<()> {
-        if self
-            .writer
-            .as_ref()
-            .is_some_and(|w| w.due((self.policy.now)()))
+    fn check_writer(&self, site: &str, followed: Option<u64>) -> io::Result<()> {
+        if let Some(id) = self.pieces.get(site) {
+            let writer = &self.writers[id];
+            if writer.following().then_some(*id) != followed {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    format!("a different archive file is open for {site}"),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn open_archive(&self, site: &str) -> Option<crate::ArchiveFile> {
+        let id = self.pieces.get(site)?;
+        let commit = self.writers[id].commit();
+        Some(crate::ArchiveFile {
+            id: *id,
+            end: commit.end,
+            hash: commit.hash,
+        })
+    }
+
+    pub fn open_bytes(&self, site: &str) -> io::Result<Option<(crate::ArchiveFile, File)>> {
+        if self.broken {
+            return Err(io::Error::other("the store must be opened again"));
+        }
+        self.open_archive(site)
+            .map(|archive| {
+                Ok((
+                    archive,
+                    File::open(crate::writer::opened(&self.dir, archive.id))?,
+                ))
+            })
+            .transpose()
+    }
+
+    pub fn follow(
+        &mut self,
+        site: &str,
+        file: crate::ArchiveFile,
+        offset: u64,
+        bytes: &[u8],
+    ) -> io::Result<u64> {
+        let id = file.id;
+        self.check_writer(site, Some(id))?;
+        if bytes.is_empty()
+            || offset.checked_add(bytes.len() as u64) != Some(file.end)
+            || id > i64::MAX as u64
+            || self
+                .open_archive(site)
+                .map(|file| (file.id, file.end))
+                .unwrap_or((id, 0))
+                != (id, offset)
         {
-            self.seal()?;
+            return Err(corrupt("wrong archive file or offset".into()));
+        }
+        let hash = match self.writers.get(&id) {
+            Some(writer) if writer.following() && writer.piece() == site => {
+                writer.hash_after(bytes)
+            }
+            Some(_) => return Err(corrupt("different open archive file".into())),
+            None if crate::writer::manifest(&self.dir, id).try_exists()? => {
+                return Err(corrupt("archive file already sealed".into()));
+            }
+            None => blake3::hash(bytes),
+        };
+        if hash.as_bytes() != &file.hash {
+            return Err(corrupt("wrong archive hash".into()));
+        }
+        let part = Part::whole_site(site);
+
+        let transient = self.transient(site);
+        let count = self.compacted_count(site)?;
+        let (_, piece) =
+            owc_ranking::split_piece_key(site).ok_or_else(|| corrupt("invalid piece".into()))?;
+        let mut cursor = io::Cursor::new(bytes);
+        let mut captures = Vec::new();
+        while cursor.position() < bytes.len() as u64 {
+            let start = cursor.position() as usize;
+            let entry = crate::archive::read_entry(
+                &mut cursor,
+                Some((&part, None)),
+                Bodies::All,
+                bytes.len() as u64,
+            )?;
+            let stored = match entry {
+                crate::archive::Entry::Capture(stored) => stored,
+                crate::archive::Entry::Want => {
+                    return Err(corrupt("want in capture archive".into()));
+                }
+            };
+            let signed = SignedCapture {
+                meta: crate::archive::Metadata::signed(stored.record.encode(), stored.signature),
+                record: stored.record,
+                original: None,
+                body: None,
+                document: None,
+            };
+            if *signed.record.network_id != self.fleet.network_id
+                || !signed.belongs_to(&part)?
+                || (count > 1 && owc_ranking::piece_of_address(&signed.record.url, count) != piece)
+            {
+                return Err(corrupt("wrong network or piece".into()));
+            }
+            captures.push((
+                signed,
+                &bytes[start..cursor.position() as usize],
+                Some(stored.sequence),
+                transient
+                    .then(|| crate::archive::compress(stored.document.as_deref()))
+                    .transpose()?,
+            ));
+        }
+        let mut seen = self.already_stored(&part, captures.iter().map(|(capture, ..)| capture))?;
+        let mut group = Group::default();
+        for (capture, _, sequence, _) in &mut captures {
+            if !seen.insert(capture.id()) {
+                *sequence = None;
+            }
+        }
+        let last_new = captures
+            .iter()
+            .rposition(|(_, _, sequence, _)| sequence.is_some());
+        let mut inputs = 0;
+        for (i, (capture, raw, sequence, text)) in captures.iter().enumerate() {
+            inputs += self
+                .commit(
+                    &part,
+                    capture,
+                    Write::Follow(id, raw, *sequence, text.as_deref()),
+                    &mut group,
+                    i + 1 == captures.len() || last_new == Some(i),
+                )?
+                .input_bytes;
+        }
+        Ok(inputs)
+    }
+
+    pub fn receive_sealed(
+        &mut self,
+        site: &str,
+        mut file: crate::ArchiveFile,
+        bytes: &[u8],
+    ) -> io::Result<u64> {
+        file.id = self.free_archive_id(file.id)?;
+        let inputs = self.follow(site, file, 0, bytes)?;
+        self.seal_followed(site, file)?;
+        Ok(inputs)
+    }
+
+    fn free_archive_id(&self, mut id: u64) -> io::Result<u64> {
+        const DAY: u64 = 86_400_000_000_000;
+        let day = id / DAY * DAY;
+        while crate::writer::manifest(&self.dir, id).try_exists()? || self.writers.contains_key(&id)
+        {
+            id = if id == i64::MAX as u64 || id + 1 == day + DAY {
+                day
+            } else {
+                id + 1
+            };
+        }
+        Ok(id)
+    }
+
+    pub fn recovered_seal(&self, file: crate::ArchiveFile) -> io::Result<bool> {
+        Self::marked(crate::writer::written(&self.dir, file.id), file)
+    }
+
+    pub fn took_over(&self, file: crate::ArchiveFile) -> io::Result<bool> {
+        Self::marked(crate::writer::takeover(&self.dir, file.id), file)
+    }
+
+    fn marked(path: PathBuf, file: crate::ArchiveFile) -> io::Result<bool> {
+        match fs::read(path) {
+            Ok(hash) => Ok(hash == file.hash),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
+    pub fn seal_site(&mut self, site: &str) -> io::Result<()> {
+        if let Some(file) = self.open_archive(site) {
+            if self.following(site) {
+                takeover::mark(&self.dir, file.id, &file.hash)?;
+                self.seal_followed(site, file)?;
+            } else {
+                self.seal_writer(file.id)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn seal_followed(&mut self, site: &str, file: crate::ArchiveFile) -> io::Result<PathBuf> {
+        if self.open_archive(site) != Some(file) || !self.writers[&file.id].following() {
+            return Err(corrupt("wrong archive end or hash".into()));
+        }
+        let mut hash = blake3::Hasher::new();
+        hash.update_reader(File::open(crate::writer::opened(&self.dir, file.id))?)?;
+        if hash.finalize().as_bytes() != &file.hash {
+            return Err(corrupt("followed archive hash mismatch".into()));
+        }
+        let path = self.seal_writer(file.id)?;
+        if self.transient(site) {
+            let part = Part::whole_site(site);
+            let dir = self.part_dir(&part);
+            crate::parsed::write(
+                &dir.join(format!("through-{}", hex(&file.hash))),
+                self.parts[&part].next - 1,
+            )?;
+            sync_dir(&dir)?;
+        }
+        Ok(path)
+    }
+
+    pub fn sealed_archives(&self, site: &str) -> io::Result<Vec<crate::ArchiveFile>> {
+        let mut files = Vec::new();
+        for file in crate::writer::piece_files(&self.dir, site)? {
+            files.push(crate::ArchiveFile {
+                id: file.id,
+                end: file.path.metadata()?.len(),
+                hash: *file.hash.as_bytes(),
+            });
+        }
+        files.sort_by_key(|file| file.id);
+        Ok(files)
+    }
+
+    pub fn sealed_files(&self, piece: &str) -> io::Result<Vec<PathBuf>> {
+        Ok(crate::writer::piece_files(&self.dir, piece)?
+            .into_iter()
+            .map(|file| file.path)
+            .collect())
+    }
+
+    pub fn delete_sealed_files(&mut self, piece: &str) -> io::Result<()> {
+        if self.broken {
+            return Err(io::Error::other("the store must be opened again"));
+        }
+        for crate::writer::PieceFile { path, location, .. } in
+            crate::writer::piece_files(&self.dir, piece)?
+        {
+            match fs::remove_file(&path) {
+                Ok(()) => sync_dir(path.parent().unwrap())?,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+                Err(error) => return Err(error),
+            }
+            fs::remove_file(&location)?;
+            sync_dir(location.parent().unwrap())?;
+        }
+        Ok(())
+    }
+
+    pub fn following(&self, site: &str) -> bool {
+        self.pieces
+            .get(site)
+            .is_some_and(|id| self.writers[id].following())
+    }
+
+    pub fn let_go(&mut self, site: &str, confirmed: &[crate::ArchiveFile]) -> io::Result<u64> {
+        if self.broken {
+            return Err(io::Error::other("the store must be opened again"));
+        }
+        if (confirmed.is_empty() && !self.transient(site))
+            || self.open_archive(site).is_some()
+            || self.sealed_archives(site)? != confirmed
+            || self.historical_metadata(site)?
+        {
+            return Ok(0);
+        }
+        let part = Part::whole_site(site);
+        let work = || {
+            let tmp = self.dir.join("retiring.tmp");
+            crate::parsed::write(&tmp, site)?;
+            fs::rename(tmp, self.dir.join("retiring"))?;
+            sync_dir(&self.dir)?;
+            finish_retirement(&self.dir)
+        };
+        let result = match &self.publications {
+            Some(readers) => readers.while_free(work).ok_or(io::ErrorKind::WouldBlock)?,
+            None => work(),
+        };
+        self.broken |= result.is_err();
+        result?;
+        self.parts.remove(&part);
+        self.broken_rows.remove(&part);
+        self.replay_filter = None;
+        Ok(confirmed.iter().map(|f| f.end).sum())
+    }
+
+    pub fn followed_due(&self) -> Vec<(String, crate::ArchiveFile)> {
+        let now = (self.policy.now)();
+        self.writers
+            .values()
+            .take_while(|w| w.deadline <= now)
+            .filter(|w| w.following())
+            .filter_map(|w| Some((w.piece().to_owned(), self.open_archive(w.piece())?)))
+            .collect()
+    }
+
+    pub fn seal_due(&mut self) -> io::Result<()> {
+        let now = (self.policy.now)();
+        while let Some((&id, writer)) = self.writers.iter().find(|(_, w)| !w.following())
+            && writer.due(now)
+        {
+            self.seal_writer(id)?;
         }
         Ok(())
     }
 
     pub fn seal(&mut self) -> io::Result<Option<PathBuf>> {
+        let Some((&id, _)) = self.writers.iter().find(|(_, w)| !w.following()) else {
+            return Ok(None);
+        };
+        self.seal_writer(id).map(Some)
+    }
+
+    fn seal_writer(&mut self, id: u64) -> io::Result<PathBuf> {
         if self.broken {
             return Err(io::Error::other("the store must be opened again"));
         }
-        let Some(writer) = self.writer.take() else {
-            return Ok(None);
-        };
-        let sealed = writer.seal(&self.dir);
+        let writer = self.writers.remove(&id).unwrap();
+        self.pieces.remove(writer.piece());
+        let sealed = writer.seal(&self.dir, false);
         self.broken |= sealed.is_err();
         let path = sealed?;
-        if let Some(tell) = &self.deadline {
-            tell(None);
-        }
-        Ok(Some(path))
+        self.notify_deadline((!writer.following()).then_some(writer.piece()));
+        Ok(path)
     }
 
     pub fn finish_index(&mut self, part: &Part) -> io::Result<Option<String>> {
@@ -919,54 +1470,6 @@ impl Store {
 
     fn part_snapshot_existing(&self, part: &Part) -> io::Result<PartSnapshot> {
         PartSnapshot::open(&self.dir, part)
-    }
-
-    pub fn crawl_snapshot(&self, part: &Part, crawl: &str) -> io::Result<PartSnapshot> {
-        let mut sources = Vec::new();
-        for source in [part.clone(), received(&part.site), progress(crawl)] {
-            if let Some(snapshot) = self.part_snapshot(&source)? {
-                sources.extend(snapshot.sources);
-            }
-        }
-        Ok(PartSnapshot {
-            sources,
-            fetcher: Some(self.peer()),
-        })
-    }
-
-    pub fn retain_progress(&mut self, keep: impl Fn(&str) -> bool) -> io::Result<()> {
-        let retired: Vec<_> = self
-            .parts
-            .keys()
-            .filter_map(recovery_id)
-            .filter(|id| !keep(id))
-            .map(str::to_owned)
-            .collect();
-        for id in retired {
-            self.clear_progress(&id)?;
-        }
-        Ok(())
-    }
-
-    pub fn clear_progress(&mut self, crawl: &str) -> io::Result<()> {
-        let part = progress(crawl);
-        if let Some(state) = self.parts.get(&part) {
-            if state.latest.is_some() {
-                return Err(corrupt(
-                    "refusing to remove an archive as crawl progress".into(),
-                ));
-            }
-            let dir = self.part_dir(&part);
-            let crawls = self.dir.join("crawls");
-            make_dirs(&crawls)?;
-            let retired = crawls
-                .join(dir.file_name().unwrap())
-                .with_extension("retired");
-            fs::rename(&dir, &retired)?;
-            self.parts.remove(&part);
-            fs::remove_dir_all(retired)?;
-        }
-        Ok(())
     }
 
     pub fn original(&mut self, part: &Part, signed: &mut SignedCapture) -> io::Result<Kept> {
@@ -1036,9 +1539,14 @@ impl Store {
         let Some(state) = self.parts.get(part) else {
             return Ok(None);
         };
+        if self.part_dir(part).join("indexed").is_dir() {
+            self.known_inputs(&part.site)?;
+        }
         Ok(Some(PartCheck {
             part: part.clone(),
             snapshot: self.part_snapshot_existing(part)?,
+            archive: (self.archive_sites.contains(&part.site) && !self.transient(&part.site))
+                .then(|| self.dir.clone()),
             recorded: state.next - 1,
         }))
     }
@@ -1062,6 +1570,7 @@ impl Store {
 pub struct PartCheck {
     part: Part,
     snapshot: PartSnapshot,
+    archive: Option<PathBuf>,
     recorded: u64,
 }
 
@@ -1072,10 +1581,35 @@ impl PartCheck {
 
     pub fn run(&self) -> io::Result<u64> {
         let mut count = 0;
+        let mut rows = HashSet::new();
         let held = self.snapshot.each_capture(|stored| {
-            count += u64::from(stored.archived);
+            if stored.archived {
+                count += 1;
+            } else if self.archive.is_some() {
+                rows.insert(stored.capture_id);
+            }
             Ok(())
         })?;
+        if !rows.is_empty()
+            && let Some(root) = &self.archive
+        {
+            for file in crate::writer::piece_files(root, &self.part.site)? {
+                crate::scan_warc(&file.path, 0, Bodies::None, |row, _| {
+                    count += u64::from(rows.remove(&row.capture_id));
+                    Ok(!rows.is_empty())
+                })?;
+                if rows.is_empty() {
+                    break;
+                }
+            }
+        }
+        if !rows.is_empty() {
+            return Err(corrupt(format!(
+                "{}: missing archive copies for {} signed captures",
+                self.part,
+                rows.len()
+            )));
+        }
         if held != self.recorded {
             return Err(corrupt(format!(
                 "{} holds {held} captures, but {} were recorded",
@@ -1100,24 +1634,24 @@ fn a_full_disk_stops_recording_before_the_next_capture_is_confirmed() {
     let first = store
         .record_response(&part, record(1), Some(b"saved"), Some(b"saved"))
         .unwrap();
-    store.writer.as_mut().unwrap().file = OpenOptions::new().write(true).open("/dev/full").unwrap();
+    let id = store.pieces["example.com"];
+    let path = dir.path().join(format!("archive/open-{id}.warc.gz"));
+    let saved = path.with_extension("saved");
+    fs::rename(&path, &saved).unwrap();
+    std::os::unix::fs::symlink("/dev/full", &path).unwrap();
     let sender = crate::test_peer::folder().unwrap();
     let fetcher = Store::open(sender.path()).unwrap();
     let lost = fetcher
         .prepare(record(2), Some(b"lost"), Some(b"lost"))
         .unwrap();
-    let error = store.receive("example.com", &lost).unwrap_err();
+    let error = store.archive_group(&[lost]).unwrap_err();
+    fs::rename(saved, path).unwrap();
     assert_eq!(error.kind(), io::ErrorKind::StorageFull);
     assert!(!store.unconfirmed());
     assert!(store.record_response(&part, record(3), None, None).is_err());
     drop(store);
     let mut store = Store::open(dir.path()).unwrap();
     assert_eq!(store.verify().unwrap(), 1);
-    assert!(
-        !store
-            .has_received("example.com", fetcher.peer(), lost.id())
-            .unwrap()
-    );
     assert_eq!(
         store.captures(&part).unwrap()[0].capture_id,
         first.capture_id

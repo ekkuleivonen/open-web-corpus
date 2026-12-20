@@ -44,6 +44,12 @@ test("the homepage follows the desktop order, opens a linked site and waits for 
   assert.match(one(".table-wrap").textContent, /Helsinki on the map/);
   click("return");
   assert.match(one(".tree").textContent, /Helsinki on the map/);
+  click("go:crawls");
+  assert.match(one(".list").textContent, /Still collecting.*Limit reached.*Finished/s);
+  click("crawl:1");
+  assert.match(one(".aside").textContent, /openmaps.test/);
+  one(".chart").dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+  assert.deepEqual(all(".chart").map((chart) => chart.getAttribute("aria-valuenow")), ["26", "26"]);
 });
 
 test("the homepage only tilts on mouse movement, and settles on exit or reduced motion", (t) => {
@@ -70,7 +76,7 @@ test("the homepage only tilts on mouse movement, and settles on exit or reduced 
 test("the homepage shows SQL the desktop peer can run", { skip: !process.env.OWC_TEST_PEER }, (t) => {
   const { one, all, click } = homepage(t);
   const owc = require("./peer.cjs")(t);
-  const check = () => owc("sql", one(".sql").textContent);
+  const check = () => owc("sql", require("./peer.cjs").empty(one(".sql").textContent));
   one(".centre").click();
   click("city:0");
   click("capture:0");
@@ -81,7 +87,7 @@ test("the homepage shows SQL the desktop peer can run", { skip: !process.env.OWC
   click("match");
   check();
   const actions = all(".qside button").map((button) => button.dataset.action);
-  assert.equal(actions.length, 9);
+  assert.equal(actions.length, 8);
   for (const action of actions) {
     click(action);
     check();

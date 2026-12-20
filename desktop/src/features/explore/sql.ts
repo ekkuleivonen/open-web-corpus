@@ -54,7 +54,7 @@ ORDER BY branch, page_url ${limit(offset)}`;
 }
 
 export function historySql(site: string, url: string, offset: number) {
-  return `SELECT capture_id, observed_at, http_status, flags, redirect_url, media_type, format, crawl, peer, has_body,
+  return `SELECT capture_id, observed_at, http_status, flags, redirect_url, media_type, format, peer, has_body,
        content_sha256, lead(content_sha256) OVER (ORDER BY observed_at DESC, capture_id) AS previous_hash
 FROM captures WHERE site = ${quote(site)} AND url = ${quote(url)}
 ORDER BY observed_at DESC, capture_id ${limit(offset)}`;
@@ -69,10 +69,10 @@ function flagNames(text: string): string {
 }
 
 export function capture(row: Value[]) {
-  const [id, time, status, flags, redirect, media, format, crawl, peer, body, hash, previous] = row;
+  const [id, time, status, flags, redirect, media, format, peer, body, hash, previous] = row;
   return {
     id: String(id), time: String(time), outcome: status === null ? "No response" : `HTTP ${status}`,
-    flags: flagNames(String(flags)), redirect, media, format, crawl, peer, body,
+    flags: flagNames(String(flags)), redirect, media, format, peer, body,
     change: hash && previous ? hash === previous ? "Unchanged" : "Changed" : null,
   };
 }

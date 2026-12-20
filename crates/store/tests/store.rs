@@ -188,7 +188,12 @@ fn copy_index(dir: &Path, dest: &Path) -> PathBuf {
     for path in [
         dir.join("peer.key"),
         dir.join("fleet.key"),
-        dir.join("archive/writer"),
+        fs::read_dir(dir.join("archive"))
+            .unwrap()
+            .flatten()
+            .find(|entry| entry.file_name().to_string_lossy().starts_with("writer-"))
+            .unwrap()
+            .path(),
         part_dir(dir).join("head"),
         files(dir, "open-").pop().unwrap(),
     ] {
@@ -199,7 +204,7 @@ fn copy_index(dir: &Path, dest: &Path) -> PathBuf {
 }
 
 #[test]
-fn one_deadline_survives_a_second_site_finishing_its_crawl_and_a_restart() {
+fn redirects_in_one_part_keep_separate_files_and_deadlines_across_restart() {
     let now = Arc::new(AtomicU64::new(0));
     let open = |path: &Path| {
         let clock = now.clone();
@@ -222,11 +227,10 @@ fn one_deadline_survives_a_second_site_finishing_its_crawl_and_a_restart() {
         store.finish_index(&part()).unwrap();
         let path = open_warc(dir.path()).unwrap();
         now.store(deadline - 60.min(deadline - start), Ordering::Relaxed);
-        let other = Part::whole_site("another.test");
         let record = CaptureRecord::new("https://another.test/", 2, "r2");
-        let capture = store.record_response(&other, record, None, None).unwrap();
-        assert_eq!(store.verify().unwrap(), 2);
-        assert_eq!(open_warc(dir.path()).as_ref(), Some(&path));
+        let capture = store.record_response(&part(), record, None, None).unwrap();
+        record_pages(&mut store, &[("/last", 1)]);
+        assert_eq!(store.verify().unwrap(), 3);
         let bytes = fs::read(&path).unwrap();
         drop(store);
         let mut store = open(dir.path());
@@ -238,9 +242,16 @@ fn one_deadline_survives_a_second_site_finishing_its_crawl_and_a_restart() {
             drop(store);
             store = open(dir.path());
         }
+        assert!(!path.exists());
+        assert_eq!(store.pending(capture.capture_id), Some(start == 36000));
+        if start == 36000 {
+            assert!(open_warc(dir.path()).is_some());
+            now.store(deadline + 840, Ordering::Relaxed);
+            store.seal_due().unwrap();
+        }
         assert!(open_warc(dir.path()).is_none());
         assert_eq!(store.pending(capture.capture_id), Some(false));
-        assert_eq!(store.verify().unwrap(), 2);
+        assert_eq!(store.verify().unwrap(), 3);
         let sealed = dir
             .path()
             .join("archive/1970-01-01")
@@ -258,8 +269,35 @@ fn one_deadline_survives_a_second_site_finishing_its_crawl_and_a_restart() {
             Ok(())
         })
         .unwrap();
-        assert_eq!(crawls, ["r1", "r2"]);
+        assert_eq!(crawls, ["r1", "r1"]);
     }
+}
+
+#[test]
+fn deleting_one_pieces_sealed_files_leaves_its_open_file_and_other_sites_alone() {
+    let dir = test_peer::folder().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    let mut expected = Vec::new();
+    for page in ["/first", "/second"] {
+        record_pages(&mut store, &[(page, 1)]);
+        expected.push(store.seal().unwrap().unwrap());
+    }
+    expected.sort();
+    let other = Part::whole_site("another.test");
+    let record = CaptureRecord::new("https://news.another.test/", 2, "other");
+    store.record_response(&other, record, None, None).unwrap();
+    let sealed = store.seal().unwrap().unwrap();
+    record_pages(&mut store, &[("/open", 1)]);
+    let open = open_warc(dir.path()).unwrap();
+    drop(store);
+    let mut store = Store::open(dir.path()).unwrap();
+    assert_eq!(store.sealed_files("example.com").unwrap(), expected);
+    store.delete_sealed_files("example.com").unwrap();
+    assert!(store.sealed_files("example.com").unwrap().is_empty());
+    assert!(expected.iter().all(|path| !path.exists()));
+    assert!(open.exists());
+    assert_eq!(store.sealed_files("another.test").unwrap(), [sealed]);
+    assert_eq!(store.captures(&other).unwrap().len(), 1);
 }
 
 #[test]
@@ -295,10 +333,9 @@ fn the_compressed_target_survives_restart_and_never_splits_a_capture() {
 }
 
 #[test]
-fn a_lost_site_index_must_not_truncate_the_shared_archive() {
+fn a_lost_site_index_must_not_truncate_its_archive() {
     let dir = test_peer::folder().unwrap();
     let mut store = Store::open(dir.path()).unwrap();
-    record_pages(&mut store, &[("/a", 1)]);
     let other = Part::whole_site("another.test");
     store
         .record_response(
@@ -634,21 +671,18 @@ fn a_failed_checkpoint_never_publishes_a_complete_but_unconfirmed_capture() {
 }
 
 #[test]
-fn only_the_original_signed_capture_can_be_replayed_after_a_restart() {
+fn a_dispatcher_checks_the_fetcher_signature_and_body_before_archiving() {
     use owc_store::SignedCapture;
     let a = test_peer::folder().unwrap();
     let b = test_peer::folder().unwrap();
     let fetcher = Store::open(a.path()).unwrap();
     let mut receiver = Store::open(b.path()).unwrap();
-    let capture = |at| {
-        let mut record = CaptureRecord::new("https://example.com/terms", at, "crawl-1");
-        record.http_status = Some(200);
-        record.fetch_country = Some(("FI".into(), "operator".into()));
-        fetcher
-            .prepare(record, Some(b"terms"), Some(b"terms"))
-            .unwrap()
-    };
-    let first = capture(1);
+    let mut record = CaptureRecord::new("https://example.com/terms", 1, "crawl-1");
+    record.http_status = Some(200);
+    record.fetch_country = Some(("FI".into(), "operator".into()));
+    let first = fetcher
+        .prepare(record, Some(b"terms"), Some(b"terms"))
+        .unwrap();
     let decode = |peer, signature, body: &'static [u8]| {
         SignedCapture::from_peer(peer, first.encoded().into(), signature, body.into(), None)
     };
@@ -662,38 +696,17 @@ fn only_the_original_signed_capture_can_be_replayed_after_a_restart() {
     assert!(decode(fetcher.peer(), changed, b"terms").is_err());
     assert!(decode(fetcher.peer(), sig, b"Terms").is_err());
     let original = decode(fetcher.peer(), sig, b"terms").unwrap();
-    assert!(receiver.receive("example.com", &original).unwrap() > 0);
-    assert_eq!(receiver.receive("example.com", &original).unwrap(), 0);
-    let part = receiver.parts().pop().unwrap();
-    receiver.finish_index(&part).unwrap();
-    let path = receiver.seal().unwrap().unwrap();
+    receiver.archive_group(&[original]).unwrap();
     drop(receiver);
-    let mut receiver = Store::open(b.path()).unwrap();
-    assert_eq!(receiver.receive("example.com", &original).unwrap(), 0);
-    assert!(receiver.receive("example.com", &capture(2)).unwrap() > 0);
-    assert_eq!(receiver.receive("example.com", &original).unwrap(), 0);
-    assert_eq!(receiver.verify().unwrap(), 2);
-    let captures = receiver.captures(&part).unwrap();
+    let receiver = Store::open(b.path()).unwrap();
+    let captures = receiver.captures(&part()).unwrap();
     assert_eq!(captures[0].signature, sig);
     assert_eq!(captures[0].record, *first.record());
-    assert_ne!(captures[0].capture_id, captures[1].capture_id);
-    assert!(owc_store::snapshot(b.path()).unwrap().is_empty());
-    let mut damaged = fs::read(&path).unwrap();
-    let crc = damaged.len() - 8;
-    damaged[crc] ^= 1;
-    fs::write(path, damaged).unwrap();
-    assert!(receiver.receive("example.com", &original).is_err());
-    assert!(
-        receiver
-            .has_received("example.com", fetcher.peer(), capture(2).id())
-            .unwrap()
-    );
-    assert!(receiver.verify().is_err());
 }
 
 #[cfg(target_os = "linux")]
 #[test]
-fn receiving_many_sites_does_not_keep_a_file_open_for_each_site() {
+fn archiving_many_sites_does_not_keep_a_file_open_for_each_site() {
     let a = test_peer::folder().unwrap();
     let b = test_peer::folder().unwrap();
     let fetcher = Store::open(a.path()).unwrap();
@@ -702,19 +715,19 @@ fn receiving_many_sites_does_not_keep_a_file_open_for_each_site() {
         let site = format!("company{n}.test");
         let record = CaptureRecord::new(&format!("https://{site}/terms"), n, "terms");
         let capture = fetcher.prepare(record, None, None).unwrap();
-        receiver.receive(&site, &capture).unwrap();
+        receiver.archive_group(&[capture]).unwrap();
     }
-    let open_parts = || {
+    let open_files = || {
         fs::read_dir("/proc/self/fd")
             .unwrap()
             .filter_map(|entry| fs::read_link(entry.ok()?.path()).ok())
-            .filter(|path| path.starts_with(b.path().join("parts")))
+            .filter(|path| path.starts_with(b.path()))
             .count()
     };
-    assert!(open_parts() <= 1);
+    assert!(open_files() <= 1);
     drop(receiver);
     let receiver = Store::open(b.path()).unwrap();
-    assert!(open_parts() <= 1);
+    assert!(open_files() <= 1);
     assert_eq!(receiver.verify().unwrap(), 64);
 }
 
@@ -807,25 +820,249 @@ fn a_stale_replay_check_cannot_duplicate_a_capture_or_stop_the_next_archive() {
 }
 
 #[test]
-fn a_local_write_after_restart_cannot_hide_a_later_dated_remote_original_from_replay_checks() {
-    let dir = test_peer::folder().unwrap();
-    let partner = test_peer::folder().unwrap();
-    let capture = |store: &Store, at| {
-        store
-            .prepare(
-                CaptureRecord::new("https://example.com/terms", at, "r1"),
-                None,
-                None,
-            )
-            .unwrap()
+fn a_holder_resumes_at_its_checkpoint_and_checks_the_file_before_sealing() {
+    let a = test_peer::folder().unwrap();
+    let b = test_peer::folder().unwrap();
+    let mut writer = Store::open(a.path()).unwrap();
+    let mut holder = Store::open(b.path()).unwrap();
+    let site = "example.com";
+    record_pages(&mut writer, &[("/one", 1), ("/two", 2)]);
+    let first = writer.open_archive(site).unwrap();
+    let bytes = fs::read(open_warc(a.path()).unwrap()).unwrap();
+    holder.follow(site, first, 0, &bytes).unwrap();
+    let path = open_warc(b.path()).unwrap();
+    drop(holder);
+    use std::io::Write;
+    fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap()
+        .write_all(b"interrupted")
+        .unwrap();
+    let mut holder = Store::open_with(
+        b.path(),
+        ArchivePolicy {
+            max_age: Duration::ZERO,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(holder.open_archive(site), Some(first));
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    record_pages(&mut writer, &[("/three", 1)]);
+    let end = writer.open_archive(site).unwrap();
+    let sealed = writer.seal().unwrap().unwrap();
+    let bytes = fs::read(&sealed).unwrap();
+    let tail = &bytes[first.end as usize..];
+    assert!(holder.follow(site, end, 0, tail).is_err());
+    let mut wrong = end;
+    wrong.hash[0] ^= 1;
+    assert!(holder.follow(site, wrong, first.end, tail).is_err());
+    assert_eq!(holder.open_archive(site), Some(first));
+    holder.follow(site, end, first.end, tail).unwrap();
+    let mut damaged = bytes.clone();
+    damaged[1] ^= 1;
+    fs::write(&path, damaged).unwrap();
+    assert!(holder.seal_followed(site, end).is_err());
+    fs::write(&path, &bytes).unwrap();
+    let copy = holder.seal_followed(site, end).unwrap();
+    assert_eq!(sealed.file_name(), copy.file_name());
+    assert_eq!(fs::read(copy).unwrap(), bytes);
+    assert!(
+        holder
+            .follow(site, first, 0, &bytes[..first.end as usize])
+            .is_err()
+    );
+    assert!(!holder.is_broken());
+    assert_eq!(holder.verify().unwrap(), 3);
+}
+
+#[test]
+fn a_capture_in_two_followed_files_has_one_local_offset() -> std::io::Result<()> {
+    let a = test_peer::folder()?;
+    let b = test_peer::folder()?;
+    let h = test_peer::folder()?;
+    let mut first = Store::open(a.path())?;
+    let mut second = Store::open(b.path())?;
+    let signed = first.prepare(
+        CaptureRecord::new("https://example.com/shared", 1, "r1"),
+        None,
+        None,
+    )?;
+    first.archive_group(std::slice::from_ref(&signed))?;
+    record_pages(&mut second, &[("/new", 1)]);
+    second.archive_group(&[signed])?;
+    for writer in [&mut first, &mut second] {
+        let path = writer.seal()?.unwrap();
+        let file = writer.sealed_archives("example.com")?[0];
+        let bytes = fs::read(&path)?;
+        let mut holder = Store::open(h.path())?;
+        holder.follow("example.com", file, 0, &bytes)?;
+        drop(holder);
+        let mut holder = Store::open(h.path())?;
+        let copy = holder.seal_followed("example.com", file)?;
+        assert_eq!(path.file_name(), copy.file_name());
+        assert_eq!(fs::read(copy)?, bytes);
+    }
+    let holder = Store::open(h.path())?;
+    assert_eq!(holder.verify()?, 2);
+    assert_eq!(
+        urls(&holder),
+        ["https://example.com/shared", "https://example.com/new"]
+    );
+    Ok(())
+}
+
+#[test]
+fn a_second_writer_cannot_displace_a_followed_file() -> std::io::Result<()> {
+    let a = test_peer::folder()?;
+    let b = test_peer::folder()?;
+    let h = test_peer::folder()?;
+    let mut first = Store::open(a.path())?;
+    let mut second = Store::open(b.path())?;
+    let mut holder = Store::open(h.path())?;
+    let site = "example.com";
+    record_pages(&mut first, &[("/first", 1)]);
+    let open = first.open_archive(site).unwrap();
+    let before = fs::read(open_warc(a.path()).unwrap())?;
+    holder.follow(site, open, 0, &before)?;
+    record_pages(&mut second, &[("/second", 1)]);
+    let other = second.open_archive(site).unwrap();
+    let bytes = fs::read(open_warc(b.path()).unwrap())?;
+    let refused = holder.follow(site, other, 0, &bytes).unwrap_err();
+    let local = holder.prepare(
+        CaptureRecord::new("https://example.com/local", 3, "r1"),
+        None,
+        None,
+    )?;
+    let conflict = holder.archive_group(&[local]).unwrap_err();
+    assert!(!holder.is_broken(), "{refused}; {conflict}");
+    for error in [refused, conflict] {
+        assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+        assert!(
+            error
+                .to_string()
+                .contains("a different archive file is open for")
+        );
+    }
+    assert_eq!(fs::read(open_warc(h.path()).unwrap())?, before);
+    record_pages(&mut first, &[("/next", 1)]);
+    let end = first.open_archive(site).unwrap();
+    let bytes = fs::read(first.seal()?.unwrap())?;
+    holder.follow(site, end, open.end, &bytes[before.len()..])?;
+    assert_eq!(fs::read(holder.seal_followed(site, end)?)?, bytes);
+    drop(holder);
+    assert_eq!(Store::open(h.path())?.verify()?, 2);
+    assert_eq!(second.verify()?, 1);
+    Ok(())
+}
+
+#[test]
+fn two_sealed_ends_of_one_file_keep_each_capture_once_in_either_order() -> std::io::Result<()> {
+    let source = test_peer::folder()?;
+    let mut writer = Store::open(source.path())?;
+    let site = "example.com";
+    record_pages(&mut writer, &[("/one", 1), ("/two", 1)]);
+    let short = writer.open_archive(site).unwrap();
+    record_pages(&mut writer, &[("/three", 1)]);
+    let long = writer.open_archive(site).unwrap();
+    let bytes = fs::read(writer.seal()?.unwrap())?;
+    for ends in [[short, long], [long, short]] {
+        let home = test_peer::folder()?;
+        for end in ends {
+            let mut holder = Store::open(home.path())?;
+            holder.receive_sealed(site, end, &bytes[..end.end as usize])?;
+        }
+        let holder = Store::open(home.path())?;
+        let files = holder.sealed_archives(site)?;
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[0].hash, ends[0].hash);
+        assert_eq!(files[1].hash, ends[1].hash);
+        assert_eq!(holder.verify()?, 3);
+        assert_eq!(urls(&holder).len(), 3);
+    }
+    Ok(())
+}
+
+#[test]
+fn takeover_checks_the_boundary_and_keeps_the_suffix_once() -> std::io::Result<()> {
+    let a = test_peer::folder()?;
+    let c = test_peer::folder()?;
+    let mut source = Store::open(a.path())?;
+    let mut copy = Store::open(c.path())?;
+    let site = "example.com";
+    record_pages(&mut source, &[("/one", 1)]);
+    let prefix = source.open_archive(site).unwrap();
+    record_pages(&mut source, &[("/two", 2), ("/three", 3)]);
+    let full = source.open_archive(site).unwrap();
+    let bytes = fs::read(open_warc(a.path()).unwrap())?;
+    copy.follow(site, full, 0, &bytes)?;
+    let mut bad = prefix;
+    bad.hash[0] ^= 1;
+    assert!(copy.take_seal(site, bad).is_err());
+    bad.end -= 1;
+    bad.hash = *blake3::hash(&bytes[..bad.end as usize]).as_bytes();
+    assert!(copy.take_seal(site, bad).is_err());
+    assert_eq!(copy.open_archive(site), Some(full));
+    let day = chrono::DateTime::from_timestamp_nanos(full.id as i64).date_naive();
+    let dir = c.path().join("archive").join(day.to_string());
+    let path = |hash| dir.join(format!("{}.warc.gz", blake3::Hash::from_bytes(hash)));
+    let tail = &bytes[prefix.end as usize..];
+    let suffix = *blake3::hash(tail).as_bytes();
+    fs::create_dir_all(path(prefix.hash))?;
+    assert!(copy.take_seal(site, prefix).is_err());
+    assert!(copy.is_broken());
+    assert_eq!(fs::read(path(suffix))?, tail);
+    assert_eq!(fs::read(path(full.hash))?, bytes);
+    drop(copy);
+    fs::remove_dir(path(prefix.hash))?;
+    let copy = Store::open(c.path())?;
+    assert_eq!(copy.verify()?, 3);
+    assert_eq!(urls(&copy), urls(&source));
+    let files = copy.sealed_archives(site)?;
+    assert_eq!(files.len(), 2);
+    assert!(files.contains(&prefix));
+    let suffix = files.iter().find(|f| f.id != prefix.id).unwrap();
+    assert_eq!(
+        suffix.hash,
+        *blake3::hash(&bytes[prefix.end as usize..]).as_bytes()
+    );
+    for file in copy.sealed_files(site)? {
+        let raw = fs::read(&file)?;
+        assert_eq!(
+            file.file_name().unwrap().to_str().unwrap(),
+            format!("{}.warc.gz", blake3::hash(&raw))
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_set_aside_copy_received_before_the_takeover_still_counts() -> std::io::Result<()> {
+    let home = test_peer::folder()?;
+    let mut writer = Store::open(home.path())?;
+    let site = "example.com";
+    record_pages(&mut writer, &[("/one", 1)]);
+    let prefix = writer.open_archive(site).unwrap();
+    record_pages(&mut writer, &[("/two", 1)]);
+    let two = writer.open_archive(site).unwrap();
+    record_pages(&mut writer, &[("/three", 1)]);
+    let bytes = fs::read(writer.seal()?.unwrap())?;
+    let tail = &bytes[prefix.end as usize..two.end as usize];
+    let aside = owc_store::ArchiveFile {
+        id: prefix.id + 1,
+        end: tail.len() as u64,
+        hash: *blake3::hash(tail).as_bytes(),
     };
-    let remote = capture(&Store::open(partner.path()).unwrap(), 2);
-    let mut store = Store::open(dir.path()).unwrap();
-    assert!(store.receive("example.com", &remote).unwrap() > 0);
-    drop(store);
-    let mut store = Store::open(dir.path()).unwrap();
-    let mut local = capture(&store, 1);
-    store.original(&part(), &mut local).unwrap();
-    assert_eq!(store.receive("example.com", &remote).unwrap(), 0);
-    assert_eq!(store.verify().unwrap(), 2);
+    writer.receive_sealed(site, aside, tail)?;
+    assert_eq!(writer.verify()?, 3);
+    writer.take_seal(site, prefix)?;
+    drop(writer);
+    let writer = Store::open(home.path())?;
+    assert_eq!(writer.verify()?, 2);
+    assert_eq!(
+        urls(&writer),
+        ["https://example.com/one", "https://example.com/two"]
+    );
+    Ok(())
 }

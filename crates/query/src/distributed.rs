@@ -1,4 +1,5 @@
 mod fragment;
+mod sites;
 mod task;
 
 use std::sync::Arc;
@@ -28,16 +29,13 @@ pub const MAX_INPUTS: usize = 32;
 
 pub struct Question {
     pub reads_collection: bool,
-    site: Option<String>,
+    original: LogicalPlan,
     plan: LogicalPlan,
     context: SessionContext,
 }
 
 pub async fn question(sql: &str, limits: QueryLimits) -> Result<Question, String> {
     let context = context_over(session(limits, 0)?, empty_tables()).await?;
-    context
-        .register_table("crawls", super::crawls::table(&[])?)
-        .map_err(|e| e.to_string())?;
     let frame = context
         .sql_with_options(sql, only_questions())
         .await
@@ -47,14 +45,9 @@ pub async fn question(sql: &str, limits: QueryLimits) -> Result<Question, String
         .state()
         .optimize(frame.logical_plan())
         .map_err(|e| limits.said(&e))?;
-    let site = if reads_collection && !scans_collection(&plan) {
-        site(frame.logical_plan())
-    } else {
-        site(&plan)
-    };
     Ok(Question {
         reads_collection,
-        site,
+        original: frame.into_unoptimized_plan(),
         plan,
         context,
     })
@@ -145,9 +138,6 @@ fn observe(plan: &LogicalPlan, holder: bool, totals: &mut Operations) -> Result<
                 "holder_like"
             }
             (true, LogicalPlan::Filter(_)) => "holder_filter",
-            (false, LogicalPlan::TableScan(s)) if s.table_name.table() == "crawls" => {
-                "coordinator_crawls"
-            }
             (false, LogicalPlan::Join(_)) => "coordinator_join",
             (false, LogicalPlan::Filter(_)) => "coordinator_filter",
             (false, LogicalPlan::Sort(_)) => "coordinator_sort",
@@ -212,37 +202,40 @@ fn assign(
     Ok(Transformed::new(result, true, TreeNodeRecursion::Jump))
 }
 
-fn site(plan: &LogicalPlan) -> Option<String> {
-    let subquery = plan
-        .exists(|n| {
-            Ok(n.expressions().iter().any(|e| {
-                e.exists(|x| {
-                    Ok(matches!(
-                        x,
-                        Expr::ScalarSubquery(_) | Expr::InSubquery(_) | Expr::Exists(_)
-                    ))
-                })
-                .unwrap_or(true)
-            }))
-        })
-        .unwrap_or(true);
-    if subquery { None } else { restriction(plan) }
+fn has_subquery(plan: &LogicalPlan) -> bool {
+    plan.exists(|n| {
+        Ok(n.expressions().iter().any(|e| {
+            e.exists(|x| {
+                Ok(matches!(
+                    x,
+                    Expr::ScalarSubquery(_) | Expr::InSubquery(_) | Expr::Exists(_)
+                ))
+            })
+            .unwrap_or(true)
+        }))
+    })
+    .unwrap_or(true)
 }
 
 impl Question {
     pub fn site(&self) -> Option<String> {
-        self.site.clone()
+        let plan = if self.reads_collection && !self.needs_rows() {
+            &self.original
+        } else {
+            &self.plan
+        };
+        if has_subquery(plan) {
+            None
+        } else {
+            restriction(plan)
+        }
     }
 
     pub fn needs_rows(&self) -> bool {
         scans_collection(&self.plan)
     }
 
-    pub fn distribute(
-        self,
-        summaries: &[owc_crawl::index::Summary],
-    ) -> Result<Distributed, String> {
-        let crawls = provider_as_source(super::crawls::table(summaries)?);
+    pub fn distribute(self) -> Result<Distributed, String> {
         let columns = self
             .plan
             .schema()
@@ -252,13 +245,7 @@ impl Question {
             .collect();
         let mut fragments = Vec::new();
         let mut operations = Operations::new();
-        let replace = |mut node: LogicalPlan| -> Result<Transformed<LogicalPlan>> {
-            if let LogicalPlan::TableScan(scan) = &mut node
-                && scan.table_name.table() == "crawls"
-            {
-                scan.source = crawls.clone();
-                return Ok(Transformed::yes(node));
-            }
+        let replace = |node: LogicalPlan| -> Result<Transformed<LogicalPlan>> {
             assign(node, &mut fragments, &mut operations)
         };
         let upper = self
@@ -384,7 +371,6 @@ impl Distributed {
             .map_err(|e| limits.said(&e))?;
         let batches = execute_stream(plan.clone(), ctx.task_ctx()).map_err(|e| limits.said(&e))?;
         Ok(Answer {
-            rows_pending: false,
             columns: self.columns,
             batches,
             limits,

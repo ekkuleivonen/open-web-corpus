@@ -8,10 +8,10 @@ const world = require("../src/features/network/world.json");
 const results = loader({ "./world.json": world })("@/features/network/reports");
 const GiB = 2 ** 30;
 
-function report(id, fleet, country, cores, cpuUsed, roles = []) {
+function report(id, fleet, country, cores, cpuUsed) {
   return {
     peer_id: id, fleet_id: fleet, published: 100_000,
-    contribution: { roles, ip_country: country, cpu_millicores: cores * 1000, memory_bytes: 2 * GiB, disk_bytes: null },
+    contribution: { ip_country: country, cpu_millicores: cores * 1000, memory_bytes: 2 * GiB, disk_bytes: null },
     usage: {
       cpu: { elapsed_ms: 60_000, cpu_ms: 60_000 * cpuUsed, contributed_millicore_ms: 60_000 * cores * 1000 },
       memory: null, stored_bytes: GiB,
@@ -20,8 +20,8 @@ function report(id, fleet, country, cores, cpuUsed, roles = []) {
 }
 
 const reports = [
-  report("a", "one", "FI", 1, 1, ["compute:crawl", "compute:sql"]),
-  report("b", "one", "FI", 3, 1, ["compute:parse"]),
+  report("a", "one", "FI", 1, 1),
+  report("b", "one", "FI", 3, 1),
   report("c", "two", "DE", 12, 2),
   report("d", "three", null, 0, 0),
 ];
@@ -91,17 +91,15 @@ test("Network opens and refreshes locally; native keyboard choices filter one ne
     box.dispatchEvent(new window.Event("change", { bubbles: true }));
   });
   await render();
-  assert.match(text(), /4 peers from 3 fleets reported in the last 6 hours.*Catching up.*Known IP countries2.*3 of 4 peers reported an IP country/);
+  assert.match(text(), /4 peers from 3 fleets reported on the board.*Catching up.*Known IP countries2.*3 of 4 peers reported an IP country/);
   assert.match(details(), /CPU16 cores2 cores4 of 4/);
   assert.match(details(), /4 cores used on average · 16 cores contributed · 25%/);
   assert.match(details(), /It takes 1 peer.*75%/);
   assert.match(details(), /1 to <2Connected peer/);
   assert.equal(document.querySelectorAll("svg[role=img] path").length > 200, true);
   assert.equal(document.querySelectorAll("img, iframe, [href^='http']").length, 0);
-  await click("Fetching enabled");
-  assert.match(text(), /Finland · 1/);
   await select(1, "FI");
-  assert.match(details(), /Finland.*2 peers from 1 fleet · 1 with fetching enabled.*CPU4 cores2 cores/);
+  assert.match(details(), /Finland.*2 peers from 1 fleet.*CPU4 cores2 cores/);
   await select(2, "disk_bytes");
   assert.match(details(), /No share to compare: no readings.*0 of 2 peers reported/);
   await select(0, "continent");

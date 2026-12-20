@@ -25,7 +25,7 @@ pub const QUESTIONS: &[&str] = &[
 
 pub struct Fetch {
     second: i64,
-    url: &'static str,
+    pub url: &'static str,
     requested: Option<&'static str>,
     status: Option<u16>,
     flag: Option<&'static str>,

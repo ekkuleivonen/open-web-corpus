@@ -7,7 +7,7 @@ use anyhow::{Result, ensure};
 use serde::{Serialize, de::DeserializeOwned};
 use tempfile::NamedTempFile;
 
-use super::{Arc, AtomicU64, BTreeMap, Hash, Limits, Ordering, Segment};
+use super::{Arc, AtomicU64, BTreeSet, Hash, Limits, Ordering, Segment, Settings};
 
 pub(crate) struct Reservation {
     used: Arc<AtomicU64>,
@@ -15,24 +15,24 @@ pub(crate) struct Reservation {
 }
 
 impl Reservation {
-    pub(super) fn new(used: &Arc<AtomicU64>, dir: &Path, bytes: u64) -> Result<Self> {
+    pub(super) fn new(used: &Arc<AtomicU64>, settings: &Settings, bytes: u64) -> Result<Self> {
         let mut reservation = Self {
             used: Arc::clone(used),
             bytes: 0,
         };
-        reservation.grow(dir, bytes)?;
+        reservation.grow(settings, bytes)?;
         Ok(reservation)
     }
 
-    pub(super) fn grow(&mut self, dir: &Path, bytes: u64) -> Result<()> {
+    pub(super) fn grow(&mut self, settings: &Settings, bytes: u64) -> Result<()> {
         if bytes <= self.bytes {
             return Ok(());
         }
         let extra = bytes - self.bytes;
-        let limits = Limits::read(dir).map_err(anyhow::Error::msg)?;
+        let limits = settings.read()?;
         self.used
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
-                let space = limits.clone().after_storing(current).space(dir)?;
+                let space = limits.clone().after_storing(current).space(&settings.dir)?;
                 (extra <= space).then(|| current.checked_add(extra))?
             })
             .map_err(|_| anyhow::anyhow!("not enough storage space"))?;
@@ -48,13 +48,10 @@ impl Reservation {
             .is_some_and(|n| n >= self.bytes)
     }
 
-    pub(super) fn fits_segment(&self, dir: &Path) -> bool {
-        Limits::read(dir).is_ok_and(|l| l.allows(super::ARCHIVE) && self.fits(dir, l))
-    }
-
-    pub(super) fn fits_capture(&self, dir: &Path, role: &str) -> bool {
-        Limits::read(dir)
-            .is_ok_and(|limits| limits.allows_capture(role, self.bytes) && self.fits(dir, limits))
+    pub(super) fn fits_capture(&self, settings: &Settings) -> bool {
+        settings.read().is_ok_and(|limits| {
+            limits.fits_in_memory(self.bytes) && self.fits(&settings.dir, limits)
+        })
     }
 
     pub(super) fn commit(mut self, written: u64) {
@@ -98,13 +95,17 @@ pub(super) fn save(path: &Path, value: &impl Serialize) -> Result<()> {
         return Ok(());
     }
     let dir = path.parent().unwrap();
-    make_dir(dir)?;
-    let mut temp = NamedTempFile::new_in(dir)?;
-    temp.write_all(&bytes)?;
-    temp.as_file().sync_all()?;
-    temp.persist(path)?;
+    stage(dir, &bytes)?.persist(path)?;
     File::open(dir)?.sync_all()?;
     Ok(())
+}
+
+pub(super) fn stage(dir: &Path, bytes: &[u8]) -> Result<NamedTempFile> {
+    make_dir(dir)?;
+    let mut temp = NamedTempFile::new_in(dir)?;
+    temp.write_all(bytes)?;
+    temp.as_file().sync_all()?;
+    Ok(temp)
 }
 
 pub(super) fn files(root: &Path) -> Result<Vec<PathBuf>> {
@@ -125,42 +126,23 @@ pub(super) fn files(root: &Path) -> Result<Vec<PathBuf>> {
     Ok(paths)
 }
 
-pub(super) fn inventory(dir: &Path) -> Result<BTreeMap<Segment, bool>> {
-    let mut segments = BTreeMap::new();
-    for area in ["archive", "replicas", "replication"] {
-        for path in files(&dir.join(area))? {
-            let name = path.file_name().unwrap().to_string_lossy();
-            if name.starts_with('.') {
-                continue;
-            }
-            let path = if area == "replication" {
-                path.with_extension("warc.gz")
-            } else {
-                path
-            };
-            let segment = Segment::parse(&path)
-                .ok_or_else(|| anyhow::anyhow!("invalid archive path: {}", path.display()))?;
-            segments.insert(segment, area == "replication");
+pub(super) fn inventory(dir: &Path) -> Result<BTreeSet<Segment>> {
+    let mut segments = BTreeSet::new();
+    for path in files(&dir.join("archive"))? {
+        let name = path.file_name().unwrap().to_string_lossy();
+        if name.starts_with('.') {
+            continue;
         }
+        let segment = Segment::parse(&path)
+            .ok_or_else(|| anyhow::anyhow!("invalid archive path: {}", path.display()))?;
+        segments.insert(segment);
     }
     Ok(segments)
 }
 
-pub(super) fn stored(dir: &Path) -> Result<u64> {
-    let mut total = dir
-        .join(super::parsed::DATABASE)
-        .metadata()
-        .map_or(0, |m| m.len());
-    total += dir
-        .join(owc_crawl::index::DATABASE)
-        .metadata()
-        .map_or(0, |m| m.len());
-    total += dir
-        .join(super::records::DIRECTORY)
-        .metadata()
-        .map_or(0, |m| m.len());
-    total += owc_store::index_input_bytes(dir)?;
-    total += super::parsed::stored(dir)?;
+pub(super) fn stored(dir: &Path, network: [u8; 32]) -> Result<u64> {
+    let mut total =
+        owc_store::index_input_bytes(dir)? + super::dispatch::inventory(dir, true, network)?.0;
     let archive = dir.join("archive");
     if archive.try_exists()? {
         for file in fs::read_dir(archive)? {
@@ -170,20 +152,8 @@ pub(super) fn stored(dir: &Path) -> Result<u64> {
             }
         }
     }
-    for area in ["archive", "replicas", "index/archive", "index/checks"] {
-        for file in files(&dir.join(area))? {
-            if area == "replicas"
-                && file
-                    .file_name()
-                    .unwrap()
-                    .as_encoded_bytes()
-                    .starts_with(b".partial-")
-            {
-                fs::remove_file(file)?;
-            } else {
-                total += file.metadata()?.len();
-            }
-        }
+    for file in files(&dir.join("archive"))? {
+        total += file.metadata()?.len();
     }
     Ok(total)
 }
@@ -216,16 +186,10 @@ impl Segment {
         (stem == hash.to_hex()).then_some(Self { day, hash })
     }
 
-    pub(super) fn path(&self, dir: &Path, area: &str) -> PathBuf {
-        dir.join(area)
+    pub(super) fn path(&self, dir: &Path) -> PathBuf {
+        dir.join("archive")
             .join(self.day.to_string())
             .join(format!("{}.warc.gz", self.hash))
-    }
-
-    pub(super) fn index(&self, dir: &Path) -> PathBuf {
-        dir.join("index/archive")
-            .join(self.day.to_string())
-            .join(self.hash.to_hex())
     }
 
     pub(super) fn check(&self, path: &Path, network_id: [u8; 32]) -> Result<Stamp> {

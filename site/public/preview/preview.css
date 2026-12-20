@@ -680,7 +680,7 @@
 .mini .list .col {
   display: grid;
   align-items: center;
-  grid-template-columns: minmax(0, 1fr) 82px 54px;
+  grid-template-columns: minmax(0, 1fr) 104px 54px;
   gap: 7px;
   width: 100%;
   padding: 0 10px;

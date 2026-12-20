@@ -16,6 +16,7 @@ with path.open("rb") as archive, path.open("rb") as direct:
         print(json.dumps({
             "offset": offset,
             "type": member.rec_type,
+            "content_type": headers.get_header("Content-Type"),
             "id": headers.get_header("WARC-Record-ID"),
             "target": headers.get_header("WARC-Target-URI"),
             "refers_to": headers.get_header("WARC-Refers-To"),

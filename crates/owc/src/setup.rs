@@ -199,8 +199,13 @@ fn edit(
             if answer.eq_ignore_ascii_case("c") {
                 return Ok(());
             }
-            let Some(n) = answer.parse::<u64>().ok().and_then(|n| n.checked_mul(unit)) else {
-                eprintln!("Use a whole, non-negative amount.");
+            let Some(n) = answer
+                .parse::<u64>()
+                .ok()
+                .filter(|n| *n > 0)
+                .and_then(|n| n.checked_mul(unit))
+            else {
+                eprintln!("Use a whole amount greater than zero.");
                 continue;
             };
             *field = match max {
@@ -225,7 +230,7 @@ fn edit(
 
 fn confirm(name: &str, recommended: &Contribution, limits: &mut Limits) -> Result<(), String> {
     eprintln!(
-        "The peer can fetch and index public pages, help answer queries, and store and share pages and indexes.\nPeers can pass on signed reports of your peer and fleet IDs, roles, contribution, IP country when known and OWC CPU, memory and storage usage for six hours. IP Geolocation by DB-IP (https://db-ip.com/)."
+        "The peer can fetch and index public pages, help answer queries, and store and share pages.\nPeers can pass on signed reports of your peer and fleet IDs, contribution, IP country when known and OWC CPU, memory and storage usage while the report stays on the board. IP Geolocation by DB-IP (https://db-ip.com/)."
     );
     loop {
         let label = if *limits == Limits::default() {
@@ -439,7 +444,7 @@ mod tests {
             ..Contribution::default()
         };
         let mut limits = Limits::default();
-        let mut answers = ["501", "25", "256", "100", "Y"].into_iter();
+        let mut answers = ["501", "0", "25", "0", "256", "0", "100", "Y"].into_iter();
         edit(&recommended, &mut limits, |_| {
             Ok(answers.next().unwrap().to_owned())
         })

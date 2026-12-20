@@ -23,7 +23,6 @@ struct Peer {
     dir: TempDir,
     discovery: Arc<Discovery>,
     task: JoinHandle<()>,
-    last: Option<EndpointId>,
     published: u64,
     connections: Connections,
 }
@@ -49,7 +48,6 @@ impl Peer {
             dir,
             discovery,
             task,
-            last: None,
             published: 0,
             connections,
         }
@@ -145,18 +143,23 @@ fn record(
 
 async fn round(peers: &mut [Peer], at: u64, publish: bool) {
     for p in &mut *peers {
-        p.service().contribution_reports.lock().unwrap().time = Some(at);
+        p.service().peer_reports.lock().unwrap().time = Some(at);
         if p.published == 0
             || publish && next(p.published, p.service().report_offset(), PERIOD) <= at
         {
             p.publish(at);
         }
     }
-    join_all(
-        peers
-            .iter_mut()
-            .map(|p| p.discovery.replication.exchange_reports(&mut p.last)),
-    )
+    join_all(peers.iter().flat_map(|p| {
+        let ids = p
+            .service()
+            .neighbours
+            .lock()
+            .unwrap()
+            .direct_ids()
+            .collect::<Vec<_>>();
+        ids.into_iter().map(|id| p.service().compare_board(id))
+    }))
     .await;
 }
 
@@ -201,18 +204,12 @@ async fn run(n: usize, on: bool) -> Result<()> {
         for tick in 1..=ticks {
             let began = tokio::time::Instant::now();
             if on {
-                at += EXCHANGE;
+                at += PERIOD / 36;
                 round(&mut peers, at, publish).await;
                 if label == "initial"
-                    && peers.iter().all(|p| {
-                        p.service()
-                            .contribution_reports
-                            .lock()
-                            .unwrap()
-                            .latest
-                            .len()
-                            == n
-                    })
+                    && peers
+                        .iter()
+                        .all(|p| p.service().peer_reports.lock().unwrap().latest.len() == n)
                 {
                     eprintln!("all in {tick} rounds");
                     break;
@@ -260,7 +257,7 @@ async fn run(n: usize, on: bool) -> Result<()> {
         for _ in 0..12 {
             let began = tokio::time::Instant::now();
             if on {
-                at += EXCHANGE;
+                at += PERIOD / 36;
                 round(&mut peers, at, true).await;
             }
             tokio::time::sleep_until(began + span).await;

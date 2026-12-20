@@ -1,7 +1,7 @@
 mod admission;
 #[cfg(test)]
 mod network_tests;
-mod updates;
+pub(super) mod updates;
 
 pub(crate) use admission::Admission;
 
@@ -99,7 +99,6 @@ impl FleetUpdate {
 #[derive(Default)]
 struct State {
     known: BTreeMap<EndpointId, FleetUpdate>,
-    unsaved: BTreeSet<EndpointId>,
     bindings: Vec<EndpointId>,
     removals: Vec<EndpointId>,
     received: BTreeMap<EndpointId, tokio::time::Instant>,
@@ -151,7 +150,7 @@ pub(crate) struct Fleets {
     secret: FleetSecret,
     disk: Mutex<rusqlite::Connection>,
     state: Mutex<State>,
-    updates: watch::Sender<()>,
+    pub(super) updates: watch::Sender<()>,
     pub changed: Notify,
 }
 
@@ -333,29 +332,23 @@ impl Fleets {
             )?
         };
         let mut updates = Vec::new();
-        let mut immediate = Vec::new();
         for &entry in entries {
             if !missing.contains(&entry.signed.peer) {
                 continue;
             }
-            let own = entry.signed.binding.fleet_id == self.own.binding.fleet_id;
             entry.verify(self.secret.network_id)?;
-            if own || entry.removal.is_some() {
-                immediate.push(entry);
-            }
             updates.push(entry);
         }
         if updates.is_empty() {
             return Ok(());
         }
-        save(&mut db, &immediate)?;
+        save(&mut db, &updates)?;
         let mut state = self.state.lock().unwrap();
         for entry in updates {
             let peer = entry.signed.peer;
             state.record(entry);
             if entry.removal.is_some() {
                 state.approvals.clear(peer);
-                state.unsaved.remove(&peer);
                 state.connections.retain(|handle| {
                     let Some(conn) = handle.upgrade() else {
                         return false;
@@ -369,22 +362,9 @@ impl Fleets {
                     false
                 });
                 self.changed.notify_one();
-            } else if entry.signed.binding.fleet_id != self.own.binding.fleet_id {
-                state.unsaved.insert(peer);
             }
         }
         self.updates.send_replace(());
-        Ok(())
-    }
-
-    pub fn flush(&self) -> Result<()> {
-        let mut db = self.disk.lock().unwrap();
-        let pending: Vec<_> = {
-            let state = self.state.lock().unwrap();
-            state.unsaved.iter().map(|id| state.known[id]).collect()
-        };
-        save(&mut db, &pending)?;
-        self.state.lock().unwrap().unsaved.clear();
         Ok(())
     }
 
@@ -430,6 +410,30 @@ impl Fleets {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_abrupt_restart_keeps_every_relayed_fleet_binding() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let observer = FleetSecret::generate([1; 32]);
+        let key = owc_keys::create(dir.path(), &observer)?;
+        let fleets = Fleets::open(dir.path(), observer.network_id, &key)?;
+        let entries: Vec<_> = (0..9)
+            .map(|_| FleetUpdate {
+                signed: SignedFleetBinding::new(
+                    &SecretKey::generate(),
+                    &FleetSecret::generate(observer.network_id),
+                ),
+                removal: None,
+            })
+            .collect();
+        fleets.learn(&entries, false)?;
+        let known = fleets.known_peers();
+        assert_eq!(known.len(), 10);
+        drop(fleets);
+        let restarted = Fleets::open(dir.path(), observer.network_id, &key)?;
+        assert_eq!(restarted.known_peers(), known);
+        Ok(())
+    }
 
     #[test]
     fn a_fleet_cannot_claim_another_peer_or_remove_it_even_on_first_contact() -> Result<()> {
@@ -478,7 +482,6 @@ mod tests {
         let conflicting = SignedFleetBinding::new(&peer, &observer);
         assert!(fleets.admit(peer.public(), conflicting).is_err());
         assert!(fleets.remove(peer.public()).is_err());
-        fleets.flush()?;
         let restarted = Fleets::open(dir.path(), observer.network_id, &key)?;
         assert_eq!(restarted.fleet_id(peer.public()), Some(other.key.public()));
         Ok(())

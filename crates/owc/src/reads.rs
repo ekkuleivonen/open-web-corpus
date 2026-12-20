@@ -4,12 +4,73 @@ use std::path::Path;
 
 use owc::format::start_command_hint;
 use owc::network::Membership;
-use owc_control::{RecentLogs, StatusInfo};
+use owc_control::{RecentLogs, StatusInfo, WantState, WantStatus};
 use serde_json::{Map, Value, json};
 
 use super::{PROBE_TIMEOUT, ProbeError, probe_status};
 
-fn describe(info: &StatusInfo, copies: u8) -> String {
+pub fn board(view: owc_control::reports::NetworkView, json: bool) -> String {
+    let caught_up = view.neighbours && !view.catching_up;
+    if json {
+        let board: Vec<_> = view
+            .reports
+            .iter()
+            .map(|report| {
+                json!({
+                    "peerId": report.peer_id,
+                    "postedAtSeconds": report.published,
+                    "storageOffered": report.contribution.disk_bytes,
+                    "cpuMillicores":report.contribution.cpu_millicores,
+                    "memoryBytes":report.contribution.memory_bytes,
+                    "bytesStored": report.usage.stored_bytes,
+                    "softwareVersion": report.software_version,
+                })
+            })
+            .collect();
+        return json!({"version": 1, "caughtUpWithNeighbour": caught_up, "lastMatchedNeighbourAtSeconds": view.last_board_match, "board": board})
+            .to_string();
+    }
+    let mut lines = vec![
+        format!(
+            "Caught up with one neighbour: {}",
+            if caught_up {
+                "yes"
+            } else if view.neighbours {
+                "no"
+            } else {
+                "no neighbours"
+            }
+        ),
+        format!(
+            "Last matched a neighbour: {}",
+            view.last_board_match
+                .and_then(|at| chrono::DateTime::from_timestamp(at as i64, 0))
+                .map_or_else(|| "never".into(), |at| at.to_rfc3339())
+        ),
+        "peer  posted (UTC)  offered (bytes)  stored (bytes)  version".to_owned(),
+    ];
+    for report in view.reports {
+        let posted = chrono::DateTime::from_timestamp(report.published as i64, 0).unwrap();
+        lines.push(format!(
+            "{}  {}  {}  {}  {}",
+            report.peer_id,
+            posted.to_rfc3339(),
+            report
+                .contribution
+                .disk_bytes
+                .map_or_else(|| "unknown".into(), |n| n.to_string()),
+            report.usage.stored_bytes,
+            report
+                .software_version
+                .as_deref()
+                .unwrap_or("unknown")
+                .escape_default()
+        ));
+    }
+    lines.join("\n")
+}
+
+fn describe(info: &StatusInfo) -> String {
     let mut lines = vec![format!("network {}", info.network_id)];
     if let Some(name) = &info.name {
         lines.push(format!("name {name}"));
@@ -24,25 +85,6 @@ fn describe(info: &StatusInfo, copies: u8) -> String {
     ]);
     if info.neighbours.is_empty() {
         lines.push("Looking for other peers".into());
-    }
-    lines.push(format!("archive target {copies} including the original"));
-    match &info.archives {
-        Some(a) => lines.push(format!(
-            "archives: {} open (pending), {} protected, {} under-replicated, {} unknown; {} offline copies",
-            a.open, a.protected, a.under_replicated, a.unknown, a.offline_copies
-        )),
-        None => lines.push("archives: protection unknown".into()),
-    }
-    if let Some(age) = info.archives.as_ref().and_then(|a| a.oldest_check_seconds) {
-        lines.push(format!("oldest protection check: {age}s ago"));
-    }
-    match &info.parsed {
-        Some(p) => lines.push(format!(
-            "parsed parts (target {copies}): {} protected, {} under-replicated, {} unknown; {} sealed captures here, {} newer captures not sealed; {} confirmed copies, {} reachable, {} SQL-ready now, {} offline in grace",
-            p.protected, p.under_replicated, p.unknown, p.local_captures, p.open_captures,
-            p.confirmed_copies, p.reachable_copies, p.ready_copies, p.offline_copies
-        )),
-        None => lines.push("parsed parts: protection unknown".into()),
     }
     let removed: HashSet<_> = info.removed.iter().collect();
     for (id, fleet) in &info.fleet_ids {
@@ -87,7 +129,7 @@ pub async fn status(folder: &Path, data: Option<&Path>, json: bool) -> Result<St
     };
     if !json {
         if let Some(info) = status {
-            return Ok(describe(&info, saved.network.protection.copies.get()));
+            return Ok(describe(&info));
         }
         let hint = if state == "stopped" {
             format!("; start it with `{}`", start_command_hint(data))
@@ -112,8 +154,6 @@ pub async fn status(folder: &Path, data: Option<&Path>, json: bool) -> Result<St
         "removed": status.as_ref().map(|s| &s.removed),
         "activeCrawls": status.as_ref().map(|s| s.active_crawls),
         "protection": saved.network.protection,
-        "archives": status.as_ref().and_then(|s| s.archives.as_ref()),
-        "parsed": status.as_ref().and_then(|s| s.parsed.as_ref()),
         "sql": status.as_ref().and_then(|s| s.sql.as_ref()),
         "contribution": status.as_ref().map(|s| &s.contribution),
         "neighbourCount": status.as_ref().map(|s| s.neighbours.len()),
@@ -182,4 +222,154 @@ fn readable(fields: &Map<String, Value>) -> String {
         }
     }
     line.trim_end().to_owned()
+}
+
+pub async fn crawls(client: owc_control::Client, dir: &Path, json: bool) -> Result<String, String> {
+    use owc_control::Client;
+    let entries = client.list_crawls().await.map_err(|e| e.to_string())?;
+    let mut lines = Vec::new();
+    let mut rows = Vec::new();
+    for entry in entries {
+        let key = format!("{}/{}", entry.site, entry.name);
+        let status = match Client::connect(dir).await {
+            Ok(client) => client.want_status(key.clone()).await.ok(),
+            Err(_) => None,
+        };
+        if json {
+            let mut row = json!(entry);
+            row["status"] = json!(status);
+            rows.push(row);
+        } else {
+            let summary = crawl_summary(status.as_ref());
+            let pattern = entry.pattern.as_deref().unwrap_or("");
+            lines.push(format!("{key}  {summary}  {pattern}").trim_end().to_owned());
+        }
+    }
+    Ok(if json {
+        Value::Array(rows).to_string()
+    } else {
+        lines.join("\n")
+    })
+}
+
+fn crawl_summary(status: Option<&WantStatus>) -> String {
+    let Some(s) = status else {
+        return "progress unavailable".into();
+    };
+    let state = s.state;
+    if state == WantState::Unknown {
+        return state.to_string();
+    }
+    let prefix = if s.partial { "partial: " } else { "" };
+    if s.archive_answered == 0 {
+        format!("{prefix}{state}, progress unknown")
+    } else if s.index_holders > 0 && s.index_answered == 0 {
+        format!("{prefix}{state}, {} saved, indexing unknown", s.captures)
+    } else {
+        format!(
+            "{prefix}{state}, {} saved, {} indexed",
+            s.captures, s.ready_captures
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{WantState, WantStatus, crawl_summary};
+
+    fn status() -> WantStatus {
+        WantStatus {
+            site: "example.org".into(),
+            name: "books".into(),
+            pattern: None,
+            from: None,
+            limit: None,
+            began: None,
+            ended: None,
+            updated: None,
+            state: WantState::StillCollecting,
+            partial: true,
+            captures: 0,
+            over_limit: None,
+            awaiting_indexing: 0,
+            ready_captures: 0,
+            want_copies: 1,
+            end_note_copies: 0,
+            dispatch_holders: 1,
+            dispatch_answered: 1,
+            archive_copies: 0,
+            archive_holders: 1,
+            archive_answered: 0,
+            index_holders: 1,
+            index_answered: 0,
+            holders: Vec::new(),
+            text: String::new(),
+        }
+    }
+
+    #[test]
+    fn crawl_summary_keeps_the_lifecycle_without_archive_replies() {
+        for state in [
+            WantState::StillCollecting,
+            WantState::LimitReached,
+            WantState::Finished,
+        ] {
+            let s = WantStatus { state, ..status() };
+            assert_eq!(
+                crawl_summary(Some(&s)),
+                format!("partial: {state}, progress unknown")
+            );
+        }
+    }
+
+    #[test]
+    fn crawl_summary_distinguishes_silent_index_holders_from_no_index_holders() {
+        let mut s = WantStatus {
+            archive_holders: 2,
+            archive_answered: 1,
+            captures: 7,
+            ..status()
+        };
+        assert_eq!(
+            crawl_summary(Some(&s)),
+            "partial: still collecting, 7 saved, indexing unknown"
+        );
+        s.index_holders = 0;
+        assert_eq!(
+            crawl_summary(Some(&s)),
+            "partial: still collecting, 7 saved, 0 indexed"
+        );
+    }
+
+    #[test]
+    fn crawl_summary_shows_counts_when_both_roles_answer() {
+        let mut s = WantStatus {
+            partial: false,
+            archive_answered: 1,
+            index_answered: 1,
+            captures: 7,
+            ready_captures: 5,
+            ..status()
+        };
+        assert_eq!(
+            crawl_summary(Some(&s)),
+            "still collecting, 7 saved, 5 indexed"
+        );
+        s.archive_holders = 2;
+        s.partial = true;
+        assert_eq!(
+            crawl_summary(Some(&s)),
+            "partial: still collecting, 7 saved, 5 indexed"
+        );
+    }
+
+    #[test]
+    fn crawl_summary_distinguishes_unknown_from_unavailable_status() {
+        let s = WantStatus {
+            state: WantState::Unknown,
+            ..status()
+        };
+        assert_eq!(crawl_summary(Some(&s)), "progress unknown");
+        assert_eq!(crawl_summary(None), "progress unavailable");
+    }
 }

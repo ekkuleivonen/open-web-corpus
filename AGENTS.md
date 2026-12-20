@@ -1,6 +1,6 @@
 # Working on Open Web Corpus
 
-Read [Contributing](CONTRIBUTING.md) and the [list of things people want to do](docs/overview.md). Work on one user outcome at a time. The same process applies to working features and new ones, on one computer or many.
+Read [Contributing](CONTRIBUTING.md), the [principles](docs/principles.md) and the [list of things people want to do](docs/overview.md). Work on one user outcome at a time. The same process applies to working features and new ones, on one computer or many.
 
 Always use the terms and meanings in the [glossary](docs/glossary.md) everywhere, including code identifiers, tests, SQL, user interfaces, documentation, issues and discussions. If you need to decide what to call a concept, add the term and its definition to the glossary before using it anywhere else.
 
@@ -30,3 +30,11 @@ Wait for the maintainer to agree on the four answers. If there’s work to do, o
 - Show the result and a failure, what was removed, what a library now does and why any custom machinery remains. Close only after the agreed checks pass. Then choose the next outcome with the maintainer.
 
 After a merge, update `main` and remove the merged local branch and any worktree you created when safe. Never discard unrelated work.
+
+## The board and the ranking
+
+For anything built on the [ranking design](docs/design/ranking.md):
+
+- Follow the three [principles](docs/principles.md). They come before everything else, and when something is open or can fail, try them first.
+- Code that already departs from this is [listed in the design](docs/design/ranking.md#where-the-program-does-not-follow-the-ranking-yet) as a fault. Don’t copy it and don’t add to it.
+- Once the ranking branch has landed, most work is on the board and the ranking. Anything else is the exception, so say why before starting.

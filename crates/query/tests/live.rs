@@ -932,6 +932,7 @@ async fn a_join_keeps_its_stream_ends_through_append_compaction_and_split() {
                 max_age: Duration::from_secs(60),
                 stream_bytes,
                 split_bytes,
+                ..Default::default()
             },
             |error| panic!("{error}"),
         )
@@ -1053,4 +1054,103 @@ async fn failed_append_publication_withholds_all_tables_and_retries_once() {
         .await,
         [vec![Value::Integer(1)]]
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_redirect_target_answers_the_same_site_question_on_writer_and_holder() {
+    let pattern = owc_crawl::Pattern::parse("*.test/*").unwrap();
+    let source = "https://first.test/";
+    let target = "https://second.test/page";
+    for address in [source, target] {
+        assert!(pattern.matches(&url::Url::parse(address).unwrap()));
+    }
+    let start = Part::of(&url::Url::parse(source).unwrap()).unwrap();
+    let destination = Part::of(&url::Url::parse(target).unwrap()).unwrap();
+    let piece = Part::whole_site("second.test");
+    let a = tempfile::tempdir().unwrap();
+    let b = tempfile::tempdir().unwrap();
+    let mut writer = open_store(a.path());
+    owc_keys::create(b.path(), &fixture::fleet()).unwrap();
+    let mut holder = Store::open(b.path()).unwrap();
+    let mut first = CaptureRecord::new(source, 1, "crawl-1");
+    first.http_status = Some(302);
+    first.redirect_url = Some(target.into());
+    let mut redirect = writer.prepare(first, None, None).unwrap();
+    writer.original(&start, &mut redirect).unwrap();
+    writer.keep_rows(&start, &redirect).unwrap();
+    let mut second = CaptureRecord::new(target, 2, "crawl-1");
+    second.http_status = Some(200);
+    second.format = Some("html".into());
+    second.follows = Some(redirect.id().into());
+    let body = Some(b"<p>Target</p>".as_slice());
+    let mut capture = writer.prepare(second, body, body).unwrap();
+    writer.original(&destination, &mut capture).unwrap();
+    writer.keep_rows(&destination, &capture).unwrap();
+    writer.seal().unwrap().unwrap();
+    let bytes = fs::read(writer.seal().unwrap().unwrap()).unwrap();
+    let followed = owc_store::signed_capture(&bytes, capture.id()).unwrap();
+    holder.keep_rows(&piece, &followed).unwrap();
+    let mut answers = Vec::new();
+    for (store, part, dir) in [
+        (&mut writer, &destination, a.path()),
+        (&mut holder, &piece, b.path()),
+    ] {
+        store.finish_index(part).unwrap();
+        build_missing_rows(dir, &program(), &AtomicBool::new(false)).unwrap();
+        let sql = "SELECT url, capture_id FROM captures WHERE site = 'second.test'";
+        answers.push(rows_of(ask(dir, sql, limits(), &Readers::new()).await.unwrap()).await);
+    }
+    assert_eq!(answers[1].len(), 1);
+    assert_eq!(answers[0], answers[1]);
+}
+
+#[tokio::test]
+async fn a_site_collected_again_has_the_same_rows_in_either_arrival_order() -> std::io::Result<()> {
+    for same_writer in [true, false] {
+        let mut files = Vec::new();
+        let mut writers = Vec::new();
+        let first = tempfile::tempdir()?;
+        let second = tempfile::tempdir()?;
+        fixture::keys(first.path());
+        owc_keys::create(second.path(), &fixture::fleet())?;
+        for (n, dir) in [&first, if same_writer { &first } else { &second }]
+            .into_iter()
+            .enumerate()
+        {
+            let mut writer = Store::open(dir.path())?;
+            writers.push(writer.peer());
+            keep(&mut writer, n, PAGES[n]);
+            assert_eq!(writer.captures(&part())?[0].sequence, 1);
+            let path = writer.seal()?.unwrap();
+            files.push((
+                writer.sealed_archives("example.com")?[0],
+                path.file_name().unwrap().to_owned(),
+                fs::read(path)?,
+            ));
+            build_missing_rows(dir.path(), &program(), &AtomicBool::new(false))?;
+            assert!(writer.let_go("example.com", &[files[n].0])? > 0);
+            assert!(snapshot(dir.path())?.is_empty());
+            assert_eq!(writer.verify()?, 0);
+        }
+        assert_eq!(writers[0] == writers[1], same_writer);
+        let mut results = Vec::new();
+        for order in [[0, 1], [1, 0]] {
+            let dir = tempfile::tempdir()?;
+            owc_keys::create(dir.path(), &fixture::fleet())?;
+            for i in order {
+                let mut holder = Store::open(dir.path())?;
+                let (file, name, bytes) = &files[i];
+                holder.follow("example.com", *file, 0, bytes)?;
+                let path = holder.seal_followed("example.com", *file)?;
+                assert_eq!(path.file_name().unwrap(), name);
+                assert_eq!(&fs::read(path)?, bytes);
+            }
+            let holder = Store::open(dir.path())?;
+            assert_eq!(holder.verify()?, 2);
+            build_missing_rows(dir.path(), &program(), &AtomicBool::new(false))?;
+            results.push(answers(dir.path(), &Readers::new()).await);
+        }
+        assert_eq!(results[0], results[1]);
+    }
+    Ok(())
 }

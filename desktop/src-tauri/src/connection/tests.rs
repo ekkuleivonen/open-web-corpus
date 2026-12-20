@@ -20,8 +20,6 @@ fn status(peer: &str) -> Response {
         removed: Vec::new(),
         name: None,
         contribution: Default::default(),
-        archives: None,
-        parsed: None,
         sql: None,
         neighbours: Default::default(),
     })
@@ -129,15 +127,18 @@ async fn an_empty_answer_does_not_hide_unindexed_captures() {
     let fixture = Fixture::confirmed().await;
     let session = fixture.state.active().unwrap();
     for (coverage, uncertain) in [
-        (QueryStatus::Local(Some(false)), false),
-        (QueryStatus::Local(Some(true)), true),
-        (QueryStatus::Local(None), true),
+        (QueryStatus::Local, false),
         (
-            QueryStatus::Shared(CaptureCoverage {
-                ready: 97,
-                archived: 100,
-                ..Default::default()
-            }),
+            QueryStatus::Holders {
+                expected: 1,
+                answered: 1,
+                missing: Vec::new(),
+                captures: CaptureCoverage {
+                    ready: 0,
+                    archived: 1,
+                },
+                holders: Default::default(),
+            },
             true,
         ),
     ] {
@@ -149,7 +150,7 @@ async fn an_empty_answer_does_not_hide_unindexed_captures() {
                     .await
                     .unwrap()
                     .unwrap();
-                write_frame(&mut stream, &Response::answer_done(coverage))
+                write_frame(&mut stream, &Response::answer_done(coverage.clone()))
                     .await
                     .unwrap();
             }
@@ -182,7 +183,7 @@ async fn switching_closes_the_query_and_rejects_late_answers_and_errors() {
         .unwrap();
     let _ = write_frame(
         &mut stream,
-        &Response::answer_done(owc_control::QueryStatus::Local(None)),
+        &Response::answer_done(owc_control::QueryStatus::Local),
     )
     .await;
     assert_eq!(
@@ -464,58 +465,18 @@ async fn saved_menu_selection_rechecks_identity_and_cannot_undo_a_later_disconne
 }
 
 #[tokio::test]
-async fn a_different_network_does_not_receive_the_selected_crawl_query() {
+async fn a_different_network_does_not_receive_the_selected_query() {
     let fixture = Fixture::confirmed().await;
     let session = fixture.state.active().unwrap();
     let (result, ()) = tokio::join!(
-        crate::answer(session, "SELECT * FROM crawls".into(), Some("other".into())),
+        crate::answer(
+            session,
+            "SELECT * FROM captures".into(),
+            Some("other".into())
+        ),
         fixture.expect_no_command(status("peer"))
     );
     assert_eq!(result.err().unwrap(), CHANGED);
-}
-
-#[tokio::test]
-async fn only_an_owned_request_can_cancel_its_live_control_stream() {
-    use tokio::io::AsyncReadExt;
-    let fixture = Fixture::confirmed().await;
-    let session = fixture.state.active().unwrap();
-    let generation = session.generation();
-    let running = Arc::new(crate::RunningCrawls::default());
-    let args = owc_control::CrawlArgs {
-        pattern: "example.org/*".into(),
-        from: None,
-        limit: Some(1000),
-    };
-    let request = args.clone();
-    let active = running.clone();
-    let task = tokio::spawn(async move {
-        active
-            .request(session, &"abcd".repeat(16), "owned".into(), request)
-            .await
-    });
-    let mut stream = fixture.reply(status("peer")).await;
-    assert_eq!(
-        read_frame::<_, Request>(&mut stream).await.unwrap(),
-        Some(Request::crawls(vec![args]))
-    );
-    assert!(running.cancel(generation + 1, "owned".into()).is_err());
-    assert!(running.cancel(generation, "other".into()).is_err());
-    running.cancel(generation, "owned".into()).unwrap();
-    assert_eq!(
-        timeout(Duration::from_secs(2), stream.read_u8())
-            .await
-            .unwrap()
-            .unwrap(),
-        owc_control::protocol::CANCEL_CRAWLS
-    );
-    write_frame(
-        &mut stream,
-        &Response::error(owc_control::ErrorCode::Cancelled, "crawl cancelled"),
-    )
-    .await
-    .unwrap();
-    assert_eq!(task.await.unwrap().unwrap_err(), "crawl cancelled");
-    assert!(running.cancel(generation, "owned".into()).is_err());
 }
 
 #[tokio::test]

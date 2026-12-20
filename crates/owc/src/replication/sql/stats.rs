@@ -1,12 +1,11 @@
 use super::Budget;
-#[cfg(test)]
 use iroh::EndpointId;
 use owc_control::protocol::SqlStats;
 use owc_query::{
     QueryLimits,
     distributed::{Cost, Operations},
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use tokio::{sync::Semaphore, time::Instant};
 
@@ -46,38 +45,28 @@ impl super::Replication {
 
 pub(in crate::replication) struct Service {
     statistics: Statistics,
-    pub(super) crawls: super::crawls::Cache,
     pub(in crate::replication) workers: Arc<Semaphore>,
-    pub(in crate::replication) inputs: Arc<Semaphore>,
-    #[cfg(test)]
-    pub scans: std::sync::atomic::AtomicUsize,
+
     #[cfg(test)]
     pub limit: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
     pub deadline_ms: std::sync::atomic::AtomicU64,
     #[cfg(test)]
     pub plans: Mutex<Vec<String>>,
-    #[cfg(test)]
-    pub(super) incoming: Mutex<Vec<(EndpointId, usize)>>,
 }
 
 impl Default for Service {
     fn default() -> Self {
         Self {
             statistics: Default::default(),
-            crawls: Default::default(),
             workers: Arc::new(Semaphore::new(CAPACITY)),
-            inputs: Arc::new(Semaphore::new(super::COVERAGE_BYTES)),
-            #[cfg(test)]
-            scans: Default::default(),
+
             #[cfg(test)]
             limit: std::sync::atomic::AtomicUsize::new(usize::MAX),
             #[cfg(test)]
             deadline_ms: std::sync::atomic::AtomicU64::new(u64::MAX),
             #[cfg(test)]
             plans: Default::default(),
-            #[cfg(test)]
-            incoming: Default::default(),
         }
     }
 }
@@ -88,6 +77,8 @@ pub(super) struct Report {
     pub(super) pattern: &'static str,
     pub(super) outcome: &'static str,
     pub(super) started: Instant,
+    pub(super) unavailable: BTreeSet<EndpointId>,
+    pub(super) declined: BTreeMap<String, BTreeSet<EndpointId>>,
     pub(super) budget: Arc<Budget>,
     pub(super) workers: usize,
     pub(super) rows: usize,
@@ -114,6 +105,8 @@ impl Service {
             pattern: "scan",
             outcome: "cancelled",
             started: Instant::now(),
+            unavailable: Default::default(),
+            declined: Default::default(),
             budget: Budget::new(limit),
             workers: 0,
             rows: 0,
@@ -141,23 +134,15 @@ pub(super) fn resource(error: &str) -> Option<&'static str> {
         "coordinator SQL transfer limit exceeded" | "worker SQL transfer limit exceeded" => {
             Some("transfer")
         }
-        "worker SQL time limit exceeded" | "crawl coverage time limit exceeded" => Some("time"),
-        "worker SQL memory limit exceeded" | "crawl coverage memory limit exceeded" => {
-            Some("memory")
-        }
+        "worker SQL time limit exceeded" => Some("time"),
+        "worker SQL memory limit exceeded" => Some("memory"),
         "worker SQL temporary storage limit exceeded" => Some("scratch"),
         "SQL reply message limit exceeded"
         | "\"SQL reply message limit exceeded\""
         | "SQL row exceeds the worker message limit" => Some("message"),
         "SQL input stream limit exceeded" => Some("streams"),
-        "SQL crawl key limit exceeded" | "worker SQL crawl key limit exceeded" => {
-            Some("crawl_keys")
-        }
         "SQL request limit exceeded" => Some("request"),
         "SQL worker limit exceeded" => Some("workers"),
-        "crawl lookup limit exceeded" | "SQL discovery exceeded its limit; narrow the query" => {
-            Some("discovery")
-        }
         _ if error.starts_with("the query took more than ") => Some("time"),
         _ if error.starts_with("the query needed more than ") && error.contains(" of memory,") => {
             Some("memory")
@@ -225,28 +210,5 @@ impl Drop for Report {
             entry.peak_memory_bytes = entry.peak_memory_bytes.max(memory as u64);
             entry.spilled_bytes += spills as u64;
         }
-    }
-}
-
-#[cfg(test)]
-impl Service {
-    pub fn traffic(&self, requester: EndpointId) -> (usize, usize) {
-        self.incoming
-            .lock()
-            .unwrap()
-            .drain(..)
-            .fold((0, 0), |(direct, other), (id, n)| {
-                if id == requester {
-                    (direct + n, other)
-                } else {
-                    (direct, other + n)
-                }
-            })
-    }
-    pub fn crawl_scans(&self) -> usize {
-        self.crawls.scans.load(std::sync::atomic::Ordering::Relaxed)
-    }
-    pub fn free(&self) -> usize {
-        self.workers.available_permits()
     }
 }

@@ -1,0 +1,480 @@
+use std::cmp::Ordering;
+
+pub fn is_valid_piece_count(count: u32) -> bool {
+    count.is_power_of_two()
+}
+
+pub fn piece_key(site: &str, piece: u32) -> String {
+    match piece {
+        0 => site.to_owned(),
+        p => format!("{site}/{p}"),
+    }
+}
+
+pub fn root_site(key: &str) -> &str {
+    key.split_once('/').map_or(key, |(site, _)| site)
+}
+
+pub fn split_piece_key(key: &str) -> Option<(&str, u32)> {
+    let site = root_site(key);
+    if site.is_empty() {
+        return None;
+    }
+    if key == site {
+        return Some((site, 0));
+    }
+    let suffix = &key[site.len() + 1..];
+    if suffix.starts_with(['0', '+']) {
+        return None;
+    }
+    Some((site, suffix.parse().ok()?))
+}
+
+pub fn piece_of_address(address: &str, count: u32) -> u32 {
+    if count <= 1 {
+        return 0;
+    }
+    let hash = blake3::hash(address.as_bytes());
+    let number = u64::from_le_bytes(hash.as_bytes()[..8].try_into().unwrap());
+    (number % u64::from(count)) as u32
+}
+
+const FRACTION_BITS: u32 = 32;
+
+const GIB: u64 = 1 << 30;
+const TABLE_BYTES_PER_CORE: u64 = 64 * GIB;
+const TABLE_BYTES_PER_MEMORY_BYTE: u64 = 32;
+const MEMORY_PER_CORE: u64 = 2 * GIB;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Job {
+    Archive,
+    Index,
+    Dispatch,
+    Fetch,
+}
+
+impl Job {
+    pub fn key(self, key: &[u8]) -> Vec<u8> {
+        let domain: &[u8] = match self {
+            Self::Archive => b"archive",
+            Self::Index => b"index",
+            Self::Dispatch => b"dispatch",
+            Self::Fetch => b"fetch",
+        };
+        [domain, key].concat()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Offer<I> {
+    pub id: I,
+    pub storage: u64,
+    pub cpu_millicores: u64,
+    pub memory_bytes: u64,
+}
+
+impl<I> Offer<I> {
+    pub fn weight(&self, job: Job) -> u64 {
+        match job {
+            Job::Archive => self
+                .storage
+                .saturating_sub(self.weight(Job::Index))
+                .max(u64::from(self.storage > 0)),
+            Job::Index => {
+                let cpu = u128::from(self.cpu_millicores) * u128::from(TABLE_BYTES_PER_CORE) / 1000;
+                let memory = self
+                    .memory_bytes
+                    .saturating_mul(TABLE_BYTES_PER_MEMORY_BYTE);
+                cpu.min(u128::from(memory.min(self.storage))) as u64
+            }
+            Job::Dispatch | Job::Fetch => {
+                if self.memory_bytes == 0 || self.cpu_millicores == 0 {
+                    return 0;
+                }
+                let memory = u128::from(self.memory_bytes) * 1000 / u128::from(MEMORY_PER_CORE);
+                self.cpu_millicores.min((memory as u64).max(1))
+            }
+        }
+    }
+}
+
+pub fn weighted_peers<I>(board: &[Offer<I>], job: Job) -> Vec<Peer<&I>> {
+    board
+        .iter()
+        .map(|offer| Peer {
+            id: &offer.id,
+            weight: offer.weight(job),
+        })
+        .collect()
+}
+
+pub fn ranking_for<I: AsRef<[u8]> + Clone>(board: &[Offer<I>], job: Job, key: &[u8]) -> Vec<I> {
+    let key = job.key(key);
+    rank(
+        board.iter().map(|offer| (&offer.id, offer.weight(job))),
+        &key,
+    )
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Peer<I> {
+    pub id: I,
+    pub weight: u64,
+}
+
+pub fn peers_for_everything<I: Ord>(board: &[Peer<I>]) -> Vec<&Peer<I>> {
+    let mut peers: Vec<_> = board.iter().filter(|peer| peer.weight > 0).collect();
+    peers.sort_unstable_by_key(|peer| &peer.id);
+    peers
+}
+
+pub fn ranking<I>(board: &[Peer<I>], key: &[u8]) -> Vec<I>
+where
+    I: AsRef<[u8]> + Clone,
+{
+    rank(board.iter().map(|peer| (&peer.id, peer.weight)), key)
+}
+
+fn rank<'a, I: AsRef<[u8]> + Clone + 'a>(
+    peers: impl Iterator<Item = (&'a I, u64)>,
+    key: &[u8],
+) -> Vec<I> {
+    let mut draws: Vec<_> = peers
+        .map(|(id, weight)| (Draw::new(key, id.as_ref(), weight), id))
+        .collect();
+    draws.sort_by(|(left, left_id), (right, right_id)| {
+        left.order(right)
+            .then_with(|| left_id.as_ref().cmp(right_id.as_ref()))
+    });
+    draws.into_iter().map(|(_, id)| id.clone()).collect()
+}
+
+pub fn choose<I: Clone>(
+    ranking: &[I],
+    enough: impl Fn(&[I]) -> bool,
+    fits: impl Fn(&I) -> bool,
+) -> Vec<I> {
+    let mut taken = Vec::new();
+    for id in ranking {
+        if enough(&taken) {
+            break;
+        }
+        if fits(id) {
+            taken.push(id.clone());
+        }
+    }
+    taken
+}
+
+struct Draw {
+    hash: u64,
+    distance: u64,
+    weight: u64,
+}
+
+impl Draw {
+    fn new(key: &[u8], id: &[u8], weight: u64) -> Self {
+        let hash = hash(key, id);
+        Self {
+            hash,
+            distance: distance(hash),
+            weight,
+        }
+    }
+
+    fn order(&self, other: &Self) -> Ordering {
+        let by_weight = match (self.weight, other.weight) {
+            (0, 0) => Ordering::Equal,
+            (0, _) => Ordering::Greater,
+            (_, 0) => Ordering::Less,
+            (mine, theirs) => {
+                let left = u128::from(self.distance) * u128::from(theirs);
+                let right = u128::from(other.distance) * u128::from(mine);
+                left.cmp(&right)
+            }
+        };
+        by_weight.then_with(|| other.hash.cmp(&self.hash))
+    }
+}
+
+fn hash(key: &[u8], id: &[u8]) -> u64 {
+    let mut hasher = blake3::Hasher::new_derive_key("open-web-corpus ranking draw");
+    hasher.update(&(key.len() as u64).to_le_bytes());
+    hasher.update(key);
+    hasher.update(id);
+    let mut first = [0; 8];
+    first.copy_from_slice(&hasher.finalize().as_bytes()[..8]);
+    u64::from_le_bytes(first)
+}
+
+fn distance(hash: u64) -> u64 {
+    (64 << FRACTION_BITS) - log2(u128::from(hash) + 1)
+}
+
+fn log2(value: u128) -> u64 {
+    let whole = 127 - value.leading_zeros();
+    let mut mantissa = ((value << (127 - whole)) >> 64) as u64;
+    let mut fraction = 0;
+    for _ in 0..FRACTION_BITS {
+        let square = (u128::from(mantissa) * u128::from(mantissa)) >> 63;
+        fraction <<= 1;
+        if square >> 64 == 0 {
+            mantissa = square as u64;
+        } else {
+            mantissa = (square >> 1) as u64;
+            fraction |= 1;
+        }
+    }
+    (u64::from(whole) << FRACTION_BITS) | fraction
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn piece_keys_have_one_spelling() {
+        for piece in [0, 1, 3, u32::MAX] {
+            let key = piece_key("example.com", piece);
+            assert_eq!(root_site(&key), "example.com");
+            assert_eq!(split_piece_key(&key), Some(("example.com", piece)));
+        }
+        assert_eq!(piece_key("example.com", 0), "example.com");
+        assert_eq!(piece_key("example.com", 3), "example.com/3");
+        for key in [
+            "",
+            "/1",
+            "a/",
+            "a/0",
+            "a/01",
+            "a/+1",
+            "a/-1",
+            "a/b",
+            "a/1/2",
+            "a/4294967296",
+        ] {
+            assert_eq!(split_piece_key(key), None, "{key}");
+        }
+    }
+
+    #[test]
+    fn doubling_moves_only_the_half_with_the_next_bit_set() {
+        assert_eq!(piece_of_address("a", 0), 0);
+        for count in [1, 2, 4, 8] {
+            let mut moved = 0;
+            for i in 0..10000 {
+                let address = format!("https://example.com/{i}");
+                let old = piece_of_address(&address, count);
+                let new = piece_of_address(&address, 2 * count);
+                assert!(old < count);
+                if new != old {
+                    assert_eq!(new, old + count);
+                    moved += 1;
+                }
+            }
+            assert!((4800..=5200).contains(&moved));
+        }
+    }
+
+    const JOBS: [Job; 4] = [Job::Archive, Job::Index, Job::Dispatch, Job::Fetch];
+
+    fn offer(id: &'static str, disk_gib: u64, cores: u64, ram_gib: u64) -> Offer<&'static str> {
+        Offer {
+            id,
+            storage: disk_gib * GIB,
+            cpu_millicores: cores * 1000,
+            memory_bytes: ram_gib * GIB,
+        }
+    }
+
+    #[test]
+    fn disk_beyond_table_capacity_counts_for_the_archive() {
+        let disk = offer("disk", 8192, 1, 8);
+        let laptop = offer("laptop", 128, 16, 32);
+        let server = offer("server", 4096, 32, 64);
+        let weights = |peer: &Offer<_>| JOBS.map(|job| peer.weight(job));
+        assert_eq!(weights(&disk), [8128 * GIB, 64 * GIB, 1000, 1000]);
+        assert_eq!(weights(&laptop), [1, 128 * GIB, 16000, 16000]);
+        assert_eq!(weights(&server), [2048 * GIB, 2048 * GIB, 32000, 32000]);
+        let limited = offer("limited", 1024, 32, 1);
+        assert_eq!(weights(&limited), [992 * GIB, 32 * GIB, 500, 500]);
+    }
+
+    #[test]
+    fn the_smallest_offer_can_do_every_job_alone() {
+        let board = [Offer {
+            id: "alone",
+            storage: 1,
+            cpu_millicores: 1,
+            memory_bytes: 1,
+        }];
+        let empty = offer("empty", 0, 0, 0);
+        for job in JOBS {
+            assert_eq!(board[0].weight(job), 1);
+            assert_eq!(ranking_for(&board, job, b"example.com"), ["alone"]);
+            assert_eq!(empty.weight(job), 0);
+        }
+    }
+
+    #[test]
+    fn unrestricted_questions_only_include_positive_offers_for_that_job() {
+        let board = [
+            offer("disk", 1, 0, 4),
+            offer("cpu", 0, 2, 4),
+            offer("no-ram", 1, 2, 0),
+        ];
+        let ids = |job| {
+            peers_for_everything(&weighted_peers(&board, job))
+                .into_iter()
+                .map(|peer| *peer.id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(Job::Archive), ["disk", "no-ram"]);
+        assert!(ids(Job::Index).is_empty());
+        assert_eq!(ids(Job::Dispatch), ["cpu"]);
+        assert_eq!(ids(Job::Fetch), ["cpu"]);
+    }
+
+    #[test]
+    fn each_job_has_its_own_draw_independent_of_board_order() {
+        let mut board = ["a", "b", "c", "d", "e", "f", "g", "h"].map(|id| offer(id, 128, 1, 2));
+        let ranks = |board: &[Offer<_>]| JOBS.map(|job| ranking_for(board, job, b"example.com"));
+        let before = ranks(&board);
+        for (i, order) in before.iter().enumerate() {
+            assert!(!before[..i].contains(order));
+        }
+        board.rotate_left(3);
+        board.reverse();
+        assert_eq!(ranks(&board), before);
+    }
+
+    fn board(peers: &[(&'static str, u64)]) -> Vec<Peer<&'static str>> {
+        peers
+            .iter()
+            .map(|&(id, weight)| Peer { id, weight })
+            .collect()
+    }
+
+    #[test]
+    fn a_question_about_everything_asks_storage_peers_in_id_order() {
+        let mut peers = board(&[("c", 5), ("b", 0), ("a", 1)]);
+        let expected = board(&[("a", 1), ("c", 5)]);
+        assert_eq!(peers_for_everything(&peers), [&expected[0], &expected[1]]);
+        peers.reverse();
+        assert_eq!(peers_for_everything(&peers), [&expected[0], &expected[1]]);
+    }
+
+    #[test]
+    fn an_empty_board_names_nobody_for_a_question_about_everything() {
+        assert!(peers_for_everything(&board(&[])).is_empty());
+    }
+
+    fn five() -> Vec<Peer<&'static str>> {
+        board(&[
+            ("a120", 100),
+            ("b202", 250),
+            ("c771", 500),
+            ("j990", 1000),
+            ("k310", 8000),
+        ])
+    }
+
+    fn keys(count: usize) -> Vec<String> {
+        (0..count)
+            .map(|index| format!("site-{index}.test"))
+            .collect()
+    }
+
+    #[test]
+    fn one_peer_is_the_whole_ranking() {
+        assert_eq!(ranking(&board(&[("a120", 1)]), b"example.com"), ["a120"]);
+        assert!(ranking(&board(&[]), b"example.com").is_empty());
+    }
+
+    #[test]
+    fn rankings_are_pinned() {
+        let board = five();
+        assert_eq!(
+            ranking(&board, b"example.com"),
+            ["b202", "k310", "c771", "j990", "a120"]
+        );
+        assert_eq!(
+            ranking(&board, b"wikipedia.org"),
+            ["k310", "j990", "b202", "c771", "a120"]
+        );
+        assert_eq!(
+            ranking(&board, b"owc.test"),
+            ["k310", "c771", "j990", "b202", "a120"]
+        );
+    }
+
+    #[test]
+    fn logarithms_are_pinned() {
+        assert_eq!(log2(1), 0);
+        assert_eq!(log2(2), 1 << 32);
+        assert_eq!(log2(3), 6_807_362_105);
+        assert_eq!(log2(1_000_000_007), 128_408_152_788);
+        assert_eq!(log2(u128::from(u64::MAX)), 274_877_906_943);
+        assert_eq!(log2(1 << 64), 64 << 32);
+    }
+
+    #[test]
+    fn the_rest_keep_their_order_when_a_peer_joins_or_grows() {
+        let before = five();
+        let mut joined = before.clone();
+        joined.push(Peer {
+            id: "f400",
+            weight: 2000,
+        });
+        let mut grown = before.clone();
+        grown[1].weight *= 8;
+        for key in keys(500) {
+            let old = ranking(&before, key.as_bytes());
+            let mut with_newcomer = ranking(&joined, key.as_bytes());
+            with_newcomer.retain(|id| *id != "f400");
+            assert_eq!(with_newcomer, old, "{key}");
+            let without_grown = |ranking: Vec<&'static str>| -> Vec<&'static str> {
+                ranking.into_iter().filter(|id| *id != "b202").collect()
+            };
+            assert_eq!(
+                without_grown(ranking(&grown, key.as_bytes())),
+                without_grown(old),
+                "{key}"
+            );
+        }
+    }
+
+    #[test]
+    fn first_place_follows_weight() {
+        let board = board(&[("a120", 1), ("b202", 3)]);
+        let keys = keys(20_000);
+        let heavy_first = keys
+            .iter()
+            .filter(|key| ranking(&board, key.as_bytes())[0] == "b202")
+            .count();
+        assert!(
+            (14_700..=15_300).contains(&heavy_first),
+            "the peer with three quarters of the weight came first {heavy_first} times in 20000"
+        );
+    }
+
+    #[test]
+    fn a_peer_with_no_weight_comes_last() {
+        let board = board(&[("a120", 0), ("b202", 1), ("c771", 1)]);
+        for key in keys(200) {
+            assert_eq!(ranking(&board, key.as_bytes())[2], "a120", "{key}");
+        }
+    }
+
+    #[test]
+    fn choose_takes_peers_that_fit_until_there_are_enough() {
+        let ranking = ["a120", "b202", "c771", "j990"];
+        let chosen = choose(&ranking, |taken| taken.len() >= 2, |id| *id != "b202");
+        assert_eq!(chosen, ["a120", "c771"]);
+        assert_eq!(
+            choose(&ranking, |taken| taken.len() >= 9, |_| true),
+            ranking
+        );
+    }
+}

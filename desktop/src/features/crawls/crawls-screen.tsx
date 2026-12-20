@@ -1,6 +1,6 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { Plus } from "lucide-react";
-import { createContext, type ReactNode, useContext, useEffect, useState } from "react";
+import { createContext, type ReactNode, useContext, useState } from "react";
 import { openNewCrawl } from "@/app/session";
 import { type Column, DataTable } from "@/components/data-table";
 import { EmptyState, Inspector, InspectorButton, Screen } from "@/components/layout/screen";
@@ -9,19 +9,19 @@ import { Select } from "@/components/ui/select";
 import { Input } from "@/components/ui/input";
 import { Kbd } from "@/components/ui/kbd";
 import { useStatus } from "@/features/peer/queries";
-import { control, type PeerStatus, type Scope } from "@/lib/control";
+import type { PeerStatus, Scope } from "@/lib/control";
 import { copyText, shortcut, showContextMenu } from "@/lib/native";
 import { formatNumber } from "@/lib/text";
-import { CrawlDetails, CrawlStatus, duration } from "./details";
+import { CrawlDetails, CrawlStatus, indexedCount, savedCount } from "./details";
 import { useKnownPeers } from "@/features/peer/fleet";
 import { Timestamp } from "@/components/timestamp";
 import { PeerNames } from "./display";
-import { changeHistory, type Crawl, type History, initialHistory, type SortKey, statuses } from "./history";
-import { historyQuery, useRequests } from "./queries";
+import { changeHistory, type Crawl, duration, type History, historyPage, initialHistory, type SortKey, statuses, timestamp, validKey } from "./history";
+import { useHistory, useRequests, useWatchCrawl } from "./queries";
 
 function useView() {
   const [history, setHistory] = useState(initialHistory);
-  const [selected, select] = useState<Crawl | null>(null);
+  const [selected, select] = useState<string | null>(null);
   return { history, setHistory, selected, select };
 }
 
@@ -45,29 +45,22 @@ export function CrawlsScreen() {
 function Crawls({ peer, scope }: { peer: PeerStatus; scope: Scope }) {
   const { history, setHistory, selected, select } = useContext(View)!;
   const [open, show] = useState(true);
-  const [search, setSearch] = useState(history.pattern);
+  const client = useQueryClient();
   const requests = useRequests(scope);
-  const query = useQuery(historyQuery(scope, peer.fleetId, history, requests.length > 0 || peer.activeCrawls > 0));
-  const rows = query.data?.rows ?? [];
-  const current = rows.find((row) => row.id === selected?.id);
-  const crawl = current ?? selected;
-  const { sort, page } = history;
+  const { list, crawls, checking } = useHistory(scope, requests.length > 0 || peer.activeCrawls > 0);
+  const { sort } = history;
   const now = Date.now();
-
-  useEffect(() => {
-    if (current) select(current);
-  }, [current, select]);
+  const { rows, page, pages, crawl } = historyPage(crawls, history, peer.peerId, selected, now);
 
   function change(next: Partial<History>) {
     select(null);
     setHistory((old) => changeHistory(old, next));
   }
 
-  useEffect(() => {
-    if (search.trim() === history.pattern) return;
-    const timer = setTimeout(() => change({ pattern: search.trim() }), 300);
-    return () => clearTimeout(timer);
-  }, [search, history.pattern]);
+  function pick(key: string) {
+    select(key);
+    show(true);
+  }
 
   function column(key: SortKey, header: string, cell: Column<Crawl>["cell"], align?: "right"): Column<Crawl> {
     return {
@@ -79,12 +72,15 @@ function Crawls({ peer, scope }: { peer: PeerStatus; scope: Scope }) {
     };
   }
   const columns = [
-    column("pattern", "Pattern", (row) => <span className="block truncate font-mono" title={row.pattern}>{row.pattern}</span>),
-    column("status", "Status", (row) => <CrawlStatus status={row.status} />),
-    column("saved", "Saved", (row) => formatNumber(row.saved), "right"),
-    column("indexed", "Indexed", (row) => formatNumber(row.indexed), "right"),
-    column("started", "Started", (row) => <Timestamp value={row.started} short />),
-    column("updated", "Last update", (row) => <Timestamp value={row.updated} now={now} />),
+    column("pattern", "Pattern / key", (row) => <span className="block max-w-[36vw] truncate font-mono" title={row.pattern ?? row.id}>
+      {row.pattern ?? row.id}
+      {row.pattern && <span className="block truncate text-[11px] text-muted-foreground" title={row.id}>{row.id}</span>}
+    </span>),
+    column("status", "Status", (row) => <CrawlStatus crawl={row} />),
+    column("saved", "Saved", savedCount, "right"),
+    column("indexed", "Indexed", indexedCount, "right"),
+    column("started", "Started", (row) => row.began ? <Timestamp value={timestamp(row.began)} short /> : "—"),
+    column("updated", "Last update", (row) => row.updated ? <Timestamp value={timestamp(row.updated)} now={now} /> : "—"),
     column("duration", "Duration", (row) => duration(row, now), "right"),
   ];
   return (
@@ -94,13 +90,13 @@ function Crawls({ peer, scope }: { peer: PeerStatus; scope: Scope }) {
       actions={
         <>
           {crawl && <InspectorButton label="crawl details" open={open} toggle={() => show(!open)} />}
-          <RefreshButton busy={query.isFetching} onClick={() => void query.refetch()} />
+          <RefreshButton busy={list.isFetching} onClick={() => void client.invalidateQueries({ queryKey: ["crawls", scope] })} />
           <Button size="sm" onClick={openNewCrawl}><Plus />New crawl<Kbd>{shortcut("N")}</Kbd></Button>
         </>
       }
       inspector={crawl &&
         <Inspector open={open}>
-          <CrawlDetails key={crawl.id} crawl={crawl} scope={scope} peer={peer} now={now} stale={!current || query.isError} />
+          <CrawlDetails key={crawl.id} crawl={crawl} scope={scope} peer={peer} now={now} stale={list.isError} />
         </Inspector>
       }
     >
@@ -108,55 +104,66 @@ function Crawls({ peer, scope }: { peer: PeerStatus; scope: Scope }) {
         <div role="group" aria-label="Crawl starters" className="flex shrink-0 rounded-md border bg-accent p-0.5">
           {[false, true].map((mine) => (
             <Button key={String(mine)} size="xs" variant="segment" aria-pressed={history.mine === mine} onClick={() => change({ mine })}>
-              {mine ? "My crawls" : "All crawls"}
+              {mine ? "Started here" : "All crawls"}
             </Button>
           ))}
         </div>
-        <Input type="search" aria-label="Search patterns" placeholder="Search patterns" className="h-7 min-w-28 flex-1 text-xs"
-          value={search} onChange={(event) => setSearch(event.target.value)} />
+        <Input type="search" aria-label="Search patterns or keys" placeholder="Search patterns or keys" className="h-7 min-w-28 flex-1 text-xs"
+          value={history.pattern} onChange={(event) => change({ pattern: event.target.value })} />
         <Select aria-label="Status" value={history.status} onChange={(event) => change({ status: event.target.value })}>
           <option value="">All statuses</option>
-          {statuses.map((status) => <option key={status}>{status}</option>)}
+          {Object.entries(statuses).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
         </Select>
       </div>
-      {requests.map((request) => <ActiveRequest key={request.id} {...request} />)}
-      {query.isError && <p role="alert" className="border-b p-3 text-xs text-destructive-foreground select-text">
-        Could not refresh crawls: {String(query.error)}{query.data && " Showing the last lookup."}
-      </p>}
-      {query.data?.incomplete && <p role="status" className="border-b p-3 text-xs text-warning-foreground">
-        Incomplete lookup. Some crawls or more recent progress may be missing.
+      <WatchCrawl scope={scope} watched={(key) => { setHistory(initialHistory); pick(key); }} />
+      {requests.map(({ request }, i) => <div key={i} className="truncate border-b px-3 py-2 text-xs" title={request.pattern}>
+        Requested <code>{request.pattern}</code>{request.from && ` from ${request.from}`}{request.limit && ` · up to ${formatNumber(request.limit)}`}
+      </div>)}
+      {list.isError && <p role="alert" className="border-b p-3 text-xs text-destructive-foreground select-text">
+        Could not refresh crawls: {String(list.error)}{list.data && " Showing the last lookup."}
       </p>}
       {rows.length > 0 ? (
         <DataTable label="Crawls" rememberWidthsAs="crawls" rows={rows} columns={columns} rowKey={(row) => row.id}
-          selectedKey={crawl?.id} onSelect={(row) => { select(row); show(true); }}
+          selectedKey={crawl?.id} onSelect={(row) => pick(row.id)}
           onContextMenu={(row) => void showContextMenu([
-            { label: "Copy pattern", action: () => copyText(row.pattern) },
-            { label: "Copy crawl ID", action: () => copyText(row.id) },
+            { label: "Copy pattern", enabled: !!row.pattern, action: () => { if (row.pattern) copyText(row.pattern); } },
+            { label: "Copy want key", action: () => copyText(row.id) },
           ])} />
       ) : (
-        <EmptyState>{query.isPending ? "Looking up crawls…" : query.isError || query.data?.incomplete
-          ? "No confirmed rows to show from this lookup." : "No crawls match this page and its filters."}</EmptyState>
+        <EmptyState>{list.isPending ? "Looking up crawls…" : list.isError ? "No confirmed rows to show from this lookup."
+          : checking ? "Checking progress…" : crawls.length ? "No crawls match these filters." : "Start a crawl or watch a site/name to add it to your fleet’s list."}</EmptyState>
       )}
       <div className="flex items-center justify-end gap-3 border-t px-3 py-2 text-xs">
-        {query.isFetching && <span className="mr-auto text-muted-foreground">Updating…</span>}
+        {(list.isFetching || checking) && <span className="mr-auto text-muted-foreground">Updating…</span>}
         <Button variant="outline" size="xs" disabled={page === 1} onClick={() => change({ page: page - 1 })}>Previous</Button>
-        <span className="tabular-nums">Page {page}</span>
-        <Button variant="outline" size="xs" disabled={!query.data?.more} onClick={() => change({ page: page + 1 })}>Next</Button>
+        <span className="tabular-nums">Page {page} of {pages}</span>
+        <Button variant="outline" size="xs" disabled={page === pages} onClick={() => change({ page: page + 1 })}>Next</Button>
       </div>
     </Screen>
   );
 }
 
-function ActiveRequest({ id, scope, request }: Parameters<typeof control.requestCrawl>[0]) {
-  const cancel = useMutation({ mutationFn: () => control.cancelCrawl(scope.generation, id), networkMode: "always" });
+function WatchCrawl({ scope, watched }: { scope: Scope; watched: (key: string) => void }) {
+  const [input, setInput] = useState("");
+  const [invalid, setInvalid] = useState(false);
+  const watch = useWatchCrawl(scope);
   return (
-    <div className="flex items-center gap-2 border-b px-3 py-2 text-xs">
-      <span className="min-w-0 flex-1 truncate" title={request.pattern}>
-        This app requested <code>{request.pattern}</code>{request.from && ` from ${request.from}`}{request.limit && ` · up to ${formatNumber(request.limit)}`}
-      </span>
-      <Button size="xs" variant="destructive-outline" onClick={() => cancel.mutate()} disabled={cancel.isPending || cancel.isSuccess}>
-        {cancel.isSuccess ? "Cancellation requested" : "Cancel request"}
-      </Button>
-    </div>
+    <form className="flex flex-wrap items-center gap-2 border-b px-3 py-2 text-xs" onSubmit={(event) => {
+      event.preventDefault();
+      const key = input.trim();
+      if (!validKey(key)) return setInvalid(true);
+      watch.mutate(key, { onSuccess: () => watched(key) });
+    }}>
+      <Input aria-label="Watch site/name" placeholder="site/name" className="h-7 w-44 font-mono text-xs" value={input}
+        aria-invalid={invalid} disabled={watch.isPending} onChange={(event) => {
+          setInput(event.target.value);
+          setInvalid(false);
+          watch.reset();
+        }} />
+      <Button size="sm" variant="outline" disabled={watch.isPending}>{watch.isPending ? "Watching…" : "Watch crawl"}</Button>
+      {invalid && <span role="alert">Enter site/name, up to 256 bytes each, with no control characters.</span>}
+      {watch.isError && <span role="alert" className="text-destructive-foreground wrap-anywhere">Could not watch crawl: {String(watch.error)}</span>}
+      {watch.isSuccess && <span role="status" className="wrap-anywhere">Watching {watch.variables}.{watch.data.state === "Unknown" && " Progress unknown at lookup."}</span>}
+    </form>
   );
 }

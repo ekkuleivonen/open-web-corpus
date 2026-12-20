@@ -1,10 +1,10 @@
 mod contacts;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures::StreamExt;
@@ -49,6 +49,11 @@ impl Neighbours {
         self.direct.insert(id, Some((Instant::now(), contribution)));
     }
 
+    pub(crate) fn contribution_digest(&self, peer: EndpointId) -> Option<u64> {
+        let (seen, contribution) = self.direct.get(&peer)?.as_ref()?;
+        (seen.elapsed() < LIFETIME * 2 / 3).then(|| contribution::digest(contribution))
+    }
+
     fn receive(
         &mut self,
         from: EndpointId,
@@ -56,8 +61,16 @@ impl Neighbours {
         bytes: &[u8],
         now: Instant,
     ) -> bool {
-        if scope == DeliveryScope::Neighbors
-            && let Some(entry) = self.direct.get_mut(&from)
+        scope == DeliveryScope::Neighbors && self.receive_contribution(from, bytes, now)
+    }
+
+    pub(crate) fn receive_contribution(
+        &mut self,
+        from: EndpointId,
+        bytes: &[u8],
+        now: Instant,
+    ) -> bool {
+        if let Some(entry) = self.direct.get_mut(&from)
             && let Some(contribution) = contribution::decode(bytes)
         {
             return entry.replace((now, contribution)).is_none();
@@ -107,7 +120,7 @@ impl Neighbours {
             .chain(self.recommended.values().map(|c| c.addr.clone()))
     }
 
-    pub(crate) fn candidates(&mut self, role: &str) -> impl Iterator<Item = Candidate> {
+    pub(crate) fn candidates(&mut self) -> impl Iterator<Item = Candidate> {
         self.expire(Instant::now());
         self.direct
             .iter()
@@ -120,15 +133,9 @@ impl Neighbours {
                 })
             })
             .chain(self.recommended.values().cloned())
-            .filter(move |c| c.contribution.roles.iter().any(|s| s == role))
     }
 
-    pub(crate) fn unheard(&self) -> impl Iterator<Item = EndpointId> + '_ {
-        self.direct
-            .iter()
-            .filter_map(|(id, contribution)| contribution.is_none().then_some(*id))
-    }
-
+    #[cfg(test)]
     pub(crate) fn contributions(&mut self) -> BTreeMap<EndpointId, Contribution> {
         self.expire(Instant::now());
         self.direct
@@ -141,12 +148,10 @@ impl Neighbours {
 pub(crate) struct Discovery {
     network: Network,
     pub replication: Arc<Replication>,
-    pub(crate) indexing: Mutex<tokio::task::JoinSet<()>>,
     router: Router,
     gossip: Gossip,
     contacts: Arc<tokio::sync::Mutex<Contacts>>,
-    initial_limits: Result<Limits, String>,
-    own: Mutex<Contribution>,
+    initial_limits: Limits,
 }
 
 fn next_refresh() -> Instant {
@@ -253,14 +258,17 @@ impl Discovery {
                 .map_err(|e| e.to_string())?,
         );
         admission.attach(&replication);
-        let limits = Limits::read(dir);
-        if let Err(error) = &limits {
-            eprintln!("owc: {error}; no roles enabled");
+        let limits = replication.settings.read().map_err(|e| e.to_string())?;
+        let capacity = contribution::Capacity::measure(dir);
+        capacity.check()?;
+        if limits.storage_offered(dir).is_none_or(|n| n == 0) {
+            return Err("cannot measure storage for the board".into());
         }
-        let own = replication.local_contribution(
-            &limits.clone().map(|l| l.after_storing(replication.used())),
+        let own = capacity.contribution(
+            &limits.clone().after_storing(replication.used()),
             contribution::country(&endpoint.addr()),
         );
+        *replication.own_contribution.lock().unwrap() = own;
         let contacts = Contacts::load(dir, &network, endpoint.id());
         let gossip = Gossip::builder().alpn(GOSSIP_ALPN).spawn(endpoint.clone());
         let router = Router::builder(endpoint)
@@ -274,12 +282,10 @@ impl Discovery {
         Ok(Self {
             network,
             replication,
-            indexing: Mutex::default(),
             router,
             gossip,
             contacts: Arc::new(tokio::sync::Mutex::new(contacts)),
             initial_limits: limits,
-            own: Mutex::new(own),
         })
     }
 
@@ -308,8 +314,6 @@ impl Discovery {
             network_id: self.network.id(),
             name: self.network.name.clone(),
             contribution: self.contribution(),
-            archives: self.replication.status(Instant::now()),
-            parsed: self.replication.parsed_status(Instant::now()),
             sql: Some(self.replication.sql_status()),
             neighbours: self.neighbours().current(Instant::now()),
         }
@@ -317,52 +321,29 @@ impl Discovery {
 
     pub async fn shutdown(&self) {
         self.replication.live_bytes.close();
-        let mut jobs = std::mem::take(&mut *self.indexing.lock().unwrap());
-        let _ = tokio::time::timeout(Duration::from_secs(1), async {
-            while jobs.join_next().await.is_some() {}
-        })
-        .await;
-        jobs.shutdown().await;
         let _ = self.router.shutdown().await;
         self.save_contacts(self.replication.dir(), Vec::new()).await;
-        self.save_fleets();
-    }
-
-    fn save_fleets(&self) {
-        if let Err(error) = self.replication.fleets.flush() {
-            eprintln!("owc: saving known fleet bindings: {error}");
-        }
     }
 
     fn neighbours(&self) -> std::sync::MutexGuard<'_, Neighbours> {
         self.replication.neighbours.lock().unwrap()
     }
 
-    pub(crate) fn neighbour(&self, skip: &BTreeSet<EndpointId>) -> Option<EndpointId> {
-        self.neighbours()
-            .direct
-            .iter()
-            .filter(|(id, _)| !skip.contains(*id))
-            .max_by_key(|(_, contribution)| contribution.as_ref().map(|(seen, _)| *seen))
-            .map(|(id, _)| *id)
-    }
-
     pub(crate) fn contribution(&self) -> Contribution {
-        self.own.lock().unwrap().clone()
+        self.replication.own_contribution.lock().unwrap().clone()
     }
 
     pub(crate) fn country(&self) -> Option<String> {
-        self.own.lock().unwrap().ip_country.clone()
+        self.replication
+            .own_contribution
+            .lock()
+            .unwrap()
+            .ip_country
+            .clone()
     }
 
     pub async fn replicate(&self) {
-        self.replication
-            .run(|| {
-                let mut contributions = self.neighbours().contributions();
-                contributions.insert(self.router.endpoint().id(), self.contribution());
-                contributions
-            })
-            .await;
+        self.replication.run().await;
     }
 
     async fn refresh_contacts(&self, dir: &Path) {
@@ -409,6 +390,7 @@ impl Discovery {
             self.gossip.subscribe(topic, bootstrap.clone()).await
         };
         let mut events = subscribe().await?;
+        anyhow::ensure!(events.max_content_size() >= replication::reports::MAX_REPORT);
         let mut deliveries = tokio::task::JoinSet::new();
         let mut sharing = BTreeMap::<_, tokio::task::AbortHandle>::new();
         let countries = endpoint.watch_addr().stream().then(|addr| async move {
@@ -416,7 +398,8 @@ impl Discovery {
                 .await
                 .unwrap_or(None)
         });
-        tokio::pin!(countries);
+        let failed = self.replication.settings.failed();
+        tokio::pin!(countries, failed);
         let mut config = interval(Duration::from_secs(2));
         let mut limits = self.initial_limits.clone();
         let mut country = self.country();
@@ -437,6 +420,12 @@ impl Discovery {
                     }
                     continue;
                 }
+                _ = self.replication.peer_report_posted.notified(), if events.is_joined() => {
+                    if let Some(report) = self.replication.own_peer_report() {
+                        events.broadcast(report.into()).await?;
+                    }
+                    continue;
+                }
                 event = events.next() => {
                     let Some(event) = event else { return Ok(()) };
                     match event? {
@@ -444,21 +433,22 @@ impl Discovery {
                             if fleets.removed(id) || fleets.fleet_id(id).is_none() {
                                 continue;
                             }
+                            self.replication.fleet_neighbour_changed(id);
                             let mut peers = self.neighbours();
                             peers.recommended.remove(&id);
-                            if peers.direct.is_empty() {
-                                self.replication.reconnected.notify_one();
-                            }
                             peers.direct.entry(id).or_default();
+                            self.replication.compare_board_now.notify_one();
                             sharing.entry(id).or_insert_with(|| {
                                 deliveries.spawn(self.replication.clone().share_fleets(id))
                             });
                         }
                         Event::NeighborDown(id) => {
+                            self.replication.fleet_neighbour_changed(id);
                             if let Some(task) = sharing.remove(&id) {
                                 task.abort();
                             }
                             self.neighbours().direct.remove(&id);
+                            self.replication.board_changed.notify_one();
                             self.replication.changed.notify_one();
                             self.refresh_contacts(dir).await;
                             continue;
@@ -466,6 +456,10 @@ impl Discovery {
                         Event::Received(msg) => {
                             let id = msg.delivered_from;
                             if fleets.removed(id) {
+                                continue;
+                            }
+                            if matches!(msg.scope, DeliveryScope::Swarm(_)) {
+                                let _ = self.replication.receive_peer_report(id, &msg.content);
                                 continue;
                             }
                             let first = self.neighbours().receive(id, msg.scope, &msg.content, Instant::now());
@@ -486,6 +480,10 @@ impl Discovery {
                         _ => continue,
                     }
                 }
+                _ = self.replication.contacts_changed.notified() => {
+                    self.refresh_contacts(dir).await;
+                    continue;
+                }
                 _ = fleets.changed.notified() => {
                     {
                         let mut peers = self.neighbours();
@@ -503,15 +501,15 @@ impl Discovery {
                     self.refresh_contacts(dir).await;
                     continue;
                 }
+                error = &mut failed => anyhow::bail!(error),
                 _ = self.replication.limits_changed.notified() => {
-                    let updated = Limits::read(dir);
+                    let updated = self.replication.settings.read()?;
                     revised = updated != limits;
                     limits = updated;
                 }
                 _ = config.tick() => {
-                    let updated = Limits::read(dir);
+                    let updated = self.replication.settings.read()?;
                     if updated == limits { continue; }
-                    if let Err(error) = &updated { eprintln!("owc: {error}; no roles enabled"); }
                     revised = true;
                     limits = updated;
                 }
@@ -521,22 +519,17 @@ impl Discovery {
                     country = updated;
                 }
                 _ = sleep_until(refresh) => {
-                    self.save_fleets();
                     refresh = next_refresh();
                     self.refresh_contacts(dir).await;
                 }
             }
             let mut own = self.replication.local_contribution(
-                &limits
-                    .clone()
-                    .map(|l| l.after_storing(self.replication.used())),
+                &limits.clone().after_storing(self.replication.used()),
                 country.clone(),
             );
-            if limits.is_ok() {
-                own.outbound_bytes_per_second = self.replication.resources().0;
-            }
+            own.outbound_bytes_per_second = self.replication.resources().0;
             self.replication.changed.notify_one();
-            *self.own.lock().unwrap() = own.clone();
+            *self.replication.own_contribution.lock().unwrap() = own.clone();
             if revised {
                 self.replication.revise_report();
             }

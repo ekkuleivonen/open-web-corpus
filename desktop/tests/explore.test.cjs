@@ -25,7 +25,7 @@ test("the centre remains a button during discovery and on failure, and a full gr
     assert.doesNotMatch(html, /No linked sites/);
   }
   const empty = (indexingUncertain) => show({ isSuccess: true, data: { rows: [], indexingUncertain,
-    coverage: indexingUncertain ? "Coverage: 97 of 100 archived captures. 3 awaiting indexing." : "no known local indexing backlog" } });
+    coverage: indexingUncertain ? "Coverage: 97 of 100 archived captures. 3 awaiting indexing." : "Coverage: 100 of 100 archived captures." } });
   assert.match(empty(false), /No linked sites/);
   assert.match(empty(true), /3 awaiting indexing.*Check indexing/);
   assert.doesNotMatch(empty(true), /No linked sites/);

@@ -6,14 +6,13 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 #[derive(Debug, Default)]
 struct State {
     last: u64,
-    changed: BTreeSet<crate::Part>,
     active: BTreeSet<u64>,
     pinned: BTreeMap<PathBuf, usize>,
     wake: Option<Sender<()>>,
     waiting_on: Option<u64>,
     paused: bool,
     build_error: Option<String>,
-    coverage: Option<([u8; 32], bool)>,
+    publication: u64,
 }
 
 impl State {
@@ -51,6 +50,9 @@ impl Drop for FilePin {
                 state.pinned.remove(path);
             }
         }
+        if state.pinned.is_empty() {
+            self.readers.resumed.notify_all();
+        }
         if let Some(wake) = &state.wake {
             let _ = wake.send(());
         }
@@ -84,31 +86,58 @@ impl Readers {
         })
     }
 
-    pub fn take_changes(&self) -> BTreeSet<crate::Part> {
-        std::mem::take(&mut self.state().changed)
+    pub fn wait_until_free(&self) {
+        let mut state = self.state();
+        while !state.active.is_empty() || !state.pinned.is_empty() {
+            state = self
+                .resumed
+                .wait(state)
+                .unwrap_or_else(|poison| poison.into_inner());
+        }
     }
 
-    pub(crate) fn changed(&self, part: &crate::Part) {
-        self.state().changed.insert(part.clone());
+    pub(crate) fn while_free<T>(&self, work: impl FnOnce() -> T) -> Option<T> {
+        let state = self.state();
+        (state.active.is_empty() && state.pinned.is_empty()).then(work)
     }
 
     pub(crate) fn set_build_error(&self, error: Option<String>) {
-        self.state().build_error = error;
+        let mut state = self.state();
+        if state.build_error != error {
+            state.build_error = error;
+            state.publication += 1;
+            self.resumed.notify_all();
+        }
     }
 
-    pub fn crawl_coverage<E>(
+    pub(crate) fn published(&self) {
+        self.state().publication += 1;
+        self.resumed.notify_all();
+    }
+
+    pub fn wait_for_rows<T>(
         &self,
-        key: [u8; 32],
-        check: impl FnOnce() -> Result<bool, E>,
-    ) -> Result<bool, E> {
-        if let Some((previous, covered)) = self.state().coverage
-            && key == previous
-        {
-            return Ok(covered);
+        mut read: impl FnMut() -> std::io::Result<Option<T>>,
+    ) -> std::io::Result<T> {
+        loop {
+            let before = self.state().publication;
+            self.check_rows().map_err(std::io::Error::other)?;
+            if let Some(value) = read()? {
+                return Ok(value);
+            }
+            let mut state = self.state();
+            while state.publication == before {
+                if state.wake.is_none() {
+                    return Err(std::io::Error::other("rows builder stopped"));
+                }
+                state = self.resumed.wait(state).unwrap_or_else(|e| e.into_inner());
+            }
         }
-        let covered = check()?;
-        self.state().coverage = Some((key, covered));
-        Ok(covered)
+    }
+
+    pub(crate) fn builder_stopped(&self) {
+        self.state().wake = None;
+        self.published();
     }
 
     pub fn check_rows(&self) -> Result<(), String> {
@@ -188,6 +217,9 @@ impl Drop for ReaderGuard {
     fn drop(&mut self) {
         let mut state = self.readers.state();
         state.active.remove(&self.number);
+        if state.active.is_empty() {
+            self.readers.resumed.notify_all();
+        }
         if let Some(cutoff) = state.waiting_on
             && state.clear_of(cutoff)
         {

@@ -1,7 +1,5 @@
 mod captures;
 mod column;
-mod crawls;
-pub use crawls::{Tables, recent_limit, references};
 pub mod distributed;
 mod dom;
 mod hosts;
@@ -62,7 +60,7 @@ pub struct QueryLimits {
 
 impl QueryLimits {
     pub fn of_this_machine() -> Result<QueryLimits, String> {
-        let memory = resources::query_memory()
+        let memory = resources::memory()
             .filter(|&bytes| bytes >= 2)
             .ok_or("cannot determine available memory for SQL")?;
         Ok(QueryLimits {
@@ -118,7 +116,6 @@ fn size(bytes: u64) -> String {
 }
 
 pub struct Answer {
-    pub rows_pending: bool,
     pub columns: Vec<String>,
     pub cost: distributed::Cost,
     batches: SendableRecordBatchStream,
@@ -160,11 +157,10 @@ fn empty_tables() -> Vec<(&'static str, Arc<dyn TableProvider>)> {
 }
 
 pub async fn tables() -> Result<Vec<(String, Vec<(String, String)>)>, String> {
-    let mut base = empty_tables();
-    base.push(("crawls", crawls::table(&[])?));
+    let base = empty_tables();
     let context = context_over(SessionContext::new(), base).await?;
     let mut tables = Vec::new();
-    for name in ["crawls", "captures", "documents", "dom"]
+    for name in ["captures", "documents", "dom"]
         .into_iter()
         .chain(ROWS_TABLES.iter().map(|table| table.name()))
         .chain(VIEWS.iter().map(|(name, _)| *name))
@@ -450,57 +446,14 @@ pub async fn ask(
     let deadline = Instant::now() + limits.time;
     let guard = readers.enter();
     timeout_at(deadline, async {
-        let tables = references(sql)?;
-        let recent = if tables == Tables::Crawls {
-            recent_limit(sql).await
-        } else {
-            None
-        };
         let dir = data.to_path_buf();
-        let pin = guard.clone();
-        let (parts, summaries, missing) =
-            tokio::task::spawn_blocking(move || -> Result<_, String> {
-                let index = owc_crawl::index::Index::read(&dir).map_err(|e| e.to_string())?;
-                let mut summaries = Vec::new();
-                if tables != Tables::Pages
-                    && let Some(db) = &index
-                {
-                    db.list(
-                        None,
-                        (i64::MAX, ""),
-                        recent.unwrap_or(i64::MAX as usize).min(i64::MAX as usize),
-                        |s, _| {
-                            summaries.push(s);
-                            Ok(())
-                        },
-                    )
-                    .map_err(|e| e.to_string())?;
-                }
-                let parts = if tables == Tables::Crawls {
-                    vec![]
-                } else {
-                    snapshot(&dir).map_err(|error| format!("reading the store: {error}"))?
-                };
-                let missing = match index {
-                    Some(db) if tables != Tables::Crawls => !db
-                        .local_coverage(
-                            &dir,
-                            &parts,
-                            pin.readers(),
-                            limits.memory / 8,
-                            deadline.into_std(),
-                        )
-                        .map_err(|e| format!("checking crawl coverage: {e}"))?,
-                    _ => false,
-                };
-                Ok((parts, summaries, missing))
-            })
-            .await
-            .map_err(|e| e.to_string())??;
+        let parts = tokio::task::spawn_blocking(move || {
+            snapshot(&dir).map_err(|error| format!("reading the store: {error}"))
+        })
+        .await
+        .map_err(|e| e.to_string())??;
 
-        let mut answer = ask_with_crawls(parts, &summaries, sql, limits, deadline, guard).await?;
-        answer.rows_pending |= missing;
-        Ok(answer)
+        ask_snapshot(parts, sql, limits, deadline, guard).await
     })
     .await
     .unwrap_or_else(|_| Err(limits.time_exceeded()))
@@ -513,21 +466,7 @@ pub async fn ask_snapshot(
     deadline: Instant,
     guard: Arc<ReaderGuard>,
 ) -> Result<Answer, String> {
-    ask_with_crawls(parts, &[], sql, limits, deadline, guard).await
-}
-
-pub async fn ask_with_crawls(
-    parts: Vec<owc_store::PartFiles>,
-    summaries: &[owc_crawl::index::Summary],
-    sql: &str,
-    limits: QueryLimits,
-    deadline: Instant,
-    guard: Arc<ReaderGuard>,
-) -> Result<Answer, String> {
-    let (context, rows_pending) = over_parts(parts, limits, &guard, None).await?;
-    context
-        .register_table("crawls", crawls::table(summaries)?)
-        .map_err(|e| e.to_string())?;
+    let (context, _) = over_parts(parts, limits, &guard, None).await?;
     let frame = context
         .sql_with_options(sql, only_questions())
         .await
@@ -547,7 +486,6 @@ pub async fn ask_with_crawls(
         .map_err(|error| limits.said(&error))?;
     Ok(Answer {
         cost: distributed::Cost::new(plan, &context),
-        rows_pending,
         columns,
         batches,
         limits,

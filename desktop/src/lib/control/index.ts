@@ -18,6 +18,8 @@ import type {
   PeerEntry,
   NetworkStatus,
   NetworkView,
+  CrawlBookmark,
+  WantStatus,
   NewCrawl,
   QueryResult,
   TableInfo,
@@ -118,7 +120,7 @@ export const control = {
   status,
   reports: (scope: Scope) => {
     if (scope.generation !== generation) throw new Error("The connection changed.");
-    return workspace<NetworkView>("contribution_reports", { networkId: scope.networkId });
+    return workspace<NetworkView>("peer_reports", { networkId: scope.networkId });
   },
   chooseSetupFile: (recovery: boolean) => invoke<string | null>("choose_setup_file", { recovery }),
   reviewSetup: (input: SetupInput) => workspace<SetupReview>("review_setup", { input }),
@@ -139,7 +141,9 @@ export const control = {
   saveConnection: (connection: Connection, previous: Connection | null) => choices("save_connection", { generation, connection, previous }),
   tables,
   sql,
-  requestCrawl: ({ scope, id, request }: { scope: Scope; id: string; request: NewCrawl }) =>
-    invoke<void>("crawl", { ...scope, id, request }),
-  cancelCrawl: (generation: number, id: string) => invoke<void>("cancel_crawl", { generation, id }),
+  listCrawls: (scope: Scope) => invoke<CrawlBookmark[]>("list_crawls", { ...scope }),
+  wantStatus: (scope: Scope, key: string) => invoke<WantStatus>("want_status", { ...scope, key }),
+  watchCrawl: (scope: Scope, key: string) => invoke<WantStatus>("watch_crawl", { ...scope, key }),
+  requestCrawl: ({ scope, request }: { scope: Scope; request: NewCrawl }) =>
+    invoke<void>("crawl", { ...scope, request }),
 };

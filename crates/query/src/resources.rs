@@ -1,7 +1,9 @@
 use std::path::Path;
 
 use rustix::process::{Resource, getrlimit};
-use sysinfo::{CGroupLimits, ProcessRefreshKind, ProcessesToUpdate, System};
+#[cfg(target_os = "linux")]
+use sysinfo::CGroupLimits;
+use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
 
 pub fn host() -> (Option<u64>, Option<u64>, Option<u64>) {
     let Ok(mut system) = System::new() else {
@@ -23,22 +25,8 @@ pub fn host() -> (Option<u64>, Option<u64>, Option<u64>) {
     )
 }
 
-pub fn memory() -> Option<u64> {
-    available(|group| group.free_memory)
-}
-
-pub(crate) fn query_memory() -> Option<u64> {
-    available(|group| {
-        #[cfg(target_os = "linux")]
-        if let Ok(groups) = std::fs::read_to_string("/proc/self/cgroup") {
-            return query_headroom(group, Path::new("/sys/fs/cgroup"), &groups);
-        }
-        group.free_memory
-    })
-}
-
 #[cfg(target_os = "linux")]
-fn query_headroom(group: CGroupLimits, root: &Path, groups: &str) -> u64 {
+fn headroom(group: CGroupLimits, root: &Path, groups: &str) -> u64 {
     let cache = groups.lines().find_map(|line| {
         let mut fields = line.splitn(3, ':');
         let id = fields.next()?;
@@ -73,7 +61,7 @@ fn query_headroom(group: CGroupLimits, root: &Path, groups: &str) -> u64 {
         .min(group.total_memory.saturating_sub(group.rss))
 }
 
-fn available(headroom: impl FnOnce(CGroupLimits) -> u64) -> Option<u64> {
+pub fn memory() -> Option<u64> {
     let mut system = System::new().ok()?;
     system.refresh_memory();
     if system.total_memory() == 0 {
@@ -91,7 +79,12 @@ fn available(headroom: impl FnOnce(CGroupLimits) -> u64) -> Option<u64> {
         .and_then(|p| p.cgroup_limits())
         .or_else(|| system.cgroup_limits())
     {
-        available = available.min(headroom(group));
+        let free = group.free_memory;
+        #[cfg(target_os = "linux")]
+        let free = std::fs::read_to_string("/proc/self/cgroup")
+            .map(|groups| headroom(group, Path::new("/sys/fs/cgroup"), &groups))
+            .unwrap_or(free);
+        available = available.min(free);
     }
     if let Some(limit) = getrlimit(Resource::As).current {
         available = available.min(limit.saturating_sub(process?.virtual_memory()));
@@ -107,7 +100,7 @@ pub fn disk(dir: &Path) -> Option<u64> {
 
 #[cfg(all(test, target_os = "linux"))]
 #[test]
-fn only_the_peers_own_inactive_file_cache_can_be_reclaimed_for_sql() {
+fn only_the_peers_own_inactive_file_cache_can_be_reclaimed() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     std::fs::create_dir(root.join("peer")).unwrap();
@@ -123,11 +116,8 @@ fn only_the_peers_own_inactive_file_cache_can_be_reclaimed_for_sql() {
         rss: 100,
         ..Default::default()
     };
-    assert_eq!(
-        query_headroom(group.clone(), root, "1:cpu:/\n0::/peer\n"),
-        302
-    );
-    assert_eq!(query_headroom(group.clone(), root, "0::/missing"), 2);
-    assert_eq!(query_headroom(group.clone(), root, "0::/peer/.."), 2);
-    assert_eq!(query_headroom(group, root, "0::/"), 412);
+    assert_eq!(headroom(group.clone(), root, "1:cpu:/\n0::/peer\n"), 302);
+    assert_eq!(headroom(group.clone(), root, "0::/missing"), 2);
+    assert_eq!(headroom(group.clone(), root, "0::/peer/.."), 2);
+    assert_eq!(headroom(group, root, "0::/"), 412);
 }

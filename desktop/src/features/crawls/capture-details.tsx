@@ -20,6 +20,10 @@ export function CaptureDetails({ scope, crawl, fleet, children }: { scope: Scope
   const sameCoverage = groups.isSuccess && preview.isSuccess && groups.data.coverage === preview.data.coverage
     && groups.data.uncertain === preview.data.uncertain;
   const openQuery = useOpenQuery("/crawls", scope);
+  const sql = capturesSql(crawl, filters);
+  if (!sql) return <>{children}<InspectorSection title="Captures">
+    <p className="text-xs">A saved pattern and start time are needed to look up captures.</p>
+  </InspectorSection></>;
   return (
     <>
       <InspectorSection>
@@ -30,6 +34,9 @@ export function CaptureDetails({ scope, crawl, fleet, children }: { scope: Scope
             void preview.refetch();
           }}>Refresh captures</RefreshButton>
         </div>
+        <p className="text-[11px] text-muted-foreground wrap-anywhere">
+          Matches on {crawl.site} from the start{crawl.ended ? " through the end note" : " with no confirmed end"}. Overlapping crawls can share captures. Other sites aren’t counted.
+        </p>
         {data && groups.isStale && !groups.isError && <p className="text-xs text-warning-foreground">Progress has changed since this activity was read.</p>}
         {groups.isPending && <p className="text-xs">Reading activity…</p>}
         {groups.isError && <p role="alert" className="text-xs text-destructive-foreground wrap-anywhere select-text">
@@ -39,7 +46,7 @@ export function CaptureDetails({ scope, crawl, fleet, children }: { scope: Scope
           <p className={`text-[11px] ${groups.data?.uncertain ? "text-warning-foreground" : "text-muted-foreground"}`}>
             {data.buckets.length ? "Indexed captures by fetch time." : "No indexed captures in this result."} {groups.data?.coverage}
           </p>
-          {data.total.captures !== crawl.saved && <p className="text-xs text-warning-foreground">Capture coverage differs from saved progress. These results may be incomplete.</p>}
+          {crawl.saved !== null && data.total.captures !== crawl.saved && <p className="text-xs text-warning-foreground">Capture coverage differs from saved progress. These results may be incomplete.</p>}
           {data.buckets.length > 0 && <CrawlActivity data={data} fleet={fleet} />}
         </>}
       </InspectorSection>
@@ -59,7 +66,7 @@ export function CaptureDetails({ scope, crawl, fleet, children }: { scope: Scope
           <input type="checkbox" checked={filters.flagged} onChange={(event) => setFilters({ ...filters, flagged: event.target.checked })} />
           Flagged only{data && ` · ${formatNumber(data.flagged)} across all outcomes`}
         </label>
-        <Button className="w-full" size="sm" variant="outline" onClick={() => openQuery(capturesSql(crawl.id, filters))}><SquareTerminal />Open in SQL</Button>
+        <Button className="w-full" size="sm" variant="outline" onClick={() => openQuery(sql)}><SquareTerminal />Open in SQL</Button>
         <p className={`text-[11px] ${preview.data?.uncertain ? "text-warning-foreground" : "text-muted-foreground"}`}>
           Latest {previewSize} matching captures. {!sameCoverage && preview.data?.coverage}
         </p>

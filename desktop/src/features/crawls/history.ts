@@ -1,31 +1,86 @@
-import { quote } from "@/lib/sql";
-import type { Value } from "@/lib/control";
+import type { CrawlBookmark, WantStatus } from "@/lib/control";
 
-export const statuses = ["crawling", "archiving", "indexing", "completed", "failed", "cancelled"] as const;
-export type Status = (typeof statuses)[number];
-export type Crawl = {
-  id: string;
-  pattern: string;
-  status: Status;
-  saved: number;
-  indexed: number;
-  started: string;
-  updated: string;
-  finished: string | null;
-  limit: number;
-  peer: string;
-  fleet: string;
+export const statuses = {
+  StillCollecting: "Still collecting",
+  LimitReached: "Limit reached",
+  Finished: "Finished",
+  Unknown: "Progress unknown",
+  Unavailable: "Progress unavailable",
+  Pending: "Checking…",
 };
+
+export type Status = keyof typeof statuses;
+export type Crawl = CrawlBookmark & {
+  id: string;
+  status: Status;
+  progress?: WantStatus;
+  saved: number | null;
+  indexed: number | null;
+  updated: string | null;
+  ended: string | null;
+};
+
+export function wantKey({ site, name }: CrawlBookmark) {
+  return `${site}/${name}`;
+}
+
+export function validKey(key: string) {
+  const parts = key.split("/");
+  return parts.length === 2 && parts.every((part) => part.trim() && !/\p{Cc}/u.test(part) && new TextEncoder().encode(part).length <= 256);
+}
+
+export function summary(bookmark: CrawlBookmark, progress: WantStatus | null | undefined): Crawl {
+  const want = progress?.state === "Unknown" ? undefined : progress;
+  const saved = want?.archive_answered ? want.captures : null;
+  const indexed = saved === null || !want || (want.index_holders > 0 && !want.index_answered) ? null : want.ready_captures;
+  return {
+    ...bookmark,
+    id: wantKey(bookmark),
+    pattern: want?.pattern ?? bookmark.pattern,
+    from: want?.from ?? bookmark.from,
+    limit: want?.limit ?? bookmark.limit,
+    began: want?.began ?? bookmark.began,
+    ended: want?.ended ?? null,
+    updated: want?.updated ?? null,
+    progress: progress ?? undefined,
+    status: progress?.state ?? (progress === null ? "Unavailable" : "Pending"),
+    saved, indexed,
+  };
+}
+
+const perSecond = BigInt(1_000_000_000);
+const perMillisecond = BigInt(1_000_000);
+
+export function timestamp(nanos: string) {
+  const value = BigInt(nanos);
+  const fraction = (value % perSecond + perSecond) % perSecond;
+  const seconds = new Date(Number((value - fraction) / perMillisecond)).toISOString();
+  return seconds.replace(".000Z", `.${String(fraction).padStart(9, "0")}Z`);
+}
+
+function elapsed({ began, ended, status }: Crawl, now: number) {
+  if (!began || (!ended && status !== "StillCollecting")) return null;
+  return (ended ? BigInt(ended) : BigInt(now) * perMillisecond) - BigInt(began);
+}
+
+export function duration(crawl: Crawl, now: number) {
+  const nanos = elapsed(crawl, now);
+  if (nanos === null) return "—";
+  const seconds = Math.max(0, Number(nanos / perSecond));
+  if (seconds < 60) return `${seconds}s`;
+  if (seconds < 3600) return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+  return `${Math.floor(seconds / 3600)}h ${Math.floor(seconds / 60) % 60}m`;
+}
 
 export const pageSize = 25;
 const order = {
-  pattern: "pattern",
-  status: "status",
-  saved: "archived",
-  indexed: "indexed",
-  started: "started_at",
-  updated: "updated_at",
-  duration: "coalesce(finished_at, now()) - started_at",
+  pattern: (row: Crawl) => row.pattern ?? row.id,
+  status: (row: Crawl) => statuses[row.status],
+  saved: (row: Crawl) => row.saved,
+  indexed: (row: Crawl) => row.indexed,
+  started: (row: Crawl) => row.began ? BigInt(row.began) : null,
+  updated: (row: Crawl) => row.updated ? BigInt(row.updated) : null,
+  duration: elapsed,
 };
 export type SortKey = keyof typeof order;
 export type History = {
@@ -41,22 +96,25 @@ export function changeHistory(history: History, change: Partial<History>) {
   return { ...history, page: 1, ...change };
 }
 
-export function historySql({ mine, pattern, status, sort, page }: History, fleet: string) {
-  const conditions = [];
-  if (mine) conditions.push(`fleet_id = ${quote(fleet)}`);
-  if (pattern) conditions.push(`instr(lower(pattern), lower(${quote(pattern)})) > 0`);
-  if (status) conditions.push(`status = ${quote(status)}`);
-  const by = sort ? `${order[sort.key]} ${sort.descending ? "DESC" : "ASC"}` : "finished_at IS NULL DESC, started_at DESC";
-  return `SELECT crawl, pattern, status, archived, indexed, started_at, updated_at, finished_at, capture_limit, peer, fleet_id
-FROM crawls${conditions.length ? ` WHERE ${conditions.join(" AND ")}` : ""}
-ORDER BY ${by}, crawl
-LIMIT ${pageSize + 1} OFFSET ${(page - 1) * pageSize}`;
-}
-
-export function summaries(rows: Value[][]): Crawl[] {
-  return rows.slice(0, pageSize).map(([id, pattern, status, saved, indexed, started, updated, finished, limit, peer, fleet]) => ({
-    id: String(id), pattern: String(pattern), status: status as Status, saved: Number(saved), indexed: Number(indexed),
-    started: String(started), updated: String(updated), finished: finished === null ? null : String(finished),
-    limit: Number(limit), peer: String(peer), fleet: String(fleet),
-  }));
+export function historyPage(crawls: Crawl[], history: History, peer: string, selected: string | null, now: number) {
+  const { mine, pattern, status, sort } = history;
+  const search = pattern.trim().toLowerCase();
+  const by = order[sort?.key ?? "started"];
+  const matches = crawls.filter((row) => (!mine || row.starter === peer) && (!status || row.status === status)
+    && (row.pattern?.toLowerCase().includes(search) || row.id.toLowerCase().includes(search)));
+  matches.sort((a, b) => {
+    if (!sort) {
+      const active = Number(b.status === "StillCollecting") - Number(a.status === "StillCollecting");
+      if (active) return active;
+    }
+    const left = by(a, now);
+    const right = by(b, now);
+    if (left === right) return Number(a.id > b.id) - Number(a.id < b.id);
+    if (left === null || right === null) return left === null ? 1 : -1;
+    return (left < right ? -1 : 1) * (sort?.descending === false ? 1 : -1);
+  });
+  const index = matches.findIndex((row) => row.id === selected);
+  const pages = Math.max(1, Math.ceil(matches.length / pageSize));
+  const page = index < 0 ? Math.min(history.page, pages) : Math.floor(index / pageSize) + 1;
+  return { rows: matches.slice((page - 1) * pageSize, page * pageSize), page, pages, crawl: matches[index] };
 }

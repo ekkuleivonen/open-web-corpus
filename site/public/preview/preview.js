@@ -491,21 +491,7 @@
       reduced.removeEventListener("change", resize);
     };
   }
-  const tables = ["hosts", "pages", "captures", "documents", "dom", "links", "json", "csv", "crawls"];
-  const patterns = sites.map((s) => s + "/*"),
-    statuses = [
-      "crawling",
-      "indexing",
-      "completed",
-      "completed",
-      "completed",
-      "failed",
-      "completed",
-      "completed",
-      "completed",
-    ];
-  const totalSaved = [3039, 11809, 11273, 10737, 10201, 9665, 9129, 8593, 8057];
-
+  const tables = ["hosts", "pages", "captures", "documents", "dom", "links", "json", "csv"];
   function sample(index) {
     const rows = places.map((_, i) => i);
     const p = (i) => "https://atlas.test/places/" + slug(i);
@@ -526,11 +512,6 @@
       ["raw_href, anchor_text", rows.map((i) => ["/places/" + slug(i), places[i]]), ""],
       ["path, raw", rows.map((i) => ['["name"]', JSON.stringify(places[i])]), `WHERE path = '["name"]'`],
       ["row_index, raw", rows.map((i) => [i, places[i] + ",Finland"]), ""],
-      [
-        "pattern, status, archived",
-        sites.map((s, i) => [patterns[i], statuses[i], num(totalSaved[i])]),
-        "ORDER BY started_at DESC",
-      ],
     ][index];
     return {
       sql: `SELECT ${basic[0]}\nFROM ${tables[index]}\n${basic[2] ? basic[2] + "\n" : ""}LIMIT ${basic[1].length}`,
@@ -646,7 +627,7 @@
   ];
   const geoNames = new Intl.DisplayNames("en", { type: "region" });
   const amounts = [20, 12, 9, 8, 7, 6, 5, 5, 4, 3, 3, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1];
-  const metrics = ["Peers", "CPU", "Memory", "Additional storage"];
+  const metrics = ["Peers", "CPU", "Memory", "Storage offered"];
   const unit = ["", " cores", " GiB", " GiB"];
   const values = (i) => [
     amounts[i],
@@ -681,7 +662,7 @@
     );
     box.innerHTML = `
       <div class="scroll pad" style="height:100%">
-        <div class="large">${sums[0]} peers from 66 fleets reported in the last 6 hours</div>
+        <div class="large">${sums[0]} peers from 66 fleets reported on the board</div>
         <div class="note">Self-reported figures may be incomplete. Reporting doesn’t mean a peer is online.</div>
         <div class="facts">${facts.map(([k, v]) => `<div><span class="quiet">${k}</span><b>${v}</b></div>`).join("")}</div>
         <hr class="rule">
@@ -751,11 +732,12 @@
   }
 
   function crawls() {
+    const totalSaved = [3039, 11809, 11273, 10737, 10201, 9665, 9129, 8593, 8057];
     const rows = sites
       .map((s, i) =>
         button(
           "crawl:" + i,
-          `<span class="mono truncate">${patterns[i]}</span><span><span class="bullet" style="background:${i === 5 ? "#fa6068" : i < 2 ? "var(--blue)" : "var(--green)"}"></span> ${statuses[i]}</span><span class="mono r">${num(totalSaved[i])}</span>`,
+          `<span class="mono truncate">${s}/*</span><span><span class="bullet" style="background:${i === 0 ? "var(--blue)" : "var(--green)"}"></span> ${i === 0 ? "Still collecting" : i === 1 ? "Limit reached" : "Finished"}</span><span class="mono r">${num(totalSaved[i])}</span>`,
           "col" + (i === crawl ? " picked" : ""),
         ),
       )

@@ -94,6 +94,43 @@ impl Client {
         Ok(response)
     }
 
+    pub async fn list_crawls(self) -> Result<Vec<crate::CrawlBookmark>, ClientError> {
+        self.crawl_response(Request::list_crawls(), crate::protocol::RESPONSE_CRAWLS)
+            .await?
+            .crawls
+            .ok_or_else(|| ClientError::Protocol("missing crawl list".into()))
+    }
+
+    pub async fn want_status(self, name: String) -> Result<crate::WantStatus, ClientError> {
+        self.read_want(Request::want_status(name)).await
+    }
+
+    pub async fn watch_crawl(self, name: String) -> Result<crate::WantStatus, ClientError> {
+        self.read_want(Request::watch_crawl(name)).await
+    }
+
+    async fn read_want(self, request: Request) -> Result<crate::WantStatus, ClientError> {
+        self.crawl_response(request, crate::protocol::RESPONSE_WANT_STATUS)
+            .await?
+            .want_status
+            .map(|s| *s)
+            .ok_or_else(|| ClientError::Protocol("missing want status".into()))
+    }
+
+    async fn crawl_response(
+        mut self,
+        request: Request,
+        expected: u32,
+    ) -> Result<Response, ClientError> {
+        write_frame(&mut self.stream, &request).await?;
+        let response = Self::read_response(&mut self.stream).await?;
+        match response.kind {
+            RESPONSE_ERROR => Err(remote_error(response)),
+            kind if kind == expected => Ok(response),
+            _ => Err(ClientError::Protocol("unexpected crawl response".into())),
+        }
+    }
+
     pub async fn status(mut self) -> Result<StatusInfo, ClientError> {
         self.read_status(Request::status()).await
     }
@@ -128,28 +165,10 @@ impl Client {
         match response.kind {
             crate::protocol::RESPONSE_REPORTS => response
                 .reports
-                .ok_or_else(|| ClientError::Protocol("missing contribution reports".into())),
+                .ok_or_else(|| ClientError::Protocol("missing peer reports".into())),
             RESPONSE_ERROR => Err(remote_error(response)),
             other => Err(ClientError::Protocol(format!(
-                "unexpected response kind {other} for contribution reports"
-            ))),
-        }
-    }
-
-    pub async fn parsed(
-        mut self,
-        selection: crate::parsed::Selection,
-        local: bool,
-    ) -> Result<crate::parsed::Plan, ClientError> {
-        write_frame(&mut self.stream, &Request::parsed(selection, local)).await?;
-        let response = Self::read_response(&mut self.stream).await?;
-        match response.kind {
-            crate::protocol::RESPONSE_PARSED => response
-                .parsed
-                .ok_or_else(|| ClientError::Protocol("missing parsed view".into())),
-            RESPONSE_ERROR => Err(remote_error(response)),
-            other => Err(ClientError::Protocol(format!(
-                "unexpected response kind {other} for parsed lookup"
+                "unexpected response kind {other} for peer reports"
             ))),
         }
     }
@@ -292,13 +311,27 @@ impl Client {
     }
 
     pub async fn crawls_until(
+        self,
+        args: Vec<CrawlArgs>,
+        on_capture: impl FnMut(CaptureEvent),
+        on_report: impl FnMut(CrawlReport),
+        cancel: impl Future<Output = io::Result<()>>,
+    ) -> Result<(), ClientError> {
+        self.wants_until(args, on_capture, on_report, |_| {}, |_| {}, cancel)
+            .await
+    }
+
+    pub async fn wants_until(
         mut self,
         args: Vec<CrawlArgs>,
         mut on_capture: impl FnMut(CaptureEvent),
         mut on_report: impl FnMut(CrawlReport),
+        mut on_want: impl FnMut(String),
+        mut on_failure: impl FnMut(&ControlError),
         cancel: impl Future<Output = io::Result<()>>,
     ) -> Result<(), ClientError> {
         let mut waiting = args.len();
+        let mut failed = 0;
         write_frame(&mut self.stream, &Request::crawls(args)).await?;
         let (mut reader, mut writer) = self.stream.split();
         tokio::pin!(cancel);
@@ -316,6 +349,11 @@ impl Client {
                 }
             };
             match response.kind {
+                crate::protocol::RESPONSE_WANT => on_want(
+                    response
+                        .want
+                        .ok_or_else(|| ClientError::Protocol("missing want".into()))?,
+                ),
                 RESPONSE_CAPTURE => {
                     let event = response.capture.ok_or_else(|| {
                         ClientError::Protocol("missing capture payload".to_owned())
@@ -323,6 +361,12 @@ impl Client {
                     on_capture(event);
                 }
                 RESPONSE_CRAWL_DONE => {
+                    if let Some(error) = response.error {
+                        on_failure(&error);
+                        failed += 1;
+                        waiting -= 1;
+                        continue;
+                    }
                     let report = response.crawl_done.ok_or_else(|| {
                         ClientError::Protocol("missing report payload".to_owned())
                     })?;
@@ -336,6 +380,12 @@ impl Client {
                     )));
                 }
             }
+        }
+        if failed > 0 {
+            return Err(ClientError::Remote(ControlError::new(
+                crate::ErrorCode::Internal,
+                format!("failed wants: {failed}"),
+            )));
         }
         Ok(())
     }

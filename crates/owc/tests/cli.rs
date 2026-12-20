@@ -133,64 +133,6 @@ async fn cli_peer_run_status_stop_and_lock_contention() {
 }
 
 #[cfg(target_os = "linux")]
-#[tokio::test]
-async fn stop_cannot_claim_success_while_a_blocked_doctor_still_holds_the_store() {
-    let dir = short_dir();
-    let data = dir.path().to_str().unwrap();
-    create_stopped(data).await;
-    let mut running = Command::new(owc_bin())
-        .args(["--data", data, "peer", "run"])
-        .kill_on_drop(true)
-        .spawn()
-        .unwrap();
-    wait_for_status(&mut running, dir.path()).await;
-    let peer = peer_dir(dir.path());
-    let index = peer.join("index");
-    fs::create_dir_all(&index).unwrap();
-    let pipe = index.join("parsed-v1.sqlite");
-    assert!(
-        Command::new("mkfifo")
-            .arg(&pipe)
-            .status()
-            .await
-            .unwrap()
-            .success()
-    );
-    let doctor = tokio::spawn(owc_control::Client::connect(&peer).await.unwrap().doctor());
-    wait::until("doctor to start its database check", || async {
-        assert!(!doctor.is_finished());
-        fs::read_dir(&index)
-            .unwrap()
-            .any(|entry| {
-                entry
-                    .unwrap()
-                    .file_name()
-                    .as_encoded_bytes()
-                    .starts_with(b".doctor-")
-            })
-            .then_some(())
-    })
-    .await;
-    let result = tokio::time::timeout(
-        Duration::from_secs(15),
-        owc_control::Client::connect(&peer).await.unwrap().stop(),
-    )
-    .await
-    .unwrap();
-    let lock = fs::File::open(peer.join("lock")).unwrap();
-    assert!(lock.try_lock().is_err());
-    let _unblock = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(pipe)
-        .unwrap();
-    assert!(running.wait().await.unwrap().success());
-    lock.try_lock().unwrap();
-    assert!(
-        matches!(result, Err(owc_control::ClientError::Remote(error)) if error.error_code() == owc_control::ErrorCode::StorageFailed)
-    );
-}
-
 fn store_with_failed_fetches(peer_dir: &Path) {
     let mut store = Store::open(peer_dir).unwrap();
     let part = Part::whole_site("example.com");
@@ -263,19 +205,6 @@ async fn doctor_reports_a_recovered_peer_healthy_and_names_each_damaged_file() {
     let mut torn = fs::OpenOptions::new().append(true).open(&open).unwrap();
     std::io::Write::write_all(&mut torn, b"half of a record").unwrap();
     drop(torn);
-    let database = peer.join("index/parsed-v1.sqlite");
-    fs::create_dir_all(database.parent().unwrap()).unwrap();
-    rusqlite::Connection::open(&database)
-        .unwrap()
-        .execute_batch(
-            "CREATE TABLE entries (holder BLOB NOT NULL, source BLOB NOT NULL, level INTEGER NOT NULL, position INTEGER NOT NULL, issued INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY(holder, source, level, position)) WITHOUT ROWID",
-        )
-        .unwrap();
-    fs::write(
-        peer.join("index/visits-v1.sqlite"),
-        b"left by an older build",
-    )
-    .unwrap();
 
     let mut running = Command::new(owc_bin())
         .args(["--data", data, "peer", "run"])
@@ -289,8 +218,12 @@ async fn doctor_reports_a_recovered_peer_healthy_and_names_each_damaged_file() {
         assert_eq!(fs::metadata(&open).unwrap().len(), committed);
     }
 
-    let (healthy, text, json) = doctor(data).await;
-    assert!(healthy, "{text}");
+    let (text, json) = wait::until("the recovered SQL part", || async {
+        let (healthy, text, json) = doctor(data).await;
+        assert!(healthy, "{text}");
+        (json["sql_parts"] == 1).then_some((text, json))
+    })
+    .await;
     assert!(
         text.contains("verified 2 signed captures and their bodies"),
         "{text}"
@@ -302,18 +235,8 @@ async fn doctor_reports_a_recovered_peer_healthy_and_names_each_damaged_file() {
         .doctor()
         .await
         .unwrap();
-    let settled = |mut report: serde_json::Value| {
-        for file in report["sealed"].as_array_mut().unwrap() {
-            file["copies"] = serde_json::Value::Null;
-        }
-        report
-    };
-    assert_eq!(
-        settled(json),
-        settled(serde_json::to_value(&report).unwrap())
-    );
+    assert_eq!(json, serde_json::to_value(&report).unwrap());
     assert_eq!(report.captures, 2);
-    assert!(report.databases >= 1);
     let sealed = report
         .sealed
         .iter()
@@ -326,9 +249,6 @@ async fn doctor_reports_a_recovered_peer_healthy_and_names_each_damaged_file() {
     let crc = bytes.len() - 8;
     bytes[crc] ^= 1;
     fs::write(&warc, &bytes).unwrap();
-    let mut header = fs::read(&database).unwrap();
-    header[..16].copy_from_slice(b"not a database!!");
-    fs::write(&database, &header).unwrap();
 
     let (healthy, text, json) = doctor(data).await;
     assert!(!healthy, "{text}");
@@ -343,10 +263,8 @@ async fn doctor_reports_a_recovered_peer_healthy_and_names_each_damaged_file() {
         })
         .collect();
     assert!(named.contains(&sealed.path.as_str()), "{text}");
-    assert!(named.contains(&database.to_str().unwrap()), "{text}");
     assert!(text.contains("next: keep the data folder"), "{text}");
     assert_eq!(fs::read(&warc).unwrap(), bytes);
-    assert_eq!(fs::read(&database).unwrap(), header);
 
     let stopped = run_cli(&["--data", data, "peer", "stop"]).await;
     assert!(stopped.status.success());
@@ -368,6 +286,16 @@ async fn cli_sql_answers_from_the_running_peers_store() {
         .unwrap();
     wait_for_status(&mut peer, dir.path()).await;
 
+    wait::until("the three test captures to be indexed", || async {
+        let answer = run_cli(&["--data", data_arg, "sql", "SELECT count(*) FROM captures"]).await;
+        (String::from_utf8_lossy(&answer.stdout)
+            .lines()
+            .nth(1)?
+            .trim()
+            == "3")
+            .then_some(())
+    })
+    .await;
     let failed = run_cli(&[
         "--data",
         data_arg,
@@ -798,14 +726,16 @@ impl Computer {
         result["peer"].clone()
     }
 
-    async fn sees(&self, id: &str, roles: usize) -> serde_json::Value {
+    async fn sees(&self, id: &str, cpu: Option<u64>) -> serde_json::Value {
         tokio::time::timeout(
             Duration::from_secs(25),
             wait::until("a direct contribution", || async {
                 let status = self.status().await;
                 let contribution = &status["neighbours"][id];
-                (status["neighbourCount"] == 1 && contribution["roles"].as_array()?.len() == roles)
-                    .then(|| contribution.clone())
+                (status["neighbourCount"] == 1
+                    && contribution.is_object()
+                    && cpu.is_none_or(|n| contribution["cpu_millicores"] == n))
+                .then(|| contribution.clone())
             }),
         )
         .await
@@ -862,64 +792,92 @@ async fn the_network_age_seals_idle_tables_without_an_open_archive() {
 }
 
 #[tokio::test]
-async fn invalid_limits_on_start_withdraw_the_contribution_but_keep_local_sql_available() {
-    let peer = Computer(short_dir());
-    create_stopped(peer.0.path().to_str().unwrap()).await;
-    let dir = peer_dir(peer.0.path());
-    let limits = dir.join("contribution.json");
-    fs::write(&limits, r#"{"roles":["unknown"]}"#).unwrap();
-    peer.run(&["peer", "start"]).await;
-    let status = peer.status().await;
-    assert_eq!(status["contribution"]["roles"], serde_json::json!([]));
-    assert!(status["contribution"]["cpu_millicores"].is_null());
-    assert!(
-        fs::read_to_string(dir.join("run/peer.log"))
+async fn contribution_flags_must_be_positive() {
+    for flag in ["--cpu-millicores", "--memory-bytes", "--disk-bytes"] {
+        let dir = short_dir();
+        let data = dir.path().to_str().unwrap();
+        for [command, option] in [["network", "create"], ["join", "--stdin"]] {
+            let output = run_cli(&[
+                "--data",
+                data,
+                command,
+                option,
+                "--yes",
+                "--no-start",
+                flag,
+                "0",
+            ])
+            .await;
+            let error = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                !output.status.success() && error.contains(flag) && error.contains("1.."),
+                "{output:?}"
+            );
+        }
+        assert!(!peer_dir(dir.path()).exists());
+    }
+}
+
+#[tokio::test]
+async fn broken_contributions_stop_the_peer_and_prevent_restart() {
+    let dir = short_dir();
+    let data = dir.path().to_str().unwrap();
+    create_stopped(data).await;
+    let folder = peer_dir(dir.path());
+    let path = folder.join("contribution.json");
+    for (contents, expected) in [
+        (Some("{"), "invalid contribution"),
+        (Some(r#"{"cpu_millicores":0}"#), "cpu_millicores"),
+        (Some(r#"{"memory_bytes":0}"#), "memory_bytes"),
+        (Some(r#"{"disk_bytes":0}"#), "disk_bytes"),
+        (None, "cannot read"),
+    ] {
+        let mut peer = Command::new(owc_bin())
+            .args(["--data", data, "peer", "run"])
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        wait_for_status(&mut peer, dir.path()).await;
+        if let Some(contents) = contents {
+            fs::write(&path, contents).unwrap();
+        } else {
+            fs::create_dir(&path).unwrap();
+        }
+        let stopped = tokio::time::timeout(Duration::from_secs(10), peer.wait_with_output())
+            .await
             .unwrap()
-            .contains("no roles enabled")
-    );
-    let answer = peer
-        .run(&["sql", "SELECT count(*) AS n FROM captures"])
-        .await;
-    assert_eq!(answer.lines().nth(1).unwrap().trim(), "0");
-    let stats = &peer.status().await["sql"];
-    assert_eq!(stats[0]["outcome"], "success");
-    assert_eq!(stats[0]["workers"], 0);
-    assert_eq!(stats[0]["rows"], 1);
-    assert!(!stats.to_string().contains("captures"));
-    fs::write(limits, r#"{"roles":["compute:sql"]}"#).unwrap();
-    tokio::time::timeout(
-        Duration::from_secs(10),
-        wait::until("the corrected contribution", || async {
-            (peer.status().await["contribution"]["roles"] == serde_json::json!(["compute:sql"]))
-                .then_some(())
-        }),
-    )
-    .await
-    .unwrap();
+            .unwrap();
+        assert!(!socket_path(&folder).exists());
+        let restart = run_cli(&["--data", data, "peer", "start"]).await;
+        for output in [stopped, restart] {
+            let error = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                !output.status.success()
+                    && error.contains("contribution.json")
+                    && error.contains(expected),
+                "{output:?}"
+            );
+        }
+        if contents.is_some() {
+            fs::remove_file(&path).unwrap();
+        } else {
+            fs::remove_dir(&path).unwrap();
+        }
+    }
 }
 
 #[tokio::test]
 async fn invitation_links_distinct_identities_and_exchanges_only_current_contributions() {
     let a = Computer(short_dir());
     let b = Computer(short_dir());
-    a.run(&[
-        "network",
-        "create",
-        "--yes",
-        "--copies",
-        "3",
-        "--max-age-seconds",
-        "60",
-        "--offline-grace-seconds",
-        "1800",
-    ])
-    .await;
+    a.run(&["network", "create", "--yes", "--max-age-seconds", "60"])
+        .await;
     let first = a.status().await;
     let alice = first["peerId"].as_str().unwrap();
     assert_ne!(first["networkId"], alice);
     assert!(first["name"].is_null());
     assert_eq!(first["neighbourCount"], 0);
-    assert_eq!(first["contribution"]["roles"].as_array().unwrap().len(), 5);
     assert!(first["contribution"]["inbound_bytes_per_second"].is_null());
     let ticket = a.run(&["network", "invite"]).await;
     let ticket = ticket.trim();
@@ -969,7 +927,7 @@ async fn invitation_links_distinct_identities_and_exchanges_only_current_contrib
     let bob = second["peerId"].as_str().unwrap();
     assert_eq!(
         first["protection"],
-        serde_json::json!({"copies":3,"max_age_seconds":60,"offline_grace_seconds":1800})
+        serde_json::json!({"max_age_seconds":60})
     );
     assert_eq!(first["protection"], second["protection"]);
     assert_ne!(alice, bob);
@@ -978,18 +936,14 @@ async fn invitation_links_distinct_identities_and_exchanges_only_current_contrib
     let existing = a.command(&["join"]).await;
     assert!(!existing.status.success());
     assert!(String::from_utf8_lossy(&existing.stderr).contains("a peer already exists"));
-    let first = a.sees(bob, 5).await;
+    let first = a.sees(bob, None).await;
     assert_eq!(first["cpu_millicores"], 17);
     assert_eq!(first["memory_bytes"], 1048576);
     assert!(first["disk_bytes"].as_u64().unwrap() <= 2097152);
-    b.sees(alice, 5).await;
+    b.sees(alice, None).await;
     let folder = peer_dir(b.0.path());
-    fs::write(
-        folder.join("contribution.json"),
-        r#"{"roles":["storage:index"],"cpu_millicores":7}"#,
-    )
-    .unwrap();
-    let changed = a.sees(bob, 1).await;
+    fs::write(folder.join("contribution.json"), r#"{"cpu_millicores":7}"#).unwrap();
+    let changed = a.sees(bob, Some(7)).await;
     assert_eq!(changed["cpu_millicores"], 7);
     assert_eq!(changed, b.status().await["contribution"]);
     b.run(&["peer", "stop"]).await;
@@ -1003,7 +957,7 @@ async fn invitation_links_distinct_identities_and_exchanges_only_current_contrib
     .unwrap();
     b.run(&["peer", "start"]).await;
     assert_eq!(b.status().await["peerId"], bob);
-    a.sees(bob, 1).await;
+    a.sees(bob, Some(7)).await;
     assert!(
         !fs::read_to_string(folder.join("run/peer.log"))
             .unwrap()
@@ -1079,7 +1033,7 @@ async fn the_creator_rejoins_after_visitors_and_the_first_invitee_leave() {
         }
         alice.run(&["peer", "stop"]).await;
         bob.run(&["peer", "stop"]).await;
-        dave.sees(&eve_id, 5).await;
+        dave.sees(&eve_id, None).await;
         alice.run(&["peer", "start"]).await;
         wait::until("a surviving contact", || async {
             let neighbours = &alice.status().await["neighbours"];
@@ -1232,7 +1186,7 @@ async fn add_my_vps_invite_alice_remove_offline_and_recover_without_either_compu
     assert_eq!(new["fleetId"], mine);
     assert_ne!(new["peerId"], target);
     assert_ne!(new["peerId"], starter);
-    recovered.sees(hers["peerId"].as_str().unwrap(), 5).await;
+    recovered.sees(hers["peerId"].as_str().unwrap(), None).await;
     tokio::time::timeout(
         Duration::from_secs(25),
         wait::until("removal after recovery", || async {
@@ -1298,6 +1252,6 @@ async fn an_offline_invitation_can_be_reused_and_connect_later_without_repeating
     assert_ne!(second["fleetId"], third["fleetId"]);
     assert_ne!(second["peerId"], third["peerId"]);
     laptop.run(&["peer", "start"]).await;
-    alice.sees(first["peerId"].as_str().unwrap(), 5).await;
+    alice.sees(first["peerId"].as_str().unwrap(), None).await;
     assert_eq!(alice.status().await["peerId"], second["peerId"]);
 }

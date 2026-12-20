@@ -4051,11 +4051,10 @@ checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
 
 [[package]]
 name = "owc"
-version = "0.1.0"
+version = "0.1.14"
 dependencies = [
  "anyhow",
  "bao-tree",
- "base64 0.23.1",
  "blake3",
  "bytes",
  "chrono",
@@ -4070,7 +4069,6 @@ dependencies = [
  "iroh-tickets",
  "iroh-util",
  "isocountry",
- "libtest-mimic",
  "maxminddb",
  "minicbor",
  "owc-control",
@@ -4080,6 +4078,7 @@ dependencies = [
  "owc-logs",
  "owc-parse",
  "owc-query",
+ "owc-ranking",
  "owc-store",
  "prost",
  "rand 0.10.4",
@@ -4099,21 +4098,21 @@ dependencies = [
 
 [[package]]
 name = "owc-address"
-version = "0.1.0"
+version = "0.1.14"
 dependencies = [
  "psl",
 ]
 
 [[package]]
 name = "owc-body"
-version = "0.1.0"
+version = "0.1.14"
 dependencies = [
  "flate2",
 ]
 
 [[package]]
 name = "owc-control"
-version = "0.1.0"
+version = "0.1.14"
 dependencies = [
  "minicbor",
  "serde",
@@ -4124,33 +4123,27 @@ dependencies = [
 
 [[package]]
 name = "owc-crawl"
-version = "0.1.0"
+version = "0.1.14"
 dependencies = [
  "anyhow",
- "blake3",
  "flate2",
  "iroh-base",
- "iroh-tickets",
- "libtest-mimic",
  "minicbor",
  "owc-body",
  "owc-fetcher",
- "owc-keys",
  "owc-logs",
  "owc-parse",
  "owc-store",
- "reqwest",
  "rusqlite",
  "serde",
  "serde_json",
- "tempfile",
  "tokio",
  "url",
 ]
 
 [[package]]
 name = "owc-fetcher"
-version = "0.1.0"
+version = "0.1.14"
 dependencies = [
  "bytes",
  "httpdate",
@@ -4160,6 +4153,7 @@ dependencies = [
  "reqwest",
  "rustls",
  "rustls-platform-verifier",
+ "serde",
  "serde_json",
  "tokio",
  "url",
@@ -4167,7 +4161,7 @@ dependencies = [
 
 [[package]]
 name = "owc-flagger"
-version = "0.1.0"
+version = "0.1.14"
 dependencies = [
  "owc-parse",
  "owc-store",
@@ -4177,7 +4171,7 @@ dependencies = [
 
 [[package]]
 name = "owc-keys"
-version = "0.1.0"
+version = "0.1.14"
 dependencies = [
  "iroh-base",
  "serde",
@@ -4186,7 +4180,7 @@ dependencies = [
 
 [[package]]
 name = "owc-logs"
-version = "0.1.0"
+version = "0.1.14"
 dependencies = [
  "serde_json",
  "tempfile",
@@ -4194,7 +4188,7 @@ dependencies = [
 
 [[package]]
 name = "owc-parse"
-version = "0.1.0"
+version = "0.1.14"
 dependencies = [
  "cap",
  "encoding_rs",
@@ -4212,7 +4206,7 @@ dependencies = [
 
 [[package]]
 name = "owc-query"
-version = "0.1.0"
+version = "0.1.14"
 dependencies = [
  "async-trait",
  "datafusion",
@@ -4239,8 +4233,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "owc-ranking"
+version = "0.1.14"
+dependencies = [
+ "blake3",
+]
+
+[[package]]
 name = "owc-store"
-version = "0.1.0"
+version = "0.1.14"
 dependencies = [
  "arrow-array",
  "arrow-cast",
@@ -4260,7 +4261,9 @@ dependencies = [
  "owc-body",
  "owc-keys",
  "owc-parse",
+ "owc-ranking",
  "parquet",
+ "serde",
  "set-reconciliation",
  "sha2",
  "tempfile",

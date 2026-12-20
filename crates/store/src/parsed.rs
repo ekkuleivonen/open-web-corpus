@@ -963,6 +963,3 @@ impl Index {
         })
     }
 }
-
-#[path = "sealed.rs"]
-pub mod sealed;

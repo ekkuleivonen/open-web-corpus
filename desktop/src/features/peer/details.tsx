@@ -97,14 +97,6 @@ export function Rename({ profile, save }: { profile: Profile; save?: Save }) {
   );
 }
 
-const roles = new Map([
-  ["compute:crawl", "Fetch pages"],
-  ["compute:sql", "Answer queries"],
-  ["compute:parse", "Parse captures"],
-  ["storage:archive", "Store captures"],
-  ["storage:index", "Store indexes"],
-]);
-
 const resources = [
   ["CPU", "cpu_millicores"],
   ["Memory", "memory_bytes"],
@@ -141,10 +133,6 @@ export function Details({ info, save, network }: { info: PeerDetails; save?: Sav
         </div>
         <p className="text-xs text-muted-foreground">
           Contribution is an estimate, not usage or a reservation. For storage it means additional space.
-        </p>
-        <p className="text-xs wrap-anywhere">
-          <span className="mr-2 text-muted-foreground">Roles</span>
-          {info.contribution.roles.map((role) => roles.get(role) ?? role).join(" · ") || "None"}
         </p>
         {info.limits ? (
           <div className="flex flex-wrap items-center justify-between gap-1 text-xs">
@@ -194,16 +182,22 @@ export function Details({ info, save, network }: { info: PeerDetails; save?: Sav
         ))}
         {info.activeCrawls > info.patterns.length && <p>Showing the first {info.patterns.length}.</p>}
       </InspectorSection>
-      <InspectorSection title="Recent logs · newest first">
-        {info.logs == null ? (
-          <p>Could not read logs.</p>
-        ) : !info.logs.length ? (
-          <p>No recent entries.</p>
-        ) : (
-          info.logs.map((line, i) => <Entry key={line + i} line={line} />)
-        )}
-      </InspectorSection>
+      <RecentLogs logs={info.logs} />
     </>
+  );
+}
+
+export function RecentLogs({ logs }: { logs: PeerDetails["logs"] }) {
+  return (
+    <InspectorSection title="Recent logs · newest first">
+      {logs == null ? (
+        <p>Could not read logs.</p>
+      ) : !logs.length ? (
+        <p>No recent entries.</p>
+      ) : (
+        logs.map((line, i) => <Entry key={line + i} line={line} />)
+      )}
+    </InspectorSection>
   );
 }
 

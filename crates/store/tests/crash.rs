@@ -32,6 +32,7 @@ fn keep_recording(dir: &Path) -> ! {
     let mut store = Store::open(dir).expect("the store opens");
     let mut stdout = std::io::stdout().lock();
     let mut capture = 0u64;
+    let mut group = Vec::new();
     loop {
         let mut record = CaptureRecord::new(
             &format!("http://crash.test/{capture}"),
@@ -48,18 +49,22 @@ fn keep_recording(dir: &Path) -> ! {
             _ => Some(text.as_bytes()),
         };
         record.http_status = document.map(|_| 200);
-        let kept = store
-            .record_response(&part(), record, document, document)
-            .expect("recording works");
-        writeln!(stdout, "kept {} {}", kept.sequence, hex(&kept.capture_id)).unwrap();
-        stdout.flush().unwrap();
-        if kept.sequence.is_multiple_of(23) {
-            store.finish_index(&part()).expect("sealing works");
-        }
-        if kept.sequence.is_multiple_of(17) {
-            store.seal().expect("WARC sealing works");
-        }
+        group.push(store.prepare(record, document, document).unwrap());
         capture += 1;
+        if group.len() < 4 {
+            continue;
+        }
+        for kept in store.archive_group(&group).expect("recording works") {
+            writeln!(stdout, "kept {} {}", kept.sequence, hex(&kept.capture_id)).unwrap();
+            stdout.flush().unwrap();
+            if kept.sequence.is_multiple_of(23) {
+                store.finish_index(&part()).expect("sealing works");
+            }
+            if kept.sequence.is_multiple_of(17) {
+                store.seal().expect("WARC sealing works");
+            }
+        }
+        group.clear();
     }
 }
 
@@ -126,6 +131,7 @@ fn kill_at_random_moments(dir: &Path) {
         } else {
             Vec::new()
         };
+        assert_eq!(stored.len() % 4, 0, "kill {kill}: partial group");
         for (sequence, id) in &acknowledged {
             let found = stored.get(*sequence as usize - 1);
             assert_eq!(
@@ -135,7 +141,11 @@ fn kill_at_random_moments(dir: &Path) {
             );
         }
     }
-    let segments = std::fs::read_dir(dir.join("locations")).unwrap().count();
+    let segments = Store::open(dir)
+        .unwrap()
+        .sealed_files("crash.test")
+        .unwrap()
+        .len();
     println!(
         "crash test: {} captures recorded across {KILLS} kills, {segments} segments, none lost",
         acknowledged.len()

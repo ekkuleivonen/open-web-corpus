@@ -97,6 +97,7 @@ class App:
             for host in site.hosts:
                 hosts[host] = (site.name, self._site(site))
         hosts["trap.test"] = ("trap", self._trap)
+        hosts["resume.test"] = ("resume", scenarios.resume)
         hosts["formats.test"] = ("formats", scenarios.formats)
         hosts["feeds.test"] = ("feeds", scenarios.feeds)
         hosts["status.test"] = ("status", scenarios.make_status(self))
@@ -105,6 +106,8 @@ class App:
         hosts["load.rate.test"] = ("rate-load", self.rates.load_host)
         hosts["strict.rate.test"] = ("rate-strict", self.rates.strict_host)
         hosts["other.test"] = ("other", scenarios.other)
+        for i in range(20):
+            hosts[f"site-{i}.test"] = ("other", scenarios.other)
         hosts[REPLAY_SUFFIX[1:]] = ("replay", self.replay.handle)
         return hosts
 

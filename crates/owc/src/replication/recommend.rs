@@ -1,4 +1,4 @@
-use std::{collections::BTreeSet, sync::Arc, time::Duration};
+use std::{collections::BTreeSet, time::Duration};
 
 use futures::future::BoxFuture;
 use iroh::{EndpointAddr, EndpointId};
@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use tokio::time::{Instant, timeout_at};
 
 use super::{
-    Replication, Reply, Request, crawl,
+    Replication, Reply, Request,
     protocol::{HANDSHAKE, MAX_METADATA},
     routes::MAX_ADDRESS,
 };
@@ -40,7 +40,7 @@ impl Suggestion {
         )
     }
 
-    fn remember(self, peers: &mut Neighbours, own: EndpointId, role: &str, sent: Instant) {
+    fn remember(self, peers: &mut Neighbours, own: EndpointId, sent: Instant) {
         let id = self.addr.id;
         let ttl = Duration::from_millis(self.remaining_ms.into());
         if id == own
@@ -54,9 +54,6 @@ impl Suggestion {
         let Some(contribution) = contribution::decode(&self.contribution) else {
             return;
         };
-        if !contribution.roles.iter().any(|s| s == role) {
-            return;
-        }
         let expires = sent + ttl;
         let cache = &mut peers.recommended;
         if cache.get(&id).is_some_and(|c| c.expires >= expires) {
@@ -78,14 +75,30 @@ impl Suggestion {
 }
 
 impl Replication {
-    pub(super) async fn recommend(&self, requester: EndpointId, role: &str) -> Reply {
+    pub(super) async fn holder_address(&self, id: EndpointId) -> Option<EndpointAddr> {
+        let mut search = Search::default();
+        loop {
+            if let Some(found) = self
+                .neighbours
+                .lock()
+                .unwrap()
+                .candidates()
+                .find(|c| c.addr.id == id && !c.addr.is_empty())
+            {
+                return Some(found.addr);
+            }
+            let elapsed = search.next(self)?.await;
+            search.spent += elapsed;
+        }
+    }
+
+    pub(super) async fn recommend(&self, requester: EndpointId) -> Reply {
         let mut selected: Vec<_> = self
             .neighbours
             .lock()
             .unwrap()
-            .candidates(role)
+            .candidates()
             .filter(|c| c.addr.id != requester && c.addr.id != self.endpoint.id())
-            .filter(|c| role != crawl::ROLE || crawl::willing(&c.contribution))
             .sample(&mut rand::rng(), SHORTLIST);
         for candidate in &mut selected {
             if candidate.addr.addrs.is_empty() {
@@ -107,32 +120,13 @@ pub(super) struct Search {
     started: Option<Instant>,
     spent: Duration,
     tried: BTreeSet<EndpointId>,
-    query: Option<BoxFuture<'static, Duration>>,
 }
 
 impl Search {
-    pub(super) async fn step(
+    fn next<'a>(
         &mut self,
-        service: &Arc<Replication>,
-        role: &'static str,
-        needed: bool,
-    ) -> bool {
-        if needed && self.query.is_none() {
-            self.query = self.next(service, role);
-        }
-        let Some(query) = &mut self.query else {
-            return false;
-        };
-        self.spent += query.await;
-        self.query = None;
-        true
-    }
-
-    fn next(
-        &mut self,
-        service: &Arc<Replication>,
-        role: &'static str,
-    ) -> Option<BoxFuture<'static, Duration>> {
+        service: impl std::ops::Deref<Target = Replication> + Send + 'a,
+    ) -> Option<BoxFuture<'a, Duration>> {
         if self.started.is_some_and(|at| at.elapsed() >= LIFETIME) {
             *self = Self::default();
         }
@@ -157,20 +151,19 @@ impl Search {
         };
         self.started.get_or_insert_with(Instant::now);
         self.tried.insert(addr.id);
-        let service = service.clone();
         Some(Box::pin(async move {
             let _dial = dial;
             let sent = Instant::now();
             let deadline = sent + wait;
             let mut remaining = MAX_REPLY;
-            let request = Request::RecommendV1(role.into());
+            let request = Request::Recommend;
             if let Ok(Ok(Reply::Recommendations(list))) =
                 timeout_at(deadline, service.ask_bounded(addr, request, &mut remaining)).await
                 && list.len() <= SHORTLIST
             {
                 let mut peers = service.neighbours.lock().unwrap();
                 for hint in list {
-                    hint.remember(&mut peers, own, role, sent);
+                    hint.remember(&mut peers, own, sent);
                 }
             }
             sent.elapsed()
@@ -192,41 +185,42 @@ mod tests {
         let mut source = Neighbours::default();
         let mut next = Neighbours::default();
         let mut last = Neighbours::default();
-        let role = "compute:sql";
         let contribution = Contribution {
-            roles: vec![role.into()],
+            cpu_millicores: Some(1),
             ..Default::default()
         };
         let start = Instant::now();
         source.set_contribution(id, contribution.clone());
         let hint = |peers: &mut Neighbours| {
-            Suggestion::from(peers.candidates(role).next().unwrap(), Instant::now()).unwrap()
+            Suggestion::from(peers.candidates().next().unwrap(), Instant::now()).unwrap()
         };
         advance(Duration::from_secs(179)).await;
         let sent = Instant::now();
         advance(Duration::from_millis(100)).await;
-        hint(&mut source).remember(&mut next, own, role, sent);
+        hint(&mut source).remember(&mut next, own, sent);
         assert_eq!(
             next.recommended[&id].expires,
             start + Duration::from_millis(179900)
         );
         for _ in 0..3 {
             advance(Duration::from_millis(200)).await;
-            hint(&mut next).remember(&mut last, own, role, Instant::now());
+            hint(&mut next).remember(&mut last, own, Instant::now());
             assert_eq!(last.recommended[&id].expires, next.recommended[&id].expires);
             assert!(last.contributions().is_empty());
-            assert!(last.candidates("compute:crawl").next().is_none());
         }
         last.set_contribution(id, Contribution::default());
-        hint(&mut next).remember(&mut last, own, role, Instant::now());
-        assert!(last.candidates(role).next().is_none());
-        advance(Duration::from_millis(200)).await;
-        assert!(next.candidates(role).next().is_none());
+        hint(&mut next).remember(&mut last, own, Instant::now());
         assert_eq!(
-            source.candidates(role).next().unwrap().contribution,
+            last.candidates().next().unwrap().contribution,
+            Contribution::default()
+        );
+        advance(Duration::from_millis(200)).await;
+        assert!(next.candidates().next().is_none());
+        assert_eq!(
+            source.candidates().next().unwrap().contribution,
             contribution
         );
         advance(Duration::from_millis(100)).await;
-        assert!(source.candidates(role).next().is_none());
+        assert!(source.candidates().next().is_none());
     }
 }

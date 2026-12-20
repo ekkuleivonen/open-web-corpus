@@ -388,11 +388,11 @@ exec sh -c "$3""#,
     );
     let edit = Operation::Edit {
         cpu_millicores: Limit::Keep,
-        memory_bytes: Limit::At(0),
+        memory_bytes: Limit::At(1),
         disk_bytes: Limit::Keep,
     };
     assert!(
-        matches!(manage(edit).await,Reply::Details(d) if d.contribution.memory_bytes == Some(0))
+        matches!(manage(edit).await,Reply::Details(d) if d.contribution.memory_bytes == Some(1))
     );
     timeout(Duration::from_secs(5), async {
         while client()
@@ -403,14 +403,14 @@ exec sh -c "$3""#,
             .neighbours
             .get(&id)
             .and_then(|info| info.as_ref()?.memory_bytes)
-            != Some(0)
+            != Some(1)
         {
             tokio::task::yield_now().await;
         }
     })
     .await
     .unwrap();
-    assert_eq!(other().await.contribution.memory_bytes, Some(0));
+    assert_eq!(other().await.contribution.memory_bytes, Some(1));
     let command = || {
         let mut command = linux.command();
         command.env("RELEASE", &cli);
@@ -423,7 +423,7 @@ exec sh -c "$3""#,
         .unwrap();
     let reconnected = reachable().await;
     assert_eq!(reconnected.profile, profile);
-    assert_eq!(reconnected.limits.unwrap().memory_bytes, Some(0));
+    assert_eq!(reconnected.limits.unwrap().memory_bytes, Some(1));
     assert_eq!(other().await.peer_id, id);
     assert_eq!(
         client().await.status().await.unwrap().peer_id,

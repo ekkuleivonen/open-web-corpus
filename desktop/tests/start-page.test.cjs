@@ -139,19 +139,19 @@ test("restoring the measured contribution clears custom limits without capping r
   const MiB = 2 ** 20;
   const recommended = { cpu_millicores: 375, memory_bytes: 750 * MiB + 600, disk_bytes: 4095 * MiB + 33 };
   const draft = new FormData();
-  draft.set("cpu_millicores", "0");
+  draft.set("cpu_millicores", "25");
   draft.set("memory_bytes", "512");
   draft.set("disk_bytes", "4095");
   const limits = editedLimits(draft, recommended);
-  assert.deepEqual(limits, { cpu_millicores: 0, memory_bytes: 512 * MiB });
+  assert.deepEqual(limits, { cpu_millicores: 25, memory_bytes: 512 * MiB });
   const render = (limits) => renderToStaticMarkup(React.createElement(ContributionReview, { name: "Nordic news", recommended, limits }));
-  assert.match(render(limits), /Your contribution to Nordic news.*0 millicores.*512 MiB/);
+  assert.match(render(limits), /Your contribution to Nordic news.*25 millicores.*512 MiB/);
   draft.set("cpu_millicores", "375");
   draft.set("memory_bytes", "750");
   const restored = editedLimits(draft, recommended);
   assert.deepEqual(restored, {});
   assert.match(render(restored), /Your recommended contribution to Nordic news.*375 millicores.*750 MiB/);
-  assert.deepEqual(limits, { cpu_millicores: 0, memory_bytes: 512 * MiB });
+  assert.deepEqual(limits, { cpu_millicores: 25, memory_bytes: 512 * MiB });
 });
 
 test("finish distinguishes a new fleet from a private invitation and connectivity from setup", () => {

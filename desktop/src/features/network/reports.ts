@@ -1,11 +1,11 @@
-import type { Amounts, ContributionReport as Report } from "@/lib/control";
+import type { Amounts, PeerReport as Report } from "@/lib/control";
 import { amount, formatNumber } from "@/lib/text";
 import world from "./world.json";
 
 export const resources = ["cpu_millicores", "memory_bytes", "disk_bytes"] as const;
 export type Resource = keyof Amounts;
-export type Metric = Resource | "peers" | "fetching";
-export const names = { peers: "Peers", fetching: "Fetching enabled", cpu_millicores: "CPU", memory_bytes: "Memory", disk_bytes: "Additional storage" };
+export type Metric = Resource | "peers";
+export const names = { peers: "Peers", cpu_millicores: "CPU", memory_bytes: "Memory", disk_bytes: "Storage offered" };
 export const countries: Record<string, string[]> = world;
 const regions = new Intl.DisplayNames("en-GB", { type: "region" });
 export const unknown = "Unknown";
@@ -31,7 +31,6 @@ const sum = (values: number[]) => values.reduce((a, b) => a + b, 0);
 export function readings(reports: Report[], metric: Metric) {
   const values = reports.flatMap(({ contribution }) => {
     if (metric === "peers") return 1;
-    if (metric === "fetching") return Number(contribution.roles.includes("compute:crawl"));
     return contribution[metric] ?? [];
   });
   return { total: values.length ? sum(values) : null, values };
@@ -39,7 +38,7 @@ export function readings(reports: Report[], metric: Metric) {
 
 export function display(metric: Metric, value: number | null) {
   if (value === null) return unknown;
-  return metric === "peers" || metric === "fetching" ? formatNumber(value) : amount(metric, value);
+  return metric === "peers" ? formatNumber(value) : amount(metric, value);
 }
 
 export function median(values: number[]) {

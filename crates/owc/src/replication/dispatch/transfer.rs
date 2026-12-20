@@ -1,0 +1,178 @@
+use super::{Crawl, Replication, Reply, store};
+use crate::replication::protocol::{HANDSHAKE, MAX_METADATA, TRANSFER, blocking, send};
+use anyhow::{Result, bail, ensure};
+use iroh::{
+    EndpointId,
+    endpoint::{RecvStream, SendStream},
+};
+use serde::{Deserialize, Serialize};
+use std::{io::ErrorKind, path::Path};
+use tokio::{
+    fs::File,
+    io::{AsyncReadExt, AsyncWriteExt, copy},
+    time::timeout,
+};
+
+pub(in crate::replication) const SNAPSHOT: u8 = 2;
+
+#[derive(Serialize, Deserialize)]
+enum Transfer {
+    Copy(String),
+    Read(String, String),
+}
+
+async fn header(tx: &mut SendStream, version: &[u8], request: Transfer) -> Result<()> {
+    let bytes = serde_json::to_vec(&request)?;
+    ensure!(bytes.len() <= MAX_METADATA);
+    tx.write_all(&[SNAPSHOT]).await?;
+    tx.write_all(version).await?;
+    tx.write_u32_le(bytes.len() as u32).await?;
+    tx.write_all(&bytes).await?;
+    Ok(())
+}
+
+async fn send_file(tx: &mut SendStream, file: File) -> Result<()> {
+    let size = file.metadata().await?.len();
+    ensure!((1..=store::MAX_SNAPSHOT).contains(&size));
+    tx.write_u64_le(size).await?;
+    ensure!(copy(&mut file.take(size), tx).await? == size);
+    tx.finish()?;
+    Ok(())
+}
+
+impl Replication {
+    async fn receive_file(&self, rx: &mut RecvStream, size: u64) -> Result<(Crawl, store::Staged)> {
+        let staged = self.stage_dispatch(size).await?;
+        let mut file = File::from_std(staged.file.reopen()?);
+        ensure!(copy(&mut (&mut *rx).take(size), &mut file).await? == size);
+        ensure!(rx.read_to_end(0).await?.is_empty());
+        file.flush().await?;
+        file.sync_all().await?;
+        let network = self.fleets.own.binding.network_id;
+        blocking(move || {
+            let state = store::decode(staged.file.reopen()?, network)?;
+            Ok((state, staged))
+        })
+        .await?
+    }
+
+    pub(in crate::replication) async fn serve_snapshot(
+        &self,
+        peer: EndpointId,
+        rx: &mut RecvStream,
+        tx: &mut SendStream,
+    ) -> Result<()> {
+        let request = timeout(HANDSHAKE, async {
+            let version = self.requests.version();
+            let mut prefix = vec![0; version.len()];
+            rx.read_exact(&mut prefix).await?;
+            ensure!(prefix == version, "peer on another version");
+            let length = rx.read_u32_le().await? as usize;
+            ensure!(length <= MAX_METADATA);
+            let mut bytes = vec![0; length];
+            rx.read_exact(&mut bytes).await?;
+            anyhow::Ok(serde_json::from_slice::<Transfer>(&bytes)?)
+        })
+        .await??;
+        self.settings.read()?;
+        match request {
+            Transfer::Copy(site) => {
+                self.keep.dispatch_copy(&site, self.endpoint.id(), peer)?;
+                let size = timeout(HANDSHAKE, rx.read_u64_le()).await??;
+                let (state, staged) = timeout(TRANSFER, self.receive_file(rx, size)).await??;
+                ensure!(state.want.site()? == site);
+                #[cfg(test)]
+                {
+                    self.reached_gate.notify_one();
+                    drop(self.reply_gate.lock().await);
+                }
+                let reply = self.accept_dispatch(peer, state, staged).await?;
+                send(tx, &reply).await?;
+            }
+            Transfer::Read(site, name) => {
+                ensure!(
+                    self.keep
+                        .dispatch_holders(&site)
+                        .contains(&self.endpoint.id())
+                );
+                ensure!(timeout(HANDSHAKE, rx.read_to_end(0)).await??.is_empty());
+                match File::open(store::path(&self.dir, &site, &name)).await {
+                    Ok(file) => timeout(TRANSFER, send_file(tx, file)).await??,
+                    Err(e) if e.kind() == ErrorKind::NotFound => {
+                        tx.write_u64_le(0).await?;
+                        tx.finish()?;
+                    }
+                    Err(e) => return Err(e.into()),
+                }
+            }
+        }
+        timeout(TRANSFER, tx.stopped()).await??;
+        Ok(())
+    }
+
+    pub(in crate::replication) async fn pass_dispatch(
+        &self,
+        site: &str,
+        path: &Path,
+        ranks: &[EndpointId],
+    ) -> Result<()> {
+        for &id in ranks {
+            let opened = timeout(HANDSHAKE, self.frontier_stream(self.address(id).await)).await;
+            let Ok(Ok((_conn, mut tx, mut rx))) = opened else {
+                continue;
+            };
+            let transfer = async {
+                header(
+                    &mut tx,
+                    self.requests.version(),
+                    Transfer::Copy(site.into()),
+                )
+                .await?;
+                let file = File::open(path).await?;
+                #[cfg(test)]
+                {
+                    let size = file.metadata().await?.len();
+                    self.traffic.lock().unwrap().push((id, size as usize));
+                }
+                send_file(&mut tx, file).await?;
+                anyhow::Ok(serde_json::from_slice::<Reply>(
+                    &timeout(HANDSHAKE * 2, rx.read_to_end(MAX_METADATA)).await??,
+                )?)
+            };
+            match timeout(TRANSFER, transfer).await {
+                Ok(Ok(Reply::Saved)) => return Ok(()),
+                Ok(Ok(Reply::Stale)) => bail!("dispatcher has a different checkpoint"),
+                _ => (),
+            }
+        }
+        bail!("no downstream dispatcher confirmed saving the checkpoint")
+    }
+
+    pub(super) async fn read_snapshot(
+        &self,
+        id: EndpointId,
+        site: &str,
+        name: &str,
+    ) -> Result<Option<(Crawl, store::Staged)>> {
+        timeout(TRANSFER, async {
+            let (_conn, mut tx, mut rx) =
+                timeout(HANDSHAKE, self.frontier_stream(self.address(id).await)).await??;
+            header(
+                &mut tx,
+                self.requests.version(),
+                Transfer::Read(site.into(), name.into()),
+            )
+            .await?;
+            tx.finish()?;
+            let size = timeout(HANDSHAKE, rx.read_u64_le()).await??;
+            if size == 0 {
+                ensure!(rx.read_to_end(0).await?.is_empty());
+                return Ok(None);
+            }
+            let (state, staged) = self.receive_file(&mut rx, size).await?;
+            ensure!(state.validate()? == site && state.want.name == name);
+            Ok(Some((state, staged)))
+        })
+        .await?
+    }
+}
