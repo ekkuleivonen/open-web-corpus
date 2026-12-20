@@ -77,8 +77,7 @@ impl Replication {
         self.settings.read()?;
         match request {
             Transfer::Copy(site) => {
-                let ranks = self.keep.dispatch_holders(&site);
-                ensure!(ranks.contains(&self.endpoint.id()) && self.keep.on_board(peer));
+                self.keep.dispatch_copy(&site, self.endpoint.id(), peer)?;
                 let size = timeout(HANDSHAKE, rx.read_u64_le()).await??;
                 let (state, staged) = timeout(TRANSFER, self.receive_file(rx, size)).await??;
                 ensure!(state.want.site()? == site);

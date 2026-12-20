@@ -350,7 +350,9 @@ async fn displaced_dispatcher_hands_the_live_frontier_to_the_new_first() -> Resu
     for p in &world.peers {
         p.service.keep.refresh(board.clone());
     }
-    assert_eq!(world.keep().dispatch_holders(site)[0], old.id());
+    let previous = world.keep().dispatch_holders(site);
+    assert_eq!(previous[0], old.id());
+    assert!(previous.iter().all(|id| !ranks.contains(id)));
     let request = CrawlRequest {
         name: Some("first".into()),
         pattern: Pattern::parse(&world.server.pattern("big.test/*"))?,
@@ -364,7 +366,9 @@ async fn displaced_dispatcher_hands_the_live_frontier_to_the_new_first() -> Resu
         tokio::select! {r=&mut run=>panic!("early end {r:?}"),r=wait(old,site,1,false)=>r?}
         let before = old.service.local_dispatch(site, "first").await?.unwrap();
         for p in &world.peers {
+            assert_eq!(p.service.keep.dispatch_holders(site), previous);
             p.service.keep.refresh(world.board.clone());
+            assert_eq!(p.service.keep.dispatch_holders(site), ranks);
         }
         tokio::select! {r=&mut run=>panic!("failed handback {r:?}"),r=wait(first,site,1,false)=>r?}
         let handed = first.service.local_dispatch(site, "first").await?.unwrap();

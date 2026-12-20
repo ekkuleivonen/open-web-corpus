@@ -126,19 +126,22 @@ impl Replication {
     ) -> Result<Reply> {
         let site = state.validate()?;
         let name = &state.want.name;
-        let ranks = self.keep.dispatch_holders(&site);
-        ensure!(ranks.contains(&self.endpoint.id()) && state.revision > 0);
-        ensure!(ranks.contains(&peer) || (state.revision > 1 && self.keep.on_board(peer)));
         let lock = self.dispatch_lock(&site, name).await;
-        if let Some(old) = self.local_dispatch(&site, name).await? {
+        let old = self.local_dispatch(&site, name).await?;
+        let ranks = self.keep.dispatch_copy(&site, self.endpoint.id(), peer)?;
+        let former = (!ranks.contains(&peer)).then_some(peer);
+        ensure!(state.revision > 0 && (former.is_none() || state.revision > 1));
+        if let Some(old) = old {
             if old == state {
+                ensure!(former.is_none());
                 return Ok(Reply::Saved);
             }
             if old.want != state.want || old.end.is_some() || old.revision >= state.revision {
                 return Ok(Reply::Stale);
             }
         }
-        self.publish_dispatch(&state, lock, &ranks, staged).await?;
+        self.publish_dispatch(&state, lock, &ranks, former, staged)
+            .await?;
         self.dispatch
             .dirty
             .lock()
@@ -298,6 +301,14 @@ impl Replication {
                 && old.want == state.want
                 && old.end.is_none()));
             state = self.store_dispatch(state, guard, &ranks, &[]).await?;
+        } else {
+            self.keep.dispatch_view().borrow().hand_over(
+                site,
+                store::key(site, name),
+                &ranks,
+                None,
+                || Ok(()),
+            )?;
         }
         Ok(state.end.is_none().then_some(state))
     }

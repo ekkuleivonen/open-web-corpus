@@ -47,7 +47,7 @@ impl Store {
     }
 }
 
-fn key(site: &str, name: &str) -> Hash {
+pub(super) fn key(site: &str, name: &str) -> Hash {
     Hash::new(serde_json::to_vec(&(site, name)).unwrap())
 }
 
@@ -172,7 +172,8 @@ impl Replication {
             self.pass_dispatch(&site, staged.file.path(), downstream)
                 .await?;
         }
-        self.publish_dispatch(&state, guard, ranks, staged).await?;
+        self.publish_dispatch(&state, guard, ranks, None, staged)
+            .await?;
         Ok(state)
     }
 
@@ -181,6 +182,7 @@ impl Replication {
         state: &Crawl,
         guard: OwnedMutexGuard<()>,
         ranks: &[iroh::EndpointId],
+        former: Option<iroh::EndpointId>,
         staged: Staged,
     ) -> Result<()> {
         let site = state.want.site()?;
@@ -190,10 +192,10 @@ impl Replication {
             space,
             size,
         } = staged;
-        ensure!(
-            self.keep.dispatch_holders(&site) == ranks,
-            "dispatcher ranking changed"
-        );
+        let view = self.keep.dispatch_view();
+        let ranks = ranks.to_vec();
+        let crawl = key(&site, &state.want.name);
+        let target = site.clone();
         let used = self.used.clone();
         blocking(move || {
             let _guard = guard;
@@ -202,7 +204,11 @@ impl Replication {
             } else {
                 0
             };
-            staged.persist(&file)?;
+            view.borrow()
+                .hand_over(&target, crawl, &ranks, former, || {
+                    staged.persist(&file)?;
+                    Ok(())
+                })?;
             space.commit(size);
             used.fetch_sub(old, Ordering::Relaxed);
             File::open(file.parent().unwrap())?.sync_all()?;

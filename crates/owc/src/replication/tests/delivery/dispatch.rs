@@ -320,3 +320,61 @@ async fn recovered_second_dispatcher_gets_the_very_next_checkpoint() -> Result<(
     assert_eq!(here(&c).await?.unwrap().checkpoint.matched, 0);
     Ok(())
 }
+
+async fn reject_overwrite(sender: &Peer, first: &Peer, live: Crawl) -> Result<()> {
+    let read = sender.service.dispatch_status(SITE, NAME).await?.unwrap();
+    assert_eq!(read, live);
+    let mut copy = serde_json::to_value(read)?;
+    copy["revision"] = (copy["revision"].as_u64().unwrap() + 100).into();
+    copy["end"] = serde_json::to_value(end())?;
+    let file = sender.dir.path().join("copy.json");
+    fs::write(&file, serde_json::to_vec(&copy)?)?;
+    let result = sender
+        .service
+        .pass_dispatch(SITE, &file, &[first.id()])
+        .await;
+    assert_eq!(here(first).await?, Some(live));
+    assert!(result.is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_board_peer_that_never_ranked_cannot_overwrite_a_live_crawl() -> Result<()> {
+    let (net, lookup, [a, b, c]) = ranked().await?;
+    let sender = Peer::new(&net, &lookup).await;
+    let mut board = offers(&[a.id(), b.id(), c.id(), sender.id()]);
+    board[3].cpu_millicores = 0;
+    for peer in [&a, &b, &c, &sender] {
+        peer.service.keep.refresh(board.clone());
+    }
+    assert_eq!(
+        a.service.keep.dispatch_holders(SITE),
+        [a.id(), b.id(), c.id()]
+    );
+    let live = a.service.save_dispatch(&Crawl::new(want())).await?;
+    reject_overwrite(&sender, &a, live).await
+}
+
+#[tokio::test]
+async fn a_displaced_dispatcher_can_hand_back_only_once() -> Result<()> {
+    let (net, lookup, [a, b, c]) = ranked().await?;
+    let old = Peer::new(&net, &lookup).await;
+    let mut board = offers(&[a.id(), b.id(), c.id(), old.id()]);
+    for peer in [&a, &b, &c, &old] {
+        peer.service.keep.refresh(offers(&[old.id()]));
+    }
+    let mut live = old.service.save_dispatch(&Crawl::new(want())).await?;
+    live.checkpoint = progress();
+    board[3].cpu_millicores = 0;
+    for peer in [&a, &b, &c, &old] {
+        peer.service.keep.refresh(board.clone());
+    }
+    let ranks = old.service.keep.dispatch_holders(SITE);
+    let mut handed = old.service.commit_dispatch(&live, &ranks, &ranks).await?;
+    assert_eq!(here(&a).await?, Some(handed.clone()));
+    reject_overwrite(&old, &a, handed.clone()).await?;
+    handed.checkpoint.clock += 1;
+    let advanced = a.service.save_dispatch(&handed).await?;
+    reject_overwrite(&old, &a, advanced.clone()).await?;
+    reject_overwrite(&old, &b, advanced).await
+}
