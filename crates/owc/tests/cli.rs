@@ -871,8 +871,16 @@ async fn broken_contributions_stop_the_peer_and_prevent_restart() {
 async fn invitation_links_distinct_identities_and_exchanges_only_current_contributions() {
     let a = Computer(short_dir());
     let b = Computer(short_dir());
-    a.run(&["network", "create", "--yes", "--max-age-seconds", "60"])
-        .await;
+    a.run(&[
+        "network",
+        "create",
+        "--yes",
+        "--max-age-seconds",
+        "60",
+        "--segment-archive-bytes",
+        "65536",
+    ])
+    .await;
     let first = a.status().await;
     let alice = first["peerId"].as_str().unwrap();
     assert_ne!(first["networkId"], alice);
@@ -927,7 +935,7 @@ async fn invitation_links_distinct_identities_and_exchanges_only_current_contrib
     let bob = second["peerId"].as_str().unwrap();
     assert_eq!(
         first["protection"],
-        serde_json::json!({"max_age_seconds":60})
+        serde_json::json!({"max_age_seconds":60, "segment_archive_bytes":65536})
     );
     assert_eq!(first["protection"], second["protection"]);
     assert_ne!(alice, bob);

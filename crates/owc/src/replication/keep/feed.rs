@@ -277,10 +277,10 @@ impl Replication {
                             .received
                             .fetch_add(bytes.len() as u64, Ordering::Relaxed);
                         let result = self
-                            .receive_chunk(
+                            .receive_block(
                                 id,
                                 &site,
-                                Chunk {
+                                FeedBlock {
                                     file,
                                     offset,
                                     sealed,
@@ -586,7 +586,7 @@ struct Transfer {
     generation: Option<u32>,
 }
 
-struct Chunk {
+struct FeedBlock {
     file: ArchiveChunk,
     offset: u64,
     sealed: bool,
@@ -737,20 +737,20 @@ impl Replication {
         .await?
     }
 
-    async fn receive_chunk(
+    async fn receive_block(
         &self,
         id: EndpointId,
         site: &str,
-        chunk: Chunk,
+        block: FeedBlock,
         partial: &mut BTreeMap<String, Partial>,
     ) -> Result<Reply> {
         ensure!(self.receives_from(id, site));
-        let Chunk {
+        let FeedBlock {
             file,
             offset,
             sealed,
             mut bytes,
-        } = chunk;
+        } = block;
         let end = offset + bytes.len() as u64;
         if offset != 0
             && !partial.contains_key(site)

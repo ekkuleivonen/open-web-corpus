@@ -51,8 +51,8 @@ fn writer_with_policy(
 async fn ready(peer: &Replication, count: u64) -> Result<()> {
     timeout(Duration::from_secs(10), async {
         loop {
-            if owc_store::snapshot(&peer.dir).is_ok_and(|parts| {
-                parts
+            if owc_store::snapshot(&peer.dir).is_ok_and(|segments| {
+                segments
                     .iter()
                     .flat_map(|p| &p.archives)
                     .map(|a| a.count())
@@ -1096,7 +1096,7 @@ async fn status_uses_dispatch_end_and_counts_each_capture_once() -> Result<()> {
     );
     assert!(
         answer.contains(
-            "crawl on 2 of 2 holders, latest end note on 2 of 2; captures on 1 of 2 holders"
+            "crawl on 2 of 2 dispatchers, latest end note on 2 of 2; captures on 1 of 2 archivers"
         ),
         "{answer}"
     );
@@ -1117,13 +1117,13 @@ async fn status_uses_dispatch_end_and_counts_each_capture_once() -> Result<()> {
         answer.contains("partial: limit reached, at least 2 captures"),
         "{answer}"
     );
-    assert!(answer.contains("1 of 2 holders answered"), "{answer}");
+    assert!(answer.contains("1 of 2 dispatchers answered"), "{answer}");
     let empty = a.service.crawl_status("example.com/empty").await?.text;
     assert!(empty.contains("at least 0 captures"), "{empty}");
     a.service.keep.refresh(offers(&[b.id()]));
     assert_eq!(
         a.service.crawl_status(key).await?.text,
-        "crawl example.com/news: progress unknown; 0 of 1 holders answered about the crawl"
+        "crawl example.com/news: progress unknown; 0 of 1 dispatchers answered about the crawl"
     );
     Ok(())
 }
@@ -1725,7 +1725,7 @@ async fn status_reads_the_second_holder_before_the_lagging_local_copy() -> Resul
         "{answer}"
     );
     assert!(
-        answer.contains("2 of 3 holders answered about captures"),
+        answer.contains("2 of 3 archivers answered about captures"),
         "{answer}"
     );
     Ok(())

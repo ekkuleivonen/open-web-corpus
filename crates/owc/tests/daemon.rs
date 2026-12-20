@@ -210,7 +210,7 @@ async fn client_disconnect_leaves_crawl_running_to_completion() {
         first
             .crawl
             .unwrap()
-            .contains("1 of 1 holders; only on this computer")
+            .contains("1 of 1 dispatchers; only on this computer")
     );
     drop(raw);
 

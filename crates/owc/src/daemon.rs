@@ -390,7 +390,7 @@ async fn run_crawl_worker(
                 owc_crawl::Update::Saved {
                     name,
                     copies,
-                    holders,
+                    holders: dispatchers,
                     local,
                     ..
                 } => {
@@ -400,7 +400,7 @@ async fn run_crawl_worker(
                         ""
                     };
                     Response::crawl(format!(
-                        "crawl {name}: saved on {copies} of {holders} holders{warning}"
+                        "crawl {name}: saved on {copies} of {dispatchers} dispatchers{warning}"
                     ))
                 }
             };

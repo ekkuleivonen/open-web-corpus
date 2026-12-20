@@ -146,18 +146,18 @@ async fn a_version_change_preserves_holders_for_crawls_links_and_queries() -> Re
         request.from = Some(server.url("status.test/redirect/other-site"));
         request.limit = 2;
         assert_eq!(d.service.register(&request, tx).await?.captured, 2);
-        let part = Segment::from_key(site);
-        let pages = second.with_store(|s| s.captures(&part))?;
+        let segment = Segment::from_key(site);
+        let pages = second.with_store(|s| s.captures(&segment))?;
         assert_eq!(pages.len(), 2);
         assert!(pages.iter().all(|p| *p.record.peer != *a.id().as_bytes()));
-        ends::wait_for(&third, |s| s.captures(&part).is_ok_and(|p| p.len() == 2)).await?;
+        ends::wait_for(&third, |s| s.captures(&segment).is_ok_and(|p| p.len() == 2)).await?;
         assert!(!first.with_store(|s| s.has_site(site)));
         a.service
             .requests
             .other_version
             .store(false, Ordering::Relaxed);
         b.service.keep.reconnected();
-        ends::wait_for(&first, |s| s.captures(&part).is_ok_and(|p| p.len() == 2)).await?;
+        ends::wait_for(&first, |s| s.captures(&segment).is_ok_and(|p| p.len() == 2)).await?;
         assert_eq!(d.service.keep.archivers(site), ranks);
         assert_eq!(
             outside.with_store(|s| s.has_site(site)),

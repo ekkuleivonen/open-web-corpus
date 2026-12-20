@@ -233,7 +233,7 @@ impl Replication {
         let indexes = self.keep.indexers(site);
         let (state, looked_up, saved, ended) = self.dispatch_coverage(site, name).await?;
         let dispatchers = self.keep.dispatchers(site).len();
-        let lookup = format!("{looked_up} of {dispatchers} holders answered about the crawl");
+        let lookup = format!("{looked_up} of {dispatchers} dispatchers answered about the crawl");
         let mut result = CrawlStatus {
             site: site.into(),
             name: name.into(),
@@ -353,7 +353,7 @@ impl Replication {
             String::new()
         };
         let coverage = format!(
-            "{lookup}; {answered} of {asked} holders answered about captures; {indexed} of {expected} indexers answered{segments}{scope}"
+            "{lookup}; {answered} of {asked} archivers answered about captures; {indexed} of {expected} indexers answered{segments}{scope}"
         );
         result.archive_answered = answered as u64;
         result.index_answered = indexed as u64;
@@ -393,8 +393,8 @@ impl Replication {
         result.archive_copies = copies as u64;
         result.text = format!(
             "crawl {key}: {source}{}, {minimum}{} {unit}, {excess}, {behind} awaiting indexing in these files; \
-             crawl on {saved} of {dispatchers} holders, latest end note on {ended} of {dispatchers}; \
-             captures on {copies} of {asked} holders; {coverage}; files read: {}",
+             crawl on {saved} of {dispatchers} dispatchers, latest end note on {ended} of {dispatchers}; \
+             captures on {copies} of {asked} archivers; {coverage}; files read: {}",
             result.state,
             captures.len(),
             files.join("; ")

@@ -266,8 +266,8 @@ async fn a_ranked_fetcher_archives_a_real_page_and_only_indexes_answer_sql() -> 
     assert_eq!(collect(run).await?.0, [vec![Value::Text("Formats".into())]]);
     let status = dispatch.crawl_status("formats.test/links").await?.text;
     for expected in [
-        "crawl on 3 of 3 holders",
-        "captures on 3 of 3 holders",
+        "crawl on 3 of 3 dispatchers",
+        "captures on 3 of 3 archivers",
         "3 of 3 indexers answered",
         "0 awaiting indexing",
     ] {
@@ -416,7 +416,7 @@ async fn only_indexes_build_tables_and_keep_query_inputs_after_forwarding() -> R
     let status = status.text;
     assert!(
         status.contains("0 awaiting indexing")
-            && status.contains("captures on 3 of 3 holders")
+            && status.contains("captures on 3 of 3 archivers")
             && status.contains("3 of 3 indexers answered"),
         "{status}"
     );
@@ -514,8 +514,8 @@ async fn a_lone_holder_keeps_both_copies_and_answers_from_its_tables() -> Result
         .await?
         .text;
     for expected in [
-        "crawl on 1 of 1 holders",
-        "captures on 1 of 1 holders",
+        "crawl on 1 of 1 dispatchers",
+        "captures on 1 of 1 archivers",
         "1 of 1 indexers answered",
         "0 awaiting indexing",
     ] {

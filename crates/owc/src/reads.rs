@@ -147,13 +147,21 @@ pub async fn status(folder: &Path, data: Option<&Path>, json: bool) -> Result<St
             saved.fleet_id
         ));
     }
+    let mut protection = json!(saved.network.protection);
+    if let Some(bytes) = protection
+        .as_object_mut()
+        .unwrap()
+        .remove("piece_archive_bytes")
+    {
+        protection["segment_archive_bytes"] = bytes;
+    }
     result["peer"] = json!({
         "networkId": network, "name": saved.network.name, "peerId": peer, "state": state,
         "fleetId": saved.fleet_id.to_string(),
         "fleetIds": status.as_ref().map(|s| &s.fleet_ids),
         "removed": status.as_ref().map(|s| &s.removed),
         "activeCrawls": status.as_ref().map(|s| s.active_crawls),
-        "protection": saved.network.protection,
+        "protection": protection,
         "sql": status.as_ref().and_then(|s| s.sql.as_ref()),
         "contribution": status.as_ref().map(|s| &s.contribution),
         "neighbourCount": status.as_ref().map(|s| s.neighbours.len()),
