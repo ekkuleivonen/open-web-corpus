@@ -8,6 +8,7 @@ pub(crate) mod fleet;
 pub(crate) mod health;
 mod keep;
 pub(crate) mod management;
+mod pieces;
 mod protocol;
 mod recommend;
 pub(crate) mod reports;
@@ -54,6 +55,7 @@ struct Segment {
 pub(crate) struct Replication {
     bookmarks: Arc<bookmarks::Bookmarks>,
     keep: keep::Keep,
+    piece_writes: Arc<Mutex<BTreeMap<String, u64>>>,
     dispatch: dispatch::Store,
     dir: PathBuf,
     endpoint: Endpoint,
@@ -117,7 +119,9 @@ impl Replication {
         endpoint: Endpoint,
         fleets: Arc<fleet::Fleets>,
     ) -> Result<Self> {
+        let pieces = pieces::inventory(dir)?;
         let (bookmarks, size) = bookmarks::Bookmarks::open(dir, fleets.own.binding.fleet_id)?;
+        let used = size + disk::stored(dir, network.network_id())? + pieces.values().sum::<u64>();
         Ok(Self {
             bookmarks,
             dir: dir.to_owned(),
@@ -128,6 +132,7 @@ impl Replication {
             report_changed: Notify::new(),
             peer_report_posted: Notify::new(),
             keep: keep::Keep::new(),
+            piece_writes: Arc::new(Mutex::new(pieces)),
             dispatch: Default::default(),
             requests: protocol::Requests::new(&endpoint, fleets.clone(), network.membership_key())?,
             endpoint,
@@ -155,9 +160,7 @@ impl Replication {
             unreachable: Mutex::default(),
             checked: Mutex::default(),
             live_bytes: Arc::new(Semaphore::new(LIVE_BYTES)),
-            used: Arc::new(AtomicU64::new(
-                size + disk::stored(dir, network.network_id())?,
-            )),
+            used: Arc::new(AtomicU64::new(used)),
             uploaded: AtomicU64::default(),
             open: AtomicU64::default(),
             changed: Notify::new(),

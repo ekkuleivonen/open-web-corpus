@@ -218,8 +218,10 @@ assert prefix and any((root / name).read_bytes().startswith(prefix) for name in 
             self.world.owc(peers[id], 'peer', 'stop')
         code, answer = self.world.run_owc(other, ['sql', query])
         self.assertNotEqual(code, 0, answer)
-        self.assertIn('0 of 1 peers answered', answer)
-        self.assertNotIn('\n40\n', answer)
+        if set(pieces['big.test']) == set(indexes['big.test']):
+            self.assertEqual(answer.strip(), 'owc: no root archive holder confirmed the piece count for big.test')
+        else:
+            self.assertEqual(answer.strip(), 'owc: 0 of 1 peers answered; no holder could be read for big.test')
 
 
 class SingleHolder(RankedWorld):
@@ -280,6 +282,7 @@ class FourPeers(RankedWorld):
         board = self.board(ids, (ids[asker], 1))
         indexes = self.ranking(others[0], board, ['big.test'], 'index')
         self.assertNotIn(ids[asker], indexes['big.test'])
+        self.assertNotIn(ids[asker], self.ranking(others[0], board, ['big.test'])['big.test'])
         for peer in others:
             self.wait_for_count(peer, query, 1)
             answer = self.world.owc(peer, 'sql', 'SELECT count(*) FROM captures')
@@ -293,7 +296,7 @@ class FourPeers(RankedWorld):
         self.assertTrue(self.files(asker))
         code, answer = self.world.run_owc(asker, ['sql', query])
         self.assertNotEqual(code, 0, answer)
-        self.assertEqual(answer.strip(), 'owc: 0 of 1 peers answered; no holder could be read for big.test')
+        self.assertEqual(answer.strip(), 'owc: no root archive holder confirmed the piece count for big.test')
 
     def test_only_the_three_predicted_holders_keep_the_same_files(self):
         ids, pieces = self.predict(['big.test'], age=3, stay_up=32)

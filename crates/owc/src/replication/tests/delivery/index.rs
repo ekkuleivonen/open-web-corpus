@@ -70,20 +70,8 @@ impl Node {
         })
     }
 
-    async fn report(&self) -> Result<owc_control::DoctorReport> {
-        crate::doctor::examine(
-            self.id().to_string(),
-            self.store.clone(),
-            self.peer.service.clone(),
-            self.store.readers().clone(),
-            Arc::new(tokio::sync::Mutex::new(())).lock_owned().await,
-        )
-        .await
-        .map_err(anyhow::Error::msg)
-    }
-
     async fn doctor(&self, archive: bool, index: bool) -> Result<()> {
-        let report = self.report().await?;
+        let report = self.peer.doctor().await?;
         assert!(report.problems.is_empty(), "{:?}", report.problems);
         assert_eq!(report.sealed.len(), usize::from(archive));
         assert_eq!(report.sql_parts, u64::from(index));
@@ -333,7 +321,7 @@ async fn sealed_index_chain_uses_archives_only_after_earlier_indexes_fail() -> R
     }
     assert_eq!(sources(i), [a.id()]);
     assert_eq!(sources(j), [i.id()]);
-    assert_eq!(sources(k), [i.id()]);
+    assert_eq!(sources(k), [j.id()]);
     i.service
         .requests
         .other_version
@@ -349,7 +337,7 @@ async fn sealed_index_chain_uses_archives_only_after_earlier_indexes_fail() -> R
         .keep
         .index_reconcile(&k.service, SITE, None, false)
         .await;
-    assert_eq!(sources(k), [i.id(), j.id()]);
+    assert_eq!(sources(k), [j.id()]);
     assert_eq!(stores[5].with_store(|s| s.known_inputs(SITE))?.len(), 2);
     Ok(())
 }
@@ -369,7 +357,7 @@ async fn doctor_reports_an_index_promoted_before_its_archive_is_restored() -> Re
     i.doctor(false, true).await?;
     i.peer.service.keep.refresh(offers(&[i.id()]));
     i.store.with_store(|s| s.select_storage(SITE, true))?;
-    let report = i.report().await?;
+    let report = i.peer.doctor().await?;
     assert_eq!(report.sql_parts, 1);
     assert!(
         report
@@ -399,7 +387,7 @@ async fn only_indexes_build_tables_and_keep_query_inputs_after_forwarding() -> R
         .await?;
     d.peer.service.route_dispatch(unfinished_want()).await?;
     let capture = prepare_capture(&d.store, TERMS, 11);
-    assert_eq!(d.peer.service.deliver_capture(&capture).await?, a.id());
+    assert_eq!(d.peer.service.deliver_capture(&capture).await?, (a.id(), 1));
     let file = a.store.with_store(|s| s.open_archive(SITE)).unwrap();
     ends::wait_for(&i.store, |s| s.open_archive(SITE) == Some(file)).await?;
     ready(&i.peer.service, 1).await?;
@@ -465,7 +453,7 @@ async fn the_next_archive_and_index_take_over_and_a_returning_index_catches_up()
             .store(true, Ordering::Relaxed);
     }
     let capture = prepare_capture(&d.store, TERMS, 1);
-    assert_eq!(d.peer.service.deliver_capture(&capture).await?, b.id());
+    assert_eq!(d.peer.service.deliver_capture(&capture).await?, (b.id(), 1));
     for node in [&i, k] {
         ready(&node.peer.service, 1).await?;
     }
@@ -491,7 +479,7 @@ async fn the_next_archive_and_index_take_over_and_a_returning_index_catches_up()
     drop((task, _rows, store));
     d.query(SITE, j.id(), 1).await?;
     let next = prepare_capture(&d.store, TERMS, 2);
-    assert_eq!(d.peer.service.deliver_capture(&next).await?, b.id());
+    assert_eq!(d.peer.service.deliver_capture(&next).await?, (b.id(), 1));
     b.seal()?;
     j.indexed(2).await?;
     let returning = Peer::open(
@@ -542,7 +530,7 @@ async fn a_retried_capture_on_overlapping_holders_is_indexed_once() -> Result<()
     let b = Node::new(b, &board)?;
     let capture = prepare_capture(&b.store, TERMS, 1);
     for _ in 0..2 {
-        assert_eq!(b.peer.service.deliver_capture(&capture).await?, a.id());
+        assert_eq!(b.peer.service.deliver_capture(&capture).await?, (a.id(), 1));
     }
     a.seal()?;
     for node in [&a, &b] {
@@ -621,7 +609,10 @@ async fn missing_overlap(rank: usize) -> Result<()> {
     let d = &nodes[6];
     let capture = prepare_capture(&d.store, TERMS, 1);
     let writer = &nodes[usize::from(rank == 0)];
-    assert_eq!(d.peer.service.deliver_capture(&capture).await?, writer.id());
+    assert_eq!(
+        d.peer.service.deliver_capture(&capture).await?,
+        (writer.id(), 1)
+    );
     ready(&second.peer.service, 1).await?;
     writer.seal()?;
     second.indexed(1).await?;

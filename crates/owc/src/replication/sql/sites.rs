@@ -27,6 +27,45 @@ impl Progress {
 }
 
 impl Replication {
+    pub(in crate::replication) async fn empty_piece(&self, key: &str) -> Reply {
+        let Some((root, piece)) = owc_ranking::split_piece_key(key) else {
+            return Reply::Refused;
+        };
+        if piece > 0
+            && !self
+                .piece_count(root)
+                .await
+                .is_ok_and(|count| piece < count)
+        {
+            return Reply::Refused;
+        }
+        if self.keep.archive_holders(key).contains(&self.endpoint.id())
+            && self
+                .archive_writer()
+                .is_ok_and(|writer| !writer.with_store(|s| s.has_site(key)))
+        {
+            Reply::Missing
+        } else {
+            Reply::Refused
+        }
+    }
+
+    async fn confirmed_empty(&self, key: &str) -> bool {
+        let holders = self.keep.archive_holders(key);
+        for &id in &holders {
+            let reply = if id == self.endpoint.id() {
+                Ok(self.empty_piece(key).await)
+            } else {
+                self.ask(self.address(id).await, Request::EmptyPiece(key.to_owned()))
+                    .await
+            };
+            if !matches!(reply, Ok(Reply::Missing)) {
+                return false;
+            }
+        }
+        !holders.is_empty()
+    }
+
     pub(in crate::replication) fn can_answer(&self, mut sites: Vec<String>) -> Reply {
         let Ok(writer) = self.archive_writer() else {
             return Reply::Busy;
@@ -265,13 +304,24 @@ impl Replication {
         sites: BTreeSet<String>,
         report: &mut Report,
     ) -> Result<(BTreeMap<EndpointId, Work>, Vec<String>)> {
-        let mut remaining: BTreeMap<_, _> = sites
-            .into_iter()
-            .map(|site| {
-                let holders = self.keep.index_holders(&site).into_iter();
-                (site, holders)
-            })
-            .collect();
+        let mut counts = futures::stream::iter(sites)
+            .map(|site| async move { self.piece_count(&site).await.map(|count| (site, count)) })
+            .buffer_unordered(CONTACTS);
+        let mut remaining = BTreeMap::new();
+        let mut split = BTreeSet::new();
+        let mut bytes = 0;
+        while let Some(result) = counts.next().await {
+            let (site, count) = result?;
+            if count > 1 {
+                split.insert(site.clone());
+            }
+            for p in 0..count {
+                let key = owc_ranking::piece_key(&site, p);
+                bytes += key.len() + 3;
+                ensure!(bytes <= MAX_METADATA, "SQL request limit exceeded");
+                remaining.insert(key.clone(), self.keep.index_holders(&key).into_iter());
+            }
+        }
         let mut assigned = BTreeMap::<_, BTreeSet<_>>::new();
         let mut missing = Vec::new();
         while !remaining.is_empty() {
@@ -312,8 +362,15 @@ impl Replication {
                 }
             }
         }
+        let mut unknown = Vec::new();
+        for key in missing {
+            if !split.contains(owc_ranking::root_site(&key)) || !self.confirmed_empty(&key).await {
+                unknown.push(key);
+            }
+        }
+        let missing = unknown;
         ensure!(
-            !assigned.is_empty(),
+            !assigned.is_empty() || missing.is_empty(),
             "0 of {} peers answered; no holder could be read for {}",
             missing.len(),
             missing.join(", ")

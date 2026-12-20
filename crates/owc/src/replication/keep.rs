@@ -1,8 +1,11 @@
 mod end;
 mod feed;
 mod index;
+mod split;
 use super::{
     Replication, Reservation, Segment, Session,
+    capture::Receipt,
+    pieces,
     protocol::{FrontierRequest, HANDSHAKE, Place, TRANSFER, blocking},
     transfer::receive_blob,
 };
@@ -13,8 +16,9 @@ use iroh::{
     endpoint::{Connection, SendStream},
 };
 use iroh_blobs::Hash;
-use owc_ranking::{Job, Offer, ranking_for};
+use owc_ranking::{Job, Offer, piece_key, piece_of_address, ranking_for, split_piece_key};
 use owc_store::{ArchiveFile, SignedCapture};
+pub(super) use split::Delivery;
 use std::{
     collections::{BTreeMap, BTreeSet},
     io,
@@ -35,12 +39,23 @@ type Board = Vec<Offer<String>>;
 pub(super) struct View {
     board: Board,
     previous: Board,
+    previous_archive: Board,
     handed_over: Mutex<BTreeSet<Hash>>,
 }
 
 impl View {
     pub(super) fn dispatch_holders(&self, site: &str) -> Vec<EndpointId> {
         first_three(&ranking_for(&self.board, Job::Dispatch, site.as_bytes()))
+    }
+
+    pub(super) fn former_archive_holders(
+        &self,
+        site: &str,
+        ranks: &[EndpointId],
+    ) -> Vec<EndpointId> {
+        let mut former = archive_ranks(&self.previous_archive, site);
+        former.retain(|peer| !ranks.contains(peer));
+        former
     }
 
     fn former_dispatch_holders(&self, site: &str, ranks: &[EndpointId]) -> Vec<EndpointId> {
@@ -79,7 +94,7 @@ impl View {
     }
 }
 
-fn holders(view: &View, site: &str) -> Vec<EndpointId> {
+pub(super) fn holders(view: &View, site: &str) -> Vec<EndpointId> {
     archive_ranks(&view.board, site)
 }
 fn archive_ranks(board: &[Offer<String>], site: &str) -> Vec<EndpointId> {
@@ -93,12 +108,12 @@ fn first_three(order: &[impl AsRef<str> + Clone]) -> Vec<EndpointId> {
         .collect()
 }
 
-fn after(ranks: &[EndpointId], id: EndpointId) -> Option<&[EndpointId]> {
+pub(super) fn after(ranks: &[EndpointId], id: EndpointId) -> Option<&[EndpointId]> {
     let rank = ranks.iter().position(|p| *p == id)?;
     Some(&ranks[rank + 1..])
 }
 
-fn downstream(ranks: &[EndpointId], from: EndpointId, to: EndpointId) -> bool {
+pub(super) fn downstream(ranks: &[EndpointId], from: EndpointId, to: EndpointId) -> bool {
     after(ranks, from).is_some_and(|rest| rest.contains(&to))
 }
 
@@ -124,7 +139,7 @@ struct Piece {
     receipts: watch::Sender<BTreeMap<EndpointId, ArchiveFile>>,
     pace: Option<Arc<owc_fetcher::rate::FrontierPace>>,
     frontier: Weak<owc_crawl::frontier::Frontier>,
-    forwarded: BTreeMap<[u8; 32], EndpointId>,
+    forwarded: BTreeMap<(u32, [u8; 32]), EndpointId>,
     confirmed: BTreeMap<EndpointId, BTreeSet<Hash>>,
 }
 
@@ -132,6 +147,8 @@ struct Piece {
 struct Announcements {
     cleanup: Mutex<BTreeSet<String>>,
     clean: tokio::sync::Notify,
+    split: Queue,
+    start_index: Mutex<BTreeSet<String>>,
     archive: Queue,
     index: Queue,
 }
@@ -148,6 +165,9 @@ impl Announcements {
     }
 
     fn announce(&self, site: &str, live: bool, failed: Option<EndpointId>) {
+        if !live && failed.is_none() {
+            self.split.push(site, false, None);
+        }
         self.archive.push(site, live, failed);
         self.index.push(site, live, failed);
     }
@@ -166,13 +186,15 @@ impl Queue {
 }
 
 struct Pending {
+    count: u32,
     capture: SignedCapture,
     site: String,
     permit: tokio::sync::OwnedSemaphorePermit,
-    reply: oneshot::Sender<io::Result<(u64, u64)>>,
+    reply: oneshot::Sender<io::Result<Receipt<(u64, u64)>>>,
 }
 
 pub(super) struct Keep {
+    pub(super) delivery_counts: Mutex<BTreeMap<String, (u32, Instant)>>,
     #[cfg(test)]
     pub(super) feed_yielded: tokio::sync::Notify,
     #[cfg(test)]
@@ -255,6 +277,7 @@ impl Keep {
             view: watch::Sender::default(),
             dispatch_changed: Default::default(),
             pieces: Mutex::default(),
+            delivery_counts: Mutex::default(),
             submit,
             submissions: Mutex::new(Some(submissions)),
             announcements: Arc::default(),
@@ -354,6 +377,11 @@ impl Keep {
                 }
             }
             let before = std::mem::replace(&mut old.board, view);
+            if owc_ranking::weighted_peers(&before, Job::Archive)
+                != owc_ranking::weighted_peers(&old.board, Job::Archive)
+            {
+                old.previous_archive = before.clone();
+            }
             if owc_ranking::weighted_peers(&before, Job::Dispatch)
                 != owc_ranking::weighted_peers(&old.board, Job::Dispatch)
             {
@@ -497,11 +525,13 @@ impl Keep {
         &self,
         capture: SignedCapture,
         site: String,
+        count: u32,
         permit: tokio::sync::OwnedSemaphorePermit,
-    ) -> io::Result<(u64, u64)> {
+    ) -> io::Result<Receipt<(u64, u64)>> {
         let (reply, rx) = oneshot::channel();
         self.send
             .send(Pending {
+                count,
                 capture,
                 site,
                 permit,
@@ -516,17 +546,23 @@ impl Keep {
         &self,
         peer: &Replication,
         capture: SignedCapture,
+        count: u32,
         permit: tokio::sync::OwnedSemaphorePermit,
-    ) -> Result<()> {
+    ) -> Result<Receipt> {
+        ensure!(owc_ranking::is_valid_piece_count(count));
         ensure!(
             *capture.record().network_id == peer.fleets.own.binding.network_id,
             "wrong network"
         );
-        let site = capture.part()?.site;
+        let piece = piece_of_address(&capture.record().url, count);
+        let site = piece_key(&capture.part()?.site, piece);
         let own = peer.endpoint.id();
         ensure!(self.archive_holders(&site).contains(&own));
         let mut receipts = self.receipts(&site);
-        let (file, end) = self.enqueue(capture, site.clone(), permit).await?;
+        let (file, end) = match self.enqueue(capture, site.clone(), count, permit).await? {
+            Receipt::Saved(position) => position,
+            Receipt::WrongPiece(actual) => return Ok(Receipt::WrongPiece(actual)),
+        };
         let writer = peer.archive_writer()?;
         let ranks = self.archive_holders(&site);
         let rest = after(&ranks, own).context("archive ranking changed")?;
@@ -555,12 +591,12 @@ impl Keep {
                 }
             };
             if let Ok(result) = timeout(HANDSHAKE * 2, wait).await {
-                return result;
+                return result.map(Receipt::Saved);
             }
             self.announcements.announce(&site, true, Some(next));
         }
         ensure!(rest.is_empty(), "archive receipt missing");
-        Ok(())
+        Ok(Receipt::Saved(()))
     }
 
     async fn groups(&self, peer: &Replication) {
@@ -586,40 +622,51 @@ impl Keep {
                 groups.entry(item.site.clone()).or_default().push(item);
             }
             let announcements = self.announcements.clone();
+            let dir = peer.dir.clone();
+            let fleets = peer.fleets.clone();
             if let Err(e) = blocking(move || {
-                for (site, group) in groups {
-                    let bytes = group
-                        .iter()
-                        .map(|item| item.permit.num_permits() as u64)
-                        .sum();
-                    let (captures, replies): (Vec<_>, Vec<_>) = group
-                        .into_iter()
-                        .map(|item| (item.capture, (item.permit, item.reply)))
-                        .unzip();
+                for (site, mut group) in groups {
                     let result = (|| -> Result<Vec<owc_store::Kept>> {
-                        let space = Reservation::new(&used, &settings, bytes)?;
-                        ensure!(space.fits_capture(&settings), "insufficient contribution");
+                        let (root, piece) = split_piece_key(&site).context("invalid piece")?;
+                        let count = pieces::local_count(&dir, &fleets, root)?;
                         let board = view.borrow();
-
-                        let ranks = holders(&board, &site);
-                        ensure!(ranks.contains(&own), "writer changed for {site}");
-                        let (kept, opened) = writer.with_store(|store| {
+                        ensure!(
+                            holders(&board, &site).contains(&own),
+                            "writer changed for {site}"
+                        );
+                        writer.with_store(|store| {
+                            let bytes = group
+                                .iter()
+                                .map(|item| item.permit.num_permits() as u64)
+                                .sum();
+                            let space = Reservation::new(&used, &settings, bytes)?;
+                            ensure!(space.fits_capture(&settings), "insufficient contribution");
                             store.select_storage(&site, true)?;
+                            let actual = count.max(store.compacted_count(&site)?);
+                            for item in group.extract_if(.., |item| {
+                                actual > item.count
+                                    && piece_of_address(&item.capture.record().url, actual) != piece
+                            }) {
+                                let _ = item.reply.send(Ok(Receipt::WrongPiece(actual)));
+                            }
+                            if group.is_empty() {
+                                return Ok(Vec::new());
+                            }
                             if store.following(&site) {
                                 store.seal_site(&site)?;
                             }
-                            let kept = store.archive_group(&captures)?;
-                            Ok::<_, io::Error>((kept, store.open_archive(&site).is_some()))
-                        })?;
-                        space.commit(kept.iter().map(|k| k.warc_bytes).sum());
-                        announcements.committed(&site, opened);
-                        Ok(kept)
+                            let kept = store
+                                .archive_group_in(&site, group.iter().map(|item| &item.capture))?;
+                            space.commit(kept.iter().map(|k| k.warc_bytes).sum());
+                            announcements.committed(&site, store.open_archive(&site).is_some());
+                            Ok(kept)
+                        })
                     })();
-                    for (i, (_, reply)) in replies.into_iter().enumerate() {
-                        let _ = reply.send(
+                    for (i, item) in group.into_iter().enumerate() {
+                        let _ = item.reply.send(
                             result
                                 .as_ref()
-                                .map(|kept| kept[i].archive_end.unwrap())
+                                .map(|kept| Receipt::Saved(kept[i].archive_end.unwrap()))
                                 .map_err(|e| io::Error::other(e.to_string())),
                         );
                     }
@@ -634,6 +681,13 @@ impl Keep {
     }
 
     async fn reconcile(&self, peer: &Replication, only: Option<EndpointId>) {
+        tokio::join!(
+            peer.reconcile_pieces(only),
+            self.reconcile_files(peer, only)
+        );
+    }
+
+    async fn reconcile_files(&self, peer: &Replication, only: Option<EndpointId>) {
         let Ok(writer) = peer.archive_writer() else {
             return;
         };
@@ -669,6 +723,7 @@ impl Keep {
                 if !has_files {
                     return;
                 }
+                self.announcements.split.push(&site, false, None);
                 let index = self.index_reconcile(peer, &site, only, open.is_some());
                 let archive = async {
                     if only.is_some_and(|p| !holders.contains(&p)) {
@@ -769,6 +824,19 @@ impl Keep {
         }
     }
 
+    async fn repair_piece_counts(&self, peer: &Replication) {
+        let mut sites = Vec::new().into_iter();
+        loop {
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            if sites.len() == 0 {
+                sites = peer.split_sites().await.into_iter();
+            }
+            if let Some(site) = sites.next() {
+                peer.repair_pieces(&site, None).await;
+            }
+        }
+    }
+
     async fn slow_round(&self, peer: &Replication) {
         let mut parts = Vec::new().into_iter();
         loop {
@@ -797,6 +865,7 @@ impl Keep {
                     continue;
                 }
                 drop(writer);
+                self.announcements.split.push(&site, false, None);
                 self.repair(peer, &site).await;
                 self.index_reconcile(peer, &site, None, false).await;
                 break;
@@ -819,8 +888,10 @@ impl Keep {
             collecting,
             self.groups(peer),
             self.events(peer),
+            self.splits(peer),
             self.dial_feeds(peer),
             self.slow_round(peer),
+            self.repair_piece_counts(peer),
             self.cleanup_indexes(peer),
         );
     }
@@ -1008,6 +1079,7 @@ impl Replication {
         site: String,
         inventory_hash: Hash,
         mut prefix: Option<ArchiveFile>,
+        remote_count: u32,
     ) -> Result<()> {
         let keep = &self.keep;
         let holders = keep.archive_holders(&site);
@@ -1023,17 +1095,29 @@ impl Replication {
         let mut ends = BTreeMap::new();
         let writer = self.archive_writer()?;
         let name = site.clone();
-        let (mut sealed, inputs) = blocking(move || {
+        let (mut sealed, inputs, count) = blocking(move || {
             writer.with_store(|s| {
                 let inputs = s
                     .transient(&name)
                     .then(|| s.known_inputs(&name))
                     .transpose()?;
-                Ok::<_, io::Error>((s.sealed_archives(&name)?, inputs))
+                Ok::<_, io::Error>((s.sealed_archives(&name)?, inputs, s.compacted_count(&name)?))
             })
         })
         .await??;
         let advertised = inputs.as_deref().unwrap_or(&sealed);
+        ensure!(
+            remote_count.is_power_of_two() && remote_count <= count,
+            "old archive generation"
+        );
+        tx.write_all(&count.to_le_bytes()).await?;
+        if count > remote_count {
+            ensure!(
+                inputs.is_none() || inventory(advertised) == inventory(&sealed),
+                "index retired compacted inputs"
+            );
+            return self.send_replacement(conn, tx, &site, count, sealed).await;
+        }
         let same = inventory(advertised) == inventory_hash;
         tx.write_all(&[u8::from(same)]).await?;
         let mut stream = timeout(HANDSHAKE, conn.accept_uni()).await??;
@@ -1146,7 +1230,7 @@ impl Replication {
         if !holders.contains(&self.endpoint.id())
             && keep.index_holders(&site).contains(&self.endpoint.id())
         {
-            self.keep.forwarded(&site, conn.remote_id(), &files);
+            self.keep.forwarded(&site, count, conn.remote_id(), &files);
         }
         if !self.archive_writer()?.with_store(|s| s.transient(&site)) {
             keep.confirm(self, &site, conn.remote_id(), files).await?;
@@ -1169,7 +1253,7 @@ impl Replication {
         if indexing {
             ensure!(keep.view.borrow().index_input(site, writer, own));
         }
-        let (sealed, mut open) = self.archive_writer()?.with_store(|s| {
+        let (sealed, mut open, count) = self.archive_writer()?.with_store(|s| {
             Ok::<_, io::Error>((
                 if indexing {
                     s.known_inputs(site)?
@@ -1177,10 +1261,19 @@ impl Replication {
                     s.sealed_archives(site)?
                 },
                 s.open_archive(site),
+                s.compacted_count(site)?,
             ))
         })?;
-        let request = Session::Follow(site.to_owned(), inventory(&sealed), open);
+        let request = Session::Follow(site.to_owned(), inventory(&sealed), open, count);
         let (conn, mut rx) = self.begin(self.address(writer).await, &request).await?;
+        let mut remote = [0; 4];
+        timeout(HANDSHAKE, rx.read_exact(&mut remote)).await??;
+        let remote = u32::from_le_bytes(remote);
+        ensure!(remote.is_power_of_two() && remote >= count);
+        if remote > count {
+            self.pull_replacement(conn, rx, site, remote, count).await?;
+            return Ok(true);
+        }
         let mut ready = [0];
         timeout(HANDSHAKE, rx.read_exact(&mut ready)).await??;
         ensure!(ready[0] <= 1);
@@ -1289,6 +1382,7 @@ impl Replication {
                     archive
                 });
                 let kept = holder.with_store(|s| -> Result<Option<u64>> {
+                    ensure!(s.compacted_count(&name)? == count);
                     s.select_storage(&name, archive)?;
                     if (if archive {
                         s.sealed_archives(&name)?

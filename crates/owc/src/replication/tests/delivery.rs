@@ -1154,7 +1154,7 @@ async fn status_keeps_whole_rows_up_to_the_bound() -> Result<()> {
         limit: 2,
         began: 10,
     };
-    let bytes = a.service.progress(want, None, 34).await?;
+    let bytes = a.service.progress(want, None, 0, 34).await?;
     assert_eq!((bytes.len(), bytes[0]), (34, 2));
     Ok(())
 }
@@ -1823,6 +1823,10 @@ async fn dispatch_state_survives_an_unavailable_archive() -> Result<()> {
                 capped,
             });
             service.save_dispatch(&state).await?;
+        }
+        if name == "done" {
+            fs::create_dir_all(peer.dir.path().join("pieces"))?;
+            fs::write(peer.dir.path().join("pieces/-example.com"), b"{")?;
         }
         let status = service.want_status(&format!("example.com/{name}")).await?;
         assert_eq!((status.dispatch_answered, status.want_copies), (1, 1));

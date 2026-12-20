@@ -2,11 +2,13 @@
 
 Use `owc sql` or the desktop app for read-only questions. The selected peer [asks the network](running-a-peer.md#ask-from-any-peer). [Try a first query](getting-started.md).
 
+Every `site` column, including `captures.site`, gives the root site name. Even when [holders split a site](running-a-peer.md#how-holders-keep-a-site), use `example.com` in SQL, never a piece key such as `example.com/1`.
+
 ## Coverage and remote work
 
-`SHOW TABLES`, `DESCRIBE` and other questions that read no collection data run locally. To ask one Index holder per site, limit every input to named sites, directly or through a join on `capture_id`. Examples include `WHERE c.site IN ('example.org', 'example.com')` and equality on `host` or `url`. For each site the asker tries one holder at a time in Index ranking order until one answers. A holder with none of the site’s files cannot answer.
+`SHOW TABLES`, `DESCRIBE` and other questions that read no collection data run locally. To ask one Index holder per piece, limit every input to named sites, directly or through a join on `capture_id`. Examples include `WHERE c.site IN ('example.org', 'example.com')` and equality on `host` or `url`. For each piece of each named site the asker tries one holder at a time in Index ranking order until one answers. A holder with none of the piece’s files cannot answer.
 
-Otherwise the asking peer checks which peers with positive Index weight on its board are available. This applies to partial site names, unrestricted inputs and subqueries it cannot narrow to named sites. Only the first peer in each site’s Index ranking among those answering counts that site.
+Otherwise the asking peer checks which peers with positive Index weight on its board are available. This applies to partial site names, unrestricted inputs and subqueries it cannot narrow to named sites. Only the first peer in each piece’s Index ranking among those answering counts that piece.
 
 A stopped peer can still appear on the board until its report expires. Check the peer count and the coverage of archived captures. Neither proves every site was present.
 
@@ -36,7 +38,7 @@ The requester and each holder separately limit SQL traffic in both directions co
 
 If a query runs out of memory, temporary space, transfer allowance or time, try a narrower question. **Discard any partial answer after an error.** For errors building or reading parsed rows, [check the saved data](running-a-peer.md#recover-a-damaged-parsed-index). Zero matches describe only the rows covered by this query.
 
-For Rust clients, `Client::sql` returns `QueryStatus` only after the last batch. Discard earlier batches if the call fails. `Holders` reports the replies expected and received, missing sites, ready and archived captures and, for named sites, the answering peer ID by site in `holders`. `Local` means the question read no collection data.
+For Rust clients, `Client::sql` returns `QueryStatus` only after the last batch. Discard earlier batches if the call fails. `Holders` reports the replies expected and received, missing sites, ready and archived captures and, for named sites, the answering peer ID by piece key in `holders`. `Local` means the question read no collection data.
 
 ## Reading the tables
 

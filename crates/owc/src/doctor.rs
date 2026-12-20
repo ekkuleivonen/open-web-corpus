@@ -22,6 +22,7 @@ pub(crate) async fn examine(
     let (captures, sql_parts, sealed, problems) = tokio::task::spawn_blocking(move || {
         let _one = one;
         let mut problems = Vec::new();
+        files.check_piece_files(&mut problems);
         let captures = captures(&store, &mut problems);
         let sql_parts = {
             let _reading = readers.enter();

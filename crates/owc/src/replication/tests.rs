@@ -1,8 +1,10 @@
 mod collection;
 mod delivery;
 mod fleet_management;
+mod pieces;
 mod requests;
 mod sealed;
+mod split;
 
 use super::*;
 use iroh::{SecretKey, address_lookup::memory::MemoryLookup, endpoint::presets, protocol::Router};
@@ -102,6 +104,19 @@ impl Peer {
         ));
         self.service.writer.set(Arc::downgrade(&store)).unwrap();
         Ok(store)
+    }
+
+    async fn doctor(&self) -> Result<owc_control::DoctorReport> {
+        let store = self.service.archive_writer()?;
+        crate::doctor::examine(
+            self.id().to_string(),
+            store.clone(),
+            self.service.clone(),
+            store.readers().clone(),
+            Arc::new(tokio::sync::Mutex::new(())).lock_owned().await,
+        )
+        .await
+        .map_err(anyhow::Error::msg)
     }
 
     async fn restart(self, network: &Network, lookup: &MemoryLookup) -> Self {

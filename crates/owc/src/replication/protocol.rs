@@ -38,17 +38,20 @@ pub(super) enum FrontierRequest {
 pub(super) enum Session {
     #[serde(skip)]
     Feed,
-    Follow(String, super::Hash, Option<owc_store::ArchiveFile>),
+    Follow(String, super::Hash, Option<owc_store::ArchiveFile>, u32),
+    Split(super::keep::Delivery),
     Requests,
-    Progress(owc_store::SavedWant, Option<i64>),
+    Progress(owc_store::SavedWant, Option<i64>, u32),
     SqlV2(super::sql::Job),
 }
 
 #[derive(Serialize, Deserialize)]
 pub(super) enum Request {
+    Pieces(String, super::pieces::Action),
     Dispatch(Box<super::dispatch::Message>),
     Frontier(Box<FrontierRequest>),
     CanAnswer(Vec<String>),
+    EmptyPiece(String),
     AdmitGossip,
     ConfirmGossip([u8; 16], [u8; 32]),
     BoardDigest(Option<u64>),
@@ -60,6 +63,7 @@ pub(super) enum Request {
 
 #[derive(Serialize, Deserialize)]
 pub(super) enum Reply {
+    Pieces(super::pieces::PieceRecord),
     DispatchHead(EndpointId, u64, super::Hash),
     Saved,
     Available(Vec<String>),
@@ -243,10 +247,23 @@ async fn start(
 }
 
 impl Request {
+    fn reply_timeout(&self) -> Duration {
+        use super::pieces::Action;
+        match self {
+            Self::Pieces(_, Action::Raise(_) | Action::Handover(_)) => HANDSHAKE * 6,
+            Self::Pieces(_, Action::Copy(_)) => HANDSHAKE * 3,
+            _ => HANDSHAKE,
+        }
+    }
+
     fn work(&self) -> bool {
         matches!(
             self,
-            Self::Frontier(_) | Self::Dispatch(_) | Self::CanAnswer(_)
+            Self::Pieces(..)
+                | Self::Frontier(_)
+                | Self::Dispatch(_)
+                | Self::CanAnswer(_)
+                | Self::EmptyPiece(_)
         )
     }
 
@@ -358,7 +375,9 @@ impl Replication {
             || matches!(
                 request,
                 Request::Dispatch(_)
+                    | Request::Pieces(..)
                     | Request::CanAnswer(_)
+                    | Request::EmptyPiece(_)
                     | Request::AdmitGossip
                     | Request::ConfirmGossip(..)
                     | Request::BoardDigest(..)
@@ -386,7 +405,7 @@ impl Replication {
             Ok::<_, anyhow::Error>(rx)
         })
         .await??;
-        let bytes = timeout(HANDSHAKE, read_reply(&mut rx, remaining)).await??;
+        let bytes = timeout(request.reply_timeout(), read_reply(&mut rx, remaining)).await??;
         #[cfg(test)]
         if matches!(request, Request::Recommend) {
             &self.lookups
@@ -489,7 +508,10 @@ impl Replication {
         peer: EndpointAddr,
         request: &Session,
     ) -> Result<(Connection, SendStream, RecvStream)> {
-        let _opening = if matches!(request, Session::Feed | Session::Follow(..)) {
+        let _opening = if matches!(
+            request,
+            Session::Feed | Session::Follow(..) | Session::Split(_)
+        ) {
             Some(self.requests.opening(peer.id).await)
         } else {
             None
@@ -503,7 +525,11 @@ impl Replication {
                         source: ConnectWithOptsError::NoAddress { .. },
                         ..
                     },
-                ) if matches!(request, Session::Feed | Session::Follow(..)) => {
+                ) if matches!(
+                    request,
+                    Session::Feed | Session::Follow(..) | Session::Split(_)
+                ) =>
+                {
                     let addr = self.holder_address(id).await.ok_or(error)?;
                     self.endpoint.connect(addr, ALPN).await?
                 }
@@ -641,7 +667,7 @@ impl Replication {
             self.reached_gate.notify_one();
             drop(self.reply_gate.lock().await);
         }
-        let reply = timeout(HANDSHAKE, self.reply(peer, request)).await??;
+        let reply = timeout(request.reply_timeout(), self.reply(peer, request)).await??;
         #[cfg(test)]
         let reply = self.before_reply(conn, reply).await;
         Ok(reply)
@@ -649,10 +675,16 @@ impl Replication {
 
     async fn reply(&self, peer: EndpointId, request: Request) -> Result<Reply> {
         Ok(match request {
+            Request::Pieces(key, action) => match self.receive_pieces(peer, &key, action).await {
+                Ok(record) => Reply::Pieces(record),
+                Err(error) if error.is::<super::pieces::HandoverRefused>() => Reply::Refused,
+                Err(error) => return Err(error),
+            },
             Request::Dispatch(msg) => self.receive_dispatch(*msg).await?,
             Request::Frontier(_) => Reply::Refused,
             Request::BoardDigest(known) => self.board_digest(peer, known)?,
             Request::CanAnswer(sites) => self.can_answer(sites),
+            Request::EmptyPiece(key) => self.empty_piece(&key).await,
             Request::PeerReports(entries) => self.report_reply(peer, entries)?,
             Request::CheckFleetUpdates(entries) => {
                 ensure!(self.neighbours.lock().unwrap().direct(&peer));
@@ -718,10 +750,12 @@ impl Replication {
         ensure!(!self.fleets.removed(conn.remote_id()), "removed peer ID");
         match request {
             Session::Feed => self.accept_feed(conn, tx, rx).await,
-            Session::Follow(site, known, prefix) => {
-                self.serve_follow(conn, tx, site, known, prefix).await
+            Session::Split(delivery) => self.accept_split(conn, tx, delivery).await,
+            Session::Follow(site, known, prefix, count) => {
+                self.serve_follow(conn, tx, site, known, prefix, count)
+                    .await
             }
-            Session::Progress(want, end) => self.serve_progress(tx, want, end).await,
+            Session::Progress(want, end, piece) => self.serve_progress(tx, want, end, piece).await,
             Session::Requests => self.serve_requests(conn, tx).await,
             Session::SqlV2(job) => self.serve_sql(conn, tx, job, size).await,
         }
