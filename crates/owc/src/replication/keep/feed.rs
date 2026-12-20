@@ -145,7 +145,7 @@ impl Keep {
 
 #[derive(Serialize, Deserialize)]
 enum Frame {
-    Site(String, Option<u64>, Hash),
+    Site(String, Option<u64>, Hash, bool),
     Position(String, u64),
     Data(String, ArchiveFile, u64, bool),
     Reply(Reply),
@@ -187,7 +187,7 @@ impl Replication {
             ensure!(id != self.endpoint.id());
             feed
         } else {
-            ensure!(offers_storage(&self.keep.view.borrow(), id));
+            ensure!(offers_storage(&self.keep.view.borrow().board, id));
             let feed = Feed::new(id, &self.keep);
             links.insert(id, Arc::downgrade(&feed));
             feed
@@ -255,8 +255,21 @@ impl Replication {
                             .map_err(|_| anyhow::anyhow!("unexpected feed reply"))?;
                         continue;
                     }
-                    Frame::Site(site, file, hash) => {
-                        let result = self.attach_site(id, site.clone(), file, Some(hash)).await;
+                    Frame::Site(site, file, hash, archive) => {
+                        let result = async {
+                            if archive {
+                                ensure!(downstream(
+                                    &self.keep.archive_holders(&site),
+                                    id,
+                                    self.endpoint.id()
+                                ));
+                                self.select_archive(&site)?;
+                            } else {
+                                ensure!(!self.keep.pure(&site));
+                            }
+                            self.attach_site(id, site.clone(), file, Some(hash)).await
+                        }
+                        .await;
                         if matches!(result, Ok(Reply::Ready(_))) {
                             feed.sites.lock().unwrap().following.insert(site);
                         }
@@ -341,7 +354,7 @@ impl Replication {
             tokio::select! {
                 _ = feed.ready.notified(), if active.len() < TRANSFERS => (),
                 Ok(()) = view.changed() => {
-                    ensure!(offers_storage(&view.borrow(), id));
+                    ensure!(offers_storage(&view.borrow().board, id));
                     let mut sites = feed.sites.lock().unwrap();
                     sites.attached.retain(|name, state| !matches!(state, State::Idle) || self.sends_to(id, name));
                     cursors.retain(|name, _| sites.attached.contains_key(name));
@@ -369,7 +382,7 @@ impl Replication {
     }
 
     fn sends_to(&self, id: EndpointId, site: &str) -> bool {
-        downstream(&self.keep.holders(site), self.endpoint.id(), id)
+        downstream(&self.keep.chain(site), self.endpoint.id(), id)
             && !self.fleets.removed(id)
             && self.settings.read().is_ok()
     }
@@ -413,7 +426,13 @@ impl Replication {
             return Ok(None);
         }
         if first {
-            match exchange(turns, Frame::Site(site.into(), current, hash), Vec::new()).await? {
+            match exchange(
+                turns,
+                Frame::Site(site.into(), current, hash, self.keep.pure(site)),
+                Vec::new(),
+            )
+            .await?
+            {
                 Reply::Ready(file) => previous = file,
                 Reply::Seal => {
                     self.seal_for_holder(site, id, current).await?;
@@ -485,7 +504,11 @@ impl Replication {
         blocking(move || {
             let board = view.borrow();
             let role = dispatch.borrow();
-            ensure!(role.allows(&holders(&board, &name), own));
+            ensure!(if board.archives.contains(&name) {
+                holders(&board, &name).contains(&own)
+            } else {
+                role.allows(&holders(&board, &name), own)
+            });
             writer.with_store(|s| {
                 if !s.following(&name) && s.open_archive(&name).map(|f| f.id) == current {
                     s.seal_site(&name)?;
@@ -514,7 +537,7 @@ impl Replication {
             sealed,
         } = transfer;
         let mut prefix = previous;
-        if attached && self.keep.holders(site).get(1) != Some(&id) {
+        if attached && self.keep.chain(site).get(1) != Some(&id) {
             match exchange(turns, Frame::Position(site.into(), file.id), Vec::new()).await? {
                 Reply::Ready(open) => prefix = open,
                 Reply::Saved(saved) if saved == file && sealed => {
@@ -591,7 +614,7 @@ struct Partial {
 
 impl Replication {
     fn receives_from(&self, id: EndpointId, site: &str) -> bool {
-        let ranks = self.keep.holders(site);
+        let ranks = self.keep.chain(site);
         downstream(&ranks, id, self.endpoint.id())
             && self.fleets.fleet_id(id).is_some()
             && !self.fleets.removed(id)
@@ -708,7 +731,7 @@ impl Replication {
         {
             let _ = self.keep.offer_sealed(self, id, &site).await;
         }
-        if hash.is_some() && !self.join_next(&site, id).await {
+        if hash.is_some() && !self.keep.pure(&site) && !self.join_next(&site, id).await {
             return Ok(Reply::Seal);
         }
         let writer = self.archive_writer()?;
@@ -815,6 +838,9 @@ impl Replication {
             ensure!(downstream(&ranks, id, own));
             writer.with_store(|s| {
                 if !bytes.is_empty() {
+                    if board.archives.contains(&name) {
+                        s.require_captures(&name)?;
+                    }
                     s.follow(&name, file, offset, &bytes)?;
                 }
                 ensure!(s.open_archive(&name) == Some(file) && s.following(&name));

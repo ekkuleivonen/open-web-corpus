@@ -31,6 +31,7 @@ pub(super) enum FrontierRequest {
     Want(super::dispatcher::Want),
     Borrow(Box<owc_crawl::work::Job>, i64),
     Offer(String),
+    ArchiveOffer(String),
     Handback(String),
 }
 
@@ -129,7 +130,7 @@ pub(super) struct Requests {
 }
 
 impl Requests {
-    fn version(&self) -> &'static [u8] {
+    pub(super) fn version(&self) -> &'static [u8] {
         #[cfg(test)]
         if self.other_version.load(super::Ordering::Relaxed) {
             return b"\x01other\n";
@@ -541,6 +542,11 @@ impl Replication {
             tokio::select! {
                 _ = conn.closed() => break,
                 Some(result) = active.next() => match result {
+                    Some((FrontierRequest::ArchiveOffer(site),tx)) if following.len()<routes::MAX_ROOTS => {
+                        if self.keep.archive_holders(&site).contains(&self.endpoint.id()) && self.select_archive(&site).is_ok() {
+                            following.push(self.offer(conn.clone(),tx,site,false));
+                        }
+                    }
                     Some((FrontierRequest::Offer(site), tx)) if following.len() < routes::MAX_ROOTS => {
                         following.push(self.offer(conn.clone(), tx, site, false));
                     }
@@ -593,15 +599,24 @@ impl Replication {
             };
             let slot = Arc::new(slot);
             let version = self.requests.version();
-            let bytes = timeout(HANDSHAKE, rx.read_to_end(MAX_METADATA + version.len())).await??;
+            let mut first = [0];
+            timeout(HANDSHAKE, rx.read_exact(&mut first)).await??;
+            let peer = conn.remote_id();
+            ensure!(!self.fleets.removed(peer), "removed peer ID");
+            if first == [super::capture::CAPTURE] {
+                self.receive_capture(peer, &mut rx, &mut tx).await?;
+                return Ok(None);
+            }
+            let mut bytes = first.to_vec();
+            bytes.extend(
+                timeout(HANDSHAKE, rx.read_to_end(MAX_METADATA + version.len() - 1)).await??,
+            );
             let work = bytes.strip_prefix(version);
             let body = work.unwrap_or(&bytes);
             ensure!(body.len() <= MAX_METADATA);
             let request: Request = serde_json::from_slice(body)?;
             ensure!(request.work() == work.is_some(), "peer on another version");
             drop(bytes);
-            let peer = conn.remote_id();
-            ensure!(!self.fleets.removed(peer), "removed peer ID");
             if let Request::Frontier(request) = request {
                 return Ok(Some(*request));
             }

@@ -25,6 +25,7 @@ use crate::writer::{ArchivePolicy, Commit, Writer};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Kept {
+    pub archive_end: Option<(u64, u64)>,
     pub capture_id: [u8; 32],
     pub sequence: u64,
     pub warc_bytes: u64,
@@ -67,6 +68,7 @@ impl PartSnapshot {
             observe(&stored.capture_id);
             if stored.capture_id == id && *stored.record.peer == *peer.as_bytes() {
                 found = Some(Kept {
+                    archive_end: None,
                     capture_id: id,
                     sequence: stored.sequence,
                     warc_bytes: 0,
@@ -209,6 +211,7 @@ enum Write<'a> {
 }
 
 pub struct Store {
+    archive_sites: BTreeSet<String>,
     dir: PathBuf,
     key: SecretKey,
     fleet: owc_keys::FleetBinding,
@@ -383,6 +386,7 @@ impl Store {
         takeover::finish(dir)?;
         let parts = parts_in(&dir.join("parts"))?;
         let mut store = Store {
+            archive_sites: BTreeSet::new(),
             dir: dir.to_owned(),
             fleet,
             key,
@@ -402,6 +406,13 @@ impl Store {
         };
         let mut latest = BTreeMap::new();
         for part in parts {
+            if store
+                .part_dir(&part)
+                .with_file_name("captures-only")
+                .try_exists()?
+            {
+                store.archive_sites.insert(part.site.clone());
+            }
             let state = store.recover(&part)?;
             if let Some(commit) = state.latest {
                 let last = latest.entry(commit.id).or_insert(commit);
@@ -466,6 +477,27 @@ impl Store {
         if let Some(changed) = &self.changed {
             let _ = changed.send(());
         }
+    }
+
+    pub fn archive_sites(&self) -> &BTreeSet<String> {
+        &self.archive_sites
+    }
+
+    pub fn require_captures(&mut self, site: &str) -> io::Result<()> {
+        if !self.archive_sites.contains(site) {
+            if !self.want_records(site)?.is_empty() {
+                return Err(corrupt("combined crawl still active".into()));
+            }
+            let marker = self
+                .part_dir(&Part::whole_site(site))
+                .with_file_name("captures-only");
+            let dir = marker.parent().unwrap();
+            make_dirs(dir)?;
+            File::create(marker.as_path())?.sync_all()?;
+            sync_dir(dir)?;
+            self.archive_sites.insert(site.to_owned());
+        }
+        Ok(())
     }
 
     pub fn has_site(&self, site: &str) -> bool {
@@ -866,6 +898,9 @@ impl Store {
 
     pub fn save_want(&mut self, want: &crate::WantRecord) -> io::Result<crate::ArchiveFile> {
         let site = want.site()?;
+        if self.archive_sites.contains(&site) {
+            return Err(corrupt("want in capture archive".into()));
+        }
         self.check_writer(&site, None)?;
         self.append_want(&site, None, &want.encode()?, want.date())
     }
@@ -990,6 +1025,7 @@ impl Store {
                     group.offsets = Some(file);
                 }
                 return Ok(Kept {
+                    archive_end: Some((position.id, position.end)),
                     capture_id: meta.capture_id,
                     sequence: 0,
                     warc_bytes: position.end - position.start,
@@ -1067,6 +1103,7 @@ impl Store {
         if finish {
             self.try_finish_index(part)?;
         }
+        let archive_end = appended.as_ref().map(|(p, _)| (p.id, p.end));
         if let Some((position, warc)) = appended {
             if !confirm {
                 group.offsets = Some(file);
@@ -1087,6 +1124,7 @@ impl Store {
             self.tell();
         }
         Ok(Kept {
+            archive_end,
             capture_id: meta.capture_id,
             sequence: meta.sequence,
             warc_bytes,
@@ -1180,6 +1218,9 @@ impl Store {
             let stored = match entry {
                 crate::archive::Entry::Capture(stored) => stored,
                 crate::archive::Entry::Want(date) => {
+                    if self.archive_sites.contains(site) {
+                        return Err(corrupt("want in capture archive".into()));
+                    }
                     wants.push_back((
                         captures.len(),
                         &bytes[start..cursor.position() as usize],

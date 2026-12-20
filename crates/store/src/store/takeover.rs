@@ -294,11 +294,20 @@ impl Store {
     }
 
     pub fn confirmed_past(&self, file: ArchiveFile, holders: &[EndpointId]) -> io::Result<bool> {
-        let receipts = self.receipts(file.id)?;
+        self.confirmed_through(file.id, file.end + 1, holders)
+    }
+
+    pub fn confirmed_through(
+        &self,
+        id: u64,
+        offset: u64,
+        holders: &[EndpointId],
+    ) -> io::Result<bool> {
+        let receipts = self.receipts(id)?;
         Ok(holders.iter().any(|id| {
             receipts
                 .get(id.as_bytes())
-                .is_some_and(|&end| end > file.end)
+                .is_some_and(|&end| end >= offset)
         }))
     }
 
