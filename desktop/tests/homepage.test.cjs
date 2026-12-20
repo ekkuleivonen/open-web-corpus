@@ -44,6 +44,12 @@ test("the homepage follows the desktop order, opens a linked site and waits for 
   assert.match(one(".table-wrap").textContent, /Helsinki on the map/);
   click("return");
   assert.match(one(".tree").textContent, /Helsinki on the map/);
+  click("go:crawls");
+  assert.match(one(".list").textContent, /Still collecting.*Limit reached.*Finished/s);
+  click("crawl:1");
+  assert.match(one(".aside").textContent, /openmaps.test/);
+  one(".chart").dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+  assert.deepEqual(all(".chart").map((chart) => chart.getAttribute("aria-valuenow")), ["26", "26"]);
 });
 
 test("the homepage only tilts on mouse movement, and settles on exit or reduced motion", (t) => {

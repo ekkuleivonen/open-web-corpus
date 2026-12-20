@@ -1,4 +1,5 @@
 import { type FormEvent, useState } from "react";
+import { useNavigate } from "@tanstack/react-router";
 import { Button } from "@/components/ui/button";
 import type { NewCrawl, Scope } from "@/lib/control";
 import { Input } from "@/components/ui/input";
@@ -9,6 +10,7 @@ export function CrawlForm({ initial, scope, onDone }: { initial: NewCrawl; scope
   const [pattern, setPattern] = useState(initial.pattern);
   const [from, setFrom] = useState(initial.from ?? "");
   const [limit, setLimit] = useState(initial.limit?.toString() ?? "");
+  const navigate = useNavigate();
   const requestCrawl = useRequestCrawl(scope);
 
   function submit(event: FormEvent) {
@@ -18,6 +20,7 @@ export function CrawlForm({ initial, scope, onDone }: { initial: NewCrawl; scope
       request: { pattern: pattern.trim(), from: from.trim() || null, limit: limit ? Number(limit) : null },
     });
     onDone();
+    void navigate({ to: "/crawls" });
   }
 
   return (

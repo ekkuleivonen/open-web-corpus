@@ -1,0 +1,125 @@
+import { useQuery } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
+import { Copy } from "lucide-react";
+import { useState } from "react";
+import { newCrawlSheet } from "@/app/session";
+import { InspectorSection, PropertyList } from "@/components/layout/screen";
+import { StateLabel, type Tone } from "@/components/state-dot";
+import { Timestamp } from "@/components/timestamp";
+import { Button } from "@/components/ui/button";
+import { RecentLogs } from "@/features/peer/details";
+import { inspection, members } from "@/features/peer/fleet";
+import type { Member, PeerStatus, Scope, WantStatus } from "@/lib/control";
+import { copyText } from "@/lib/native";
+import { formatNumber } from "@/lib/text";
+import { type Crawl, type Status, duration, statuses, timestamp } from "./history";
+import { CaptureDetails } from "./capture-details";
+import { PeerId } from "./display";
+
+const tones: Record<Status, Tone> = {
+  StillCollecting: "info", LimitReached: "success", Finished: "success",
+  Unknown: "warning", Unavailable: "error", Pending: "idle",
+};
+
+export function CrawlStatus({ crawl }: { crawl: Crawl }) {
+  const { status, progress } = crawl;
+  return <StateLabel tone={tones[status]}>{statuses[status] + (progress?.partial ? " · Partial" : "")}</StateLabel>;
+}
+
+export function savedCount(crawl: Crawl) {
+  if (crawl.saved !== null) return formatNumber(crawl.saved);
+  return crawl.progress && crawl.status !== "Unknown" ? "Progress unknown" : "—";
+}
+
+export function indexedCount(crawl: Crawl) {
+  if (crawl.indexed !== null) return formatNumber(crawl.indexed);
+  return crawl.saved !== null ? "Indexing unknown" : "—";
+}
+
+function RemoteLogs({ member }: { member: Member }) {
+  const query = useQuery(inspection(member));
+  if (query.isError) return <p role="alert" className="p-3 text-xs">Starter logs unavailable: {String(query.error)}</p>;
+  if (query.isPending) return <p role="status" className="p-3 text-xs">Reading starter logs…</p>;
+  return <RecentLogs logs={query.data.logs} />;
+}
+
+function Coverage({ progress: p, peer }: { progress: WantStatus; peer: PeerStatus }) {
+  return (
+    <InspectorSection title="Holder coverage">
+      <PropertyList rows={[
+        ["Want copies", `${p.want_copies} of ${p.dispatch_holders}`],
+        ["End note copies", `${p.end_note_copies} of ${p.dispatch_holders}`],
+        ["Dispatch replies", `${p.dispatch_answered} of ${p.dispatch_holders}`],
+        ["Archive copies", p.archive_answered ? `${p.archive_copies} of ${p.archive_holders}` : "Unknown"],
+        ["Archive replies", `${p.archive_answered} of ${p.archive_holders}`],
+        ["Index replies", `${p.index_answered} of ${p.index_holders}`],
+      ]} />
+      {p.partial && <p className="text-xs text-warning-foreground">Partial coverage. Counts reflect only the replies received for this site.</p>}
+      {!!p.holders.length && <table className="w-full text-right text-[11px] tabular-nums">
+        <thead><tr><th className="text-left">Peer</th><th>Role</th><th>Ready</th><th>Archived</th></tr></thead>
+        <tbody>{p.holders.map((holder) => (
+          <tr key={holder.peer_id} className="border-t">
+            <td className="py-1 text-left"><PeerId peer={holder.peer_id} yours={peer.fleetIds[holder.peer_id] === peer.fleetId} /></td>
+            <td>{holder.role}</td>
+            <td>{holder.role === "Archive" ? "—" : formatNumber(holder.ready)}</td>
+            <td>{holder.role === "Index" ? "—" : formatNumber(holder.archived)}</td>
+          </tr>
+        ))}</tbody>
+      </table>}
+      <details className="text-xs wrap-anywhere select-text"><summary>Peer report</summary>{p.text}</details>
+    </InspectorSection>
+  );
+}
+
+type Props = { crawl: Crawl; scope: Scope; peer: PeerStatus; now: number; stale: boolean };
+
+export function CrawlDetails({ crawl, scope, peer, now, stale }: Props) {
+  const { pattern, from, limit, starter, progress } = crawl;
+  const [logs, showLogs] = useState(false);
+  const remote = starter && starter !== peer.peerId && members(peer).includes(starter);
+  return (
+    <>
+      <InspectorSection>
+        {pattern && <p className="font-mono text-xs font-medium wrap-anywhere select-text">{pattern}</p>}
+        <button className="text-left font-mono text-xs break-all hover:underline" title="Copy want key" onClick={() => copyText(crawl.id)}>
+          {crawl.id} <Copy className="inline size-3" />
+        </button>
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+          <CrawlStatus crawl={crawl} />
+          {crawl.updated && <span className="text-muted-foreground"><Timestamp value={timestamp(crawl.updated)} now={now} /></span>}
+        </div>
+        {stale && <p className="text-xs text-warning-foreground">Showing the last bookmark list.</p>}
+        <div className="grid grid-cols-3 gap-2 py-1 wrap-anywhere">
+          {[["Saved", savedCount(crawl)], ["Indexed", indexedCount(crawl)], ["Limit", limit === null ? "—" : formatNumber(limit)]].map(([label, value]) => (
+            <div key={label}>
+              <div className="text-[11px] text-muted-foreground">{label}</div>
+              <div className="text-sm font-semibold tabular-nums">{value}</div>
+            </div>
+          ))}
+        </div>
+        {crawl.saved !== null && progress?.over_limit != null && <p className="text-xs">{progress.partial ? "At least " : ""}{formatNumber(progress.over_limit)} over limit</p>}
+        {crawl.indexed !== null && progress && <p className="text-xs">{formatNumber(progress.awaiting_indexing)} awaiting indexing</p>}
+        <div className="flex flex-wrap gap-2">
+          {pattern && <Button size="xs" variant="outline" onClick={() => newCrawlSheet.set({ pattern, limit, from })}>Crawl again</Button>}
+          {starter === peer.peerId && <Button size="xs" variant="outline" asChild><Link to="/logs">Starter logs</Link></Button>}
+          {remote && <Button size="xs" variant="outline" aria-expanded={logs} onClick={() => showLogs(!logs)}>Starter logs</Button>}
+        </div>
+        {starter && starter !== peer.peerId && !remote && <p className="text-xs">Starter logs unavailable outside your current fleet.</p>}
+      </InspectorSection>
+      {logs && remote && <RemoteLogs member={{ ...scope, peerId: starter, fleetId: peer.fleetId }} />}
+      <CaptureDetails scope={scope} crawl={crawl} fleet={peer.fleetId}>
+        <InspectorSection title="Progress">
+          <PropertyList rows={[
+            ["Start from", from ?? "Unknown"],
+            ["Last update", crawl.updated ? <Timestamp value={timestamp(crawl.updated)} /> : "Unknown"],
+            ["Started", crawl.began ? <Timestamp value={timestamp(crawl.began)} /> : "Unknown"],
+            ["Finished", crawl.ended ? <Timestamp value={timestamp(crawl.ended)} /> : "Not confirmed"],
+            ["Duration", duration(crawl, now)],
+            ["Starter", starter ? <PeerId peer={starter} yours={remote || starter === peer.peerId} /> : "Unknown"],
+          ]} />
+        </InspectorSection>
+        {progress && <Coverage progress={progress} peer={peer} />}
+      </CaptureDetails>
+    </>
+  );
+}
