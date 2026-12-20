@@ -1,6 +1,7 @@
 mod collection;
 mod delivery;
 mod fleet_management;
+mod pieces;
 mod requests;
 mod sealed;
 

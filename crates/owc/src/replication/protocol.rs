@@ -46,6 +46,7 @@ pub(super) enum Session {
 
 #[derive(Serialize, Deserialize)]
 pub(super) enum Request {
+    Pieces(String, super::pieces::Action),
     Dispatch(Box<super::dispatch::Message>),
     Frontier(Box<FrontierRequest>),
     CanAnswer(Vec<String>),
@@ -60,6 +61,7 @@ pub(super) enum Request {
 
 #[derive(Serialize, Deserialize)]
 pub(super) enum Reply {
+    Pieces(u32),
     DispatchHead(EndpointId, u64, super::Hash),
     Saved,
     Available(Vec<String>),
@@ -243,10 +245,19 @@ async fn start(
 }
 
 impl Request {
+    fn reply_timeout(&self) -> Duration {
+        use super::pieces::Action;
+        match self {
+            Self::Pieces(_, Action::Raise(_)) => HANDSHAKE * 6,
+            Self::Pieces(_, Action::Copy(_)) => HANDSHAKE * 3,
+            _ => HANDSHAKE,
+        }
+    }
+
     fn work(&self) -> bool {
         matches!(
             self,
-            Self::Frontier(_) | Self::Dispatch(_) | Self::CanAnswer(_)
+            Self::Pieces(..) | Self::Frontier(_) | Self::Dispatch(_) | Self::CanAnswer(_)
         )
     }
 
@@ -358,6 +369,7 @@ impl Replication {
             || matches!(
                 request,
                 Request::Dispatch(_)
+                    | Request::Pieces(..)
                     | Request::CanAnswer(_)
                     | Request::AdmitGossip
                     | Request::ConfirmGossip(..)
@@ -386,7 +398,7 @@ impl Replication {
             Ok::<_, anyhow::Error>(rx)
         })
         .await??;
-        let bytes = timeout(HANDSHAKE, read_reply(&mut rx, remaining)).await??;
+        let bytes = timeout(request.reply_timeout(), read_reply(&mut rx, remaining)).await??;
         #[cfg(test)]
         if matches!(request, Request::Recommend) {
             &self.lookups
@@ -641,7 +653,7 @@ impl Replication {
             self.reached_gate.notify_one();
             drop(self.reply_gate.lock().await);
         }
-        let reply = timeout(HANDSHAKE, self.reply(peer, request)).await??;
+        let reply = timeout(request.reply_timeout(), self.reply(peer, request)).await??;
         #[cfg(test)]
         let reply = self.before_reply(conn, reply).await;
         Ok(reply)
@@ -649,6 +661,9 @@ impl Replication {
 
     async fn reply(&self, peer: EndpointId, request: Request) -> Result<Reply> {
         Ok(match request {
+            Request::Pieces(key, action) => {
+                Reply::Pieces(self.receive_pieces(peer, &key, action).await?)
+            }
             Request::Dispatch(msg) => self.receive_dispatch(*msg).await?,
             Request::Frontier(_) => Reply::Refused,
             Request::BoardDigest(known) => self.board_digest(peer, known)?,

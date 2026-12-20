@@ -7,6 +7,7 @@ pub(crate) mod fleet;
 pub(crate) mod health;
 mod keep;
 pub(crate) mod management;
+mod pieces;
 mod protocol;
 mod recommend;
 pub(crate) mod reports;
@@ -52,6 +53,7 @@ struct Segment {
 
 pub(crate) struct Replication {
     keep: keep::Keep,
+    piece_writes: Arc<Mutex<()>>,
     dispatch: dispatch::Store,
     dir: PathBuf,
     endpoint: Endpoint,
@@ -124,6 +126,7 @@ impl Replication {
             report_changed: Notify::new(),
             peer_report_posted: Notify::new(),
             keep: keep::Keep::new(),
+            piece_writes: Arc::default(),
             dispatch: Default::default(),
             requests: protocol::Requests::new(&endpoint, fleets.clone(), network.membership_key())?,
             endpoint,

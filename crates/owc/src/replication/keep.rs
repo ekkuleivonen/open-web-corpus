@@ -79,7 +79,7 @@ impl View {
     }
 }
 
-fn holders(view: &View, site: &str) -> Vec<EndpointId> {
+pub(super) fn holders(view: &View, site: &str) -> Vec<EndpointId> {
     archive_ranks(&view.board, site)
 }
 fn archive_ranks(board: &[Offer<String>], site: &str) -> Vec<EndpointId> {
@@ -93,12 +93,12 @@ fn first_three(order: &[impl AsRef<str> + Clone]) -> Vec<EndpointId> {
         .collect()
 }
 
-fn after(ranks: &[EndpointId], id: EndpointId) -> Option<&[EndpointId]> {
+pub(super) fn after(ranks: &[EndpointId], id: EndpointId) -> Option<&[EndpointId]> {
     let rank = ranks.iter().position(|p| *p == id)?;
     Some(&ranks[rank + 1..])
 }
 
-fn downstream(ranks: &[EndpointId], from: EndpointId, to: EndpointId) -> bool {
+pub(super) fn downstream(ranks: &[EndpointId], from: EndpointId, to: EndpointId) -> bool {
     after(ranks, from).is_some_and(|rest| rest.contains(&to))
 }
 
@@ -634,6 +634,13 @@ impl Keep {
     }
 
     async fn reconcile(&self, peer: &Replication, only: Option<EndpointId>) {
+        tokio::join!(
+            peer.reconcile_pieces(only),
+            self.reconcile_files(peer, only)
+        );
+    }
+
+    async fn reconcile_files(&self, peer: &Replication, only: Option<EndpointId>) {
         let Ok(writer) = peer.archive_writer() else {
             return;
         };
@@ -769,6 +776,19 @@ impl Keep {
         }
     }
 
+    async fn repair_piece_counts(&self, peer: &Replication) {
+        let mut sites = Vec::new().into_iter();
+        loop {
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            if sites.len() == 0 {
+                sites = peer.split_sites().await.into_iter();
+            }
+            if let Some(site) = sites.next() {
+                peer.repair_pieces(&site, None).await;
+            }
+        }
+    }
+
     async fn slow_round(&self, peer: &Replication) {
         let mut parts = Vec::new().into_iter();
         loop {
@@ -821,6 +841,7 @@ impl Keep {
             self.events(peer),
             self.dial_feeds(peer),
             self.slow_round(peer),
+            self.repair_piece_counts(peer),
             self.cleanup_indexes(peer),
         );
     }
