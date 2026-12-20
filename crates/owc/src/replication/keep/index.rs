@@ -89,7 +89,7 @@ impl Keep {
                 writer.readers().wait_until_free();
                 let board = view.borrow();
                 let archives = holders(&board, &site);
-                if archives.is_empty() || !board.archives.contains(&site) {
+                if archives.is_empty() {
                     return Ok::<_, io::Error>(None);
                 }
                 let indexes = board.indexes(&site);
@@ -176,9 +176,6 @@ impl Keep {
         live: bool,
         failed: Option<EndpointId>,
     ) {
-        if !self.pure(site) {
-            return;
-        }
         let own = peer.endpoint.id();
         let archives = self.archive_holders(site);
         let indexes = self.index_holders(site);

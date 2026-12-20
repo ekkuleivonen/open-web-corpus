@@ -68,7 +68,7 @@ pub struct EndNote {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
-pub enum WantRecord {
+enum WantRecord {
     #[n(0)]
     Start(#[n(0)] SavedWant),
     #[n(1)]
@@ -93,7 +93,7 @@ impl SavedWant {
 }
 
 impl WantRecord {
-    pub fn site(&self) -> io::Result<String> {
+    fn site(&self) -> io::Result<String> {
         match self {
             Self::Start(want) => want.site(),
             Self::End(note)
@@ -105,7 +105,7 @@ impl WantRecord {
         }
     }
 
-    pub(crate) fn date(&self) -> i64 {
+    fn date(&self) -> i64 {
         match self {
             Self::Start(want) => want.began,
             Self::End(note) => note.ended,
@@ -133,27 +133,11 @@ impl WantRecord {
             .into(),
         }
     }
-
-    pub fn encode(&self) -> io::Result<Vec<u8>> {
-        self.site()?;
-        let block = minicbor::to_vec(self).map_err(io::Error::other)?;
-        let mut gzip = GzEncoder::new(Vec::new(), Compression::fast());
-        if WarcWriter::new(FullWrites(&mut gzip)).write_raw(self.header(&block), &block)? as u64
-            > MAX_METADATA
-        {
-            return Err(io::ErrorKind::FileTooLarge.into());
-        }
-        gzip.finish()
-    }
-
-    pub(crate) fn read(reader: &mut impl BufRead) -> io::Result<Self> {
-        Member::read(reader, "metadata")?.want()
-    }
 }
 
 pub(crate) enum Entry {
     Capture(Box<Stored>),
-    Want(i64),
+    Want,
 }
 
 struct FullWrites<W>(W);
@@ -752,7 +736,7 @@ impl Records {
         let mut stored = read_entry(source, Some(expected), self.bodies, limit)
             .and_then(|entry| match entry {
                 Entry::Capture(row) => Ok(*row),
-                Entry::Want(_) => Err(corrupt("expected a capture".into())),
+                Entry::Want => Err(corrupt("expected a capture".into())),
             })
             .map_err(|error| {
                 corrupt(format!(
@@ -833,7 +817,7 @@ pub(crate) fn read_entry(
         {
             return Err(corrupt("want for a different site".into()));
         }
-        return Ok(Entry::Want(want.date()));
+        return Ok(Entry::Want);
     }
     let (meta, record, end) = metadata(member, reader, expected, limit)?;
     let document = if bodies.includes(meta.capture_id) {
@@ -891,6 +875,51 @@ mod tests {
     use super::*;
     use crate::Store;
     use iroh_base::SecretKey;
+
+    #[test]
+    fn historical_metadata_is_readable_but_not_accepted_for_replication() -> io::Result<()> {
+        let root = crate::test_peer::folder()?;
+        let site = "example.com";
+        let want = WantRecord::Start(SavedWant {
+            name: "news".into(),
+            pattern: "example.com/news*".into(),
+            from: "https://example.com/".into(),
+            limit: 5,
+            began: 42,
+        });
+        let block = minicbor::to_vec(&want).unwrap();
+        let mut gzip = GzEncoder::new(Vec::new(), Compression::fast());
+        WarcWriter::new(FullWrites(&mut gzip)).write_raw(want.header(&block), &block)?;
+        let bytes = gzip.finish()?;
+        let file = crate::ArchiveFile {
+            id: 42,
+            end: bytes.len() as u64,
+            hash: *blake3::hash(&bytes).as_bytes(),
+        };
+        let mut store = Store::open(root.path())?;
+        assert!(store.receive_sealed(site, file, &bytes).is_err());
+        assert!(!store.has_site(site));
+        drop(store);
+
+        let hash = blake3::Hash::from_bytes(file.hash);
+        let path = crate::writer::sealed(root.path(), file.id, hash);
+        let pieces = crate::writer::piece_dir(root.path(), site);
+        std::fs::create_dir_all(path.parent().unwrap())?;
+        std::fs::create_dir_all(&pieces)?;
+        std::fs::write(&path, &bytes)?;
+        std::fs::write(crate::writer::manifest(root.path(), file.id), file.hash)?;
+        std::fs::write(
+            pieces.join(format!("{}-{hash}", file.id)),
+            0u64.to_le_bytes(),
+        )?;
+        let mut store = Store::open(root.path())?;
+        assert_eq!(store.sealed_archives(site)?, [file]);
+        assert!(store.select_storage(site, true).is_err());
+        assert_eq!(store.let_go(site, &[file])?, 0);
+        read_warc(&path, |_, _| panic!("metadata counted as a capture"))?;
+        assert_eq!(std::fs::read(path)?, bytes);
+        Ok(())
+    }
 
     #[test]
     fn signed_captures_must_be_canonical_in_their_own_place_and_signed_by_the_named_peer() {

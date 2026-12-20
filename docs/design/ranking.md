@@ -808,7 +808,7 @@ The desktop app is built with Tauri, which has an updater that installs signed r
 
 ## 15. Four separate ranks
 
-**Decided 19 and 20 December 2026. Not in the first build.** We ask the ranking four questions. For the first release the weights use three facts already on the board: storage, CPU and memory offered. Bandwidth and finer changes to the board and the ranking wait until the integration is on `main`.
+**Decided 19 and 20 December 2026. Built for 0.1.12 (unreleased).** The four rankings use storage, CPU and memory offered on the board. Each job has its own key prefix. Archive, Index and Dispatch use the site as the key. Fetch uses the address. [How the offers are weighed](../running-a-peer.md#read-the-board).
 
 | Job | Weighed by | Keeps |
 |---|---|---|
@@ -828,7 +828,7 @@ The desktop app is built with Tauri, which has an updater that installs signed r
     └── addresses ───────────────────────┘
 ```
 
-Nobody is given a job by its owner. A computer with a huge disk and a small CPU ranks high for keeping the archive. A strong laptop ranks high for building tables, coordinating and fetching. A big server ranks high for all four. An owner who offers a big disk and little CPU gets an archive machine the same way, on any computer.
+Nobody is given a job by its owner. A computer with a huge disk and a small CPU ranks high for keeping the archive. A fast laptop with little disk can dispatch and fetch without storing an archive. Building tables also needs disk. A big server ranks high for all four. An owner who offers a big disk and little CPU gets an archive machine the same way, on any computer.
 
 ### Why
 
@@ -856,7 +856,7 @@ The first real build of following was then checked that way: a writer and three 
 
 - **The coordinator is the site’s dispatcher.** Dispatch 1 sets the pace, lends addresses and takes back only `(URL, status, links)`. The captures never pass through it. It slows the crawl when the archive cannot keep up.
 - **Each dispatcher needs a little disk.** Dispatch 1 saves wants, crawl checkpoints and end notes locally and passes them to Dispatch 2, which passes them to Dispatch 3. At each step a copy is durable when the next dispatcher has saved it, as the third [principle](../principles.md) says.
-- **The queue is temporary.** After a restart the dispatcher can pick up from its checkpoint. If it cannot answer, the next dispatcher takes over. `owc crawl status` can still find the want and its end note without looking in the archive.
+- **The queue is temporary.** After a restart the dispatcher can pick up from its checkpoint. If it cannot answer, the next dispatcher takes over. A replica that sees only itself on the board gives the board one connection deadline to change before resuming another writer’s checkpoint. This does not delay new wants or a lone writer’s own restart. `owc crawl status` can still find the want and its end note without looking in the archive.
 
 We considered `iroh-docs` for checkpoints. We would have to share namespace secrets and run a gossip swarm for each site. The signed entry and its contents travel separately, as we saw in section 2. There is no `Saved` to say the next dispatcher has the checkpoint itself.
 
@@ -864,9 +864,13 @@ We considered `iroh-docs` for checkpoints. We would have to share namespace secr
 
 - **Archive files contain captures alone.** The fetcher sends its capture straight to Archive 1 for the piece. If that fails it tries the next archive holder in ranking order.
 - **The fetcher waits for `Saved`.** Archive 1 writes the capture and passes it to Archive 2. Once Archive 2 has saved it, Archive 1 replies `Saved` to the fetcher. Archive 2 in turn counts its copy as durable once Archive 3 has saved it. A failure at any step takes the work to the next in that ranking.
-- **Index 1 follows Archive 1 for the same piece.** If Archive 1 fails, Index 1 tries the next archive holder. Index 1 passes the growing file to Index 2, Index 2 to Index 3 and so on. Each builds all the tables, including `dom`, drops the bytes and answers questions. A request for the original page goes to an archive holder.
-- **Both rankings use the same limits,** three to six holders of each kind, picked with an eye on their usual hours as in section 6.
-- **An index holder that was away** knows which files it has parsed by their hashes. It fetches the sealed files it missed in archive ranking order, parses them and drops them. If all the tables of a piece are lost, questions about it wait for them to be rebuilt. No captures are lost.
+- **Index 1 follows Archive 1 for the same piece.** If Archive 1 fails, Index 1 tries the next archive holder. Index 1 passes the growing file to Index 2, Index 2 to Index 3 and so on. Each builds all the tables, including `dom`, and answers SQL. An index-only holder drops the raw file after publication and downstream confirmation, retaining signed inputs, compressed document text and the file hash. A holder in both rankings keeps the archive.
+- **This build takes up to three holders** in each of Archive, Index and Dispatch. A lone peer confirms locally. Three to six holders chosen with an eye on usual hours, as in section 6, is a later aim.
+- **An index holder that was away** knows which files it has parsed by their hashes. It tries earlier index holders first, then archive holders in rank order, for sealed files it missed. If all the tables of a piece are lost, questions about it wait for them to be rebuilt. No captures are lost.
+
+### Checking the result
+
+`owc crawl status` reads the want and end note from Dispatch, counts distinct capture IDs from Archive and checks readiness on Index. SQL tries Index holders, not archive-only peers. Its coverage describes the inputs the answering holders have seen. `owc doctor` checks local files and SQL inputs, so an archive-only peer need not have any tables and an index-only peer need not have permanent WARCs.
 
 ### What this costs
 

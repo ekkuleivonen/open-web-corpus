@@ -18,7 +18,7 @@
 
 **Piece** — A fixed part of one site’s captures that is kept, copied and compared as a whole. A small site is one piece. A bigger site is cut into 2, 4, 8 or more pieces by a hash of the address, so any peer can work out a capture’s piece and one address’s captures stay together. This build writes separate archive files by site. Cutting a site into pieces is not built yet.
 
-**Holder** — A peer named by a ranking to keep a site’s archive or its dispatch records. Archive holders also build tables and answer questions.
+**Holder** — A peer ranked to keep something for a site. Archive holders keep original captures, Index holders build tables and answer SQL, and Dispatch holders keep wants, checkpoints and end notes. One peer can do several jobs. [How holders keep a site](running-a-peer.md#how-holders-keep-a-site).
 
 **Feed** — One stream between two holders for all the sites they share. It carries changes to open files, seals and confirmations.
 
@@ -76,7 +76,7 @@
 
 **Capture** — The record of one attempt to fetch a URL, including a redirect, a failure or an attempt with no response. The site’s dispatcher supplies the clock, even when another peer fetches. Copies share the same **capture ID**. Fetching the same URL again creates a new capture. The `captures` table contains indexed captures.
 
-**Capture fingerprint** — An order-independent summary of capture IDs. A holder checks its tables against its own archive using the count, fingerprint and sketch cells. The same count alone would not catch a different set of captures.
+**Capture fingerprint** — An order-independent summary of capture IDs. An index holder checks its tables against its signed inputs using the count, fingerprint and sketch cells. The same count alone would not catch a different set of captures.
 
 **Difference sketch** — A fixed set of cells summarising capture IDs. A holder keeps these cells with the fingerprint as part of its local evidence check.
 

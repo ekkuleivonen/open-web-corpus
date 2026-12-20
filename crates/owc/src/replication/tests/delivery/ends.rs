@@ -200,7 +200,7 @@ async fn ahead(n: i64) -> Result<()> {
     );
     let page = prepare_capture(&short, TERMS, 10);
     let check = async {
-        b.service.keep.write(&b.service, &page).await?;
+        b.service.deliver_capture(&page).await?;
         wait_for(&long, |s| s.verify().unwrap() == 10).await?;
         let files = long.with_store(|s| s.sealed_archives(SITE))?;
         assert_eq!(files.iter().find(|f| f.id == file.id).copied(), prefix);
@@ -276,36 +276,6 @@ async fn a_holder_returns_to_the_same_dispatcher_before_file_age() -> Result<()>
         Ok(())
     };
     tokio::select! {_=a.service.keep.dial_feeds(&a.service)=>unreachable!(),_=b.service.keep.dial_feeds(&b.service)=>unreachable!(),result=check=>result}
-}
-
-#[tokio::test]
-async fn a_queued_write_cannot_replace_the_new_dispatchers_file() -> Result<()> {
-    let net = Network::new(None).unwrap();
-    let lookup = MemoryLookup::new();
-    let a = Peer::new(&net, &lookup).await;
-    let b = Peer::new(&net, &lookup).await;
-    let board = [b.id(), a.id()];
-    let a = with_board(a, &[board[1]], &net, &lookup).await?;
-    let b = with_board(b, &board, &net, &lookup).await?;
-    let copy = a.attach()?;
-    let source = b.attach()?;
-    let keep = &a.service.keep;
-    let stale = prepare_capture(&copy, TERMS, 1);
-    let mut write = std::pin::pin!(keep.write(&a.service, &stale));
-    assert!(futures::poll!(&mut write).is_pending());
-    keep.refresh(offers(&board));
-    let current = prepare_capture(&source, TERMS, 2);
-    source.with_store(|s| s.archive_group(&[current]))?;
-    let open = source.with_store(|s| s.open_archive(SITE)).unwrap();
-    offer_open(&b, &a).await?;
-    tokio::select! {_=b.service.keep.dial_feeds(&b.service)=>unreachable!(),result=wait_for(&copy, |s| s.open_archive(SITE) == Some(open))=>result?}
-    tokio::select! {
-        _ = keep.run(&a.service) => unreachable!(),
-        result = write => assert!(result.is_err()),
-    }
-    assert_eq!(copy.with_store(|s| s.open_archive(SITE)), Some(open));
-    assert_eq!(copy.with_store(|s| s.verify())?, 1);
-    Ok(())
 }
 
 #[tokio::test]
@@ -495,9 +465,9 @@ async fn last_holder(expired: bool) -> Result<()> {
         *b.service.neighbours.lock().unwrap() = Default::default();
         b.service.keep.refresh(offers(&[b.id()]));
         assert!(b.service.network_view().last_board_match.is_some());
-        assert_eq!(b.service.keep.holders(SITE), [b.id()]);
+        assert_eq!(b.service.keep.archive_holders(SITE), [b.id()]);
     } else {
-        assert_eq!(b.service.keep.holders(SITE), board);
+        assert_eq!(b.service.keep.archive_holders(SITE), board);
     }
     drop(source);
     a.router.shutdown().await?;
@@ -564,7 +534,7 @@ async fn returning_follower(state: Return) -> Result<()> {
     for p in [&a, &b, &c] {
         p.service.keep.refresh(offers(&board));
     }
-    let (b, c) = if a.service.keep.holders(SITE)[1] == b.id() {
+    let (b, c) = if a.service.keep.archive_holders(SITE)[1] == b.id() {
         (b, c)
     } else {
         (c, b)
@@ -602,7 +572,7 @@ async fn returning_follower(state: Return) -> Result<()> {
     );
     if matches!(state, Return::Starting) {
         c.service.post_for_test();
-        assert_eq!(c.service.keep.holders(SITE), [c.id()]);
+        assert_eq!(c.service.keep.archive_holders(SITE), [c.id()]);
     }
     if matches!(state, Return::CatchingUp) {
         set_contribution(&c.service, a.id(), 1);
@@ -688,11 +658,15 @@ async fn rejoin_between_two_holders_keeps_the_last_readable() -> Result<()> {
         counted(&c, &last, 1).await?;
         drop(hold);
         drop(receipts.wait_for(|r| r.get(&b.id()) == Some(&open)).await?);
-        let files = middle.with_store(|s| s.sealed_archives(SITE))?;
-        assert!(
-            files.contains(&left) && files.contains(&right),
-            "missing before live: {files:?}"
-        );
+        source.with_store(|s| s.seal_site(SITE))?;
+        a.service.archive_sealed(Some(SITE));
+        wait_for(&middle, |s| s.open_archive(SITE).is_none()).await?;
+        c.service.keep.reconnected();
+        wait_for(&middle, |s| {
+            let files = s.sealed_archives(SITE).unwrap();
+            files.contains(&left) && files.contains(&right) && files.contains(&open)
+        })
+        .await?;
         Ok(())
     };
     tokio::select! {_=a.service.run()=>unreachable!(),_=b.service.run()=>unreachable!(),_=c.service.run()=>unreachable!(),r=timeout(Duration::from_secs(8),check)=>r?}

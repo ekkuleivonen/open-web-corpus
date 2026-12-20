@@ -133,12 +133,10 @@ impl World {
                         .is_ok_and(|pages| pages.len() == count)
                 })
                 .await?;
-                assert!(store.with_store(|s| s.archive_sites().contains(site)));
             } else if !self.keep().index_holders(site).contains(&p.id()) {
                 assert!(!store.with_store(|s| s.has_site(site)));
                 assert!(!p.dir.path().join("archive").exists());
             }
-            assert!(store.with_store(|s| s.wants(site))?.is_empty());
         }
         Ok(())
     }

@@ -429,22 +429,10 @@ impl Writer {
                 Entry::Capture(row) => {
                     self.pending.insert(row.capture_id);
                 }
-                Entry::Want(_) => self.wants.push(offset),
+                Entry::Want => self.wants.push(offset),
             }
         }
         Ok(())
-    }
-
-    pub fn append_want(&mut self, root: &Path, bytes: &[u8]) -> io::Result<()> {
-        let mut file = OpenOptions::new()
-            .append(true)
-            .open(opened(root, self.id))?;
-        file.write_all(bytes)?;
-        file.sync_data()?;
-        self.wants.push(self.length);
-        self.length += bytes.len() as u64;
-        self.hash.update(bytes);
-        self.save_commit(root)
     }
 
     pub fn append(

@@ -22,8 +22,7 @@ mod writer;
 pub use writer::ArchivePolicy;
 
 pub use archive::{
-    Bodies, EndNote, MAX_CAPTURE, Records, SavedWant, WantRecord, read_warc, scan_warc,
-    signed_capture,
+    Bodies, EndNote, MAX_CAPTURE, Records, SavedWant, read_warc, scan_warc, signed_capture,
 };
 pub use documents::{DocumentBatches, read_document_batches};
 pub use parsed::{Key as ParsedKey, ParsedRange, Published, parsed_source};

@@ -30,7 +30,6 @@ pub(super) const TRANSFER: Duration = Duration::from_secs(3600);
 pub(super) enum FrontierRequest {
     Want(super::dispatcher::Want),
     Borrow(Box<owc_crawl::work::Job>, i64, bool),
-    Offer(String),
     ArchiveOffer(String),
     IndexOffer(String),
 }
@@ -536,17 +535,10 @@ impl Replication {
                 _ = conn.closed() => break,
                 Some(result) = active.next() => match result {
                     Some((FrontierRequest::IndexOffer(site),tx)) if following.len()<routes::MAX_ROOTS => {
-                        if self.accept_index(&site,conn.remote_id()) && self.select_archive(&site).is_ok() {
-                            following.push(self.offer(conn.clone(),tx,site,true));
-                        }
+                        following.push(self.offer(conn.clone(), tx, site, true));
                     }
-                    Some((FrontierRequest::ArchiveOffer(site),tx)) if following.len()<routes::MAX_ROOTS => {
-                        if self.keep.archive_holders(&site).contains(&self.endpoint.id()) && self.select_archive(&site).is_ok() {
-                            following.push(self.offer(conn.clone(),tx,site,false));
-                        }
-                    }
-                    Some((FrontierRequest::Offer(site), tx)) if following.len() < routes::MAX_ROOTS => {
-                        following.push(self.offer(conn.clone(), tx, site,false));
+                    Some((FrontierRequest::ArchiveOffer(site), tx)) if following.len() < routes::MAX_ROOTS => {
+                        following.push(self.offer(conn.clone(), tx, site, false));
                     }
                     Some((FrontierRequest::Want(want), tx)) if wants.len() < routes::CONTACTS => {
                         wants.push(self.serve_want(tx, want));

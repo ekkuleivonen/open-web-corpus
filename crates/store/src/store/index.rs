@@ -101,6 +101,7 @@ impl Store {
         if self.transient(site)
             || self.open_archive(site).is_some()
             || self.sealed_archives(site)? != confirmed
+            || self.historical_metadata(site)?
         {
             return Ok(());
         }

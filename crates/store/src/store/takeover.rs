@@ -108,19 +108,16 @@ fn stage_file(root: &Path, site: &str, id: u64, bytes: &[u8]) -> io::Result<Comm
         hash: *hash.as_bytes(),
     };
     let mut input = io::Cursor::new(bytes);
-    let mut wants = Vec::new();
     let part = Part::whole_site(site);
     while input.position() < file.end {
-        let start = input.position();
-        if let Entry::Want(_) = read_entry(&mut input, Some((&part, None)), Bodies::All, file.end)?
-        {
-            wants.extend(start.to_le_bytes());
+        if let Entry::Want = read_entry(&mut input, Some((&part, None)), Bodies::All, file.end)? {
+            return Err(corrupt("want in capture archive".into()));
         }
     }
     for (path, data) in [
         (sealed(root, id, hash), bytes),
         (manifest(root, id), hash.as_bytes().as_slice()),
-        (location(root, site, file), wants.as_slice()),
+        (location(root, site, file), b"".as_slice()),
     ] {
         let dir = path.parent().unwrap();
         make_dirs(dir)?;
@@ -331,6 +328,11 @@ impl Store {
     fn replace_archive(&mut self, site: &str, file: ArchiveFile) -> io::Result<u64> {
         if self.broken {
             return Err(io::Error::other("the store must be opened again"));
+        }
+        if self.historical_metadata(site)? {
+            return Err(corrupt(
+                "cannot replace an archive with historical crawl metadata".into(),
+            ));
         }
         let open = self.open_archive(site).filter(|f| f.id == file.id);
         let old = match open {

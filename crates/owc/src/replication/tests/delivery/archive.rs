@@ -26,7 +26,6 @@ async fn deliver(refuse: Option<usize>) -> Result<()> {
         peer.service.keep.refresh(board.clone());
     }
     let ranks = sender.service.keep.archive_holders(SITE);
-    assert_eq!(ranks, sender.service.keep.holders(SITE));
     peers.sort_by_key(|p| ranks.iter().position(|id| *id == p.id()));
     let [a, b, c] = peers.as_slice() else {
         unreachable!()
@@ -100,7 +99,6 @@ async fn deliver(refuse: Option<usize>) -> Result<()> {
                 store.with_store(|s| s.verify())?,
                 u64::from(Some(i) != refuse) + u64::from(refuse.is_none())
             );
-            assert!(store.with_store(|s| s.wants(SITE))?.is_empty());
         }
         Ok(())
     };
@@ -156,13 +154,7 @@ async fn a_lone_archive_saves_locally_without_building_tables() -> Result<()> {
     assert!(!peer.dir.path().join("index/parsed").exists());
     drop(builder);
     drop(store);
-    let mut reopened = Store::open(peer.dir.path())?;
-    assert!(reopened.archive_sites().contains(SITE));
-    assert!(
-        reopened
-            .save_want(&owc_store::WantRecord::Start(unfinished_want()))
-            .is_err()
-    );
+    let reopened = Store::open(peer.dir.path())?;
     assert_eq!(reopened.verify()?, 1);
     Ok(())
 }

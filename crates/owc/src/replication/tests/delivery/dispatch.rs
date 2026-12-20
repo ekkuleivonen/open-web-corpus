@@ -600,3 +600,48 @@ async fn a_returning_dispatcher_sees_the_takeover_before_the_first_fetch() -> Re
     assert_eq!(resume(&a).await?, Some(saved));
     Ok(())
 }
+
+#[tokio::test]
+async fn a_restarting_replica_checks_the_board_before_resuming_an_old_checkpoint() -> Result<()> {
+    let (net, lookup, [a, b, c]) = ranked().await?;
+    let (saved, _) = a.service.route_dispatch(want()).await?;
+    let board = [a.id(), b.id(), c.id()];
+    let b = with_board(b, &board[1..2], &net, &lookup).await?;
+    let mut finished = saved.clone();
+    finished.end = Some(end());
+    b.service
+        .requests
+        .other_version
+        .store(true, Ordering::Relaxed);
+    let latest = a.service.save_dispatch(&finished).await?;
+    b.service
+        .requests
+        .other_version
+        .store(false, Ordering::Relaxed);
+    assert_eq!(here(&b).await?, Some(saved));
+    let recovery = resume(&b);
+    tokio::pin!(recovery);
+    assert!(
+        timeout(Duration::from_millis(150), &mut recovery)
+            .await
+            .is_err()
+    );
+    b.service.keep.refresh(offers(&board));
+    assert_eq!(timeout(Duration::from_secs(1), recovery).await??, None);
+    b.service.repair_dispatch(SITE, NAME).await?;
+    assert_eq!(here(&b).await?, Some(latest));
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_last_replica_can_resume_when_no_other_report_arrives() -> Result<()> {
+    let (net, lookup, [a, b, c]) = ranked().await?;
+    let (saved, _) = a.service.route_dispatch(want()).await?;
+    a.router.shutdown().await?;
+    c.router.shutdown().await?;
+    let id = b.id();
+    let b = with_board(b, &[id], &net, &lookup).await?;
+    let recovered = timeout(protocol::HANDSHAKE + Duration::from_secs(2), resume(&b)).await??;
+    assert_eq!(recovered, Some(saved));
+    Ok(())
+}

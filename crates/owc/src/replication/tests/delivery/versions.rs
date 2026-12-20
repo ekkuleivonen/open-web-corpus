@@ -91,7 +91,7 @@ async fn a_version_change_preserves_holders_for_wants_links_and_queries() -> Res
                 .is_ok()
         );
     }
-    let ranks = peers[0].service.keep.holders(site);
+    let ranks = peers[0].service.keep.archive_holders(site);
     peers.sort_by_key(|p| ranks.iter().position(|id| *id == p.id()).unwrap_or(3));
     let [a, b, c, d] = peers.as_slice() else {
         unreachable!()
@@ -149,7 +149,6 @@ async fn a_version_change_preserves_holders_for_wants_links_and_queries() -> Res
         let pages = second.with_store(|s| s.captures(&part))?;
         assert_eq!(pages.len(), 2);
         assert!(pages.iter().all(|p| *p.record.peer != *a.id().as_bytes()));
-        assert!(b.service.keep.may_write(site, b.id()).is_err());
         ends::wait_for(&third, |s| s.captures(&part).is_ok_and(|p| p.len() == 2)).await?;
         assert!(!first.with_store(|s| s.has_site(site)));
         a.service
@@ -158,7 +157,7 @@ async fn a_version_change_preserves_holders_for_wants_links_and_queries() -> Res
             .store(false, Ordering::Relaxed);
         b.service.keep.reconnected();
         ends::wait_for(&first, |s| s.captures(&part).is_ok_and(|p| p.len() == 2)).await?;
-        assert_eq!(d.service.keep.holders(site), ranks);
+        assert_eq!(d.service.keep.archive_holders(site), ranks);
         assert_eq!(
             outside.with_store(|s| s.has_site(site)),
             indexes.contains(&d.id())

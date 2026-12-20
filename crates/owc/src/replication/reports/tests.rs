@@ -1038,7 +1038,7 @@ async fn the_ranking_changes_on_arrival_expiry_and_return_but_not_before_expiry(
     }
     let sites = || {
         (0..20)
-            .map(|n| keep.holders(&format!("site-{n}.test")))
+            .map(|n| keep.archive_holders(&format!("site-{n}.test")))
             .collect::<Vec<_>>()
     };
     let before = sites();

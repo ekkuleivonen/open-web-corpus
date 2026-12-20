@@ -377,6 +377,18 @@ impl Replication {
         let Some(mut state) = self.dispatch_status(site, name).await? else {
             return Ok(None);
         };
+        if ranks.len() == 1 && state.author != self.endpoint.id() && state.end.is_none() {
+            let mut view = self.keep.board_view();
+            if tokio::time::timeout(
+                super::protocol::HANDSHAKE,
+                view.wait_for(|board| board.dispatch_holders(site) != ranks),
+            )
+            .await
+            .is_ok()
+            {
+                return Ok(None);
+            }
+        }
         let guard = self.dispatch_lock(site, name).await;
         let old = self.local_dispatch(site, name).await?;
         if old.as_ref() != Some(&state) {

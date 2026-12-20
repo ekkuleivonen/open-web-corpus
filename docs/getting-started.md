@@ -1,6 +1,6 @@
 # Your first query
 
-Start a network on Linux or macOS, collect a few pages and query them. If someone has already invited you, see [how to join](running-a-peer.md#invite-another-person). **Members share captures automatically.** The [dispatcher](glossary.md) hands out addresses and fetchers send captures to the site’s archive holders. You can [ask from any peer](running-a-peer.md#ask-from-any-peer). [Check what you’ll share](running-a-peer.md#invite-another-computer) first.
+Start a network on Linux or macOS, collect a few pages and query them. If someone has already invited you, see [how to join](running-a-peer.md#invite-another-person). **Members share captures automatically.** The [dispatcher](glossary.md) hands out addresses and fetchers send captures to the site’s archive holders. Index holders build the tables. On your own, your peer does all four jobs. With more peers, OWC [ranks them separately](running-a-peer.md#read-the-board) using the storage, CPU and memory they offer. You can [ask from any peer](running-a-peer.md#ask-from-any-peer). [Check what you’ll share](running-a-peer.md#invite-another-computer) first.
 
 ## Build owc
 
@@ -62,7 +62,7 @@ owc --data "$owc_data" sql "SHOW TABLES"
 owc --data "$owc_data" sql "DESCRIBE captures"
 ```
 
-These examples also work without naming a site. `SHOW TABLES` and `DESCRIBE` stay on the peer you ask. The other examples ask every peer offering storage on its board. On a network of one, your own peer is the ranked holder. If the board names no holder, the question fails. Check [how many peers answered](running-a-peer.md#ask-from-any-peer) before interpreting the rows.
+These examples also work without naming a site. `SHOW TABLES` and `DESCRIBE` stay on the peer you ask. The other examples ask every peer with a positive Index weight on its board. On a network of one, your own peer is the ranked holder. If the board names no holder, the question fails. Check [how many peers answered](running-a-peer.md#ask-from-any-peer) before interpreting the rows.
 
 The [schema](schema.md) explains the tables and columns. Queries are read-only. Their limits are half the memory the peer may use, two minutes and 80 MiB of answer; a query that exceeds a limit fails. See [running a peer](running-a-peer.md#use-the-command-line) for common commands.
 

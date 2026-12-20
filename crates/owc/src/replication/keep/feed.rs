@@ -150,7 +150,7 @@ impl Keep {
 
 #[derive(Serialize, Deserialize)]
 enum Frame {
-    Site(String, Option<u64>, Hash, bool),
+    Site(String, Option<u64>, Hash),
     Position(String, u64),
     Data(String, ArchiveFile, u64, bool),
     Reply(Reply),
@@ -260,28 +260,8 @@ impl Replication {
                             .map_err(|_| anyhow::anyhow!("unexpected feed reply"))?;
                         continue;
                     }
-                    Frame::Site(site, file, hash, archive) => {
-                        async {
-                            if archive {
-                                ensure!(self.keep.view.borrow().sends(
-                                    &site,
-                                    id,
-                                    self.endpoint.id()
-                                ));
-                                self.select_archive(&site)?;
-                            } else {
-                                ensure!(
-                                    !self.keep.pure(&site)
-                                        && downstream(
-                                            &self.keep.archive_holders(&site),
-                                            id,
-                                            self.endpoint.id()
-                                        )
-                                );
-                            }
-                            self.attach_site(id, site.clone(), file, Some(hash)).await
-                        }
-                        .await
+                    Frame::Site(site, file, hash) => {
+                        self.attach_site(id, site, file, Some(hash)).await
                     }
                     Frame::Position(site, file) => self.position(id, site, file).await,
                     Frame::Data(site, file, offset, sealed) => {
@@ -432,13 +412,7 @@ impl Replication {
             return Ok(None);
         }
         if first {
-            match exchange(
-                turns,
-                Frame::Site(site.into(), current, hash, self.keep.pure(site)),
-                Vec::new(),
-            )
-            .await?
-            {
+            match exchange(turns, Frame::Site(site.into(), current, hash), Vec::new()).await? {
                 Reply::Ready(file) => previous = file,
                 Reply::Seal => {
                     self.seal_for_holder(site, id, current).await?;
@@ -538,12 +512,17 @@ impl Replication {
             sealed,
         } = transfer;
         let mut prefix = previous;
-        if attached && self.keep.chain(site).get(1) != Some(&id) {
+        if attached && self.keep.archive_holders(site).get(1) != Some(&id) {
             match exchange(turns, Frame::Position(site.into(), file.id), Vec::new()).await? {
                 Reply::Ready(open) => prefix = open,
                 Reply::Saved(saved) if saved == file && sealed => {
                     self.saved(site, id, file).await?;
-                    if sealed && !self.keep.chain(site).contains(&self.endpoint.id()) {
+                    if sealed
+                        && !self
+                            .keep
+                            .archive_holders(site)
+                            .contains(&self.endpoint.id())
+                    {
                         self.keep.forwarded(site, id, &[file]);
                     }
                     return Ok(true);
@@ -585,7 +564,12 @@ impl Replication {
             if offset == file.end {
                 ensure!(matches!(reply, Reply::Saved(saved) if saved == file));
                 self.saved(site, id, file).await?;
-                if sealed && !self.keep.chain(site).contains(&self.endpoint.id()) {
+                if sealed
+                    && !self
+                        .keep
+                        .archive_holders(site)
+                        .contains(&self.endpoint.id())
+                {
                     self.keep.forwarded(site, id, &[file]);
                 }
                 return Ok(true);
@@ -694,7 +678,10 @@ impl Replication {
         if previous.is_some_and(|f| Some(f.id) != file) {
             self.follow(&site, id, true).await?;
         }
-        if self.keep.chain(&site).contains(&self.endpoint.id())
+        if self
+            .keep
+            .archive_holders(&site)
+            .contains(&self.endpoint.id())
             && let Some(old) = recovered.or(previous)
             && Some(old.id) != file
             && (recovered.is_some()
@@ -738,12 +725,12 @@ impl Replication {
         if hash.is_some_and(|h| h != known)
             && previous.is_none_or(|f| Some(f.id) != file)
             && !self.follow(&site, id, false).await?
-            && self.keep.chain(&site).contains(&self.endpoint.id())
+            && self
+                .keep
+                .archive_holders(&site)
+                .contains(&self.endpoint.id())
         {
             let _ = self.keep.offer_sealed(self, id, &site).await;
-        }
-        if hash.is_some() && !self.keep.pure(&site) && !self.join_next(&site, id).await {
-            return Ok(Reply::Seal);
         }
         let writer = self.archive_writer()?;
         blocking(move || {
@@ -801,7 +788,10 @@ impl Replication {
             (part.start, part.space, Some(part.temp))
         } else {
             let length = file.end - offset;
-            let indexing = !self.keep.chain(site).contains(&self.endpoint.id());
+            let indexing = !self
+                .keep
+                .archive_holders(site)
+                .contains(&self.endpoint.id());
             let needed = length * (1 + u64::from(end < file.end) + u64::from(indexing))
                 + owc_store::fingerprint::INPUT_BYTES;
             ensure!(self.admits(needed));
@@ -847,13 +837,10 @@ impl Replication {
             let _permit = permit;
             let board = view.borrow();
             ensure!(board.sends(&name, id, own));
-            ensure!(board.archives.contains(&name) || holders(&board, &name).contains(&own));
             let inputs = writer.with_store(|s| {
                 let mut inputs = 0;
                 if !bytes.is_empty() {
-                    if board.archives.contains(&name) {
-                        s.select_storage(&name, holders(&board, &name).contains(&own))?;
-                    }
+                    s.select_storage(&name, holders(&board, &name).contains(&own))?;
                     inputs = s.follow(&name, file, offset, &bytes)?;
                 }
                 ensure!(s.open_archive(&name) == Some(file) && s.following(&name));
