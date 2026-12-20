@@ -42,7 +42,7 @@ pub(super) enum Session {
     Split(super::keep::Delivery),
     Requests,
     Progress(owc_store::SavedWant, Option<i64>, u32),
-    SqlV2(super::sql::Job),
+    Sql(super::sql::Job),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -757,7 +757,7 @@ impl Replication {
             }
             Session::Progress(want, end, piece) => self.serve_progress(tx, want, end, piece).await,
             Session::Requests => self.serve_requests(conn, tx).await,
-            Session::SqlV2(job) => self.serve_sql(conn, tx, job, size).await,
+            Session::Sql(job) => self.serve_sql(conn, tx, job, size).await,
         }
     }
 }

@@ -136,7 +136,7 @@ async fn asking_a_holder_counts_only_assigned_sites_and_reports_the_ready_prefix
     };
     let (_connection, mut reply) = b
         .service
-        .begin(reader.id().into(), &Session::SqlV2(job))
+        .begin(reader.id().into(), &Session::Sql(job))
         .await?;
     assert!(matches!(
         serde_json::from_slice::<Reply>(&reply.read_to_end(protocol::MAX_METADATA).await?)?,
