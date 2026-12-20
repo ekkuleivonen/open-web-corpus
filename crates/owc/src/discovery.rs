@@ -433,7 +433,7 @@ impl Discovery {
                             if fleets.removed(id) || fleets.fleet_id(id).is_none() {
                                 continue;
                             }
-                            self.replication.fleet_connected(id);
+                            self.replication.fleet_neighbour_changed(id);
                             let mut peers = self.neighbours();
                             peers.recommended.remove(&id);
                             peers.direct.entry(id).or_default();
@@ -443,6 +443,7 @@ impl Discovery {
                             });
                         }
                         Event::NeighborDown(id) => {
+                            self.replication.fleet_neighbour_changed(id);
                             if let Some(task) = sharing.remove(&id) {
                                 task.abort();
                             }

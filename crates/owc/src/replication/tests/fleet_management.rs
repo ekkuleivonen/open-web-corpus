@@ -311,3 +311,35 @@ async fn invalid_or_full_bookmark_merges_preserve_the_previous_file() -> Result<
     assert_eq!(fs::read(&file)?, b"[");
     Ok(())
 }
+
+#[tokio::test]
+async fn bookmark_exchange_retries_a_lost_reply_without_another_change() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let starter = Peer::new(&net, &lookup).await;
+    starter.service.watch_crawl("one.test/a").await?;
+    let laptop = starter.in_fleet(&net, &lookup).await?;
+    laptop
+        .service
+        .fleets
+        .admit(starter.id(), starter.service.fleets.own)?;
+    starter
+        .service
+        .lose_acceptance
+        .store(true, Ordering::Relaxed);
+    let synced = async {
+        while laptop.service.list_crawls()?.is_empty() {
+            tokio::task::yield_now().await;
+        }
+        assert!(!starter.service.lose_acceptance.load(Ordering::Relaxed));
+        assert_eq!(
+            laptop.service.list_crawls()?,
+            starter.service.list_crawls()?
+        );
+        anyhow::Ok(())
+    };
+    tokio::select! {
+        _ = laptop.service.share_crawls() => unreachable!(),
+        result = timeout(Duration::from_secs(6), synced) => result?,
+    }
+}

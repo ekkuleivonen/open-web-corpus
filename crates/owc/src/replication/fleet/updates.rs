@@ -10,8 +10,8 @@ use tokio::{
 use super::{BATCH, FleetUpdate, Fleets};
 use crate::replication::{Replication, Reply, Request, protocol};
 
-const PACE: Duration = Duration::from_millis(250);
-pub(super) const MAX_RETRY: Duration = Duration::from_secs(60);
+pub(in crate::replication) const PACE: Duration = Duration::from_millis(250);
+pub(in crate::replication) const MAX_RETRY: Duration = Duration::from_secs(60);
 
 async fn retry(delay: Duration, changes: &mut watch::Receiver<()>) -> Duration {
     let deadline = Instant::now() + delay;

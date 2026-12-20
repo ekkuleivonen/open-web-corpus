@@ -59,20 +59,26 @@ impl Replication {
                 .await?;
             let entries = self.list_crawls()?;
             ensure!(self.fleets.in_my_fleet(peer));
-            protocol::send(&mut tx, &entries).await?;
-            tx.stopped().await?;
-            return Ok(());
+            return self.send_fleet_reply(tx, &entries).await;
         }
         let mut bytes = tag.to_vec();
         bytes.extend(rx.read_to_end(REQUEST_BYTES - 1).await?);
         let operation = serde_json::from_slice(&bytes)?;
         let reply = self.local_details(peer, operation).await;
         ensure!(self.fleets.in_my_fleet(peer));
+        self.send_fleet_reply(tx, &reply).await
+    }
+
+    async fn send_fleet_reply(
+        &self,
+        mut tx: SendStream,
+        reply: &impl serde::Serialize,
+    ) -> Result<()> {
         #[cfg(test)]
         if self.lose_acceptance.swap(false, super::Ordering::Relaxed) {
             anyhow::bail!("lost fleet reply");
         }
-        protocol::send(&mut tx, &reply).await?;
+        protocol::send(&mut tx, reply).await?;
         tx.stopped().await?;
         Ok(())
     }

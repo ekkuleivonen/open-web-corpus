@@ -234,6 +234,11 @@ impl Replication {
         result.limit = Some(want.limit);
         result.began = Some(want.began);
         result.ended = end;
+        result.state = match note {
+            None => WantState::StillCollecting,
+            Some(note) if note.capped => WantState::LimitReached,
+            Some(_) => WantState::Finished,
+        };
         result.updated = Some(end.unwrap_or_else(|| state.checkpoint.clock.max(want.began)));
         let scope = if Pattern::parse(&want.pattern)?.single_site().as_deref() == Some(site) {
             ""
@@ -274,11 +279,6 @@ impl Replication {
             result.text = format!("want {key}: progress unknown; {coverage}");
             return Ok(result);
         }
-        let state = match note {
-            None => WantState::StillCollecting,
-            Some(note) if note.capped => WantState::LimitReached,
-            Some(_) => WantState::Finished,
-        };
         let copies = captures
             .values()
             .map(|capture| capture.holders)
@@ -306,7 +306,6 @@ impl Replication {
         } else {
             "captures"
         };
-        result.state = state;
         result.partial = partial;
         result.captures = captures.len() as u64;
         result.over_limit = (!partial || over > 0).then_some(over);
@@ -314,9 +313,10 @@ impl Replication {
         result.ready_captures = result.captures - result.awaiting_indexing;
         result.archive_copies = copies as u64;
         result.text = format!(
-            "want {key}: {source}{state}, {minimum}{} {unit}, {excess}, {behind} awaiting indexing in these files; \
+            "want {key}: {source}{}, {minimum}{} {unit}, {excess}, {behind} awaiting indexing in these files; \
              want on {saved} of {dispatchers} holders, latest end note on {ended} of {dispatchers}; \
              captures on {copies} of {asked} holders; {coverage}; files read: {}",
+            result.state,
             captures.len(),
             files.join("; ")
         );

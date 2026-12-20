@@ -1795,3 +1795,43 @@ async fn only_the_starters_fleet_lists_a_crawl_saved_on_another_fleets_dispatche
         result=timeout(Duration::from_secs(15),work)=>result?,
     }
 }
+
+#[tokio::test]
+async fn dispatch_state_survives_an_unavailable_archive() -> Result<()> {
+    use owc_control::WantState;
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let peer = Peer::new(&net, &lookup).await;
+    let service = &peer.service;
+    service.keep.refresh(offers(&[peer.id()]));
+    for (name, capped, expected) in [
+        ("active", None, WantState::StillCollecting),
+        ("capped", Some(true), WantState::LimitReached),
+        ("done", Some(false), WantState::Finished),
+    ] {
+        let want = owc_store::SavedWant {
+            name: name.into(),
+            ..unfinished_want()
+        };
+        let mut state = service.route_dispatch(want).await?.0;
+        if let Some(capped) = capped {
+            state.end = Some(owc_store::EndNote {
+                site: "example.com".into(),
+                name: name.into(),
+                began: state.want.began,
+                ended: 20,
+                capped,
+            });
+            service.save_dispatch(&state).await?;
+        }
+        let status = service.want_status(&format!("example.com/{name}")).await?;
+        assert_eq!((status.dispatch_answered, status.want_copies), (1, 1));
+        assert_eq!((status.archive_answered, status.archive_holders), (0, 1));
+        assert_eq!(status.end_note_copies, u64::from(capped.is_some()));
+        assert_eq!(status.ended, capped.map(|_| 20));
+        assert!(status.partial && status.text.contains("progress unknown"));
+        assert_eq!(status.over_limit, None);
+        assert_eq!(status.state, expected);
+    }
+    Ok(())
+}

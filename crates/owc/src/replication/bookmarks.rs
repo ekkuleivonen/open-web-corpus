@@ -1,5 +1,6 @@
 use super::{
     Replication, Reservation, disk,
+    fleet::updates::{MAX_RETRY, PACE},
     protocol::{MAX_METADATA, blocking},
 };
 use anyhow::{Result, ensure};
@@ -172,29 +173,44 @@ impl Replication {
         Ok(status)
     }
 
-    pub(crate) fn fleet_connected(&self, peer: EndpointId) {
+    pub(crate) fn fleet_neighbour_changed(&self, peer: EndpointId) {
         if self.fleets.in_my_fleet(peer) {
             self.bookmarks.changed.notify_one();
         }
     }
 
     pub(super) async fn share_crawls(&self) {
-        loop {
-            let peers =
-                self.fleets
-                    .known_peers()
-                    .into_iter()
-                    .filter_map(|(peer, fleet, removed)| {
-                        (!removed
-                            && fleet == self.fleets.own.binding.fleet_id
-                            && peer != self.endpoint.id())
-                        .then_some(peer)
-                    });
-            stream::iter(peers)
-                .for_each_concurrent(super::routes::FANOUT, |peer| async move {
-                    let _ = self.sync_crawls(peer).await;
+        let mut membership = self.fleets.updates.subscribe();
+        'refresh: while !self.fleets.removed(self.endpoint.id()) {
+            let mut peers: Vec<_> = self
+                .fleets
+                .known_peers()
+                .into_iter()
+                .filter_map(|(peer, fleet, removed)| {
+                    (!removed
+                        && fleet == self.fleets.own.binding.fleet_id
+                        && peer != self.endpoint.id())
+                    .then_some(peer)
                 })
-                .await;
+                .collect();
+            let mut delay = PACE;
+            while !peers.is_empty() {
+                peers = stream::iter(peers)
+                    .map(|peer| async move { self.sync_crawls(peer).await.err().map(|_| peer) })
+                    .buffer_unordered(super::routes::FANOUT)
+                    .filter_map(std::future::ready)
+                    .collect()
+                    .await;
+                let deadline = tokio::time::Instant::now() + delay;
+                while !peers.is_empty() {
+                    tokio::select! {
+                        _ = self.bookmarks.changed.notified() => continue 'refresh,
+                        _ = membership.changed() => peers.retain(|&peer| self.fleets.in_my_fleet(peer)),
+                        _ = tokio::time::sleep_until(deadline) => break,
+                    }
+                }
+                delay = (delay * 2).min(MAX_RETRY);
+            }
             self.bookmarks.changed.notified().await;
         }
     }
