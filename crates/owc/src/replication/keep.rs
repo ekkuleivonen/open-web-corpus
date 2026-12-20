@@ -182,6 +182,7 @@ pub(super) struct Keep {
     dial: mpsc::Sender<Opening>,
     openings: Mutex<Option<mpsc::Receiver<Opening>>>,
     view: watch::Sender<View>,
+    pub(super) dispatch_changed: tokio::sync::Notify,
     pieces: Mutex<BTreeMap<String, Piece>>,
     pub(super) submit: mpsc::Sender<super::dispatcher::Submission>,
     submissions: Mutex<Option<mpsc::Receiver<super::dispatcher::Submission>>>,
@@ -244,6 +245,7 @@ impl Keep {
             dial,
             openings: Mutex::new(Some(openings)),
             view: watch::Sender::default(),
+            dispatch_changed: Default::default(),
             pieces: Mutex::default(),
             submit,
             submissions: Mutex::new(Some(submissions)),
@@ -314,7 +316,7 @@ impl Keep {
     }
 
     pub(super) fn refresh(&self, view: Board) {
-        self.view.send_if_modified(|old| {
+        if self.view.send_if_modified(|old| {
             if old.board == view {
                 return false;
             }
@@ -339,11 +341,14 @@ impl Keep {
             }
             old.board = view;
             true
-        });
+        }) {
+            self.dispatch_changed.notify_one();
+        }
     }
 
     pub(super) fn reconnected(&self) {
         self.view.send_modify(|_| ());
+        self.dispatch_changed.notify_one();
     }
 
     pub(super) fn changed(&self, site: &str) {

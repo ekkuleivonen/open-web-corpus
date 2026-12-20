@@ -1,0 +1,248 @@
+use super::*;
+use crate::replication::dispatch::{Checkpoint, Crawl, Pending};
+use owc_store::{EndNote, SavedWant};
+
+const SITE: &str = "example.com";
+const NAME: &str = "terms";
+
+fn want() -> SavedWant {
+    SavedWant {
+        name: NAME.into(),
+        pattern: "https://example.com/*".into(),
+        from: "https://example.com/".into(),
+        limit: 2,
+        began: 1,
+    }
+}
+
+fn progress() -> Checkpoint {
+    Checkpoint {
+        visited: [(want().from, Some([1; 32]))].into(),
+        matched: 1,
+        pending: vec![Pending {
+            linked: "https://example.com/next".parse().unwrap(),
+            jump: true,
+            keep: true,
+            follows: Some([1; 32]),
+        }],
+        clock: 2,
+        next_at: 3,
+        interval_micros: 1000,
+        ..Default::default()
+    }
+}
+
+fn end() -> EndNote {
+    EndNote {
+        site: SITE.into(),
+        name: NAME.into(),
+        began: 1,
+        ended: 5,
+        capped: true,
+    }
+}
+
+async fn ranked() -> Result<(Network, MemoryLookup, [Peer; 3])> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let mut peers = [
+        Peer::new(&net, &lookup).await,
+        Peer::new(&net, &lookup).await,
+        Peer::new(&net, &lookup).await,
+    ];
+    let board = offers(&peers.each_ref().map(Peer::id));
+    for peer in &peers {
+        peer.service.keep.refresh(board.clone());
+    }
+    let order = peers[0].service.keep.dispatch_holders(SITE);
+    peers.sort_by_key(|p| order.iter().position(|id| *id == p.id()));
+    Ok((net, lookup, peers))
+}
+
+async fn here(p: &Peer) -> Result<Option<Crawl>> {
+    p.service.local_dispatch(SITE, NAME).await
+}
+
+#[tokio::test]
+async fn only_the_next_dispatcher_must_save_before_each_confirmation() -> Result<()> {
+    let (_, _, [a, b, c]) = ranked().await?;
+    let work = async {
+        let mut state = Crawl::new(want());
+        for step in 0..3 {
+            match step {
+                1 => state.checkpoint = progress(),
+                2 => state.end = Some(end()),
+                _ => (),
+            }
+            let second = b.service.reply_gate.lock().await;
+            let last = c.service.reply_gate.lock().await;
+            let update = state.clone();
+            let save = a.service.save_dispatch(&update);
+            tokio::pin!(save);
+            tokio::select! {r=&mut save=>panic!("early save: {r:?}"),_=b.service.reached_gate.notified()=>()}
+            assert_eq!(here(&a).await?, here(&b).await?);
+            assert_eq!(here(&c).await?, here(&b).await?);
+            drop(second);
+            let saved = save.await?;
+            assert_eq!(here(&b).await?, Some(saved.clone()));
+            c.service.reached_gate.notified().await;
+            assert_ne!(here(&c).await?, Some(saved.clone()));
+            drop(last);
+            while here(&c).await? != Some(saved.clone()) {
+                tokio::task::yield_now().await;
+            }
+            assert!(
+                a.service
+                    .traffic
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .all(|(id, _)| *id == b.id())
+            );
+            state = saved;
+        }
+        Ok(())
+    };
+    tokio::select! {_=b.service.run()=>unreachable!(),r=timeout(Duration::from_secs(15),work)=>r?}
+}
+
+#[tokio::test]
+async fn full_or_incompatible_second_dispatcher_is_skipped() -> Result<()> {
+    let (_, _, [a, b, c]) = ranked().await?;
+    Limits {
+        disk_bytes: Some(1),
+        ..Default::default()
+    }
+    .save(b.dir.path())?;
+    assert_eq!(c.service.route_dispatch(want()).await?, a.id());
+    let mut state = here(&a).await?.unwrap();
+    assert_eq!(here(&c).await?, Some(state.clone()));
+    fs::remove_file(b.dir.path().join("contribution.json"))?;
+    b.service
+        .requests
+        .other_version
+        .store(true, Ordering::Relaxed);
+    state.checkpoint = progress();
+    let saved = a.service.save_dispatch(&state).await?;
+    assert_eq!(here(&b).await?, None);
+    assert_eq!(here(&c).await?, Some(saved.clone()));
+    b.service
+        .requests
+        .other_version
+        .store(false, Ordering::Relaxed);
+    a.service.repair_dispatch(SITE, NAME).await?;
+    assert_eq!(here(&b).await?, Some(saved));
+    Ok(())
+}
+
+#[tokio::test]
+async fn takeover_discards_the_unconfirmed_tail_and_hands_back_without_an_archive() -> Result<()> {
+    let (net, lookup, [a, b, c]) = ranked().await?;
+    let mut state = a.service.save_dispatch(&Crawl::new(want())).await?;
+    state.checkpoint = progress();
+    let saved = a.service.save_dispatch(&state).await?;
+    for p in [&b, &c] {
+        p.service.keep.refresh(offers(&[b.id(), c.id()]));
+    }
+    let mut tail = saved.clone();
+    tail.checkpoint.pending.clear();
+    assert!(a.service.save_dispatch(&tail).await.is_err());
+    assert_eq!(here(&a).await?, Some(saved.clone()));
+    a.router.shutdown().await?;
+    let order = [a.id(), b.id(), c.id()];
+    let b = with_board(b, &order[1..], &net, &lookup).await?;
+    let mut resumed = b.service.resume_dispatch(SITE, NAME).await?.unwrap();
+    assert_eq!(resumed, saved);
+    resumed.checkpoint.clock = 4;
+    let advanced = b.service.save_dispatch(&resumed).await?;
+    let a = with_board(a, &order, &net, &lookup).await?;
+    for p in [&b, &c] {
+        p.service.keep.refresh(offers(&order));
+    }
+    let catch_up = async {
+        while here(&a).await?.as_ref() != Some(&advanced) {
+            tokio::task::yield_now().await;
+        }
+        anyhow::Ok(())
+    };
+    tokio::select! {_=b.service.run_dispatch()=>unreachable!(),result=timeout(Duration::from_secs(10),catch_up)=>result??}
+    assert_eq!(here(&a).await?, Some(advanced.clone()));
+    assert!(b.service.resume_dispatch(SITE, NAME).await.is_err());
+    assert_eq!(
+        a.service.resume_dispatch(SITE, NAME).await?,
+        Some(advanced.clone())
+    );
+    assert_eq!(c.service.dispatch_status(SITE, NAME).await?, Some(advanced));
+    for p in [&a, &b, &c] {
+        assert!(!p.dir.path().join("archive").exists());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn lone_dispatcher_recovers_only_committed_state_and_accounts_for_disk() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let id = a.id();
+    a.service.keep.refresh(offers(&[id]));
+    let mut state = a.service.save_dispatch(&Crawl::new(want())).await?;
+    state.checkpoint = progress();
+    let saved = a.service.save_dispatch(&state).await?;
+    let used = a.service.used();
+    assert!(used > 0);
+    fs::write(a.dir.path().join("dispatch/.tmpbroken"), b"{")?;
+    let a = with_board(a, &[id], &net, &lookup).await?;
+    assert_eq!(a.service.used(), used);
+    assert_eq!(a.service.resume_dispatch(SITE, NAME).await?, Some(saved));
+    assert!(!a.dir.path().join("dispatch/.tmpbroken").exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn displaced_dispatcher_keeps_its_copy_until_all_current_holders_have_it() -> Result<()> {
+    let (_, _, [a, b, c]) = ranked().await?;
+    let used = a.service.used();
+    let saved = a.service.save_dispatch(&Crawl::new(want())).await?;
+    for p in [&a, &b, &c] {
+        p.service.keep.refresh(offers(&[b.id(), c.id()]));
+    }
+    assert!(a.service.repair_dispatch(SITE, NAME).await.is_err());
+    assert_eq!(here(&a).await?, Some(saved.clone()));
+    b.service.repair_dispatch(SITE, NAME).await?;
+    assert_eq!(here(&c).await?, Some(saved));
+    a.service.repair_dispatch(SITE, NAME).await?;
+    assert_eq!(here(&a).await?, None);
+    assert_eq!(a.service.used(), used);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_full_first_dispatcher_gives_way_and_an_unranked_sender_cannot_copy() -> Result<()> {
+    let (net, lookup, [a, b, c]) = ranked().await?;
+    let sender = Peer::new(&net, &lookup).await;
+    sender
+        .service
+        .keep
+        .refresh(offers(&[a.id(), b.id(), c.id()]));
+    Limits {
+        disk_bytes: Some(1),
+        ..Default::default()
+    }
+    .save(a.dir.path())?;
+    assert_eq!(sender.service.route_dispatch(want()).await?, b.id());
+    let saved = here(&b).await?.unwrap();
+    assert_eq!(here(&c).await?, Some(saved.clone()));
+    assert_eq!(here(&a).await?, None);
+    fs::remove_file(a.dir.path().join("contribution.json"))?;
+    let copy = crate::replication::dispatch::Message::Copy(Box::new(saved));
+    assert!(
+        sender
+            .service
+            .ask(a.id().into(), Request::Dispatch(Box::new(copy)))
+            .await
+            .is_err()
+    );
+    assert_eq!(here(&a).await?, None);
+    Ok(())
+}

@@ -2,6 +2,7 @@ const TERMS: &str = "https://example.com/terms";
 use super::*;
 
 mod archive;
+mod dispatch;
 mod ends;
 mod pace;
 mod resume;

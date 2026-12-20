@@ -95,13 +95,17 @@ pub(super) fn save(path: &Path, value: &impl Serialize) -> Result<()> {
         return Ok(());
     }
     let dir = path.parent().unwrap();
-    make_dir(dir)?;
-    let mut temp = NamedTempFile::new_in(dir)?;
-    temp.write_all(&bytes)?;
-    temp.as_file().sync_all()?;
-    temp.persist(path)?;
+    stage(dir, &bytes)?.persist(path)?;
     File::open(dir)?.sync_all()?;
     Ok(())
+}
+
+pub(super) fn stage(dir: &Path, bytes: &[u8]) -> Result<NamedTempFile> {
+    make_dir(dir)?;
+    let mut temp = NamedTempFile::new_in(dir)?;
+    temp.write_all(bytes)?;
+    temp.as_file().sync_all()?;
+    Ok(temp)
 }
 
 pub(super) fn files(root: &Path) -> Result<Vec<PathBuf>> {
@@ -137,7 +141,7 @@ pub(super) fn inventory(dir: &Path) -> Result<BTreeSet<Segment>> {
 }
 
 pub(super) fn stored(dir: &Path) -> Result<u64> {
-    let mut total = owc_store::index_input_bytes(dir)?;
+    let mut total = owc_store::index_input_bytes(dir)? + super::dispatch::inventory(dir, true)?.0;
     let archive = dir.join("archive");
     if archive.try_exists()? {
         for file in fs::read_dir(archive)? {

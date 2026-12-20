@@ -47,6 +47,7 @@ pub(super) enum Session {
 
 #[derive(Serialize, Deserialize)]
 pub(super) enum Request {
+    Dispatch(Box<super::dispatch::Message>),
     Frontier(Box<FrontierRequest>),
     FindWant(String, String),
     Resume(String, Option<(String, i64)>),
@@ -63,6 +64,9 @@ pub(super) enum Request {
 
 #[derive(Serialize, Deserialize)]
 pub(super) enum Reply {
+    Dispatch(Box<super::dispatch::Crawl>),
+    DispatchHead(u64, super::Hash),
+    Saved,
     Want(owc_store::SavedWant, Option<owc_store::EndNote>),
     Available(Vec<String>),
     Answering(super::sql::Progress),
@@ -245,10 +249,20 @@ async fn start(
 }
 
 impl Request {
+    fn reply_timeout(&self) -> Duration {
+        if matches!(self,Self::Dispatch(msg) if matches!(**msg,super::dispatch::Message::Start(_)))
+        {
+            HANDSHAKE * 5
+        } else {
+            HANDSHAKE
+        }
+    }
+
     fn work(&self) -> bool {
         matches!(
             self,
             Self::Frontier(_)
+                | Self::Dispatch(_)
                 | Self::FindWant(..)
                 | Self::Resume(..)
                 | Self::CanDispatch(_)
@@ -363,7 +377,8 @@ impl Replication {
         let discovery = fleet
             || matches!(
                 request,
-                Request::FindWant(..)
+                Request::Dispatch(_)
+                    | Request::FindWant(..)
                     | Request::Resume(..)
                     | Request::CanDispatch(_)
                     | Request::CanAnswer(_)
@@ -394,7 +409,7 @@ impl Replication {
             Ok::<_, anyhow::Error>(rx)
         })
         .await??;
-        let bytes = timeout(HANDSHAKE, read_reply(&mut rx, remaining)).await??;
+        let bytes = timeout(request.reply_timeout(), read_reply(&mut rx, remaining)).await??;
         #[cfg(test)]
         if matches!(request, Request::Recommend) {
             &self.lookups
@@ -644,11 +659,12 @@ impl Replication {
         if matches!(
             request,
             Request::FleetUpdates(..) | Request::PeerReports(..)
-        ) {
+        ) || matches!(&request, Request::Dispatch(msg) if matches!(**msg, super::dispatch::Message::Copy(_)))
+        {
             self.reached_gate.notify_one();
             drop(self.reply_gate.lock().await);
         }
-        let reply = timeout(HANDSHAKE, self.reply(peer, request)).await??;
+        let reply = timeout(request.reply_timeout(), self.reply(peer, request)).await??;
         #[cfg(test)]
         let reply = self.before_reply(conn, reply).await;
         Ok(reply)
@@ -656,6 +672,7 @@ impl Replication {
 
     async fn reply(&self, peer: EndpointId, request: Request) -> Result<Reply> {
         Ok(match request {
+            Request::Dispatch(msg) => self.receive_dispatch(peer, *msg).await?,
             Request::Frontier(_) => Reply::Refused,
             Request::Resume(site, missing) => {
                 if self.accept_site(peer, &site, missing).await? {
