@@ -1,0 +1,171 @@
+import argparse
+import os
+import shutil
+import subprocess
+import tarfile
+import tempfile
+import urllib.request
+import zipfile
+from pathlib import Path
+
+DOWNLOADS = "https://storage.googleapis.com/chrome-for-testing-public"
+
+PLATFORMS = {
+    "x86_64-unknown-linux-gnu": ("linux64", "linux/amd64"),
+    "aarch64-unknown-linux-gnu": ("linux-arm64", "linux/arm64"),
+    "x86_64-apple-darwin": ("mac-x64", None),
+    "aarch64-apple-darwin": ("mac-arm64", None),
+}
+
+LINUX_BASE = "ubuntu:22.04"
+
+LINUX_PACKAGES = [
+    "libglib2.0-0",
+    "libnss3",
+    "libnspr4",
+    "libgbm1",
+    "libasound2",
+    "libatk1.0-0",
+    "libatk-bridge2.0-0",
+    "libatspi2.0-0",
+    "libdbus-1-3",
+    "libexpat1",
+    "libxkbcommon0",
+    "libx11-6",
+    "libxcb1",
+    "libxcomposite1",
+    "libxdamage1",
+    "libxext6",
+    "libxfixes3",
+    "libxrandr2",
+    "libsqlite3-0",
+    "fonts-liberation",
+    "fonts-dejavu-core",
+]
+
+NSS_MODULES = [
+    "libsoftokn3.so",
+    "libfreebl3.so",
+    "libfreeblpriv3.so",
+    "libnssckbi.so",
+    "libnssdbm3.so",
+]
+
+BUNDLE_SCRIPT = r"""
+set -eu
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -qq >/dev/null
+apt-get install -y -qq --no-install-recommends {packages} >/dev/null
+cd /browser
+objects="./chrome-headless-shell $(find . -maxdepth 1 -name '*.so*' -type f)"
+for name in {modules}; do
+  found=$(find /usr/lib /lib -name "$name" 2>/dev/null | head -n 1)
+  [ -n "$found" ] && objects="$objects $found"
+done
+if ldd $objects 2>&1 | grep 'not found'; then
+  echo 'missing libraries after installing packages' >&2
+  exit 1
+fi
+mkdir -p lib fonts
+for object in $objects; do
+  ldd "$object" | awk '/=> \//{{print $3}}'
+  case "$object" in /*) echo "$object" ;; esac
+done | sort -u \
+  | grep -Ev '/(libc|libm|libdl|libpthread|librt|libresolv|libutil|ld-linux-[a-z0-9-]+)\.so' \
+  | while read -r path; do cp -L "$path" lib/; done
+find /usr/share/fonts -name '*.ttf' -exec cp {{}} fonts/ \;
+chown -R {owner} lib fonts
+"""
+
+FONTS_CONF = """<?xml version="1.0"?>
+<!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
+<fontconfig>
+  <dir prefix="relative">fonts</dir>
+  <cachedir prefix="relative">fontcache</cachedir>
+</fontconfig>
+"""
+
+SMOKE_SCRIPT = (
+    "cd /browser && LD_LIBRARY_PATH=/browser/lib FONTCONFIG_FILE=/browser/fonts.conf "
+    "./chrome-headless-shell --no-sandbox --dump-dom 'data:text/html,<p>owc</p>' 2>/dev/null"
+)
+
+
+def download(url: str, path: Path) -> None:
+    with urllib.request.urlopen(url) as response, path.open("wb") as out:
+        shutil.copyfileobj(response, out)
+
+
+def unpack(zip_path: Path, destination: Path) -> None:
+    with zipfile.ZipFile(zip_path) as archive:
+        for member in archive.infolist():
+            name = Path(member.filename)
+            relative = Path(*name.parts[1:])
+            if not relative.parts or ".." in relative.parts:
+                continue
+            target = destination / relative
+            if member.is_dir():
+                target.mkdir(parents=True, exist_ok=True)
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with archive.open(member) as source, target.open("wb") as out:
+                shutil.copyfileobj(source, out)
+            mode = (member.external_attr >> 16) & 0o777
+            target.chmod(mode or 0o644)
+
+
+def bundle_linux(browser: Path, docker_platform: str) -> None:
+    owner = f"{os.getuid()}:{os.getgid()}"
+    script = BUNDLE_SCRIPT.format(
+        packages=" ".join(LINUX_PACKAGES),
+        modules=" ".join(NSS_MODULES),
+        owner=owner,
+    )
+    subprocess.run(
+        ["docker", "run", "--rm", "--platform", docker_platform,
+         "-v", f"{browser}:/browser", LINUX_BASE, "sh", "-c", script],
+        check=True,
+    )
+    (browser / "fonts.conf").write_text(FONTS_CONF)
+    result = subprocess.run(
+        ["docker", "run", "--rm", "--platform", docker_platform, "--user", "1000:1000",
+         "-e", "HOME=/tmp", "-v", f"{browser}:/browser:ro", LINUX_BASE, "sh", "-c", SMOKE_SCRIPT],
+        check=True, capture_output=True, text=True,
+    )
+    if "<p>owc</p>" not in result.stdout:
+        raise SystemExit(f"the bundled browser did not render a page on {LINUX_BASE}")
+
+
+def build(version: str, target: str, out_dir: Path) -> Path:
+    platform, docker_platform = PLATFORMS[target]
+    out_dir.mkdir(parents=True, exist_ok=True)
+    archive = out_dir / f"browser-{target}.tar.gz"
+    with tempfile.TemporaryDirectory() as tmp:
+        work = Path(tmp)
+        zip_path = work / "download" / "browser.zip"
+        zip_path.parent.mkdir()
+        download(f"{DOWNLOADS}/{version}/{platform}/chrome-headless-shell-{platform}.zip", zip_path)
+        browser = work / "browser"
+        browser.mkdir()
+        unpack(zip_path, browser)
+        if not (browser / "chrome-headless-shell").is_file():
+            raise SystemExit(f"the {platform} download did not contain chrome-headless-shell")
+        if docker_platform:
+            bundle_linux(browser, docker_platform)
+        with tarfile.open(archive, "w:gz") as tar:
+            for path in sorted(browser.iterdir()):
+                tar.add(path, arcname=path.name)
+    return archive
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Build the pinned browser archive for one target.")
+    parser.add_argument("version", help="Chrome for Testing version, such as 159.0.8154.112")
+    parser.add_argument("target", choices=sorted(PLATFORMS))
+    parser.add_argument("out_dir", type=Path)
+    args = parser.parse_args()
+    print(build(args.version, args.target, args.out_dir))
+
+
+if __name__ == "__main__":
+    main()

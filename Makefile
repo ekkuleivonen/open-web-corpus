@@ -2,19 +2,25 @@ PYTHON ?= python3
 
 WORLD_COMMANDS = world-up world-down world-status world-owc world-logs world-requests world-events world-kill world-start world-cut world-mend world-test
 
-.PHONY: world-compare run-test-server test lint version-check slow-test simulate fingerprint-test fingerprints flags query-answers desktop-sidecar-dev desktop-sidecar-release desktop-dev desktop-build desktop-lint $(WORLD_COMMANDS)
+.PHONY: world-compare run-test-server browser test lint version-check slow-test simulate fingerprint-test fingerprints flags query-answers desktop-sidecar-dev desktop-sidecar-release desktop-dev desktop-build desktop-lint $(WORLD_COMMANDS)
 
 DESKTOP_CARGO = --manifest-path desktop/src-tauri/Cargo.toml
 HOST_TRIPLE := $(shell rustc -vV | sed -n 's/^host: //p')
 EXE := $(if $(findstring windows,$(HOST_TRIPLE)),.exe,)
 SIDECAR_DEST := desktop/src-tauri/binaries/owc-$(HOST_TRIPLE)$(EXE)
 
+BROWSER_HOME := $(CURDIR)/target/browser
+export OWC_BROWSER_HOME := $(BROWSER_HOME)
+
 export PYTHON WORLD PEERS OPEN_PEERS ROUTER PEER ARGS SIDE OTHER_SIDE WITHOUT_SERVER TEST KEEP BUILD SITES
 
 run-test-server:
 	$(PYTHON) -m testserver
 
-test:
+browser:
+	cargo run -q -p owc -- browser install
+
+test: browser
 	OWC_DIRECT_ONLY=1 cargo nextest run --workspace
 	$(PYTHON) -m unittest discover -s testserver/tests -t .
 	$(PYTHON) -m unittest discover -s scripts/tests -t .
@@ -26,7 +32,7 @@ lint: version-check
 	cargo fmt --all --check
 	cargo clippy --workspace --all-targets -- -D warnings
 
-slow-test:
+slow-test: browser
 	OWC_DIRECT_ONLY=1 CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 cargo test --release --workspace -- --ignored --nocapture
 
 simulate:
