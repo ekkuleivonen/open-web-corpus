@@ -4,7 +4,7 @@ use std::path::Path;
 
 use owc::format::start_command_hint;
 use owc::network::Membership;
-use owc_control::{RecentLogs, StatusInfo};
+use owc_control::{RecentLogs, StatusInfo, WantState, WantStatus};
 use serde_json::{Map, Value, json};
 
 use super::{PROBE_TIMEOUT, ProbeError, probe_status};
@@ -240,19 +240,7 @@ pub async fn crawls(client: owc_control::Client, dir: &Path, json: bool) -> Resu
             row["status"] = json!(status);
             rows.push(row);
         } else {
-            use owc_control::WantState;
-            let summary = match status {
-                None => "progress unavailable".into(),
-                Some(s) if s.state == WantState::Unknown => s.state.to_string(),
-                Some(s) => {
-                    let state = s.state;
-                    let prefix = if s.partial { "partial: " } else { "" };
-                    format!(
-                        "{prefix}{state}, {} saved, {} indexed",
-                        s.captures, s.ready_captures
-                    )
-                }
-            };
+            let summary = crawl_summary(status.as_ref());
             let pattern = entry.pattern.as_deref().unwrap_or("");
             lines.push(format!("{key}  {summary}  {pattern}").trim_end().to_owned());
         }
@@ -262,4 +250,126 @@ pub async fn crawls(client: owc_control::Client, dir: &Path, json: bool) -> Resu
     } else {
         lines.join("\n")
     })
+}
+
+fn crawl_summary(status: Option<&WantStatus>) -> String {
+    let Some(s) = status else {
+        return "progress unavailable".into();
+    };
+    let state = s.state;
+    if state == WantState::Unknown {
+        return state.to_string();
+    }
+    let prefix = if s.partial { "partial: " } else { "" };
+    if s.archive_answered == 0 {
+        format!("{prefix}{state}, progress unknown")
+    } else if s.index_holders > 0 && s.index_answered == 0 {
+        format!("{prefix}{state}, {} saved, indexing unknown", s.captures)
+    } else {
+        format!(
+            "{prefix}{state}, {} saved, {} indexed",
+            s.captures, s.ready_captures
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{WantState, WantStatus, crawl_summary};
+
+    fn status() -> WantStatus {
+        WantStatus {
+            site: "example.org".into(),
+            name: "books".into(),
+            pattern: None,
+            from: None,
+            limit: None,
+            began: None,
+            ended: None,
+            updated: None,
+            state: WantState::StillCollecting,
+            partial: true,
+            captures: 0,
+            over_limit: None,
+            awaiting_indexing: 0,
+            ready_captures: 0,
+            want_copies: 1,
+            end_note_copies: 0,
+            dispatch_holders: 1,
+            dispatch_answered: 1,
+            archive_copies: 0,
+            archive_holders: 1,
+            archive_answered: 0,
+            index_holders: 1,
+            index_answered: 0,
+            holders: Vec::new(),
+            text: String::new(),
+        }
+    }
+
+    #[test]
+    fn crawl_summary_keeps_the_lifecycle_without_archive_replies() {
+        for state in [
+            WantState::StillCollecting,
+            WantState::LimitReached,
+            WantState::Finished,
+        ] {
+            let s = WantStatus { state, ..status() };
+            assert_eq!(
+                crawl_summary(Some(&s)),
+                format!("partial: {state}, progress unknown")
+            );
+        }
+    }
+
+    #[test]
+    fn crawl_summary_distinguishes_silent_index_holders_from_no_index_holders() {
+        let mut s = WantStatus {
+            archive_holders: 2,
+            archive_answered: 1,
+            captures: 7,
+            ..status()
+        };
+        assert_eq!(
+            crawl_summary(Some(&s)),
+            "partial: still collecting, 7 saved, indexing unknown"
+        );
+        s.index_holders = 0;
+        assert_eq!(
+            crawl_summary(Some(&s)),
+            "partial: still collecting, 7 saved, 0 indexed"
+        );
+    }
+
+    #[test]
+    fn crawl_summary_shows_counts_when_both_roles_answer() {
+        let mut s = WantStatus {
+            partial: false,
+            archive_answered: 1,
+            index_answered: 1,
+            captures: 7,
+            ready_captures: 5,
+            ..status()
+        };
+        assert_eq!(
+            crawl_summary(Some(&s)),
+            "still collecting, 7 saved, 5 indexed"
+        );
+        s.archive_holders = 2;
+        s.partial = true;
+        assert_eq!(
+            crawl_summary(Some(&s)),
+            "partial: still collecting, 7 saved, 5 indexed"
+        );
+    }
+
+    #[test]
+    fn crawl_summary_distinguishes_unknown_from_unavailable_status() {
+        let s = WantStatus {
+            state: WantState::Unknown,
+            ..status()
+        };
+        assert_eq!(crawl_summary(Some(&s)), "progress unknown");
+        assert_eq!(crawl_summary(None), "progress unavailable");
+    }
 }
