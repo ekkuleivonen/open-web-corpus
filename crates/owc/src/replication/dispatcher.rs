@@ -241,10 +241,11 @@ impl Replication {
             .frontier_request(self.address(dispatcher).await, session)
             .await
             .map_err(|error| {
-                anyhow::anyhow!(
+                let message = format!(
                     "the dispatcher for {} did not answer ({error})",
                     start(request).unwrap_or_default()
-                )
+                );
+                error.context(message)
             })?;
         let mut count = 0;
         loop {
