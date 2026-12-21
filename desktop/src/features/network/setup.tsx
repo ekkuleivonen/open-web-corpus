@@ -174,7 +174,7 @@ export function Setup({ generation, connect, finish, remote, saved }: Props) {
           </Heading>
           <p>
             {review.action === "fleet"
-              ? "This computer will join the sender’s fleet. Only do this on your own computers. Delete both copies of the private invitation after joining."
+              ? "This computer will join the sender’s fleet. Only do this on your own computers. Clear the clipboard or delete any saved copies of the fleet invitation after joining."
               : review.action === "recover"
                 ? "You’ll recover your fleet with a new peer ID. This won’t restore lost files."
                 : "This computer will start your own new fleet."}

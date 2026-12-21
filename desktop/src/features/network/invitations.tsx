@@ -1,9 +1,10 @@
+import { listen } from "@tauri-apps/api/event";
 import { Copy, KeyRound, Laptop, Mail } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { FirstRemotePeer } from "@/features/network/first-remote-peer";
-import { control, type NetworkStatus } from "@/lib/control";
+import { control, type ClipboardStatus, type NetworkStatus } from "@/lib/control";
 
 export function Invitations({ status, newFleet = false }: { status: NetworkStatus; newFleet?: boolean }) {
   const { ssh } = status;
@@ -11,6 +12,73 @@ export function Invitations({ status, newFleet = false }: { status: NetworkStatu
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
+  const [expiresAt, setExpiresAt] = useState<number | null>(null);
+  const [now, setNow] = useState(() => Date.now());
+  const activeRef = useRef(false);
+  const clearingRef = useRef(false);
+
+  function syncClipboard(next: ClipboardStatus) {
+    if (next.active && next.remainingMs > 0) {
+      const current = Date.now();
+      activeRef.current = true;
+      setNow(current);
+      setExpiresAt(current + next.remainingMs);
+    } else {
+      activeRef.current = false;
+      setExpiresAt(null);
+    }
+  }
+
+  const onClipboardEvent = useEffectEvent((next: ClipboardStatus) => {
+    const wasActive = activeRef.current;
+    syncClipboard(next);
+    if (wasActive && !next.active && !clearingRef.current) {
+      setMessage("Clipboard cleared.");
+    }
+  });
+
+  useEffect(() => {
+    let active = true;
+    const stop = listen<ClipboardStatus>("private-clipboard", (event) => {
+      if (active) onClipboardEvent(event.payload);
+    }).catch(() => () => {});
+    return () => {
+      active = false;
+      void stop.then((unlisten) => unlisten());
+    };
+  }, []);
+
+  useEffect(() => {
+    if (dialog !== "add" || ssh) return;
+    let mounted = true;
+    void control
+      .privateInvitationStatus()
+      .then((next) => {
+        if (mounted) syncClipboard(next);
+      })
+      .catch(() => {});
+    return () => {
+      mounted = false;
+    };
+  }, [dialog, ssh]);
+
+  useEffect(() => {
+    if (expiresAt === null) return;
+    const timer = setInterval(() => {
+      const current = Date.now();
+      setNow(current);
+      if (current >= expiresAt) {
+        void control
+          .privateInvitationStatus()
+          .then(syncClipboard)
+          .catch(() => {});
+      }
+    }, 250);
+    return () => clearInterval(timer);
+  }, [expiresAt]);
+
+  const remainingSeconds = expiresAt === null ? 0 : Math.max(0, Math.ceil((expiresAt - now) / 1000));
+
   function clear() {
     setError("");
     setMessage("");
@@ -23,12 +91,44 @@ export function Invitations({ status, newFleet = false }: { status: NetworkStatu
         setMessage(
           action === "backup"
             ? "Fleet secret saved. Keep it private."
-            : "Private invitation saved. Open it in Join a network on the other computer, then delete both copies.",
+            : "Fleet invitation saved. Open it in Join a network on the other computer, then delete both copies.",
         );
       }
     } catch (reason) {
       setError(String(reason));
     } finally {
+      setBusy(false);
+    }
+  }
+  async function copyPrivate() {
+    clear();
+    setBusy(true);
+    try {
+      const next = await control.copyPrivateInvitation();
+      syncClipboard(next);
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function clearPrivate() {
+    clear();
+    setBusy(true);
+    clearingRef.current = true;
+    try {
+      const outcome = await control.clearPrivateInvitation();
+      activeRef.current = false;
+      setExpiresAt(null);
+      setMessage(
+        outcome === "alreadyChanged"
+          ? "Clipboard already changed; left untouched."
+          : "Clipboard cleared.",
+      );
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      clearingRef.current = false;
       setBusy(false);
     }
   }
@@ -97,15 +197,38 @@ export function Invitations({ status, newFleet = false }: { status: NetworkStatu
             <FirstRemotePeer fleet={status} setPreparing={setBusy} ready={() => show(null)} />
           ) : (
             <>
-              <Button onClick={() => show("ssh")}>SSH…</Button>
-              <p>
-                This private invitation contains your fleet secret. Never publish it. Transfer it privately to your
-                other computer and delete both copies after joining.
-              </p>
-              <Button variant="outline" disabled={busy} onClick={() => void act("invite")}>
-                <KeyRound />
-                Save private invitation…
+              <div role="note" className="space-y-1 rounded-lg border border-warning/35 bg-warning/10 p-3 text-xs">
+                <p className="font-medium text-warning-foreground">
+                  This fleet invitation contains your fleet secret.
+                </p>
+                <p className="text-muted-foreground">
+                  Never publish it. Anyone with it can act as your fleet. Paste it only into Join a network on your
+                  own computer.
+                </p>
+              </div>
+              <Button disabled={busy} onClick={() => void copyPrivate()}>
+                <Copy />
+                Copy private invitation
               </Button>
+              {remainingSeconds > 0 && (
+                <div className="flex items-center justify-between gap-2 rounded-lg border bg-muted/30 px-3 py-2 text-xs">
+                  <p role="status">
+                    Fleet invitation copied. Clears in {remainingSeconds} s unless you copy something else.
+                  </p>
+                  <Button size="sm" variant="outline" disabled={busy} onClick={() => void clearPrivate()}>
+                    Clear now
+                  </Button>
+                </div>
+              )}
+              <div className="flex flex-wrap gap-2 pt-1">
+                <Button variant="outline" disabled={busy} onClick={() => void act("invite")}>
+                  <KeyRound />
+                  Save private invitation…
+                </Button>
+                <Button variant="outline" disabled={busy} onClick={() => show("ssh")}>
+                  SSH…
+                </Button>
+              </div>
             </>
           )}
           {feedback}
