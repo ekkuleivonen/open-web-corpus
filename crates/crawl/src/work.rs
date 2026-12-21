@@ -27,7 +27,11 @@ pub struct Job {
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Archive {
     NotKept,
-    Confirmed(EndpointId, u32),
+    Saved {
+        holder: EndpointId,
+        segments: u32,
+        copies: u8,
+    },
 }
 
 #[derive(Debug, Serialize, Deserialize)]

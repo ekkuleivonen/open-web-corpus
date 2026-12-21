@@ -672,8 +672,12 @@ impl Replication {
             .borrow(&store, job, clock)
             .await?;
         if keep {
-            let (holder, count) = self.deliver_capture(&signed).await?;
-            page.capture.archive = Archive::Confirmed(holder, count);
+            let (holder, segments, copies) = self.deliver_capture(&signed).await?;
+            page.capture.archive = Archive::Saved {
+                holder,
+                segments,
+                copies,
+            };
         } else {
             page.capture.id = None;
         }
@@ -730,12 +734,24 @@ impl Replication {
                                 && page.capture.id.is_some() == keep
                         );
                         if keep {
-                            let Archive::Confirmed(holder, count) = page.capture.archive else {
+                            let Archive::Saved {
+                                holder,
+                                segments,
+                                copies,
+                            } = page.capture.archive
+                            else {
                                 anyhow::bail!("missing archive receipt");
                             };
                             ensure!(
-                                self.confirms_capture(&name, job.address.as_str(), holder, count)
-                                    .await?
+                                copies > 0
+                                    && self
+                                        .confirms_capture(
+                                            &name,
+                                            job.address.as_str(),
+                                            holder,
+                                            segments
+                                        )
+                                        .await?
                             );
                         }
                         clock.fetch_max(

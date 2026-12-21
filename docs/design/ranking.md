@@ -50,7 +50,7 @@ These were settled with the maintainer. Nothing that goes against one of them is
 
 Five rows follow from the second [principle](../principles.md), a failure falls back onto the next in the ranking: peers on another version, a writer that stops, which holder answers, whether a holder may answer, and which holder a holder catches up from. The rows on a question about everything and on a board that names no holder follow from the first: the ranking is asked, and what it needs is on the board. The second principle also settles four more things that were open:
 
-- **Try the next holder in the ranking.** If none confirms a second copy of the crawl, the dispatcher carries on with its local copy. It reports how many holders have the crawl and says it is not durable yet.
+- **Try the next holder in the ranking.** If none confirms a second copy of a capture or crawl, collection carries on with the first copy. Status reports how many holders have it and says when it is not durable yet.
 - **A holder whose disk is full.** Refusing a file is a failure, and the next peer the ranking names takes it.
 - **A link to another site whose dispatcher does not answer.** The next dispatcher in that site’s ranking takes the link.
 - **A question that loses a peer part-way.** That part goes to the next holder the ranking names. Whether the query library can do this without starting the question again has not been measured.
@@ -328,7 +328,7 @@ All of this happens inside the algorithm. Code outside it only asks who holds an
 
 ### A big site is cut into segments
 
-**The site’s root archivers keep the number of segments.** They are the holders the ranking names for `example.com` itself. They pass the number down their chain. A peer that needs it asks them in ranking order. The board still carries just one report per peer, however many sites there are.
+**The site’s root archivers keep the number of segments.** They are the holders the ranking names for `example.com` itself. They pass the number down their chain. A peer that needs it asks them in ranking order. The board still carries just one report per peer, however many sites there are. A displaced root archiver passes the signed count to every current root archiver and keeps it until all confirm. A missing count can come from any network member with a valid signature, even after several changes of board. A handover can raise an existing count only if at least one archiver signed both counts.
 
 **The archive and the tables have the same segments.** We size them for the tables. On 125 saved pages the tables took 4.2 times the space of the archive, or 3.3 times without the largest page. The table of page elements, `dom`, took 88% of the table space. So the network setting starts at 256 MiB of sealed archive bytes per segment, about 0.9 to 1.1 GiB of tables.
 
@@ -433,7 +433,7 @@ A fetcher learns only the addresses it was given.
 - **The starter need not stay connected.** If the dispatcher stops too, the next dispatcher can carry on from the saved crawl and checkpoint. A dispatcher alone can restart from disk.
 - **Each peer follows its own board.** A split can leave two dispatchers collecting the same site. Each keeps the pace and counts towards the limit by itself. When the groups meet again, the holders exchange missing files and return to one dispatcher.
 - **Repeated work is fine.** Fetching a page twice wastes a little and harms nothing. Each fetch is a real capture with its own capture ID, and no capture is counted twice in an answer.
-- **A fetcher keeps nothing.** It signs the capture, sends it straight to the first archiver of the segment and waits for `Saved`. Only then does it return the address, status and links to the dispatcher. A lost reply need not mean a lost capture.
+- **A fetcher keeps nothing.** It signs the capture, sends it straight to the first archiver of the segment and waits for `Saved`. It then returns the address, status, links and confirmed copy count to the dispatcher. One copy is enough to continue collecting. A lost reply need not mean a lost capture.
 - **One place sets the pace: the site’s dispatcher.** It lends addresses in fetch ranking order and slows down when the site slows down or refuses. Fetchers are weighed by CPU and memory offered. Being a holder gives no head start.
 - **Choosing fetchers by IP country is not built.** The proposal would restrict only fetchers, not holders.
 - **The crawl is done when its limit is reached or nothing is left.** The dispatcher writes an end note with the time and outcome, never dated before the start. `owc crawl status` asks the starting site’s dispatchers for the crawl and end note and its archivers and indexers for coverage. It names each holder whose files it read, gives the number of matching captures ready and archived there, counts replies for the crawl and captures separately and says when the pattern can reach other sites that are not counted. A missing or shortened reply makes the page count a lower bound. Without a note the crawl is still collecting. After a split, count each matching capture ID once through the later end, even if the total goes over the limit.
@@ -443,7 +443,7 @@ A fetcher learns only the addresses it was given.
 
 ### What this costs
 
-- A fetcher waits for the archive to confirm before the dispatcher gets the links.
+- The dispatcher gets the links after the first archiver saves the capture, not after the next copy.
 - If the dispatcher stops before the next dispatcher confirms, the only copy of a crawl may be on the stopped computer.
 
 ## 8. Asking a question
@@ -545,7 +545,7 @@ Text search is for later. However it is done, it needs its own index. Where that
 - **A holder that lacks a sealed chunk fetches it** and checks it against its hash.
 - **Periodic checks of sealed chunks are not built.** The plan is for a holder to re-read its sealed chunks from time to time, check each against its hash and fetch any damaged chunk again.
 - **An indexer can answer straight after restarting.** It reports how many of the captures it has received are in its tables. Comparing chunks helps it catch up, not decide whether to answer.
-- **A displaced archiver lets go of a segment** once it has no open chunk for it and the holders have confirmed every sealed chunk, as section 10 sets out.
+- **A displaced archiver seals its open chunk** and offers the segment to every current archiver in ranking order. A displaced follower seals its copy without claiming takeover. The peer lets go only when all current archivers have confirmed every sealed chunk by hash.
 
 ### When the writer stops
 
@@ -845,14 +845,14 @@ We considered `iroh-docs` for checkpoints. We would have to share namespace secr
 ### Archivers and indexers
 
 - **Archive chunks contain captures alone.** The fetcher sends its capture straight to Archive 1 for the segment. If that fails it tries the next archiver in ranking order.
-- **The fetcher waits for `Saved`.** Archive 1 writes the capture and passes it to Archive 2. Once Archive 2 has saved it, Archive 1 replies `Saved` to the fetcher. Archive 2 in turn counts its copy as durable once Archive 3 has saved it. A failure at any step takes the work to the next in that ranking.
+- **The first copy is saved, not durable yet.** Archive 1 replies `Saved` with the confirmed copy count as soon as it has written the capture. In the background it passes the capture to Archive 2, then tries Archive 3 if Archive 2 fails. Archive 1 counts its copy as durable once the next available archiver has saved it. Archive 2 applies the same rule to its own copy. A board change or a returning holder starts repair of open and sealed chunks, even after collection ends.
 - **Index 1 follows Archive 1 for the same segment.** If Archive 1 fails, Index 1 tries the next archiver. Index 1 passes the open chunk to Index 2, Index 2 to Index 3 and so on. Each builds all the tables, including `dom`, and answers SQL. An indexer that is not also an archiver drops the chunk after publication and downstream confirmation, retaining signed inputs, compressed document text and the chunk hash. A holder in both rankings keeps the archive.
 - **This build takes up to three holders** in each of Archive, Index and Dispatch. A lone peer confirms locally. Three to six holders chosen with an eye on usual hours, as in section 6, is a later aim.
 - **An indexer that was away** knows which chunks it has parsed by their hashes. It tries earlier indexers first, then archivers in rank order, for sealed chunks it missed. If all the tables of a segment are lost, questions about it wait for them to be rebuilt. The archive still holds the captures.
 
 ### Checking the result
 
-`owc crawl status` reads the crawl and end note from Dispatch, counts distinct capture IDs from Archive and checks readiness on Index. SQL tries indexers, not archive-only peers. Its coverage describes the inputs the answering holders have seen. `owc doctor` checks local files and SQL inputs, so an archive-only peer need not have any tables and an index-only peer need not have permanent archive chunks.
+`owc crawl status` reads the crawl and end note from Dispatch, counts distinct capture IDs from Archive and checks readiness on Index. The Archive copy count is the fewest archivers confirming any one matching capture in those replies. Both status and the desktop flag a single copy as **not durable yet**. SQL tries indexers, not archive-only peers. Its coverage describes the inputs the answering holders have seen. `owc doctor` checks local files and SQL inputs, so an archive-only peer need not have any tables and an index-only peer need not have permanent archive chunks.
 
 ### What this costs
 

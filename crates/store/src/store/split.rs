@@ -115,16 +115,27 @@ impl Store {
         self.partition(site, count, self.sealed_chunks(site)?, scratch, None)
     }
 
-    pub fn prepare_moving(
+    pub fn prepare_merge(
         &self,
         site: &str,
         count: u32,
         current: u32,
         original: Vec<ArchiveChunk>,
+        incoming: &mut Vec<(ArchiveChunk, PathBuf)>,
         scratch: &Path,
     ) -> io::Result<Split> {
         split_segment_number(site, count)?;
-        self.partition(site, current, original, scratch, Some(count))
+        let mut received = HashSet::new();
+        for (_, path) in incoming.iter() {
+            crate::scan_warc(path, 0, Bodies::None, |row, _| {
+                received.insert(row.capture_id);
+                Ok(true)
+            })?;
+        }
+        let mut split =
+            self.partition(site, current, original, scratch, Some((count, received)))?;
+        incoming.append(&mut split.staying);
+        Ok(split)
     }
 
     fn partition(
@@ -133,14 +144,20 @@ impl Store {
         count: u32,
         original: Vec<ArchiveChunk>,
         scratch: &Path,
-        replacement: Option<u32>,
+        replacement: Option<(u32, HashSet<[u8; 32]>)>,
     ) -> io::Result<Split> {
         let (root, p) = split_segment_number(site, count)?;
-        if self.transient(site) || self.historical_metadata(site)? || self.broken {
+        if (replacement.is_none() && self.transient(site))
+            || self.historical_metadata(site)?
+            || self.broken
+        {
             return Err(corrupt("cannot split incomplete archives".into()));
         }
 
-        let mut seen = HashSet::new();
+        let (replacement, mut seen) = match replacement {
+            Some((count, received)) => (Some(count), received),
+            None => (None, HashSet::new()),
+        };
         let mut moving = BTreeMap::<_, Vec<_>>::new();
         let mut staying = Vec::new();
         for file in &original {
@@ -163,10 +180,12 @@ impl Store {
                 {
                     return Err(corrupt("wrong split source".into()));
                 }
-                if replacement.is_some_and(|n| segment_of_address(&row.record.url, n) == p) {
-                    return Ok(true);
-                }
-                let target = segment_of_address(&row.record.url, count);
+                let target =
+                    if replacement.is_some_and(|n| segment_of_address(&row.record.url, n) == p) {
+                        p
+                    } else {
+                        segment_of_address(&row.record.url, count)
+                    };
                 signed.meta.segment = Segment::from_key(&segment_key(root, target)).to_string();
                 signed.meta.sequence = row.sequence;
                 signed.meta.write(

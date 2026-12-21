@@ -171,20 +171,20 @@ async fn a_named_holder_must_confirm_every_file_before_the_writer_lets_go() -> R
         )
         .await?;
     assert_eq!(rx.read_to_end(1).await?, [0]);
-    keep.confirm(&a.service, site, b.id(), files.clone())
+    keep.confirm(&a.service, site, b.id(), 1, files.clone())
         .await?;
     assert_eq!(store.with_store(|s| s.sealed_chunks(site))?, files);
-    keep.confirm(&a.service, site, c.id(), files[..1].to_vec())
+    keep.confirm(&a.service, site, c.id(), 1, files[..1].to_vec())
         .await?;
     assert_eq!(store.with_store(|s| s.verify())?, 2);
     let newcomer = SecretKey::generate().public();
     keep.refresh(offers(&[newcomer, b.id(), c.id()]));
-    keep.confirm(&a.service, site, c.id(), files.clone())
+    keep.confirm(&a.service, site, c.id(), 1, files.clone())
         .await?;
-    keep.confirm(&a.service, site, newcomer, files.clone())
+    keep.confirm(&a.service, site, newcomer, 1, files.clone())
         .await?;
     assert_eq!(store.with_store(|s| s.verify())?, 2);
-    keep.confirm(&a.service, site, b.id(), files).await?;
+    keep.confirm(&a.service, site, b.id(), 1, files).await?;
     assert_eq!(store.with_store(|s| s.verify())?, 0);
     assert!(store.with_store(|s| s.sealed_chunks(site))?.is_empty());
     Ok(())
@@ -695,14 +695,14 @@ async fn the_slow_round_spaces_open_files_even_after_a_long_pause() -> Result<()
     let b = with_board(b, &holders, &net, &lookup).await?;
     let source = a.attach()?;
     let copy = b.attach()?;
-    let run = a.service.run();
-    tokio::pin!(run);
-    assert!(futures::poll!(&mut run).is_pending());
-    for i in 0..12 {
-        let capture = prepare_capture(&source, &format!("https://site{i:02}.com/"), i);
-        source.with_store(|s| s.archive_group(&[capture]))?;
-    }
+    let (wake, started) = std::sync::mpsc::channel();
+    source.with_store(|s| s.tell_when_changed(wake));
     let check = async {
+        protocol::blocking(move || started.recv_timeout(Duration::from_secs(5))).await??;
+        for i in 0..12 {
+            let capture = prepare_capture(&source, &format!("https://site{i:02}.com/"), i);
+            source.with_store(|s| s.archive_group(&[capture]))?;
+        }
         for (count, seconds) in [(1, 3600), (2, 10)] {
             tokio::time::pause();
             tokio::time::advance(Duration::from_secs(seconds)).await;
@@ -724,7 +724,7 @@ async fn the_slow_round_spaces_open_files_even_after_a_long_pause() -> Result<()
         }
         Ok(())
     };
-    tokio::select! { _ = run => unreachable!(), result = check => result }
+    tokio::select! { _ = a.service.run() => unreachable!(), result = check => result }
 }
 
 #[tokio::test]

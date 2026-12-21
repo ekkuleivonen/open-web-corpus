@@ -300,7 +300,9 @@ test("a lifecycle survives missing replies without claiming zero captures, index
   assert.match(show({ ...noIndex, indexers: 0 }), /Indexed<\/div><div[^>]*>0</);
   assert.match(show(progress, "here"), /Indexed<\/div><div[^>]*>9<.*2 over limit.*href="\/logs".*Crawl copies2 of 2.*End note copies1 of 2.*Archiver replies2 of 2.*Both/);
   assert.match(show({ ...progress, crawl_copies: 1 }), /Crawl copies1 of 2 · Not durable yet/);
-  assert.doesNotMatch(show({ ...progress, end_note_copies: 2 }), /Not durable yet/);
+  assert.match(show({ ...progress, archivers: 3 }), /Archive copies1 of 3 · Not durable yet/);
+  assert.match(show(none), /Archive copiesUnknown/);
+  assert.doesNotMatch(show({ ...progress, end_note_copies: 2, archive_copies: 2 }), /Not durable yet/);
   assert.doesNotMatch(show(progress, null), /Starter logs/);
   const unknown = { ...none, state: "Unknown", pattern: null, began: null };
   assert.match(show(unknown), /example.org\/\*.*Progress unknown/);

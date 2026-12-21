@@ -136,6 +136,13 @@ pub(crate) fn segment_dir(root: &Path, segment_key: &str) -> PathBuf {
         .join(blake3::hash(segment_key.as_bytes()).to_hex().as_str())
 }
 
+pub(crate) fn save_ids(path: &Path, end: u64, ids: &[[u8; 32]]) -> io::Result<()> {
+    let bytes: &minicbor::bytes::ByteSlice = ids.as_flattened().into();
+    let tmp = path.with_file_name("captures.tmp");
+    crate::parsed::write(&tmp, (end, bytes))?;
+    fs::rename(tmp, path)
+}
+
 pub(crate) struct SegmentFile {
     pub path: PathBuf,
     pub location: PathBuf,
@@ -505,6 +512,13 @@ impl Writer {
         map.sync_all()?;
         sync_dir(location.parent().unwrap())?;
         if let Some(segment_key) = &self.active.segment_key {
+            let parts = root
+                .join("parts")
+                .join(Segment::from_key(segment_key).dir());
+            if parts.is_dir() {
+                let ids = self.pending.iter().copied().collect::<Vec<_>>();
+                save_ids(&parts.join(format!("captures-{hash}")), self.length, &ids)?;
+            }
             let dir = segment_dir(root, segment_key);
             make_dirs(&dir)?;
             let mut offsets = File::create(dir.join(format!("{}-{hash}", self.id)))?;
