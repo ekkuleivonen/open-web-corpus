@@ -1,15 +1,39 @@
 use std::collections::HashSet;
 use std::io;
 use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
 
+use comfy_table::{CellAlignment, ContentArrangement, Table, presets};
+use owc::display::{
+    Theme, count, display_id, format_bytes, format_bytes_opt, format_contribution_inline,
+    format_cpu, format_cpu_millicores, format_relative_age, short_id,
+};
 use owc::format::start_command_hint;
 use owc::network::Membership;
+use owc_control::reports::{NetworkView, PeerReport};
 use owc_control::{BrowserCheck, CrawlState, CrawlStatus, RecentLogs, StatusInfo};
 use serde_json::{Map, Value, json};
 
 use super::{PROBE_TIMEOUT, ProbeError, probe_status};
 
-pub fn board(view: owc_control::reports::NetworkView, json: bool) -> String {
+const TTY_BOARD_LIMIT: usize = 25;
+const COMPACT_PEER_LIMIT: usize = 20;
+
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+pub fn board(
+    view: NetworkView,
+    json: bool,
+    full: bool,
+    all: bool,
+    is_tty: bool,
+    theme: &Theme,
+) -> String {
     let caught_up = view.neighbours && !view.catching_up;
     if json {
         let board: Vec<_> = view
@@ -20,72 +44,247 @@ pub fn board(view: owc_control::reports::NetworkView, json: bool) -> String {
                     "peerId": report.peer_id,
                     "postedAtSeconds": report.published,
                     "storageOffered": report.contribution.disk_bytes,
-                    "cpuMillicores":report.contribution.cpu_millicores,
-                    "memoryBytes":report.contribution.memory_bytes,
+                    "cpuMillicores": report.contribution.cpu_millicores,
+                    "memoryBytes": report.contribution.memory_bytes,
                     "bytesStored": report.usage.stored_bytes,
                     "softwareVersion": report.software_version,
                     "rendersPages": report.renders_pages,
                 })
             })
             .collect();
-        return json!({"version": 1, "caughtUpWithNeighbour": caught_up, "lastMatchedNeighbourAtSeconds": view.last_board_match, "board": board})
-            .to_string();
+        return json!({
+            "version": 1,
+            "caughtUpWithNeighbour": caught_up,
+            "lastMatchedNeighbourAtSeconds": view.last_board_match,
+            "board": board,
+        })
+        .to_string();
     }
-    let mut lines = vec![
-        format!(
-            "Caught up with one neighbour: {}",
-            if caught_up {
-                "yes"
-            } else if view.neighbours {
-                "no"
-            } else {
-                "no neighbours"
-            }
-        ),
-        format!(
-            "Last matched a neighbour: {}",
-            view.last_board_match
-                .and_then(|at| chrono::DateTime::from_timestamp(at as i64, 0))
-                .map_or_else(|| "never".into(), |at| at.to_rfc3339())
-        ),
-        "peer  posted (UTC)  offered (bytes)  stored (bytes)  version  renders pages".to_owned(),
-    ];
-    for report in view.reports {
-        let posted = chrono::DateTime::from_timestamp(report.published as i64, 0).unwrap();
-        lines.push(format!(
-            "{}  {}  {}  {}  {}  {}",
-            report.peer_id,
-            posted.to_rfc3339(),
-            report
-                .contribution
-                .disk_bytes
-                .map_or_else(|| "unknown".into(), |n| n.to_string()),
-            report.usage.stored_bytes,
-            report
-                .software_version
-                .as_deref()
-                .unwrap_or("unknown")
-                .escape_default(),
-            if report.renders_pages { "yes" } else { "no" }
-        ));
-    }
-    lines.join("\n")
+    render_board(&view, full, all, is_tty, now_secs(), theme)
 }
 
-fn complete(check: Option<&BrowserCheck>) -> String {
+fn render_board(
+    view: &NetworkView,
+    full: bool,
+    all: bool,
+    is_tty: bool,
+    now: u64,
+    theme: &Theme,
+) -> String {
+    let caught_up = view.neighbours && !view.catching_up;
+    let own_fleet = view
+        .reports
+        .iter()
+        .find(|report| report.peer_id == view.connected_peer)
+        .map(|report| report.fleet_id.as_str());
+
+    let mut sorted: Vec<&PeerReport> = view.reports.iter().collect();
+    sorted.sort_by(|a, b| {
+        let rank = |report: &PeerReport| {
+            if report.peer_id == view.connected_peer {
+                0u8
+            } else if own_fleet.is_some_and(|fleet| fleet == report.fleet_id) {
+                1u8
+            } else {
+                2u8
+            }
+        };
+        rank(a)
+            .cmp(&rank(b))
+            .then_with(|| a.peer_id.cmp(&b.peer_id))
+    });
+
+    let total_peers = sorted.len();
+    let fleets: HashSet<&str> = sorted
+        .iter()
+        .map(|report| report.fleet_id.as_str())
+        .collect();
+    let has_this_peer = sorted
+        .iter()
+        .any(|report| report.peer_id == view.connected_peer);
+    let has_other_own_fleet = own_fleet.is_some_and(|fleet| {
+        sorted
+            .iter()
+            .any(|report| report.peer_id != view.connected_peer && report.fleet_id == fleet)
+    });
+
+    let mut sections = Vec::new();
+    if total_peers == 0 {
+        sections.push(theme.muted("No peer reports on the board yet."));
+    } else {
+        let show_all = !is_tty || all || full || total_peers <= TTY_BOARD_LIMIT;
+        let shown = if show_all {
+            &sorted[..]
+        } else {
+            &sorted[..TTY_BOARD_LIMIT]
+        };
+
+        let mut table = Table::new();
+        table
+            .load_style(presets::NOTHING)
+            .set_content_arrangement(ContentArrangement::Disabled);
+        table.set_header([
+            "Peer", "CPU", "Memory", "Storage", "Stored", "Version", "Browser", "Posted",
+        ]);
+
+        for report in shown {
+            let id = display_id(&report.peer_id, full);
+            let peer_cell = if report.peer_id == view.connected_peer {
+                format!("{id} *")
+            } else if own_fleet.is_some_and(|fleet| fleet == report.fleet_id) {
+                format!("{id} +")
+            } else {
+                id.to_owned()
+            };
+            let cpu = report
+                .contribution
+                .cpu_millicores
+                .map_or_else(|| "—".into(), format_cpu_millicores);
+            let memory = report
+                .contribution
+                .memory_bytes
+                .map_or_else(|| "—".into(), format_bytes);
+            let storage = report
+                .contribution
+                .disk_bytes
+                .map_or_else(|| "—".into(), format_bytes);
+            let stored = format_bytes(report.usage.stored_bytes);
+            let version = report
+                .software_version
+                .as_deref()
+                .map(|v| v.escape_default().to_string())
+                .unwrap_or_else(|| "—".into());
+            let browser = if report.renders_pages { "yes" } else { "no" };
+            let posted = format_relative_age(report.published, now);
+            table.add_row([
+                peer_cell,
+                cpu,
+                memory,
+                storage,
+                stored,
+                version,
+                browser.to_owned(),
+                posted,
+            ]);
+        }
+
+        for (index, column) in table.column_iter_mut().enumerate() {
+            let right = if index == 7 { 0 } else { 1 };
+            column.set_padding((0, right));
+            if matches!(index, 1 | 2 | 3 | 4 | 7) {
+                column.set_cell_alignment(CellAlignment::Right);
+            }
+        }
+
+        let rendered = table.to_string();
+        let mut table_lines: Vec<String> = rendered
+            .lines()
+            .map(|line| line.trim_end().to_owned())
+            .collect();
+        if let Some(header) = table_lines.first_mut() {
+            *header = theme.heading(header.as_str());
+        }
+        sections.push(table_lines.join("\n"));
+
+        if !show_all {
+            sections.push(theme.muted(format!(
+                "… showing {} of {} (use --all for every peer, --full for full IDs)",
+                shown.len(),
+                count(total_peers, "peer", "peers"),
+            )));
+        }
+
+        let mut total_cpu = 0u64;
+        let mut has_cpu = false;
+        let mut total_memory = 0u64;
+        let mut has_memory = false;
+        let mut total_storage = 0u64;
+        let mut has_storage = false;
+        let mut total_stored = 0u64;
+        for report in &sorted {
+            if let Some(v) = report.contribution.cpu_millicores {
+                total_cpu = total_cpu.saturating_add(v);
+                has_cpu = true;
+            }
+            if let Some(v) = report.contribution.memory_bytes {
+                total_memory = total_memory.saturating_add(v);
+                has_memory = true;
+            }
+            if let Some(v) = report.contribution.disk_bytes {
+                total_storage = total_storage.saturating_add(v);
+                has_storage = true;
+            }
+            total_stored = total_stored.saturating_add(report.usage.stored_bytes);
+        }
+
+        let summary = format!(
+            "{} ({}) · Total: {} · {} memory · {} storage · {} stored",
+            count(total_peers, "peer", "peers"),
+            count(fleets.len(), "fleet", "fleets"),
+            if has_cpu {
+                format_cpu_millicores(total_cpu)
+            } else {
+                "unknown CPU".into()
+            },
+            if has_memory {
+                format_bytes(total_memory)
+            } else {
+                "unknown".into()
+            },
+            if has_storage {
+                format_bytes(total_storage)
+            } else {
+                "unknown".into()
+            },
+            format_bytes(total_stored),
+        );
+        sections.push(summary);
+    }
+
+    let sync_line = if caught_up {
+        let detail = view
+            .last_board_match
+            .map(|at| format!(" (matched {})", format_relative_age(at, now)))
+            .unwrap_or_default();
+        theme.ok(format!("Caught up with a neighbour{detail}"))
+    } else if view.neighbours {
+        let detail = view
+            .last_board_match
+            .map(|at| format!(" (last matched {})", format_relative_age(at, now)))
+            .unwrap_or_else(|| " (not yet matched)".into());
+        theme.warn(format!("Catching up with neighbours{detail}"))
+    } else {
+        theme.muted("No neighbours yet")
+    };
+
+    let mut legend = vec![sync_line];
+    if has_this_peer {
+        legend.push(theme.muted("* this peer"));
+    }
+    if has_other_own_fleet {
+        legend.push(theme.muted("+ your fleet"));
+    }
+    sections.push(legend.join(" · "));
+
+    sections.join("\n\n")
+}
+
+fn complete_line(check: Option<&BrowserCheck>, theme: &Theme) -> String {
     match check {
         Some(check) => match (&check.page, &check.browser, &check.problem) {
             (Some(page), browser, _) => format!(
-                "complete yes  {} rendered {page}",
+                "{} ({} rendered {page})",
+                theme.ok("yes"),
                 browser.as_deref().unwrap_or("the browser")
             ),
             (_, _, Some(problem)) => format!(
-                "complete no  browser {} has not rendered a real page: {problem}",
+                "{} (browser {} has not rendered a real page: {problem})",
+                theme.warn("no"),
                 check.version
             ),
-            _ => format!("complete no  checking browser {}", check.version),
+            _ => format!("{} (checking browser {})", theme.warn("no"), check.version),
         },
-        None => "complete unknown".into(),
+        None => theme.muted("unknown"),
     }
 }
 
@@ -93,55 +292,230 @@ pub(crate) fn network_label(name: Option<&str>) -> &str {
     name.unwrap_or("Unnamed network")
 }
 
-fn network_heading(name: Option<&str>, id: &str) -> String {
-    format!("{} · {}", network_label(name), id.get(..12).unwrap_or(id))
+pub(crate) fn network_heading(name: Option<&str>, id: &str) -> String {
+    format!("{} · {}", network_label(name), short_id(id))
 }
 
-fn describe(info: &StatusInfo) -> String {
-    let mut lines = vec![
+fn describe_status(info: &StatusInfo, full: bool, theme: &Theme) -> String {
+    let heading = theme.heading(format!(
+        "{} · {} on the board",
+        network_heading(info.name.as_deref(), &info.network_id),
+        count(info.board_peers as usize, "peer", "peers"),
+    ));
+
+    let peer_section = [
+        theme.heading("Peer"),
+        format!("  Status:        {}", theme.ok("running")),
+        format!("  Network:       {}", display_id(&info.network_id, full)),
+        format!("  Fleet:         {}", display_id(&info.fleet_id, full)),
+        format!("  Peer:          {}", display_id(&info.peer_id, full)),
         format!(
-            "{} · {} on the board",
-            network_heading(info.name.as_deref(), &info.network_id),
-            match info.board_peers {
-                1 => "1 peer".to_owned(),
-                n => format!("{n} peers"),
-            }
+            "  Complete:      {}",
+            complete_line(info.browser.as_ref(), theme)
         ),
-        format!("network {}", info.network_id),
+        format!("  Active crawls: {}", info.active_crawls),
+    ]
+    .join("\n");
+
+    let mut contribution_lines = vec![
+        theme.heading("Contribution"),
+        format!(
+            "  CPU:           {}",
+            format_cpu(info.contribution.cpu_millicores)
+        ),
+        format!(
+            "  Memory:        {}",
+            format_bytes_opt(info.contribution.memory_bytes)
+        ),
+        format!(
+            "  Storage:       {}",
+            format_bytes_opt(info.contribution.disk_bytes)
+        ),
     ];
-    lines.extend([
-        format!("fleet {}", info.fleet_id),
-        format!("peer {}", info.peer_id),
-        "status running".to_owned(),
-        format!("active crawls {}", info.active_crawls),
-        complete(info.browser.as_ref()),
-        format!("neighbours {}", info.neighbours.len()),
-        format!("contribution {}", json!(info.contribution)),
-    ]);
-    if info.neighbours.is_empty() {
-        lines.push("Looking for other peers".into());
+    if let Some(country) = info.contribution.ip_country.as_deref() {
+        contribution_lines.push(format!("  IP country:    {country}"));
     }
-    let removed: HashSet<_> = info.removed.iter().collect();
+    let contribution_section = contribution_lines.join("\n");
+
+    let removed: HashSet<&str> = info.removed.iter().map(String::as_str).collect();
+    let mut own_fleet_peers = Vec::new();
+    let mut other_fleet_peers = Vec::new();
+    let mut other_fleets = HashSet::new();
     for (id, fleet) in &info.fleet_ids {
-        let state = if removed.contains(id) { " removed" } else { "" };
-        lines.push(format!("known peer {id}  fleet {fleet}{state}"));
+        if fleet == &info.fleet_id {
+            own_fleet_peers.push(id.as_str());
+        } else {
+            other_fleet_peers.push((id.as_str(), fleet.as_str()));
+            other_fleets.insert(fleet.as_str());
+        }
     }
-    for (id, contribution) in &info.neighbours {
-        let current = contribution.as_ref().map_or_else(
-            || "no current contribution".into(),
-            |o| json!(o).to_string(),
+    let removed_known = info
+        .fleet_ids
+        .keys()
+        .filter(|id| removed.contains(id.as_str()))
+        .count();
+
+    let mut known_parts = vec![format!("{} in your fleet", own_fleet_peers.len())];
+    if !other_fleet_peers.is_empty() {
+        known_parts.push(format!(
+            "{} in {}",
+            other_fleet_peers.len(),
+            count(other_fleets.len(), "other fleet", "other fleets")
+        ));
+    }
+    if removed_known > 0 {
+        known_parts.push(format!("{removed_known} removed"));
+    }
+
+    let mut peers_lines = vec![
+        theme.heading("Peers"),
+        format!(
+            "  Known:         {} ({})",
+            count(info.fleet_ids.len(), "peer", "peers"),
+            known_parts.join(", ")
+        ),
+    ];
+
+    if full {
+        if !info.fleet_ids.is_empty() {
+            peers_lines.push(format!("  Known peers ({}):", info.fleet_ids.len()));
+            for (id, fleet) in &info.fleet_ids {
+                let mut tags = Vec::new();
+                if id == &info.peer_id {
+                    tags.push("(this peer)");
+                } else if fleet == &info.fleet_id {
+                    tags.push("(your fleet)");
+                }
+                if removed.contains(id.as_str()) {
+                    tags.push("(removed)");
+                }
+                let suffix = if tags.is_empty() {
+                    String::new()
+                } else {
+                    format!("  {}", tags.join(" "))
+                };
+                peers_lines.push(format!("    {id}  fleet {fleet}{suffix}"));
+            }
+        }
+    } else if own_fleet_peers.len() > 1 || own_fleet_peers.iter().any(|id| removed.contains(*id)) {
+        peers_lines.push(format!("  Your fleet ({}):", own_fleet_peers.len()));
+        for id in own_fleet_peers.iter().take(COMPACT_PEER_LIMIT) {
+            let mut tags = Vec::new();
+            if *id == info.peer_id {
+                tags.push("(this peer)");
+            }
+            if removed.contains(*id) {
+                tags.push("(removed)");
+            }
+            let suffix = if tags.is_empty() {
+                String::new()
+            } else {
+                format!("  {}", tags.join(" "))
+            };
+            peers_lines.push(format!("    {}{suffix}", short_id(id)));
+        }
+        if own_fleet_peers.len() > COMPACT_PEER_LIMIT {
+            peers_lines.push(theme.muted(format!(
+                "    … and {} more in your fleet (use --full to list all)",
+                own_fleet_peers.len() - COMPACT_PEER_LIMIT
+            )));
+        }
+    }
+
+    if info.neighbours.is_empty() {
+        peers_lines.push(format!(
+            "  Direct neighbours: {}",
+            theme.muted("no neighbours yet (looking for other peers)")
+        ));
+    } else {
+        peers_lines.push(format!("  Direct neighbours ({}):", info.neighbours.len()));
+        let limit = if full {
+            info.neighbours.len()
+        } else {
+            COMPACT_PEER_LIMIT
+        };
+        for (id, contribution) in info.neighbours.iter().take(limit) {
+            let fleet_tag = if info
+                .fleet_ids
+                .get(id)
+                .is_some_and(|fleet| fleet == &info.fleet_id)
+            {
+                "(your fleet) "
+            } else {
+                "(other fleet)"
+            };
+            let summary = contribution.as_ref().map_or_else(
+                || theme.muted("no peer report yet"),
+                format_contribution_inline,
+            );
+            peers_lines.push(format!(
+                "    {}  {fleet_tag}  {summary}",
+                display_id(id, full)
+            ));
+        }
+        if !full && info.neighbours.len() > COMPACT_PEER_LIMIT {
+            peers_lines.push(theme.muted(format!(
+                "    … and {} more neighbours (use --full to list all)",
+                info.neighbours.len() - COMPACT_PEER_LIMIT
+            )));
+        }
+    }
+
+    let peers_section = peers_lines.join("\n");
+    let mut sections = vec![heading, peer_section, contribution_section, peers_section];
+    if !full && (!other_fleet_peers.is_empty() || info.fleet_ids.len() > COMPACT_PEER_LIMIT) {
+        sections.push(
+            theme.muted("Use `owc status --full` for full 64-character IDs and every known peer."),
         );
-        lines.push(format!("neighbour {id}  {current}"));
     }
-    lines.join("\n")
+    sections.join("\n\n")
 }
 
-pub async fn status(folder: &Path, data: Option<&Path>, json: bool) -> Result<String, String> {
+struct OfflinePeer<'a> {
+    name: Option<&'a str>,
+    network: &'a str,
+    fleet: &'a str,
+    peer: &'a str,
+    state: &'a str,
+    data: Option<&'a Path>,
+}
+
+fn describe_offline(offline: &OfflinePeer<'_>, full: bool, theme: &Theme) -> String {
+    let heading = theme.heading(network_heading(offline.name, offline.network));
+    let peer_section = [
+        theme.heading("Peer"),
+        format!("  Status:   {}", theme.warn(offline.state)),
+        format!("  Network:  {}", display_id(offline.network, full)),
+        format!("  Fleet:    {}", display_id(offline.fleet, full)),
+        format!("  Peer:     {}", display_id(offline.peer, full)),
+    ]
+    .join("\n");
+    let footer = if offline.state == "stopped" {
+        format!("Start it with `{}`.", start_command_hint(offline.data))
+    } else {
+        "The peer’s control socket is unresponsive.".to_owned()
+    };
+    format!("{heading}\n\n{peer_section}\n\n{footer}")
+}
+
+pub enum StatusOutput {
+    Running(String),
+    Offline(String),
+}
+
+pub async fn status(
+    folder: &Path,
+    data: Option<&Path>,
+    json: bool,
+    full: bool,
+    stdout_theme: &Theme,
+    stderr_theme: &Theme,
+) -> Result<StatusOutput, String> {
     let mut result =
         json!({"version": 1, "controlProtocol": owc_control::PROTOCOL_VERSION, "peer": null});
     if json && !folder.try_exists().map_err(|e| e.to_string())? {
         result["recommended"] = json!(owc::Limits::recommended(folder));
-        return Ok(result.to_string());
+        return Ok(StatusOutput::Running(result.to_string()));
     }
     let (saved, _) = Membership::load(folder)?;
     let peer = saved.peer.to_string();
@@ -164,18 +538,25 @@ pub async fn status(folder: &Path, data: Option<&Path>, json: bool) -> Result<St
     };
     if !json {
         if let Some(info) = status {
-            return Ok(describe(&info));
+            return Ok(StatusOutput::Running(describe_status(
+                &info,
+                full,
+                stdout_theme,
+            )));
         }
-        let hint = if state == "stopped" {
-            format!("; start it with `{}`", start_command_hint(data))
-        } else {
-            String::new()
-        };
-        return Err(format!(
-            "{}\nnetwork {network}\nfleet {}\npeer {peer}\nstatus {state}{hint}",
-            network_heading(saved.network.name.as_deref(), &network),
-            saved.fleet_id
-        ));
+        let fleet = saved.fleet_id.to_string();
+        return Ok(StatusOutput::Offline(describe_offline(
+            &OfflinePeer {
+                name: saved.network.name.as_deref(),
+                network: &network,
+                fleet: &fleet,
+                peer: &peer,
+                state,
+                data,
+            },
+            full,
+            stderr_theme,
+        )));
     }
     let mut protection = json!(saved.network.protection);
     if let Some(bytes) = protection
@@ -200,7 +581,7 @@ pub async fn status(folder: &Path, data: Option<&Path>, json: bool) -> Result<St
         "boardPeers": status.as_ref().map(|s| s.board_peers),
         "neighbours": status.as_ref().map(|s| &s.neighbours),
     });
-    Ok(result.to_string())
+    Ok(StatusOutput::Running(result.to_string()))
 }
 
 const FIRST: [&str; 11] = [
@@ -316,7 +697,235 @@ fn crawl_summary(status: Option<&CrawlStatus>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{CrawlState, CrawlStatus, crawl_summary};
+    use std::collections::BTreeMap;
+
+    use owc_control::reports::{NetworkView, PeerReport, Usage};
+    use owc_control::{BrowserCheck, Contribution, StatusInfo};
+
+    use super::{
+        CrawlState, CrawlStatus, OfflinePeer, Theme, crawl_summary, describe_offline,
+        describe_status, render_board,
+    };
+
+    fn hex_id(seed: usize) -> String {
+        format!("{seed:012x}{}", "a".repeat(52))
+    }
+
+    fn sample_contribution(cpu: u64, mem: u64, disk: u64) -> Contribution {
+        Contribution {
+            cpu_millicores: Some(cpu),
+            memory_bytes: Some(mem),
+            disk_bytes: Some(disk),
+            inbound_bytes_per_second: None,
+            outbound_bytes_per_second: None,
+            ip_country: Some("FI".into()),
+        }
+    }
+
+    fn sample_status(
+        peer_count: usize,
+        own_fleet_extra: usize,
+        neighbour_count: usize,
+    ) -> StatusInfo {
+        let network_id = hex_id(1);
+        let fleet_id = hex_id(2);
+        let peer_id = hex_id(3);
+        let mut fleet_ids = BTreeMap::new();
+        fleet_ids.insert(peer_id.clone(), fleet_id.clone());
+        let mut neighbours = BTreeMap::new();
+        for i in 1..peer_count {
+            let id = hex_id(100 + i);
+            let fleet = if i <= own_fleet_extra {
+                fleet_id.clone()
+            } else {
+                hex_id(10_000 + i)
+            };
+            fleet_ids.insert(id.clone(), fleet);
+            if i <= neighbour_count {
+                neighbours.insert(
+                    id,
+                    Some(sample_contribution(
+                        if i % 2 == 0 { 500 } else { 4000 },
+                        512 << 20,
+                        100 << 30,
+                    )),
+                );
+            }
+        }
+        StatusInfo {
+            peer_id,
+            protocol_version: owc_control::PROTOCOL_VERSION,
+            active_crawls: 0,
+            pid: Some(42),
+            network_id,
+            name: Some("Nordic news".into()),
+            contribution: sample_contribution(2000, 3_543_348_019, 100 << 30),
+            neighbours,
+            sql: None,
+            fleet_id,
+            fleet_ids,
+            removed: Vec::new(),
+            board_peers: peer_count as u32,
+            browser: Some(BrowserCheck {
+                version: "145.0".into(),
+                page: Some("https://www.wikipedia.org/".into()),
+                browser: Some("chrome-headless-shell".into()),
+                problem: None,
+                checked_at: Some(1_800_000_000),
+            }),
+        }
+    }
+
+    fn sample_board(count: usize, own_fleet_extra: usize) -> NetworkView {
+        let own_peer = hex_id(3);
+        let own_fleet = hex_id(2);
+        let now = 1_800_000_000;
+        let specs = [
+            (2000, 3_543_348_019, 100 << 30, 0, true),
+            (500, 512 << 20, 50 << 30, 12 << 20, true),
+            (16_000, 16 << 30, 1_319_413_953_331, 512 << 20, true),
+            (1000, 2 << 30, 20 << 30, 0, false),
+        ];
+        let mut reports = Vec::with_capacity(count);
+        for i in 0..count {
+            let (cpu, mem, disk, stored, renders) = specs[i % specs.len()];
+            let peer_id = if i == 0 {
+                own_peer.clone()
+            } else {
+                hex_id(100 + i)
+            };
+            let fleet_id = if i <= own_fleet_extra {
+                own_fleet.clone()
+            } else {
+                hex_id(10_000 + i)
+            };
+            reports.push(PeerReport {
+                peer_id,
+                fleet_id,
+                published: now - (i as u64 * 60),
+                contribution: sample_contribution(cpu, mem, disk),
+                usage: Usage {
+                    cpu: None,
+                    memory: None,
+                    stored_bytes: stored,
+                },
+                software_version: Some("0.1.19".into()),
+                renders_pages: renders,
+            });
+        }
+        NetworkView {
+            connected_peer: own_peer,
+            neighbours: count > 1,
+            catching_up: false,
+            reports,
+            last_board_match: (count > 1).then_some(now - 12),
+        }
+    }
+
+    #[test]
+    fn status_scales_cleanly_across_1_2_4_and_120_peers_without_raw_json() {
+        let plain = Theme::plain();
+
+        let one = describe_status(&sample_status(1, 0, 0), false, &plain);
+        assert!(!one.contains('{'), "{one}");
+        assert!(one.contains("2 cores"), "{one}");
+        assert!(one.contains("3.3 GiB"), "{one}");
+        assert!(one.contains("no neighbours yet"), "{one}");
+        assert!(!one.contains(&hex_id(3)), "{one}");
+        assert!(one.contains(&hex_id(3)[..12]), "{one}");
+
+        let two = describe_status(&sample_status(2, 1, 1), false, &plain);
+        assert!(two.contains("Your fleet (2):"), "{two}");
+        assert!(two.contains("(your fleet)"), "{two}");
+        assert!(
+            two.contains("4 cores · 512 MiB memory · 100 GiB storage"),
+            "{two}"
+        );
+
+        let four = describe_status(&sample_status(4, 1, 3), false, &plain);
+        assert!(four.contains("(your fleet)"), "{four}");
+        assert!(four.contains("(other fleet)"), "{four}");
+        assert!(four.contains("0.5 cores"), "{four}");
+
+        let many_info = sample_status(120, 1, 3);
+        let many_compact = describe_status(&many_info, false, &plain);
+        assert!(many_compact.contains("120 peers"), "{many_compact}");
+        assert!(many_compact.lines().count() < 35, "{many_compact}");
+        assert!(many_compact.contains("--full"), "{many_compact}");
+
+        let many_full = describe_status(&many_info, true, &plain);
+        assert!(many_full.contains(&hex_id(100 + 119)), "{many_full}");
+        assert!(many_full.contains("Known peers (120):"), "{many_full}");
+        assert!(!many_full.contains('{'), "{many_full}");
+
+        let offline = describe_offline(
+            &OfflinePeer {
+                name: Some("Nordic news"),
+                network: &hex_id(1),
+                fleet: &hex_id(2),
+                peer: &hex_id(3),
+                state: "stopped",
+                data: None,
+            },
+            false,
+            &plain,
+        );
+        assert!(offline.contains("Status:   stopped"), "{offline}");
+        assert!(offline.contains("owc peer start"), "{offline}");
+    }
+
+    #[test]
+    fn board_aligns_mixed_units_within_80_columns_and_scales_to_120_peers() {
+        let plain = Theme::plain();
+        let now = 1_800_000_000;
+
+        let one = render_board(&sample_board(1, 0), false, false, true, now, &plain);
+        assert!(one.contains("* this peer"), "{one}");
+        assert!(one.contains("No neighbours yet"), "{one}");
+        assert!(one.contains("1 peer (1 fleet)"), "{one}");
+
+        let two = render_board(&sample_board(2, 1), false, false, true, now, &plain);
+        assert!(two.contains("* this peer"), "{two}");
+        assert!(two.contains("+ your fleet"), "{two}");
+        assert!(
+            two.contains("Caught up with a neighbour (matched 12s ago)"),
+            "{two}"
+        );
+
+        let four = render_board(&sample_board(4, 1), false, false, true, now, &plain);
+        assert!(four.contains("0.5 cores"), "{four}");
+        assert!(four.contains("16 cores"), "{four}");
+        assert!(four.contains("512 MiB"), "{four}");
+        assert!(four.contains("1.2 TiB"), "{four}");
+        let table_block = four.split("\n\n").next().unwrap();
+        for line in table_block.lines() {
+            assert!(
+                line.chars().count() <= 80,
+                "table line exceeded 80 columns ({}): {line}",
+                line.chars().count()
+            );
+        }
+
+        let many_view = sample_board(120, 1);
+        let tty_capped = render_board(&many_view, false, false, true, now, &plain);
+        assert!(
+            tty_capped.contains("showing 25 of 120 peers"),
+            "{tty_capped}"
+        );
+        assert!(tty_capped.contains("120 peers"), "{tty_capped}");
+        assert!(tty_capped.contains(&hex_id(3)[..12]), "{tty_capped}");
+
+        let tty_all = render_board(&many_view, false, true, true, now, &plain);
+        assert!(!tty_all.contains("showing 25"), "{tty_all}");
+        assert!(tty_all.contains(&hex_id(100 + 119)[..12]), "{tty_all}");
+
+        let piped = render_board(&many_view, false, false, false, now, &plain);
+        assert!(!piped.contains("showing 25"), "{piped}");
+        assert!(piped.contains(&hex_id(100 + 119)[..12]), "{piped}");
+
+        let full = render_board(&many_view, true, false, true, now, &plain);
+        assert!(full.contains(&hex_id(100 + 119)), "{full}");
+    }
 
     fn status() -> CrawlStatus {
         CrawlStatus {
