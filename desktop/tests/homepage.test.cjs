@@ -25,7 +25,7 @@ test("the homepage follows the desktop order, opens a linked site and waits for 
   for (const selector of ["#switch button", "#title option"]) {
     assert.deepEqual(all(selector).map((item) => item.textContent), destinations.map((item) => item.label));
   }
-  assert.equal(one("#switch [aria-current]").textContent, "Explore");
+  assert.equal(one("#switch [aria-current]").textContent, "Browse");
   one(".sites input").value = "missing.test";
   one(".sites form").requestSubmit();
   assert.match(one(".hint").textContent, /No matching/);

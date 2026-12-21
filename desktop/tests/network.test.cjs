@@ -135,7 +135,7 @@ test("Network opens and refreshes locally; native keyboard choices filter one ne
   assert.equal(calls.length, 4);
 });
 
-test("only the default route redirects to Network; explicit destinations keep their shortcuts", () => {
+test("only the default route redirects to Browse; explicit destinations keep their shortcuts", () => {
   const routes = loader({
     "@tanstack/react-router": {
       createRootRoute: () => ({ addChildren: (routes) => routes }), createRoute: (route) => route,
@@ -144,10 +144,10 @@ test("only the default route redirects to Network; explicit destinations keep th
     "@/features/network/network-screen": {}, "@/features/crawls/crawls-screen": {}, "@/features/logs/logs-screen": {},
     "@/features/peer/peer-screen": {}, "@/features/query/query-screen": {}, "./shell": {},
   })("@/app/router").router;
-  assert.throws(routes.find((r) => r.path === "/").beforeLoad, /\/network/);
+  assert.throws(routes.find((r) => r.path === "/").beforeLoad, /\/browse/);
   const { destinationFor, destinations } = loader({})("@/app/navigation");
-  assert.deepEqual(destinations.map((item) => item.label), ["Network", "Explore", "Query", "Crawls", "My fleet", "Logs"]);
-  for (const [index, name] of ["query", "crawls", "peer", "logs", "explore", "network"].entries()) {
+  assert.deepEqual(destinations.map((item) => item.label), ["Browse", "SQL", "Crawls", "My fleet", "Logs", "Network"]);
+  for (const [index, name] of ["browse", "sql", "crawls", "peer", "logs", "network"].entries()) {
     const destination = destinationFor(`go-${name}`);
     assert.equal(destination.key, String(index + 1));
     const route = routes.find((r) => r.path === destination.to);

@@ -36,14 +36,19 @@ export function QueryScreen() {
 
   return (
     <Screen
-      title="Query"
+      title="SQL"
       subtitle="Read-only SQL over indexed data on this network"
       actions={
         <>
           <InspectorButton label="tables" open={open} toggle={() => show(!open)} />
-          {draft?.from && <Button variant="outline" size="sm" asChild>
-            <Link to={draft.from}><ArrowLeft />Back to {draft.from === "/explore" ? "Explore" : "Crawls"}</Link>
-          </Button>}
+          {draft?.from && (
+            <Button variant="outline" size="sm" asChild>
+              <Link to={draft.from === "/crawls" ? "/crawls" : "/browse"}>
+                <ArrowLeft />
+                Back to {draft.from === "/crawls" ? "Crawls" : "Browse"}
+              </Link>
+            </Button>
+          )}
           {run.status === "running" ? (
             <Button variant="outline" size="sm" onClick={cancelQuery}>
               <Square />

@@ -4,12 +4,12 @@
     all = (s) => Array.from(root.querySelectorAll(s));
   const { icons, siteLayout, countries: paths } = owcPreview;
   const items = {
-    network: ["Network", icons.Globe, network, "Northern Atlas"],
-    explore: ["Explore", icons.Compass, explore],
-    query: ["Query", icons.SquareTerminal, query, "Read-only SQL over indexed data on this network"],
+    explore: ["Browse", icons.Compass, explore],
+    query: ["SQL", icons.SquareTerminal, query, "Read-only SQL over indexed data on this network"],
     crawls: ["Crawls", icons.Workflow, crawls, "Active first, then newest"],
     fleet: ["My fleet", icons.Server, fleet, "Northern Atlas"],
     logs: ["Logs", icons.ScrollText, logs, "This computer · Northern Atlas · Newest first"],
+    network: ["Network", icons.Globe, network, "Northern Atlas"],
   };
   const button = (action, txt, css = "act", attrs = "") =>
     `<button type="button" class="${css}" data-action="${action}" ${attrs}>${txt}</button>`;

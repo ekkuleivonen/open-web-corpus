@@ -103,7 +103,7 @@ test("opening a draft cancels the earlier run and never attaches its late answer
   const draft = sql.matchingSql("citysound.test", { path: '["product","price"]' });
   const scope = { generation: 9, networkId: "retail" };
   useOpenQuery("/explore", scope)(draft);
-  assert.equal(destination, "/query");
+  assert.equal(destination, "/sql");
   assert.equal(calls.length, 1);
   assert.ok(calls[0].signal.aborted);
   calls[0].resolve({ rows: [[1]] });
