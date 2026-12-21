@@ -2779,21 +2779,21 @@ checksum = "04744f49eae99ab78e0d5c0b603ab218f515ea8cfe5a456d7629ad883a3b6e7d"
 
 [[package]]
 name = "owc-address"
-version = "0.1.17"
+version = "0.1.19"
 dependencies = [
  "psl",
 ]
 
 [[package]]
 name = "owc-body"
-version = "0.1.17"
+version = "0.1.19"
 dependencies = [
  "flate2",
 ]
 
 [[package]]
 name = "owc-control"
-version = "0.1.18"
+version = "0.1.19"
 dependencies = [
  "minicbor",
  "serde",
@@ -2803,7 +2803,7 @@ dependencies = [
 
 [[package]]
 name = "owc-crawl"
-version = "0.1.17"
+version = "0.1.19"
 dependencies = [
  "anyhow",
  "flate2",
@@ -2823,7 +2823,7 @@ dependencies = [
 
 [[package]]
 name = "owc-desktop"
-version = "0.1.18"
+version = "0.1.19"
 dependencies = [
  "owc-control",
  "owc-crawl",
@@ -2839,7 +2839,7 @@ dependencies = [
 
 [[package]]
 name = "owc-fetcher"
-version = "0.1.17"
+version = "0.1.19"
 dependencies = [
  "bytes",
  "httpdate",
@@ -2856,7 +2856,7 @@ dependencies = [
 
 [[package]]
 name = "owc-keys"
-version = "0.1.17"
+version = "0.1.19"
 dependencies = [
  "iroh-base",
  "serde",
@@ -2865,14 +2865,14 @@ dependencies = [
 
 [[package]]
 name = "owc-logs"
-version = "0.1.17"
+version = "0.1.19"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "owc-parse"
-version = "0.1.17"
+version = "0.1.19"
 dependencies = [
  "cap",
  "encoding_rs",
@@ -2884,14 +2884,14 @@ dependencies = [
 
 [[package]]
 name = "owc-ranking"
-version = "0.1.17"
+version = "0.1.19"
 dependencies = [
  "blake3",
 ]
 
 [[package]]
 name = "owc-store"
-version = "0.1.17"
+version = "0.1.19"
 dependencies = [
  "arrow-array",
  "arrow-ipc",

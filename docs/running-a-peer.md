@@ -29,6 +29,7 @@ Use `owc --help` and `owc <command> --help` to check your installed version. See
 | Expose your peer as a stdio MCP server | [`owc mcp`](#ask-with-an-ai-harness) (add `--read-only` to disable `crawl`) |
 | Stop without deleting data | `owc peer stop` |
 | Check that the collection is healthy | `owc doctor` on the running peer, or `owc doctor --json` |
+| Install this release’s browser | `owc browser install`. The installers already do this. |
 
 A computer runs one peer, in one network. Its data folder is `~/.local/share/owc`. `owc status` starts with the network’s name and how many peers are on its board, for example `Nordic news · 1f3a9c0d7b2e · 3 peers on the board`, then the full network ID. To take part in another network instead, create or join it. If the folder already holds a peer or data this build can’t use, the review says so and shows where its captures are kept as standard WARC files. Copy them first if you want to keep them. OWC deletes the old data only when you confirm. With `--yes`, add `--replace` to allow it. Joining the network your peer is already in is refused. OWC never moves old captures into another network. Use `owc --data /path/to/folder` before each command only for a temporary peer, such as the [first query](getting-started.md). A name is a display label, not a way to select a folder or join a network.
 
@@ -255,6 +256,16 @@ OWC includes [DB-IP Country Lite](https://db-ip.com/db/download/ip-to-country-li
 
 OWC checks Iroh’s public direct addresses when they change, not the relay’s address. It sends no lookup request to a geolocation service. Without a usable database or agreeing results, `ip_country` is `null`. A code such as `FI` is a hint, not a person’s location or proof of where a particular page was fetched. When the hint is available, the fetching peer signs it with the capture and names `dbip-country-lite` as its source.
 
+### The browser and a complete peer
+
+Each OWC release comes with one headless browser, `chrome-headless-shell` from [Chrome for Testing](https://googlechromelabs.github.io/chrome-for-testing/). `install.sh`, the desktop app, **Add my computer** and **Update OWC** install it with OWC, and `owc browser install` does the same by hand. It does nothing if the browser is already there. The browser goes into `browser/<version>` in the data folder. On Linux it brings the libraries and fonts it needs, about 310 MB unpacked, and needs glibc 2.35 or newer. Installing needs about 500 MB free, because the download and the unpacked browser are both on disk for a moment. An upgrade installs the new browser. Once the peer is complete, it removes the browsers of older releases that no running peer uses, and leaves the rest of the folder alone. Fetching does not use the browser yet.
+
+The browser runs without Chrome’s sandbox. The sandbox needs root in Docker and on Ubuntu 23.10 and later, so OWC never uses it. The browser therefore opens pages from the open web with less isolation than a desktop browser has.
+
+When a peer starts, it opens `https://www.wikipedia.org/` in the browser, or `https://captive.apple.com/` or `https://detectportal.firefox.com/success.txt` if the first doesn’t load, and checks that the browser is this release’s version, that the page answers over HTTPS with a certificate the browser trusts and that it renders. These sites see your address each time a peer starts. If the browser fails to start and its files no longer match what was installed, the peer downloads it again once, and keeps the old copy until the new one is in place. If the files match, a new download would not help, so the peer reports why the browser did not start. If a peer stops abruptly during a check, its browser keeps running until the next check stops it. Once a page has rendered, the peer is [complete](glossary.md). Until then it keeps holding and answering for the network, but `owc sql` and `owc crawl` are refused with the reason, and other peers don’t ask it to dispatch or fetch. A request made in the first seconds after starting waits up to 30 seconds for the first check. The peer tries again after 5 seconds, then waits twice as long each time, up to 10 minutes. It needs no restart.
+
+`owc status` shows `complete yes` and the page that rendered, or `complete no` and what went wrong. In `owc status --json`, look at `peer.complete` and `peer.browser`. `owc logs` records each attempt.
+
 ## Use the desktop app
 
 1. At **Welcome**, choose **Join a network** and paste, drop or open an invitation. Or choose **Start a new network**, give it a name such as **Nordic news** and choose **Review network**.
@@ -271,11 +282,11 @@ Remote control doesn’t copy pages home. The connected peer coordinates queries
 
 ### Read the board
 
-On a running peer, `owc board` shows the latest signed peer reports it holds. Use `owc board --json` for the same figures in bytes and posting times in seconds since the Unix epoch. The storage offer is half the filesystem size, capped by the saved storage limit. Filling the archive does not change that weight. A write still has to fit the current free space and contribution limits. The board also reports CPU and memory. OWC uses four separate rankings. It takes up to three peers per segment for Archive and Index, and up to three per site for Dispatch. Fetch ranks peers for each address.
+On a running peer, `owc board` shows the latest signed peer reports it holds. Use `owc board --json` for the same figures in bytes and posting times in seconds since the Unix epoch. The storage offer is half the filesystem size, capped by the saved storage limit. Filling the archive does not change that weight. A write still has to fit the current free space and contribution limits. The board also reports CPU and memory, and whether each peer renders pages (`rendersPages`). OWC uses four separate rankings. It takes up to three peers per segment for Archive and Index, and up to three per site for Dispatch. Fetch ranks peers for each address.
 
 - **Index** counts storage up to what both the offered CPU and memory can serve: 64 GiB per CPU core and 32 GiB per GiB of memory.
 - **Archive** counts the remaining storage. Any positive storage offer still gets a weight of at least one.
-- **Dispatch** and **Fetch** count CPU limited by memory, at 2 GiB per core. They use different draws, so the dispatcher need not fetch the page itself.
+- **Dispatch** and **Fetch** count CPU limited by memory, at 2 GiB per core. They use different draws, so the dispatcher need not fetch the page itself. They leave out peers whose report says they don’t render pages, because they aren’t [complete](#the-browser-and-a-complete-peer) yet. Those peers still count for Archive and Index.
 
 These weights affect the order, not a promise of work or a reservation of space. A large disk with little CPU favours Archive. A fast computer with little disk can dispatch and fetch. A balanced computer can build tables and answer SQL. You don’t select jobs.
 
@@ -283,7 +294,7 @@ A peer reporting a different software version still counts in the ranking but is
 
 **Last matched a neighbour** (`lastMatchedNeighbourAtSeconds`) is the last time this peer found the same board at a neighbour, or **never** (`null`) since startup. **Caught up with one neighbour** (`caughtUpWithNeighbour`) means the local board still matches that reading, the neighbour is still connected and the board is below its limit. It doesn’t mean everyone agrees. The command reads the local board without contacting anyone.
 
-A peer broadcasts its signed report on starting, on a change to its contribution settings or IP country, and on renewal. Saving settings through fleet management wakes the peer immediately. Edits to the file can take two seconds to notice. If there’s no neighbour yet, the latest local report waits for the first link.
+A peer broadcasts its signed report on starting, on a change to its contribution settings or IP country, when it becomes complete, and on renewal. Saving settings through fleet management wakes the peer immediately. Edits to the file can take two seconds to notice. If there’s no neighbour yet, the latest local report waits for the first link.
 
 Neighbours compare short digests on connection and every two seconds. They also compare on waking or learning a fleet update. A peer checks again after a burst of changes if it hasn’t matched a current neighbour. Only if the digests differ does it ask for missing reports or higher signed counters. It fetches up to four batches of 32 per comparison and continues straight away if it made progress and there’s more to fetch. It must already know the author’s signed fleet binding and not have a removal for that peer ID. If a report arrives first, learning the binding triggers a fresh comparison. A lost broadcast can wait until the next two-second check. Gossip can pass on a report even when the receiver won’t keep it.
 

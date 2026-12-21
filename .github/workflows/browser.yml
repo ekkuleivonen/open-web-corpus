@@ -1,0 +1,58 @@
+name: browser
+
+on:
+  push:
+    tags: ["browser-*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+          - os: ubuntu-24.04
+            target: x86_64-apple-darwin
+          - os: ubuntu-24.04
+            target: aarch64-apple-darwin
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - run: python3 scripts/build_browser.py "${GITHUB_REF_NAME#browser-}" "${{ matrix.target }}" dist-browser
+      - uses: actions/upload-artifact@v5
+        with:
+          name: browser-${{ matrix.target }}
+          path: dist-browser
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          pattern: browser-*
+          path: dist-browser
+          merge-multiple: true
+      - run: |
+          (cd dist-browser && LC_ALL=C sha256sum $(ls -1 | sort)) > SHA256SUMS.txt
+          { echo "${GITHUB_REF_NAME#browser-}"; cat SHA256SUMS.txt; } > dist-browser/pin.txt
+          mv SHA256SUMS.txt dist-browser/SHA256SUMS.txt
+          { echo '```'; cat dist-browser/pin.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist-browser/* \
+            --verify-tag \
+            --latest=false \
+            --title "$GITHUB_REF_NAME" \
+            --notes "chrome-headless-shell ${GITHUB_REF_NAME#browser-} from Chrome for Testing, with the libraries and fonts it needs on Linux. Copy pin.txt to crates/browser/pin.txt to use it."

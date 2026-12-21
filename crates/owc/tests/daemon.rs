@@ -1,4 +1,6 @@
 #[allow(dead_code)]
+mod check_page;
+#[allow(dead_code)]
 #[path = "../../test_server.rs"]
 mod test_server;
 #[allow(dead_code)]
@@ -8,7 +10,7 @@ use std::fs;
 use std::path::Path;
 use std::time::Duration;
 
-use owc::daemon::{DEFAULT_WRITE_TIMEOUT, DaemonOptions, serve, serve_with_options};
+use owc::daemon::{DEFAULT_WRITE_TIMEOUT, DaemonOptions, serve_with_options};
 use owc::network::{Network, Protection};
 use owc_control::{
     Client, ClientError, CrawlArgs, ErrorCode, PROTOCOL_VERSION, Request, Response, Value,
@@ -21,6 +23,27 @@ use test_server::{OnlyThis, TestLookup, TestServer};
 use tokio::net::UnixStream;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
+
+async fn serve<L, C, F>(
+    data: std::path::PathBuf,
+    fetcher: Fetcher<L, C>,
+    program: ParseProgram,
+    shutdown: F,
+) -> Result<(), String>
+where
+    L: owc_fetcher::Lookup + Send + Sync + 'static,
+    C: owc_fetcher::AddressCheck + Send + Sync + 'static,
+    F: std::future::Future<Output = ()>,
+{
+    serve_with_options(data, fetcher, program, checked(), shutdown).await
+}
+
+fn checked() -> DaemonOptions {
+    DaemonOptions {
+        browsers: Some(check_page::browsers()),
+        ..DaemonOptions::default()
+    }
+}
 
 fn parse_program() -> ParseProgram {
     ParseProgram::new(env!("CARGO_BIN_EXE_owc"), ParseLimits::default())
@@ -520,6 +543,7 @@ async fn stalled_socket_subscriber_receives_the_end() {
             DaemonOptions {
                 progress_capacity: 1,
                 write_timeout: DEFAULT_WRITE_TIMEOUT,
+                browsers: Some(check_page::browsers()),
             },
             async {
                 let _ = shutdown_rx.await;
@@ -594,7 +618,7 @@ async fn a_reader_that_pauses_mid_answer_still_gets_all_of_it() {
             parse_program(),
             DaemonOptions {
                 write_timeout: Duration::from_millis(50),
-                ..DaemonOptions::default()
+                ..checked()
             },
             async {
                 let _ = shutdown_rx.await;
@@ -979,6 +1003,7 @@ async fn cli_lists_started_and_watched_crawls_after_restart() {
     daemon.await.unwrap().unwrap();
     let daemon = start();
     wait::peer_answers(&data, &daemon).await;
+    wait::complete(&data).await;
     let rows: Vec<serde_json::Value> =
         serde_json::from_str(&cli(&["list", "--json"]).await).unwrap();
     assert_eq!(rows.len(), 2);
@@ -986,6 +1011,89 @@ async fn cli_lists_started_and_watched_crawls_after_restart() {
     assert_eq!(rows[0]["began"], status.began.unwrap());
     assert_eq!(rows[0]["status"]["captures"], 1);
     assert_eq!(rows[1]["status"]["state"], "Unknown");
+    Client::connect(&data).await.unwrap().stop().await.unwrap();
+    daemon.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn a_peer_that_has_not_rendered_a_page_holds_but_refuses_sql_and_crawls_until_it_does() {
+    let server = TestServer::start().await;
+    let dir = short_dir();
+    let data = dir.path().to_path_buf();
+    let (page, answering) = check_page::switchable_page();
+    let options = DaemonOptions {
+        browsers: Some(owc_browser::Browsers {
+            pages: vec![page],
+            ..check_page::browsers()
+        }),
+        ..DaemonOptions::default()
+    };
+    let fetcher = server.fetcher();
+    let peer_data = data.clone();
+    let daemon = tokio::spawn(async move {
+        serve_with_options(
+            peer_data,
+            fetcher,
+            parse_program(),
+            options,
+            std::future::pending(),
+        )
+        .await
+    });
+    wait::peer_answers(&data, &daemon).await;
+    let refused = |error: ClientError| match error {
+        ClientError::Remote(error) => {
+            assert_eq!(error.error_code(), ErrorCode::Incomplete);
+            assert!(error.message.contains("503"), "{}", error.message);
+        }
+        other => panic!("expected a refusal, got {other}"),
+    };
+    refused(
+        Client::connect(&data)
+            .await
+            .unwrap()
+            .sql("select 1".into(), |_| {})
+            .await
+            .unwrap_err(),
+    );
+    refused(
+        Client::connect(&data)
+            .await
+            .unwrap()
+            .crawl(
+                CrawlArgs {
+                    pattern: pattern_for(&server, "big.test/*"),
+                    name: None,
+                    from: None,
+                    limit: Some(1),
+                },
+                |_| {},
+            )
+            .await
+            .unwrap_err(),
+    );
+    let status = Client::connect(&data)
+        .await
+        .unwrap()
+        .status()
+        .await
+        .unwrap();
+    assert!(!status.browser.unwrap().complete());
+    let board = Client::connect(&data)
+        .await
+        .unwrap()
+        .reports()
+        .await
+        .unwrap();
+    assert!(board.reports.iter().all(|report| !report.renders_pages));
+    answering.store(true, std::sync::atomic::Ordering::SeqCst);
+    wait::complete(&data).await;
+    Client::connect(&data)
+        .await
+        .unwrap()
+        .sql("select 1".into(), |_| {})
+        .await
+        .unwrap();
     Client::connect(&data).await.unwrap().stop().await.unwrap();
     daemon.await.unwrap().unwrap();
 }

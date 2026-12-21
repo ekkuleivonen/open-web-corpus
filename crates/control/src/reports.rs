@@ -46,6 +46,8 @@ pub struct PeerReport {
     #[n(5)]
     #[serde(skip)]
     pub software_version: Option<String>,
+    #[n(6)]
+    pub renders_pages: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, Serialize)]

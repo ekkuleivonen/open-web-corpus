@@ -162,6 +162,19 @@ enum Command {
         #[command(subcommand)]
         command: NetworkCommand,
     },
+    #[command(about = "Install the browser this release renders pages with")]
+    Browser {
+        #[command(subcommand)]
+        command: BrowserCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum BrowserCommand {
+    #[command(
+        about = "Download and check this release’s browser. Works without a peer and does nothing if it is already installed"
+    )]
+    Install,
 }
 
 #[derive(Subcommand)]
@@ -639,6 +652,19 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
             } => start.create(&data, name, protection).await,
             NetworkCommand::Invite => invite().await.map(Some),
         },
+        Command::Browser {
+            command: BrowserCommand::Install,
+        } => owc_browser::Browsers::new(&data)
+            .install()
+            .await
+            .map(|folder| {
+                Some(format!(
+                    "Browser {} is installed in {}",
+                    owc_browser::pin().version,
+                    folder.display()
+                ))
+            })
+            .map_err(|error| format!("{error:#}")),
     }?;
     if let Some(output) = output {
         println!("{output}");

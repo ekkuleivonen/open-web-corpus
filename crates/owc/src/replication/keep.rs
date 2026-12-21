@@ -77,6 +77,7 @@ fn the_same_board_in_any_order_names_the_same_holders_in_order() {
             storage: u64::from(i),
             cpu_millicores: 1,
             memory_bytes: 1,
+            renders_pages: true,
         })
         .collect();
     let first = archive_ranks(&board, "example.com");

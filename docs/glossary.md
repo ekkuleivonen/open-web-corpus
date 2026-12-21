@@ -8,6 +8,8 @@
 
 **Peer** — One running copy of Open Web Corpus.
 
+**Complete peer** — A peer whose browser for its release is installed and has rendered a real page since the peer started. Only a complete peer fetches, dispatches, requests crawls or runs SQL. Any peer can hold and answer. Its peer report says whether it renders pages.
+
 **Peer ID** — The public key of one peer. Each new peer gets a separate private key, the **peer key**.
 
 **Fleet** — One or more peers you manage within a single network. You have a separate fleet in each network. Every peer belongs to one fleet and shares its fleet secret.

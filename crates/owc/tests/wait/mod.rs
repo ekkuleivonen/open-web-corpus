@@ -39,3 +39,11 @@ pub async fn peer_answers<T>(data: &Path, peer: &JoinHandle<T>) {
     })
     .await
 }
+
+pub async fn complete(data: &Path) {
+    until("the peer to prove its browser", || async {
+        let status = Client::connect(data).await.ok()?.status().await.ok()?;
+        status.browser?.complete().then_some(())
+    })
+    .await
+}

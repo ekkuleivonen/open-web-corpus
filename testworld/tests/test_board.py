@@ -16,12 +16,12 @@ class BoardWorld(World):
         for peer in self.peers:
             service = settings["services"][peer]
             service["volumes"].append(f"{self.clock}:/clock:ro")
-            service["environment"] = {
+            service["environment"].update({
                 "LD_PRELOAD": "/opt/clock.so",
                 "FAKETIME_TIMESTAMP_FILE": "/clock/offset",
                 "FAKETIME_DONT_FAKE_MONOTONIC": "1",
                 "FAKETIME_NO_CACHE": "1",
-            }
+            })
         return settings
 
     def advance(self, seconds):

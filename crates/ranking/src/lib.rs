@@ -72,9 +72,14 @@ pub struct Offer<I> {
     pub storage: u64,
     pub cpu_millicores: u64,
     pub memory_bytes: u64,
+    pub renders_pages: bool,
 }
 
 impl<I> Offer<I> {
+    pub fn takes(&self, job: Job) -> bool {
+        self.renders_pages || matches!(job, Job::Archive | Job::Index)
+    }
+
     pub fn weight(&self, job: Job) -> u64 {
         match job {
             Job::Archive => self
@@ -102,6 +107,7 @@ impl<I> Offer<I> {
 pub fn weighted_peers<I>(board: &[Offer<I>], job: Job) -> Vec<Peer<&I>> {
     board
         .iter()
+        .filter(|offer| offer.takes(job))
         .map(|offer| Peer {
             id: &offer.id,
             weight: offer.weight(job),
@@ -112,7 +118,10 @@ pub fn weighted_peers<I>(board: &[Offer<I>], job: Job) -> Vec<Peer<&I>> {
 pub fn ranking_for<I: AsRef<[u8]> + Clone>(board: &[Offer<I>], job: Job, key: &[u8]) -> Vec<I> {
     let key = job.key(key);
     rank(
-        board.iter().map(|offer| (&offer.id, offer.weight(job))),
+        board
+            .iter()
+            .filter(|offer| offer.takes(job))
+            .map(|offer| (&offer.id, offer.weight(job))),
         &key,
     )
 }
@@ -285,6 +294,7 @@ mod tests {
             storage: disk_gib * GIB,
             cpu_millicores: cores * 1000,
             memory_bytes: ram_gib * GIB,
+            renders_pages: true,
         }
     }
 
@@ -308,6 +318,7 @@ mod tests {
             storage: 1,
             cpu_millicores: 1,
             memory_bytes: 1,
+            renders_pages: true,
         }];
         let empty = offer("empty", 0, 0, 0);
         for job in JOBS {
@@ -315,6 +326,27 @@ mod tests {
             assert_eq!(ranking_for(&board, job, b"example.com"), ["alone"]);
             assert_eq!(empty.weight(job), 0);
         }
+    }
+
+    #[test]
+    fn a_peer_that_cannot_render_pages_keeps_data_but_never_dispatches_or_fetches() {
+        let board = [
+            offer("renders", 64, 4, 8),
+            Offer {
+                renders_pages: false,
+                ..offer("cannot", 4096, 64, 256)
+            },
+        ];
+        for site in ["example.com", "example.org", "example.net"] {
+            for job in [Job::Dispatch, Job::Fetch] {
+                assert_eq!(ranking_for(&board, job, site.as_bytes()), ["renders"]);
+            }
+            for job in [Job::Archive, Job::Index] {
+                assert!(ranking_for(&board, job, site.as_bytes()).contains(&"cannot"));
+            }
+        }
+        let fetchers = weighted_peers(&board, Job::Fetch);
+        assert!(fetchers.iter().all(|peer| *peer.id == "renders"));
     }
 
     #[test]

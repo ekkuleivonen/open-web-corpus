@@ -30,6 +30,10 @@ while read -r action; do
   case "$action" in
     stop|start)
       if "$owc" --data "$data" peer "$action" 9<&- </dev/null >/dev/null; then echo ok; else echo failed; fi ;;
+    browser)
+      [ "$1" = apply ] || exit 30
+      "$tmpbin/owc" --data "$data" browser install 9<&- </dev/null >/dev/null 2>&1 || exit 28
+      echo ok ;;
     replace) [ "$1" = apply ] || exit 30; mv -fT "$tmpbin/owc" "$owc" || exit 32 ;;
     done) exit 0 ;;
     *) exit 30 ;;

@@ -36,6 +36,7 @@ fn offers(board: &[EndpointId]) -> Vec<owc_ranking::Offer<String>> {
             id: id.to_string(),
             cpu_millicores: 1000,
             memory_bytes: 2 << 30,
+            renders_pages: true,
             storage: if Some(id) == board.first() {
                 1 << 55
             } else {
@@ -79,6 +80,10 @@ impl Peer {
         lookup.add_endpoint_info(endpoint.addr());
         let service =
             Arc::new(Replication::open(dir.path(), network, endpoint.clone(), fleets).unwrap());
+        service.set_browser_check(owc_control::BrowserCheck {
+            page: Some("http://127.0.0.1/".into()),
+            ..service.browser_check()
+        });
         admission.attach(&service);
         let router = Router::builder(endpoint)
             .accept(ALPN, service.clone())

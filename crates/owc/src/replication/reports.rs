@@ -36,6 +36,8 @@ fn now() -> u64 {
         .as_secs()
 }
 
+const RENDERS_PAGES: &str = "renders_pages";
+
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Signed {
     author: SignedFleetBinding,
@@ -76,9 +78,13 @@ impl Signed {
         published: u64,
         contribution: Contribution,
         usage: Usage,
+        renders_pages: bool,
     ) -> Self {
-        let fields =
+        let mut fields =
             BTreeMap::from([("software_version".into(), env!("CARGO_PKG_VERSION").into())]);
+        if renders_pages {
+            fields.insert(RENDERS_PAGES.into(), "yes".into());
+        }
         let signature = key.sign(&message(
             &author,
             counter,
@@ -96,6 +102,10 @@ impl Signed {
             fields,
             signature,
         }
+    }
+
+    fn renders_pages(&self) -> bool {
+        self.fields.get(RENDERS_PAGES).is_some_and(|v| v == "yes")
     }
 
     fn same_version(&self) -> bool {
@@ -223,6 +233,7 @@ impl Replication {
                         storage: c.disk_bytes.unwrap_or_default(),
                         cpu_millicores: c.cpu_millicores.unwrap_or_default(),
                         memory_bytes: c.memory_bytes.unwrap_or_default(),
+                        renders_pages: report.renders_pages(),
                     }
                 })
                 .collect(),
@@ -277,9 +288,19 @@ impl Replication {
                     contribution: report.contribution.clone(),
                     usage: report.usage.clone(),
                     software_version: report.fields.get("software_version").cloned(),
+                    renders_pages: report.renders_pages(),
                 })
                 .collect(),
         }
+    }
+
+    pub(crate) fn own_report_renders_pages(&self) -> bool {
+        self.peer_reports
+            .lock()
+            .unwrap()
+            .latest
+            .get(&self.endpoint.id())
+            .is_some_and(Signed::renders_pages)
     }
 
     pub(crate) fn revise_report(&self) {
@@ -326,6 +347,7 @@ impl Replication {
             at,
             contribution,
             usage,
+            self.renders_pages(),
         );
         if signed
             .verify(self.fleets.own.binding.network_id, at, self.stay_up())

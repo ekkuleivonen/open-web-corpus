@@ -243,6 +243,7 @@ impl Discovery {
             contribution: self.contribution(),
             sql: Some(self.replication.sql_status()),
             neighbours: self.replication.neighbour_contributions(),
+            browser: Some(self.replication.browser_check()),
         }
     }
 

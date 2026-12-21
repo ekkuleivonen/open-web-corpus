@@ -81,6 +81,7 @@ pub(crate) struct Replication {
     dials: Arc<Semaphore>,
     pub writer: OnceLock<Weak<CrawlStore>>,
     pub(crate) own_contribution: Mutex<owc_control::Contribution>,
+    browser: tokio::sync::watch::Sender<owc_control::BrowserCheck>,
     pub neighbours: Mutex<crate::discovery::Neighbours>,
     inviter: Option<EndpointAddr>,
     unreachable: Mutex<BTreeSet<EndpointId>>,
@@ -112,6 +113,37 @@ impl fmt::Debug for Replication {
 }
 
 impl Replication {
+    pub(crate) fn browser_check(&self) -> owc_control::BrowserCheck {
+        self.browser.borrow().clone()
+    }
+
+    pub(crate) async fn first_browser_check(&self) {
+        let _ = self
+            .browser
+            .subscribe()
+            .wait_for(|check| check.checked_at.is_some())
+            .await;
+        while self.own_report_renders_pages() != self.renders_pages()
+            && !self.fleets.removed(self.endpoint.id())
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }
+
+    pub(crate) fn renders_pages(&self) -> bool {
+        self.browser.borrow().complete()
+    }
+
+    pub(crate) fn set_browser_check(&self, check: owc_control::BrowserCheck) {
+        let changed = self.renders_pages() != check.complete();
+        self.browser.send_replace(check);
+        if changed {
+            self.revise_report();
+        }
+    }
+}
+
+impl Replication {
     pub fn open(
         dir: &Path,
         network: &Network,
@@ -131,6 +163,10 @@ impl Replication {
             board_matched: Notify::new(),
             report_changed: Notify::new(),
             peer_report_posted: Notify::new(),
+            browser: tokio::sync::watch::Sender::new(owc_control::BrowserCheck {
+                version: owc_browser::pin().version.into(),
+                ..Default::default()
+            }),
             keep: keep::Keep::new(),
             segment_writes: Arc::new(Mutex::new(segments)),
             dispatch: Default::default(),

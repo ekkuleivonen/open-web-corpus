@@ -131,6 +131,50 @@ class InstallScriptTest(unittest.TestCase):
             out = subprocess.run([str(binary), "--version"], capture_output=True, text=True, check=True)
             self.assertEqual(out.stdout.strip(), "owc 0.1.0")
 
+    def test_installs_the_browser_after_owc(self):
+        archive = make_archive(b'#!/bin/sh\necho "$*" >> "$(dirname "$0")/calls"\necho \'owc 0.1.0\'\n')
+        digest = hashlib.sha256(archive).hexdigest()
+        sums = f"{digest}  owc-x86_64-unknown-linux-gnu.tar.gz\n".encode("utf-8")
+        files = {
+            "/latest/download/owc-x86_64-unknown-linux-gnu.tar.gz": archive,
+            "/latest/download/SHA256SUMS.txt": sums,
+        }
+        with StaticServer(files) as server, tempfile.TemporaryDirectory() as tmp:
+            install_dir = Path(tmp) / "bin"
+            result = self.run_installer(
+                {
+                    "OWC_BASE_URL": server.url,
+                    "OWC_INSTALL_DIR": str(install_dir),
+                    "OWC_OS": "Linux",
+                    "OWC_ARCH": "x86_64",
+                }
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            calls = (install_dir / "calls").read_text().splitlines()
+            self.assertEqual(calls[-1], "browser install")
+
+    def test_keeps_owc_when_the_browser_cannot_be_installed(self):
+        archive = make_archive(b'#!/bin/sh\n[ "$1" = browser ] && exit 1\necho \'owc 0.1.0\'\n')
+        digest = hashlib.sha256(archive).hexdigest()
+        sums = f"{digest}  owc-x86_64-unknown-linux-gnu.tar.gz\n".encode("utf-8")
+        files = {
+            "/latest/download/owc-x86_64-unknown-linux-gnu.tar.gz": archive,
+            "/latest/download/SHA256SUMS.txt": sums,
+        }
+        with StaticServer(files) as server, tempfile.TemporaryDirectory() as tmp:
+            install_dir = Path(tmp) / "bin"
+            result = self.run_installer(
+                {
+                    "OWC_BASE_URL": server.url,
+                    "OWC_INSTALL_DIR": str(install_dir),
+                    "OWC_OS": "Linux",
+                    "OWC_ARCH": "x86_64",
+                }
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("browser for this release is not installed yet", result.stderr)
+            self.assertTrue((install_dir / "owc").is_file())
+
     def test_normalizes_pinned_version_tag(self):
         archive = make_archive(b"#!/bin/sh\necho 'owc 0.2.0'\n")
         digest = hashlib.sha256(archive).hexdigest()

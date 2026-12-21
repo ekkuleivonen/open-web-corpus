@@ -9,7 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
-from .world import FOLDER, IMAGE, ROOT, TARGET_VOLUME, World, build_image, build_owc, check_docker, checked, run
+from .world import BROWSER_MOUNT, FOLDER, IMAGE, ROOT, TARGET_VOLUME, World, build_image, build_owc, check_docker, checked, run
 
 DATA = '/root/.local/share/owc/peer'
 
@@ -97,6 +97,9 @@ class ComparisonWorld(World):
         numbers = [int(address.read_text().split('.')[2])] if address.exists() else range(59, -1, -1)
         super().up(name, numbers)
 
+    def owc_for_install(self, target):
+        return mount(target), '/target/release/owc'
+
     def compose(self, target):
         spec = super().compose(target)
         services = spec['services']
@@ -107,8 +110,8 @@ class ComparisonWorld(World):
                                          str(self.scenario.pages)]
         for i, peer in enumerate(self.peers):
             service = services[peer]
-            service['environment'] = {'PATH': '/target/release:/usr/bin:/bin'}
-            service['volumes'] = [mount(target)]
+            service['environment'] = {**self.browser_environment(), 'PATH': '/target/release:/usr/bin:/bin'}
+            service['volumes'] = [mount(target), BROWSER_MOUNT]
             if peer == self.writer and target != TARGET_VOLUME:
                 ranking = Path(target).with_name('owc-ranking')
                 if ranking.is_file():
@@ -181,6 +184,8 @@ class ComparisonWorld(World):
     def predict(self, ids, sites):
         def weights(peer):
             rows = json.loads(self.owc(peer, 'board', '--json'))['board']
+            if not all(r.get('rendersPages', True) for r in rows):
+                return {}
             return {r['peerId']: (r['storageOffered'], r.get('cpuMillicores'), r.get('memoryBytes')) for r in rows}
 
         names = {key: peer for peer, key in ids.items()}

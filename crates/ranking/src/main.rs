@@ -14,14 +14,21 @@ fn main() -> io::Result<()> {
         let mut words = line.split_whitespace();
         if let Some(line) = line.strip_prefix("offer ") {
             let fields = line.split_whitespace().collect::<Vec<_>>();
-            let [id, storage, cpu, memory] = fields.as_slice() else {
-                return Err(invalid("invalid offer"));
+            let (id, storage, cpu, memory, renders) = match fields.as_slice() {
+                [id, storage, cpu, memory] => (id, storage, cpu, memory, "1"),
+                [id, storage, cpu, memory, renders] => (id, storage, cpu, memory, *renders),
+                _ => return Err(invalid("invalid offer")),
             };
             offers.push(Offer {
                 id: id.to_string(),
                 storage: storage.parse().map_err(invalid)?,
                 cpu_millicores: cpu.parse().map_err(invalid)?,
                 memory_bytes: memory.parse().map_err(invalid)?,
+                renders_pages: match renders {
+                    "1" => true,
+                    "0" => false,
+                    _ => return Err(invalid("renders pages is 0 or 1")),
+                },
             });
             continue;
         }

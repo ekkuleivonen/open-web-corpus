@@ -4,7 +4,7 @@ use minicbor::data::Type;
 use minicbor::encode::Write;
 use minicbor::{Decode, Decoder, Encode, Encoder, decode, encode};
 
-pub const PROTOCOL_VERSION: u32 = 23;
+pub const PROTOCOL_VERSION: u32 = 24;
 
 pub const COMMAND_STATUS: u32 = 1;
 pub const COMMAND_CRAWL: u32 = 2;
@@ -49,6 +49,7 @@ pub enum ErrorCode {
     StorageFailed,
     Cancelled,
     Internal,
+    Incomplete,
     Unknown(u32),
 }
 
@@ -61,6 +62,7 @@ impl ErrorCode {
             ErrorCode::StorageFailed => 4,
             ErrorCode::Cancelled => 5,
             ErrorCode::Internal => 6,
+            ErrorCode::Incomplete => 7,
             ErrorCode::Unknown(code) => code,
         }
     }
@@ -73,6 +75,7 @@ impl ErrorCode {
             4 => ErrorCode::StorageFailed,
             5 => ErrorCode::Cancelled,
             6 => ErrorCode::Internal,
+            7 => ErrorCode::Incomplete,
             other => ErrorCode::Unknown(other),
         }
     }
@@ -137,6 +140,42 @@ pub struct StatusInfo {
     pub removed: Vec<String>,
     #[n(14)]
     pub board_peers: u32,
+    #[n(15)]
+    pub browser: Option<BrowserCheck>,
+}
+
+#[derive(
+    Clone, Debug, Default, PartialEq, Eq, Encode, Decode, serde::Serialize, serde::Deserialize,
+)]
+#[cbor(map)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserCheck {
+    #[n(0)]
+    pub version: String,
+    #[n(1)]
+    pub page: Option<String>,
+    #[n(2)]
+    pub browser: Option<String>,
+    #[n(3)]
+    pub problem: Option<String>,
+    #[n(4)]
+    pub checked_at: Option<u64>,
+}
+
+impl BrowserCheck {
+    pub fn complete(&self) -> bool {
+        self.page.is_some()
+    }
+
+    pub fn refusal(&self) -> String {
+        let why = self
+            .problem
+            .as_deref()
+            .unwrap_or("the browser check has not finished yet");
+        format!(
+            "this peer is not complete: its browser has not rendered a real page since it started ({why}). It keeps holding and answering for the network and checks again on its own. Run `owc status` to follow it"
+        )
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Encode, Decode, serde::Serialize)]

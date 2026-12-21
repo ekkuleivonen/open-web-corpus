@@ -4,7 +4,7 @@ use std::path::Path;
 
 use owc::format::start_command_hint;
 use owc::network::Membership;
-use owc_control::{CrawlState, CrawlStatus, RecentLogs, StatusInfo};
+use owc_control::{BrowserCheck, CrawlState, CrawlStatus, RecentLogs, StatusInfo};
 use serde_json::{Map, Value, json};
 
 use super::{PROBE_TIMEOUT, ProbeError, probe_status};
@@ -24,6 +24,7 @@ pub fn board(view: owc_control::reports::NetworkView, json: bool) -> String {
                     "memoryBytes":report.contribution.memory_bytes,
                     "bytesStored": report.usage.stored_bytes,
                     "softwareVersion": report.software_version,
+                    "rendersPages": report.renders_pages,
                 })
             })
             .collect();
@@ -47,12 +48,12 @@ pub fn board(view: owc_control::reports::NetworkView, json: bool) -> String {
                 .and_then(|at| chrono::DateTime::from_timestamp(at as i64, 0))
                 .map_or_else(|| "never".into(), |at| at.to_rfc3339())
         ),
-        "peer  posted (UTC)  offered (bytes)  stored (bytes)  version".to_owned(),
+        "peer  posted (UTC)  offered (bytes)  stored (bytes)  version  renders pages".to_owned(),
     ];
     for report in view.reports {
         let posted = chrono::DateTime::from_timestamp(report.published as i64, 0).unwrap();
         lines.push(format!(
-            "{}  {}  {}  {}  {}",
+            "{}  {}  {}  {}  {}  {}",
             report.peer_id,
             posted.to_rfc3339(),
             report
@@ -64,10 +65,28 @@ pub fn board(view: owc_control::reports::NetworkView, json: bool) -> String {
                 .software_version
                 .as_deref()
                 .unwrap_or("unknown")
-                .escape_default()
+                .escape_default(),
+            if report.renders_pages { "yes" } else { "no" }
         ));
     }
     lines.join("\n")
+}
+
+fn complete(check: Option<&BrowserCheck>) -> String {
+    match check {
+        Some(check) => match (&check.page, &check.browser, &check.problem) {
+            (Some(page), browser, _) => format!(
+                "complete yes  {} rendered {page}",
+                browser.as_deref().unwrap_or("the browser")
+            ),
+            (_, _, Some(problem)) => format!(
+                "complete no  browser {} has not rendered a real page: {problem}",
+                check.version
+            ),
+            _ => format!("complete no  checking browser {}", check.version),
+        },
+        None => "complete unknown".into(),
+    }
 }
 
 pub(crate) fn network_label(name: Option<&str>) -> &str {
@@ -95,6 +114,7 @@ fn describe(info: &StatusInfo) -> String {
         format!("peer {}", info.peer_id),
         "status running".to_owned(),
         format!("active crawls {}", info.active_crawls),
+        complete(info.browser.as_ref()),
         format!("neighbours {}", info.neighbours.len()),
         format!("contribution {}", json!(info.contribution)),
     ]);
@@ -171,6 +191,8 @@ pub async fn status(folder: &Path, data: Option<&Path>, json: bool) -> Result<St
         "fleetIds": status.as_ref().map(|s| &s.fleet_ids),
         "removed": status.as_ref().map(|s| &s.removed),
         "activeCrawls": status.as_ref().map(|s| s.active_crawls),
+        "complete": status.as_ref().and_then(|s| s.browser.as_ref()).map(BrowserCheck::complete),
+        "browser": status.as_ref().and_then(|s| s.browser.as_ref()),
         "protection": protection,
         "sql": status.as_ref().and_then(|s| s.sql.as_ref()),
         "contribution": status.as_ref().map(|s| &s.contribution),
