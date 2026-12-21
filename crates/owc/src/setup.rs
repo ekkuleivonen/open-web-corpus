@@ -44,7 +44,7 @@ pub struct Add {
 impl Add {
     pub async fn run(mut self, folder: &Path) -> Result<Option<String>, String> {
         let (saved, key) = Membership::load(folder)?;
-        let name = saved.network.name.as_deref().unwrap_or("Unnamed network");
+        let name = super::reads::network_label(saved.network.name.as_deref());
         let native = self.reviewed.is_some();
         let computer: Computer = if let Some(json) = self.reviewed {
             serde_json::from_str(&json).map_err(|_| "Invalid destination.")?
@@ -369,7 +369,7 @@ impl Start {
     ) -> Result<Option<String>, String> {
         let folder = peer_dir(data);
         let Joined { network, fleet } = joined;
-        let name = network.name.as_deref().unwrap_or("Unnamed network");
+        let name = super::reads::network_label(network.name.as_deref());
         let recommended = Limits::recommended(data);
         if self.review {
             return Ok(Some(json!({"name":name, "action":action, "recommended":recommended, "fingerprint":fingerprint.to_string()}).to_string()));

@@ -12,7 +12,7 @@ export function StatusBar() {
   const peer = data?.peer;
 
   const items = [
-    data?.network,
+    data?.network && peer && `${data.network} · ${count(peer.boardPeers, "peer")} on the board`,
     peer && Object.keys(peer.neighbours).length === 0 && "Looking for other peers",
     peer && `${count(peer.activeCrawls, "crawl")} running`,
   ].filter((item): item is string => Boolean(item));

@@ -44,6 +44,7 @@ struct PeerStatus {
     neighbours: std::collections::BTreeMap<String, Option<owc_control::Contribution>>,
     peer_id: String,
     active_crawls: u32,
+    board_peers: u32,
 }
 
 impl From<StatusInfo> for PeerStatus {
@@ -57,6 +58,7 @@ impl From<StatusInfo> for PeerStatus {
             neighbours: info.neighbours,
             peer_id: info.peer_id,
             active_crawls: info.active_crawls,
+            board_peers: info.board_peers,
         }
     }
 }

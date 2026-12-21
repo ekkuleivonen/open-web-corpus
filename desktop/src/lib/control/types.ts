@@ -35,6 +35,7 @@ export type PeerStatus = {
   neighbours: Record<string, Contribution | null>;
   peerId: string;
   activeCrawls: number;
+  boardPeers: number;
 };
 
 export type Target = { ssh: string | null; data: string | null };
