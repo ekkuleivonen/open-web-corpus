@@ -948,6 +948,15 @@ async fn live_split_crawl(segments: u32) -> Result<()> {
 
 #[tokio::test]
 async fn a_displaced_archiver_can_fill_a_missing_segment_after_a_split() -> Result<()> {
+    displaced_archiver(false).await
+}
+
+#[tokio::test]
+async fn a_displaced_archiver_fills_partial_segments_without_losing_local_captures() -> Result<()> {
+    displaced_archiver(true).await
+}
+
+async fn displaced_archiver(partial: bool) -> Result<()> {
     let net = Network::new(None).unwrap();
     let peers = network(&net, &MemoryLookup::new()).await?;
     let [a, b, c, d, e, ..] = peers.as_slice() else {
@@ -959,7 +968,20 @@ async fn a_displaced_archiver_can_fill_a_missing_segment_after_a_split() -> Resu
         peer.service.keep.refresh(offers(&[a.id(), e.id()]));
     }
     a.service.raise_segment_count(SITE, 2).await?;
-    add(&source, 1, 1)?;
+    let url = address(SITE, 0);
+    let common = delivery::prepare_capture(&source, &url, 1);
+    let missing = delivery::prepare_capture(&source, &url, 2);
+    source.with_store(|s| s.archive_group(&[common.clone(), missing.clone()]))?;
+    let mut expected = Vec::new();
+    for store in &copies {
+        let mut ids = BTreeSet::from([common.id(), missing.id()]);
+        if partial {
+            let local = delivery::prepare_capture(store, &url, 3);
+            ids.insert(local.id());
+            store.with_store(|s| s.archive_group(&[common.clone(), local]))?;
+        }
+        expected.push(ids);
+    }
     let scratch = tempfile::tempdir()?;
     source.with_store(|s| {
         let split = s.prepare_split(SITE, 2, scratch.path())?;
@@ -972,8 +994,15 @@ async fn a_displaced_archiver_can_fill_a_missing_segment_after_a_split() -> Resu
         while source.with_store(|s| s.has_site(SITE)) {
             tokio::task::yield_now().await;
         }
-        for store in copies {
-            assert!(store.with_store(|s| correct(s, SITE, 0, 2, 1)));
+        for (store, ids) in copies.iter().zip(expected) {
+            let rows = store.with_store(|s| s.captures(&Segment::from_key(SITE)))?;
+            assert_eq!(rows.len(), ids.len());
+            assert_eq!(
+                rows.iter().map(|r| r.capture_id).collect::<BTreeSet<_>>(),
+                ids
+            );
+            assert_eq!(store.with_store(|s| s.compacted_count(SITE))?, 2);
+            assert_eq!(store.with_store(|s| s.verify())?, rows.len() as u64);
         }
         Ok(())
     };

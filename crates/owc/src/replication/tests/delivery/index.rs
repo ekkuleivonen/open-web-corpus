@@ -780,3 +780,53 @@ async fn archive_handover_preserves_an_earlier_index_confirmation() -> Result<()
     assert_eq!(store.with_store(|s| s.known_inputs(SITE))?.len(), 1);
     Ok(())
 }
+
+#[tokio::test]
+async fn a_promoted_indexer_counts_only_the_archive_chunks_it_has() -> Result<()> {
+    let network = Network::new(None).unwrap();
+    let (peers, board) = ranked_peers(&network, &MemoryLookup::new(), SITE).await?;
+    let a = &peers[0];
+    let i = &peers[3];
+    for peer in [a, i] {
+        peer.service.keep.refresh(board.clone());
+    }
+    let source = a.attach()?;
+    let (store, _rows) = writer(&i.service, None)?;
+    for at in [11, 12] {
+        let page = prepare_capture(&source, TERMS, at);
+        source.with_store(|s| s.archive_group(&[page]))?;
+        source.with_store(|s| s.seal_site(SITE))?;
+    }
+    i.service.follow(SITE, a.id(), false).await?;
+    ready(&i.service, 2).await?;
+    let first = store.with_store(|s| s.sealed_chunks(SITE))?[0];
+    assert!(store.with_store(|s| s.drop_inputs(SITE, |file| *file == first))? > 0);
+    for peer in [a, i] {
+        peer.service.keep.refresh(offers(&[a.id(), i.id()]));
+    }
+    store.with_store(|s| s.select_storage(SITE, true))?;
+    let primary = if a.service.keep.dispatchers(SITE)[0] == a.id() {
+        a
+    } else {
+        i
+    };
+    primary.service.route_dispatch(unfinished_crawl()).await?;
+    let status = a.service.crawl_status("example.com/news").await?;
+    let promoted = status
+        .holders
+        .iter()
+        .find(|h| h.peer_id == i.id().to_string())
+        .unwrap();
+    assert_eq!((promoted.archived, promoted.ready), (1, 2));
+    assert_eq!((status.captures, status.archive_copies), (2, 1));
+    assert!(
+        status
+            .text
+            .contains("captures on 1 of 2 archivers, not durable yet")
+    );
+    i.service.follow(SITE, a.id(), false).await?;
+    let status = a.service.crawl_status("example.com/news").await?;
+    assert_eq!((status.captures, status.archive_copies), (2, 2));
+    assert!(status.text.contains("captures on 2 of 2 archivers;"));
+    Ok(())
+}
