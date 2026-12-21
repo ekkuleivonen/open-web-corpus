@@ -10,6 +10,13 @@ pub fn check_pattern(pattern: &str) -> Option<BadPattern> {
     Pattern::parse(pattern).err()
 }
 
+#[tauri::command]
+pub fn pattern_start(pattern: &str) -> Option<String> {
+    Pattern::parse(pattern)
+        .ok()
+        .map(|pattern| pattern.start().to_string())
+}
+
 pub fn check_capture_limit(limit: Option<u64>) -> Result<(), String> {
     match limit {
         Some(0) => Err("Capture limit must be at least 1.".into()),
@@ -187,6 +194,23 @@ mod tests {
             patterns("example.org"),
             ["example.org/", "example.org/*", "*.example.org/*"]
         );
+    }
+
+    #[test]
+    fn a_saved_pattern_starts_where_its_own_choices_offer_it_again() {
+        for pattern in [
+            "books.toscrape.com/*",
+            "*.toscrape.com/*",
+            "books.toscrape.com/catalogue/*",
+            "books.toscrape.com/catalogue/page-2.html",
+        ] {
+            let start = pattern_start(pattern).unwrap();
+            assert!(
+                patterns(&start).contains(&pattern.to_owned()),
+                "{pattern} from {start}"
+            );
+        }
+        assert_eq!(pattern_start("*books.toscrape.com/*"), None);
     }
 
     #[test]
