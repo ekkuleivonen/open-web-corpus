@@ -337,6 +337,31 @@ async fn a_displaced_dispatcher_passes_on_the_initial_save_before_any_checkpoint
 }
 
 #[tokio::test]
+async fn a_displaced_replica_passes_on_the_checkpoint_when_the_author_cannot_answer() -> Result<()>
+{
+    let (_, _, [a, b, c]) = ranked().await?;
+    let _running = a.service.claim(SITE, NAME).unwrap();
+    let (mut state, _) = a.service.route_dispatch(crawl()).await?;
+    state.checkpoint = progress();
+    let saved = a.service.save_dispatch(&state).await?;
+    a.service.repair_dispatch(SITE, NAME).await?;
+    for peer in [&a, &b, &c] {
+        peer.service.keep.refresh(offers(&[c.id()]));
+    }
+    b.service.repair_dispatch(SITE, NAME).await?;
+    assert_eq!(here(&c).await?, None);
+    assert_eq!(here(&b).await?.as_ref(), Some(&saved));
+    a.service
+        .requests
+        .other_version
+        .store(true, Ordering::Relaxed);
+    b.service.repair_dispatch(SITE, NAME).await?;
+    assert_eq!(here(&c).await?, Some(saved));
+    assert_eq!(here(&b).await?, None);
+    Ok(())
+}
+
+#[tokio::test]
 async fn displaced_dispatcher_keeps_its_copy_until_all_current_holders_have_it() -> Result<()> {
     let (_, _, [a, b, c]) = ranked().await?;
     let used = a.service.used();
@@ -348,8 +373,16 @@ async fn displaced_dispatcher_keeps_its_copy_until_all_current_holders_have_it()
     for p in [&a, &b, &c] {
         p.service.keep.refresh(offers(&[b.id(), c.id()]));
     }
+    c.service
+        .requests
+        .other_version
+        .store(true, Ordering::Relaxed);
     assert!(a.service.repair_dispatch(SITE, NAME).await.is_err());
     assert_eq!(here(&a).await?, Some(saved.clone()));
+    c.service
+        .requests
+        .other_version
+        .store(false, Ordering::Relaxed);
     b.service.repair_dispatch(SITE, NAME).await?;
     assert_eq!(here(&c).await?, Some(saved));
     a.service.repair_dispatch(SITE, NAME).await?;
@@ -359,7 +392,8 @@ async fn displaced_dispatcher_keeps_its_copy_until_all_current_holders_have_it()
 }
 
 #[tokio::test]
-async fn a_full_first_dispatcher_gives_way_and_an_unranked_sender_cannot_copy() -> Result<()> {
+async fn a_full_first_dispatcher_gives_way_and_accepts_a_missing_copy_from_another_member()
+-> Result<()> {
     let (net, lookup, [a, b, c]) = ranked().await?;
     let sender = Peer::new(&net, &lookup).await;
     sender
@@ -382,14 +416,21 @@ async fn a_full_first_dispatcher_gives_way_and_an_unranked_sender_cannot_copy() 
         .next()
         .unwrap()?
         .path();
-    assert!(
-        sender
-            .service
-            .pass_dispatch(SITE, &file, a.id())
-            .await
-            .is_err()
-    );
-    assert_eq!(here(&a).await?, None);
+    assert!(matches!(
+        sender.service.pass_dispatch(SITE, &file, a.id()).await?,
+        Reply::Saved
+    ));
+    assert_eq!(here(&a).await?, Some(saved.clone()));
+    let mut later = saved.clone();
+    later.checkpoint = progress();
+    b.service
+        .commit_dispatch(&later, &b.service.keep.dispatchers(SITE))
+        .await?;
+    assert!(matches!(
+        sender.service.pass_dispatch(SITE, &file, a.id()).await?,
+        Reply::Stale
+    ));
+    assert_eq!(here(&a).await?, Some(saved));
     Ok(())
 }
 
@@ -473,9 +514,7 @@ async fn reject_overwrite(sender: &Peer, first: &Peer, live: Crawl) -> Result<()
     let read = sender.service.dispatch_status(SITE, NAME).await?.unwrap();
     assert_eq!(read, live);
     let ranks = sender.service.keep.dispatchers(SITE);
-    let mut copy = here(sender)
-        .await?
-        .unwrap_or_else(|| sender.service.new_dispatch(crawl()));
+    let mut copy = here(sender).await?.unwrap();
     copy.checkpoint.clock += 1;
     let mut copy = sender.service.commit_dispatch(&copy, &ranks).await?;
     copy.checkpoint.clock += 1;
@@ -486,34 +525,6 @@ async fn reject_overwrite(sender: &Peer, first: &Peer, live: Crawl) -> Result<()
     assert_eq!(here(first).await?, Some(live));
     assert!(!matches!(result, Ok(Reply::Saved)));
     Ok(())
-}
-
-#[tokio::test]
-async fn a_board_peer_that_never_ranked_cannot_add_or_overwrite_a_crawl() -> Result<()> {
-    let (net, lookup, [a, b, c]) = ranked().await?;
-    let sender = Peer::new(&net, &lookup).await;
-    let mut board = offers(&[a.id(), b.id(), c.id(), sender.id()]);
-    board[3].cpu_millicores = 0;
-    for peer in [&a, &b, &c, &sender] {
-        peer.service.keep.refresh(board.clone());
-    }
-    assert_eq!(a.service.keep.dispatchers(SITE), [a.id(), b.id(), c.id()]);
-    sender
-        .service
-        .commit_dispatch(
-            &sender.service.new_dispatch(crawl()),
-            &a.service.keep.dispatchers(SITE),
-        )
-        .await?;
-    assert!(sender.service.repair_dispatch(SITE, NAME).await.is_err());
-    for peer in [&a, &b, &c] {
-        assert_eq!(here(peer).await?, None);
-    }
-    let live = a
-        .service
-        .save_dispatch(&a.service.new_dispatch(crawl()))
-        .await?;
-    reject_overwrite(&sender, &a, live).await
 }
 
 #[tokio::test]

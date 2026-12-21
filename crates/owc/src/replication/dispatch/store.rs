@@ -57,7 +57,7 @@ impl Store {
     }
 }
 
-pub(super) fn key(site: &str, name: &str) -> Hash {
+fn key(site: &str, name: &str) -> Hash {
     Hash::new(serde_json::to_vec(&(site, name)).unwrap())
 }
 
@@ -197,11 +197,8 @@ impl Replication {
             space,
             size,
         } = staged;
-        let former = (state.author != self.endpoint.id() && !ranks.contains(&state.author))
-            .then_some(state.author);
         let view = self.keep.board_view();
         let ranks = ranks.to_vec();
-        let crawl = key(&site, &state.crawl.name);
         let target = site.clone();
         let used = self.used.clone();
         blocking(move || {
@@ -211,11 +208,14 @@ impl Replication {
             } else {
                 0
             };
-            view.borrow()
-                .hand_over(&target, crawl, &ranks, former, old == 0, || {
-                    staged.persist(&file)?;
-                    Ok(())
-                })?;
+            {
+                let board = view.borrow();
+                ensure!(
+                    board.dispatchers(&target) == ranks,
+                    "dispatcher ranking changed"
+                );
+                staged.persist(&file)?;
+            }
             space.commit(size);
             used.fetch_sub(old, Ordering::Relaxed);
             File::open(file.parent().unwrap())?.sync_all()?;

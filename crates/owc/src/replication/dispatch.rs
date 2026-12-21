@@ -150,6 +150,14 @@ impl Replication {
         }
     }
 
+    async fn dispatch_running(&self, id: EndpointId, site: &str, name: &str) -> bool {
+        matches!(
+            self.dispatch_request(id, Message::Running(site.into(), name.into()))
+                .await,
+            Ok(Reply::Busy)
+        )
+    }
+
     async fn dispatch_head(&self, id: EndpointId, site: &str, name: &str) -> Result<Reply> {
         self.dispatch_request(id, Message::Head(site.into(), name.into()))
             .await
@@ -164,9 +172,9 @@ impl Replication {
         let site = state.validate()?;
         let name = &state.crawl.name;
         let own = self.endpoint.id();
-        let ranks = self.keep.dispatch_copy(&site, own, peer)?;
+        let ranks = self.keep.dispatchers(&site);
+        ensure!(ranks.contains(&own));
         let handback = !ranks.contains(&peer);
-        ensure!(!handback || peer == state.author);
         if !ranks.contains(&state.author) {
             for &id in ranks.iter().take_while(|&&id| id != own) {
                 if let Ok(Reply::DispatchHead(author, ..)) =
@@ -179,7 +187,8 @@ impl Replication {
                         .await?
                         .context("missing dispatcher copy")?;
                     ensure!(ranks.contains(&higher.author));
-                    self.install_dispatch(higher, file, &ranks, false).await?;
+                    self.install_dispatch(higher, file, &ranks, handback)
+                        .await?;
                     return Ok(Reply::Stale);
                 }
             }
@@ -201,7 +210,7 @@ impl Replication {
             if old == state && !handback {
                 return Ok(Reply::Saved);
             }
-            if !state.supersedes(&old, ranks) {
+            if handback || !ranks.contains(&state.author) || !state.supersedes(&old, ranks) {
                 return Ok(Reply::Stale);
             }
         }
@@ -375,11 +384,7 @@ impl Replication {
             drop(self.reply_gate.lock().await);
         }
         for &id in &ranks[rank + 1..] {
-            if matches!(
-                self.dispatch_request(id, Message::Running(site.into(), name.into()))
-                    .await,
-                Ok(Reply::Busy)
-            ) {
+            if self.dispatch_running(id, site, name).await {
                 return Ok(None);
             }
         }
@@ -404,14 +409,10 @@ impl Replication {
             ensure!(old.is_none_or(|old| state.supersedes(&old, &ranks)));
             state = self.store_dispatch(state, guard, &ranks).await?;
         } else {
-            self.keep.board_view().borrow().hand_over(
-                site,
-                store::key(site, name),
-                &ranks,
-                None,
-                false,
-                || Ok(()),
-            )?;
+            ensure!(
+                self.keep.dispatchers(site) == ranks,
+                "dispatcher ranking changed"
+            );
         }
         Ok(state.end.is_none().then_some((state, running)))
     }
@@ -434,13 +435,20 @@ impl Replication {
             {
                 return Ok(());
             }
+            if state.end.is_none()
+                && state.author != own
+                && self.dispatch_running(state.author, site, name).await
+            {
+                return Ok(());
+            }
             let path = store::path(&self.dir, site, name);
             let mut confirmed = true;
             for &id in &ranks {
                 confirmed &= match self.fetch_dispatch(id, site, name).await {
-                    Ok(Some(copy)) if copy == state || copy.supersedes(&state, &ranks) => true,
-                    Ok(Some(copy)) if !state.supersedes(&copy, &ranks) => false,
-                    Ok(_) => matches!(self.pass_dispatch(site, &path, id).await, Ok(Reply::Saved)),
+                    Ok(Some(copy)) => copy == state || copy.supersedes(&state, &ranks),
+                    Ok(None) => {
+                        matches!(self.pass_dispatch(site, &path, id).await, Ok(Reply::Saved))
+                    }
                     Err(_) => false,
                 };
             }

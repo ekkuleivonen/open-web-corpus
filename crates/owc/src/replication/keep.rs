@@ -38,9 +38,7 @@ type Board = Vec<Offer<String>>;
 #[derive(Default)]
 pub(super) struct View {
     board: Board,
-    previous: Board,
     previous_archive: Board,
-    handed_over: Mutex<BTreeSet<Hash>>,
 }
 
 impl View {
@@ -52,50 +50,6 @@ impl View {
         let mut former = archive_ranks(&self.previous_archive, site);
         former.retain(|peer| !ranks.contains(peer));
         former
-    }
-
-    fn former_dispatchers(&self, site: &str, ranks: &[EndpointId]) -> Vec<EndpointId> {
-        let mut former = first_three(&ranking_for(&self.previous, Job::Dispatch, site.as_bytes()));
-        former.retain(|peer| !ranks.contains(peer));
-        former
-    }
-
-    fn joined_above(&self, site: &str, ranks: &[EndpointId], peer: EndpointId) -> bool {
-        let id = peer.to_string();
-        !self.previous.iter().any(|offer| offer.id == id)
-            && first_three(&ranking_for(&self.previous, Job::Dispatch, site.as_bytes())) != ranks
-            && ranking_for(&self.board, Job::Dispatch, site.as_bytes()).get(ranks.len())
-                == Some(&id)
-    }
-
-    pub(super) fn hand_over(
-        &self,
-        site: &str,
-        key: Hash,
-        ranks: &[EndpointId],
-        former: Option<EndpointId>,
-        missing: bool,
-        publish: impl FnOnce() -> Result<()>,
-    ) -> Result<()> {
-        const MAX_HANDOVERS: usize = 4096;
-        ensure!(
-            self.dispatchers(site) == ranks,
-            "dispatcher ranking changed"
-        );
-        let displaced = self.former_dispatchers(site, ranks);
-        if let Some(peer) = former {
-            ensure!(displaced.contains(&peer) || (missing && self.joined_above(site, ranks, peer)));
-            let done = self.handed_over.lock().unwrap();
-            ensure!(done.len() < MAX_HANDOVERS && !done.contains(&key));
-        }
-        publish()?;
-        if former.is_some() || !displaced.is_empty() {
-            let mut done = self.handed_over.lock().unwrap();
-            if done.len() < MAX_HANDOVERS {
-                done.insert(key);
-            }
-        }
-        Ok(())
     }
 }
 
@@ -302,24 +256,6 @@ impl Keep {
         self.view.subscribe()
     }
 
-    pub(super) fn dispatch_copy(
-        &self,
-        site: &str,
-        own: EndpointId,
-        peer: EndpointId,
-    ) -> Result<Vec<EndpointId>> {
-        let view = self.view.borrow();
-        let ranks = view.dispatchers(site);
-        ensure!(ranks.contains(&own));
-        ensure!(
-            ranks.contains(&peer)
-                || (view.former_dispatchers(site, &ranks).contains(&peer)
-                    && view.board.iter().any(|offer| offer.id == peer.to_string()))
-                || view.joined_above(site, &ranks, peer)
-        );
-        Ok(ranks)
-    }
-
     pub(super) fn has_holders(&self) -> bool {
         self.view
             .borrow()
@@ -386,13 +322,7 @@ impl Keep {
             if owc_ranking::weighted_peers(&before, Job::Archive)
                 != owc_ranking::weighted_peers(&old.board, Job::Archive)
             {
-                old.previous_archive = before.clone();
-            }
-            if owc_ranking::weighted_peers(&before, Job::Dispatch)
-                != owc_ranking::weighted_peers(&old.board, Job::Dispatch)
-            {
-                old.previous = before;
-                old.handed_over.get_mut().unwrap().clear();
+                old.previous_archive = before;
             }
             true
         }) {
