@@ -792,13 +792,13 @@ async fn a_promoted_indexer_counts_only_the_archive_chunks_it_has() -> Result<()
     }
     let source = a.attach()?;
     let (store, _rows) = writer(&i.service, None)?;
-    for at in [11, 12] {
+    for at in [11, 12, 1] {
         let page = prepare_capture(&source, TERMS, at);
         source.with_store(|s| s.archive_group(&[page]))?;
         source.with_store(|s| s.seal_site(SITE))?;
     }
     i.service.follow(SITE, a.id(), false).await?;
-    ready(&i.service, 2).await?;
+    ready(&i.service, 3).await?;
     let first = store.with_store(|s| s.sealed_chunks(SITE))?[0];
     assert!(store.with_store(|s| s.drop_inputs(SITE, |file| *file == first))? > 0);
     for peer in [a, i] {
@@ -811,7 +811,21 @@ async fn a_promoted_indexer_counts_only_the_archive_chunks_it_has() -> Result<()
         i
     };
     primary.service.route_dispatch(unfinished_crawl()).await?;
+    #[cfg(target_os = "linux")]
+    let watch = {
+        use rustix::fs::inotify;
+        let watch = inotify::init(inotify::CreateFlags::NONBLOCK)?;
+        for path in store.with_store(|s| s.sealed_files(SITE))? {
+            inotify::add_watch(&watch, path, inotify::WatchFlags::OPEN)?;
+        }
+        watch
+    };
     let status = a.service.crawl_status("example.com/news").await?;
+    #[cfg(target_os = "linux")]
+    assert_eq!(
+        rustix::io::read(watch, &mut [0; 512]),
+        Err(rustix::io::Errno::WOULDBLOCK)
+    );
     let promoted = status
         .holders
         .iter()

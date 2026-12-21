@@ -1011,3 +1011,44 @@ async fn displaced_archiver(partial: bool) -> Result<()> {
         result = timeout(protocol::HANDSHAKE * 2, transferred) => result?,
     }
 }
+
+#[tokio::test]
+async fn a_promoted_indexer_can_complete_a_partial_archive_from_a_displaced_archiver() -> Result<()>
+{
+    let net = Network::new(None).unwrap();
+    let peers = network(&net, &MemoryLookup::new()).await?;
+    let [a, b, c, i, ..] = peers.as_slice() else {
+        unreachable!()
+    };
+    let source = a.attach()?;
+    let store = i.attach()?;
+    let url = address(SITE, 0);
+    for at in [1, 2] {
+        let page = delivery::prepare_capture(&source, &url, at);
+        source.with_store(|s| s.archive_group(&[page]))?;
+        source.with_store(|s| s.seal_site(SITE))?;
+    }
+    i.service.follow(SITE, a.id(), false).await?;
+    rebuild(i)?;
+    let first = store.with_store(|s| s.sealed_chunks(SITE))?[0];
+    assert!(store.with_store(|s| s.drop_inputs(SITE, |file| *file == first))? > 0);
+    assert_eq!(store.with_store(|s| s.sealed_chunks(SITE))?.len(), 1);
+    assert!(store.with_store(|s| correct(s, SITE, 0, 1, 2)));
+
+    a.service.raise_segment_count(SITE, 2).await?;
+    let scratch = tempfile::tempdir()?;
+    source.with_store(|s| {
+        let split = s.prepare_split(SITE, 2, scratch.path())?;
+        s.compact_split(&split)
+    })?;
+    for peer in [a, b, c, i] {
+        peer.service.keep.refresh(offers(&[b.id(), c.id(), i.id()]));
+    }
+    a.service.reconcile_segments(None).await;
+    store.with_store(|s| s.select_storage(SITE, true))?;
+    i.service.follow(SITE, a.id(), false).await?;
+    assert_eq!(store.with_store(|s| s.compacted_count(SITE))?, 2);
+    assert!(store.with_store(|s| correct(s, SITE, 0, 2, 2)));
+    assert_eq!(store.with_store(|s| s.verify())?, 2);
+    Ok(())
+}
