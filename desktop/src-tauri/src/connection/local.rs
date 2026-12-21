@@ -18,8 +18,10 @@ use tokio::{
 use super::{CHANGED, Choices, Connection, Connections, Session, Target};
 use crate::{
     bundled_owc,
+    clipboard::{ClearOutcome, ClipboardStatus, PrivateClipboard},
     reads::{self, PeerState},
 };
+use zeroize::Zeroizing;
 
 const LOST: &str = "Setup interrupted. Use Connect to an existing peer to check this computer before trying again.";
 
@@ -261,6 +263,83 @@ impl Session {
             Err("Could not save the private file. Check this peer and choose a new, writable location. Existing files cannot be replaced.".into())
         }
     }
+
+    async fn fleet_invitation(&self) -> Result<Zeroizing<String>, String> {
+        self.local_folder()?;
+        let saved = self.0.saved.as_ref().ok_or(CHANGED)?;
+        let output = timeout(
+            Duration::from_secs(15),
+            Command::new(bundled_owc()?)
+                .kill_on_drop(true)
+                .arg("--data")
+                .arg(&self.0.local_data)
+                .args(["fleet", "invite", "--expected-peer"])
+                .arg(&saved.peer_id)
+                .arg("--stdout")
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .output(),
+        )
+        .await
+        .map_err(|_| "The peer did not answer. Check this peer and try again.")?
+        .map_err(|_| "Could not run owc.")?;
+        let mut raw = Zeroizing::new(output.stdout);
+        if !output.status.success() {
+            drop(raw);
+            let message = String::from_utf8_lossy(&output.stderr);
+            return Err(if message.trim().is_empty() {
+                "Could not create a fleet invitation. Check this peer and try again.".into()
+            } else {
+                message.trim().into()
+            });
+        }
+        let bytes = std::mem::take(&mut *raw);
+        let mut text = match String::from_utf8(bytes) {
+            Ok(text) => Zeroizing::new(text),
+            Err(error) => {
+                let _ = Zeroizing::new(error.into_bytes());
+                return Err("Could not read the fleet invitation.".into());
+            }
+        };
+        let trimmed_len = text.trim_end_matches(['\r', '\n']).len();
+        text.truncate(trimmed_len);
+        if text.is_empty() || text.len() > MAX_INVITATION || !text.starts_with("owc3") {
+            return Err("Could not read the fleet invitation.".into());
+        }
+        Ok(text)
+    }
+
+    pub(crate) async fn copy_private_invitation(
+        &self,
+        clipboard: &PrivateClipboard,
+    ) -> Result<ClipboardStatus, String> {
+        self.local_folder()?;
+        let secret = self.until_closed(self.fleet_invitation(), CHANGED).await?;
+        clipboard.copy(secret)
+    }
+}
+
+#[tauri::command]
+pub async fn copy_private_invitation(
+    state: State<'_, Connections>,
+    clipboard: State<'_, PrivateClipboard>,
+    generation: u64,
+) -> Result<ClipboardStatus, String> {
+    let session = state.session(generation)?;
+    session.copy_private_invitation(&clipboard).await
+}
+
+#[tauri::command]
+pub fn clear_private_invitation(
+    clipboard: State<'_, PrivateClipboard>,
+) -> Result<ClearOutcome, String> {
+    clipboard.clear_now()
+}
+
+#[tauri::command]
+pub fn private_invitation_status(clipboard: State<'_, PrivateClipboard>) -> ClipboardStatus {
+    clipboard.status()
 }
 
 #[tauri::command]
@@ -533,5 +612,82 @@ mod tests {
                 .is_err()
         );
         assert!(!computer.0.path().join("peer").exists());
+    }
+
+    #[tokio::test]
+    async fn private_invitation_copy_refuses_remote_ssh_and_copies_local_peer_for_joining() {
+        use crate::clipboard::{
+            PRIVATE_CLIPBOARD_TTL,
+            tests::{FakeClipboard, FakeClock},
+        };
+        use std::sync::Arc;
+
+        let backend = Arc::new(FakeClipboard::default());
+        let clock = Arc::new(FakeClock::default());
+        let clipboard =
+            PrivateClipboard::with_parts(backend.clone(), clock.clone(), PRIVATE_CLIPBOARD_TTL);
+
+        let remote_dir = tempfile::tempdir_in("/tmp").unwrap();
+        let remote_state =
+            Connections::load(remote_dir.path().join("book"), remote_dir.path().into()).unwrap();
+        let remote_target = Target {
+            ssh: Some("vps".into()),
+            data: None,
+        };
+        remote_state
+            .replace(
+                Some(remote_target.clone()),
+                Some(Connection {
+                    target: remote_target,
+                    peer_id: "remote-peer".into(),
+                }),
+                None,
+                None,
+                true,
+            )
+            .unwrap();
+        let refused = remote_state
+            .active()
+            .unwrap()
+            .copy_private_invitation(&clipboard)
+            .await
+            .unwrap_err();
+        assert!(refused.contains("local connection"), "{refused}");
+        assert_eq!(backend.text(), None);
+        assert!(!clipboard.status().active);
+
+        let laptop = Computer::new();
+        let create = || Source::Create("Nordic news".into());
+        let reviewed = laptop.review(create(), None, "create").await;
+        let first = laptop.finish(create(), None, reviewed).await;
+        let session = laptop.1.active().unwrap();
+
+        let status = session.copy_private_invitation(&clipboard).await.unwrap();
+        assert!(status.active);
+        assert_eq!(status.remaining_ms, 90_000);
+        assert!(backend.concealed());
+        let ticket = backend.text().unwrap();
+        assert!(ticket.starts_with("owc3"));
+        let status_json = serde_json::to_string(&status).unwrap();
+        assert!(!status_json.contains(&ticket));
+
+        let desktop = Computer::new();
+        let check = desktop
+            .review(Source::Paste(ticket.clone()), None, "fleet")
+            .await;
+        let second = desktop
+            .finish(Source::Paste(ticket.clone()), None, check)
+            .await;
+        assert_eq!(second.network_id, first.network_id);
+        assert_eq!(second.fleet_id, first.fleet_id);
+        assert_ne!(second.peer_id, first.peer_id);
+
+        let logs = crate::recent_logs(&session).await.unwrap();
+        let logs_json = serde_json::to_string(&logs).unwrap();
+        assert!(!logs_json.contains(&ticket));
+
+        clock.advance(PRIVATE_CLIPBOARD_TTL).await;
+        assert_eq!(backend.text(), None);
+        assert!(!clipboard.status().active);
     }
 }

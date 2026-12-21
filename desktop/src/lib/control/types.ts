@@ -195,3 +195,5 @@ export type Edit = Record<keyof Limits, "Keep" | "Recommended" | { At: number }>
 export type Operation = "Inspect" | { Rename: Profile } | { Edit: Edit };
 export type FleetReply = { Details: PeerDetails } | "Unreachable" | "Rejected" | "UnsupportedProtocol" | { Failed: string };
 export type RemoteAction = "start" | "stop" | "restart" | "update";
+export type ClipboardStatus = { active: boolean; remainingMs: number; ttlMs: number; clearError: string | null };
+export type ClearOutcome = "cleared" | "alreadyChanged" | "idle";

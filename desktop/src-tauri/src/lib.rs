@@ -1,3 +1,4 @@
+mod clipboard;
 mod connection;
 mod crawls;
 #[cfg(target_os = "macos")]
@@ -448,6 +449,12 @@ pub fn run() {
                 app.path().app_config_dir()?.join("computers.json"),
                 data.clone(),
             )?);
+            let private_clipboard = clipboard::PrivateClipboard::system();
+            let handle = app.handle().clone();
+            private_clipboard.on_change(move |status| {
+                let _ = handle.emit(clipboard::PRIVATE_CLIPBOARD_EVENT, status);
+            });
+            app.manage(private_clipboard);
             tauri::async_runtime::spawn(install_browser(data));
             #[cfg(target_os = "macos")]
             menu_bar::setup(app.handle())?;
@@ -499,6 +506,9 @@ pub fn run() {
             connection::local::finish_setup,
             connection::local::network_invitation,
             connection::local::save_private_file,
+            connection::local::copy_private_invitation,
+            connection::local::clear_private_invitation,
+            connection::local::private_invitation_status,
             sql,
             cancel_sql,
             export_csv,
@@ -538,6 +548,7 @@ pub fn run() {
                 _ => {}
             }
             if matches!(event, tauri::RunEvent::Exit) {
+                app.state::<clipboard::PrivateClipboard>().clear_on_exit();
                 app.state::<Connections>().shutdown();
             }
         });

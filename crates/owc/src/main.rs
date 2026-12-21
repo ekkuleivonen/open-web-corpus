@@ -3,7 +3,7 @@ mod replace;
 mod setup;
 
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -26,6 +26,7 @@ use owc_parse::process::{Memory, PARSE_ARGUMENT, memory, parse_document};
 use owc_parse::{ParseLimits, ParseProgram};
 use setup::Start;
 use tokio::time::{Instant, sleep, timeout};
+use zeroize::Zeroizing;
 
 #[global_allocator]
 static MEMORY: Memory = memory();
@@ -231,7 +232,7 @@ enum FleetCommand {
     )]
     Backup(PrivateFile),
     #[command(about = "Write a fleet invitation for your own computer. Contains your fleet secret")]
-    Invite(PrivateFile),
+    Invite(FleetInvite),
     #[command(about = "Review and add your own Linux computer to this fleet over verified SSH")]
     Add(setup::Add),
     #[command(
@@ -247,18 +248,25 @@ struct PrivateFile {
     expected_peer: Option<String>,
 }
 
-impl PrivateFile {
-    fn membership(&self, dir: &Path) -> Result<(Membership, owc_keys::SecretKey), String> {
-        let (saved, peer) = Membership::load(dir)?;
-        if self
-            .expected_peer
-            .as_ref()
-            .is_some_and(|id| *id != saved.peer.to_string())
-        {
-            return Err("the peer changed; confirm the connection again".into());
-        }
-        Ok((saved, peer))
+#[derive(clap::Args)]
+struct FleetInvite {
+    #[arg(required_unless_present = "stdout", conflicts_with = "stdout")]
+    file: Option<PathBuf>,
+    #[arg(long, hide = true)]
+    expected_peer: Option<String>,
+    #[arg(long, hide = true, requires = "expected_peer")]
+    stdout: bool,
+}
+
+fn load_membership(
+    dir: &Path,
+    expected_peer: Option<&str>,
+) -> Result<(Membership, owc_keys::SecretKey), String> {
+    let (saved, peer) = Membership::load(dir)?;
+    if expected_peer.is_some_and(|id| id != saved.peer.to_string()) {
+        return Err("the peer changed; confirm the connection again".into());
     }
+    Ok((saved, peer))
 }
 
 enum ProbeError {
@@ -594,8 +602,7 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
         },
         Command::Fleet { command } => match command {
             FleetCommand::Backup(output) => {
-                output
-                    .membership(&peer_dir)?
+                load_membership(&peer_dir, output.expected_peer.as_deref())?
                     .0
                     .fleet_secret(&peer_dir)?
                     .save(&output.file)
@@ -603,9 +610,42 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
                 Ok(Some("Fleet secret saved. Keep it private and safe.".into()))
             }
             FleetCommand::Invite(output) => {
-                let (saved, peer) = output.membership(&peer_dir)?;
-                Network::invite_fleet(&peer_dir, &saved, &peer, &invite().await?, &output.file)?;
-                Ok(Some("Fleet invitation saved. It contains your fleet secret. Transfer it privately to your own computer, then delete both copies.".into()))
+                if output.stdout && std::io::stdout().is_terminal() {
+                    return Err("refusing to write a fleet invitation to a terminal".into());
+                }
+                let (saved, peer) = load_membership(&peer_dir, output.expected_peer.as_deref())?;
+                let ticket = timeout(PROBE_TIMEOUT, async {
+                    let mut client = Client::connect(&peer_dir).await.map_err(client_error)?;
+                    let current = client.check_target().await.map_err(client_error)?;
+                    if current.peer_id != saved.peer.to_string()
+                        || current.fleet_id != saved.fleet_id.to_string()
+                        || current.network_id != saved.network.id()
+                        || current.removed.contains(&current.peer_id)
+                    {
+                        return Err("Not a current member of this fleet.".into());
+                    }
+                    client.invite().await.map_err(client_error)
+                })
+                .await
+                .map_err(|_| "peer control socket is unresponsive")??;
+                if output.stdout {
+                    let invitation = Zeroizing::new(Network::fleet_invitation(
+                        &peer_dir, &saved, &peer, &ticket,
+                    )?);
+                    let mut stdout = std::io::stdout().lock();
+                    stdout
+                        .write_all(invitation.as_bytes())
+                        .and_then(|()| stdout.flush())
+                        .map_err(|error| format!("writing fleet invitation: {error}"))?;
+                    Ok(None)
+                } else {
+                    let path = output
+                        .file
+                        .as_deref()
+                        .expect("clap requires FILE or --stdout");
+                    Network::invite_fleet(&peer_dir, &saved, &peer, &ticket, path)?;
+                    Ok(Some("Fleet invitation saved. It contains your fleet secret. Transfer it privately to your own computer, then delete both copies.".into()))
+                }
             }
             FleetCommand::Add(add) => add.run(&peer_dir).await,
             FleetCommand::Remove { peer_id } => {

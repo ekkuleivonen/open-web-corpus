@@ -25,6 +25,8 @@ import type {
   CrawlChoice,
   QueryResult,
   TableInfo,
+  ClipboardStatus,
+  ClearOutcome,
 } from "./types";
 
 export type * from "./types";
@@ -130,6 +132,9 @@ export const control = {
     choices("finish_setup", { generation, input, confirmation: { fingerprint, limits, replace } }),
   networkInvitation: () => workspace<string>("network_invitation"),
   savePrivateFile: (kind: "invite" | "backup") => workspace<boolean>("save_private_file", { kind }),
+  copyPrivateInvitation: () => workspace<ClipboardStatus>("copy_private_invitation"),
+  clearPrivateInvitation: () => invoke<ClearOutcome>("clear_private_invitation"),
+  privateInvitationStatus: () => invoke<ClipboardStatus>("private_invitation_status"),
   savedConnections: () => choices("saved_connections"),
   selectConnection: (target: Target | null) => choices("select_connection", { target, generation }),
   confirmConnection: (connection: Connection) => choices("confirm_connection", { generation, connection }),
