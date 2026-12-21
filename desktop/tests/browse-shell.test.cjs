@@ -105,6 +105,9 @@ function loadBrowseModules(imports = {}) {
   const browserBar = load("@/app/browser-bar");
   map["./browser-bar"] = browserBar;
   map["@/app/browser-bar"] = browserBar;
+  const statusBar = load("@/app/status-bar");
+  map["./status-bar"] = statusBar;
+  map["@/app/status-bar"] = statusBar;
   const menuCommands = load("@/app/menu-commands");
   map["./menu-commands"] = menuCommands;
   map["@/app/menu-commands"] = menuCommands;
@@ -154,16 +157,20 @@ async function mountBrowse(t, control) {
     },
     "@/components/ui/dropdown-menu": createDropdownMenuStub(),
     "@/features/peer/queries": {
-      useStatus: () => ({ data: { peer: { activeCrawls: 0 } } }),
+      useStatus: () => ({
+        data: {
+          network: "atlas",
+          peer: { activeCrawls: 0, neighbours: {}, networkId: "atlas123456789", boardPeers: 1 },
+        },
+      }),
     },
     "@/features/network/network-switcher": {
-      NetworkSwitcher: ({ compact }) =>
+      NetworkSwitcher: () =>
         createElement(
           "button",
           {
             type: "button",
             "data-testid": "network-switcher",
-            "data-compact": String(Boolean(compact)),
           },
           "This computer",
         ),
@@ -178,6 +185,7 @@ async function mountBrowse(t, control) {
   const { BrowserBar } = modules["@/app/browser-bar"];
   const { BrowseScreen } = modules["@/features/browse/browse-screen"];
   const { MenuCommands } = modules["@/app/menu-commands"];
+  const { StatusBar } = modules["@/app/status-bar"];
 
   function WorkspaceView() {
     const { tabs, activeId } = useTabs();
@@ -194,6 +202,7 @@ async function mountBrowse(t, control) {
               tab.kind === "sql" ? `SQL:${tab.sql}` : `UTILITY:${tab.view}`,
             ),
       ),
+      createElement(StatusBar),
       createElement(MenuCommands, { scope }),
     );
   }
@@ -365,11 +374,10 @@ test("BrowserBar uses Safari toolbar, hides omnibox on Start Page, and opens new
   assert.equal(document.querySelector('nav[aria-label="Primary"]'), null);
   assert.equal(ui.button("Back").disabled, true);
   assert.equal(ui.button("Forward").disabled, true);
-  assert.ok(ui.button("Operations and network"));
-  assert.ok(ui.button("New tab"));
-  const switcher = document.querySelector('[data-testid="network-switcher"]');
-  assert.ok(switcher);
-  assert.equal(switcher.getAttribute("data-compact"), "true");
+  const headerButtons = [...document.querySelectorAll("header button")].map((b) => b.getAttribute("aria-label"));
+  assert.deepEqual(headerButtons, ["Back", "Forward", "New tab", "Menu"]);
+  assert.equal(document.querySelector('header [data-testid="network-switcher"]'), null);
+  assert.ok(document.querySelector('footer [data-testid="network-switcher"]'));
 
   assert.equal(document.querySelector('[role="tablist"]'), null);
   assert.equal(ui.inputs().length, 1);

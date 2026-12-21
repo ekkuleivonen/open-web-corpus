@@ -3,10 +3,10 @@ import {
   ArrowRight,
   Compass,
   Globe,
+  Menu,
   Plus,
   ScrollText,
   Server,
-  SlidersHorizontal,
   SquareTerminal,
   Workflow,
 } from "lucide-react";
@@ -30,7 +30,6 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { OmniboxInput } from "@/features/browse/omnibox";
-import { NetworkSwitcher } from "@/features/network/network-switcher";
 import { useStatus } from "@/features/peer/queries";
 import { isMac, shortcut } from "@/lib/native";
 
@@ -136,58 +135,7 @@ export function BrowserBar() {
           )}
         </div>
 
-        <div data-tauri-drag-region className="flex min-w-0 items-center justify-end gap-1.5">
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-sm"
-                aria-label="Operations and network"
-                title="Operations & peer"
-                className="relative text-sidebar-foreground hover:bg-sidebar-row-hover"
-              >
-                <SlidersHorizontal />
-                {activeCrawls > 0 && (
-                  <span
-                    aria-hidden="true"
-                    className="absolute top-1 right-1 size-1.5 rounded-full bg-info"
-                  />
-                )}
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="min-w-48">
-              <DropdownMenuItem onSelect={() => openUtilityTab("crawls")}>
-                <Workflow />
-                Crawls
-                <DropdownMenuShortcut>{shortcut("3")}</DropdownMenuShortcut>
-              </DropdownMenuItem>
-              <DropdownMenuItem onSelect={() => openUtilityTab("peer")}>
-                <Server />
-                My fleet
-                <DropdownMenuShortcut>{shortcut("4")}</DropdownMenuShortcut>
-              </DropdownMenuItem>
-              <DropdownMenuItem onSelect={() => openUtilityTab("logs")}>
-                <ScrollText />
-                Logs
-                <DropdownMenuShortcut>{shortcut("5")}</DropdownMenuShortcut>
-              </DropdownMenuItem>
-              <DropdownMenuItem onSelect={() => openUtilityTab("network")}>
-                <Globe />
-                Network
-                <DropdownMenuShortcut>{shortcut("6")}</DropdownMenuShortcut>
-              </DropdownMenuItem>
-              <DropdownMenuSeparator />
-              <DropdownMenuItem onSelect={() => openNewCrawl(scope)}>
-                <Plus />
-                New Crawl Request…
-                <DropdownMenuShortcut>{shortcut("N")}</DropdownMenuShortcut>
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
-
-          <NetworkSwitcher compact />
-
+        <div data-tauri-drag-region className="flex min-w-0 items-center justify-end gap-1">
           <DropdownMenu open={newTabMenuOpen} onOpenChange={setNewTabMenuOpen}>
             <DropdownMenuTrigger asChild>
               <Button
@@ -240,6 +188,55 @@ export function BrowserBar() {
               >
                 <SquareTerminal />
                 New SQL tab
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                aria-label="Menu"
+                title="Menu"
+                className="relative text-sidebar-foreground hover:bg-sidebar-row-hover"
+              >
+                <Menu />
+                {activeCrawls > 0 && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute top-1 right-1 size-1.5 rounded-full bg-info"
+                  />
+                )}
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="min-w-48">
+              <DropdownMenuItem onSelect={() => openUtilityTab("crawls")}>
+                <Workflow />
+                Crawls
+                <DropdownMenuShortcut>{shortcut("3")}</DropdownMenuShortcut>
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => openUtilityTab("peer")}>
+                <Server />
+                My fleet
+                <DropdownMenuShortcut>{shortcut("4")}</DropdownMenuShortcut>
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => openUtilityTab("logs")}>
+                <ScrollText />
+                Logs
+                <DropdownMenuShortcut>{shortcut("5")}</DropdownMenuShortcut>
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => openUtilityTab("network")}>
+                <Globe />
+                Network
+                <DropdownMenuShortcut>{shortcut("6")}</DropdownMenuShortcut>
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem onSelect={() => openNewCrawl(scope)}>
+                <Plus />
+                New Crawl Request…
+                <DropdownMenuShortcut>{shortcut("N")}</DropdownMenuShortcut>
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>

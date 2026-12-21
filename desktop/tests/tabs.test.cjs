@@ -107,6 +107,9 @@ function loadWorkspaceModules(imports = {}) {
   const browserBar = load("@/app/browser-bar");
   map["./browser-bar"] = browserBar;
   map["@/app/browser-bar"] = browserBar;
+  const statusBar = load("@/app/status-bar");
+  map["./status-bar"] = statusBar;
+  map["@/app/status-bar"] = statusBar;
   const menuCommands = load("@/app/menu-commands");
   map["./menu-commands"] = menuCommands;
   map["@/app/menu-commands"] = menuCommands;
@@ -169,16 +172,20 @@ async function mountWorkspace(t, control, { activeCrawls = 0 } = {}) {
     },
     "@/components/ui/dropdown-menu": createDropdownMenuStub(),
     "@/features/peer/queries": {
-      useStatus: () => ({ data: { peer: { activeCrawls } } }),
+      useStatus: () => ({
+        data: {
+          network: "atlas",
+          peer: { activeCrawls, neighbours: {}, networkId: "atlas123456789", boardPeers: 1 },
+        },
+      }),
     },
     "@/features/network/network-switcher": {
-      NetworkSwitcher: ({ compact }) =>
+      NetworkSwitcher: () =>
         createElement(
           "button",
           {
             type: "button",
             "data-testid": "network-switcher",
-            "data-compact": String(Boolean(compact)),
           },
           "This computer",
         ),
@@ -194,6 +201,7 @@ async function mountWorkspace(t, control, { activeCrawls = 0 } = {}) {
   const { BrowserBar } = modules["@/app/browser-bar"];
   const { BrowseScreen } = modules["@/features/browse/browse-screen"];
   const { MenuCommands } = modules["@/app/menu-commands"];
+  const { StatusBar } = modules["@/app/status-bar"];
   const session = modules["@/app/session"];
   session.newCrawlSheet.set(null);
 
@@ -226,6 +234,7 @@ async function mountWorkspace(t, control, { activeCrawls = 0 } = {}) {
           `Utility view: ${tab.view}`,
         );
       }),
+      createElement(StatusBar),
       createElement(MenuCommands, { scope }),
     );
   }
@@ -425,7 +434,7 @@ test("right-clicking + opens New Tab kind menu, reveals tab strip, and operation
   assert.equal(ui.tabElements()[1].textContent.trim(), "SQL · hosts");
   assert.equal(ui.tabElements()[1].getAttribute("aria-selected"), "true");
 
-  await ui.click("Operations and network");
+  await ui.click("Menu");
   const opsItems = [...document.querySelectorAll('[role="menuitem"]')].map((el) => el.textContent.trim());
   assert.equal(opsItems.some((item) => item.includes("Crawls")), true);
   assert.equal(opsItems.some((item) => item.includes("My fleet")), true);
@@ -443,7 +452,7 @@ test("right-clicking + opens New Tab kind menu, reveals tab strip, and operation
   await act(async () => ui.tabElements()[0].click());
   assert.equal(ui.tabElements()[0].getAttribute("aria-selected"), "true");
 
-  await ui.click("Operations and network");
+  await ui.click("Menu");
   await ui.clickMenuItem("Network");
   assert.equal(ui.tabElements().length, 3);
   assert.equal(ui.tabElements()[2].getAttribute("aria-selected"), "true");

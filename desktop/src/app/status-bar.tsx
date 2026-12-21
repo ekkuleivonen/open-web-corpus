@@ -2,6 +2,7 @@ import { Link } from "@tanstack/react-router";
 import { X } from "lucide-react";
 import { useOptionalTabs } from "@/app/tabs";
 import { StateDot } from "@/components/state-dot";
+import { NetworkSwitcher } from "@/features/network/network-switcher";
 import { useStatus } from "@/features/peer/queries";
 import { useStore } from "@/lib/store";
 import { count } from "@/lib/text";
@@ -47,7 +48,7 @@ export function StatusBar() {
           {item}
         </span>
       ))}
-      <span className="ml-auto flex min-w-0 items-center gap-3">
+      <span className="ml-auto flex min-w-0 items-center gap-2.5">
         {actionError && (
           <span role="alert" className="flex min-w-0 items-center gap-1.5 text-destructive-foreground">
             <StateDot tone="error" />
@@ -62,6 +63,7 @@ export function StatusBar() {
             </button>
           </span>
         )}
+        <NetworkSwitcher />
       </span>
     </footer>
   );
