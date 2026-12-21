@@ -1,0 +1,232 @@
+.links-graph {
+    container-type: inline-size;
+    --graph-surface: var(--background);
+    --edge: color-mix(in srgb, var(--muted-foreground) 52%, var(--graph-surface));
+    --edge-uncaptured: color-mix(in srgb, var(--muted-foreground) 38%, var(--graph-surface));
+    background-color: var(--graph-surface);
+    background-image: radial-gradient(
+        color-mix(in srgb, var(--muted-foreground) 11%, transparent) 0.75px,
+        transparent 1px
+    );
+    background-position: center;
+    background-size: 22px 22px;
+}
+
+@media (prefers-color-scheme: dark) {
+    .links-graph {
+        --edge: color-mix(in srgb, var(--muted-foreground) 64%, var(--graph-surface));
+        --edge-uncaptured: color-mix(in srgb, var(--muted-foreground) 54%, var(--graph-surface));
+    }
+}
+
+.links-graph button {
+    position: absolute;
+    top: 0;
+    left: 0;
+    display: grid;
+    place-items: center;
+    border-radius: 50%;
+    cursor: pointer;
+    touch-action: none;
+    font-size: 12px;
+    font-weight: 500;
+}
+
+@container (width < 540px) {
+    .links-graph button {
+        font-size: 11px;
+    }
+}
+
+.links-graph button:not([style]) {
+    opacity: 0;
+}
+
+.links-graph button svg {
+    border-radius: inherit;
+    overflow: hidden;
+    fill: none;
+    stroke: currentColor;
+    pointer-events: none;
+}
+
+.links-graph .centre {
+    width: calc(2 * var(--radius));
+    height: calc(2 * var(--radius));
+    margin: calc(-1 * var(--radius));
+    overflow: hidden;
+    background: var(--primary);
+    color: var(--primary-foreground);
+}
+
+.links-graph .centre svg {
+    position: absolute;
+    inset: 2px;
+    width: calc(100% - 4px);
+    height: calc(100% - 4px);
+    stroke-linecap: round;
+    stroke-width: 1.25;
+    opacity: 0.25;
+}
+
+.links-graph .centre .centre-label {
+    position: relative;
+    z-index: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    width: calc(2 * var(--radius) - 8px);
+    max-width: calc(2 * var(--radius) - 8px);
+    padding: 3px 6px;
+    border-radius: 6px;
+    background: color-mix(in srgb, var(--primary) 94%, transparent);
+}
+
+.links-graph .centre .centre-path {
+    max-width: 100%;
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: -0.14px;
+    line-height: 15px;
+}
+
+.links-graph .centre .centre-host {
+    max-width: 100%;
+    font-size: 11px;
+    font-weight: 450;
+    line-height: 14px;
+    opacity: 0.86;
+}
+
+.links-graph .linked {
+    width: 44px;
+    height: 44px;
+    margin: -22px;
+}
+
+.links-graph .linked svg {
+    width: calc(2 * var(--radius));
+    height: calc(2 * var(--radius));
+    color: var(--info-foreground);
+    background: color-mix(in srgb, var(--info) 8%, var(--graph-surface));
+    border: 1px solid color-mix(in srgb, var(--info-foreground) 72%, var(--graph-surface));
+    stroke-width: 1.06px;
+}
+
+.links-graph .linked[data-captured="false"] svg {
+    color: var(--muted-foreground);
+    background: color-mix(in srgb, var(--muted-foreground) 5%, var(--graph-surface));
+    border: 1.5px dashed currentColor;
+    stroke-dasharray: 2.5 2;
+}
+
+.links-graph .edge-badge-bg {
+    fill: var(--graph-surface);
+    stroke: var(--border, color-mix(in srgb, var(--muted-foreground) 26%, var(--graph-surface)));
+    stroke-width: 1px;
+}
+
+.links-graph g[data-active="true"] .edge-badge-bg {
+    stroke: var(--info-foreground);
+}
+
+.links-graph .edge-badge-text {
+    font-size: 10.5px;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+    fill: var(--muted-foreground);
+}
+
+.links-graph g[data-active="true"] .edge-badge-text {
+    fill: var(--info-foreground);
+    font-weight: 600;
+}
+
+.links-graph text:not(.edge-badge-text) {
+    font-size: 11px;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+    fill: var(--muted-foreground);
+    paint-order: stroke;
+    stroke: var(--graph-surface);
+    stroke-linejoin: round;
+    stroke-width: 6px;
+}
+
+.links-graph g[data-active="true"] text:not(.edge-badge-text) {
+    fill: var(--info-foreground);
+    font-weight: 600;
+}
+
+.links-graph .linked span {
+    position: absolute;
+    max-width: var(--label-width);
+    top: calc(50% + var(--radius));
+    border-block-start: 5px solid transparent;
+    background-clip: padding-box;
+    background-color: var(--graph-surface);
+    padding: 0 3px;
+    border-radius: 3px;
+    line-height: 18px;
+}
+
+.links-graph .above span {
+    top: auto;
+    bottom: calc(50% + var(--radius));
+    border-block-start: 0;
+    border-block-end: 5px solid transparent;
+}
+
+.links-graph .centre:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 4px;
+}
+
+.links-graph .linked:focus-visible {
+    outline: none;
+}
+
+.links-graph .linked:focus-visible svg {
+    outline: 2px solid var(--ring);
+    outline-offset: 3px;
+}
+
+.links-graph .linked:focus-visible span {
+    text-decoration: underline 2px;
+    text-underline-offset: 2px;
+}
+
+.links-graph [aria-pressed="true"] span {
+    font-weight: 700;
+}
+
+.links-graph button[data-active="true"],
+.links-graph button[aria-pressed="true"] {
+    z-index: 1;
+}
+
+.links-graph .linked[data-active="true"],
+.links-graph .linked[aria-pressed="true"] {
+    color: var(--info-foreground);
+}
+
+.links-graph .linked[data-active="true"] svg,
+.links-graph .linked[aria-pressed="true"] svg {
+    background: var(--info-foreground);
+    border-color: var(--info-foreground);
+    color: var(--primary-foreground);
+}
+
+.links-graph .linked[data-captured="false"][data-active="true"] svg,
+.links-graph .linked[data-captured="false"][aria-pressed="true"] svg {
+    background: color-mix(in srgb, var(--info-foreground) 12%, var(--graph-surface));
+    border-color: var(--info-foreground);
+    color: var(--info-foreground);
+}
+
+.links-graph .linked[data-active="true"] svg,
+.links-graph .linked[aria-pressed="true"] svg,
+.links-graph .centre[data-active="true"] {
+    outline: 2px solid var(--info-foreground);
+    outline-offset: 3px;
+}

@@ -387,6 +387,8 @@ async fn protocol_errors_fail_cleanly_without_stopping_daemon() {
             logs: None,
             peer_id: None,
             fleet: None,
+            query: None,
+            query_limit: None,
         },
     )
     .await
@@ -409,6 +411,8 @@ async fn protocol_errors_fail_cleanly_without_stopping_daemon() {
             logs: None,
             peer_id: None,
             fleet: None,
+            query: None,
+            query_limit: None,
         },
     )
     .await
@@ -1066,6 +1070,14 @@ async fn a_peer_that_has_not_rendered_a_page_holds_but_refuses_sql_and_crawls_un
         Client::connect(&data)
             .await
             .unwrap()
+            .query("example.test".into(), None)
+            .await
+            .unwrap_err(),
+    );
+    refused(
+        Client::connect(&data)
+            .await
+            .unwrap()
             .crawl(
                 CrawlArgs {
                     pattern: pattern_for(&server, "big.test/*"),
@@ -1099,6 +1111,215 @@ async fn a_peer_that_has_not_rendered_a_page_holds_but_refuses_sql_and_crawls_un
         .sql("select 1".into(), |_| {})
         .await
         .unwrap();
+    Client::connect(&data).await.unwrap().stop().await.unwrap();
+    daemon.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn omnibox_query_handles_navigation_search_filters_cli_and_errors() {
+    let server = TestServer::start().await;
+    let root = tempfile::tempdir_in("/tmp").unwrap();
+    let data = owc_control::peer_dir(root.path());
+    fs::create_dir(&data).unwrap();
+    Network::create(None, Protection::default())
+        .unwrap()
+        .initialise(&data)
+        .unwrap();
+
+    {
+        let mut store = Store::open(&data).unwrap();
+        let record_page =
+            |store: &mut Store, site: &str, url: &str, at: i64, format: &str, body: &[u8]| {
+                let mut record = owc_store::CaptureRecord::new(url, at, "q-daemon");
+                record.http_status = Some(200);
+                record.format = Some(format.into());
+                store
+                    .record_response(&Segment::from_key(site), record, Some(body), Some(body))
+                    .unwrap();
+            };
+        record_page(
+            &mut store,
+            "example.test",
+            "https://example.test/",
+            1_000,
+            "html",
+            b"<html><head><title>Example Home</title></head><body><p>A Light in the Attic</p></body></html>",
+        );
+        record_page(
+            &mut store,
+            "example.test",
+            "https://docs.example.test/guide/intro",
+            2_000,
+            "json",
+            br#"{"title":"Guide","note":"A Light in the Attic"}"#,
+        );
+        record_page(
+            &mut store,
+            "data.test",
+            "https://data.test/terms.csv",
+            3_000,
+            "csv",
+            b"book,author\nA Light in the Attic,Shel Silverstein\n",
+        );
+    }
+
+    let peer_data = data.clone();
+    let fetcher = server.fetcher();
+    let daemon = tokio::spawn(async move {
+        serve(peer_data, fetcher, parse_program(), std::future::pending()).await
+    });
+    wait::peer_answers(&data, &daemon).await;
+    wait::complete(&data).await;
+    wait::until("captures to be indexed", || async {
+        let mut count = 0i64;
+        let status = Client::connect(&data)
+            .await
+            .unwrap()
+            .sql("SELECT count(*) FROM documents".into(), |part| {
+                if let Some(row) = part.rows.first()
+                    && let Some(Value::Integer(n)) = row.first()
+                {
+                    count = *n;
+                }
+            })
+            .await;
+        (status.is_ok() && count == 3).then_some(())
+    })
+    .await;
+
+    let bare = Client::connect(&data)
+        .await
+        .unwrap()
+        .query("example.test".into(), None)
+        .await
+        .unwrap();
+    assert_eq!(bare.mode, owc_control::QueryMode::Navigation);
+    assert_eq!(bare.target_url.as_deref(), Some("https://example.test/"));
+    assert_eq!(bare.results.len(), 1);
+    assert_eq!(bare.results[0].title.as_deref(), Some("Example Home"));
+
+    let exact = Client::connect(&data)
+        .await
+        .unwrap()
+        .query("https://docs.example.test/guide/intro".into(), None)
+        .await
+        .unwrap();
+    assert_eq!(exact.mode, owc_control::QueryMode::Navigation);
+    assert_eq!(exact.results.len(), 1);
+    assert_eq!(exact.results[0].format, "json");
+
+    let uncaptured = Client::connect(&data)
+        .await
+        .unwrap()
+        .query("https://example.test/not-captured".into(), None)
+        .await
+        .unwrap();
+    assert_eq!(uncaptured.mode, owc_control::QueryMode::Navigation);
+    assert_eq!(
+        uncaptured.target_url.as_deref(),
+        Some("https://example.test/not-captured")
+    );
+    assert!(uncaptured.results.is_empty());
+
+    let text = Client::connect(&data)
+        .await
+        .unwrap()
+        .query(r#""light in the attic""#.into(), None)
+        .await
+        .unwrap();
+    assert_eq!(text.mode, owc_control::QueryMode::Search);
+    assert_eq!(text.results.len(), 3);
+
+    let limited = Client::connect(&data)
+        .await
+        .unwrap()
+        .query(r#""light in the attic""#.into(), Some(1))
+        .await
+        .unwrap();
+    assert_eq!(limited.results.len(), 1);
+
+    let filtered_site = Client::connect(&data)
+        .await
+        .unwrap()
+        .query("site:example.test".into(), None)
+        .await
+        .unwrap();
+    assert_eq!(filtered_site.results.len(), 2);
+
+    let filtered_page = Client::connect(&data)
+        .await
+        .unwrap()
+        .query("page:data.test/terms.csv".into(), None)
+        .await
+        .unwrap();
+    assert_eq!(filtered_page.results.len(), 1);
+    assert_eq!(filtered_page.results[0].url, "https://data.test/terms.csv");
+
+    let filtered_pattern = Client::connect(&data)
+        .await
+        .unwrap()
+        .query("pattern:*.example.test/guide/*".into(), None)
+        .await
+        .unwrap();
+    assert_eq!(filtered_pattern.results.len(), 1);
+    assert_eq!(
+        filtered_pattern.results[0].url,
+        "https://docs.example.test/guide/intro"
+    );
+
+    let empty_err = Client::connect(&data)
+        .await
+        .unwrap()
+        .query("   ".into(), None)
+        .await
+        .unwrap_err();
+    assert!(matches!(empty_err, ClientError::Remote(_)));
+
+    let bad_pattern = Client::connect(&data)
+        .await
+        .unwrap()
+        .query("pattern:*example.test/*".into(), None)
+        .await
+        .unwrap_err();
+    assert!(matches!(bad_pattern, ClientError::Remote(_)));
+
+    let cli_json = tokio::process::Command::new(env!("CARGO_BIN_EXE_owc"))
+        .arg("--data")
+        .arg(root.path())
+        .args([
+            "query",
+            "--json",
+            "--limit",
+            "2",
+            "site:example.test",
+            "attic",
+        ])
+        .output()
+        .await
+        .unwrap();
+    assert!(cli_json.status.success(), "{cli_json:?}");
+    let parsed: serde_json::Value = serde_json::from_slice(&cli_json.stdout).unwrap();
+    assert_eq!(parsed["mode"], "search");
+    assert_eq!(parsed["results"].as_array().unwrap().len(), 2);
+    assert_eq!(parsed["coverage"]["answered"], 1);
+    assert_eq!(parsed["coverage"]["expected"], 1);
+    assert_eq!(parsed["coverage"]["indexingUncertain"], false);
+
+    let cli_empty_nav = tokio::process::Command::new(env!("CARGO_BIN_EXE_owc"))
+        .arg("--data")
+        .arg(root.path())
+        .args(["query", "https://example.test/not-captured"])
+        .output()
+        .await
+        .unwrap();
+    assert!(cli_empty_nav.status.success(), "{cli_empty_nav:?}");
+    let stdout = String::from_utf8(cli_empty_nav.stdout).unwrap();
+    assert!(
+        stdout.contains("No captures of https://example.test/not-captured in the network yet."),
+        "{stdout}"
+    );
+    assert!(stdout.contains("1 of 1 peers answered."), "{stdout}");
+
     Client::connect(&data).await.unwrap().stop().await.unwrap();
     daemon.await.unwrap().unwrap();
 }

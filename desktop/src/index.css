@@ -1,7 +1,8 @@
 @import "tailwindcss";
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
-@import "./features/explore/site-graph.css";
+@import "./features/browse/content.css";
+@import "./features/browse/links-graph.css";
 
 @custom-variant dark (@media (prefers-color-scheme: dark));
 @custom-variant mac (&:is(.mac, .mac *));
@@ -148,6 +149,8 @@
 @layer base {
     * {
         @apply border-border outline-ring;
+        scrollbar-width: thin;
+        scrollbar-color: var(--border) transparent;
     }
     body {
         @apply cursor-default bg-background font-sans text-[13px] text-foreground antialiased tabular-nums select-none;

@@ -12,7 +12,10 @@ use owc::display::{
 use owc::format::start_command_hint;
 use owc::network::Membership;
 use owc_control::reports::{NetworkView, PeerReport};
-use owc_control::{BrowserCheck, CrawlState, CrawlStatus, RecentLogs, StatusInfo};
+use owc_control::{
+    BrowserCheck, CrawlState, CrawlStatus, QueryMode, QueryReply, QueryStatus, RecentLogs,
+    StatusInfo,
+};
 use serde_json::{Map, Value, json};
 
 use super::{PROBE_TIMEOUT, ProbeError, probe_status};
@@ -25,6 +28,91 @@ fn now_secs() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs()
+}
+
+pub fn query(reply: QueryReply, json_output: bool, is_tty: bool, theme: &Theme) -> String {
+    let (answered, expected, missing, captures_ready, captures_archived, indexing_uncertain) =
+        match &reply.status {
+            QueryStatus::Local => (0, 0, Vec::new(), 0, 0, false),
+            QueryStatus::Holders {
+                answered,
+                expected,
+                missing,
+                captures,
+                ..
+            } => (
+                *answered,
+                *expected,
+                missing.clone(),
+                captures.ready,
+                captures.archived,
+                answered < expected || captures.ready < captures.archived,
+            ),
+        };
+    let status_text = reply.status.to_string();
+    if json_output {
+        return json!({
+            "mode": reply.mode,
+            "targetUrl": reply.target_url,
+            "results": reply.results,
+            "coverage": {
+                "status": status_text,
+                "answered": answered,
+                "expected": expected,
+                "missing": missing,
+                "capturesReady": captures_ready,
+                "capturesArchived": captures_archived,
+                "indexingUncertain": indexing_uncertain,
+            },
+        })
+        .to_string();
+    }
+    let width = terminal_prose_width(is_tty);
+    let mut sections = Vec::new();
+    if reply.results.is_empty() {
+        let empty = match reply.mode {
+            QueryMode::Navigation => format!(
+                "No captures of {} in the network yet.",
+                reply.target_url.as_deref().unwrap_or_default()
+            ),
+            QueryMode::Search => "No matching pages.".to_owned(),
+        };
+        sections.push(empty);
+    } else {
+        for hit in &reply.results {
+            let captures = count(hit.captures as usize, "capture", "captures");
+            let mut lines = Vec::new();
+            if let Some(title) = hit.title.as_deref() {
+                lines.push(theme.heading(title));
+                lines.push(format!(
+                    "  {} · {} · {captures} · {}",
+                    theme.accent(&hit.url),
+                    hit.format,
+                    hit.observed_at
+                ));
+            } else {
+                lines.push(theme.heading(&hit.url));
+                lines.push(format!(
+                    "  {} · {captures} · {}",
+                    hit.format, hit.observed_at
+                ));
+            }
+            if let Some(snippet) = hit.snippet.as_deref() {
+                let wrapped = wrap_prose(snippet, width.saturating_sub(2));
+                for line in wrapped.lines() {
+                    lines.push(format!("  {}", theme.muted(line)));
+                }
+            }
+            sections.push(lines.join("\n"));
+        }
+    }
+    let coverage_line = wrap_prose(&status_text, width);
+    sections.push(if indexing_uncertain {
+        theme.warn(coverage_line)
+    } else {
+        theme.muted(coverage_line)
+    });
+    sections.join("\n\n")
 }
 
 pub fn board(
@@ -1061,5 +1149,99 @@ mod tests {
         };
         assert_eq!(crawl_summary(Some(&s)), "progress unknown");
         assert_eq!(crawl_summary(None), "progress unavailable");
+    }
+
+    #[test]
+    fn query_renders_json_hits_empty_states_and_honest_coverage() {
+        use owc_control::{CaptureCoverage, QueryHit, QueryMode, QueryReply, QueryStatus};
+
+        let plain = Theme::plain();
+        let status = QueryStatus::Holders {
+            answered: 1,
+            expected: 2,
+            missing: vec!["other.test".into()],
+            holders: [("books.test".into(), "peer1".into())].into(),
+            captures: CaptureCoverage {
+                ready: 9,
+                archived: 10,
+            },
+        };
+        let reply = QueryReply {
+            mode: QueryMode::Search,
+            target_url: None,
+            results: vec![QueryHit {
+                url: "https://books.test/attic".into(),
+                site: "books.test".into(),
+                title: Some("A Light in the Attic".into()),
+                format: "html".into(),
+                observed_at: "2026-01-01T00:00:00Z".into(),
+                captures: 2,
+                snippet: Some("A Light in the Attic by Shel Silverstein".into()),
+            }],
+            status: status.clone(),
+        };
+
+        let raw_json = super::query(reply.clone(), true, false, &plain);
+        let parsed: serde_json::Value = serde_json::from_str(&raw_json).unwrap();
+        assert_eq!(parsed["mode"], "search");
+        assert_eq!(parsed["targetUrl"], serde_json::Value::Null);
+        assert_eq!(parsed["results"].as_array().unwrap().len(), 1);
+        assert_eq!(parsed["results"][0]["title"], "A Light in the Attic");
+        assert_eq!(parsed["results"][0]["captures"], 2);
+        assert_eq!(parsed["coverage"]["answered"], 1);
+        assert_eq!(parsed["coverage"]["expected"], 2);
+        assert_eq!(
+            parsed["coverage"]["missing"],
+            serde_json::json!(["other.test"])
+        );
+        assert_eq!(parsed["coverage"]["capturesReady"], 9);
+        assert_eq!(parsed["coverage"]["capturesArchived"], 10);
+        assert_eq!(parsed["coverage"]["indexingUncertain"], true);
+        assert!(
+            parsed["coverage"]["status"]
+                .as_str()
+                .unwrap()
+                .contains("1 of 2 peers answered")
+        );
+
+        let text = super::query(reply, false, false, &plain);
+        assert!(text.contains("A Light in the Attic"), "{text}");
+        assert!(text.contains("https://books.test/attic"), "{text}");
+        assert!(text.contains("2 captures"), "{text}");
+        assert!(text.contains("Shel Silverstein"), "{text}");
+        assert!(text.contains("1 of 2 peers answered"), "{text}");
+
+        let empty_nav = super::query(
+            QueryReply {
+                mode: QueryMode::Navigation,
+                target_url: Some("https://books.test/missing".into()),
+                results: vec![],
+                status: status.clone(),
+            },
+            false,
+            false,
+            &plain,
+        );
+        assert!(
+            empty_nav.contains("No captures of https://books.test/missing in the network yet."),
+            "{empty_nav}"
+        );
+        assert!(empty_nav.contains("1 of 2 peers answered"), "{empty_nav}");
+
+        let empty_search = super::query(
+            QueryReply {
+                mode: QueryMode::Search,
+                target_url: None,
+                results: vec![],
+                status,
+            },
+            false,
+            false,
+            &plain,
+        );
+        assert!(
+            empty_search.contains("No matching pages."),
+            "{empty_search}"
+        );
     }
 }

@@ -1,20 +1,20 @@
-import { type LucideIcon, Globe, Compass, Workflow, ScrollText, Server, SquareTerminal } from "lucide-react";
+import { type LucideIcon, Compass, Workflow, ScrollText, Server, SquareTerminal, Waypoints } from "lucide-react";
 
 type Destination = {
   command: string;
-  to: "/network" | "/explore" | "/query" | "/crawls" | "/logs" | "/peer";
+  to: "/browse" | "/sql" | "/crawls" | "/peer" | "/logs" | "/network";
   label: string;
   icon: LucideIcon;
   key: string;
 };
 
 export const destinations = [
-  { command: "go-network", to: "/network", label: "Network", icon: Globe, key: "6" },
-  { command: "go-explore", to: "/explore", label: "Explore", icon: Compass, key: "5" },
-  { command: "go-query", to: "/query", label: "Query", icon: SquareTerminal, key: "1" },
-  { command: "go-crawls", to: "/crawls", label: "Crawls", icon: Workflow, key: "2" },
-  { command: "go-peer", to: "/peer", label: "My fleet", icon: Server, key: "3" },
-  { command: "go-logs", to: "/logs", label: "Logs", icon: ScrollText, key: "4" },
+  { command: "go-browse", to: "/browse", label: "Browse", icon: Compass, key: "1" },
+  { command: "go-sql", to: "/sql", label: "SQL", icon: SquareTerminal, key: "2" },
+  { command: "go-crawls", to: "/crawls", label: "Crawls", icon: Workflow, key: "3" },
+  { command: "go-peer", to: "/peer", label: "My fleet", icon: Server, key: "4" },
+  { command: "go-logs", to: "/logs", label: "Logs", icon: ScrollText, key: "5" },
+  { command: "go-network", to: "/network", label: "Network", icon: Waypoints, key: "6" },
 ] as const satisfies readonly Destination[];
 
 export type DestinationCommand = (typeof destinations)[number]["command"];

@@ -4,7 +4,7 @@ use minicbor::data::Type;
 use minicbor::encode::Write;
 use minicbor::{Decode, Decoder, Encode, Encoder, decode, encode};
 
-pub const PROTOCOL_VERSION: u32 = 25;
+pub const PROTOCOL_VERSION: u32 = 26;
 
 pub const COMMAND_STATUS: u32 = 1;
 pub const COMMAND_CRAWL: u32 = 2;
@@ -21,6 +21,7 @@ pub const COMMAND_CRAWL_STATUS: u32 = 14;
 pub const COMMAND_LIST_CRAWLS: u32 = 15;
 pub const COMMAND_WATCH_CRAWL: u32 = 16;
 pub const COMMAND_REPORTS: u32 = 13;
+pub const COMMAND_QUERY: u32 = 17;
 
 pub const RESPONSE_STATUS: u32 = 1;
 pub const RESPONSE_CAPTURE: u32 = 2;
@@ -38,6 +39,7 @@ pub const RESPONSE_CRAWL: u32 = 16;
 pub const RESPONSE_CRAWL_STATUS: u32 = 17;
 pub const RESPONSE_CRAWLS: u32 = 18;
 pub const RESPONSE_REPORTS: u32 = 15;
+pub const RESPONSE_QUERY: u32 = 19;
 
 pub const MAX_LOG_ENTRIES: u16 = 250;
 
@@ -493,7 +495,9 @@ impl<'b, C> Decode<'b, C> for Value {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Encode, Decode)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Encode, Decode, serde::Serialize, serde::Deserialize,
+)]
 #[cbor(map)]
 pub struct CaptureCoverage {
     #[n(0)]
@@ -533,7 +537,7 @@ impl fmt::Display for CaptureCoverage {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, serde::Serialize, serde::Deserialize)]
 pub enum QueryStatus {
     #[n(0)]
     Local,
@@ -590,6 +594,51 @@ pub struct QueryAnswer {
     pub rows: Vec<Vec<Value>>,
 }
 
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Encode, Decode, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum QueryMode {
+    #[n(0)]
+    Navigation,
+    #[n(1)]
+    Search,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, serde::Serialize, serde::Deserialize)]
+#[cbor(map)]
+#[serde(rename_all = "camelCase")]
+pub struct QueryHit {
+    #[n(0)]
+    pub url: String,
+    #[n(1)]
+    pub site: String,
+    #[n(2)]
+    pub title: Option<String>,
+    #[n(3)]
+    pub format: String,
+    #[n(4)]
+    pub observed_at: String,
+    #[n(5)]
+    pub captures: u64,
+    #[n(6)]
+    pub snippet: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, serde::Serialize, serde::Deserialize)]
+#[cbor(map)]
+#[serde(rename_all = "camelCase")]
+pub struct QueryReply {
+    #[n(0)]
+    pub mode: QueryMode,
+    #[n(1)]
+    pub target_url: Option<String>,
+    #[n(2)]
+    pub results: Vec<QueryHit>,
+    #[n(3)]
+    pub status: QueryStatus,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
 #[cbor(map)]
 pub struct Request {
@@ -609,6 +658,10 @@ pub struct Request {
     pub peer_id: Option<String>,
     #[n(8)]
     pub fleet: Option<crate::fleet::Operation>,
+    #[n(10)]
+    pub query: Option<String>,
+    #[n(11)]
+    pub query_limit: Option<u32>,
 }
 
 impl Request {
@@ -622,6 +675,8 @@ impl Request {
             logs: None,
             peer_id: None,
             fleet: None,
+            query: None,
+            query_limit: None,
         }
     }
 
@@ -697,6 +752,13 @@ impl Request {
         req.sql = Some(sql);
         req
     }
+
+    pub fn query(input: String, limit: Option<u32>) -> Request {
+        let mut req = Request::base(COMMAND_QUERY);
+        req.query = Some(input);
+        req.query_limit = limit;
+        req
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
@@ -752,6 +814,8 @@ pub struct Response {
     pub fleet: Option<crate::fleet::Reply>,
     #[n(14)]
     pub reports: Option<crate::reports::NetworkView>,
+    #[n(18)]
+    pub query: Option<QueryReply>,
 }
 
 impl Response {
@@ -773,6 +837,7 @@ impl Response {
             reports: None,
             fleet: None,
             logs: None,
+            query: None,
         }
     }
 
@@ -863,6 +928,12 @@ impl Response {
     pub fn answer_done(status: QueryStatus) -> Response {
         let mut response = Response::base(RESPONSE_ANSWER_DONE);
         response.query_status = Some(status);
+        response
+    }
+
+    pub fn query(reply: QueryReply) -> Response {
+        let mut response = Response::base(RESPONSE_QUERY);
+        response.query = Some(reply);
         response
     }
 

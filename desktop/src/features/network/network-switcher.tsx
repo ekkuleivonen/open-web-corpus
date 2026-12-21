@@ -1,5 +1,4 @@
-import { ChevronDown, Unplug } from "lucide-react";
-import { Button } from "@/components/ui/button";
+import { ChevronsUpDown, Unplug } from "lucide-react";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -15,18 +14,21 @@ export function NetworkSwitcher() {
   const change = useChangeConnection();
   const selected = choices?.selected;
   if (!selected) return null;
+  const label = selected.ssh ?? "This computer";
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button variant="ghost" className="h-auto w-full justify-between px-2.5 py-1.5" disabled={change.isPending}>
-          <span className="min-w-0 text-left">
-            <span className="block truncate">{selected.ssh ?? "This computer"}</span>
-            {selected.data && <span className="block truncate text-xs text-muted-foreground">{selected.data}</span>}
-          </span>
-          <ChevronDown className="text-muted-foreground" />
-        </Button>
+        <button
+          type="button"
+          className="flex h-5 max-w-44 shrink-0 cursor-default items-center gap-1 rounded px-1.5 text-[11px] font-medium whitespace-nowrap text-muted-foreground transition-colors hover:bg-foreground/5 hover:text-foreground disabled:opacity-50"
+          disabled={change.isPending}
+          title={selected.data ? `${label} · ${selected.data}` : label}
+        >
+          <span className="truncate">{label}</span>
+          <ChevronsUpDown className="size-3 shrink-0 opacity-70" />
+        </button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="max-w-sm min-w-52">
+      <DropdownMenuContent side="top" align="end" className="max-w-sm min-w-52">
         {choices.saved.map(({ target }) => (
           <DropdownMenuItem
             key={JSON.stringify(target)}

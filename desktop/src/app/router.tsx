@@ -13,15 +13,15 @@ const routeTree = rootRoute.addChildren([
     getParentRoute: () => rootRoute,
     path: "/",
     beforeLoad: () => {
-      throw redirect({ to: "/network" });
+      throw redirect({ to: "/browse" });
     },
   }),
-  createRoute({ getParentRoute: () => rootRoute, path: "/network", component: NetworkScreen }),
-  createRoute({ getParentRoute: () => rootRoute, path: "/explore" }),
-  createRoute({ getParentRoute: () => rootRoute, path: "/query", component: QueryScreen }),
-  createRoute({ getParentRoute: () => rootRoute, path: "/logs", component: LogsScreen }),
+  createRoute({ getParentRoute: () => rootRoute, path: "/browse" }),
+  createRoute({ getParentRoute: () => rootRoute, path: "/sql", component: QueryScreen }),
   createRoute({ getParentRoute: () => rootRoute, path: "/crawls", component: CrawlsScreen }),
   createRoute({ getParentRoute: () => rootRoute, path: "/peer", component: PeerScreen }),
+  createRoute({ getParentRoute: () => rootRoute, path: "/logs", component: LogsScreen }),
+  createRoute({ getParentRoute: () => rootRoute, path: "/network", component: NetworkScreen }),
 ]);
 
 export const router = createRouter({ routeTree, history: createHashHistory() });

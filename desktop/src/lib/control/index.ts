@@ -24,6 +24,7 @@ import type {
   BadPattern,
   CrawlChoice,
   QueryResult,
+  OmniboxReply,
   TableInfo,
   ClipboardStatus,
   ClearOutcome,
@@ -58,6 +59,33 @@ async function workspace<T>(command: string, args: Record<string, unknown> = {})
 }
 
 type Answer = Omit<QueryResult, "elapsedMs">;
+type RawOmniboxReply = Omit<OmniboxReply, "elapsedMs">;
+
+async function query(
+  input: string,
+  signal?: AbortSignal,
+  scope?: Scope,
+  limit?: number,
+): Promise<OmniboxReply> {
+  signal?.throwIfAborted();
+  if (scope && scope.generation !== generation) throw new Error("The connection changed.");
+  const [id] = crypto.getRandomValues(new Uint32Array(1));
+  const startedAt = performance.now();
+  const runGeneration = generation;
+  const cancel = () => void invoke("cancel_query", { id, generation: runGeneration });
+  signal?.addEventListener("abort", cancel, { once: true });
+  try {
+    const reply = await workspace<RawOmniboxReply>("query", {
+      id,
+      input,
+      limit: limit ?? null,
+      networkId: scope?.networkId ?? null,
+    });
+    return { ...reply, elapsedMs: Math.round(performance.now() - startedAt) };
+  } finally {
+    signal?.removeEventListener("abort", cancel);
+  }
+}
 
 async function sql(query: string, signal?: AbortSignal, scope?: Scope): Promise<QueryResult> {
   signal?.throwIfAborted();
@@ -148,6 +176,7 @@ export const control = {
   saveConnection: (connection: Connection, previous: Connection | null) => choices("save_connection", { generation, connection, previous }),
   tables,
   sql,
+  query,
   listCrawls: (scope: Scope) => invoke<FleetCrawl[]>("list_crawls", { ...scope }),
   crawlStatus: (scope: Scope, key: string) => invoke<CrawlStatus>("crawl_status", { ...scope, key }),
   watchCrawl: (scope: Scope, key: string) => invoke<CrawlStatus>("watch_crawl", { ...scope, key }),

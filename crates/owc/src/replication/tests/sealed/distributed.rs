@@ -835,3 +835,146 @@ async fn split_site_requires_archive_confirmation_before_omitting_an_unindexed_s
     }
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn omnibox_queries_route_named_sites_on_two_peers_and_fail_honestly_when_holder_stops()
+-> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    let reader = Peer::new(&net, &lookup).await;
+    let board = [a.id(), b.id()];
+    let equal_offers: Vec<_> = board
+        .iter()
+        .map(|id| owc_ranking::Offer {
+            id: id.to_string(),
+            cpu_millicores: 1000,
+            memory_bytes: 2 << 30,
+            renders_pages: true,
+            storage: 1 << 40,
+        })
+        .collect();
+    let a = a.restart(&net, &lookup).await;
+    let b = b.restart(&net, &lookup).await;
+    let reader = reader.restart(&net, &lookup).await;
+    for peer in [&a, &b, &reader] {
+        peer.service.keep.refresh(equal_offers.clone());
+    }
+    let store_a = attach(&a)?;
+    let store_b = attach(&b)?;
+    let _store_reader = attach(&reader)?;
+
+    let books_site = "books.test";
+    let books_holder = if a.service.keep.indexers(books_site)[0] == a.id() {
+        (&a, &store_a)
+    } else {
+        (&b, &store_b)
+    };
+    let data_holder = if books_holder.0.id() == a.id() {
+        (&b, &store_b)
+    } else {
+        (&a, &store_a)
+    };
+    let data_site = (0..)
+        .map(|i| format!("data{i}.test"))
+        .find(|site| a.service.keep.indexers(site)[0] == data_holder.0.id())
+        .unwrap();
+
+    let mut html_rec = CaptureRecord::new("https://books.test/", 1_000, "dist-q");
+    html_rec.http_status = Some(200);
+    html_rec.format = Some("html".into());
+    let html_body =
+        b"<html><head><title>Attic Books</title></head><body>A Light in the Attic</body></html>";
+    books_holder.1.with_store(|s| {
+        s.record_response(
+            &Segment::from_key(books_site),
+            html_rec,
+            Some(html_body),
+            Some(html_body),
+        )
+    })?;
+
+    let mut json_rec = CaptureRecord::new("https://api.books.test/items.json", 2_000, "dist-q");
+    json_rec.http_status = Some(200);
+    json_rec.format = Some("json".into());
+    let json_body = br#"{"name":"A Light in the Attic"}"#;
+    books_holder.1.with_store(|s| {
+        s.record_response(
+            &Segment::from_key(books_site),
+            json_rec,
+            Some(json_body),
+            Some(json_body),
+        )
+    })?;
+
+    let csv_url = format!("https://{data_site}/terms.csv");
+    let mut csv_rec = CaptureRecord::new(&csv_url, 3_000, "dist-q");
+    csv_rec.http_status = Some(200);
+    csv_rec.format = Some("csv".into());
+    let csv_body = b"title,kind\nA Light in the Attic,poem\n";
+    data_holder.1.with_store(|s| {
+        s.record_response(
+            &Segment::from_key(&data_site),
+            csv_rec,
+            Some(csv_body),
+            Some(csv_body),
+        )
+    })?;
+
+    build(&a, &store_a, RowsPolicy::default()).await?;
+    build(&b, &store_b, RowsPolicy::default()).await?;
+
+    let run_omnibox = |input: &str| {
+        let reader = &reader;
+        let compiled = crate::query::compile_omnibox(input, None).unwrap();
+        async move {
+            let run = start(reader, &compiled.sql).await?;
+            let workers = run.workers();
+            let status = run.status.clone();
+            let (rows, _) = collect(run).await?;
+            let reply =
+                crate::query::build_reply(&compiled, rows, status).map_err(anyhow::Error::msg)?;
+            Ok::<_, anyhow::Error>((reply, workers))
+        }
+    };
+
+    let (nav, workers) = run_omnibox("books.test").await?;
+    assert_eq!(workers, vec![books_holder.0.id()]);
+    assert_eq!(nav.mode, owc_control::QueryMode::Navigation);
+    assert_eq!(nav.target_url.as_deref(), Some("https://books.test/"));
+    assert_eq!(nav.results.len(), 1);
+    assert_eq!(nav.results[0].title.as_deref(), Some("Attic Books"));
+
+    let (missing, workers) = run_omnibox("https://books.test/missing").await?;
+    assert_eq!(workers, vec![books_holder.0.id()]);
+    assert_eq!(missing.mode, owc_control::QueryMode::Navigation);
+    assert_eq!(
+        missing.target_url.as_deref(),
+        Some("https://books.test/missing")
+    );
+    assert!(missing.results.is_empty());
+
+    let (filtered, workers) = run_omnibox("pattern:*.books.test/*.json attic").await?;
+    assert_eq!(workers, vec![books_holder.0.id()]);
+    assert_eq!(filtered.results.len(), 1);
+    assert_eq!(filtered.results[0].url, "https://api.books.test/items.json");
+
+    let (all_formats, workers) = run_omnibox(r#""light in the attic""#).await?;
+    assert_eq!(workers.len(), 2);
+    assert_eq!(all_formats.results.len(), 3);
+    assert!(all_formats.results.iter().any(|h| h.format == "html"));
+    assert!(all_formats.results.iter().any(|h| h.format == "json"));
+    assert!(all_formats.results.iter().any(|h| h.format == "csv"));
+
+    books_holder.0.router.shutdown().await?;
+    lookup.remove_endpoint_info(books_holder.0.id());
+    let stopped_compiled = crate::query::compile_omnibox("books.test", None).unwrap();
+    fails(
+        &reader,
+        &stopped_compiled.sql,
+        "no holder could be read for books.test",
+    )
+    .await;
+    Ok(())
+}

@@ -83,6 +83,23 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    #[command(about = "Look up a URL or search captured pages in the corpus")]
+    Query {
+        #[arg(long, help = "Print JSON instead")]
+        json: bool,
+        #[arg(
+            long,
+            value_parser = clap::value_parser!(u32).range(1..=200),
+            help = "Maximum number of results to show, from 1 to 200"
+        )]
+        limit: Option<u32>,
+        #[arg(
+            required = true,
+            num_args = 1..,
+            help = "URL or query terms (supports site:, page:, pattern:)"
+        )]
+        input: Vec<String>,
+    },
     /// Run a read-only SQL query over the corpus.
     #[command(group(
         ArgGroup::new("sql_input")
@@ -530,6 +547,20 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
             } else {
                 ExitCode::FAILURE
             });
+        }
+        Command::Query { json, limit, input } => {
+            let reply = Client::connect(&peer_dir)
+                .await
+                .map_err(client_error)?
+                .query(input.join(" "), limit)
+                .await
+                .map_err(client_error)?;
+            Ok(Some(reads::query(
+                reply,
+                json,
+                io::stdout().is_terminal(),
+                &Theme::for_stdout(),
+            )))
         }
         Command::Sql { query, file } => {
             let sql = match (query, file) {

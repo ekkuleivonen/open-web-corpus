@@ -167,6 +167,21 @@ impl Pattern {
         self.text.split('/').next().unwrap_or_default()
     }
 
+    pub fn host(&self) -> &str {
+        self.name()
+    }
+
+    pub fn path_and_query(&self) -> &str {
+        match self.text.find('/') {
+            Some(at) => &self.text[at..],
+            None => "/",
+        }
+    }
+
+    pub fn any_subdomain(&self) -> bool {
+        self.any_subdomain
+    }
+
     fn start_text(&self) -> String {
         let fixed = if self.any_subdomain {
             format!("{}/", self.name())

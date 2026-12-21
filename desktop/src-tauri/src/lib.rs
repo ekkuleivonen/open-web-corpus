@@ -103,6 +103,57 @@ struct Answer {
     rows: Vec<Vec<Cell>>,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OmniboxReply {
+    mode: owc_control::QueryMode,
+    target_url: Option<String>,
+    results: Vec<owc_control::QueryHit>,
+    coverage: String,
+    indexing_uncertain: bool,
+    answered: u64,
+    expected: u64,
+    missing: Vec<String>,
+    captures_ready: u64,
+    captures_archived: u64,
+}
+
+impl From<owc_control::QueryReply> for OmniboxReply {
+    fn from(reply: owc_control::QueryReply) -> Self {
+        let coverage = reply.status.to_string();
+        let (answered, expected, missing, captures_ready, captures_archived, indexing_uncertain) =
+            match reply.status {
+                owc_control::QueryStatus::Local => (0, 0, Vec::new(), 0, 0, false),
+                owc_control::QueryStatus::Holders {
+                    answered,
+                    expected,
+                    missing,
+                    captures,
+                    ..
+                } => (
+                    answered,
+                    expected,
+                    missing,
+                    captures.ready,
+                    captures.archived,
+                    answered < expected || captures.ready < captures.archived,
+                ),
+            };
+        Self {
+            mode: reply.mode,
+            target_url: reply.target_url,
+            results: reply.results,
+            coverage,
+            indexing_uncertain,
+            answered,
+            expected,
+            missing,
+            captures_ready,
+            captures_archived,
+        }
+    }
+}
+
 enum Run {
     Started(AbortHandle),
     CancelledBeforeStart,
@@ -183,6 +234,58 @@ fn cancel_sql(generation: u64, running: State<'_, RunningQueries>, id: u32) {
             runs.insert((generation, id), Run::CancelledBeforeStart);
         }
     }
+}
+
+async fn run_omnibox_query(
+    session: Session,
+    input: String,
+    limit: Option<u32>,
+    network_id: Option<String>,
+) -> Result<OmniboxReply, String> {
+    let reply = session
+        .call(false, network_id.as_deref(), |client| {
+            client.query(input, limit)
+        })
+        .await?;
+    Ok(OmniboxReply::from(reply))
+}
+
+#[tauri::command]
+async fn query(
+    state: State<'_, Connections>,
+    generation: u64,
+    running: State<'_, RunningQueries>,
+    id: u32,
+    input: String,
+    limit: Option<u32>,
+    network_id: Option<String>,
+) -> Result<OmniboxReply, String> {
+    let task = tokio::spawn(run_omnibox_query(
+        state.session(generation)?,
+        input,
+        limit,
+        network_id,
+    ));
+    {
+        let mut runs = running.0.lock().unwrap();
+        if let Some(Run::CancelledBeforeStart) = runs.remove(&(generation, id)) {
+            task.abort();
+        } else {
+            runs.insert((generation, id), Run::Started(task.abort_handle()));
+        }
+    }
+    let outcome = task.await;
+    running.0.lock().unwrap().remove(&(generation, id));
+    match outcome {
+        Ok(reply) => reply,
+        Err(error) if error.is_cancelled() => Err("the query was cancelled".to_owned()),
+        Err(error) => Err(format!("the query stopped: {error}")),
+    }
+}
+
+#[tauri::command]
+fn cancel_query(generation: u64, running: State<'_, RunningQueries>, id: u32) {
+    cancel_sql(generation, running, id);
 }
 
 #[tauri::command]
@@ -341,12 +444,12 @@ const NEW_CRAWL: &str = "new-crawl";
 const REFRESH: &str = "refresh";
 
 const GO_ITEMS: [(&str, &str, &str); 6] = [
+    ("go-browse", "Browse", "CmdOrCtrl+1"),
+    ("go-sql", "SQL", "CmdOrCtrl+2"),
+    ("go-crawls", "Crawls", "CmdOrCtrl+3"),
+    ("go-peer", "My fleet", "CmdOrCtrl+4"),
+    ("go-logs", "Logs", "CmdOrCtrl+5"),
     ("go-network", "Network", "CmdOrCtrl+6"),
-    ("go-explore", "Explore", "CmdOrCtrl+5"),
-    ("go-query", "Query", "CmdOrCtrl+1"),
-    ("go-crawls", "Crawls", "CmdOrCtrl+2"),
-    ("go-peer", "My fleet", "CmdOrCtrl+3"),
-    ("go-logs", "Logs", "CmdOrCtrl+4"),
 ];
 
 fn is_app_command(id: &str) -> bool {
@@ -511,6 +614,8 @@ pub fn run() {
             connection::local::private_invitation_status,
             sql,
             cancel_sql,
+            query,
+            cancel_query,
             export_csv,
             reads::discover,
             connection::fleet::fleet_peer,

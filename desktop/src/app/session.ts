@@ -1,11 +1,12 @@
 import { useNavigate } from "@tanstack/react-router";
+import { useOptionalTabs } from "@/app/tabs";
 import { clearQuery } from "@/features/query/run";
 import type { NewCrawl, Scope } from "@/lib/control";
 import { createStore } from "@/lib/store";
 
 export const newCrawlSheet = createStore<{ scope: Scope; initial: NewCrawl } | null>(null);
 
-type QueryOrigin = "/crawls" | "/explore";
+type QueryOrigin = "/crawls" | "/browse";
 export const queryDraft = createStore<{ sql: string; from?: QueryOrigin; scope?: Scope } | null>(null);
 
 export type ActionError = { message: string; at: number };
@@ -18,10 +19,15 @@ export function openNewCrawl(scope: Scope, initial: NewCrawl = { pattern: "", fr
 
 export function useOpenQuery(from: QueryOrigin, scope: Scope) {
   const navigate = useNavigate();
+  const tabs = useOptionalTabs();
   return (sql: string) => {
+    if (tabs) {
+      tabs.openSqlTab(sql);
+      return;
+    }
     clearQuery();
     queryDraft.set({ sql, from, scope });
-    void navigate({ to: "/query" });
+    void navigate({ to: "/sql" });
   };
 }
 

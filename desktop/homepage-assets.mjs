@@ -6,11 +6,11 @@ import { build } from "vite";
 
 process.chdir(import.meta.dirname);
 const out = "../site/public/preview/";
-const graph = "src/features/explore/";
+const graph = "src/features/browse/";
 const [bundle] = await build({
   configFile: false,
   publicDir: false,
-  build: { write: false, lib: { entry: graph + "site-layout.ts", formats: ["iife"], name: "owcPreview" } },
+  build: { write: false, lib: { entry: graph + "links-layout.ts", formats: ["iife"], name: "owcPreview" } },
 });
 const symbols = {};
 for (const name of [
@@ -21,7 +21,7 @@ for (const name of [
 }
 const world = JSON.parse(readFileSync("src/features/network/world.json", "utf8"));
 const paths = Object.fromEntries(Object.entries(world).map(([code, [, path]]) => [code, path]));
-copyFileSync(graph + "site-graph.css", out + "site-graph.css");
+copyFileSync(graph + "links-graph.css", out + "links-graph.css");
 writeFileSync(out + "assets.js", [
   bundle.output[0].code.trim(),
   `owcPreview.icons = ${JSON.stringify(symbols, null, 2)};`,

@@ -362,7 +362,7 @@
   font-size: 12px;
   margin: 1px 0 7px;
 }
-.mini .site-graph {
+.mini .links-graph {
   --background: var(--desk);
   --primary: var(--text);
   --primary-foreground: var(--desk);
@@ -378,14 +378,14 @@
   user-select: none;
   touch-action: pan-y;
 }
-.mini .site-graph > svg {
+.mini .links-graph > svg {
   position: absolute;
   inset: 0;
   pointer-events: none;
   width: 100%;
   height: 100%;
 }
-#try-owc .site-graph .linked:focus-visible {
+#try-owc .links-graph .linked:focus-visible {
   outline: none;
 }
 #try-owc .mini .rail {
@@ -793,7 +793,7 @@
   .mini .wide {
     display: none !important;
   }
-  .mini .site-graph .linked span {
+  .mini .links-graph .linked span {
     font-size: 10.5px;
   }
   .mini .rail {
@@ -944,11 +944,15 @@
 .mini .chart {
   overflow: visible;
 }
-.mini .site-graph .centre span {
+.mini .links-graph .centre span {
   text-align: center;
   max-width: calc(2 * var(--radius) - 6px);
+  font-weight: 570;
+  letter-spacing: -0.14px;
+  line-height: 18px;
+  z-index: 1;
 }
-.mini .site-graph .linked span {
+.mini .links-graph .linked span {
   font-weight: 450;
   letter-spacing: -0.12px;
 }
@@ -983,11 +987,11 @@
   font-family: var(--font-sans);
 }
 @container (width < 480px) {
-  .mini .site-graph .centre span {
+  .mini .links-graph .centre span {
     font-size: 11px;
   }
-  .mini .site-graph .linked span,
-  .mini .site-graph text {
+  .mini .links-graph .linked span,
+  .mini .links-graph text {
     font-size: 10.5px;
   }
   .mini .world {
