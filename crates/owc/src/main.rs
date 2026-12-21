@@ -97,8 +97,6 @@ enum Command {
             .args(["pattern", "file"])
     ))]
     Crawl {
-        #[arg(long, conflicts_with = "file", help = "Choose a name for this crawl")]
-        name: Option<String>,
         /// The address pattern, such as '*.example.com/*' or 'http://example.com/docs/*'.
         pattern: Option<String>,
         #[command(subcommand)]
@@ -534,7 +532,6 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
         }
         Command::Crawl {
             command: None,
-            name,
             pattern,
             from,
             limit,
@@ -548,7 +545,6 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
                 .map_err(|error| format!("{}: {error}", path.display()))?,
                 (Some(pattern), None) => {
                     let args = CrawlArgs {
-                        name,
                         pattern,
                         from,
                         limit,

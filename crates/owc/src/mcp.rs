@@ -461,7 +461,6 @@ impl OwcMcp {
             return tool_error("crawl is disabled in read-only mode");
         }
         let args = CrawlArgs {
-            name: None,
             pattern: params.pattern,
             from: params.from,
             limit: Some(params.limit),
@@ -483,11 +482,10 @@ impl OwcMcp {
                 }))
             }
             Ok(StartedCrawl::Finished(report)) => tool_json(json!({
-                "state": if report.existing { "existing" } else { "finished" },
+                "state": "finished",
                 "pattern": report.pattern,
                 "captured": report.captured,
                 "capped": report.capped,
-                "existing": report.existing,
                 "message": crawl_summary(&report),
             })),
             Err(error) => tool_error(format_client_error(error, self.data_flag.as_deref())),

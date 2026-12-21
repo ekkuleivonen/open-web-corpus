@@ -374,7 +374,6 @@ mod tests {
     fn ending_a_crawl_keeps_a_shared_page_and_the_other_crawls_next_address() -> Result<()> {
         let frontier = Frontier::open()?;
         let request = CrawlRequest {
-            name: None,
             pattern: Pattern::parse("example.com/*")?,
             from: None,
             limit: 2,
@@ -429,7 +428,6 @@ mod tests {
 
         let frontier = Frontier::open()?;
         let request = CrawlRequest {
-            name: None,
             pattern: Pattern::parse("example.com/*")?,
             from: None,
             limit: 2,
@@ -472,7 +470,6 @@ mod tests {
     fn a_crawl_to_keep_the_start_cannot_reuse_a_result_with_only_links() -> Result<()> {
         let frontier = Frontier::open()?;
         let request = CrawlRequest {
-            name: None,
             pattern: Pattern::parse("example.com/item*")?,
             from: Some("https://example.com/".parse()?),
             limit: 1,
@@ -485,7 +482,6 @@ mod tests {
         let page = ResultPage::new(capture, &request.pattern, std::iter::empty())?;
         discovery.accept(&request, &page)?;
         let matching = CrawlRequest {
-            name: None,
             pattern: Pattern::parse("example.com/*")?,
             ..request
         };
@@ -499,7 +495,6 @@ mod tests {
     fn a_duplicate_handoff_leaves_one_place_for_a_local_link_but_not_two() -> Result<()> {
         let frontier = Frontier::open()?;
         let request = CrawlRequest {
-            name: None,
             pattern: Pattern::parse("http://*.test/*")?,
             from: Some("http://a.test/".parse()?),
             limit: 3,

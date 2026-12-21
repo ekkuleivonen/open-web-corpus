@@ -370,7 +370,6 @@ async fn frontier_queues_before_the_deadline_and_bounds_simultaneous_lookups() -
         let tx = tx.clone();
         async move {
             let request = CrawlRequest {
-                name: None,
                 pattern: Pattern::parse(&format!("http://site-{i}.test/")).unwrap(),
                 from: None,
                 limit: 1,

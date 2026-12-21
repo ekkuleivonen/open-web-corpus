@@ -446,6 +446,14 @@ async fn conflicting_flags_fail_in_clap() {
         vec![
             "--data", data_arg, "crawl", "--file", "p.txt", "--limit", "5",
         ],
+        vec![
+            "--data",
+            data_arg,
+            "crawl",
+            "example.com/*",
+            "--name",
+            "news",
+        ],
     ] {
         let output = run_cli(&invalid).await;
         assert_eq!(
@@ -454,6 +462,20 @@ async fn conflicting_flags_fail_in_clap() {
             "{invalid:?} should fail parsing"
         );
     }
+
+    let list = dir.path().join("crawls.txt");
+    fs::write(&list, "example.com/* --name news\n").unwrap();
+    let refused = run_cli(&[
+        "--data",
+        data_arg,
+        "crawl",
+        "--file",
+        list.to_str().unwrap(),
+    ])
+    .await;
+    assert!(!refused.status.success());
+    let stderr = String::from_utf8(refused.stderr).unwrap();
+    assert!(stderr.contains("--limit or --from"), "{stderr}");
 }
 
 #[tokio::test]

@@ -116,7 +116,9 @@ async fn full_or_incompatible_second_dispatcher_is_skipped() -> Result<()> {
         ..Default::default()
     }
     .save(b.dir.path())?;
-    a.service.route_dispatch(crawl()).await?;
+    a.service
+        .save_dispatch(&a.service.new_dispatch(crawl()))
+        .await?;
     a.service.repair_dispatch(SITE, NAME).await?;
     let mut state = here(&a).await?.unwrap();
     assert_eq!(here(&c).await?, Some(state.clone()));
@@ -225,7 +227,10 @@ async fn a_displaced_dispatcher_backfills_after_another_board_change() -> Result
     for peer in peers {
         peer.service.keep.refresh(offers(&[a.id()]));
     }
-    let (mut state, _) = a.service.route_dispatch(crawl()).await?;
+    let mut state = a
+        .service
+        .save_dispatch(&a.service.new_dispatch(crawl()))
+        .await?;
     state.checkpoint = progress();
     state.end = Some(end());
     let saved = a.service.save_dispatch(&state).await?;
@@ -276,7 +281,10 @@ async fn a_displaced_dispatcher_passes_the_only_copy_of_an_ended_crawl_to_a_newc
             .other_version
             .store(true, Ordering::Relaxed);
     }
-    let mut state = a.service.route_dispatch(crawl()).await?.0;
+    let mut state = a
+        .service
+        .save_dispatch(&a.service.new_dispatch(crawl()))
+        .await?;
     state.checkpoint = progress();
     state.end = Some(end());
     let saved = a.service.save_dispatch(&state).await?;
@@ -315,7 +323,10 @@ async fn a_displaced_dispatcher_passes_on_the_initial_save_before_any_checkpoint
     for peer in [&a, &b, &c, &old] {
         peer.service.keep.refresh(offers(&[old.id()]));
     }
-    let (saved, _) = old.service.route_dispatch(crawl()).await?;
+    let saved = old
+        .service
+        .save_dispatch(&old.service.new_dispatch(crawl()))
+        .await?;
     for peer in [&a, &b, &c, &old] {
         peer.service.keep.refresh(board.clone());
     }
@@ -341,7 +352,10 @@ async fn a_displaced_replica_passes_on_the_checkpoint_when_the_author_cannot_ans
 {
     let (_, _, [a, b, c]) = ranked().await?;
     let _running = a.service.claim(SITE, NAME).unwrap();
-    let (mut state, _) = a.service.route_dispatch(crawl()).await?;
+    let mut state = a
+        .service
+        .save_dispatch(&a.service.new_dispatch(crawl()))
+        .await?;
     state.checkpoint = progress();
     let saved = a.service.save_dispatch(&state).await?;
     a.service.repair_dispatch(SITE, NAME).await?;
@@ -365,7 +379,10 @@ async fn a_displaced_replica_passes_on_the_checkpoint_when_the_author_cannot_ans
 async fn displaced_dispatcher_keeps_its_copy_until_all_current_holders_have_it() -> Result<()> {
     let (_, _, [a, b, c]) = ranked().await?;
     let used = a.service.used();
-    let (mut state, _) = a.service.route_dispatch(crawl()).await?;
+    let mut state = a
+        .service
+        .save_dispatch(&a.service.new_dispatch(crawl()))
+        .await?;
     a.service.repair_dispatch(SITE, NAME).await?;
     assert_eq!(here(&b).await?.as_ref(), Some(&state));
     state.checkpoint = progress();
@@ -406,8 +423,15 @@ async fn a_full_first_dispatcher_gives_way_and_accepts_a_missing_copy_from_anoth
         ..Default::default()
     }
     .save(a.dir.path())?;
-    assert!(a.service.route_dispatch(crawl()).await.is_err());
-    b.service.route_dispatch(crawl()).await?;
+    assert!(
+        a.service
+            .save_dispatch(&a.service.new_dispatch(crawl()))
+            .await
+            .is_err()
+    );
+    b.service
+        .save_dispatch(&b.service.new_dispatch(crawl()))
+        .await?;
     b.service.repair_dispatch(SITE, NAME).await?;
     let saved = here(&b).await?.unwrap();
     assert_eq!(here(&c).await?, Some(saved.clone()));
@@ -531,8 +555,14 @@ async fn a_missing_crawl_keeps_the_signed_copy_if_the_higher_dispatcher_disconne
     let (net, lookup, [first, second, third]) = ranked().await?;
     let old = Peer::new(&net, &lookup).await;
     old.service.keep.refresh(offers(&[old.id()]));
-    let (saved, _) = old.service.route_dispatch(crawl()).await?;
-    let (current, _) = first.service.route_dispatch(crawl()).await?;
+    let saved = old
+        .service
+        .save_dispatch(&old.service.new_dispatch(crawl()))
+        .await?;
+    let current = first
+        .service
+        .save_dispatch(&first.service.new_dispatch(crawl()))
+        .await?;
     let ranks = [first.id(), second.id(), third.id()];
     old.service.keep.refresh(offers(&ranks));
     let file = old.dir.path().join("copy.json");
@@ -564,13 +594,19 @@ async fn a_missing_crawl_keeps_the_signed_copy_if_the_higher_dispatcher_disconne
 async fn a_refused_handback_continues_to_dispatchers_missing_the_crawl() -> Result<()> {
     let [first, second, third, old] = four_peers_in_dispatch_order().await;
     old.service.keep.refresh(offers(&[old.id()]));
-    let (mut state, _) = old.service.route_dispatch(crawl()).await?;
+    let mut state = old
+        .service
+        .save_dispatch(&old.service.new_dispatch(crawl()))
+        .await?;
     let board = offers(&[first.id(), second.id(), third.id(), old.id()]);
     for peer in [&first, &second, &third, &old] {
         peer.service.keep.refresh(board.clone());
     }
     let ranks = old.service.keep.dispatchers(SITE);
-    let (current, _) = first.service.route_dispatch(crawl()).await?;
+    let current = first
+        .service
+        .save_dispatch(&first.service.new_dispatch(crawl()))
+        .await?;
     state.checkpoint = progress();
     old.service.hand_back_dispatch(&state, &ranks).await?;
     for peer in [&first, &second, &third] {
@@ -784,7 +820,10 @@ async fn a_changed_checkpoint_is_invalid_on_disk_and_on_both_transfers() -> Resu
 #[tokio::test]
 async fn a_returning_dispatcher_sees_the_takeover_before_the_first_fetch() -> Result<()> {
     let (_, _, [a, b, _c]) = ranked().await?;
-    let (saved, _) = a.service.route_dispatch(crawl()).await?;
+    let saved = a
+        .service
+        .save_dispatch(&a.service.new_dispatch(crawl()))
+        .await?;
     a.service.repair_dispatch(SITE, NAME).await?;
     b.service.reached_gate.notified().await;
     a.service
@@ -816,7 +855,10 @@ async fn a_returning_dispatcher_sees_the_takeover_before_the_first_fetch() -> Re
 #[tokio::test]
 async fn a_restarting_replica_checks_the_board_before_resuming_an_old_checkpoint() -> Result<()> {
     let (net, lookup, [a, b, c]) = ranked().await?;
-    let (saved, _) = a.service.route_dispatch(crawl()).await?;
+    let saved = a
+        .service
+        .save_dispatch(&a.service.new_dispatch(crawl()))
+        .await?;
     a.service.repair_dispatch(SITE, NAME).await?;
     let board = [a.id(), b.id(), c.id()];
     let b = with_board(b, &board[1..2], &net, &lookup).await?;
@@ -850,7 +892,10 @@ async fn a_restarting_replica_checks_the_board_before_resuming_an_old_checkpoint
 #[tokio::test]
 async fn the_last_replica_can_resume_when_no_other_report_arrives() -> Result<()> {
     let (net, lookup, [a, b, c]) = ranked().await?;
-    let (saved, _) = a.service.route_dispatch(crawl()).await?;
+    let saved = a
+        .service
+        .save_dispatch(&a.service.new_dispatch(crawl()))
+        .await?;
     a.service.repair_dispatch(SITE, NAME).await?;
     a.router.shutdown().await?;
     c.router.shutdown().await?;

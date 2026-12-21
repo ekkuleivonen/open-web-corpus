@@ -106,21 +106,25 @@ impl Node {
     }
 }
 
-async fn crawl_page(archive: &Node, name: &str, url: &url::Url) -> Result<()> {
+async fn crawl_page(archive: &Node, url: &url::Url) -> Result<String> {
     let request = CrawlRequest {
-        name: Some(name.into()),
         pattern: Pattern::parse(url.as_str())?,
         from: None,
         limit: 1,
     };
-    let (tx, _rx) = tokio::sync::mpsc::channel(8);
+    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
     let result = timeout(
         Duration::from_secs(15),
         archive.peer.service.register(&request, tx),
     )
     .await??;
     assert_eq!(result.captured, 1);
-    Ok(())
+    while let Some(update) = rx.recv().await {
+        if let owc_crawl::Update::Saved { name, .. } = update {
+            return Ok(name.split_once('/').unwrap().1.to_owned());
+        }
+    }
+    anyhow::bail!("missing saved update")
 }
 
 async fn separate(
@@ -207,15 +211,15 @@ async fn a_ranked_fetcher_archives_a_real_page_and_only_indexes_answer_sql() -> 
     }
     let archive = &nodes[0];
     let dispatch = &nodes[6].peer.service;
-    for (name, path) in [
-        ("links", "/"),
-        ("object", "/data.json"),
-        ("rows", "/data.csv"),
-    ] {
-        crawl_page(archive, name, &server.url(&format!("{site}{path}"))).await?;
+    let mut first = None;
+    for path in ["/", "/data.json", "/data.csv"] {
+        let name = crawl_page(archive, &server.url(&format!("{site}{path}"))).await?;
+        if first.is_none() {
+            first = Some(name.clone());
+        }
         assert!(
             dispatch
-                .local_dispatch(site, name)
+                .local_dispatch(site, &name)
                 .await?
                 .unwrap()
                 .end
@@ -264,7 +268,10 @@ async fn a_ranked_fetcher_archives_a_real_page_and_only_indexes_answer_sql() -> 
     let run = start(&archive.peer, "SELECT d.text FROM captures c JOIN dom d USING(capture_id) WHERE c.site='formats.test' AND d.name='h1'").await?;
     assert!(run.status.to_string().contains(&nodes[3].id().to_string()));
     assert_eq!(collect(run).await?.0, [vec![Value::Text("Formats".into())]]);
-    let status = dispatch.crawl_status("formats.test/links").await?.text;
+    let status = dispatch
+        .crawl_status(&format!("{site}/{}", first.unwrap()))
+        .await?
+        .text;
     for expected in [
         "crawl on 3 of 3 dispatchers",
         "captures on 3 of 3 archivers",
@@ -385,7 +392,10 @@ async fn only_indexes_build_tables_and_keep_query_inputs_after_forwarding() -> R
         .clone()
         .acquire_many_owned(LIVE_BYTES as u32)
         .await?;
-    d.peer.service.route_dispatch(unfinished_crawl()).await?;
+    d.peer
+        .service
+        .save_dispatch(&d.peer.service.new_dispatch(unfinished_crawl()))
+        .await?;
     let capture = prepare_capture(&d.store, TERMS, 11);
     assert_eq!(
         d.peer.service.deliver_capture(&capture).await?,
@@ -509,14 +519,14 @@ async fn a_lone_holder_keeps_both_copies_and_answers_from_its_tables() -> Result
     peer.service
         .enable_crawling(Arc::new(server.fetcher()), Default::default());
     let node = Node::new(peer, &board)?;
-    crawl_page(&node, "terms", &server.url("size.test/terms")).await?;
+    let name = crawl_page(&node, &server.url("size.test/terms")).await?;
     node.store.with_store(|s| s.seal_site("size.test"))?;
     ready(&node.peer.service, 1).await?;
     node.query("size.test", node.id(), 1).await?;
     let status = node
         .peer
         .service
-        .crawl_status("size.test/terms")
+        .crawl_status(&format!("size.test/{name}"))
         .await?
         .text;
     for expected in [
@@ -810,7 +820,10 @@ async fn a_promoted_indexer_counts_only_the_archive_chunks_it_has() -> Result<()
     } else {
         i
     };
-    primary.service.route_dispatch(unfinished_crawl()).await?;
+    primary
+        .service
+        .save_dispatch(&primary.service.new_dispatch(unfinished_crawl()))
+        .await?;
     #[cfg(target_os = "linux")]
     let watch = {
         use rustix::fs::inotify;
