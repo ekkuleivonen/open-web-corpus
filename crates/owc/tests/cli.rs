@@ -1094,6 +1094,7 @@ async fn add_my_vps_invite_alice_remove_offline_and_recover_without_either_compu
     let created = laptop.command(&["network", "create", "--yes"]).await;
     assert!(created.status.success());
     assert!(String::from_utf8_lossy(&created.stderr).contains("cannot recover"));
+    assert!(String::from_utf8_lossy(&created.stdout).contains("No other peers yet."));
     let first = laptop.status().await;
     let mine = first["fleetId"].as_str().unwrap();
     let starter = first["peerId"].as_str().unwrap();
@@ -1106,6 +1107,7 @@ async fn add_my_vps_invite_alice_remove_offline_and_recover_without_either_compu
     let joined = alice.join(&ticket, &["--yes"]).await;
     assert!(joined.status.success());
     assert!(String::from_utf8_lossy(&joined.stderr).contains("cannot recover"));
+    assert!(String::from_utf8_lossy(&joined.stdout).contains("Connected to 1 other peer."));
     let hers = alice.status().await;
     assert_ne!(hers["fleetId"], mine);
     assert_eq!(hers["networkId"], first["networkId"]);

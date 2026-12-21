@@ -170,7 +170,7 @@ You can share a network invitation privately or publish it as-is on a static web
 
 With a matching build and a fresh data folder, Alice runs `owc join`, pastes the complete invitation at the hidden prompt and presses Return. For a file she can use `owc join --stdin < news.invitation` and still review in the terminal. Either way, she should see **Nordic news** and a new fleet before she confirms. She should save her own fleet secret. A network ID or a damaged invitation is rejected before a peer is created. Ask for another invitation and try again.
 
-Verification and setup don’t need a connection to the inviter. **Looking for other peers** means setup succeeded but there’s no neighbour yet. Don’t join again. Bring the inviter online and check `owc status` on both computers. They should show the same network ID, distinct fleet and peer IDs and, once connected, each other’s contributions. Each new peer starts with one contact and uses normal discovery. If many people join at once that contact can get busy. Another member can send an invitation from their own peer.
+Verification and setup don’t need a connection to the inviter. Setup waits up to 15 seconds for a neighbour. **Still looking for other peers in the background** means setup succeeded but there’s no neighbour yet. Don’t join again. Bring the inviter online and check `owc status` on both computers. They should show the same network ID, distinct fleet and peer IDs and, once connected, each other’s contributions. Each new peer starts with one contact and uses normal discovery. If many people join at once that contact can get busy. Another member can send an invitation from their own peer.
 
 ### Reconnect after a restart
 

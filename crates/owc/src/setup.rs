@@ -430,7 +430,14 @@ impl Start {
                 saved.peer
             ))
         } else {
-            super::run_peer_start(data).await.map_err(|e| format!("peer created; check `owc status` and use `owc peer start` if stopped, not setup: {e}"))?
+            let peers = if self.reviewed.is_some() {
+                super::Peers::Unwatched
+            } else if action == "create" {
+                super::Peers::Known
+            } else {
+                super::Peers::Expected
+            };
+            super::run_peer_start(data, peers).await.map_err(|e| format!("peer created; check `owc status` and use `owc peer start` if stopped, not setup: {e}"))?
         };
         if self.reviewed.is_some() {
             return Ok(Some(saved.peer.to_string()));
