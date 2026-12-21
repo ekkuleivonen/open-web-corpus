@@ -7,35 +7,19 @@ import { control, type NetworkStatus } from "@/lib/control";
 
 export function Invitations({ status, newFleet = false }: { status: NetworkStatus; newFleet?: boolean }) {
   const { ssh } = status;
-  const [dialog, show] = useState<"invite" | "add" | "ssh" | null>(null);
+  const [dialog, show] = useState<"add" | "ssh" | null>(null);
   const [busy, setBusy] = useState(false);
-  const [ticket, setTicket] = useState("");
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   function clear() {
     setError("");
     setMessage("");
   }
-  async function invite() {
-    clear();
-    setBusy(true);
-    show("invite");
-    try {
-      setTicket(await control.networkInvitation());
-    } catch {
-      setError("Could not get an invitation. Check the connection and try again.");
-    } finally {
-      setBusy(false);
-    }
-  }
-  async function act(action: "invite" | "backup" | "copy") {
+  async function act(action: "invite" | "backup") {
     clear();
     setBusy(true);
     try {
-      if (action === "copy") {
-        await navigator.clipboard.writeText(ticket);
-        setMessage("Invitation copied. They can paste it into Join a network or owc join.");
-      } else if (await control.savePrivateFile(action)) {
+      if (await control.savePrivateFile(action)) {
         setMessage(
           action === "backup"
             ? "Fleet secret saved. Keep it private."
@@ -43,11 +27,7 @@ export function Invitations({ status, newFleet = false }: { status: NetworkStatu
         );
       }
     } catch (reason) {
-      setError(
-        action === "copy"
-          ? "Could not copy the invitation. Check the peer and clipboard permissions, then try again."
-          : String(reason),
-      );
+      setError(String(reason));
     } finally {
       setBusy(false);
     }
@@ -80,10 +60,6 @@ export function Invitations({ status, newFleet = false }: { status: NetworkStatu
             Save fleet secret…
           </Button>
         )}
-        <Button disabled={busy} variant="outline" onClick={() => void invite()}>
-          <Mail />
-          Invite someone
-        </Button>
         <Button
           disabled={busy}
           variant="outline"
@@ -102,36 +78,16 @@ export function Invitations({ status, newFleet = false }: { status: NetworkStatu
         onOpenChange={(open) => {
           if (!open && !busy) {
             clear();
-            setTicket("");
             show(null);
           }
         }}
       >
         <DialogContent className="text-sm" showCloseButton={!busy}>
           <DialogHeader>
-            <DialogTitle>{dialog === "invite" ? "Invite someone" : "Add another computer"}</DialogTitle>
-            <DialogDescription>
-              {dialog === "invite"
-                ? "They’ll have their own fleet. This network invitation does not contain your fleet secret."
-                : "Your other computer will share your fleet and have its own peer ID."}
-            </DialogDescription>
+            <DialogTitle>Add another computer</DialogTitle>
+            <DialogDescription>Your other computer will share your fleet and have its own peer ID.</DialogDescription>
           </DialogHeader>
-          {dialog === "invite" ? (
-            <>
-              <p>
-                Anyone with a copy can join and invite others. If you publish the invitation, taking it down won’t
-                revoke copies. Only share with people you trust.
-              </p>
-              {!ticket && error ? (
-                <Button onClick={() => void invite()}>Retry</Button>
-              ) : (
-                <Button disabled={busy || !ticket} onClick={() => void act("copy")}>
-                  <Copy />
-                  {ticket ? "Copy invitation" : "Preparing invitation…"}
-                </Button>
-              )}
-            </>
-          ) : ssh ? (
+          {ssh ? (
             <p>
               On {ssh}, run <code>owc fleet add user@computer</code> or save a private invitation with{" "}
               <code>owc fleet invite desktop.invitation</code>. The fleet secret must stay on the computer holding
@@ -156,5 +112,81 @@ export function Invitations({ status, newFleet = false }: { status: NetworkStatu
         </DialogContent>
       </Dialog>
     </div>
+  );
+}
+
+export function InviteSomeone() {
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [ticket, setTicket] = useState("");
+  const [message, setMessage] = useState("");
+  const [error, setError] = useState("");
+  async function invite() {
+    setError("");
+    setMessage("");
+    setBusy(true);
+    setOpen(true);
+    try {
+      setTicket(await control.networkInvitation());
+    } catch {
+      setError("Could not get an invitation. Check the connection and try again.");
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function copy() {
+    setError("");
+    setMessage("");
+    try {
+      await navigator.clipboard.writeText(ticket);
+      setMessage("Invitation copied. They can paste it into Join a network or owc join.");
+    } catch {
+      setError("Could not copy the invitation. Check the peer and clipboard permissions, then try again.");
+    }
+  }
+  return (
+    <>
+      <Button disabled={busy} variant="outline" onClick={() => void invite()}>
+        <Mail />
+        Invite someone
+      </Button>
+      <Dialog
+        open={open}
+        onOpenChange={(next) => {
+          if (!next && !busy) {
+            setTicket("");
+            setOpen(false);
+          }
+        }}
+      >
+        <DialogContent className="text-sm" showCloseButton={!busy}>
+          <DialogHeader>
+            <DialogTitle>Invite someone</DialogTitle>
+            <DialogDescription>
+              They’ll have their own fleet. This network invitation does not contain your fleet secret.
+            </DialogDescription>
+          </DialogHeader>
+          <p>
+            Anyone with a copy can join and invite others. If you publish the invitation, taking it down won’t revoke
+            copies. Only share with people you trust.
+          </p>
+          {!ticket && error ? (
+            <Button onClick={() => void invite()}>Retry</Button>
+          ) : (
+            <Button disabled={busy || !ticket} onClick={() => void copy()}>
+              <Copy />
+              {ticket ? "Copy invitation" : "Preparing invitation…"}
+            </Button>
+          )}
+          {error ? (
+            <p role="alert" className="text-destructive-foreground">
+              {error}
+            </p>
+          ) : (
+            message && <p role="status">{message}</p>
+          )}
+        </DialogContent>
+      </Dialog>
+    </>
   );
 }
