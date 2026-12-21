@@ -2,6 +2,8 @@ import { Link } from "@tanstack/react-router";
 import { ArrowLeft, Play, Square } from "lucide-react";
 import { useRef, useState } from "react";
 import { queryDraft } from "@/app/session";
+import { useOptionalTabs } from "@/app/tabs";
+import type { SqlTab } from "@/app/tabs-state";
 import type { CodeEditorHandle } from "@/components/code-editor";
 import { Inspector, InspectorButton, Screen } from "@/components/layout/screen";
 import { Button } from "@/components/ui/button";
@@ -19,18 +21,77 @@ import { TableBrowser } from "./table-browser";
 
 const NO_TABLES: TableInfo[] = [];
 
-export function QueryScreen() {
+export type QueryScreenProps = {
+  tab?: SqlTab;
+  onSqlChange?: (sql: string) => void;
+  onRun?: () => void;
+  onCancel?: () => void;
+  onClear?: () => void;
+  onToggleInspector?: () => void;
+};
+
+export function QueryScreen({
+  tab,
+  onSqlChange,
+  onRun,
+  onCancel,
+  onClear,
+  onToggleInspector,
+}: QueryScreenProps = {}) {
+  const tabs = useOptionalTabs();
   const draft = useStore(queryDraft);
-  const sql = draft?.sql ?? starterQueries[0].sql;
-  const run = useStore(queryRun);
+  const sharedRun = useStore(queryRun);
+  const [localOpen, setLocalOpen] = useState(true);
   const editor = useRef<CodeEditorHandle>(null);
-  const [open, show] = useState(true);
   const tables = useTables().data;
 
-  const submit = () => runQuery(sql, draft?.scope);
+  const sql = tab ? tab.sql : (draft?.sql ?? starterQueries[0].sql);
+  const run = tab ? tab.run : sharedRun;
+  const open = tab ? tab.inspectorOpen : localOpen;
+
+  const toggleInspector = () => {
+    if (onToggleInspector) {
+      onToggleInspector();
+    } else {
+      setLocalOpen((value) => !value);
+    }
+  };
+
+  const setSql = (next: string) => {
+    if (onSqlChange) {
+      onSqlChange(next);
+    } else {
+      queryDraft.set({ ...draft, sql: next });
+    }
+  };
+
+  const submit = () => {
+    if (onRun) {
+      onRun();
+    } else {
+      runQuery(sql, draft?.scope);
+    }
+  };
+
+  const cancel = () => {
+    if (onCancel) {
+      onCancel();
+    } else {
+      cancelQuery();
+    }
+  };
+
   const pickStarter = (starter: string) => {
-    clearQuery();
-    queryDraft.set({ sql: starter });
+    if (onClear) {
+      onClear();
+    } else {
+      clearQuery();
+    }
+    if (onSqlChange) {
+      onSqlChange(starter);
+    } else {
+      queryDraft.set({ sql: starter });
+    }
     editor.current?.focus();
   };
 
@@ -40,8 +101,8 @@ export function QueryScreen() {
       subtitle="Read-only SQL over indexed data on this network"
       actions={
         <>
-          <InspectorButton label="tables" open={open} toggle={() => show(!open)} />
-          {draft?.from && (
+          <InspectorButton label="tables" open={open} toggle={toggleInspector} />
+          {!tabs && !tab && draft?.from && (
             <Button variant="outline" size="sm" asChild>
               <Link to={draft.from === "/crawls" ? "/crawls" : "/browse"}>
                 <ArrowLeft />
@@ -50,7 +111,7 @@ export function QueryScreen() {
             </Button>
           )}
           {run.status === "running" ? (
-            <Button variant="outline" size="sm" onClick={cancelQuery}>
+            <Button variant="outline" size="sm" onClick={cancel}>
               <Square />
               Cancel
               <Kbd>esc</Kbd>
@@ -73,9 +134,9 @@ export function QueryScreen() {
         </Inspector>
       }
     >
-      <SqlEditor ref={editor} value={sql} onChange={(sql) => queryDraft.set({ ...draft, sql })} onRun={submit} tables={tables ?? NO_TABLES} />
+      <SqlEditor ref={editor} value={sql} onChange={setSql} onRun={submit} tables={tables ?? NO_TABLES} />
       {run.status === "running" ? (
-        <QueryProgress startedAt={run.startedAt} onCancel={cancelQuery} />
+        <QueryProgress startedAt={run.startedAt} onCancel={cancel} />
       ) : run.status === "failed" ? (
         <div role="alert" className="overflow-auto border-b bg-panel px-4 py-3 text-xs">
           <p className="font-medium text-destructive-foreground">Query failed</p>

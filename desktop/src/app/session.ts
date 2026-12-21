@@ -1,4 +1,5 @@
 import { useNavigate } from "@tanstack/react-router";
+import { useOptionalTabs } from "@/app/tabs";
 import { clearQuery } from "@/features/query/run";
 import type { NewCrawl, Scope } from "@/lib/control";
 import { createStore } from "@/lib/store";
@@ -18,7 +19,12 @@ export function openNewCrawl(scope: Scope, initial: NewCrawl = { pattern: "", fr
 
 export function useOpenQuery(from: QueryOrigin, scope: Scope) {
   const navigate = useNavigate();
+  const tabs = useOptionalTabs();
   return (sql: string) => {
+    if (tabs) {
+      tabs.openSqlTab(sql);
+      return;
+    }
     clearQuery();
     queryDraft.set({ sql, from, scope });
     void navigate({ to: "/sql" });
