@@ -42,6 +42,7 @@ export type TabsContextValue = {
   openBrowseTab: (initialInput?: string) => string;
   openSqlTab: (initialSql?: string) => string;
   convertBlankTabToSql: (tabId: string, initialSql?: string) => void;
+  convertSqlTabToBrowse: (tabId: string) => void;
   openUtilityTab: (view: UtilityView) => void;
   focusOrOpenBrowseTab: () => void;
   focusOrOpenSqlTab: () => void;
@@ -218,6 +219,11 @@ export function TabsProvider({ scope, children }: { scope: Scope; children: Reac
     dispatch({ type: "convert-blank-to-sql", id: tabId, sql: initialSql });
   }
 
+  function convertSqlTabToBrowse(tabId: string) {
+    abortSql(tabId);
+    dispatch({ type: "convert-sql-to-blank-browse", id: tabId });
+  }
+
   function openUtilityTab(view: UtilityView) {
     dispatch({ type: "open-utility", id: nextId(), view });
   }
@@ -369,6 +375,18 @@ export function TabsProvider({ scope, children }: { scope: Scope; children: Reac
   }
 
   const onKeyDown = useEffectEvent((event: KeyboardEvent) => {
+    if (event.ctrlKey && !event.metaKey && !event.altKey && event.key === "Tab") {
+      const currentTabs = stateRef.current.tabs;
+      if (currentTabs.length > 1) {
+        event.preventDefault();
+        const index = currentTabs.findIndex((tab) => tab.id === stateRef.current.activeId);
+        const delta = event.shiftKey ? -1 : 1;
+        const next = currentTabs[(index + delta + currentTabs.length) % currentTabs.length];
+        selectTab(next.id);
+      }
+      return;
+    }
+
     const mod = event.metaKey || event.ctrlKey;
     const key = event.key.toLowerCase();
 
@@ -442,6 +460,7 @@ export function TabsProvider({ scope, children }: { scope: Scope; children: Reac
     openBrowseTab,
     openSqlTab,
     convertBlankTabToSql,
+    convertSqlTabToBrowse,
     openUtilityTab,
     focusOrOpenBrowseTab,
     focusOrOpenSqlTab,

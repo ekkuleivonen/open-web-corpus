@@ -1,5 +1,5 @@
 import { Globe, Loader2, RotateCw, Search, X } from "lucide-react";
-import { type RefObject, useState } from "react";
+import { type RefObject, useRef, useState } from "react";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
@@ -11,6 +11,8 @@ export type OmniboxInputProps = {
   onChange: (value: string) => void;
   onSubmit: (value: string) => void;
   onCancel: () => void;
+  onEscape?: () => void;
+  onBlur?: () => void;
   onReload?: () => void;
   canReload?: boolean;
   loading: boolean;
@@ -24,6 +26,8 @@ export function OmniboxInput({
   onChange,
   onSubmit,
   onCancel,
+  onEscape,
+  onBlur,
   onReload,
   canReload = false,
   loading,
@@ -32,15 +36,24 @@ export function OmniboxInput({
   className,
 }: OmniboxInputProps) {
   const [focused, setFocused] = useState(false);
+  const pointerFocusingRef = useRef(false);
+  const skipNextMouseUpRef = useRef(false);
   const looksLikeUrl = detectUrlCandidate(value) !== null;
 
   return (
     <form
       role="search"
       className={cn(
-        "flex h-8 min-w-0 items-center gap-2 rounded-full border border-border/80 bg-background/70 px-3 transition-colors focus-within:border-foreground/30 focus-within:bg-background focus-within:ring-2 focus-within:ring-ring/20",
+        "flex h-8 min-w-0 items-center gap-2 rounded-full border border-input bg-background px-3 transition-colors focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/25",
         className,
       )}
+      onFocus={() => setFocused(true)}
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+          setFocused(false);
+          onBlur?.();
+        }
+      }}
       onSubmit={(event) => {
         event.preventDefault();
         onSubmit(value);
@@ -64,8 +77,36 @@ export function OmniboxInput({
         autoCapitalize="none"
         spellCheck={false}
         value={value}
-        onFocus={() => setFocused(true)}
-        onBlur={() => setFocused(false)}
+        onMouseDown={(event) => {
+          pointerFocusingRef.current = document.activeElement !== event.currentTarget;
+        }}
+        onFocus={(event) => {
+          if (event.currentTarget.value.length > 0) {
+            event.currentTarget.select();
+            if (pointerFocusingRef.current) {
+              skipNextMouseUpRef.current = true;
+            }
+          }
+          pointerFocusingRef.current = false;
+        }}
+        onMouseUp={(event) => {
+          if (skipNextMouseUpRef.current) {
+            skipNextMouseUpRef.current = false;
+            event.preventDefault();
+          }
+        }}
+        onBlur={() => {
+          pointerFocusingRef.current = false;
+          skipNextMouseUpRef.current = false;
+        }}
+        onKeyDown={(event) => {
+          skipNextMouseUpRef.current = false;
+          if (event.key === "Escape" && !loading && onEscape) {
+            event.preventDefault();
+            onEscape();
+            event.currentTarget.blur();
+          }
+        }}
         onChange={(event) => onChange(event.target.value)}
         className="h-full min-w-0 flex-1 bg-transparent py-0 text-[13px] leading-none text-foreground outline-none placeholder:text-muted-foreground"
       />
@@ -90,6 +131,7 @@ export function OmniboxInput({
               size="icon-xs"
               aria-label="Clear"
               title="Clear"
+              onMouseDown={(event) => event.preventDefault()}
               onClick={() => {
                 onChange("");
                 inputRef?.current?.focus();
@@ -105,7 +147,7 @@ export function OmniboxInput({
               variant="ghost"
               size="icon-xs"
               aria-label="Reload"
-              title="Reload"
+              title="Reload saved page"
               onClick={onReload}
               className="rounded-full text-muted-foreground hover:text-foreground"
             >

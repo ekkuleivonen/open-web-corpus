@@ -31,6 +31,12 @@ export type SqlTabRun =
   | { status: "done"; id: number; result: QueryResult }
   | { status: "failed"; id: number; message: string };
 
+export type BrowseRollback = {
+  history: BrowseHistory;
+  tab: PageTab;
+  draft: string;
+};
+
 export type BrowseTab = {
   id: string;
   kind: "browse";
@@ -40,6 +46,7 @@ export type BrowseTab = {
   loading: boolean;
   error: string | null;
   view: BrowseView;
+  pending?: BrowseRollback;
 };
 
 export type SqlTab = {
@@ -48,6 +55,8 @@ export type SqlTab = {
   sql: string;
   run: SqlTabRun;
   inspectorOpen: boolean;
+  fromStartPage?: boolean;
+  prefilled?: boolean;
 };
 
 export type UtilityTab = {
@@ -68,6 +77,7 @@ export type WorkspaceTabsAction =
   | { type: "open-browse"; id: string; initialInput?: string }
   | { type: "open-sql"; id: string; sql?: string }
   | { type: "convert-blank-to-sql"; id: string; sql?: string }
+  | { type: "convert-sql-to-blank-browse"; id: string }
   | { type: "open-utility"; id: string; view: UtilityView }
   | { type: "focus-or-open-browse"; id: string }
   | { type: "focus-or-open-sql"; id: string }
@@ -92,6 +102,12 @@ export const UTILITY_LABELS: Record<UtilityView, string> = {
   network: "Network",
 };
 
+export const DEFAULT_SQL = starterQueries[0].sql;
+
+export function tabElementId(tabId: string): string {
+  return `workspace-tab-${tabId}`;
+}
+
 export function createBrowseTab(id: string, initialInput?: string): BrowseTab {
   const trimmed = initialInput?.trim() ?? "";
   if (trimmed) {
@@ -104,6 +120,7 @@ export function createBrowseTab(id: string, initialInput?: string): BrowseTab {
       loading: true,
       error: null,
       view: { kind: "landing" },
+      pending: { history: EMPTY_HISTORY, tab: "content", draft: trimmed },
     };
   }
   return {
@@ -118,13 +135,19 @@ export function createBrowseTab(id: string, initialInput?: string): BrowseTab {
   };
 }
 
-export function createSqlTab(id: string, initialSql?: string): SqlTab {
+export function createSqlTab(
+  id: string,
+  initialSql?: string,
+  options?: { fromStartPage?: boolean },
+): SqlTab {
   return {
     id,
     kind: "sql",
-    sql: initialSql ?? starterQueries[0].sql,
+    sql: initialSql ?? DEFAULT_SQL,
     run: { status: "idle" },
     inspectorOpen: true,
+    fromStartPage: options?.fromStartPage ?? false,
+    prefilled: initialSql !== undefined && initialSql !== DEFAULT_SQL,
   };
 }
 
@@ -161,6 +184,25 @@ export function canBrowseForward(tab: WorkspaceTab): boolean {
 
 export function canBrowseReload(tab: WorkspaceTab): boolean {
   return tab.kind === "browse" && currentEntry(tab.history) !== null;
+}
+
+export function committedBrowseInput(tab: WorkspaceTab): string | null {
+  if (tab.kind !== "browse") return null;
+  const entry = currentEntry(tab.history);
+  if (!entry) return null;
+  if (tab.view.kind === "page") return tab.view.hit.url;
+  if (tab.view.kind === "uncaptured") return tab.view.url;
+  return entry.input;
+}
+
+function rollbackOf(tab: BrowseTab, draftWithoutPage: string): BrowseRollback {
+  return (
+    tab.pending ?? {
+      history: tab.history,
+      tab: tab.tab,
+      draft: committedBrowseInput(tab) ?? draftWithoutPage,
+    }
+  );
 }
 
 export function extractSqlTable(sql: string): string | null {
@@ -235,7 +277,13 @@ export function tabsReducer(state: WorkspaceTabsState, action: WorkspaceTabsActi
     case "convert-blank-to-sql": {
       return updateTab(state, action.id, (tab) => {
         if (!isBlankBrowseTab(tab)) return tab;
-        return createSqlTab(tab.id, action.sql);
+        return createSqlTab(tab.id, action.sql, { fromStartPage: true });
+      });
+    }
+    case "convert-sql-to-blank-browse": {
+      return updateTab(state, action.id, (tab) => {
+        if (tab.kind !== "sql" || !tab.fromStartPage || tab.run.status !== "idle") return tab;
+        return createBrowseTab(tab.id);
       });
     }
     case "open-utility": {
@@ -285,6 +333,7 @@ export function tabsReducer(state: WorkspaceTabsState, action: WorkspaceTabsActi
       if (!trimmed) return state;
       return updateTab(state, action.id, (tab) => {
         if (tab.kind !== "browse") return tab;
+        const rollback = rollbackOf(tab, trimmed);
         return {
           ...tab,
           history: pushHistory(tab.history, trimmed, "content"),
@@ -292,13 +341,15 @@ export function tabsReducer(state: WorkspaceTabsState, action: WorkspaceTabsActi
           tab: "content",
           loading: true,
           error: null,
+          pending: rollback,
         };
       });
     }
     case "browse-start-loading": {
       return updateTab(state, action.id, (tab) => {
         if (tab.kind !== "browse") return tab;
-        return { ...tab, loading: true, error: null };
+        const rollback = rollbackOf(tab, tab.draft);
+        return { ...tab, loading: true, error: null, pending: rollback };
       });
     }
     case "browse-resolve": {
@@ -310,17 +361,22 @@ export function tabsReducer(state: WorkspaceTabsState, action: WorkspaceTabsActi
           error: action.view.kind === "error" ? action.view.message : null,
           view: action.view,
           draft: action.draft ?? tab.draft,
+          pending: undefined,
         };
       });
     }
     case "browse-cancel": {
       return updateTab(state, action.id, (tab) => {
-        if (tab.kind !== "browse") return tab;
+        if (tab.kind !== "browse" || !tab.loading) return tab;
+        const rollback = tab.pending;
         return {
           ...tab,
+          history: rollback ? rollback.history : tab.history,
+          tab: rollback ? rollback.tab : tab.tab,
+          draft: rollback ? rollback.draft : tab.draft,
           loading: false,
-          error: "Query cancelled.",
-          view: { kind: "error", input: tab.draft, message: "Query cancelled." },
+          error: null,
+          pending: undefined,
         };
       });
     }
@@ -337,6 +393,7 @@ export function tabsReducer(state: WorkspaceTabsState, action: WorkspaceTabsActi
     case "browse-go-back": {
       return updateTab(state, action.id, (tab) => {
         if (tab.kind !== "browse" || !canBack(tab.history)) return tab;
+        const rollback = rollbackOf(tab, tab.draft);
         const history = stepBack(tab.history);
         const entry = currentEntry(history);
         return {
@@ -346,12 +403,14 @@ export function tabsReducer(state: WorkspaceTabsState, action: WorkspaceTabsActi
           tab: entry?.tab ?? tab.tab,
           loading: entry !== null,
           error: null,
+          pending: entry !== null ? rollback : undefined,
         };
       });
     }
     case "browse-go-forward": {
       return updateTab(state, action.id, (tab) => {
         if (tab.kind !== "browse" || !canForward(tab.history)) return tab;
+        const rollback = rollbackOf(tab, tab.draft);
         const history = stepForward(tab.history);
         const entry = currentEntry(history);
         return {
@@ -361,6 +420,7 @@ export function tabsReducer(state: WorkspaceTabsState, action: WorkspaceTabsActi
           tab: entry?.tab ?? tab.tab,
           loading: entry !== null,
           error: null,
+          pending: entry !== null ? rollback : undefined,
         };
       });
     }

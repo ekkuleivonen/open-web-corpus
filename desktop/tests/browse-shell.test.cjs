@@ -399,7 +399,7 @@ test("BrowserBar uses Safari toolbar, hides omnibox on Start Page, and opens new
   await act(async () => {
     window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "l", ctrlKey: true, bubbles: true, cancelable: true }));
   });
-  assert.equal(document.activeElement, ui.headerInput());
+  assert.ok(document.activeElement === ui.headerInput());
 
   await ui.submit("plans");
   assert.match(ui.text(), /Acme Pricing/);
@@ -680,4 +680,156 @@ test("navigation order, shortcuts, default redirect and native Go menu match Bro
       `Missing GO_ITEMS entry for ${item.command}`,
     );
   }
+});
+
+test("omnibox clear stays clickable on loaded page, Escape and blur restore URL, and cancellation keeps previous view without error", async (t) => {
+  let pendingResolve = null;
+  const hitA = {
+    url: "https://acme.example/pricing",
+    site: "acme.example",
+    title: "Acme Pricing",
+    format: "html",
+    observedAt: "2026-12-20T10:00:00Z",
+    captures: 2,
+    snippet: "Plans.",
+  };
+
+  const control = {
+    query: (input, signal) => {
+      if (input === "slow lookup") {
+        return new Promise((resolve, reject) => {
+          pendingResolve = resolve;
+          signal?.addEventListener("abort", () => reject(new Error("aborted")));
+        });
+      }
+      return Promise.resolve({
+        mode: "navigation",
+        targetUrl: hitA.url,
+        results: [hitA],
+        coverage: "1/1 indexers answered",
+        indexingUncertain: false,
+        answered: 1,
+        expected: 1,
+        missing: [],
+        capturesReady: 2,
+        capturesArchived: 2,
+        elapsedMs: 5,
+      });
+    },
+  };
+
+  const ui = await mountBrowse(t, control);
+
+  await act(async () => {
+    const target = ui.input();
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set.call(target, "slow lookup");
+    target.dispatchEvent(new window.Event("input", { bubbles: true }));
+    document
+      .querySelector('form[role="search"]')
+      .dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
+  });
+  assert.ok(ui.button("Cancel query"));
+  await ui.click("Cancel query");
+  assert.doesNotMatch(ui.text(), /Could not complete lookup/);
+  assert.equal(ui.headerInput(), null);
+  assert.equal(ui.input().value, "slow lookup");
+
+  await ui.submit(hitA.url);
+  assert.match(ui.text(), /Acme Pricing/);
+  assert.equal(ui.button("Reload").getAttribute("title"), "Reload saved page");
+
+  const barInput = ui.headerInput();
+  await act(async () => {
+    barInput.focus();
+  });
+  const clearBtn = ui.button("Clear");
+  await act(async () => {
+    const mousedown = new window.MouseEvent("mousedown", { bubbles: true, cancelable: true });
+    clearBtn.dispatchEvent(mousedown);
+    assert.equal(mousedown.defaultPrevented, true);
+    clearBtn.click();
+  });
+  assert.equal(barInput.value, "");
+
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set.call(barInput, "edited text");
+    barInput.dispatchEvent(new window.Event("input", { bubbles: true }));
+    barInput.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  });
+  assert.equal(barInput.value, hitA.url);
+  assert.ok(document.activeElement !== barInput);
+
+  await act(async () => {
+    barInput.focus();
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set.call(barInput, "dirty draft");
+    barInput.dispatchEvent(new window.Event("input", { bubbles: true }));
+    barInput.blur();
+  });
+  assert.equal(barInput.value, hitA.url);
+
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set.call(barInput, "slow lookup");
+    barInput.dispatchEvent(new window.Event("input", { bubbles: true }));
+    document
+      .querySelector('form[role="search"]')
+      .dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
+  });
+  await act(async () => {
+    window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  });
+  assert.doesNotMatch(ui.text(), /Could not complete lookup/);
+  assert.match(ui.text(), /Acme Pricing/);
+  assert.equal(barInput.value, hitA.url);
+  assert.ok(pendingResolve);
+});
+
+test("multiple mounted Browse tabs produce unique page-tab and page-panel DOM IDs", async (t) => {
+  const hitA = {
+    url: "https://acme.example/a",
+    site: "acme.example",
+    title: "Page A",
+    format: "html",
+    observedAt: "2026-12-20T10:00:00Z",
+    captures: 1,
+    snippet: "",
+  };
+  const hitB = {
+    url: "https://acme.example/b",
+    site: "acme.example",
+    title: "Page B",
+    format: "html",
+    observedAt: "2026-12-20T10:00:00Z",
+    captures: 1,
+    snippet: "",
+  };
+
+  const ui = await mountBrowse(t, {
+    query: async (input) => ({
+      mode: "navigation",
+      targetUrl: input,
+      results: [input.endsWith("/b") ? hitB : hitA],
+      coverage: "1/1 indexers answered",
+      indexingUncertain: false,
+      answered: 1,
+      expected: 1,
+      missing: [],
+      capturesReady: 1,
+      capturesArchived: 1,
+      elapsedMs: 4,
+    }),
+  });
+
+  await ui.submit(hitA.url);
+  await ui.click("New tab");
+  await ui.submit(hitB.url);
+
+  const pageTabIds = [...document.querySelectorAll('[role="tablist"][aria-label="Page views"] [role="tab"]')].map(
+    (el) => el.id,
+  );
+  assert.equal(pageTabIds.length, 6);
+  assert.equal(new Set(pageTabIds).size, 6);
+
+  const panelIds = [...document.querySelectorAll('[role="tabpanel"]')].map((el) => el.id);
+  assert.equal(panelIds.length, 2);
+  assert.equal(new Set(panelIds).size, 2);
 });

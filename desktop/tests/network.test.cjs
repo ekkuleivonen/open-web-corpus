@@ -85,7 +85,7 @@ test("Network opens and refreshes locally; native keyboard choices filter one ne
   const select = async (index, value) => act(async () => {
     const box = document.querySelectorAll("select")[index];
     box.focus();
-    assert.equal(document.activeElement, box);
+    assert.ok(document.activeElement === box);
     box.value = value;
     assert.equal(box.value, value);
     box.dispatchEvent(new window.Event("change", { bubbles: true }));

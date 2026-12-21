@@ -28,36 +28,45 @@ export function StatusBar() {
   );
 
   return (
-    <footer className="flex h-6 shrink-0 items-center gap-2.5 border-t px-3 text-[11px] text-muted-foreground tabular-nums">
+    <footer className="flex h-6 shrink-0 items-center gap-2.5 overflow-hidden border-t px-3 text-[11px] whitespace-nowrap text-muted-foreground tabular-nums">
       {tabs ? (
         <button
           type="button"
           onClick={() => tabs.openUtilityTab("peer")}
-          className="flex cursor-default items-center gap-1.5 hover:text-foreground"
+          className="flex shrink-0 cursor-default items-center gap-1.5 whitespace-nowrap hover:text-foreground"
         >
           {peerLabel}
         </button>
       ) : (
-        <Link to="/peer" className="flex cursor-default items-center gap-1.5 hover:text-foreground">
+        <Link to="/peer" className="flex shrink-0 cursor-default items-center gap-1.5 whitespace-nowrap hover:text-foreground">
           {peerLabel}
         </Link>
       )}
-      {items.map((item) => (
-        <span key={item} className="flex items-center gap-2.5">
-          <span aria-hidden className="h-2.5 w-px bg-border" />
-          {item}
-        </span>
-      ))}
+      {items.length > 0 && (
+        <div className="flex min-w-0 items-center gap-2.5 overflow-hidden">
+          {items.map((item, index) => (
+            <span
+              key={item}
+              className={
+                index === 0 ? "flex min-w-0 items-center gap-2.5" : "flex shrink-0 items-center gap-2.5"
+              }
+            >
+              <span aria-hidden className="h-2.5 w-px shrink-0 bg-border" />
+              <span className={index === 0 ? "min-w-0 truncate" : "whitespace-nowrap"}>{item}</span>
+            </span>
+          ))}
+        </div>
+      )}
       <span className="ml-auto flex min-w-0 items-center gap-2.5">
         {actionError && (
           <span role="alert" className="flex min-w-0 items-center gap-1.5 text-destructive-foreground">
             <StateDot tone="error" />
-            <span className="truncate">{actionError.message}</span>
+            <span className="min-w-0 truncate">{actionError.message}</span>
             <button
               type="button"
               onClick={() => lastActionError.set(null)}
               aria-label="Dismiss"
-              className="rounded p-0.5 hover:bg-foreground/10"
+              className="shrink-0 rounded p-0.5 hover:bg-foreground/10"
             >
               <X className="size-3" />
             </button>

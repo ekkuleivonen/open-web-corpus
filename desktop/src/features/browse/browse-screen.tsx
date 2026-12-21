@@ -1,7 +1,7 @@
 import { Compass, Globe, Loader2, Search, SquareTerminal, X } from "lucide-react";
 import { useEffect } from "react";
 import { TabsProvider, useOptionalTabs, useTabs } from "@/app/tabs";
-import { type BrowseTab, isBlankBrowseTab } from "@/app/tabs-state";
+import { type BrowseTab, isBlankBrowseTab, tabElementId } from "@/app/tabs-state";
 import { OwcLogo } from "@/components/brand/owc-logo";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
@@ -47,6 +47,11 @@ export function BrowseScreen({
   );
 }
 
+function keyboardFocusIsOnTab(tabId: string): boolean {
+  const focused = document.activeElement;
+  return focused?.id === tabElementId(tabId) && focused.matches(":focus-visible");
+}
+
 function ActiveBrowseScreen() {
   const { active } = useTabs();
   if (active.kind !== "browse") return null;
@@ -56,6 +61,7 @@ function ActiveBrowseScreen() {
 function BrowseTabContent({ tab, active }: { tab: BrowseTab; active: boolean }) {
   const {
     scope,
+    openSqlTab,
     convertBlankTabToSql,
     setBrowseDraft,
     submitBrowse,
@@ -71,7 +77,7 @@ function BrowseTabContent({ tab, active }: { tab: BrowseTab; active: boolean }) 
   const looksLikeUrl = detectUrlCandidate(tab.draft) !== null;
 
   useEffect(() => {
-    if (active && blank) {
+    if (active && blank && !keyboardFocusIsOnTab(tab.id)) {
       homeInputRef.current?.focus();
     }
   }, [active, blank, tab.id, homeInputRef]);
@@ -88,41 +94,46 @@ function BrowseTabContent({ tab, active }: { tab: BrowseTab; active: boolean }) 
           blank ? (
             active ? (
               <div className="flex flex-1 flex-col items-center justify-center px-6 pb-16">
-                <div className="flex w-full max-w-2xl flex-col items-center gap-5 text-center">
-                  <div className="flex flex-col items-center gap-3">
-                    <OwcLogo className="h-7 w-auto text-foreground" />
-                    <div
-                      role="group"
-                      aria-label="New tab mode"
-                      className="inline-flex rounded-lg border bg-accent p-0.5"
+                <div className="flex w-full max-w-2xl flex-col items-center text-center">
+                  <OwcLogo className="mb-6 h-7 w-auto text-foreground" />
+                  <div
+                    role="group"
+                    aria-label="New tab mode"
+                    className="mb-3 inline-flex rounded-lg border bg-accent p-0.5"
+                  >
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="segment"
+                      aria-pressed={true}
+                      onClick={() => homeInputRef.current?.focus()}
+                      className="h-7 min-w-24 px-3.5"
                     >
-                      <Button
-                        type="button"
-                        size="xs"
-                        variant="segment"
-                        aria-pressed={true}
-                        className="h-7 px-3.5"
-                      >
-                        <Compass className="size-3.5" />
-                        Browse
-                      </Button>
-                      <Button
-                        type="button"
-                        size="xs"
-                        variant="segment"
-                        aria-pressed={false}
-                        onClick={() => convertBlankTabToSql(tab.id)}
-                        className="h-7 px-3.5"
-                      >
-                        <SquareTerminal className="size-3.5" />
-                        SQL
-                      </Button>
-                    </div>
+                      <Compass className="size-3.5" />
+                      Browse
+                    </Button>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="segment"
+                      aria-pressed={false}
+                      onClick={() => {
+                        if (tab.draft.trim().length > 0) {
+                          openSqlTab();
+                        } else {
+                          convertBlankTabToSql(tab.id);
+                        }
+                      }}
+                      className="h-7 min-w-24 px-3.5"
+                    >
+                      <SquareTerminal className="size-3.5" />
+                      SQL
+                    </Button>
                   </div>
 
                   <form
                     role="search"
-                    className="flex h-12 w-full max-w-2xl items-center gap-2.5 rounded-full border border-input bg-background pl-5 pr-2.5 shadow-sm transition-colors focus-within:border-foreground/30 focus-within:ring-2 focus-within:ring-ring/20"
+                    className="mb-5 flex h-12 w-full max-w-2xl items-center gap-2.5 rounded-full border border-input bg-background pl-5 pr-2.5 transition-colors focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/25"
                     onSubmit={(event) => {
                       event.preventDefault();
                       submitBrowse(tab.id, tab.draft);
@@ -156,6 +167,7 @@ function BrowseTabContent({ tab, active }: { tab: BrowseTab; active: boolean }) 
                         size="icon-xs"
                         aria-label="Clear"
                         title="Clear"
+                        onMouseDown={(event) => event.preventDefault()}
                         onClick={() => {
                           setBrowseDraft(tab.id, "");
                           homeInputRef.current?.focus();
@@ -189,6 +201,7 @@ function BrowseTabContent({ tab, active }: { tab: BrowseTab; active: boolean }) 
 
                   <div className="flex flex-col items-center gap-2.5">
                     <div className="flex flex-wrap items-center justify-center gap-1.5">
+                      <span className="mr-0.5 text-[11px] text-muted-foreground">Try</span>
                       {STARTER_CHIPS.map((chip) => (
                         <button
                           key={chip}
@@ -201,7 +214,7 @@ function BrowseTabContent({ tab, active }: { tab: BrowseTab; active: boolean }) 
                       ))}
                     </div>
                     <p className="text-[11px] text-muted-foreground">
-                      Press <Kbd>{shortcut("L")}</Kbd> anywhere · Right-click <Kbd>+</Kbd> for a SQL tab
+                      Press <Kbd>{shortcut("L")}</Kbd> to search saved pages
                     </p>
                   </div>
                 </div>

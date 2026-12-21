@@ -206,7 +206,7 @@ async function mountWorkspace(t, control, { activeCrawls = 0 } = {}) {
   session.newCrawlSheet.set(null);
 
   function Harness() {
-    const { tabs, activeId, setSqlText } = useTabs();
+    const { tabs, activeId, setSqlText, runSql, convertSqlTabToBrowse } = useTabs();
     return createElement(
       "div",
       null,
@@ -220,6 +220,18 @@ async function mountWorkspace(t, control, { activeCrawls = 0 } = {}) {
           return createElement(
             "section",
             { key: tab.id, hidden: !active, "data-sql-tab": tab.id },
+            tab.fromStartPage && tab.run.status === "idle"
+              ? createElement(
+                  "button",
+                  { type: "button", onClick: () => convertSqlTabToBrowse(tab.id) },
+                  "Switch to Browse",
+                )
+              : null,
+            createElement(
+              "button",
+              { type: "button", onClick: () => runSql(tab.id) },
+              `Run ${tab.id}`,
+            ),
             createElement("textarea", {
               "aria-label": `SQL editor ${tab.id}`,
               value: tab.sql,
@@ -413,7 +425,32 @@ test("single tab hides tab strip and top omnibox on Start Page, and SQL switcher
   assert.equal(ui.tabStrip(), null);
   assert.ok(document.querySelector('[data-sql-tab="tab-1"]'));
   assert.ok(ui.headerInput());
-  assert.equal(ui.headerInput().placeholder, "Enter a URL or search saved pages…");
+  assert.equal(ui.headerInput().placeholder, "Open a URL or search in a new tab…");
+
+  await ui.click("Switch to Browse");
+  assert.equal(ui.tabStrip(), null);
+  assert.equal(ui.headerInput(), null);
+  assert.ok(document.querySelector('[role="group"][aria-label="New tab mode"]'));
+});
+
+test("non-empty Start Page draft opens SQL in a new tab instead of discarding the draft", async (t) => {
+  const ui = await mountWorkspace(t, {});
+
+  await act(async () => {
+    const target = ui.activeInput();
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set.call(target, "my unfinished search");
+    target.dispatchEvent(new window.Event("input", { bubbles: true }));
+  });
+
+  await ui.click("SQL");
+
+  assert.equal(ui.tabElements().length, 2);
+  assert.equal(ui.tabElements()[0].textContent.trim(), "New tab");
+  assert.equal(ui.tabElements()[1].textContent.trim(), "SQL · hosts");
+  assert.equal(ui.tabElements()[1].getAttribute("aria-selected"), "true");
+
+  await act(async () => ui.tabElements()[0].click());
+  assert.equal(ui.activeInput().value, "my unfinished search");
 });
 
 test("right-clicking + opens New Tab kind menu, reveals tab strip, and operations menu opens singleton utility tabs", async (t) => {
@@ -425,7 +462,7 @@ test("right-clicking + opens New Tab kind menu, reveals tab strip, and operation
   });
 
   const newTabItems = [...document.querySelectorAll('[role="menuitem"]')].map((el) => el.textContent.trim());
-  assert.deepEqual(newTabItems, ["New Browse tab", "New SQL tab"]);
+  assert.deepEqual(newTabItems, ["New Browse tabCtrl+T", "New SQL tab"]);
 
   await ui.clickMenuItem("New SQL tab");
 
@@ -434,13 +471,15 @@ test("right-clicking + opens New Tab kind menu, reveals tab strip, and operation
   assert.equal(ui.tabElements()[1].textContent.trim(), "SQL · hosts");
   assert.equal(ui.tabElements()[1].getAttribute("aria-selected"), "true");
 
-  await ui.click("Menu");
+  const menuButton = ui.button("Menu (2 crawls running)");
+  assert.equal(menuButton.getAttribute("title"), "Menu (2 crawls running)");
+  await act(async () => menuButton.click());
   const opsItems = [...document.querySelectorAll('[role="menuitem"]')].map((el) => el.textContent.trim());
-  assert.equal(opsItems.some((item) => item.includes("Crawls")), true);
+  assert.equal(opsItems.some((item) => item.includes("Crawls") && item.includes("2")), true);
   assert.equal(opsItems.some((item) => item.includes("My fleet")), true);
   assert.equal(opsItems.some((item) => item.includes("Logs")), true);
   assert.equal(opsItems.some((item) => item.includes("Network")), true);
-  assert.equal(opsItems.some((item) => item.includes("New Crawl Request…")), true);
+  assert.equal(opsItems.some((item) => item.includes("New crawl request…")), true);
   assert.equal(opsItems.some((item) => item.includes("Browse")), false);
   assert.equal(opsItems.some((item) => item.includes("SQL")), false);
 
@@ -452,7 +491,7 @@ test("right-clicking + opens New Tab kind menu, reveals tab strip, and operation
   await act(async () => ui.tabElements()[0].click());
   assert.equal(ui.tabElements()[0].getAttribute("aria-selected"), "true");
 
-  await ui.click("Menu");
+  await act(async () => ui.button("Menu (2 crawls running)").click());
   await ui.clickMenuItem("Network");
   assert.equal(ui.tabElements().length, 3);
   assert.equal(ui.tabElements()[2].getAttribute("aria-selected"), "true");
@@ -636,8 +675,9 @@ test("keyboard shortcuts open, close and focus tabs cleanly including last-tab r
 
   await ui.click("New tab");
   assert.equal(ui.tabElements().length, 2);
-  const closeButtons = ui.tabStrip().querySelectorAll('button[aria-label="Close tab"]');
+  const closeButtons = ui.tabStrip().querySelectorAll('button[aria-label="Close New tab"]');
   assert.equal(closeButtons.length, 2);
+  assert.equal(closeButtons[0].tabIndex, -1);
   await act(async () => closeButtons[1].click());
   assert.equal(ui.tabStrip(), null);
 
@@ -647,4 +687,181 @@ test("keyboard shortcuts open, close and focus tabs cleanly including last-tab r
     ui.tabElements()[1].dispatchEvent(new window.MouseEvent("auxclick", { button: 1, bubbles: true, cancelable: true }));
   });
   assert.equal(ui.tabStrip(), null);
+});
+
+test("tablist supports ArrowLeft, ArrowRight, Home, End, Ctrl+Tab, Ctrl+Shift+Tab and restores focus on close", async (t) => {
+  const ui = await mountWorkspace(t, {});
+
+  await act(async () => {
+    ui.button("New tab").dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+  });
+  await ui.clickMenuItem("New SQL tab");
+  await ui.click("Menu");
+  await ui.clickMenuItem("Network");
+
+  assert.equal(ui.tabElements().length, 3);
+  assert.equal(ui.tabElements()[2].getAttribute("aria-selected"), "true");
+  assert.ok(ui.tabStrip().querySelector('button[aria-label="Close SQL · hosts"]'));
+  assert.ok(ui.tabStrip().querySelector('button[aria-label="Close Network"]'));
+
+  await act(async () => {
+    ui.tabElements()[2].focus();
+    ui.tabElements()[2].dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true, cancelable: true }));
+  });
+  assert.equal(ui.tabElements()[1].getAttribute("aria-selected"), "true");
+  assert.ok(document.activeElement === ui.tabElements()[1]);
+
+  await act(async () => {
+    ui.tabElements()[1].dispatchEvent(new window.KeyboardEvent("keydown", { key: "Home", bubbles: true, cancelable: true }));
+  });
+  assert.equal(ui.tabElements()[0].getAttribute("aria-selected"), "true");
+  assert.ok(document.activeElement === ui.tabElements()[0]);
+
+  await act(async () => {
+    ui.tabElements()[0].dispatchEvent(new window.KeyboardEvent("keydown", { key: "End", bubbles: true, cancelable: true }));
+  });
+  assert.equal(ui.tabElements()[2].getAttribute("aria-selected"), "true");
+  assert.ok(document.activeElement === ui.tabElements()[2]);
+
+  await act(async () => {
+    ui.tabElements()[2].dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true }));
+  });
+  assert.equal(ui.tabElements()[0].getAttribute("aria-selected"), "true");
+  assert.ok(document.activeElement === ui.tabElements()[0]);
+
+  await act(async () => {
+    window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Tab", ctrlKey: true, bubbles: true, cancelable: true }));
+  });
+  assert.equal(ui.tabElements()[1].getAttribute("aria-selected"), "true");
+
+  await act(async () => {
+    window.dispatchEvent(
+      new window.KeyboardEvent("keydown", { key: "Tab", ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }),
+    );
+  });
+  assert.equal(ui.tabElements()[0].getAttribute("aria-selected"), "true");
+
+  await act(async () => {
+    const closeBtn = ui.tabStrip().querySelector('button[aria-label="Close New tab"]');
+    closeBtn.focus();
+    closeBtn.click();
+  });
+  assert.equal(ui.tabElements().length, 2);
+  assert.ok(document.activeElement === ui.tabElements()[0]);
+
+  await act(async () => {
+    window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "t", ctrlKey: true, bubbles: true, cancelable: true }));
+  });
+  assert.equal(ui.tabElements().length, 3);
+  assert.equal(ui.tabElements()[2].getAttribute("aria-selected"), "true");
+  assert.ok(document.activeElement === ui.activeInput());
+});
+
+test("SQL tab shows running spinner and inactive error dot, and QueryScreen hides starter cards when prefilled", async (t) => {
+  let rejectSql;
+  const ui = await mountWorkspace(t, {
+    sql: () =>
+      new Promise((_resolve, reject) => {
+        rejectSql = reject;
+      }),
+  });
+
+  await ui.click("SQL");
+  await ui.click("New tab");
+  await act(async () => ui.tabElements()[0].click());
+
+  await act(async () => {
+    ui.button("Run tab-1").click();
+  });
+  assert.ok(ui.tabElements()[0].querySelector(".animate-spin"));
+
+  await act(async () => ui.tabElements()[1].click());
+  await act(async () => {
+    rejectSql(new Error("syntax error"));
+  });
+  assert.ok(ui.tabElements()[0].querySelector('[aria-label="Query failed"]'));
+});
+
+test("QueryScreen renders slim toolbar with Browse back-switch for Start Page SQL tab and hides starters when prefilled", async (t) => {
+  const { window } = new JSDOM("<main></main>");
+  global.window = window;
+  global.document = window.document;
+  global.IS_REACT_ACT_ENVIRONMENT = true;
+  const { createRoot } = require("react-dom/client");
+  const root = createRoot(document.querySelector("main"));
+  t.after(async () => {
+    await act(async () => root.unmount());
+    window.close();
+    delete global.window;
+    delete global.document;
+    delete global.IS_REACT_ACT_ENVIRONMENT;
+  });
+
+  const load = loader({});
+  const tabsState = load("@/app/tabs-state");
+  const { createStore } = load("@/lib/store");
+  const queryScreenMod = loader({
+    "@/app/session": { queryDraft: createStore(null) },
+    "@/app/tabs": { useOptionalTabs: () => null },
+    "@/app/tabs-state": tabsState,
+    "@/lib/native": { isMac: false, shortcut: (key) => `Ctrl+${key}` },
+    "@tanstack/react-router": { Link: ({ children }) => createElement("a", null, children) },
+    "./resizable": load("@/components/layout/resizable"),
+    "./queries": { useTables: () => ({ data: [] }) },
+    "./query-progress": { QueryProgress: () => null },
+    "./results-table": { ResultsTable: () => null },
+    "./run": {
+      queryRun: createStore({ status: "idle", id: 0 }),
+      runQuery: () => {},
+      cancelQuery: () => {},
+      clearQuery: () => {},
+    },
+    "./sql-editor": { SqlEditor: () => createElement("div", { "data-editor": "true" }) },
+    "./sql-templates": load("@/features/query/sql-templates"),
+    "./table-browser": { TableBrowser: () => createElement("div", { "data-tables": "true" }) },
+  })("@/features/query/query-screen");
+
+  let switched = false;
+  const startPageSqlTab = tabsState.createSqlTab("sql-1", undefined, { fromStartPage: true });
+  await act(async () => {
+    root.render(
+      createElement(queryScreenMod.QueryScreen, {
+        tab: startPageSqlTab,
+        onSwitchToBrowse: () => {
+          switched = true;
+        },
+      }),
+    );
+  });
+
+  assert.equal(document.querySelector("h1"), null);
+  assert.match(document.body.textContent, /Read-only SQL across the network/);
+  assert.match(document.body.textContent, /start from one of these/);
+  const browseBtn = [...document.querySelectorAll("button")].find((b) => b.textContent.trim() === "Browse");
+  assert.ok(browseBtn);
+  await act(async () => browseBtn.click());
+  assert.equal(switched, true);
+
+  const prefilledTab = tabsState.createSqlTab("sql-2", "SELECT * FROM dom LIMIT 10");
+  await act(async () => {
+    root.render(createElement(queryScreenMod.QueryScreen, { tab: prefilledTab }));
+  });
+  assert.doesNotMatch(document.body.textContent, /start from one of these/);
+  assert.match(document.body.textContent, /click Run to execute this query/);
+});
+
+test("Network icon uses Waypoints consistently in navigation, Menu, and TabStrip", async (t) => {
+  const { Waypoints } = require("lucide-react");
+  const { destinations } = loader({})("@/app/navigation");
+  const networkDest = destinations.find((d) => d.command === "go-network");
+  assert.equal(networkDest.icon, Waypoints);
+
+  const ui = await mountWorkspace(t, {});
+  await ui.click("Menu");
+  const menuNetworkSvg = ui.menuItem("Network").querySelector("svg");
+  assert.ok(menuNetworkSvg);
+  await ui.clickMenuItem("Network");
+  const tabNetworkSvg = ui.tabElements()[1].querySelector("svg");
+  assert.ok(tabNetworkSvg);
+  assert.equal(tabNetworkSvg.innerHTML, menuNetworkSvg.innerHTML);
 });
