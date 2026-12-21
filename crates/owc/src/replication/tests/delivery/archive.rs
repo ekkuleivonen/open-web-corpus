@@ -217,6 +217,15 @@ async fn a_group_that_seals_during_commit_is_copied_after_saved() -> Result<()> 
 
 #[tokio::test]
 async fn a_crawl_finishes_on_one_holder_when_the_second_archiver_never_confirms() -> Result<()> {
+    crawl(false).await
+}
+
+#[tokio::test]
+async fn status_counts_the_second_archiver_when_it_returns_after_collection() -> Result<()> {
+    crawl(true).await
+}
+
+async fn crawl(returns: bool) -> Result<()> {
     let [a, b, _] = chain().await?;
     let mut board = offers(&[a.id(), b.id()]);
     board[1].cpu_millicores = 0;
@@ -230,7 +239,9 @@ async fn a_crawl_finishes_on_one_holder_when_the_second_archiver_never_confirms(
         .enable_crawling(Arc::new(server.fetcher()), Default::default());
     let (_store, _rows) = writer(&a.service, None)?;
     let copy = b.attach()?;
-    let _blocked = b.service.live_bytes.acquire_many(LIVE_BYTES as u32).await?;
+    let version = &b.service.requests.other_version;
+    version.store(returns, Ordering::Relaxed);
+    let blocked = b.service.live_bytes.acquire_many(LIVE_BYTES as u32).await?;
     let request = CrawlRequest {
         name: Some("books".into()),
         pattern: Pattern::parse(&server.pattern("big.test/*"))?,
@@ -242,16 +253,34 @@ async fn a_crawl_finishes_on_one_holder_when_the_second_archiver_never_confirms(
         let report = a.service.register(&request, tx).await?;
         assert_eq!(report.captured, 20);
         assert_eq!(server.log().await.len(), 20);
-        assert!(b.service.keep.received.load(Ordering::Relaxed) > 0);
         assert_eq!(copy.with_store(|s| s.verify())?, 0);
         assert!(a.service.keep.receipts(site).borrow().is_empty());
         let status = a.service.crawl_status("big.test/books").await?;
         assert_eq!((status.captures, status.archive_copies), (20, 1));
         assert!(
-            status.text.contains("captures on 1 of 2 archivers"),
+            status
+                .text
+                .contains("captures on 1 of 2 archivers, not durable yet"),
             "{}",
             status.text
         );
+        if returns {
+            drop(blocked);
+            version.store(false, Ordering::Relaxed);
+            connect(&a.service, b.id());
+            a.service.changed.notify_one();
+            ends::wait_for(&copy, |s| s.verify().unwrap() == 20).await?;
+            let status = a.service.crawl_status("big.test/books").await?;
+            assert_eq!((status.captures, status.archive_copies), (20, 2));
+            assert!(
+                status.text.contains("captures on 2 of 2 archivers;"),
+                "{}",
+                status.text
+            );
+            assert_eq!(server.log().await.len(), 20);
+        } else {
+            assert!(b.service.keep.received.load(Ordering::Relaxed) > 0);
+        }
         Ok(())
     };
     tokio::select! {
