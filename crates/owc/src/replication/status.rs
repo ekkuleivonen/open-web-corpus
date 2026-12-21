@@ -6,12 +6,14 @@ use anyhow::{Context, Result, ensure};
 use iroh::{EndpointId, endpoint::SendStream};
 use owc_control::{CrawlState, CrawlStatus, HolderJob, HolderReadiness};
 use owc_crawl::Pattern;
-use owc_store::{ReadView, SavedCrawl, Segment};
+use owc_store::{Bodies, ReadView, SavedCrawl, Segment, Stored};
 use std::collections::HashMap;
 use tokio::time::timeout;
 
 const INDEX_ERROR: u8 = 1;
 const TRUNCATED: u8 = 2;
+const READY: u8 = 1;
+const ARCHIVED: u8 = 2;
 const ROW: usize = 33;
 const MAX_BYTES: usize = ROW * owc_crawl::CEILING as usize * 3 + 1;
 
@@ -67,12 +69,14 @@ impl Coverage {
                 capture.archived_here = false;
                 capture.ready_here = false;
             }
-            if archive && !capture.archived_here {
+            let archived = archive && row[32] & ARCHIVED != 0;
+            totals.separate |= archive && !archived;
+            if archived && !capture.archived_here {
                 totals.archived += 1;
                 capture.holders += 1;
                 capture.archived_here = true;
             }
-            if index && row[32] != 0 && !capture.ready_here {
+            if index && row[32] & READY != 0 && !capture.ready_here {
                 totals.indexed += 1;
                 capture.ready_here = true;
                 capture.ready = true;
@@ -140,7 +144,8 @@ impl Replication {
         let dir = self.dir.clone();
         let own = self.endpoint.id();
         let index = self.keep.indexers(&site).contains(&own);
-        ensure!(index || self.keep.archivers(&site).contains(&own));
+        let archive = self.keep.archivers(&site).contains(&own);
+        ensure!(index || archive);
         let segment = Segment::from_key(&site);
         blocking(move || {
             let guard = writer.readers().enter();
@@ -160,6 +165,7 @@ impl Replication {
                         }
                     }
                 };
+                let mut pending = HashMap::new();
                 snapshot.each_record(|row| {
                     if row.record.observed_at >= crawl.began
                         && end.is_none_or(|until| row.record.observed_at <= until)
@@ -174,10 +180,35 @@ impl Replication {
                             return Ok(());
                         }
                         data.extend_from_slice(&row.capture_id);
-                        data.push(u8::from(row.sequence <= ready));
+                        let mut flags = if row.sequence <= ready { READY } else { 0 };
+                        if archive {
+                            if row.archived {
+                                flags |= ARCHIVED;
+                            } else {
+                                pending.insert(row.capture_id, data.len());
+                            }
+                        }
+                        data.push(flags);
                     }
                     Ok(())
                 })?;
+                if !pending.is_empty() {
+                    let (open, sealed) = writer.with_store(|s| {
+                        Ok::<_, std::io::Error>((s.open_bytes(&site)?, s.sealed_files(&site)?))
+                    })?;
+                    let mut check = |row: Stored, _| {
+                        if let Some(at) = pending.remove(&row.capture_id) {
+                            data[at] |= ARCHIVED;
+                        }
+                        Ok(!pending.is_empty())
+                    };
+                    if let Some((chunk, file)) = open {
+                        owc_store::scan_warc_file(file, 0..chunk.end, Bodies::None, &mut check)?;
+                    }
+                    for file in sealed {
+                        owc_store::scan_warc(&file, 0, Bodies::None, &mut check)?;
+                    }
+                }
             }
             Ok(data)
         })

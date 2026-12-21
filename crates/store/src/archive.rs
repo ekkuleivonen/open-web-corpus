@@ -853,12 +853,24 @@ pub fn read_warc(
 
 pub fn scan_warc(
     path: &Path,
-    mut start: u64,
+    start: u64,
+    bodies: Bodies,
+    take: impl FnMut(Stored, std::ops::Range<u64>) -> io::Result<bool>,
+) -> io::Result<()> {
+    let file = File::open(path)?;
+    let end = file.metadata()?.len();
+    scan_warc_file(file, start..end, bodies, take)
+}
+
+pub fn scan_warc_file(
+    file: File,
+    range: std::ops::Range<u64>,
     bodies: Bodies,
     mut take: impl FnMut(Stored, std::ops::Range<u64>) -> io::Result<bool>,
 ) -> io::Result<()> {
-    let mut reader = BufReader::new(File::open(path)?);
-    let end = reader.get_ref().metadata()?.len();
+    let mut reader = BufReader::new(file);
+    let mut start = range.start;
+    let end = range.end;
     if end == 0 {
         return Err(corrupt("empty WARC".into()));
     }
