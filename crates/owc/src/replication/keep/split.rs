@@ -329,21 +329,11 @@ impl Replication {
         for &file in &files {
             self.saved(site, conn.remote_id(), file).await?;
         }
-        if downstream(
-            &self.keep.indexers(site),
-            self.endpoint.id(),
-            conn.remote_id(),
-        ) {
-            self.keep.forwarded(site, count, conn.remote_id(), &files);
-        }
         tx.finish()?;
         let _ = timeout(HANDSHAKE, tx.stopped()).await;
-        if !self.archive_writer()?.with_store(|s| s.transient(site)) {
-            self.keep
-                .confirm(self, site, conn.remote_id(), files)
-                .await?;
-        }
-        Ok(())
+        self.keep
+            .confirm(self, site, conn.remote_id(), count, files)
+            .await
     }
 
     pub(super) async fn pull_replacement(

@@ -171,20 +171,20 @@ async fn a_named_holder_must_confirm_every_file_before_the_writer_lets_go() -> R
         )
         .await?;
     assert_eq!(rx.read_to_end(1).await?, [0]);
-    keep.confirm(&a.service, site, b.id(), files.clone())
+    keep.confirm(&a.service, site, b.id(), 1, files.clone())
         .await?;
     assert_eq!(store.with_store(|s| s.sealed_chunks(site))?, files);
-    keep.confirm(&a.service, site, c.id(), files[..1].to_vec())
+    keep.confirm(&a.service, site, c.id(), 1, files[..1].to_vec())
         .await?;
     assert_eq!(store.with_store(|s| s.verify())?, 2);
     let newcomer = SecretKey::generate().public();
     keep.refresh(offers(&[newcomer, b.id(), c.id()]));
-    keep.confirm(&a.service, site, c.id(), files.clone())
+    keep.confirm(&a.service, site, c.id(), 1, files.clone())
         .await?;
-    keep.confirm(&a.service, site, newcomer, files.clone())
+    keep.confirm(&a.service, site, newcomer, 1, files.clone())
         .await?;
     assert_eq!(store.with_store(|s| s.verify())?, 2);
-    keep.confirm(&a.service, site, b.id(), files).await?;
+    keep.confirm(&a.service, site, b.id(), 1, files).await?;
     assert_eq!(store.with_store(|s| s.verify())?, 0);
     assert!(store.with_store(|s| s.sealed_chunks(site))?.is_empty());
     Ok(())

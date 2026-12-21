@@ -800,14 +800,19 @@ impl Keep {
         peer: &Replication,
         site: &str,
         holder: EndpointId,
+        count: u32,
         files: Vec<ArchiveChunk>,
     ) -> Result<()> {
         let holders = self.archivers(site);
-        if holders.is_empty()
-            || holders.contains(&peer.endpoint.id())
-            || !holders.contains(&holder)
-            || files.is_empty()
-        {
+        let own = peer.endpoint.id();
+        if holders.is_empty() || holders.contains(&own) || files.is_empty() {
+            return Ok(());
+        }
+        if downstream(&self.indexers(site), own, holder) {
+            self.forwarded(site, count, holder, &files);
+        }
+        let writer = peer.archive_writer()?;
+        if !holders.contains(&holder) || writer.with_store(|s| s.transient(site)) {
             return Ok(());
         }
         let hashes: BTreeSet<_> = files.iter().map(|f| chunk(*f).hash).collect();
@@ -823,12 +828,10 @@ impl Keep {
             }
             segment.confirmed.clear();
         }
-        let writer = peer.archive_writer()?;
         let site = site.to_owned();
         let used = peer.used.clone();
         let view = self.view.subscribe();
         let announcements = self.announcements.clone();
-        let own = peer.endpoint.id();
         blocking(move || {
             loop {
                 writer.readers().wait_until_free();
@@ -1139,15 +1142,8 @@ impl Replication {
         tx.write_all(&end).await?;
         tx.finish()?;
         let _ = timeout(HANDSHAKE, tx.stopped()).await;
-        if !holders.contains(&self.endpoint.id())
-            && keep.indexers(&site).contains(&self.endpoint.id())
-        {
-            self.keep.forwarded(&site, count, conn.remote_id(), &files);
-        }
-        if !self.archive_writer()?.with_store(|s| s.transient(&site)) {
-            keep.confirm(self, &site, conn.remote_id(), files).await?;
-        }
-        Ok(())
+        keep.confirm(self, &site, conn.remote_id(), count, files)
+            .await
     }
 
     pub(super) async fn follow(
