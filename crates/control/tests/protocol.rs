@@ -22,7 +22,7 @@ fn short_dir() -> tempfile::TempDir {
 
 #[tokio::test]
 async fn wire_fixtures_decode_as_specified() {
-    let status_request_cbor: &[u8] = &[0xa2, 0x00, 0x18, 0x19, 0x01, 0x01];
+    let status_request_cbor: &[u8] = &[0xa2, 0x00, 0x18, 0x1a, 0x01, 0x01];
     let mut framed = (status_request_cbor.len() as u32).to_be_bytes().to_vec();
     framed.extend_from_slice(status_request_cbor);
     let mut reader = Cursor::new(framed);
@@ -400,4 +400,50 @@ async fn an_empty_answer_only_succeeds_with_its_coverage() {
             );
         }
     }
+}
+
+#[tokio::test]
+async fn query_request_and_reply_round_trip_over_the_wire() {
+    use owc_control::{CaptureCoverage, QueryHit, QueryMode, QueryReply, QueryStatus};
+    let reply = QueryReply {
+        mode: QueryMode::Search,
+        target_url: None,
+        results: vec![QueryHit {
+            url: "https://books.toscrape.com/catalogue/a-light-in-the-attic_1000/index.html".into(),
+            site: "toscrape.com".into(),
+            title: Some("A Light in the Attic".into()),
+            format: "html".into(),
+            observed_at: "2026-01-01T00:00:00Z".into(),
+            captures: 2,
+            snippet: Some("A Light in the Attic".into()),
+        }],
+        status: QueryStatus::Holders {
+            answered: 1,
+            expected: 1,
+            missing: vec![],
+            holders: [("toscrape.com".into(), "peer1".into())].into(),
+            captures: CaptureCoverage {
+                ready: 5,
+                archived: 5,
+            },
+        },
+    };
+    let (client, mut server) = UnixStream::pair().unwrap();
+    let expected = reply.clone();
+    let handle = tokio::spawn(async move {
+        let req: Request = read_frame(&mut server).await.unwrap().unwrap();
+        assert_eq!(
+            req,
+            Request::query("site:books.toscrape.com light".into(), Some(25))
+        );
+        write_frame(&mut server, &Response::query(expected))
+            .await
+            .unwrap();
+    });
+    let received = Client::from_stream(client)
+        .query("site:books.toscrape.com light".into(), Some(25))
+        .await
+        .unwrap();
+    handle.await.unwrap();
+    assert_eq!(received, reply);
 }

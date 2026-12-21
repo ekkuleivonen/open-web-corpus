@@ -9,6 +9,7 @@ mod doctor;
 pub mod format;
 pub mod mcp;
 pub mod network;
+pub mod query;
 mod replication;
 
 #[cfg(test)]

@@ -52,6 +52,7 @@ sysinfo = { version = "0.40.5", default-features = false, features = ["system"] 
 tar = "0.4.47"
 clap = { version = "4.6.10", features = ["derive"] }
 minicbor = { version = "2", features = ["alloc"] }
+owc-address = { path = "../address" }
 owc-browser = { path = "../browser" }
 owc-control = { path = "../control" }
 owc-crawl = { path = "../crawl" }

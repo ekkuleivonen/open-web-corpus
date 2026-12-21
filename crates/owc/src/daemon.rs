@@ -6,10 +6,10 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, SystemTime};
 
 use owc_control::{
-    COMMAND_CRAWL, COMMAND_DOCTOR, COMMAND_INVITE, COMMAND_LOGS, COMMAND_SQL, COMMAND_STATUS,
-    COMMAND_STOP, ControlError, ControlListener, CrawlReport, ErrorCode, LogEntry, MAX_FRAME_BYTES,
-    MAX_LOG_ENTRIES, MAX_REQUEST_FRAME_BYTES, PROTOCOL_VERSION, QueryAnswer, RecentLogs, Request,
-    Response, Value, read_frame_with_limit, write_frame,
+    COMMAND_CRAWL, COMMAND_DOCTOR, COMMAND_INVITE, COMMAND_LOGS, COMMAND_QUERY, COMMAND_SQL,
+    COMMAND_STATUS, COMMAND_STOP, ControlError, ControlListener, CrawlReport, ErrorCode, LogEntry,
+    MAX_FRAME_BYTES, MAX_LOG_ENTRIES, MAX_REQUEST_FRAME_BYTES, PROTOCOL_VERSION, QueryAnswer,
+    RecentLogs, Request, Response, Value, read_frame_with_limit, write_frame,
 };
 use owc_crawl::{CrawlOutcome, CrawlRequest, CrawlStore, Ending, crawl_shared};
 use owc_fetcher::{AddressCheck, Fetcher, Lookup};
@@ -556,7 +556,7 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
         }
         checked = true;
     };
-    if matches!(request.command, COMMAND_SQL | COMMAND_CRAWL) {
+    if matches!(request.command, COMMAND_SQL | COMMAND_CRAWL | COMMAND_QUERY) {
         let _ = timeout(
             FIRST_BROWSER_CHECK,
             discovery.replication.first_browser_check(),
@@ -669,6 +669,18 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
         COMMAND_SQL => {
             let (mut reader, mut writer) = stream.split();
             let answering = send_answer(&mut writer, &discovery.replication, request.sql, &readers);
+            let _ = unless_hung_up(&mut reader, answering).await;
+        }
+        COMMAND_QUERY => {
+            let (mut reader, mut writer) = stream.split();
+            let answering = send_query(
+                &mut writer,
+                &discovery.replication,
+                request.query,
+                request.query_limit,
+                &readers,
+                write_timeout,
+            );
             let _ = unless_hung_up(&mut reader, answering).await;
         }
         COMMAND_STOP => {
@@ -799,6 +811,66 @@ fn value_of(value: owc_query::Value) -> Value {
         owc_query::Value::Boolean(truth) => Value::Boolean(truth),
         owc_query::Value::Text(text) => Value::Text(text),
     }
+}
+
+async fn send_query(
+    writer: &mut (impl AsyncWrite + Unpin),
+    peer: &crate::replication::Replication,
+    input: Option<String>,
+    limit: Option<u32>,
+    readers: &Arc<Readers>,
+    write_timeout: Duration,
+) {
+    let response = match run_query(peer, input, limit, readers).await {
+        Ok(reply) => Response::query(reply),
+        Err(refusal) => Response::error(ErrorCode::InvalidRequest, refusal),
+    };
+    let _ = write_bounded(writer, &response, write_timeout).await;
+}
+
+async fn run_query(
+    peer: &crate::replication::Replication,
+    input: Option<String>,
+    limit: Option<u32>,
+    readers: &Arc<Readers>,
+) -> Result<owc_control::QueryReply, String> {
+    let input = input.ok_or_else(|| "missing query".to_owned())?;
+    let compiled = crate::query::compile_omnibox(&input, limit)?;
+    let limits = QueryLimits::of_this_machine()?;
+    let deadline = tokio::time::Instant::now() + limits.time;
+    let mut running = peer.sql(&compiled.sql, readers, limits).await?;
+    loop {
+        let holders = matches!(running.status, owc_control::QueryStatus::Holders { .. });
+        let result = tokio::time::timeout_at(deadline, collect_query_rows(&mut running))
+            .await
+            .unwrap_or_else(|_| Err(limits.time_exceeded()));
+        match result {
+            Ok(rows) => {
+                running.finish(&Ok(()));
+                return crate::query::build_reply(&compiled, rows, running.status);
+            }
+            Err(error) => {
+                if holders {
+                    running = running
+                        .restart(peer, &compiled.sql, readers, limits, error)
+                        .await?;
+                    continue;
+                }
+                running.finish(&Err(Some(error.clone())));
+                return Err(error);
+            }
+        }
+    }
+}
+
+async fn collect_query_rows(
+    running: &mut crate::replication::Running,
+) -> Result<Vec<Vec<owc_query::Value>>, String> {
+    let mut rows = Vec::new();
+    while let Some(batch) = running.next_rows().await? {
+        rows.extend(batch);
+    }
+    Ok(rows)
 }
 
 async fn send_answer(

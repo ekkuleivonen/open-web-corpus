@@ -78,6 +78,32 @@ export type QueryResult = {
   elapsedMs: number;
 };
 
+export type OmniboxMode = "navigation" | "search";
+
+export type OmniboxHit = {
+  url: string;
+  site: string;
+  title: string | null;
+  format: string;
+  observedAt: string;
+  captures: number;
+  snippet: string | null;
+};
+
+export type OmniboxReply = {
+  mode: OmniboxMode;
+  targetUrl: string | null;
+  results: OmniboxHit[];
+  coverage: string;
+  indexingUncertain: boolean;
+  answered: number;
+  expected: number;
+  missing: string[];
+  capturesReady: number;
+  capturesArchived: number;
+  elapsedMs: number;
+};
+
 export type Scope = { generation: number; networkId: string };
 
 export type CrawlChoice = { pattern: string } & (
