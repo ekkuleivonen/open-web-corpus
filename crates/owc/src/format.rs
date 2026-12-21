@@ -1,7 +1,9 @@
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use owc_control::{CaptureEvent, CrawlArgs, CrawlReport, DoctorReport, QueryAnswer, Value};
+use owc_control::{
+    CaptureEvent, ClientError, CrawlArgs, CrawlReport, DoctorReport, QueryAnswer, Value,
+};
 use owc_crawl::work::CaptureReport;
 use owc_crawl::{CEILING, CrawlRequest, Pattern, split_scheme};
 use url::Url;
@@ -15,6 +17,19 @@ pub fn start_command_hint(data_flag: Option<&Path>) -> String {
     parts.push("peer".to_owned());
     parts.push("start".to_owned());
     parts.join(" ")
+}
+
+pub fn format_client_error(error: ClientError, data_flag: Option<&Path>) -> String {
+    match error {
+        ClientError::NotRunning(path) => {
+            let hint = start_command_hint(data_flag);
+            format!(
+                "peer is not running ({}); start it with `{hint}`",
+                path.display()
+            )
+        }
+        other => other.to_string(),
+    }
 }
 
 pub fn limit(given: Option<u64>) -> Result<u64, String> {

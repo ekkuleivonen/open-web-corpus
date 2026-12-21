@@ -59,6 +59,11 @@ fn version_error(version: u32) -> ClientError {
     ))
 }
 
+pub enum StartedCrawl {
+    Saved(String),
+    Finished(CrawlReport),
+}
+
 pub struct Client {
     stream: UnixStream,
 }
@@ -293,6 +298,37 @@ impl Client {
             .crawl
             .map(|_| ())
             .ok_or_else(|| ClientError::Protocol("missing saved crawl".into()))
+    }
+
+    pub async fn start_crawl(mut self, args: CrawlArgs) -> Result<StartedCrawl, ClientError> {
+        write_frame(&mut self.stream, &Request::crawl(args)).await?;
+        loop {
+            let response = Self::read_response(&mut self.stream).await?;
+            match response.kind {
+                crate::protocol::RESPONSE_CRAWL => {
+                    let message = response
+                        .crawl
+                        .ok_or_else(|| ClientError::Protocol("missing crawl".into()))?;
+                    return Ok(StartedCrawl::Saved(message));
+                }
+                RESPONSE_CAPTURE => {}
+                RESPONSE_CRAWL_DONE => {
+                    if let Some(error) = response.error {
+                        return Err(ClientError::Remote(error));
+                    }
+                    let report = response.crawl_done.ok_or_else(|| {
+                        ClientError::Protocol("missing report payload".to_owned())
+                    })?;
+                    return Ok(StartedCrawl::Finished(report));
+                }
+                RESPONSE_ERROR => return Err(remote_error(response)),
+                other => {
+                    return Err(ClientError::Protocol(format!(
+                        "unexpected response kind {other} for crawl"
+                    )));
+                }
+            }
+        }
     }
 
     pub async fn crawl(
