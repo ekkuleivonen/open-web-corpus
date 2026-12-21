@@ -14,7 +14,7 @@ pub(super) const CAPTURE: u8 = 0;
 const SAVED: &[u8] = b"Saved";
 const WRONG_SEGMENT: &[u8] = b"Segment";
 
-pub(super) enum Receipt<T = ()> {
+pub(super) enum Receipt<T = u8> {
     Saved(T),
     WrongSegment(u32),
 }
@@ -95,7 +95,7 @@ impl Replication {
     pub(super) async fn deliver_capture(
         &self,
         capture: &SignedCapture,
-    ) -> Result<(EndpointId, u32)> {
+    ) -> Result<(EndpointId, u32, u8)> {
         let site = capture.segment()?.site;
         let mut count = self.delivery_count(&site).await?;
         'route: for _ in 0..=8 {
@@ -103,7 +103,7 @@ impl Replication {
             let key = segment_key(&site, segment);
             for id in self.keep.archivers(&key) {
                 match timeout(HANDSHAKE * 5, self.send_capture(id, capture, count)).await {
-                    Ok(Ok(Receipt::Saved(()))) => return Ok((id, count)),
+                    Ok(Ok(Receipt::Saved(copies))) => return Ok((id, count, copies)),
                     Ok(Ok(Receipt::WrongSegment(actual)))
                         if is_valid_segment_count(actual) && actual > count =>
                     {
@@ -158,8 +158,9 @@ impl Replication {
         tx.write_all(body).await?;
         tx.finish()?;
         let reply = rx.read_to_end(WRONG_SEGMENT.len() + 4).await?;
-        if reply == SAVED {
-            return Ok(Receipt::Saved(()));
+        if let Some(&[copies]) = reply.strip_prefix(SAVED) {
+            ensure!(copies > 0);
+            return Ok(Receipt::Saved(copies));
         }
         let count = reply
             .strip_prefix(WRONG_SEGMENT)
@@ -209,7 +210,10 @@ impl Replication {
         .await??;
         ensure!(!self.fleets.removed(peer));
         match self.keep.archive(self, capture, count, permit).await? {
-            Receipt::Saved(()) => tx.write_all(SAVED).await?,
+            Receipt::Saved(copies) => {
+                tx.write_all(SAVED).await?;
+                tx.write_all(&[copies]).await?;
+            }
             Receipt::WrongSegment(actual) => {
                 tx.write_all(WRONG_SEGMENT).await?;
                 tx.write_all(&actual.to_le_bytes()).await?;

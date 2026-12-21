@@ -12,6 +12,8 @@ use tokio::time::timeout;
 
 const INDEX_ERROR: u8 = 1;
 const TRUNCATED: u8 = 2;
+const READY: u8 = 1;
+const ARCHIVED: u8 = 2;
 const ROW: usize = 33;
 const MAX_BYTES: usize = ROW * owc_crawl::CEILING as usize * 3 + 1;
 
@@ -67,12 +69,14 @@ impl Coverage {
                 capture.archived_here = false;
                 capture.ready_here = false;
             }
-            if archive && !capture.archived_here {
+            let archived = archive && row[32] & ARCHIVED != 0;
+            totals.separate |= archive && !archived;
+            if archived && !capture.archived_here {
                 totals.archived += 1;
                 capture.holders += 1;
                 capture.archived_here = true;
             }
-            if index && row[32] != 0 && !capture.ready_here {
+            if index && row[32] & READY != 0 && !capture.ready_here {
                 totals.indexed += 1;
                 capture.ready_here = true;
                 capture.ready = true;
@@ -140,7 +144,8 @@ impl Replication {
         let dir = self.dir.clone();
         let own = self.endpoint.id();
         let index = self.keep.indexers(&site).contains(&own);
-        ensure!(index || self.keep.archivers(&site).contains(&own));
+        let archive = self.keep.archivers(&site).contains(&own);
+        ensure!(index || archive);
         let segment = Segment::from_key(&site);
         blocking(move || {
             let guard = writer.readers().enter();
@@ -160,6 +165,7 @@ impl Replication {
                         }
                     }
                 };
+                let mut pending = HashMap::new();
                 snapshot.each_record(|row| {
                     if row.record.observed_at >= crawl.began
                         && end.is_none_or(|until| row.record.observed_at <= until)
@@ -174,10 +180,28 @@ impl Replication {
                             return Ok(());
                         }
                         data.extend_from_slice(&row.capture_id);
-                        data.push(u8::from(row.sequence <= ready));
+                        let mut flags = if row.sequence <= ready { READY } else { 0 };
+                        if archive {
+                            if row.archived {
+                                flags |= ARCHIVED;
+                            } else {
+                                pending.insert(row.capture_id, data.len());
+                            }
+                        }
+                        data.push(flags);
                     }
                     Ok(())
                 })?;
+                if !pending.is_empty() {
+                    writer.with_store(|s| {
+                        s.each_archived_id(&site, |id| {
+                            if let Some(at) = pending.remove(id) {
+                                data[at] |= ARCHIVED;
+                            }
+                            !pending.is_empty()
+                        })
+                    })?;
+                }
             }
             Ok(data)
         })
@@ -400,10 +424,11 @@ impl Replication {
         result.awaiting_indexing = behind as u64;
         result.ready_captures = result.captures - result.awaiting_indexing;
         result.archive_copies = copies as u64;
+        let warning = if copies == 1 { ", not durable yet" } else { "" };
         result.text = format!(
             "crawl {key}: {source}{}, {minimum}{} {unit}, {excess}, {behind} awaiting indexing in these files; \
              {dispatch_copies}; \
-             captures on {copies} of {asked} archivers; {coverage}; files read: {}",
+             captures on {copies} of {asked} archivers{warning}; {coverage}; files read: {}",
             result.state,
             captures.len(),
             files.join("; ")

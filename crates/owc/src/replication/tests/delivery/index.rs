@@ -387,7 +387,10 @@ async fn only_indexes_build_tables_and_keep_query_inputs_after_forwarding() -> R
         .await?;
     d.peer.service.route_dispatch(unfinished_crawl()).await?;
     let capture = prepare_capture(&d.store, TERMS, 11);
-    assert_eq!(d.peer.service.deliver_capture(&capture).await?, (a.id(), 1));
+    assert_eq!(
+        d.peer.service.deliver_capture(&capture).await?,
+        (a.id(), 1, 1)
+    );
     let file = a.store.with_store(|s| s.open_chunk(SITE)).unwrap();
     ends::wait_for(&i.store, |s| s.open_chunk(SITE) == Some(file)).await?;
     ready(&i.peer.service, 1).await?;
@@ -453,7 +456,10 @@ async fn the_next_archive_and_index_take_over_and_a_returning_index_catches_up()
             .store(true, Ordering::Relaxed);
     }
     let capture = prepare_capture(&d.store, TERMS, 1);
-    assert_eq!(d.peer.service.deliver_capture(&capture).await?, (b.id(), 1));
+    assert_eq!(
+        d.peer.service.deliver_capture(&capture).await?,
+        (b.id(), 1, 1)
+    );
     for node in [&i, k] {
         ready(&node.peer.service, 1).await?;
     }
@@ -479,7 +485,7 @@ async fn the_next_archive_and_index_take_over_and_a_returning_index_catches_up()
     drop((task, _rows, store));
     d.query(SITE, j.id(), 1).await?;
     let next = prepare_capture(&d.store, TERMS, 2);
-    assert_eq!(d.peer.service.deliver_capture(&next).await?, (b.id(), 1));
+    assert_eq!(d.peer.service.deliver_capture(&next).await?, (b.id(), 1, 1));
     b.seal()?;
     j.indexed(2).await?;
     let returning = Peer::open(
@@ -535,7 +541,10 @@ async fn a_retried_capture_on_overlapping_holders_is_indexed_once() -> Result<()
     let b = Node::new(b, &board)?;
     let capture = prepare_capture(&b.store, TERMS, 1);
     for _ in 0..2 {
-        assert_eq!(b.peer.service.deliver_capture(&capture).await?, (a.id(), 1));
+        assert_eq!(
+            b.peer.service.deliver_capture(&capture).await?,
+            (a.id(), 1, 1)
+        );
     }
     a.seal()?;
     for node in [&a, &b] {
@@ -613,7 +622,7 @@ async fn missing_overlap(rank: usize) -> Result<()> {
     let writer = &nodes[usize::from(rank == 0)];
     assert_eq!(
         d.peer.service.deliver_capture(&capture).await?,
-        (writer.id(), 1)
+        (writer.id(), 1, 1)
     );
     ready(&second.peer.service, 1).await?;
     writer.seal()?;
@@ -740,5 +749,98 @@ async fn an_index_offer_waits_for_the_receivers_board_to_catch_up() -> Result<()
         offer.await?;
         assert_eq!(store.with_store(|s| s.known_inputs(&site))?.len(), 1);
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn archive_handover_preserves_an_earlier_index_confirmation() -> Result<()> {
+    let network = Network::new(None).unwrap();
+    let (peers, board) = ranked_peers(&network, &MemoryLookup::new(), SITE).await?;
+    let i = &peers[3];
+    let (store, _rows) = writer(&i.service, None)?;
+    let page = prepare_capture(&store, TERMS, 1);
+    store.with_store(|s| s.archive_group(&[page]))?;
+    store.with_store(|s| s.seal())?;
+    ready(&i.service, 1).await?;
+    for peer in &peers {
+        peer.service.keep.refresh(board.clone());
+    }
+    let _next = peers[4].attach()?;
+    peers[4].service.follow(SITE, i.id(), false).await?;
+    for peer in &peers[..3] {
+        let _archive = peer.attach()?;
+        peer.service.follow(SITE, i.id(), false).await?;
+    }
+    ends::wait_for(&store, |s| s.transient(SITE)).await?;
+    i.service
+        .keep
+        .cleanup_index(&i.service, SITE.into())
+        .await?;
+    assert!(store.with_store(|s| s.sealed_chunks(SITE))?.is_empty());
+    assert_eq!(store.with_store(|s| s.known_inputs(SITE))?.len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_promoted_indexer_counts_only_the_archive_chunks_it_has() -> Result<()> {
+    let network = Network::new(None).unwrap();
+    let (peers, board) = ranked_peers(&network, &MemoryLookup::new(), SITE).await?;
+    let a = &peers[0];
+    let i = &peers[3];
+    for peer in [a, i] {
+        peer.service.keep.refresh(board.clone());
+    }
+    let source = a.attach()?;
+    let (store, _rows) = writer(&i.service, None)?;
+    for at in [11, 12, 1] {
+        let page = prepare_capture(&source, TERMS, at);
+        source.with_store(|s| s.archive_group(&[page]))?;
+        source.with_store(|s| s.seal_site(SITE))?;
+    }
+    i.service.follow(SITE, a.id(), false).await?;
+    ready(&i.service, 3).await?;
+    let first = store.with_store(|s| s.sealed_chunks(SITE))?[0];
+    assert!(store.with_store(|s| s.drop_inputs(SITE, |file| *file == first))? > 0);
+    for peer in [a, i] {
+        peer.service.keep.refresh(offers(&[a.id(), i.id()]));
+    }
+    store.with_store(|s| s.select_storage(SITE, true))?;
+    let primary = if a.service.keep.dispatchers(SITE)[0] == a.id() {
+        a
+    } else {
+        i
+    };
+    primary.service.route_dispatch(unfinished_crawl()).await?;
+    #[cfg(target_os = "linux")]
+    let watch = {
+        use rustix::fs::inotify;
+        let watch = inotify::init(inotify::CreateFlags::NONBLOCK)?;
+        for path in store.with_store(|s| s.sealed_files(SITE))? {
+            inotify::add_watch(&watch, path, inotify::WatchFlags::OPEN)?;
+        }
+        watch
+    };
+    let status = a.service.crawl_status("example.com/news").await?;
+    #[cfg(target_os = "linux")]
+    assert_eq!(
+        rustix::io::read(watch, &mut [0; 512]),
+        Err(rustix::io::Errno::WOULDBLOCK)
+    );
+    let promoted = status
+        .holders
+        .iter()
+        .find(|h| h.peer_id == i.id().to_string())
+        .unwrap();
+    assert_eq!((promoted.archived, promoted.ready), (1, 2));
+    assert_eq!((status.captures, status.archive_copies), (2, 1));
+    assert!(
+        status
+            .text
+            .contains("captures on 1 of 2 archivers, not durable yet")
+    );
+    i.service.follow(SITE, a.id(), false).await?;
+    let status = a.service.crawl_status("example.com/news").await?;
+    assert_eq!((status.captures, status.archive_copies), (2, 2));
+    assert!(status.text.contains("captures on 2 of 2 archivers;"));
     Ok(())
 }

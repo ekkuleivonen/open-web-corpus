@@ -329,16 +329,11 @@ impl Replication {
         for &file in &files {
             self.saved(site, conn.remote_id(), file).await?;
         }
-        if downstream(
-            &self.keep.indexers(site),
-            self.endpoint.id(),
-            conn.remote_id(),
-        ) {
-            self.keep.forwarded(site, count, conn.remote_id(), &files);
-        }
         tx.finish()?;
         let _ = timeout(HANDSHAKE, tx.stopped()).await;
-        Ok(())
+        self.keep
+            .confirm(self, site, conn.remote_id(), count, files)
+            .await
     }
 
     pub(super) async fn pull_replacement(
@@ -353,11 +348,7 @@ impl Replication {
         let sender = conn.remote_id();
         let ranks = self.keep.archivers(site);
         let indexing = !ranks.contains(&own);
-        ensure!(if indexing {
-            self.accept_index(site, sender)
-        } else {
-            ranks.contains(&sender)
-        });
+        ensure!(!indexing || self.accept_index(site, sender));
         let current = self.segment_count(root_site(site)).await?;
         ensure!(current >= count);
         let original = self.archive_writer()?.with_store(|s| {
@@ -387,18 +378,19 @@ impl Replication {
         let (original, destinations) = if indexing || original.is_empty() {
             (original, Vec::new())
         } else {
-            let _space = self.reserve(original.iter().map(|f| f.end).sum())?;
-            let scratch = self.split_scratch()?;
+            let bytes = original.iter().map(|f| f.end).sum::<u64>();
+            reservations.push(self.reserve(bytes.saturating_mul(2))?);
+            let scratch = temp.path().to_owned();
             let holder = self.archive_writer()?;
             let name = site.to_owned();
-            let (split, _scratch) = blocking(move || {
-                holder
-                    .with_store(|s| {
-                        s.prepare_moving(&name, count, current, original, scratch.path())
-                    })
-                    .map(|split| (split, scratch))
+            let (split, merged) = blocking(move || {
+                let split = holder.with_store(|s| {
+                    s.prepare_merge(&name, count, current, original, &mut incoming, &scratch)
+                })?;
+                Ok::<_, io::Error>((split, incoming))
             })
             .await??;
+            incoming = merged;
             let destinations = self.deliver_moving(site, current, &split).await?;
             (split.into_original(), destinations)
         };

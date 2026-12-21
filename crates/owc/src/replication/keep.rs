@@ -38,18 +38,11 @@ type Board = Vec<Offer<String>>;
 #[derive(Default)]
 pub(super) struct View {
     board: Board,
-    previous_archive: Board,
 }
 
 impl View {
     pub(super) fn dispatchers(&self, site: &str) -> Vec<EndpointId> {
         first_three(&ranking_for(&self.board, Job::Dispatch, site.as_bytes()))
-    }
-
-    pub(super) fn former_archivers(&self, site: &str, ranks: &[EndpointId]) -> Vec<EndpointId> {
-        let mut former = archive_ranks(&self.previous_archive, site);
-        former.retain(|peer| !ranks.contains(peer));
-        former
     }
 }
 
@@ -319,12 +312,7 @@ impl Keep {
                     segment.receipts.send_replace(BTreeMap::new());
                 }
             }
-            let before = std::mem::replace(&mut old.board, view);
-            if owc_ranking::weighted_peers(&before, Job::Archive)
-                != owc_ranking::weighted_peers(&old.board, Job::Archive)
-            {
-                old.previous_archive = before;
-            }
+            old.board = view;
             true
         }) {
             self.dispatch_changed.notify_one();
@@ -393,17 +381,8 @@ impl Keep {
             None => rest,
         };
         let Some(&id) = rest.first() else { return };
-        if only.is_some_and(|other| other != id) {
+        if only.is_some_and(|other| !rest.contains(&other)) {
             return;
-        }
-        if only.is_none()
-            && failed.is_none()
-            && let Some(&fallback) = rest.get(1)
-            && !self.connected_feed(id)
-            && self.connected_feed(fallback)
-            && self.receipts(site).borrow().contains_key(&fallback)
-        {
-            self.queue_site(fallback, site, live).await;
         }
         if !self.queue_site(id, site, live).await
             && self.offer_sealed(peer, id, site).await.is_err()
@@ -495,42 +474,18 @@ impl Keep {
         let site = segment_key(&capture.segment()?.site, segment);
         let own = peer.endpoint.id();
         ensure!(self.archivers(&site).contains(&own));
-        let mut receipts = self.receipts(&site);
-        let (file, end) = match self.enqueue(capture, site.clone(), count, permit).await? {
-            Receipt::Saved(position) => position,
-            Receipt::WrongSegment(actual) => return Ok(Receipt::WrongSegment(actual)),
-        };
-        let writer = peer.archive_writer()?;
-        let ranks = self.archivers(&site);
-        let rest = after(&ranks, own).context("archive ranking changed")?;
-        for &next in rest {
-            let wait = async {
-                loop {
-                    ensure!(self.archivers(&site) == ranks, "archive ranking changed");
-                    let rotated = {
-                        let saved = receipts.borrow_and_update();
-                        if rest
-                            .iter()
-                            .filter_map(|id| saved.get(id))
-                            .any(|f| f.id == file && f.end >= end)
-                        {
-                            return Ok::<_, anyhow::Error>(());
-                        }
-                        saved.values().any(|f| f.id != file)
-                    };
-                    if rotated && writer.with_store(|s| s.confirmed_through(file, end, rest))? {
-                        return Ok(());
-                    }
-                    receipts.changed().await?;
-                }
-            };
-            if let Ok(result) = timeout(HANDSHAKE * 2, wait).await {
-                return result.map(Receipt::Saved);
+        let receipts = self.receipts(&site);
+        match self.enqueue(capture, site, count, permit).await? {
+            Receipt::Saved((file, end)) => {
+                let copies = receipts
+                    .borrow()
+                    .values()
+                    .filter(|f| f.id == file && f.end >= end)
+                    .count();
+                Ok(Receipt::Saved(1 + copies as u8))
             }
-            self.announcements.announce(&site, true, Some(next));
+            Receipt::WrongSegment(actual) => Ok(Receipt::WrongSegment(actual)),
         }
-        ensure!(rest.is_empty(), "archive receipt missing");
-        Ok(Receipt::Saved(()))
     }
 
     async fn groups(&self, peer: &Replication) {
@@ -617,10 +572,8 @@ impl Keep {
     }
 
     async fn reconcile(&self, peer: &Replication, only: Option<EndpointId>) {
-        tokio::join!(
-            peer.reconcile_segments(only),
-            self.reconcile_files(peer, only)
-        );
+        peer.reconcile_segments(only).await;
+        self.reconcile_files(peer, only).await;
     }
 
     async fn reconcile_files(&self, peer: &Replication, only: Option<EndpointId>) {
@@ -635,26 +588,36 @@ impl Keep {
         stream::iter(sites)
             .for_each_concurrent(8, |segment| async move {
                 let site = segment.site;
-                let holders = self.archivers(&site);
-                if holders.is_empty() {
-                    return;
-                }
                 let Ok(writer) = peer.archive_writer() else {
                     return;
                 };
                 let name = site.clone();
-                let Ok((open, local, has_files)) = blocking(move || {
-                    writer.with_store(|s| {
-                        (s.open_chunk(&name), !s.following(&name), s.has_site(&name))
+                let view = self.view.subscribe();
+                let own = peer.endpoint.id();
+                let Ok(Ok(Some((holders, open, local)))) = blocking(move || {
+                    let board = view.borrow();
+                    let ranks = holders(&board, &name);
+                    writer.with_store(|s| -> io::Result<_> {
+                        if ranks.is_empty() || !s.has_site(&name) {
+                            return Ok(None);
+                        }
+                        if !ranks.contains(&own)
+                            && !s.transient(&name)
+                            && let Some(file) = s.open_chunk(&name)
+                        {
+                            if s.following(&name) {
+                                s.seal_followed(&name, file)?;
+                            } else {
+                                s.seal_site(&name)?;
+                            }
+                        }
+                        Ok(Some((ranks, s.open_chunk(&name), !s.following(&name))))
                     })
                 })
                 .await
                 else {
                     return;
                 };
-                if !has_files {
-                    return;
-                }
                 self.announcements.split.push(&site, false, None);
                 let index = self.index_reconcile(peer, &site, only, open.is_some());
                 let archive = async {
@@ -836,14 +799,19 @@ impl Keep {
         peer: &Replication,
         site: &str,
         holder: EndpointId,
+        count: u32,
         files: Vec<ArchiveChunk>,
     ) -> Result<()> {
         let holders = self.archivers(site);
-        if holders.is_empty()
-            || holders.contains(&peer.endpoint.id())
-            || !holders.contains(&holder)
-            || files.is_empty()
-        {
+        let own = peer.endpoint.id();
+        if holders.is_empty() || holders.contains(&own) || files.is_empty() {
+            return Ok(());
+        }
+        if downstream(&self.indexers(site), own, holder) {
+            self.forwarded(site, count, holder, &files);
+        }
+        let writer = peer.archive_writer()?;
+        if !holders.contains(&holder) || writer.with_store(|s| s.transient(site)) {
             return Ok(());
         }
         let hashes: BTreeSet<_> = files.iter().map(|f| chunk(*f).hash).collect();
@@ -859,12 +827,10 @@ impl Keep {
             }
             segment.confirmed.clear();
         }
-        let writer = peer.archive_writer()?;
         let site = site.to_owned();
         let used = peer.used.clone();
         let view = self.view.subscribe();
         let announcements = self.announcements.clone();
-        let own = peer.endpoint.id();
         blocking(move || {
             loop {
                 writer.readers().wait_until_free();
@@ -1175,15 +1141,8 @@ impl Replication {
         tx.write_all(&end).await?;
         tx.finish()?;
         let _ = timeout(HANDSHAKE, tx.stopped()).await;
-        if !holders.contains(&self.endpoint.id())
-            && keep.indexers(&site).contains(&self.endpoint.id())
-        {
-            self.keep.forwarded(&site, count, conn.remote_id(), &files);
-        }
-        if !self.archive_writer()?.with_store(|s| s.transient(&site)) {
-            keep.confirm(self, &site, conn.remote_id(), files).await?;
-        }
-        Ok(())
+        keep.confirm(self, &site, conn.remote_id(), count, files)
+            .await
     }
 
     pub(super) async fn follow(

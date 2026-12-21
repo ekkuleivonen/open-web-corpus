@@ -283,10 +283,11 @@ async fn a_displaced_singleton_waits_for_every_new_holder_before_deleting() -> R
 }
 
 #[tokio::test]
-async fn a_non_holder_cannot_hand_over_its_own_count_or_reuse_a_signature() -> Result<()> {
+async fn a_handover_cannot_replace_an_unrelated_count_or_reuse_a_signature() -> Result<()> {
     let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
     let [first, second, third, other] = ranked(&net, &lookup).await;
+    first.service.raise_segment_count(SITE, 4).await?;
     let record = signed(&other, 8);
     let mut duplicate = serde_json::to_value(&record)?;
     let witnesses = duplicate["witnesses"].as_array_mut().unwrap();
@@ -299,7 +300,24 @@ async fn a_non_holder_cannot_hand_over_its_own_count_or_reuse_a_signature() -> R
         &[first.id(), second.id()],
     );
     forged.count = 8;
-    for record in [record, serde_json::from_value(duplicate)?, forged] {
+    let witness = Peer::new(&net, &lookup).await;
+    first
+        .service
+        .fleets
+        .admit(witness.id(), witness.service.fleets.own)?;
+    let mut unrelated = record.clone();
+    unrelated.sign(
+        &witness.service.fleets,
+        SITE,
+        witness.service.endpoint.secret_key(),
+        &[other.id(), witness.id()],
+    );
+    for record in [
+        record,
+        serde_json::from_value(duplicate)?,
+        forged,
+        unrelated,
+    ] {
         assert!(
             first
                 .service
@@ -309,7 +327,7 @@ async fn a_non_holder_cannot_hand_over_its_own_count_or_reuse_a_signature() -> R
         );
     }
     for peer in [&first, &second, &third] {
-        assert_eq!(local(peer).await?, 1);
+        assert_eq!(local(peer).await?, 4);
     }
     Ok(())
 }
@@ -404,7 +422,8 @@ async fn surviving_holders_refresh_retired_witnesses_even_when_only_one_survives
 }
 
 #[tokio::test]
-async fn a_displaced_singleton_needs_every_refusal_after_board_churn() -> Result<()> {
+async fn a_displaced_archiver_keeps_the_only_signed_count_until_every_rank_has_it_after_board_changes()
+-> Result<()> {
     let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
     let [d, e, f, a] = ranked(&net, &lookup).await;
@@ -428,7 +447,7 @@ async fn a_displaced_singleton_needs_every_refusal_after_board_churn() -> Result
     let f = with_board(f, &board, &net, &lookup).await?;
     a.service.repair_segments(SITE, Some(f.id())).await;
     for peer in [&d, &e, &f] {
-        assert_eq!(local(peer).await?, 1);
+        assert_eq!(local(peer).await?, 8);
     }
     assert!(!file(&a).exists());
     assert_eq!(used(&a), before - bytes);

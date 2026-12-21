@@ -14,15 +14,6 @@ pub(super) enum Action {
     Handover(SegmentRecord),
 }
 
-#[derive(Debug)]
-pub(super) struct HandoverRefused;
-
-impl std::fmt::Display for HandoverRefused {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("segment count handover refused")
-    }
-}
-
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub(super) struct SegmentRecord {
     pub(super) count: u32,
@@ -193,7 +184,6 @@ impl Replication {
         let request = Request::Segments(key.to_owned(), action);
         let mut record = match self.ask(self.address(id).await, request).await? {
             Reply::Segments(record) => record,
-            Reply::Refused => bail!(HandoverRefused),
             _ => bail!("unexpected segment count reply"),
         };
         ensure!(!self.fleets.removed(id));
@@ -218,7 +208,7 @@ impl Replication {
         site: &str,
         ranks: &[EndpointId],
         mut record: SegmentRecord,
-        authorise: impl FnOnce(&keep::View, &Stored) -> Result<()> + Send + 'static,
+        authorise: impl FnOnce(&keep::View, &Stored, &SegmentRecord) -> Result<()> + Send + 'static,
     ) -> Result<SegmentRecord> {
         let view = self.keep.board_view();
         let lock = self.segment_writes.clone();
@@ -235,7 +225,7 @@ impl Replication {
             ensure!(keep::holders(&board, &site) == ranks);
             ensure!(!fleets.removed(fleets.own.peer));
             let current = stored(&dir, &fleets, &site);
-            authorise(&board, &current)?;
+            authorise(&board, &current, &record)?;
             if let Stored::Valid(old) = &current {
                 if old.count > record.count {
                     record = old.clone();
@@ -277,7 +267,7 @@ impl Replication {
         let rest = keep::after(&ranks, own).context("not a root archiver")?;
         let copy = matches!(action, Action::Copy(_));
         let handover = matches!(action, Action::Handover(_));
-        let (incoming, multiple) = match action {
+        let incoming = match action {
             Action::Read => {
                 return match self.load_segments(site).await? {
                     Stored::Missing => Ok(SegmentRecord::new(1)),
@@ -287,37 +277,32 @@ impl Replication {
             }
             Action::Raise(min) => {
                 ensure!(is_valid_segment_count(min));
-                (SegmentRecord::new(min), false)
+                SegmentRecord::new(min)
             }
             Action::Copy(mut record) | Action::Handover(mut record) => {
                 ensure!(segment == 0);
                 record.verify(&self.fleets, site)?;
-                let durable = record.witnesses.len() >= 2;
                 record.prune(&self.fleets);
                 if copy {
                     ensure!(keep::downstream(&ranks, sender, own) && record.signed_by(sender));
                 } else {
-                    ensure!(record.count > 1);
+                    ensure!(record.count > 1 && !record.witnesses.is_empty());
                 }
-                let multiple = durable && !record.witnesses.is_empty();
-                (record, multiple)
+                record
             }
         };
         let expected = ranks.clone();
         let key = key.to_owned();
-        let signed = incoming.signed_by(sender);
         let record = self
-            .save_segments(site, &ranks, incoming, move |board, current| {
+            .save_segments(site, &ranks, incoming, move |board, current, incoming| {
                 if handover {
-                    if !multiple {
-                        ensure!(
-                            signed
-                                && (expected.contains(&sender)
-                                    || board.former_archivers(&key, &expected).contains(&sender)),
-                            HandoverRefused
-                        );
-                        ensure!(!matches!(current, Stored::Corrupt));
-                    }
+                    ensure!(match current {
+                        Stored::Missing => true,
+                        Stored::Valid(old) =>
+                            old.count >= incoming.count
+                                || old.witnesses.iter().any(|w| incoming.signed_by(w.peer)),
+                        Stored::Corrupt => false,
+                    });
                 } else if !expected.contains(&sender) {
                     ensure!(
                         matches!(current, Stored::Valid(old) if segment < old.count)
@@ -328,22 +313,22 @@ impl Replication {
                 Ok(())
             })
             .await?;
+        if handover {
+            return Ok(record);
+        }
         for &next in rest {
             if let Ok(saved) = self
                 .ask_segments(next, site, Action::Copy(record.clone()))
                 .await
             {
                 let confirmed = self
-                    .save_segments(site, &ranks, saved, |_, _| Ok(()))
+                    .save_segments(site, &ranks, saved, |_, _, _| Ok(()))
                     .await?;
                 ensure!(confirmed.witnesses.len() >= 2);
                 return Ok(confirmed);
             }
         }
-        ensure!(
-            copy || handover,
-            "only one archiver saved the segment count"
-        );
+        ensure!(copy, "only one archiver saved the segment count");
         Ok(record)
     }
 
@@ -360,25 +345,17 @@ impl Replication {
         ranks: &[EndpointId],
         record: SegmentRecord,
     ) -> Result<()> {
-        let mut all_refused = true;
+        let mut confirmed = true;
         for &id in ranks {
-            match self
+            confirmed &= self
                 .ask_segments(id, site, Action::Handover(record.clone()))
                 .await
-            {
-                Ok(_) => {
-                    all_refused = false;
-                    break;
-                }
-                Err(error) if error.is::<HandoverRefused>() => (),
-                Err(_) => all_refused = false,
-            }
+                .is_ok();
         }
-        if !all_refused || record.witnesses.len() >= 2 {
-            for &id in ranks {
-                ensure!(self.ask_segments(id, site, Action::Read).await?.count >= record.count);
-            }
-        }
+        ensure!(
+            confirmed,
+            "not every root archiver confirmed the segment count"
+        );
         let lock = self.segment_writes.clone();
         let view = self.keep.board_view();
         let used = self.used.clone();
@@ -432,7 +409,7 @@ impl Replication {
                 }
                 let Some(record) = best else { return };
                 let Ok(saved) = self
-                    .save_segments(site, &ranks, record, |_, _| Ok(()))
+                    .save_segments(site, &ranks, record, |_, _, _| Ok(()))
                     .await
                 else {
                     return;
