@@ -137,12 +137,12 @@ test("only a reachability failure retries, preserving the original last seen tim
 test("editing memory leaves a rounded storage limit and an unchanged CPU cap alone", () => {
   const { editedLimits, changes } = loader({})("@/features/network/contribution");
   const MiB = 2 ** 20;
-  const recommended = { cpu_millicores: 375, memory_bytes: 750 * MiB + 600, disk_bytes: 4095 * MiB + 33 };
-  const saved = { cpu_millicores: 500, memory_bytes: null, disk_bytes: 4095 * MiB + 7 };
+  const recommended = { cpu_millicores: 375, memory_bytes: 750 * MiB + 600, disk_bytes: 40 * 2 ** 30 + 33 };
+  const saved = { cpu_millicores: 500, memory_bytes: null, disk_bytes: 40 * 2 ** 30 + 7 };
   const draft = new FormData();
   draft.set("cpu_millicores", "500");
   draft.set("memory_bytes", "256");
-  draft.set("disk_bytes", "4095");
+  draft.set("disk_bytes", "40");
   assert.deepEqual(changes(saved, editedLimits(draft, recommended, saved)), {
     cpu_millicores: "Keep",
     memory_bytes: { At: 256 * MiB },
