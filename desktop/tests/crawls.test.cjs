@@ -350,7 +350,7 @@ test("a slow lookup does not hide fleet rows; keyboard selection, remote logs, r
     },
     sql: async (sql) => { calls.push(sql); return { rows: [], coverage: "" }; },
   };
-  const session = { newCrawlSheet: { set: (next) => { repeat = next; } }, useOpenQuery: (origin, scope) => (sql) => { draft = { origin, scope, sql }; } };
+  const session = { openNewCrawl: (scope, initial) => { repeat = { scope, initial }; }, useOpenQuery: (origin, scope) => (sql) => { draft = { origin, scope, sql }; } };
   const queries = load("queries", { "@/lib/control": { control }, "@/features/peer/queries": {}, "./history": history, "./captures": captures });
   const captureDetails = load("capture-details", {
     "@/components/layout/screen": layout, "@/app/session": session, "./queries": queries, "./captures": captures, "./activity": {},
@@ -375,7 +375,7 @@ test("a slow lookup does not hide fleet rows; keyboard selection, remote logs, r
   await click("Open in SQL");
   assert.deepEqual(draft, { origin: "/crawls", scope: { generation: 3, networkId: "test" }, sql: capturesSql(crawl, filters) });
   await click("Crawl again");
-  assert.deepEqual(repeat, { pattern: fleetCrawl.pattern, from: fleetCrawl.from, limit: 10 });
+  assert.deepEqual(repeat, { scope: { generation: 3, networkId: "test" }, initial: { pattern: fleetCrawl.pattern, from: fleetCrawl.from, limit: 10 } });
   await click("Started here");
   const input = document.querySelector("form input");
   const type = (value) => act(async () => {

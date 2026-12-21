@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { Copy } from "lucide-react";
 import { useState } from "react";
-import { newCrawlSheet } from "@/app/session";
+import { openNewCrawl } from "@/app/session";
 import { InspectorSection, PropertyList } from "@/components/layout/screen";
 import { StateLabel, type Tone } from "@/components/state-dot";
 import { Timestamp } from "@/components/timestamp";
@@ -101,7 +101,7 @@ export function CrawlDetails({ crawl, scope, peer, now, stale }: Props) {
         {crawl.saved !== null && progress?.over_limit != null && <p className="text-xs">{progress.partial ? "At least " : ""}{formatNumber(progress.over_limit)} over limit</p>}
         {crawl.indexed !== null && progress && <p className="text-xs">{formatNumber(progress.awaiting_indexing)} awaiting indexing</p>}
         <div className="flex flex-wrap gap-2">
-          {pattern && <Button size="xs" variant="outline" onClick={() => newCrawlSheet.set({ pattern, limit, from })}>Crawl again</Button>}
+          {pattern && <Button size="xs" variant="outline" onClick={() => openNewCrawl(scope, { pattern, limit, from })}>Crawl again</Button>}
           {starter === peer.peerId && <Button size="xs" variant="outline" asChild><Link to="/logs">Starter logs</Link></Button>}
           {remote && <Button size="xs" variant="outline" aria-expanded={logs} onClick={() => showLogs(!logs)}>Starter logs</Button>}
         </div>

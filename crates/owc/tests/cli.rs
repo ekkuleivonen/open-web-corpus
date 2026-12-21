@@ -399,6 +399,23 @@ async fn cli_recovers_after_sigkill_and_exits_cleanly_on_sigterm() {
 }
 
 #[tokio::test]
+async fn a_bad_crawl_pattern_prints_the_reason_and_fixes_without_a_peer() {
+    let dir = short_dir();
+    let output = run_cli(&[
+        "--data",
+        dir.path().to_str().unwrap(),
+        "crawl",
+        "*books.toscrape.com/*",
+    ])
+    .await;
+    assert!(!output.status.success());
+    let message = String::from_utf8(output.stderr).unwrap();
+    assert!(message.contains(
+        "A * in the host must be followed by a dot.\n  books.toscrape.com/*\n  *.books.toscrape.com/*"
+    ));
+}
+
+#[tokio::test]
 async fn conflicting_flags_fail_in_clap() {
     let dir = short_dir();
     let data_arg = dir.path().to_str().unwrap();

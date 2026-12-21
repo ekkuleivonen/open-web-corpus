@@ -1,83 +1,132 @@
-import { type FormEvent, useState } from "react";
-import { useNavigate } from "@tanstack/react-router";
+import { useQuery } from "@tanstack/react-query";
+import { useState } from "react";
 import { Button } from "@/components/ui/button";
-import type { NewCrawl, Scope } from "@/lib/control";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { useRequestCrawl } from "./queries";
+import { control, type CrawlChoice, type NewCrawl } from "@/lib/control";
 
-export function CrawlForm({ initial, scope, onDone }: { initial: NewCrawl; scope: Scope; onDone: () => void }) {
-  const [pattern, setPattern] = useState(initial.pattern);
-  const [from, setFrom] = useState(initial.from ?? "");
+type Props = {
+  initial: NewCrawl;
+  submit: (crawl: NewCrawl) => void;
+  cancel: () => void;
+  pending: boolean;
+  error: unknown;
+};
+
+function Collect({ choices, pattern, choose }: { choices: CrawlChoice[]; pattern: string; choose: (pattern: string) => void }) {
+  return (
+    <fieldset className="min-w-0 space-y-1.5">
+      <legend className="text-xs font-medium">Collect</legend>
+      <div className="divide-y overflow-hidden rounded-[var(--control-radius)] border">
+        {choices.map((choice) => (
+          <label key={choice.pattern} className="flex items-start gap-2.5 px-3 py-2 text-[13px] has-checked:bg-accent">
+            <input type="radio" name="collect" className="mt-0.5 size-3.5 shrink-0 accent-foreground"
+              checked={pattern === choice.pattern} onChange={() => choose(choice.pattern)} />
+            <span className="wrap-anywhere">
+              {choice.kind === "page" ? "Only this page" : (
+                <>{choice.kind === "folder" ? "Pages under" : "All of"} <code>{choice.name}</code></>
+              )}
+              {choice.kind === "site" && <span className="mt-0.5 block text-[11px] text-muted-foreground">
+                Includes every subdomain, like www.{choice.name}
+              </span>}
+            </span>
+          </label>
+        ))}
+      </div>
+    </fieldset>
+  );
+}
+
+export function CrawlForm({ initial, submit, cancel, pending, error }: Props) {
+  const [start, setStart] = useState(initial.from ?? "");
+  const [choice, choose] = useState("");
+  const [edited, edit] = useState<string | null>(initial.pattern || null);
   const [limit, setLimit] = useState(initial.limit?.toString() ?? "");
-  const navigate = useNavigate();
-  const requestCrawl = useRequestCrawl(scope);
-
-  function submit(event: FormEvent) {
-    event.preventDefault();
-    requestCrawl.mutate({
-      scope,
-      request: { pattern: pattern.trim(), from: from.trim() || null, limit: limit ? Number(limit) : null },
-    });
-    onDone();
-    void navigate({ to: "/crawls" });
-  }
+  const from = start.trim();
+  const choices = useQuery({
+    queryKey: ["crawl-choices", from],
+    queryFn: () => control.crawlChoices(from),
+    enabled: !!from,
+    networkMode: "always",
+    gcTime: 0,
+  });
+  const editing = edited !== null;
+  const selected = choices.data?.find((c) => c.pattern === choice) ?? choices.data?.[0];
+  const pattern = edited?.trim() ?? selected?.pattern ?? "";
+  const check = useQuery({
+    queryKey: ["check-pattern", pattern],
+    queryFn: () => control.checkPattern(pattern),
+    enabled: !!pattern,
+    networkMode: "always",
+    gcTime: 0,
+  });
+  const problem = check.data;
+  const ready = !pending && !!pattern && check.isSuccess && !problem && (from ? choices.isSuccess : editing);
 
   return (
-    <form onSubmit={submit} className="space-y-4">
-      <div className="space-y-1.5">
-        <Label htmlFor="crawl-pattern" className="text-xs">
-          Address pattern
-        </Label>
-        <Input
-          id="crawl-pattern"
-          autoFocus
-          value={pattern}
-          onChange={(event) => setPattern(event.target.value)}
-          placeholder="*.example.org/*"
-          className="font-mono text-xs"
-          required
-        />
-        <p className="text-[11px] text-muted-foreground">
-          <code className="font-mono">*</code> matches anything. A pattern with no <code className="font-mono">*</code> is
-          a single page.
-        </p>
-      </div>
-      <div className="grid grid-cols-[1fr_7rem] gap-3">
+    <form onSubmit={(event) => {
+      event.preventDefault();
+      if (ready) submit({ pattern, from: from || null, limit: limit ? Number(limit) : null });
+    }}>
+      <fieldset className="min-w-0 space-y-4" disabled={pending}>
         <div className="space-y-1.5">
-          <Label htmlFor="crawl-from" className="text-xs">
-            Start from <span className="font-normal text-muted-foreground">(optional)</span>
+          <Label htmlFor="crawl-start" className="text-xs">
+            Start at {editing && <span className="font-normal text-muted-foreground">(optional)</span>}
           </Label>
-          <Input
-            id="crawl-from"
-            value={from}
-            onChange={(event) => setFrom(event.target.value)}
-            placeholder="en.wikipedia.org/wiki/Special:Categories"
-            className="font-mono text-xs"
-          />
+          <Input id="crawl-start" autoFocus={!editing} value={start} required={!editing} aria-invalid={choices.isError}
+            onChange={(event) => setStart(event.target.value)} placeholder="books.toscrape.com" className="font-mono text-xs" />
+          {choices.isError && <p role="alert" className="text-xs text-destructive-foreground">{String(choices.error)}</p>}
         </div>
+        {!editing && choices.data && <Collect choices={choices.data} pattern={pattern} choose={choose} />}
         <div className="space-y-1.5">
-          <Label htmlFor="crawl-limit" className="text-xs">
-            Capture limit
-          </Label>
-          <Input
-            id="crawl-limit"
-            inputMode="numeric"
-            value={limit}
-            onChange={(event) => setLimit(event.target.value.replace(/[^0-9]/g, ""))}
-            placeholder="1000000"
-            className="font-mono text-xs tabular-nums"
-          />
+          <div className="grid grid-cols-[minmax(0,1fr)_7rem] items-end gap-3">
+            <div className="space-y-1.5">
+              <div className="flex h-4 items-center justify-between">
+                <Label htmlFor="crawl-pattern" className="text-xs">Pattern</Label>
+                {editing && <Button type="button" variant="link" size="xs" onClick={() => edit(null)}>Use choices</Button>}
+              </div>
+              {editing ? (
+                <Input id="crawl-pattern" autoFocus required value={edited} onChange={(event) => edit(event.target.value)}
+                  aria-invalid={!!problem} aria-describedby={problem ? "pattern-error" : undefined} className="font-mono text-xs" />
+              ) : (
+                <div className="flex h-8 items-center gap-2 rounded-[var(--control-radius)] border border-dashed bg-muted px-2">
+                  <output id="crawl-pattern" title={pattern} className="flex-1 truncate font-mono text-xs select-text">{pattern}</output>
+                  <Button type="button" variant="link" size="xs" onClick={() => edit(pattern)}>Edit</Button>
+                </div>
+              )}
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="crawl-limit" className="flex h-4 items-center text-xs">Capture limit</Label>
+              <Input id="crawl-limit" inputMode="numeric" value={limit} placeholder="1000000" className="font-mono text-xs tabular-nums"
+                onChange={(event) => setLimit(event.target.value.replace(/[^0-9]/g, "").slice(0, 7))} />
+            </div>
+          </div>
+          {editing && problem && <>
+            <p id="pattern-error" role="alert" className="text-xs text-destructive-foreground">
+              {problem.reason} {problem.fixes.length > 1 && "Did you mean one of these?"}
+            </p>
+            <div className="flex flex-wrap gap-1.5">
+              {problem.fixes.map((fix) => <Button key={fix} type="button" variant="outline" size="xs"
+                className="h-auto min-h-6 max-w-full font-mono whitespace-normal wrap-anywhere" onClick={() => edit(fix)}>{fix}</Button>)}
+            </div>
+            {problem.hint && <p className="text-[11px] text-muted-foreground wrap-anywhere">{problem.hint}</p>}
+          </>}
+          {check.isError && <p role="alert" className="text-xs text-destructive-foreground">{String(check.error)}</p>}
+          <p className="text-[11px] text-muted-foreground">Follows matching links from the starting address, up to the capture limit.</p>
         </div>
-      </div>
-      <div className="flex justify-end gap-2">
-        <Button type="button" variant="ghost" size="sm" onClick={onDone}>
-          Cancel
-        </Button>
-        <Button type="submit" size="sm" disabled={requestCrawl.isPending || pattern.trim() === ""}>
-          Request crawl
-        </Button>
-      </div>
+        <div className="space-y-2">
+          {!!error && <p id="crawl-refusal" role="alert"
+            className="rounded-[var(--control-radius)] border border-destructive/35 bg-destructive/8 px-2.5 py-2 text-xs text-destructive-foreground select-text wrap-anywhere">
+            {String(error)}
+          </p>}
+          <div className="flex justify-end gap-2">
+            <Button type="button" variant="ghost" size="sm" onClick={cancel}>Cancel</Button>
+            <Button type="submit" size="sm" disabled={!ready} aria-describedby={error ? "crawl-refusal" : undefined}>
+              {pending ? "Requesting…" : "Request crawl"}
+            </Button>
+          </div>
+        </div>
+      </fieldset>
     </form>
   );
 }

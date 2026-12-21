@@ -14,7 +14,7 @@ function screen(target, data, error, saved = []) {
     "@/features/peer/queries": { useStatus: () => ({ data, error }) },
     "@/features/explore/explore-screen": { ExploreScreen: () => null },
     "@/features/crawls/crawls-screen": { CrawlView: React.Fragment },
-    "@/features/crawls/new-crawl-dialog": { NewCrawlDialog: () => "crawl-dialog" },
+    "@/features/crawls/new-crawl-dialog": { NewCrawlDialog: () => null },
     "@tanstack/react-router": { Outlet: () => "workspace-screen" },
     "./menu-bar": { MenuBar: () => null },
     "./menu-commands": { MenuCommands: () => "workspace-shortcuts" },
@@ -32,20 +32,20 @@ const remote = { ssh: "vps", data: null };
 const verified = { peer: { peerId: "abc", activeCrawls: 0 }, generation: 1, network: "lab", ssh: "vps" };
 
 function blocked(text) {
-  assert.doesNotMatch(text, /workspace-screen|workspace-shortcuts|crawl-dialog/);
+  assert.doesNotMatch(text, /workspace-screen|workspace-shortcuts/);
   assert.match(text, /New connection/);
 }
 
 test("only a verified running peer opens the workspace and shortcuts", () => {
   const welcome = screen(null, verified);
-  assert.doesNotMatch(welcome, /workspace-screen|workspace-shortcuts|crawl-dialog|Start peer/);
+  assert.doesNotMatch(welcome, /workspace-screen|workspace-shortcuts|Start peer/);
   assert.match(welcome, /Welcome.*Network.*Finish.*Welcome to Open Web Corpus.*Join a network.*Start a new network.*Connect to an existing peer/);
   assert.match(screen(null, null, null, [{ target: remote }]), /Saved connections/);
   blocked(screen(remote));
   const changed = screen(remote, { confirm: { target: remote, peerId: "different-peer" } });
   blocked(changed);
   assert.match(changed, /different-peer.*Save and connect/);
-  assert.match(screen(remote, verified), /workspace-screen.*workspace-shortcuts.*crawl-dialog/);
+  assert.match(screen(remote, verified), /workspace-screen.*workspace-shortcuts/);
 });
 
 test("a failed poll closes the workspace and never offers a local start for SSH", () => {

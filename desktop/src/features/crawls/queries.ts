@@ -1,7 +1,6 @@
-import { queryOptions, skipToken, useMutation, useMutationState, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import { queryOptions, skipToken, useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { control, type NetworkStatus, type Scope, type Value } from "@/lib/control";
-import { peerKeys } from "@/features/peer/queries";
+import { control, type NewCrawl, type Scope, type Value } from "@/lib/control";
 import { type Crawl, summary, crawlKey } from "./history";
 import { activity, activitySql, type CaptureFilters, capturesSql } from "./captures";
 
@@ -25,13 +24,13 @@ function statusReader() {
 const listKey = (scope: Scope) => ["crawls", scope, "list"];
 const statusKey = (scope: Scope, key: string) => ["crawls", scope, "status", key];
 
-export function useHistory(scope: Scope, requesting: boolean) {
+export function useHistory(scope: Scope, active: boolean) {
   const [read] = useState(statusReader);
   const list = useQuery({
     queryKey: listKey(scope),
     queryFn: () => control.listCrawls(scope),
     networkMode: "always",
-    refetchInterval: requesting ? 2000 : 15000,
+    refetchInterval: active ? 2000 : 15000,
   });
   const fleetCrawls = list.data ?? [];
   const statuses = useQueries({
@@ -93,32 +92,12 @@ export function previewQuery(scope: Scope, crawl: Crawl, filters: CaptureFilters
   return captureQuery(scope, crawl, capturesSql(crawl, filters, true), (rows) => rows);
 }
 
-type Request = Parameters<typeof control.requestCrawl>[0];
-
-export function useRequests(scope: Scope) {
-  return useMutationState({
-    filters: { mutationKey: ["request-crawl", scope], status: "pending" },
-    select: (mutation) => mutation.state.variables as Request,
-  });
-}
-
 export function useRequestCrawl(scope: Scope) {
   const client = useQueryClient();
-  const refresh = () => void client.invalidateQueries({ queryKey: listKey(scope) });
   return useMutation({
-    mutationKey: ["request-crawl", scope],
     networkMode: "always",
     retry: false,
-    mutationFn: async (request: Request) => {
-      try {
-        const result = control.requestCrawl(request);
-        refresh();
-        await result;
-      } catch (error) {
-        const status = client.getQueryData<NetworkStatus>([...peerKeys.status, scope.generation]);
-        if (status?.peer?.networkId === scope.networkId) throw error;
-      }
-    },
-    onSettled: refresh,
+    mutationFn: (request: NewCrawl) => control.requestCrawl(scope, request),
+    onSuccess: () => void client.invalidateQueries({ queryKey: listKey(scope) }),
   });
 }

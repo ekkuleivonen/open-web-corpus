@@ -15,6 +15,7 @@ use tokio::{net::UnixStream, sync::watch, time::timeout};
 
 const CHANGED: &str = "The connection changed.";
 const UNKNOWN: &str = "The connection closed. The outcome of the change is unknown. Check the peer before trying again.";
+const STOPPED: &str = "The connected peer is stopped. Start it, then try again.";
 const MISMATCH: &str = "The peer id changed. Confirm the new connection before continuing.";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -248,11 +249,7 @@ impl Session {
     ) -> Result<T, String> {
         let (client, info, _) = self
             .until_closed(
-                async {
-                    self.inspect(true)
-                        .await?
-                        .ok_or_else(|| "The peer is stopped.".into())
-                },
+                async { self.inspect(true).await?.ok_or_else(|| STOPPED.into()) },
                 CHANGED,
             )
             .await?;

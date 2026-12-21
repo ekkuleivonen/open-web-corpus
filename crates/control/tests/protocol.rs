@@ -210,6 +210,31 @@ async fn malformed_empty_and_oversized_frames_are_refused() {
 }
 
 #[tokio::test]
+async fn requesting_one_crawl_returns_when_saved_without_waiting_for_a_report() {
+    let args = CrawlArgs {
+        name: None,
+        pattern: "books.toscrape.com/*".into(),
+        from: Some("https://books.toscrape.com/catalogue/page-2.html".into()),
+        limit: Some(100),
+    };
+    let (client, mut peer) = UnixStream::pair().unwrap();
+    let request = Client::from_stream(client).request_crawl(args.clone());
+    let saved = async {
+        let sent: Request = read_frame(&mut peer).await.unwrap().unwrap();
+        assert_eq!(sent, Request::crawl(args));
+        write_frame(&mut peer, &Response::crawl("saved".into()))
+            .await
+            .unwrap();
+    };
+    let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        tokio::join!(request, saved)
+    })
+    .await
+    .unwrap();
+    result.unwrap();
+}
+
+#[tokio::test]
 async fn client_treats_premature_eof_before_crawl_done_as_error() {
     let (client_stream, mut server_stream) = UnixStream::pair().unwrap();
     let server = tokio::spawn(async move {
