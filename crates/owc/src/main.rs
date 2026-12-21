@@ -3,7 +3,7 @@ mod replace;
 mod setup;
 
 use std::fs::{self, OpenOptions};
-use std::io::{IsTerminal, Write};
+use std::io::{self, IsTerminal, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use clap::{ArgGroup, Parser, Subcommand};
 use owc::daemon::serve;
+use owc::display::{Theme, short_id, write_stderr, write_stdout};
 use owc::format::{
     answer_table, crawl_file, crawl_summary, doctor_report, format_client_error, log_line,
     parse_crawl_request,
@@ -54,13 +55,19 @@ struct Owc {
 enum Command {
     #[command(about = "Show current peer reports on this network’s board")]
     Board {
-        #[arg(long)]
+        #[arg(long, help = "Print JSON instead")]
         json: bool,
+        #[arg(long, help = "Show full 64-character peer IDs and all peers")]
+        full: bool,
+        #[arg(long, help = "Show all peers without truncating for the terminal")]
+        all: bool,
     },
     /// Show this peer, its contribution and its direct neighbours.
     Status {
-        #[arg(long)]
+        #[arg(long, help = "Print JSON instead")]
         json: bool,
+        #[arg(long, help = "Show full 64-character IDs and every known peer")]
+        full: bool,
     },
     /// Show this peer's recent events, oldest first.
     Logs {
@@ -383,7 +390,13 @@ async fn run_peer_start(data: &Path, peers: Peers) -> Result<Option<String>, Str
         if let Ok(info) = probe_status(&peer_dir, remaining.min(PROBE_TIMEOUT)).await
             && info.pid == Some(child_pid)
         {
-            let started = format!("peer started (network {network}, peer {})", info.peer_id);
+            let theme = Theme::for_stdout();
+            let started = format!(
+                "{} Peer started ({} · peer {})",
+                theme.ok("✓"),
+                reads::network_heading(info.name.as_deref(), &network),
+                short_id(&info.peer_id)
+            );
             let others = info.fleet_ids.keys().any(|id| *id != info.peer_id);
             if peers == Peers::Unwatched {
                 return Ok(Some(started));
@@ -394,7 +407,7 @@ async fn run_peer_start(data: &Path, peers: Peers) -> Result<Option<String>, Str
                 )));
             }
             if info.neighbours.is_empty() {
-                eprintln!("Looking for other peers…");
+                write_stderr(&Theme::for_stderr().muted("Looking for other peers…"));
             }
             let neighbours = wait_for_neighbours(&peer_dir, info.neighbours.len()).await;
             return Ok(Some(if neighbours == 0 {
@@ -449,18 +462,44 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
             stdin,
             fleet_secret,
             start,
-        } => start.join(&data, stdin, fleet_secret).await,
-        Command::Status { json } => reads::status(&peer_dir, data_flag.as_deref(), json)
-            .await
-            .map(Some),
-        Command::Board { json } => {
+        } => {
+            start
+                .join(&data, data_flag.as_deref(), stdin, fleet_secret)
+                .await
+        }
+        Command::Status { json, full } => {
+            match reads::status(
+                &peer_dir,
+                data_flag.as_deref(),
+                json,
+                full,
+                &Theme::for_stdout(),
+                &Theme::for_stderr(),
+            )
+            .await?
+            {
+                reads::StatusOutput::Running(text) => Ok(Some(text)),
+                reads::StatusOutput::Offline(text) => {
+                    write_stderr(&text);
+                    return Ok(ExitCode::FAILURE);
+                }
+            }
+        }
+        Command::Board { json, full, all } => {
             let board = Client::connect(&peer_dir)
                 .await
                 .map_err(client_error)?
                 .reports()
                 .await
                 .map_err(client_error)?;
-            Ok(Some(reads::board(board, json)))
+            Ok(Some(reads::board(
+                board,
+                json,
+                full,
+                all,
+                io::stdout().is_terminal(),
+                &Theme::for_stdout(),
+            )))
         }
         Command::Logs { json, limit } => {
             let logs = Client::connect(&peer_dir)
@@ -685,7 +724,11 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
                 name,
                 protection,
                 start,
-            } => start.create(&data, name, protection).await,
+            } => {
+                start
+                    .create(&data, data_flag.as_deref(), name, protection)
+                    .await
+            }
             NetworkCommand::Invite => invite().await.map(Some),
         },
         Command::Browser {
@@ -703,7 +746,7 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
             .map_err(|error| format!("{error:#}")),
     }?;
     if let Some(output) = output {
-        println!("{output}");
+        write_stdout(&output);
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -730,7 +773,7 @@ async fn run() -> ExitCode {
     match run_command(cli).await {
         Ok(code) => code,
         Err(error) => {
-            eprintln!("owc: {error}");
+            write_stderr(&format!("owc: {error}"));
             ExitCode::FAILURE
         }
     }

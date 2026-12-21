@@ -11,8 +11,13 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+anstream = "1.0.1"
+anstyle = "1.0.15"
+comfy-table = { version = "8.0.1", default-features = false }
+inquire = "0.9"
 rustix = { version = "1", features = ["fs"] }
 rpassword = "7.5.5"
+textwrap = { version = "0.16", features = ["terminal_size"] }
 rusqlite = { version = "0.44.0", default-features = false, features = ["bundled", "fallible_uint"] }
 tempfile = "3.27.0"
 agent-client-protocol = { version = "5.9.0", features = ["process"] }

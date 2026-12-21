@@ -4,6 +4,7 @@ mod contribution;
 pub use contribution::Limits;
 pub mod daemon;
 mod discovery;
+pub mod display;
 mod doctor;
 pub mod format;
 pub mod mcp;

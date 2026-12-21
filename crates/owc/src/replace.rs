@@ -3,6 +3,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use owc::display::format_bytes;
 use owc::network::Membership;
 use owc_control::{Client, peer_dir};
 use serde_json::{Value, json};
@@ -134,7 +135,7 @@ impl Found {
                 "Its captures are {} standard WARC {} ({}) in {}. Copy them first if you want to keep them.",
                 self.files,
                 if self.files == 1 { "file" } else { "files" },
-                size(self.bytes),
+                format_bytes(self.bytes),
                 folder.display()
             ),
             None => "It holds no captures.".to_owned(),
@@ -155,21 +156,6 @@ impl Found {
             "archiveBytes": self.bytes,
             "archiveFolder": self.folder,
         })
-    }
-}
-
-fn size(bytes: u64) -> String {
-    const UNITS: [&str; 5] = ["bytes", "KiB", "MiB", "GiB", "TiB"];
-    let mut value = bytes as f64;
-    let mut unit = 0;
-    while value >= 1024.0 && unit + 1 < UNITS.len() {
-        value /= 1024.0;
-        unit += 1;
-    }
-    if unit == 0 {
-        format!("{bytes} bytes")
-    } else {
-        format!("{value:.1} {}", UNITS[unit])
     }
 }
 
@@ -255,7 +241,7 @@ mod tests {
         assert_eq!(found.existing, Existing::Older);
         assert_eq!((found.files, found.bytes), (2, 2058));
         assert_eq!(found.folder.as_deref(), Some(segments.as_path()));
-        assert!(found.describe().contains("2 standard WARC files (2.0 KiB)"));
+        assert!(found.describe().contains("2 standard WARC files (2 KiB)"));
 
         let runtime = tokio::runtime::Runtime::new().unwrap();
         fs::write(segments.join("1/z.warc.gz"), [0; 1]).unwrap();

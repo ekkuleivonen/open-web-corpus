@@ -77,7 +77,8 @@ class PeerBoard(WorldTest):
             self.agree([peer], expected)
             board = self.agree(group, expected, matched=i > 1)
             self.assertTrue(all(row["postedAtSeconds"] > 0 and row["softwareVersion"] and row["bytesStored"] >= 0 for row in board))
-            self.assertIn(identity, world.owc(peer, "board"))
+            self.assertIn(identity[:12], world.owc(peer, "board"))
+            self.assertIn(identity, world.owc(peer, "board", "--full"))
             expected[identity] += 123
             self.change(peer, expected[identity])
             self.agree(group, expected)
