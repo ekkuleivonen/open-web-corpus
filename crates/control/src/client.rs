@@ -8,9 +8,9 @@ use tokio::net::UnixStream;
 use crate::frame::{FrameError, read_frame, write_frame};
 use crate::protocol::{
     CaptureEvent, ControlError, CrawlArgs, CrawlReport, DoctorReport, PROTOCOL_VERSION,
-    QueryAnswer, RESPONSE_ANSWER, RESPONSE_ANSWER_DONE, RESPONSE_CAPTURE, RESPONSE_CRAWL_DONE,
-    RESPONSE_DOCTOR, RESPONSE_ERROR, RESPONSE_INVITATION, RESPONSE_LOGS, RESPONSE_STATUS,
-    RESPONSE_STOPPED, RecentLogs, Request, Response, StatusInfo,
+    QueryAnswer, QueryReply, RESPONSE_ANSWER, RESPONSE_ANSWER_DONE, RESPONSE_CAPTURE,
+    RESPONSE_CRAWL_DONE, RESPONSE_DOCTOR, RESPONSE_ERROR, RESPONSE_INVITATION, RESPONSE_LOGS,
+    RESPONSE_QUERY, RESPONSE_STATUS, RESPONSE_STOPPED, RecentLogs, Request, Response, StatusInfo,
 };
 use crate::transport::{connect, socket_path};
 
@@ -289,6 +289,24 @@ impl Client {
                     )));
                 }
             }
+        }
+    }
+
+    pub async fn query(
+        mut self,
+        input: String,
+        limit: Option<u32>,
+    ) -> Result<QueryReply, ClientError> {
+        write_frame(&mut self.stream, &Request::query(input, limit)).await?;
+        let response = Self::read_response(&mut self.stream).await?;
+        match response.kind {
+            RESPONSE_QUERY => response
+                .query
+                .ok_or_else(|| ClientError::Protocol("missing query reply".into())),
+            RESPONSE_ERROR => Err(remote_error(response)),
+            other => Err(ClientError::Protocol(format!(
+                "unexpected response kind {other} for query"
+            ))),
         }
     }
 
