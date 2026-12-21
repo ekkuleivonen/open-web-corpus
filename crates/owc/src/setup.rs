@@ -426,8 +426,8 @@ impl Start {
             }
             confirm(name, &recommended, &mut self.limits)?;
         }
-        if existing.is_some() {
-            replace::delete(data).await?;
+        if let Some(found) = &existing {
+            replace::delete(data, found).await?;
         }
         fs::create_dir_all(data).map_err(|e| e.to_string())?;
         let stage = tempfile::Builder::new()

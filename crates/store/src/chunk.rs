@@ -62,7 +62,7 @@ pub(crate) fn chunks_in(dir: &Path) -> io::Result<Vec<(ChunkName, PathBuf)>> {
         let file = file.to_string_lossy();
         if file.ends_with(".warc.gz") || file.ends_with(".arrows") || file.ends_with(".parquet") {
             return Err(corrupt(format!(
-                "unsupported archive {}; use `owc --data <fresh-folder> network create` to start a separate collection",
+                "unsupported archive {} from an older build; create or join a network to replace it",
                 entry.path().display()
             )));
         }

@@ -74,11 +74,15 @@ pub(crate) fn network_label(name: Option<&str>) -> &str {
     name.unwrap_or("Unnamed network")
 }
 
+fn network_heading(name: Option<&str>, id: &str) -> String {
+    format!("{} · {}", network_label(name), id.get(..12).unwrap_or(id))
+}
+
 fn describe(info: &StatusInfo) -> String {
     let mut lines = vec![
         format!(
             "{} · {} on the board",
-            network_label(info.name.as_deref()),
+            network_heading(info.name.as_deref(), &info.network_id),
             match info.board_peers {
                 1 => "1 peer".to_owned(),
                 n => format!("{n} peers"),
@@ -149,7 +153,7 @@ pub async fn status(folder: &Path, data: Option<&Path>, json: bool) -> Result<St
         };
         return Err(format!(
             "{}\nnetwork {network}\nfleet {}\npeer {peer}\nstatus {state}{hint}",
-            network_label(saved.network.name.as_deref()),
+            network_heading(saved.network.name.as_deref(), &network),
             saved.fleet_id
         ));
     }

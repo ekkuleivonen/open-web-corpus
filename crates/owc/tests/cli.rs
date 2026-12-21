@@ -593,7 +593,7 @@ async fn a_created_network_runs_under_the_peer_key_it_printed_and_is_made_only_o
     .await;
     assert!(created.status.success(), "{created:?}");
     let stopped = run_cli(&["--data", data_arg, "status"]).await;
-    assert!(String::from_utf8_lossy(&stopped.stderr).starts_with("owc: My collection\nnetwork "));
+    assert!(String::from_utf8_lossy(&stopped.stderr).starts_with("owc: My collection · "));
     let created_peer = line_value(&String::from_utf8(created.stdout).unwrap(), "peer ")
         .unwrap()
         .to_owned();
@@ -641,7 +641,7 @@ async fn a_created_network_runs_under_the_peer_key_it_printed_and_is_made_only_o
     assert!(replaced.status.success(), "{replaced:?}");
     assert!(peer.wait().await.unwrap().success());
     let stopped = run_cli(&["--data", data_arg, "status"]).await;
-    assert!(String::from_utf8_lossy(&stopped.stderr).starts_with("owc: Other collection\n"));
+    assert!(String::from_utf8_lossy(&stopped.stderr).starts_with("owc: Other collection · "));
     assert_ne!(
         line_value(&String::from_utf8(replaced.stdout).unwrap(), "peer "),
         Some(created_peer.as_str())

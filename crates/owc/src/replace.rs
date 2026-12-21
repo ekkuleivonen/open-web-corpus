@@ -1,4 +1,5 @@
-use std::fs;
+use std::fs::{self, File, TryLockError};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -17,7 +18,11 @@ const STOP_TIMEOUT: Duration = Duration::from_secs(60);
 pub enum Existing {
     Older,
     Unreadable,
-    Peer { network_id: String, name: String },
+    Peer {
+        network_id: String,
+        name: String,
+        peer: String,
+    },
 }
 
 #[derive(Debug, PartialEq)]
@@ -38,6 +43,7 @@ pub fn found(data: &Path) -> Result<Option<Found>, String> {
         match Membership::load(&peer) {
             Ok((saved, _)) => Existing::Peer {
                 network_id: saved.network.id(),
+                peer: saved.peer.to_string(),
                 name: network_label(saved.network.name.as_deref()).to_owned(),
             },
             Err(_) => Existing::Unreadable,
@@ -100,16 +106,18 @@ impl Found {
             Existing::Peer {
                 network_id: id,
                 name,
+                ..
             } if id == network_id => Some(name),
             _ => None,
         }
     }
 
     pub fn key(&self) -> String {
+        let archive = || format!("{} {} {:?}", self.files, self.bytes, self.folder);
         match &self.existing {
-            Existing::Older => "older".into(),
-            Existing::Unreadable => "unreadable".into(),
-            Existing::Peer { network_id, .. } => format!("peer {network_id}"),
+            Existing::Older => format!("older {}", archive()),
+            Existing::Unreadable => format!("unreadable {}", archive()),
+            Existing::Peer { peer, .. } => format!("peer {peer}"),
         }
     }
 
@@ -165,7 +173,7 @@ fn size(bytes: u64) -> String {
     }
 }
 
-pub async fn delete(data: &Path) -> Result<(), String> {
+pub async fn delete(data: &Path, reviewed: &Found) -> Result<(), String> {
     let peer = peer_dir(data);
     match probe_status(&peer, PROBE_TIMEOUT).await {
         Err(ProbeError::NotRunning) => {}
@@ -176,16 +184,6 @@ pub async fn delete(data: &Path) -> Result<(), String> {
                 .stop()
                 .await
                 .map_err(|e| format!("could not stop the peer: {e}"))?;
-            let deadline = Instant::now() + STOP_TIMEOUT;
-            while !matches!(
-                probe_status(&peer, PROBE_TIMEOUT).await,
-                Err(ProbeError::NotRunning)
-            ) {
-                if Instant::now() >= deadline {
-                    return Err("the peer did not stop in time; nothing was deleted".into());
-                }
-                sleep(Duration::from_millis(100)).await;
-            }
         }
         Err(_) => {
             return Err(
@@ -193,6 +191,12 @@ pub async fn delete(data: &Path) -> Result<(), String> {
                     .into(),
             );
         }
+    }
+    let _lock = stopped(&peer).await?;
+    if found(data)?.map(|now| now.key()) != Some(reviewed.key()) {
+        return Err(
+            "the data folder changed since the review; nothing was deleted. Review again".into(),
+        );
     }
     let trash = tempfile::Builder::new()
         .prefix(".owc-deleting")
@@ -208,6 +212,28 @@ pub async fn delete(data: &Path) -> Result<(), String> {
     trash
         .close()
         .map_err(|e| format!("could not delete the old data: {e}"))
+}
+
+async fn stopped(peer: &Path) -> Result<Option<File>, String> {
+    let path = peer.join("lock");
+    let lock = match File::open(&path) {
+        Ok(lock) => lock,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    let deadline = Instant::now() + STOP_TIMEOUT;
+    loop {
+        match lock.try_lock() {
+            Ok(()) => return Ok(Some(lock)),
+            Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
+                sleep(Duration::from_millis(100)).await;
+            }
+            Err(TryLockError::WouldBlock) => {
+                return Err("the peer is still using its data; nothing was deleted".into());
+            }
+            Err(TryLockError::Error(e)) => return Err(format!("{}: {e}", path.display())),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -231,15 +257,30 @@ mod tests {
         assert_eq!(found.folder.as_deref(), Some(segments.as_path()));
         assert!(found.describe().contains("2 standard WARC files (2.0 KiB)"));
 
-        tokio::runtime::Runtime::new()
-            .unwrap()
-            .block_on(delete(data.path()))
-            .unwrap();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        fs::write(segments.join("1/z.warc.gz"), [0; 1]).unwrap();
+        let changed = runtime.block_on(delete(data.path(), &found)).unwrap_err();
+        assert!(changed.contains("changed since the review"), "{changed}");
+        fs::remove_file(segments.join("1/z.warc.gz")).unwrap();
+        runtime.block_on(delete(data.path(), &found)).unwrap();
         let left: Vec<_> = fs::read_dir(data.path())
             .unwrap()
             .map(|e| e.unwrap().file_name())
             .collect();
         assert_eq!(left, ["notes.txt"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_locked_store_is_not_deleted() {
+        let data = tempfile::tempdir_in("/tmp").unwrap();
+        let peer = peer_dir(data.path());
+        fs::create_dir_all(&peer).unwrap();
+        let held = File::create(peer.join("lock")).unwrap();
+        held.lock().unwrap();
+        let found = found(data.path()).unwrap().unwrap();
+        let refused = delete(data.path(), &found).await.unwrap_err();
+        assert!(refused.contains("still using"), "{refused}");
+        assert!(peer.join("lock").exists());
     }
 
     #[test]
