@@ -147,11 +147,17 @@ impl Store {
         replacement: Option<(u32, HashSet<[u8; 32]>)>,
     ) -> io::Result<Split> {
         let (root, p) = split_segment_number(site, count)?;
-        if self.transient(site) || self.historical_metadata(site)? || self.broken {
+        if (replacement.is_none() && self.transient(site))
+            || self.historical_metadata(site)?
+            || self.broken
+        {
             return Err(corrupt("cannot split incomplete archives".into()));
         }
 
-        let mut seen = HashSet::new();
+        let (replacement, mut seen) = match replacement {
+            Some((count, received)) => (Some(count), received),
+            None => (None, HashSet::new()),
+        };
         let mut moving = BTreeMap::<_, Vec<_>>::new();
         let mut staying = Vec::new();
         for file in &original {
@@ -174,16 +180,12 @@ impl Store {
                 {
                     return Err(corrupt("wrong split source".into()));
                 }
-                let target = if let Some((n, received)) = &replacement
-                    && segment_of_address(&row.record.url, *n) == p
-                {
-                    if received.contains(&row.capture_id) {
-                        return Ok(true);
-                    }
-                    p
-                } else {
-                    segment_of_address(&row.record.url, count)
-                };
+                let target =
+                    if replacement.is_some_and(|n| segment_of_address(&row.record.url, n) == p) {
+                        p
+                    } else {
+                        segment_of_address(&row.record.url, count)
+                    };
                 signed.meta.segment = Segment::from_key(&segment_key(root, target)).to_string();
                 signed.meta.sequence = row.sequence;
                 signed.meta.write(

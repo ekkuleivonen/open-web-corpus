@@ -6,7 +6,7 @@ use anyhow::{Context, Result, ensure};
 use iroh::{EndpointId, endpoint::SendStream};
 use owc_control::{CrawlState, CrawlStatus, HolderJob, HolderReadiness};
 use owc_crawl::Pattern;
-use owc_store::{Bodies, ReadView, SavedCrawl, Segment, Stored};
+use owc_store::{ReadView, SavedCrawl, Segment};
 use std::collections::HashMap;
 use tokio::time::timeout;
 
@@ -193,21 +193,14 @@ impl Replication {
                     Ok(())
                 })?;
                 if !pending.is_empty() {
-                    let (open, sealed) = writer.with_store(|s| {
-                        Ok::<_, std::io::Error>((s.open_bytes(&site)?, s.sealed_files(&site)?))
+                    writer.with_store(|s| {
+                        s.each_archived_id(&site, |id| {
+                            if let Some(at) = pending.remove(id) {
+                                data[at] |= ARCHIVED;
+                            }
+                            !pending.is_empty()
+                        })
                     })?;
-                    let mut check = |row: Stored, _| {
-                        if let Some(at) = pending.remove(&row.capture_id) {
-                            data[at] |= ARCHIVED;
-                        }
-                        Ok(!pending.is_empty())
-                    };
-                    if let Some((chunk, file)) = open {
-                        owc_store::scan_warc_file(file, 0..chunk.end, Bodies::None, &mut check)?;
-                    }
-                    for file in sealed {
-                        owc_store::scan_warc(&file, 0, Bodies::None, &mut check)?;
-                    }
                 }
             }
             Ok(data)

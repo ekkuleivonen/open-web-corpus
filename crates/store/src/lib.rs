@@ -22,8 +22,7 @@ mod writer;
 pub use writer::ArchivePolicy;
 
 pub use archive::{
-    Bodies, EndNote, MAX_CAPTURE, Records, SavedCrawl, read_warc, scan_warc, scan_warc_file,
-    signed_capture,
+    Bodies, EndNote, MAX_CAPTURE, Records, SavedCrawl, read_warc, scan_warc, signed_capture,
 };
 pub use chunk::{IndexChunk, hex};
 pub use documents::{DocumentBatches, read_document_batches};
