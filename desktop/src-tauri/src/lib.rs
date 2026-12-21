@@ -444,12 +444,12 @@ const NEW_CRAWL: &str = "new-crawl";
 const REFRESH: &str = "refresh";
 
 const GO_ITEMS: [(&str, &str, &str); 6] = [
+    ("go-browse", "Browse", "CmdOrCtrl+1"),
+    ("go-sql", "SQL", "CmdOrCtrl+2"),
+    ("go-crawls", "Crawls", "CmdOrCtrl+3"),
+    ("go-peer", "My fleet", "CmdOrCtrl+4"),
+    ("go-logs", "Logs", "CmdOrCtrl+5"),
     ("go-network", "Network", "CmdOrCtrl+6"),
-    ("go-explore", "Explore", "CmdOrCtrl+5"),
-    ("go-query", "Query", "CmdOrCtrl+1"),
-    ("go-crawls", "Crawls", "CmdOrCtrl+2"),
-    ("go-peer", "My fleet", "CmdOrCtrl+3"),
-    ("go-logs", "Logs", "CmdOrCtrl+4"),
 ];
 
 fn is_app_command(id: &str) -> bool {
