@@ -9,6 +9,7 @@ import { CaptureMenu } from "./capture-menu";
 import { ContentView } from "./content-view";
 import type { CoverageSummary } from "./history";
 import { LinksView } from "./links-view";
+import { RowsView } from "./rows-view";
 import { type TimelineCapture, defaultCapture } from "./sql";
 import { TimelineRail, useTimeline } from "./timeline";
 
@@ -274,7 +275,12 @@ export function PageView({
               refreshTick={refreshTick}
             />
           ) : (
-            <p className="text-xs text-muted-foreground">Structured rows for this page will appear here.</p>
+            <RowsView
+              scope={scope}
+              hit={hit}
+              capture={selectedCapture}
+              refreshTick={refreshTick}
+            />
           )}
         </div>
       </section>

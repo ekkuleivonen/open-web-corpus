@@ -5,7 +5,7 @@ import { createStore } from "@/lib/store";
 
 export const newCrawlSheet = createStore<{ scope: Scope; initial: NewCrawl } | null>(null);
 
-type QueryOrigin = "/crawls" | "/browse" | "/explore";
+type QueryOrigin = "/crawls" | "/browse";
 export const queryDraft = createStore<{ sql: string; from?: QueryOrigin; scope?: Scope } | null>(null);
 
 export type ActionError = { message: string; at: number };

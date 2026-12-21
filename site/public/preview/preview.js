@@ -2,7 +2,7 @@
   const root = document.getElementById("try-owc");
   const $ = (s) => root.querySelector(s),
     all = (s) => Array.from(root.querySelectorAll(s));
-  const { icons, siteLayout, countries: paths } = owcPreview;
+  const { icons, linksLayout, countries: paths } = owcPreview;
   const items = {
     explore: ["Browse", icons.Compass, explore],
     query: ["SQL", icons.SquareTerminal, query, "Read-only SQL over indexed data on this network"],
@@ -172,7 +172,7 @@
           </form>
           <div class="note">Site · ${coverage}</div>
           <div class="hint" aria-live="polite"></div>
-          <div class="site-graph" role="group" aria-label="Sites linked from ${centre()}"></div>
+          <div class="links-graph" role="group" aria-label="Sites linked from ${centre()}"></div>
         </div>`;
       $(".sites form").onsubmit = (e) => {
         e.preventDefault();
@@ -199,7 +199,7 @@
         const buttons = choices.map((name) =>
           button("search:" + sites.indexOf(name), icons.Globe + name + right, "item"),
         );
-        $(".site-graph, .suggestions").outerHTML = `<div class="scroll suggestions">${buttons.join("")}</div>`;
+        $(".links-graph, .suggestions").outerHTML = `<div class="scroll suggestions">${buttons.join("")}</div>`;
       };
       graph();
       return;
@@ -325,7 +325,7 @@
   }
 
   function graph() {
-    const el = $(".site-graph"),
+    const el = $(".links-graph"),
       hint = $(".hint");
     const ids = [centreIndex, ...linkedSites.map((r, i) => i).filter((i) => i !== centreIndex)];
     const sources = ids
@@ -368,9 +368,9 @@
       <defs>${marker("plain", "var(--edge)")}${marker("hot", "var(--blue)")}</defs>
       ${edges.join("")}
     </svg>${nodes}`;
-    const buttons = all(".site-graph button"),
-      lines = all(".site-graph line"),
-      labels = all(".site-graph text");
+    const buttons = all(".links-graph button"),
+      lines = all(".links-graph line"),
+      labels = all(".links-graph text");
     let layout,
       held = -1,
       drag = null,
@@ -386,7 +386,7 @@
       if (!instant && t - last < (layout.moving() ? 15 : 58)) return;
       last = t;
       const points = layout.tick(t, reduced.matches);
-      points.forEach(({ x, y, ux, uy, labelWidth, sources: pos }, i) => {
+      points.forEach(({ x, y, ux, uy, labelWidth, countPosition: pos }, i) => {
         const b = buttons[i];
         b.style.transform = `translate3d(${x}px,${y}px,0)`;
         if (!i) return;
@@ -405,7 +405,12 @@
     }
     function resize() {
       if (!el.clientWidth || !el.clientHeight || done) return;
-      layout = siteLayout(sources, el.clientWidth, el.clientHeight, false);
+      layout = linksLayout(
+        sources.map((count, index) => ({ direction: index % 2 ? "incoming" : "outgoing", count })),
+        el.clientWidth,
+        el.clientHeight,
+        false,
+      );
       layout.tick(0, true);
       layout.pin(held);
       layout.points.forEach((p, i) => {
@@ -548,7 +553,7 @@
       v.startsWith("'") ? `<em>${v}</em>` : /^\d/.test(v) ? `<i>${v}</i>` : `<b>${v}</b>`,
     );
     $("#actions").innerHTML =
-      (draft ? button("return", icons.ArrowLeft + '<span class="wide">Back to </span>Explore') : "") +
+      (draft ? button("return", icons.ArrowLeft + '<span class="wide">Back to </span>Browse') : "") +
       button("run", icons.Play + "Run", "act primary");
     const menu = tables
       .map(
@@ -581,7 +586,7 @@
             <span>${ran ? q.rows.length + " sample rows" : "SQL draft · Select Run to see sample results"}</span>
             <span class="narrow-table">
               <select class="field" aria-label="Sample table" id="table-picker">
-                ${draft ? '<option value="-1">Explore draft</option>' : ""}${options.join("")}
+                ${draft ? '<option value="-1">Browse draft</option>' : ""}${options.join("")}
               </select>
             </span>
           </div>
@@ -889,7 +894,7 @@
       case "back":
         view(i);
         if (!i)
-          all(".site-graph button")
+          all(".links-graph button")
             .find((b) => b.getAttribute("aria-pressed") === "true")
             ?.focus({ preventScroll: true });
         break;

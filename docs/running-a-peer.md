@@ -24,6 +24,7 @@ Use `owc --help` and `owc <command> --help` to check your installed version. See
 | Start a stopped peer | `owc peer start` in the background or `owc peer run` in the foreground |
 | Check on it | `owc status`, or [`owc logs`](#read-the-logs) for recent events |
 | Ask for a crawl | `owc crawl 'example.com/*' --limit 10`. Choose a starting page with `--from` or supply patterns with `--file`. |
+| Browse or search saved pages | `owc query 'example.com/terms'` or `owc query 'site:example.com pricing'` |
 | Ask a question | `owc sql 'SELECT count(*) FROM captures'` or `owc sql --file question.sql` |
 | Ask in plain English with your AI harness | [`owc ai 'how many Wikipedia pages do we have?'`](#ask-with-an-ai-harness) |
 | Expose your peer as a stdio MCP server | [`owc mcp`](#ask-with-an-ai-harness) (add `--read-only` to disable `crawl`) |
@@ -84,7 +85,7 @@ owc crawl watch example.com/<id>
 
 `owc crawl list` shows crawls started or watched by your fleet, newest first. Use `watch` to add a `site/<id>` someone gave you, even if no holder can answer yet. Neither command visits the site. Add `--json` to `list` or `status` for structured results. Each entry includes the saved details and a live `status` (null if unavailable).
 
-In the desktop app, open **Crawls** (Ctrl+2 or Cmd+2) to see your fleet’s crawl list. Choose **New crawl** or paste a `site/<id>` into **Watch crawl**. Select a row for holder replies, indexed activity, HTTP outcomes and recent captures. **Starter logs** opens Logs for the connected starter or reads recent logs from another current fleet member. **Crawl again** fills in a new request.
+In the desktop app, open **Crawls** (Ctrl+3 or Cmd+3) to see your fleet’s crawl list. Choose **New crawl** or paste a `site/<id>` into **Watch crawl**. Select a row for holder replies, indexed activity, HTTP outcomes and recent captures. **Starter logs** opens Logs for the connected starter or reads recent logs from another current fleet member. **Crawl again** fills in a new request.
 
 **Progress unavailable** means the lookup failed. **Progress unknown** means the crawl or its archive counts couldn’t be confirmed. **Indexing unknown** means no indexer replied. The activity chart and **Open in SQL** match the pattern on the starting site from the start through the known end, inclusive. Without an end note there’s no upper bound. Overlapping requests can match the same captures. Check the SQL coverage as well as the saved counts.
 
@@ -348,20 +349,26 @@ Choose **Edit** to write a pattern yourself. The desktop checks it as you type, 
 
 Set **Capture limit** and choose **Request crawl**. **Requesting…** lasts until the connected peer reports that the dispatcher has saved the crawl. The [crawl list](#find-a-saved-crawl) then opens, even if collection is still in progress. If the peer has stopped, the dialog stays open and says so above **Request crawl**. Start the peer, then request the crawl again. A refused fetch is different: for a private network address, the crawl can be accepted but the fetcher records a `refused` capture without visiting the address.
 
-### Explore indexed pages
+### Browse saved pages
 
-**Explore** follows one branch of the indexed data. **Query** can compare many branches. Neither fetches a website. For example, suppose you’ve already collected pages from `north.test` and `citysound.test`:
+**Browse** (Ctrl+1 or Cmd+1) lets you read and follow saved pages directly, without writing SQL. **SQL** (Ctrl+2 or Cmd+2) runs custom queries across the corpus. Neither fetches a website unless you ask it to. You can run the same omnibox lookups from the terminal with `owc query`:
 
-1. **Sites.** Search for `north.test` or a host such as `www.north.test`. Both open the same site. For a partial name, choose a suggestion. Only sites with indexed pages appear. Open the site straight away or wait for its outgoing links. Up to 15 other sites with [pages](schema.md#pages) appear, ranked by how many different normalised URLs on `north.test` linked to each across indexed captures. Ties use site name. Multiple hosts, repeated links, captures of the same URL and copies don’t add votes. Each arrow shows the number of distinct source URLs. Larger circles mean more source URLs. Point to a site or use Tab to see the exact count when a large number is shortened. Drag to move a site, or click it or press Enter to open its pages. One site on its own is a valid result.
-2. **Pages.** Choose `citysound.test` to see **its** pages. Expand a host, then `products/`, then select the full URL ending in `/speaker`. The tree groups URL paths, not a publisher’s sitemap. Only a new search changes which site the graph starts from.
-3. **Captures.** Open a time to inspect that attempt. Times are local, newest first. Point at a time for the exact timestamp. History includes failures, flags and redirects, even from different crawls. **Changed** and **Unchanged** compare the kept document bytes with the next older entry in the list, when both fingerprints are available.
-4. **Elements.** Expand the DOM or JSON with the arrows, or select a cell by column number. CSV and TSV start at row zero, without assuming a header. Captured markup and links are text. Large sets of attributes are marked as omitted. Long text, JSON values and cells show a preview of up to 2,048 characters. If parsing failed, look for the reason above the elements.
+```sh
+owc query 'https://example.com/terms'
+owc query 'site:example.com "privacy notice" format:html'
+```
 
-For example, choose **Embedded JSON**, expand the top value and `product`, then select `"price": 129`. **Find matching paths in SQL** opens an editable draft for that path across captures on `citysound.test`, not just this product, price or date. Array positions can differ; the results include the actual indices. Selecting a tag matches elements with that name; selecting a cell matches its column. Opening a draft replaces the previous editor contents and cancels any running query. Review the draft, then choose **Run** for up to 100 rows. **Back to Explore** returns to your selection.
+In the desktop app, use the omnibox at the top of **Browse** (focus it with Ctrl+L or Cmd+L, and move through history with **Back** and **Forward**):
 
-Use Tab and Enter to choose items. Selecting an element with the keyboard moves focus to **Find matching … in SQL**. Click any strip on the left to return, or press Escape to go back one step. **Next** and **Previous** move through large branches, histories and documents 50 rows at a time. Tables keep the same columns in view as you move through rows. Use **Previous columns** and **Next columns** to move 12 columns at a time. Changing connections clears your selection.
+- **Search saved pages.** Type words, quoted phrases or filters such as `site:example.com`, `inurl:pricing` or `format:json`. Matching pages appear in a ranked list with title, address, format, capture count, latest observation time and a text snippet, along with coverage above the results.
+- **Open a URL directly.** Paste or enter a web address to open its page view straight away. If the URL has no captures in the network yet, Browse shows an uncaptured page view where **Fetch this page** requests a single-page crawl (`limit = 1`) through the normal ranked dispatcher.
+- **Timeline.** The left rail lists every capture of the current URL newest first, including failed, flagged and redirected attempts, with dots showing whether the kept document bytes changed compared with the previous capture. The newest unflagged capture is selected by default. Choose **Fetch now** to collect a fresh capture through the site’s dispatcher.
+- **Content.** Reads the selected capture offline: HTML and XML render in a sanitised reader where links navigate inside Browse (scripts, forms and external subresources are stripped), JSON renders as a collapsible tree, CSV and TSV render as a grid without assuming a header row, and unparsed formats show the kept text. Redirects, flagged captures and parse errors are called out clearly before showing any kept text.
+- **Links.** Shows a site link graph centred on the current page, with incoming sites on the left and outgoing sites on the right. Captured sites appear solid and uncaptured outgoing sites appear dashed. Select any site orb to inspect its links and anchor text and click a URL to open it in Browse.
+- **Rows.** Displays the indexed `dom`, `json` or `csv` rows for the selected capture in a paginated table (100 rows at a time). On HTML and XML pages that contain embedded JSON scripts, switch between `dom` and embedded `json` from the header bar. When parsing failed, Rows shows `documents.parse_error` and why no parser rows were built. Choose **Open in SQL** to open an editable SQL query for that table in **SQL**, then use **Back to Browse** to return.
+- **Page actions (`···`).** Open **Original source** to read or copy the kept document text from `documents`, or **Capture details** to inspect recorded metadata including HTTP status, media type, response time, byte length, SHA-256, flags, parse error, capture ID, fetcher peer and fleet.
 
-Each lookup has its own [coverage and limits](schema.md#coverage-and-remote-work). Branches share the coverage shown above them unless their own result says otherwise. Different coverage appears beside the affected branch. Check for indexing gaps before interpreting an empty result. Suggestions and checking whether destinations have pages can require metadata from across the network, even though the desktop receives only a few names. If that second lookup fails, you can still open the site you searched for. Use **Try again** or repeat the search to check again. **Refresh** updates only the current view in Explore. Return to Sites to refresh the graph.
+Every Browse lookup runs standard read-only OWC SQL through the peer’s normal ranking and surfaces its [coverage and limits](schema.md#coverage-and-remote-work). When indexing is still catching up or a holder did not answer, Browse shows a coverage warning rather than treating empty results as proof of absence. On an error, partial rows are discarded and **Try again** retries the lookup.
 
 ## How holders keep a site
 

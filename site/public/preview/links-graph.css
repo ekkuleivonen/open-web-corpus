@@ -1,11 +1,12 @@
-.site-graph {
+.links-graph {
     container-type: inline-size;
     --edge: color-mix(in srgb, var(--muted-foreground) 58%, var(--background));
+    --edge-uncaptured: color-mix(in srgb, var(--muted-foreground) 44%, var(--background));
     background: radial-gradient(circle at center, color-mix(in srgb, var(--info) 4%, transparent), transparent 65%),
         radial-gradient(color-mix(in srgb, var(--muted-foreground) 15%, transparent) 0.7px, transparent 1px) center / 19px 19px;
 }
 
-.site-graph button {
+.links-graph button {
     position: absolute;
     top: 0;
     left: 0;
@@ -19,16 +20,16 @@
 }
 
 @container (width < 540px) {
-    .site-graph button {
+    .links-graph button {
         font-size: 11px;
     }
 }
 
-.site-graph button:not([style]) {
+.links-graph button:not([style]) {
     opacity: 0;
 }
 
-.site-graph button svg {
+.links-graph button svg {
     border-radius: inherit;
     overflow: hidden;
     fill: none;
@@ -36,7 +37,7 @@
     pointer-events: none;
 }
 
-.site-graph .centre {
+.links-graph .centre {
     width: calc(2 * var(--radius));
     height: calc(2 * var(--radius));
     margin: calc(-1 * var(--radius));
@@ -45,7 +46,7 @@
     color: var(--primary-foreground);
 }
 
-.site-graph .centre svg {
+.links-graph .centre svg {
     position: absolute;
     inset: 2px;
     width: calc(100% - 4px);
@@ -55,21 +56,36 @@
     opacity: 0.76;
 }
 
-.site-graph .centre span {
-    max-width: calc(2 * var(--radius) - 10px);
-    font-weight: 570;
-    letter-spacing: -0.14px;
-    line-height: 18px;
+.links-graph .centre .centre-label {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    max-width: calc(2 * var(--radius) - 12px);
     z-index: 1;
 }
 
-.site-graph .linked {
+.links-graph .centre .centre-path {
+    max-width: 100%;
+    font-weight: 570;
+    letter-spacing: -0.14px;
+    line-height: 16px;
+}
+
+.links-graph .centre .centre-host {
+    max-width: 100%;
+    font-size: 10px;
+    font-weight: 450;
+    line-height: 13px;
+    opacity: 0.78;
+}
+
+.links-graph .linked {
     width: 44px;
     height: 44px;
     margin: -22px;
 }
 
-.site-graph .linked svg {
+.links-graph .linked svg {
     width: calc(2 * var(--radius));
     height: calc(2 * var(--radius));
     color: light-dark(#265ba8, #86b8f0);
@@ -78,7 +94,14 @@
     stroke-width: 1.06px;
 }
 
-.site-graph text {
+.links-graph .linked[data-captured="false"] svg {
+    color: var(--muted-foreground);
+    background: color-mix(in srgb, var(--muted-foreground) 4%, var(--background));
+    border: 1.5px dashed currentColor;
+    stroke-dasharray: 2.5 2;
+}
+
+.links-graph text {
     font-size: 11px;
     font-weight: 500;
     fill: var(--muted-foreground);
@@ -88,12 +111,12 @@
     stroke-width: 6px;
 }
 
-.site-graph g[data-active="true"] text {
+.links-graph g[data-active="true"] text {
     fill: var(--info-foreground);
     font-weight: 600;
 }
 
-.site-graph .linked span {
+.links-graph .linked span {
     position: absolute;
     max-width: var(--label-width);
     top: calc(50% + var(--radius));
@@ -104,46 +127,57 @@
     line-height: 18px;
 }
 
-.site-graph .above span {
+.links-graph .above span {
     top: auto;
     bottom: calc(50% + var(--radius));
     border-block-start: 0;
     border-block-end: 5px solid transparent;
 }
 
-.site-graph .centre:focus-visible {
+.links-graph .centre:focus-visible {
     outline-offset: 7px;
 }
 
-.site-graph .linked:focus-visible {
+.links-graph .linked:focus-visible {
     outline: none;
 }
 
-.site-graph .linked:focus-visible span {
+.links-graph .linked:focus-visible span {
     text-decoration: underline 2px;
     text-underline-offset: 2px;
 }
 
-.site-graph [aria-pressed="true"] span {
+.links-graph [aria-pressed="true"] span {
     font-weight: 700;
 }
 
-.site-graph button[data-active="true"] {
+.links-graph button[data-active="true"],
+.links-graph button[aria-pressed="true"] {
     z-index: 1;
 }
 
-.site-graph .linked[data-active="true"] {
+.links-graph .linked[data-active="true"],
+.links-graph .linked[aria-pressed="true"] {
     color: var(--info-foreground);
 }
 
-.site-graph .linked[data-active="true"] svg {
+.links-graph .linked[data-active="true"] svg,
+.links-graph .linked[aria-pressed="true"] svg {
     background: var(--info-foreground);
     border-color: var(--info-foreground);
     color: var(--primary-foreground);
 }
 
-.site-graph .linked[data-active="true"] svg,
-.site-graph .centre[data-active="true"] {
+.links-graph .linked[data-captured="false"][data-active="true"] svg,
+.links-graph .linked[data-captured="false"][aria-pressed="true"] svg {
+    background: color-mix(in srgb, var(--info-foreground) 12%, var(--background));
+    border-color: var(--info-foreground);
+    color: var(--info-foreground);
+}
+
+.links-graph .linked[data-active="true"] svg,
+.links-graph .linked[aria-pressed="true"] svg,
+.links-graph .centre[data-active="true"] {
     outline: 2px solid var(--info-foreground);
     outline-offset: 3px;
 }

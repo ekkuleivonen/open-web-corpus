@@ -4,6 +4,9 @@ import { quote } from "@/lib/sql";
 export const TIMELINE_PAGE_SIZE = 50;
 export const LINKS_LIMIT = 500;
 export const LINKS_ORB_LIMIT = 12;
+export const ROWS_PAGE_SIZE = 100;
+
+export type RowsTable = "dom" | "json" | "csv";
 
 export type LinkDirection = "incoming" | "outgoing";
 
@@ -273,4 +276,81 @@ export function groupLinks(
     overflowCount: Math.max(0, groups.length - displayed.length),
     totalLinks,
   };
+}
+
+export function rowsTableForFormat(format: string): RowsTable | null {
+  if (format === "html" || format === "xml") return "dom";
+  if (format === "json") return "json";
+  if (format === "csv" || format === "tsv") return "csv";
+  return null;
+}
+
+export function parseRowCount(rows: Value[][]): number | null {
+  if (rows.length === 0) return null;
+  return optionalNumber(rows[0][0]);
+}
+
+export function rowCountSql(site: string, captureId: string, table: RowsTable): string {
+  return `SELECT count(*) AS total
+FROM captures c
+JOIN ${table} e USING (capture_id)
+WHERE c.site = ${quote(site)} AND c.capture_id = ${quote(captureId)}`;
+}
+
+export function domRowsSql(site: string, captureId: string, offset = 0, limit = ROWS_PAGE_SIZE): string {
+  const safeOffset = Math.max(0, Math.trunc(offset));
+  const safeLimit = Math.max(1, Math.trunc(limit));
+  return `SELECT e.node_index, e.depth, e.kind, e.name, e.attributes, substr(e.text, 1, 500) AS text
+FROM captures c
+JOIN dom e USING (capture_id)
+WHERE c.site = ${quote(site)} AND c.capture_id = ${quote(captureId)}
+ORDER BY e.node_index
+LIMIT ${safeLimit + 1} OFFSET ${safeOffset}`;
+}
+
+export function jsonRowsSql(site: string, captureId: string, offset = 0, limit = ROWS_PAGE_SIZE): string {
+  const safeOffset = Math.max(0, Math.trunc(offset));
+  const safeLimit = Math.max(1, Math.trunc(limit));
+  return `SELECT e.value_index, e.parent_index, e.path, e.array_indices, e.kind, substr(e.raw, 1, 500) AS raw
+FROM captures c
+JOIN json e USING (capture_id)
+WHERE c.site = ${quote(site)} AND c.capture_id = ${quote(captureId)}
+ORDER BY e.value_index
+LIMIT ${safeLimit + 1} OFFSET ${safeOffset}`;
+}
+
+export function csvRowsSql(site: string, captureId: string, offset = 0, limit = ROWS_PAGE_SIZE): string {
+  const safeOffset = Math.max(0, Math.trunc(offset));
+  const safeLimit = Math.max(1, Math.trunc(limit));
+  return `SELECT e.row_index, e.cells, substr(e.raw, 1, 500) AS raw
+FROM captures c
+JOIN csv e USING (capture_id)
+WHERE c.site = ${quote(site)} AND c.capture_id = ${quote(captureId)}
+ORDER BY e.row_index
+LIMIT ${safeLimit + 1} OFFSET ${safeOffset}`;
+}
+
+export function rowsDraftSql(site: string, captureId: string, table: RowsTable): string {
+  if (table === "dom") {
+    return `SELECT e.node_index, e.depth, e.kind, e.name, e.attributes, e.text
+FROM captures c
+JOIN dom e USING (capture_id)
+WHERE c.site = ${quote(site)} AND c.capture_id = ${quote(captureId)}
+ORDER BY e.node_index
+LIMIT ${ROWS_PAGE_SIZE}`;
+  }
+  if (table === "json") {
+    return `SELECT e.value_index, e.parent_index, e.path, e.array_indices, e.kind, e.raw
+FROM captures c
+JOIN json e USING (capture_id)
+WHERE c.site = ${quote(site)} AND c.capture_id = ${quote(captureId)}
+ORDER BY e.value_index
+LIMIT ${ROWS_PAGE_SIZE}`;
+  }
+  return `SELECT e.row_index, e.cells, e.raw
+FROM captures c
+JOIN csv e USING (capture_id)
+WHERE c.site = ${quote(site)} AND c.capture_id = ${quote(captureId)}
+ORDER BY e.row_index
+LIMIT ${ROWS_PAGE_SIZE}`;
 }
