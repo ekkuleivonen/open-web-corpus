@@ -2,6 +2,7 @@
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
 @import "./features/browse/content.css";
+@import "./features/browse/links-graph.css";
 @import "./features/explore/site-graph.css";
 
 @custom-variant dark (@media (prefers-color-scheme: dark));

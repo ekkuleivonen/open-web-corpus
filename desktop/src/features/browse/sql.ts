@@ -2,6 +2,32 @@ import type { Value } from "@/lib/control";
 import { quote } from "@/lib/sql";
 
 export const TIMELINE_PAGE_SIZE = 50;
+export const LINKS_LIMIT = 500;
+export const LINKS_ORB_LIMIT = 12;
+
+export type LinkDirection = "incoming" | "outgoing";
+
+export type LinkEntry = {
+  url: string;
+  anchorText: string | null;
+  count: number;
+};
+
+export type SiteLinkGroup = {
+  id: string;
+  direction: LinkDirection;
+  site: string;
+  captured: boolean | null;
+  count: number;
+  links: LinkEntry[];
+};
+
+export type GroupedLinks = {
+  groups: SiteLinkGroup[];
+  displayed: SiteLinkGroup[];
+  overflowCount: number;
+  totalLinks: number;
+};
 
 export type TimelineChange = "changed" | "same" | "first" | "flagged";
 
@@ -148,5 +174,103 @@ export function parseDocumentContent(rows: Value[][]): DocumentContent | null {
   return {
     text: textRaw === null || textRaw === undefined ? "" : String(textRaw),
     parseError: optionalString(parseErrorRaw),
+  };
+}
+
+export function outgoingLinksSql(site: string, captureId: string, limit = LINKS_LIMIT): string {
+  const safeLimit = Math.max(1, Math.trunc(limit));
+  return `SELECT site_of(l.target_host) AS target_site, l.target_url, l.anchor_text
+FROM captures c
+JOIN links l USING (capture_id)
+WHERE c.site = ${quote(site)} AND c.capture_id = ${quote(captureId)}
+ORDER BY target_site, l.target_url, l.node_index
+LIMIT ${safeLimit + 1}`;
+}
+
+export function incomingLinksSql(url: string, limit = LINKS_LIMIT): string {
+  const safeLimit = Math.max(1, Math.trunc(limit));
+  return `SELECT p.site, p.url, l.anchor_text
+FROM pages p
+JOIN links l USING (capture_id)
+WHERE l.target_url = ${quote(url)}
+ORDER BY p.site, p.url, l.node_index
+LIMIT ${safeLimit + 1}`;
+}
+
+export function capturedSitesSql(): string {
+  return `SELECT DISTINCT site
+FROM hosts
+WHERE pages > 0`;
+}
+
+export function parseCapturedSites(rows: Value[][]): Set<string> {
+  const sites = new Set<string>();
+  for (const row of rows) {
+    const site = optionalString(row[0]);
+    if (site) sites.add(site);
+  }
+  return sites;
+}
+
+export function groupLinks(
+  rows: Value[][],
+  direction: LinkDirection,
+  capturedSites: ReadonlySet<string> | null,
+  orbLimit = LINKS_ORB_LIMIT,
+): GroupedLinks {
+  const safeOrbLimit = Math.max(1, Math.trunc(orbLimit));
+  const bySite = new Map<string, { count: number; entries: Map<string, LinkEntry> }>();
+  let totalLinks = 0;
+
+  for (const row of rows) {
+    const site = optionalString(row[0]);
+    const url = optionalString(row[1]);
+    if (!site || !url) continue;
+    const rawAnchor = optionalString(row[2]);
+    const anchorText = rawAnchor ? rawAnchor.trim() || null : null;
+    totalLinks += 1;
+
+    let bucket = bySite.get(site);
+    if (!bucket) {
+      bucket = { count: 0, entries: new Map() };
+      bySite.set(site, bucket);
+    }
+    bucket.count += 1;
+    const entryKey = `${url}\0${anchorText ?? ""}`;
+    const existing = bucket.entries.get(entryKey);
+    if (existing) {
+      existing.count += 1;
+    } else {
+      bucket.entries.set(entryKey, { url, anchorText, count: 1 });
+    }
+  }
+
+  const prefix = direction === "incoming" ? "in" : "out";
+  const groups: SiteLinkGroup[] = Array.from(bySite.entries())
+    .map(([site, bucket]) => ({
+      id: `${prefix}:${site}`,
+      direction,
+      site,
+      captured: direction === "incoming" ? true : capturedSites === null ? null : capturedSites.has(site),
+      count: bucket.count,
+      links: Array.from(bucket.entries.values()).sort((a, b) => {
+        if (a.url !== b.url) return a.url < b.url ? -1 : 1;
+        const anchorA = a.anchorText ?? "";
+        const anchorB = b.anchorText ?? "";
+        if (anchorA !== anchorB) return anchorA < anchorB ? -1 : 1;
+        return 0;
+      }),
+    }))
+    .sort((a, b) => {
+      if (b.count !== a.count) return b.count - a.count;
+      return a.site < b.site ? -1 : a.site > b.site ? 1 : 0;
+    });
+
+  const displayed = groups.slice(0, safeOrbLimit);
+  return {
+    groups,
+    displayed,
+    overflowCount: Math.max(0, groups.length - displayed.length),
+    totalLinks,
   };
 }

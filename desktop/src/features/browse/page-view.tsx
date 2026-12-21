@@ -8,6 +8,7 @@ import { count } from "@/lib/text";
 import { CaptureMenu } from "./capture-menu";
 import { ContentView } from "./content-view";
 import type { CoverageSummary } from "./history";
+import { LinksView } from "./links-view";
 import { type TimelineCapture, defaultCapture } from "./sql";
 import { TimelineRail, useTimeline } from "./timeline";
 
@@ -265,7 +266,13 @@ export function PageView({
               refreshTick={refreshTick}
             />
           ) : tab === "links" ? (
-            <p className="text-xs text-muted-foreground">Links for this page will appear here.</p>
+            <LinksView
+              scope={scope}
+              hit={hit}
+              capture={selectedCapture}
+              onOpenUrl={onOpenUrl}
+              refreshTick={refreshTick}
+            />
           ) : (
             <p className="text-xs text-muted-foreground">Structured rows for this page will appear here.</p>
           )}

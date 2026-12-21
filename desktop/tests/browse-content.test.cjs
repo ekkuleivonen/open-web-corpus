@@ -54,6 +54,9 @@ function loadBrowse(imports = {}) {
     "html-reader",
     "timeline",
     "content-view",
+    "links-layout",
+    "links-graph",
+    "links-view",
     "capture-menu",
     "page-view",
   ]) {
