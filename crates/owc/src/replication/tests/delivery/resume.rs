@@ -495,6 +495,39 @@ async fn cross_site_redirect_uses_the_destination_dispatcher_and_archive() -> Re
     tokio::select! {_=world.run(None)=>unreachable!(),r=timeout(Duration::from_secs(15),work)=>r?}
 }
 
+const PAUSED: &str =
+    "Crawl paused: no dispatcher is available. Its saved progress resumes when one returns.";
+
+#[tokio::test]
+async fn the_last_dispatcher_saves_the_live_frontier_before_reporting_a_pause() -> Result<()> {
+    let mut net = Network::new(None).unwrap();
+    net.protection.site_requests_per_second = 1.try_into()?;
+    let lookup = MemoryLookup::new();
+    let peer = Peer::new(&net, &lookup).await;
+    peer.service.keep.refresh(offers(&[peer.id()]));
+    let server = TestServer::start().await;
+    let (_store, _rows) = enable(&peer, &server)?;
+    let request = request(&server, "first")?;
+    let (tx, _rx) = tokio::sync::mpsc::channel(8);
+    let work = async {
+        let run = peer.service.register(&request, tx);
+        tokio::pin!(run);
+        tokio::select! {r=&mut run=>panic!("early end {r:?}"),r=wait(&peer,SITE,1,false)=>r?}
+        let before = peer.service.local_dispatch(SITE, "first").await?.unwrap();
+        peer.service.keep.refresh(Vec::new());
+        assert!(peer.service.keep.dispatchers(SITE).is_empty());
+        assert_eq!(run.await.unwrap_err().to_string(), PAUSED);
+        let saved = peer.service.local_dispatch(SITE, "first").await?.unwrap();
+        assert!(saved.checkpoint.clock > before.checkpoint.clock);
+        assert_eq!(saved.checkpoint.visited, before.checkpoint.visited);
+        Ok(())
+    };
+    tokio::select! {
+        _ = peer.service.run() => unreachable!(),
+        result = timeout(protocol::HANDSHAKE, work) => result?,
+    }
+}
+
 #[tokio::test]
 async fn the_starter_follows_the_crawl_when_the_first_dispatcher_disconnects_during_handback()
 -> Result<()> {
@@ -559,10 +592,7 @@ async fn interrupted_handback(first_returns: bool) -> Result<()> {
                 _ = &mut repair => unreachable!(),
                 result = timeout(protocol::HANDSHAKE, &mut run) => result?,
             };
-            assert_eq!(
-                result.unwrap_err().to_string(),
-                "Crawl paused: no dispatcher is available. Its saved progress resumes when one returns."
-            );
+            assert_eq!(result.unwrap_err().to_string(), PAUSED);
             assert_eq!(
                 old.service.local_dispatch(SITE, "first").await?,
                 Some(saved)
