@@ -17,13 +17,13 @@ type ScreenProps = {
 export function Screen({ title, subtitle, actions, inspector, children }: ScreenProps) {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <header data-tauri-drag-region className="flex h-13 shrink-0 items-center gap-3 border-b px-4">
-        <div data-tauri-drag-region className="flex min-w-0 flex-col">
-          <h1 data-tauri-drag-region className="text-[13px] leading-tight font-semibold">
+      <header className="flex min-h-10 shrink-0 items-center gap-3 border-b px-4 py-1.5">
+        <div className="flex min-w-0 flex-col">
+          <h1 className="text-[13px] leading-tight font-semibold">
             {title}
           </h1>
           {subtitle && (
-            <p data-tauri-drag-region className="truncate text-[11px] leading-tight text-muted-foreground">
+            <p className="truncate text-[11px] leading-tight text-muted-foreground">
               {subtitle}
             </p>
           )}

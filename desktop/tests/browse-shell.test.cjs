@@ -1,5 +1,5 @@
 const assert = require("node:assert/strict");
-const { readFileSync } = require("node:fs");
+const { existsSync, readFileSync } = require("node:fs");
 const path = require("node:path");
 const { test } = require("node:test");
 const { JSDOM } = require("jsdom");
@@ -15,6 +15,9 @@ function loadBrowseModules(imports = {}) {
   map["./layout/resizable"] = resizable;
   map["@/components/layout/resizable"] = resizable;
   map["@/components/data-table"] = load("@/components/data-table");
+  const navigation = load("@/app/navigation");
+  map["./navigation"] = navigation;
+  map["@/app/navigation"] = navigation;
   for (const name of [
     "history",
     "fetch-now",
@@ -31,16 +34,20 @@ function loadBrowseModules(imports = {}) {
     "results-list",
     "uncaptured-view",
     "page-view",
+    "browse-context",
     "browse-screen",
   ]) {
     const mod = load(`@/features/browse/${name}`);
     map[`./${name}`] = mod;
     map[`@/features/browse/${name}`] = mod;
   }
+  const browserBar = load("@/app/browser-bar");
+  map["./browser-bar"] = browserBar;
+  map["@/app/browser-bar"] = browserBar;
   return map;
 }
 
-async function mountBrowse(t, control) {
+async function mountBrowse(t, control, initialPath = "/browse") {
   const { window } = new JSDOM("<main></main>");
   global.window = window;
   global.document = window.document;
@@ -60,7 +67,8 @@ async function mountBrowse(t, control) {
   });
 
   const scope = { generation: 3, networkId: "atlas" };
-  let pathname = "/browse";
+  let pathname = initialPath;
+  const navigations = [];
   let menuListener = () => {};
   const controlWithSql = {
     sql: async () => ({
@@ -72,6 +80,8 @@ async function mountBrowse(t, control) {
     }),
     ...control,
   };
+
+  let rerender = () => {};
   const modules = loadBrowseModules({
     "@/lib/control": { control: controlWithSql },
     "@/lib/native": {
@@ -81,22 +91,72 @@ async function mountBrowse(t, control) {
         menuListener = listener;
       },
     },
+    "@/features/network/network-switcher": {
+      NetworkSwitcher: ({ compact }) =>
+        createElement(
+          "button",
+          {
+            type: "button",
+            "data-testid": "network-switcher",
+            "data-compact": String(Boolean(compact)),
+          },
+          "This computer",
+        ),
+    },
     "@tanstack/react-router": {
-      useNavigate: () => () => {},
+      Link: ({ to, children, activeOptions, ...rest }) =>
+        createElement(
+          "a",
+          {
+            href: to,
+            "data-status": pathname === to ? "active" : "inactive",
+            ...rest,
+          },
+          children,
+        ),
+      useNavigate: () => (options) => {
+        navigations.push(options.to);
+        pathname = options.to;
+        rerender();
+      },
       useRouterState: ({ select }) => select({ location: { pathname } }),
     },
   });
+  const { BrowseProvider } = modules["@/features/browse/browse-context"];
+  const { BrowserBar } = modules["@/app/browser-bar"];
   const { BrowseScreen } = modules["@/features/browse/browse-screen"];
+
+  const renderTree = () =>
+    createElement(
+      QueryClientProvider,
+      { client },
+      createElement(
+        BrowseProvider,
+        { scope },
+        createElement(BrowserBar),
+        createElement(BrowseScreen),
+      ),
+    );
+
+  rerender = () => {
+    root.render(renderTree());
+  };
 
   const render = (nextPath = pathname) => {
     pathname = nextPath;
     return act(async () => {
-      root.render(createElement(QueryClientProvider, { client }, createElement(BrowseScreen, { scope })));
+      root.render(renderTree());
     });
   };
-  await render("/browse");
+  await render(initialPath);
 
-  const input = () => document.querySelector('input[aria-label="Address or query"]');
+  const inputs = () => [...document.querySelectorAll('input[aria-label="Address or query"]')];
+  const input = () => {
+    const all = inputs();
+    assert.equal(all.length, 1, `Expected 1 omnibox input, found ${all.length}`);
+    return all[0];
+  };
+  const headerInput = () => document.querySelector("header")?.querySelector('input[aria-label="Address or query"]') ?? null;
   const form = () => document.querySelector('form[role="search"]');
   const button = (label) => {
     const match = [...document.querySelectorAll("button")].find(
@@ -107,8 +167,9 @@ async function mountBrowse(t, control) {
   };
   const submit = async (value) => {
     await act(async () => {
-      Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set.call(input(), value);
-      input().dispatchEvent(new window.Event("input", { bubbles: true }));
+      const target = input();
+      Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set.call(target, value);
+      target.dispatchEvent(new window.Event("input", { bubbles: true }));
     });
     await act(async () => {
       form().dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
@@ -121,11 +182,15 @@ async function mountBrowse(t, control) {
     scope,
     window,
     input,
+    inputs,
+    headerInput,
     button,
     submit,
     click,
     text,
     render,
+    navigations,
+    pathname: () => pathname,
     menu: (id) => act(async () => menuListener(id)),
   };
 }
@@ -207,6 +272,87 @@ test("URL candidate detection and coverage formatting match navigation rules", (
   assert.match(partial.text, /2\/3 indexers answered.*97 of 100 archived captures.*3 captures awaiting indexing.*Missing sites: news\.example/);
 });
 
+test("BrowserBar replaces sidebar, Home shows single central search bar, logo returns Home and top omnibox navigates from other routes", async (t) => {
+  assert.equal(existsSync(path.join(__dirname, "../src/app/sidebar.tsx")), false);
+
+  const queries = [];
+  const hitA = {
+    url: "https://acme.example/pricing",
+    site: "acme.example",
+    title: "Acme Pricing",
+    format: "html",
+    observedAt: "2026-12-20T10:00:00Z",
+    captures: 4,
+    snippet: "Transparent monthly plans for teams.",
+  };
+  const control = {
+    query: async (input, _signal, scope) => {
+      queries.push({ input, scope });
+      return {
+        mode: "search",
+        targetUrl: null,
+        results: [hitA],
+        coverage: "1/1 indexers answered",
+        indexingUncertain: false,
+        answered: 1,
+        expected: 1,
+        missing: [],
+        capturesReady: 4,
+        capturesArchived: 4,
+        elapsedMs: 9,
+      };
+    },
+  };
+
+  const ui = await mountBrowse(t, control);
+  const navLinks = [...document.querySelectorAll('nav[aria-label="Primary"] a')];
+  assert.deepEqual(
+    navLinks.map((link) => link.getAttribute("aria-label")),
+    ["Browse", "SQL", "Crawls", "My fleet", "Logs", "Network"],
+  );
+  assert.ok(ui.button("Browse home"));
+  assert.equal(ui.button("Back").disabled, true);
+  assert.equal(ui.button("Forward").disabled, true);
+  assert.equal(ui.button("Reload").disabled, true);
+  const switcher = document.querySelector('[data-testid="network-switcher"]');
+  assert.ok(switcher);
+  assert.equal(switcher.getAttribute("data-compact"), "true");
+
+  assert.match(ui.text(), /Browse the captured public web/);
+  assert.equal(ui.inputs().length, 1);
+  assert.equal(ui.headerInput(), null);
+
+  await ui.submit("pricing");
+  assert.equal(ui.inputs().length, 1);
+  assert.ok(ui.headerInput());
+  assert.equal(ui.headerInput().value, "pricing");
+  assert.match(ui.text(), /Acme Pricing/);
+
+  await ui.click("Browse home");
+  assert.match(ui.text(), /Browse the captured public web/);
+  assert.equal(ui.inputs().length, 1);
+  assert.equal(ui.headerInput(), null);
+  assert.equal(ui.input().value, "");
+
+  await ui.render("/sql");
+  assert.equal(ui.inputs().length, 1);
+  assert.ok(ui.headerInput());
+
+  await act(async () => {
+    window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "l", ctrlKey: true, bubbles: true, cancelable: true }));
+  });
+  assert.equal(document.activeElement, ui.headerInput());
+
+  await ui.submit("plans");
+  assert.equal(ui.pathname(), "/browse");
+  assert.deepEqual(ui.navigations, ["/browse"]);
+  assert.match(ui.text(), /Acme Pricing/);
+  assert.deepEqual(
+    queries.map((q) => q.input),
+    ["pricing", "plans"],
+  );
+});
+
 test("omnibox search renders SERP coverage, opens Page View, switches tabs and navigates Back and Forward", async (t) => {
   const queries = [];
   const crawls = [];
@@ -266,7 +412,7 @@ test("omnibox search renders SERP coverage, opens Page View, switches tabs and n
   };
 
   const ui = await mountBrowse(t, control);
-  assert.match(ui.text(), /Browse the corpus/);
+  assert.match(ui.text(), /Browse the captured public web/);
   assert.equal(ui.button("Back").disabled, true);
   assert.equal(ui.button("Forward").disabled, true);
 
@@ -301,9 +447,10 @@ test("omnibox search renders SERP coverage, opens Page View, switches tabs and n
   ]);
 
   await ui.render("/sql");
-  assert.ok(ui.input().closest("[hidden]"));
+  assert.equal(ui.headerInput().value, "https://acme.example/pricing");
+  assert.ok(document.querySelector("[hidden]"));
   await ui.render("/browse");
-  assert.equal(ui.input().closest("[hidden]"), null);
+  assert.equal(document.querySelector("[hidden]"), null);
   assert.equal(ui.input().value, "https://acme.example/pricing");
 
   assert.equal(ui.button("Back").disabled, false);
@@ -440,7 +587,7 @@ test("failed query discards prior results and missing holder on URL offers Fetch
   ]);
 });
 
-test("sidebar order, shortcuts, default redirect and native Go menu match Browse-first layout", () => {
+test("navigation order, shortcuts, default redirect and native Go menu match Browse-first layout", () => {
   const { destinations } = loader({})("@/app/navigation");
   assert.deepEqual(
     destinations.map(({ command, to, label, key }) => ({ command, to, label, key })),

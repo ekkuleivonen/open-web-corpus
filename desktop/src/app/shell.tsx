@@ -2,6 +2,7 @@ import { useState } from "react";
 import { RunPeerAction, type PeerAction } from "@/features/peer/peer-action";
 import { Button } from "@/components/ui/button";
 import { Outlet } from "@tanstack/react-router";
+import { BrowseProvider } from "@/features/browse/browse-context";
 import { BrowseScreen } from "@/features/browse/browse-screen";
 import { CrawlView } from "@/features/crawls/crawls-screen";
 import { NewCrawlDialog } from "@/features/crawls/new-crawl-dialog";
@@ -11,10 +12,10 @@ import { StartPage } from "@/features/network/start-page";
 import { connectionState } from "@/features/network/connection-state";
 import { useChoices, useChangeConnection } from "@/features/network/queries";
 import { control, type Scope } from "@/lib/control";
+import { BrowserBar } from "./browser-bar";
 import { MenuBar } from "./menu-bar";
 import { MenuCommands } from "./menu-commands";
 import { NetworkScope } from "./network-scope";
-import { Sidebar } from "./sidebar";
 import { StatusBar } from "./status-bar";
 
 export function Shell() {
@@ -76,16 +77,18 @@ export function Shell() {
 
 function Workspace({ scope }: { scope: Scope }) {
   return (
-    <div className="flex h-screen overflow-hidden text-foreground">
-      <Sidebar />
-      <main className="flex min-w-0 flex-1 flex-col bg-background">
-        <BrowseScreen scope={scope} />
-        <CrawlView>
-          <Outlet />
-        </CrawlView>
-        <StatusBar />
-      </main>
-      <MenuCommands scope={scope} />
-    </div>
+    <BrowseProvider scope={scope}>
+      <div className="flex h-screen flex-col overflow-hidden bg-background text-foreground">
+        <BrowserBar />
+        <main className="flex min-h-0 flex-1 flex-col">
+          <BrowseScreen />
+          <CrawlView>
+            <Outlet />
+          </CrawlView>
+          <StatusBar />
+        </main>
+        <MenuCommands scope={scope} />
+      </div>
+    </BrowseProvider>
   );
 }
