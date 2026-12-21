@@ -1,8 +1,75 @@
 use crate::Connections;
 use owc_control::Client;
+use owc_crawl::{BadPattern, Pattern};
 use serde::Serialize;
 use serde_json::Value;
 use tauri::State;
+
+#[tauri::command]
+pub fn check_pattern(pattern: &str) -> Option<BadPattern> {
+    Pattern::parse(pattern).err()
+}
+
+#[derive(Serialize)]
+#[serde(tag = "kind", content = "name", rename_all = "lowercase")]
+enum Collect {
+    Page,
+    Folder(String),
+    Host(String),
+    Site(String),
+}
+
+#[derive(Serialize)]
+pub struct Choice {
+    #[serde(flatten)]
+    collect: Collect,
+    pattern: String,
+}
+
+#[tauri::command]
+pub fn crawl_choices(start: &str) -> Result<Vec<Choice>, &'static str> {
+    let page = Pattern::parse(start).map_err(|error| error.reason)?;
+    if page.has_wildcard() {
+        return Err("Enter a starting address without * or choose Edit to write a pattern.");
+    }
+    let address = page.start();
+    let host = address.host_str().ok_or("Enter a host.")?;
+    let site = page.single_site().ok_or("Enter a site.")?;
+    let path = address.path();
+    let mut pattern = format!("{host}{path}");
+    if let Some(query) = address.query() {
+        pattern.push('?');
+        pattern.push_str(query);
+    }
+    let mut choices = vec![Choice {
+        collect: Collect::Page,
+        pattern,
+    }];
+    if let Some((folder, _)) = path.rsplit_once('/')
+        && !folder.is_empty()
+    {
+        choices.push(Choice {
+            collect: Collect::Folder(format!("{folder}/")),
+            pattern: format!("{host}{folder}/*"),
+        });
+    }
+    if host.strip_prefix("www.") != Some(&site) {
+        choices.push(Choice {
+            collect: Collect::Host(host.to_owned()),
+            pattern: format!("{host}/*"),
+        });
+    }
+    if address.domain().is_some() {
+        let pattern = format!("*.{site}/*");
+        if Pattern::parse(&pattern).is_ok_and(|p| p.single_site().is_some()) {
+            choices.push(Choice {
+                collect: Collect::Site(site),
+                pattern,
+            });
+        }
+    }
+    Ok(choices)
+}
 
 fn crawl_json(record: impl Serialize) -> Result<Value, String> {
     let mut data = serde_json::to_value(record).map_err(|e| e.to_string())?;
@@ -61,6 +128,67 @@ pub async fn watch_crawl(
 mod tests {
     use super::*;
     use owc_control::{CrawlState, CrawlStatus, FleetCrawl, HolderJob, HolderReadiness};
+
+    fn patterns(start: &str) -> Vec<String> {
+        crawl_choices(start)
+            .unwrap()
+            .into_iter()
+            .map(|choice| {
+                assert!(check_pattern(&choice.pattern).is_none());
+                choice.pattern
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_root_folder_does_not_repeat_the_host() {
+        assert_eq!(
+            patterns("https://news.small.co.uk/"),
+            ["news.small.co.uk/", "news.small.co.uk/*", "*.small.co.uk/*"]
+        );
+    }
+
+    #[test]
+    fn only_the_page_includes_the_query_and_the_folder_ends_at_the_last_slash() {
+        assert_eq!(
+            patterns("https://books.toscrape.com/catalogue/page-2.html?p=2"),
+            [
+                "books.toscrape.com/catalogue/page-2.html?p=2",
+                "books.toscrape.com/catalogue/*",
+                "books.toscrape.com/*",
+                "*.toscrape.com/*",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_site_covers_its_www_host() {
+        assert_eq!(
+            patterns("www.example.org/docs/"),
+            [
+                "www.example.org/docs/",
+                "www.example.org/docs/*",
+                "*.example.org/*"
+            ]
+        );
+    }
+
+    #[test]
+    fn the_site_name_still_offers_a_choice_about_subdomains() {
+        assert_eq!(
+            patterns("example.org"),
+            ["example.org/", "example.org/*", "*.example.org/*"]
+        );
+    }
+
+    #[test]
+    fn an_ip_address_has_no_subdomains() {
+        assert_eq!(
+            patterns("http://192.168.1.10/"),
+            ["192.168.1.10/", "192.168.1.10/*"]
+        );
+        assert_eq!(patterns("http://[::1]/"), ["[::1]/", "[::1]/*"]);
+    }
 
     #[test]
     fn neighbouring_nanoseconds_stay_distinct_in_desktop_json() {

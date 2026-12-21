@@ -459,6 +459,8 @@ pub fn run() {
             connection::select_connection,
             connection::confirm_connection,
             crawl,
+            crawls::check_pattern,
+            crawls::crawl_choices,
             crawls::list_crawls,
             crawls::crawl_status,
             crawls::watch_crawl,
