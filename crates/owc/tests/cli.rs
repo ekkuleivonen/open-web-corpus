@@ -610,7 +610,9 @@ async fn a_created_network_runs_under_the_peer_key_it_printed_and_is_made_only_o
     ])
     .await;
     assert!(!again.status.success());
-    assert!(String::from_utf8_lossy(&again.stderr).contains("already exists"));
+    let refused = String::from_utf8_lossy(&again.stderr);
+    assert!(refused.contains("peer is in My collection"), "{refused}");
+    assert!(refused.contains("--replace"), "{refused}");
 
     let mut peer = Command::new(owc_bin())
         .args(["--data", data_arg, "peer", "run"])
@@ -624,9 +626,26 @@ async fn a_created_network_runs_under_the_peer_key_it_printed_and_is_made_only_o
     assert!(status.lines().next().unwrap().ends_with(" on the board"));
     assert_eq!(line_value(&status, "peer "), Some(created_peer.as_str()));
 
-    let stopped = run_cli(&["--data", data_arg, "peer", "stop"]).await;
-    assert!(stopped.status.success());
+    let replaced = run_cli(&[
+        "--data",
+        data_arg,
+        "network",
+        "create",
+        "--yes",
+        "--replace",
+        "--name",
+        "Other collection",
+        "--no-start",
+    ])
+    .await;
+    assert!(replaced.status.success(), "{replaced:?}");
     assert!(peer.wait().await.unwrap().success());
+    let stopped = run_cli(&["--data", data_arg, "status"]).await;
+    assert!(String::from_utf8_lossy(&stopped.stderr).starts_with("owc: Other collection\n"));
+    assert_ne!(
+        line_value(&String::from_utf8(replaced.stdout).unwrap(), "peer "),
+        Some(created_peer.as_str())
+    );
 }
 
 #[tokio::test]
@@ -658,25 +677,29 @@ async fn start_cannot_create_or_replace_a_missing_or_damaged_identity() {
 }
 
 #[tokio::test]
-async fn an_older_collection_is_neither_replaced_nor_adopted() {
+async fn an_older_collection_is_kept_until_replaced_and_never_adopted() {
     let dir = short_dir();
+    let data = dir.path().to_str().unwrap();
     let old = dir.path().join("networks/old");
     fs::create_dir_all(&old).unwrap();
-    let evidence = old.join("evidence");
+    let evidence = old.join("a.warc.gz");
     fs::write(&evidence, b"keep").unwrap();
-    let result = run_cli(&[
-        "--data",
-        dir.path().to_str().unwrap(),
-        "network",
-        "create",
-        "--yes",
-        "--no-start",
-    ])
-    .await;
+    let status = run_cli(&["--data", data, "status", "--json"]).await;
+    assert!(status.status.success(), "{status:?}");
+    let create = ["--data", data, "network", "create", "--yes", "--no-start"];
+    let result = run_cli(&create).await;
     assert!(!result.status.success());
-    assert!(String::from_utf8_lossy(&result.stderr).contains("fresh --data"));
+    let refused = String::from_utf8_lossy(&result.stderr);
+    assert!(refused.contains("older OWC version"), "{refused}");
+    assert!(refused.contains(&old.display().to_string()), "{refused}");
+    assert!(refused.contains("--replace"), "{refused}");
     assert!(!peer_dir(dir.path()).exists());
     assert_eq!(fs::read(&evidence).unwrap(), b"keep");
+
+    let replaced = run_cli(&[create.as_slice(), &["--replace"]].concat()).await;
+    assert!(replaced.status.success(), "{replaced:?}");
+    assert!(!dir.path().join("networks").exists());
+    assert!(peer_dir(dir.path()).join("peer.key").exists());
 }
 
 struct Computer(tempfile::TempDir);
@@ -958,10 +981,9 @@ async fn invitation_links_distinct_identities_and_exchanges_only_current_contrib
     assert_eq!(first["protection"], second["protection"]);
     assert_ne!(alice, bob);
     assert_eq!(first["networkId"], second["networkId"]);
-    assert!(!a.join(ticket, &["--yes"]).await.status.success());
-    let existing = a.command(&["join"]).await;
+    let existing = a.join(ticket, &["--yes", "--replace"]).await;
     assert!(!existing.status.success());
-    assert!(String::from_utf8_lossy(&existing.stderr).contains("a peer already exists"));
+    assert!(String::from_utf8_lossy(&existing.stderr).contains("already in"));
     let first = a.sees(bob, None).await;
     assert_eq!(first["cpu_millicores"], 17);
     assert_eq!(first["memory_bytes"], 1048576);
@@ -1001,7 +1023,7 @@ async fn invitation_links_distinct_identities_and_exchanges_only_current_contrib
 }
 
 #[tokio::test]
-async fn a_network_without_protection_settings_needs_a_separate_collection() {
+async fn a_network_without_protection_settings_is_kept_and_not_started() {
     let dir = short_dir();
     let data = dir.path().to_str().unwrap();
     create_stopped(data).await;
@@ -1012,7 +1034,9 @@ async fn a_network_without_protection_settings_needs_a_separate_collection() {
     fs::write(&path, &bytes).unwrap();
     let result = run_cli(&["--data", data, "peer", "start"]).await;
     assert!(!result.status.success());
-    assert!(String::from_utf8_lossy(&result.stderr).contains("start a separate collection"));
+    assert!(
+        String::from_utf8_lossy(&result.stderr).contains("create or join a network to replace it")
+    );
     assert_eq!(fs::read(path).unwrap(), bytes);
 }
 
