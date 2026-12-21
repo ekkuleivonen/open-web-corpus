@@ -34,6 +34,10 @@ export function MenuCommands({ scope }: { scope: Scope }) {
         tabs.focusOrOpenSqlTab();
         return;
       }
+      if (id === "go-agent") {
+        tabs.focusOrOpenAgentTab();
+        return;
+      }
       if (id === "go-crawls") {
         tabs.openUtilityTab("crawls");
         return;

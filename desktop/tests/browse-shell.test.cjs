@@ -649,10 +649,11 @@ test("navigation order, shortcuts, default redirect and native Go menu match Bro
     [
       { command: "go-browse", to: "/browse", label: "Browse", key: "1" },
       { command: "go-sql", to: "/sql", label: "SQL", key: "2" },
-      { command: "go-crawls", to: "/crawls", label: "Crawls", key: "3" },
-      { command: "go-peer", to: "/peer", label: "My fleet", key: "4" },
-      { command: "go-logs", to: "/logs", label: "Logs", key: "5" },
-      { command: "go-network", to: "/network", label: "Network", key: "6" },
+      { command: "go-agent", to: "/agent", label: "Agent", key: "3" },
+      { command: "go-crawls", to: "/crawls", label: "Crawls", key: "4" },
+      { command: "go-peer", to: "/peer", label: "My fleet", key: "5" },
+      { command: "go-logs", to: "/logs", label: "Logs", key: "6" },
+      { command: "go-network", to: "/network", label: "Network", key: "7" },
     ],
   );
 

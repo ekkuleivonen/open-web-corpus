@@ -1,5 +1,5 @@
 import { Link } from "@tanstack/react-router";
-import { ArrowLeft, Compass, Play, Square, SquareTerminal } from "lucide-react";
+import { ArrowLeft, Compass, Play, Sparkles, Square, SquareTerminal } from "lucide-react";
 import { useRef, useState } from "react";
 import { queryDraft } from "@/app/session";
 import { useOptionalTabs } from "@/app/tabs";
@@ -8,9 +8,11 @@ import type { CodeEditorHandle } from "@/components/code-editor";
 import { Inspector, InspectorButton } from "@/components/layout/screen";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
+import { buildSqlContextChip } from "@/features/agent/state";
 import type { TableInfo } from "@/lib/control";
 import { shortcut } from "@/lib/native";
 import { useStore } from "@/lib/store";
+import { count } from "@/lib/text";
 import { useTables } from "./queries";
 import { QueryProgress } from "./query-progress";
 import { ResultsTable } from "./results-table";
@@ -29,6 +31,7 @@ export type QueryScreenProps = {
   onClear?: () => void;
   onToggleInspector?: () => void;
   onSwitchToBrowse?: () => void;
+  onSwitchToAgent?: () => void;
 };
 
 export function QueryScreen({
@@ -39,6 +42,7 @@ export function QueryScreen({
   onClear,
   onToggleInspector,
   onSwitchToBrowse,
+  onSwitchToAgent,
 }: QueryScreenProps = {}) {
   const tabs = useOptionalTabs();
   const draft = useStore(queryDraft);
@@ -55,6 +59,11 @@ export function QueryScreen({
   const switchToBrowse =
     tab?.fromStartPage && run.status === "idle"
       ? (onSwitchToBrowse ?? (tabs ? () => tabs.convertSqlTabToBrowse(tab.id) : undefined))
+      : undefined;
+
+  const switchToAgent =
+    tab?.fromStartPage && run.status === "idle"
+      ? (onSwitchToAgent ?? (tabs ? () => tabs.convertSqlTabToAgent(tab.id) : undefined))
       : undefined;
 
   const toggleInspector = () => {
@@ -126,6 +135,12 @@ export function QueryScreen({
               <SquareTerminal className="size-3.5" />
               SQL
             </Button>
+            {switchToAgent && (
+              <Button type="button" size="xs" variant="segment" aria-pressed={false} onClick={switchToAgent}>
+                <Sparkles className="size-3.5" />
+                Agent
+              </Button>
+            )}
           </div>
         )}
         <p className="min-w-0 truncate text-xs text-muted-foreground">Read-only SQL across the network</p>
@@ -136,6 +151,34 @@ export function QueryScreen({
                 <ArrowLeft />
                 Back to {draft.from === "/crawls" ? "Crawls" : "Browse"}
               </Link>
+            </Button>
+          )}
+          {tabs && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={sql.trim() === ""}
+              onClick={() => {
+                const summary =
+                  run.status === "done"
+                    ? `${count(run.result.rows.length, "row")} · ${run.result.coverage}`
+                    : null;
+                const error = run.status === "failed" ? run.message : null;
+                tabs.openAgentTab({
+                  contexts: [
+                    buildSqlContextChip({
+                      sql,
+                      summary,
+                      error,
+                      idSuffix: tab?.id,
+                    }),
+                  ],
+                });
+              }}
+            >
+              <Sparkles />
+              Ask Agent
             </Button>
           )}
           {(run.status === "done" || run.status === "failed") && (

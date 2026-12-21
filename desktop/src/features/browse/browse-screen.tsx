@@ -1,4 +1,4 @@
-import { Compass, Globe, Loader2, Search, SquareTerminal, X } from "lucide-react";
+import { Compass, Globe, Loader2, Search, Sparkles, SquareTerminal, X } from "lucide-react";
 import { useEffect } from "react";
 import { TabsProvider, useOptionalTabs, useTabs } from "@/app/tabs";
 import { type BrowseTab, isBlankBrowseTab, tabElementId } from "@/app/tabs-state";
@@ -62,7 +62,9 @@ function BrowseTabContent({ tab, active }: { tab: BrowseTab; active: boolean }) 
   const {
     scope,
     openSqlTab,
+    openAgentTab,
     convertBlankTabToSql,
+    convertBlankTabToAgent,
     setBrowseDraft,
     submitBrowse,
     openBrowseUrl,
@@ -128,6 +130,23 @@ function BrowseTabContent({ tab, active }: { tab: BrowseTab; active: boolean }) 
                     >
                       <SquareTerminal className="size-3.5" />
                       SQL
+                    </Button>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="segment"
+                      aria-pressed={false}
+                      onClick={() => {
+                        if (tab.draft.trim().length > 0) {
+                          openAgentTab({ draft: tab.draft.trim() });
+                        } else {
+                          convertBlankTabToAgent(tab.id);
+                        }
+                      }}
+                      className="h-7 min-w-24 px-3.5"
+                    >
+                      <Sparkles className="size-3.5" />
+                      Agent
                     </Button>
                   </div>
 

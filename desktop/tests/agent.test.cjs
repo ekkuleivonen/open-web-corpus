@@ -1,0 +1,1188 @@
+const assert = require("node:assert/strict");
+const { test } = require("node:test");
+const { JSDOM } = require("jsdom");
+const { act, createContext, createElement, cloneElement, useContext, useState } = require("react");
+const loader = require("./loader.cjs");
+
+function createDropdownMenuStub() {
+  const MenuContext = createContext({ open: false, setOpen: () => {} });
+  return {
+    DropdownMenu: ({ open, onOpenChange, children }) => {
+      const [internalOpen, setInternalOpen] = useState(false);
+      const isOpen = open !== undefined ? open : internalOpen;
+      const setOpen = (next) => {
+        if (open === undefined) setInternalOpen(next);
+        onOpenChange?.(next);
+      };
+      return createElement(
+        MenuContext.Provider,
+        { value: { open: isOpen, setOpen } },
+        createElement("div", { "data-slot": "dropdown-menu" }, children),
+      );
+    },
+    DropdownMenuTrigger: ({ asChild, children }) => {
+      const { open, setOpen } = useContext(MenuContext);
+      if (asChild && children && typeof children === "object") {
+        const existingClick = children.props?.onClick;
+        return cloneElement(children, {
+          onClick: (event) => {
+            existingClick?.(event);
+            if (!event.defaultPrevented) setOpen(!open);
+          },
+        });
+      }
+      return createElement("button", { type: "button", onClick: () => setOpen(!open) }, children);
+    },
+    DropdownMenuContent: ({ children }) => {
+      const { open } = useContext(MenuContext);
+      if (!open) return null;
+      return createElement("div", { role: "menu" }, children);
+    },
+    DropdownMenuItem: ({ children, onSelect, disabled }) => {
+      const { setOpen } = useContext(MenuContext);
+      return createElement(
+        "button",
+        {
+          type: "button",
+          role: "menuitem",
+          disabled: Boolean(disabled),
+          onClick: () => {
+            if (disabled) return;
+            onSelect?.();
+            setOpen(false);
+          },
+        },
+        children,
+      );
+    },
+    DropdownMenuSeparator: () => createElement("hr"),
+    DropdownMenuShortcut: ({ children }) => createElement("span", null, children),
+  };
+}
+
+function createMockAgentBridge(initialHarnesses) {
+  let harnesses = initialHarnesses ?? [
+    {
+      id: "claude",
+      displayName: "Claude Code",
+      available: true,
+      needsDownload: false,
+      isClaude: true,
+      detail: "Ready",
+    },
+  ];
+  let sessionSeq = 0;
+  const listeners = new Set();
+  const calls = {
+    harnesses: 0,
+    startSession: [],
+    prompt: [],
+    respondPermission: [],
+    cancelTurn: [],
+    closeSession: [],
+  };
+
+  const bridge = {
+    harnesses: async () => {
+      calls.harnesses += 1;
+      return harnesses;
+    },
+    startSession: async (args) => {
+      sessionSeq += 1;
+      const sessionId = `agent-${sessionSeq}`;
+      calls.startSession.push({ ...args, sessionId });
+      return sessionId;
+    },
+    prompt: async (sessionId, prompt) => {
+      calls.prompt.push({ sessionId, prompt });
+    },
+    respondPermission: async (sessionId, requestId, allow) => {
+      calls.respondPermission.push({ sessionId, requestId, allow });
+    },
+    cancelTurn: async (sessionId) => {
+      calls.cancelTurn.push(sessionId);
+    },
+    closeSession: async (sessionId) => {
+      calls.closeSession.push(sessionId);
+    },
+    listen: async (handler) => {
+      listeners.add(handler);
+      return () => {
+        listeners.delete(handler);
+      };
+    },
+  };
+
+  return {
+    bridge,
+    calls,
+    setHarnesses(next) {
+      harnesses = next;
+    },
+    emit(envelope) {
+      for (const handler of listeners) {
+        handler(envelope);
+      }
+    },
+  };
+}
+
+function loadAgentWorkspaceModules(imports = {}) {
+  const map = { ...imports };
+  const load = loader(map);
+  const resizable = load("@/components/layout/resizable");
+  map["./column-widths"] = load("@/components/column-widths");
+  map["./resizable"] = resizable;
+  map["./layout/resizable"] = resizable;
+  map["@/components/layout/resizable"] = resizable;
+  map["@/components/data-table"] = load("@/components/data-table");
+  map["@/components/world-map"] = load("@/components/world-map");
+  const visualSpec = load("@/features/agent/visual-spec");
+  map["./visual-spec"] = visualSpec;
+  map["@/features/agent/visual-spec"] = visualSpec;
+  const visualCard = load("@/features/agent/visual-card");
+  map["./visual-card"] = visualCard;
+  map["@/features/agent/visual-card"] = visualCard;
+  const agentBridgeMod = load("@/features/agent/bridge");
+  map["./bridge"] = agentBridgeMod;
+  map["@/features/agent/bridge"] = agentBridgeMod;
+  const agentState = load("@/features/agent/state");
+  map["./state"] = agentState;
+  map["@/features/agent/state"] = agentState;
+  const navigation = load("@/app/navigation");
+  map["./navigation"] = navigation;
+  map["@/app/navigation"] = navigation;
+  const tabsState = load("@/app/tabs-state");
+  map["./tabs-state"] = tabsState;
+  map["@/app/tabs-state"] = tabsState;
+  const tabs = load("@/app/tabs");
+  map["./tabs"] = tabs;
+  map["@/app/tabs"] = tabs;
+  const session = load("@/app/session");
+  map["./session"] = session;
+  map["@/app/session"] = session;
+  const tabStrip = load("@/app/tab-strip");
+  map["./tab-strip"] = tabStrip;
+  map["@/app/tab-strip"] = tabStrip;
+  const outputsIsland = load("@/features/agent/outputs-island");
+  map["./outputs-island"] = outputsIsland;
+  map["@/features/agent/outputs-island"] = outputsIsland;
+  const crawlCard = load("@/features/agent/crawl-card");
+  map["./crawl-card"] = crawlCard;
+  map["@/features/agent/crawl-card"] = crawlCard;
+  const agentScreen = load("@/features/agent/agent-screen");
+  map["./agent-screen"] = agentScreen;
+  map["@/features/agent/agent-screen"] = agentScreen;
+  for (const name of [
+    "history",
+    "fetch-now",
+    "sql",
+    "html-reader",
+    "timeline",
+    "content-view",
+    "links-layout",
+    "links-graph",
+    "links-view",
+    "rows-view",
+    "capture-menu",
+    "omnibox",
+    "results-list",
+    "uncaptured-view",
+    "page-view",
+    "browse-screen",
+  ]) {
+    const mod = load(`@/features/browse/${name}`);
+    map[`./${name}`] = mod;
+    map[`@/features/browse/${name}`] = mod;
+  }
+  const browserBar = load("@/app/browser-bar");
+  map["./browser-bar"] = browserBar;
+  map["@/app/browser-bar"] = browserBar;
+  const menuCommands = load("@/app/menu-commands");
+  map["./menu-commands"] = menuCommands;
+  map["@/app/menu-commands"] = menuCommands;
+  const { createStore } = load("@/lib/store");
+  map["./queries"] = map["@/features/query/queries"] ?? { useTables: () => ({ data: [] }) };
+  map["./query-progress"] = { QueryProgress: () => null };
+  map["./results-table"] = map["@/features/query/results-table"] ?? { ResultsTable: () => null };
+  map["./run"] = {
+    queryRun: createStore({ status: "idle", id: 0 }),
+    runQuery: () => {},
+    cancelQuery: () => {},
+    clearQuery: () => {},
+  };
+  map["./sql-editor"] = map["@/features/query/sql-editor"] ?? { SqlEditor: () => null };
+  map["./sql-templates"] = load("@/features/query/sql-templates");
+  map["./table-browser"] = map["@/features/query/table-browser"] ?? { TableBrowser: () => null };
+  const queryScreen = load("@/features/query/query-screen");
+  map["@/features/query/query-screen"] = queryScreen;
+  return map;
+}
+
+async function flush() {
+  for (let i = 0; i < 6; i += 1) {
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+  }
+}
+
+async function mountAgentWorkspace(t, { controlImpl = {}, mockAgent = createMockAgentBridge() } = {}) {
+  const { window } = new JSDOM("<main></main>");
+  global.window = window;
+  global.document = window.document;
+  global.HTMLElement = window.HTMLElement;
+  global.HTMLTextAreaElement = window.HTMLTextAreaElement;
+  global.HTMLInputElement = window.HTMLInputElement;
+  global.Element = window.Element;
+  global.Node = window.Node;
+  global.Event = window.Event;
+  global.KeyboardEvent = window.KeyboardEvent;
+  global.MouseEvent = window.MouseEvent;
+  global.MutationObserver = window.MutationObserver;
+  global.IS_REACT_ACT_ENVIRONMENT = true;
+  Object.defineProperty(global, "navigator", { value: { userAgent: "Linux" }, configurable: true });
+  window.HTMLElement.prototype.scrollIntoView = function () {
+    global.__lastScrolledId = this.id || null;
+  };
+  global.__lastScrolledId = null;
+
+  let menuListener = null;
+  const scope = { generation: 1, networkId: "net-1" };
+
+  const modules = loadAgentWorkspaceModules({
+    "@/lib/control": { control: controlImpl },
+    "@/lib/native": {
+      isMac: false,
+      shortcut: (key) => (key === "↩" ? "Ctrl+Enter" : `Ctrl+${key}`),
+      useMenuEvents: (handler) => {
+        menuListener = handler;
+      },
+      copyText: () => {},
+      exportCsv: () => Promise.resolve(false),
+    },
+    "@/components/ui/dropdown-menu": createDropdownMenuStub(),
+    "@/features/peer/queries": {
+      useStatus: () => ({ data: { generation: 1, peer: { networkId: "net-1", activeCrawls: 0 } } }),
+    },
+    "@/features/query/queries": {
+      useTables: () => ({ data: [] }),
+    },
+    "@/features/query/sql-editor": {
+      SqlEditor: ({ value, onChange }) =>
+        createElement("textarea", {
+          "aria-label": "SQL editor",
+          value,
+          onChange: (event) => onChange(event.target.value),
+        }),
+    },
+    "@/features/query/results-table": {
+      ResultsTable: ({ result }) =>
+        createElement("div", { "data-testid": "sql-results" }, `${result.rows.length} rows · ${result.coverage}`),
+    },
+    "@/features/query/table-browser": {
+      TableBrowser: () => createElement("div", null, "Tables"),
+    },
+    "@/components/layout/screen": {
+      Inspector: ({ open, children }) => (open ? createElement("aside", null, children) : null),
+      InspectorButton: ({ toggle }) =>
+        createElement("button", { type: "button", onClick: toggle }, "Tables"),
+    },
+    "@tanstack/react-router": {
+      Link: ({ children }) => createElement("a", null, children),
+      useNavigate: () => () => {},
+      useRouterState: ({ select }) => select({ location: { pathname: "/browse" } }),
+    },
+  });
+
+  modules["@/features/agent/bridge"].setAgentBridgeOverride(mockAgent.bridge);
+
+  const { createRoot } = require("react-dom/client");
+  const { notifyManager, QueryClient, QueryClientProvider } = require("@tanstack/react-query");
+  notifyManager.setScheduler(queueMicrotask);
+  const client = new QueryClient();
+  const root = createRoot(document.querySelector("main"));
+
+  const { TabsProvider, useTabs } = modules["@/app/tabs"];
+  const { BrowserBar } = modules["@/app/browser-bar"];
+  const { MenuCommands } = modules["@/app/menu-commands"];
+  const { BrowseScreen } = modules["@/features/browse/browse-screen"];
+  const { QueryScreen } = modules["@/features/query/query-screen"];
+  const { AgentScreen } = modules["@/features/agent/agent-screen"];
+
+  let tabsHandle = null;
+
+  function TestApp({ activeScope }) {
+    return createElement(
+      QueryClientProvider,
+      { client },
+      createElement(
+        TabsProvider,
+        { scope: activeScope },
+        createElement(InnerShell, { activeScope }),
+      ),
+    );
+  }
+
+  function InnerShell({ activeScope }) {
+    const ctx = useTabs();
+    tabsHandle = ctx;
+    return createElement(
+      "div",
+      null,
+      createElement(BrowserBar),
+      createElement(MenuCommands, { scope: activeScope }),
+      ctx.tabs.map((tab) => {
+        const active = tab.id === ctx.activeId;
+        if (tab.kind === "browse") {
+          return createElement(BrowseScreen, { key: tab.id, tab, active });
+        }
+        if (tab.kind === "sql") {
+          return createElement(
+            "div",
+            { key: tab.id, hidden: !active },
+            createElement(QueryScreen, {
+              tab,
+              onSqlChange: (sql) => ctx.setSqlText(tab.id, sql),
+              onRun: () => ctx.runSql(tab.id),
+              onCancel: () => ctx.cancelSql(tab.id),
+              onClear: () => ctx.clearSql(tab.id),
+              onToggleInspector: () => ctx.toggleSqlInspector(tab.id),
+              onSwitchToBrowse: () => ctx.convertSqlTabToBrowse(tab.id),
+              onSwitchToAgent: () => ctx.convertSqlTabToAgent(tab.id),
+            }),
+          );
+        }
+        if (tab.kind === "agent") {
+          return createElement(AgentScreen, { key: tab.id, tab, active });
+        }
+        return createElement(
+          "div",
+          { key: tab.id, hidden: !active, "data-utility": tab.view },
+          `Utility: ${tab.view}`,
+        );
+      }),
+    );
+  }
+
+  await act(async () => {
+    root.render(createElement(TestApp, { activeScope: scope }));
+  });
+  await flush();
+
+  t.after(async () => {
+    await act(async () => root.unmount());
+    modules["@/features/agent/bridge"].setAgentBridgeOverride(null);
+    client.clear();
+    window.close();
+    delete global.window;
+    delete global.document;
+    delete global.HTMLElement;
+    delete global.HTMLTextAreaElement;
+    delete global.HTMLInputElement;
+    delete global.Element;
+    delete global.Node;
+    delete global.Event;
+    delete global.KeyboardEvent;
+    delete global.MouseEvent;
+    delete global.MutationObserver;
+    delete global.IS_REACT_ACT_ENVIRONMENT;
+    delete global.__lastScrolledId;
+  });
+
+  function visibleButtons() {
+    return [...document.querySelectorAll("button")].filter((btn) => !btn.closest("[hidden]"));
+  }
+
+  function findButton(label) {
+    return (
+      visibleButtons().find((btn) => btn.getAttribute("aria-label") === label) ??
+      visibleButtons().find((btn) => btn.textContent.trim() === label) ??
+      visibleButtons().find((btn) => btn.textContent.includes(label)) ??
+      null
+    );
+  }
+
+  function setInputValue(el, value) {
+    const proto = el.tagName === "TEXTAREA" ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
+    const setter = Object.getOwnPropertyDescriptor(proto, "value").set;
+    setter.call(el, value);
+    el.dispatchEvent(new window.Event("input", { bubbles: true }));
+    el.dispatchEvent(new window.Event("change", { bubbles: true }));
+  }
+
+  return {
+    scope,
+    mockAgent,
+    modules,
+    getTabs: () => tabsHandle,
+    rerenderScope: async (nextScope) => {
+      await act(async () => {
+        root.render(createElement(TestApp, { activeScope: nextScope }));
+      });
+      await flush();
+    },
+    menu: async (command) => {
+      await act(async () => {
+        menuListener?.(command);
+      });
+      await flush();
+    },
+    tabElements: () => [...document.querySelectorAll('[role="tab"]')],
+    visibleButtons,
+    findButton,
+    setInputValue,
+    click: async (label) => {
+      const btn = findButton(label);
+      assert.ok(btn !== null, `Button not found: ${label}`);
+      await act(async () => {
+        btn.click();
+      });
+      await flush();
+    },
+    text: () => document.body.textContent ?? "",
+  };
+}
+
+test("agent state reducer handles titles, context formatting, streaming, SQL numbering, visuals, approvals and outputs", () => {
+  const agentState = loader({ "@/lib/control": { control: {} } })("@/features/agent/state");
+  const {
+    createAgentTab,
+    agentTabTitle,
+    isBlankAgentStartPage,
+    buildBrowseContextChip,
+    buildRowContextChip,
+    buildSqlContextChip,
+    formatPromptWithContexts,
+    startAgentTurn,
+    applyAgentEvent,
+    updateAgentPermissionState,
+    collectOutputs,
+  } = agentState;
+
+  const blank = createAgentTab("tab-a", { fromStartPage: true });
+  assert.equal(isBlankAgentStartPage(blank), true);
+  assert.equal(agentTabTitle(blank), "New tab");
+
+  const pageChip = buildBrowseContextChip({
+    url: "https://books.example/catalogue/book-1",
+    site: "books.example",
+    title: "A Light in the Attic",
+    captureId: "cap-9",
+    observedAt: "2026-12-20T12:00:00Z",
+  });
+  const rowChip = buildRowContextChip({
+    url: "https://books.example/catalogue/book-1",
+    site: "books.example",
+    title: "A Light in the Attic",
+    captureId: "cap-9",
+    observedAt: "2026-12-20T12:00:00Z",
+    table: "dom",
+    columns: ["node_index", "name", "text"],
+    values: [7, "p", "£51.77"],
+  });
+  const sqlChip = buildSqlContextChip({
+    sql: "SELECT site, COUNT(*) FROM pages GROUP BY site",
+    summary: "2 rows · 1/1 indexers answered",
+  });
+
+  const handoff = createAgentTab("tab-b", { contexts: [pageChip] });
+  assert.equal(isBlankAgentStartPage(handoff), false);
+  assert.equal(agentTabTitle(handoff), "Agent · A Light in the Attic");
+
+  const formatted = formatPromptWithContexts("Compare prices", [pageChip, rowChip, sqlChip]);
+  assert.match(formatted, /Browse page: https:\/\/books\.example\/catalogue\/book-1 \(site: books\.example, capture: cap-9/);
+  assert.match(formatted, /Selected dom row: node_index=7, name=p, text=£51\.77/);
+  assert.match(formatted, /SQL query:/);
+  assert.match(formatted, /Result: 2 rows · 1\/1 indexers answered/);
+  assert.match(formatted, /Compare prices$/);
+
+  let tab = startAgentTurn(handoff, "Summarise books.example prices", [pageChip], true);
+  assert.equal(agentTabTitle(tab), "Agent · Summarise books.example prices");
+  assert.equal(tab.sessionStatus, "starting");
+
+  tab = applyAgentEvent(tab, { type: "ready", displayName: "Claude Code" });
+  assert.equal(tab.harnessDisplayName, "Claude Code");
+
+  tab = applyAgentEvent(tab, { type: "textDelta", text: "Checking " });
+  tab = applyAgentEvent(tab, { type: "textDelta", text: "saved pages." });
+  assert.equal(tab.items.filter((item) => item.kind === "assistant").length, 1);
+  assert.equal(tab.items[1].text, "Checking saved pages.");
+
+  tab = applyAgentEvent(tab, {
+    type: "toolCall",
+    id: "tc-sql-1",
+    name: "mcp__owc__sql",
+    rawInput: { query: "SELECT site, COUNT(*) AS n FROM pages GROUP BY site" },
+  });
+  tab = applyAgentEvent(tab, {
+    type: "toolCallUpdate",
+    id: "tc-sql-1",
+    name: "mcp__owc__sql",
+    status: "completed",
+    outputText: JSON.stringify({
+      total_rows: 3,
+      returned_rows: 3,
+      elapsed_ms: 14,
+      coverage: {
+        kind: "collection",
+        summary: "1 of 2 expected replies answered.",
+        answered: 1,
+        expected: 2,
+        missing_sites: ["other.example"],
+        ready_captures: 3,
+        archived_captures: 4,
+        awaiting_indexing: 1,
+      },
+    }),
+  });
+  const sqlItem = tab.items.find((item) => item.kind === "sql");
+  assert.ok(sqlItem !== undefined);
+  assert.equal(sqlItem.sqlNumber, 1);
+  assert.equal(sqlItem.totalRows, 3);
+  assert.equal(sqlItem.indexingUncertain, true);
+
+  tab = applyAgentEvent(tab, {
+    type: "toolCall",
+    id: "tc-vis-1",
+    name: "mcp__owc__visualize",
+    rawInput: { title: "Pages by site" },
+  });
+  tab = applyAgentEvent(tab, {
+    type: "toolCallUpdate",
+    id: "tc-vis-1",
+    name: "mcp__owc__visualize",
+    status: "completed",
+    outputText: JSON.stringify({
+      title: "Pages by site",
+      kind: "table",
+      sql: "SELECT site, COUNT(*) AS n FROM pages GROUP BY site",
+      spec: {},
+      columns: ["site", "n"],
+      total_rows: 3,
+      sample_rows: [["books.example", 3]],
+      elapsed_ms: 12,
+    }),
+  });
+  const visualItem = tab.items.find((item) => item.kind === "visual");
+  assert.ok(visualItem !== undefined);
+  assert.equal(visualItem.id, "agent-visual-tab-b-1");
+  assert.equal(visualItem.sqlNumber, 1);
+
+  tab = applyAgentEvent(tab, {
+    type: "permissionRequest",
+    requestId: "perm-1",
+    toolName: "mcp__owc__crawl",
+    rawInput: { pattern: "books.example/*", from: "https://books.example/", limit: 25 },
+  });
+  tab = updateAgentPermissionState(tab, "perm-1", "approved");
+  tab = applyAgentEvent(tab, {
+    type: "toolCallUpdate",
+    id: "tc-crawl-1",
+    name: "mcp__owc__crawl",
+    status: "completed",
+    outputText: JSON.stringify({
+      state: "accepted",
+      crawl: "books.example/c1",
+      message: "crawl books.example/c1: saved on 1 dispatcher",
+    }),
+  });
+  const crawlItem = tab.items.find((item) => item.kind === "crawl-status");
+  assert.ok(crawlItem !== undefined);
+  assert.equal(crawlItem.crawlKey, "books.example/c1");
+
+  tab = applyAgentEvent(tab, { type: "turnDone", stopReason: "end_turn" });
+  assert.equal(tab.sessionStatus, "ready");
+
+  const outputs = collectOutputs(tab.items);
+  assert.equal(outputs.visuals.length, 1);
+  assert.equal(outputs.sqls.length, 1);
+  assert.equal(outputs.visuals[0].title, "Pages by site");
+  assert.equal(outputs.sqls[0].sqlNumber, 1);
+});
+
+test("Start Page switches across Browse, SQL and Agent; right-click + and Go menu open Agent; teardown closes session", async (t) => {
+  const ui = await mountAgentWorkspace(t);
+
+  assert.equal(document.querySelector('header input[aria-label="Address or query"]'), null);
+  assert.ok(ui.findButton("Browse") !== null);
+  assert.ok(ui.findButton("SQL") !== null);
+  assert.ok(ui.findButton("Agent") !== null);
+
+  await ui.click("Agent");
+  assert.equal(ui.getTabs().active.kind, "agent");
+  assert.equal(ui.getTabs().active.fromStartPage, true);
+  assert.equal(document.querySelector('header input[aria-label="Address or query"]'), null);
+
+  await ui.click("SQL");
+  assert.equal(ui.getTabs().active.kind, "sql");
+  assert.equal(ui.getTabs().active.fromStartPage, true);
+
+  await ui.click("Agent");
+  assert.equal(ui.getTabs().active.kind, "agent");
+
+  await ui.click("Browse");
+  assert.equal(ui.getTabs().active.kind, "browse");
+
+  const plusButton = ui.findButton("New tab");
+  assert.ok(plusButton !== null);
+  await act(async () => {
+    plusButton.dispatchEvent(new window.MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+  });
+  await flush();
+  await ui.click("New Agent tab");
+
+  assert.equal(ui.getTabs().tabs.length, 2);
+  assert.equal(ui.getTabs().active.kind, "agent");
+  assert.equal(ui.getTabs().active.fromStartPage, false);
+  assert.ok(document.querySelector('header input[aria-label="Address or query"]') !== null);
+
+  const agentTabId = ui.getTabs().active.id;
+  const textarea = document.querySelector('textarea[aria-label="Ask Agent"]');
+  assert.ok(textarea !== null);
+  await act(async () => {
+    ui.setInputValue(textarea, "Hello corpus");
+  });
+  await ui.click("Send");
+  assert.equal(ui.mockAgent.calls.startSession.length, 1);
+  const startedSessionId = ui.mockAgent.calls.startSession[0].sessionId;
+
+  await ui.menu("go-browse");
+  assert.equal(ui.getTabs().active.kind, "browse");
+  await ui.menu("go-agent");
+  assert.equal(ui.getTabs().active.id, agentTabId);
+
+  await act(async () => {
+    ui.getTabs().closeTab(agentTabId);
+  });
+  await flush();
+  assert.deepEqual(ui.mockAgent.calls.closeSession, [startedSessionId]);
+
+  await ui.menu("go-agent");
+  const nextAgentId = ui.getTabs().active.id;
+  const textarea2 = document.querySelector('textarea[aria-label="Ask Agent"]');
+  await act(async () => {
+    ui.setInputValue(textarea2, "Check peer switch teardown");
+  });
+  await ui.click("Send");
+  assert.equal(ui.mockAgent.calls.startSession.length, 2);
+  const secondSessionId = ui.mockAgent.calls.startSession[1].sessionId;
+  assert.equal(ui.getTabs().active.id, nextAgentId);
+
+  await ui.rerenderScope({ generation: 2, networkId: "net-2" });
+  assert.ok(ui.mockAgent.calls.closeSession.includes(secondSessionId));
+});
+
+test("no-harness state shows setup guidance and rescans when Rescan is clicked", async (t) => {
+  const mockAgent = createMockAgentBridge([
+    {
+      id: "claude",
+      displayName: "Claude Code",
+      available: false,
+      needsDownload: false,
+      isClaude: true,
+      detail: "Install Claude Code (`claude`) and sign in",
+    },
+  ]);
+  const ui = await mountAgentWorkspace(t, { mockAgent });
+
+  await ui.click("Agent");
+  assert.match(ui.text(), /No AI harness found/);
+  assert.match(ui.text(), /Install Claude Code/);
+  assert.equal(document.querySelector('textarea[aria-label="Ask Agent"]'), null);
+
+  mockAgent.setHarnesses([
+    {
+      id: "claude",
+      displayName: "Claude Code",
+      available: true,
+      needsDownload: false,
+      isClaude: true,
+      detail: "Ready",
+    },
+  ]);
+
+  await ui.click("Rescan");
+  assert.ok(mockAgent.calls.harnesses >= 2);
+  assert.ok(document.querySelector('textarea[aria-label="Ask Agent"]') !== null);
+  assert.doesNotMatch(ui.text(), /No AI harness found/);
+});
+
+test("Browse PageView, Browse RowsView and SQL QueryScreen hand off context to Agent, and + Context attaches open tabs", async (t) => {
+  const hit = {
+    url: "https://acme.example/pricing",
+    site: "acme.example",
+    title: "Acme Pricing",
+    format: "html",
+    observedAt: "2026-12-20T10:00:00Z",
+    captures: 1,
+    snippet: "Plans.",
+  };
+
+  const controlImpl = {
+    query: async () => ({
+      mode: "navigation",
+      targetUrl: hit.url,
+      results: [hit],
+      coverage: "1/1 indexers answered",
+      indexingUncertain: false,
+      answered: 1,
+      expected: 1,
+      missing: [],
+      capturesReady: 1,
+      capturesArchived: 1,
+      elapsedMs: 10,
+    }),
+    sql: async (sqlText) => {
+      if (sqlText.includes("JOIN documents")) {
+        return {
+          indexingUncertain: false,
+          coverage: "1/1 indexers answered",
+          columns: ["text", "parse_error"],
+          rows: [["<h1>Plans</h1>", null]],
+          elapsedMs: 5,
+        };
+      }
+      if (sqlText.toLowerCase().includes("count(*)")) {
+        if (sqlText.includes("JOIN json")) {
+          return {
+            indexingUncertain: false,
+            coverage: "1/1 indexers answered",
+            columns: ["total"],
+            rows: [[0]],
+            elapsedMs: 4,
+          };
+        }
+        return {
+          indexingUncertain: false,
+          coverage: "1/1 indexers answered",
+          columns: ["total"],
+          rows: [[1]],
+          elapsedMs: 4,
+        };
+      }
+      if (sqlText.includes("JOIN dom")) {
+        return {
+          indexingUncertain: false,
+          coverage: "1/1 indexers answered",
+          columns: ["node_index", "depth", "kind", "name", "attributes", "text"],
+          rows: [[4, 2, "element", "h1", "{}", "Enterprise £99"]],
+          elapsedMs: 6,
+        };
+      }
+      if (sqlText.includes("FROM captures")) {
+        return {
+          indexingUncertain: false,
+          coverage: "1/1 indexers answered",
+          columns: [
+            "id",
+            "observed_at",
+            "http_status",
+            "flagged",
+            "flags",
+            "redirect_url",
+            "media_type",
+            "format",
+            "response_time",
+            "byte_length",
+            "has_body",
+            "content_sha256",
+            "requested_url",
+            "peer",
+            "fleet_id",
+            "previous_hash",
+          ],
+          rows: [
+            [
+              "cap-1",
+              "2026-12-20T10:00:00Z",
+              200,
+              false,
+              "",
+              null,
+              "text/html",
+              "html",
+              90,
+              512,
+              true,
+              "sha-1",
+              hit.url,
+              "peer-1",
+              "fleet-1",
+              null,
+            ],
+          ],
+          elapsedMs: 8,
+        };
+      }
+      return {
+        indexingUncertain: false,
+        coverage: "1/1 indexers answered",
+        columns: ["site", "pages"],
+        rows: [["acme.example", 42]],
+        elapsedMs: 9,
+      };
+    },
+  };
+
+  const ui = await mountAgentWorkspace(t, { controlImpl });
+
+  await act(async () => {
+    ui.getTabs().submitBrowse(ui.getTabs().active.id, hit.url);
+  });
+  await flush();
+
+  assert.match(ui.text(), /Acme Pricing/);
+  await ui.click("Ask Agent");
+
+  assert.equal(ui.getTabs().active.kind, "agent");
+  assert.equal(ui.getTabs().active.contexts.length, 1);
+  assert.equal(ui.getTabs().active.contexts[0].url, hit.url);
+  assert.equal(ui.getTabs().active.contexts[0].captureId, "cap-1");
+
+  await act(async () => {
+    ui.getTabs().selectTab(ui.getTabs().tabs[0].id);
+  });
+  await flush();
+
+  await ui.click("Rows");
+  const rowCell = [...document.querySelectorAll("td")].find((td) => td.textContent.includes("Enterprise £99"));
+  assert.ok(Boolean(rowCell));
+  await act(async () => {
+    rowCell.dispatchEvent(new window.MouseEvent("mousedown", { bubbles: true, button: 0 }));
+  });
+  await flush();
+
+  const selectedRowSection = document.querySelector('section[aria-label="Selected row"]');
+  assert.ok(selectedRowSection !== null);
+  const rowAskButton = [...selectedRowSection.querySelectorAll("button")].find((btn) =>
+    btn.textContent.includes("Ask Agent"),
+  );
+  assert.ok(Boolean(rowAskButton));
+  await act(async () => {
+    rowAskButton.click();
+  });
+  await flush();
+
+  assert.equal(ui.getTabs().active.kind, "agent");
+  assert.equal(ui.getTabs().active.contexts[0].row.table, "dom");
+  assert.equal(ui.getTabs().active.contexts[0].row.fields.text, "Enterprise £99");
+
+  let sqlTabId;
+  await act(async () => {
+    sqlTabId = ui.getTabs().openSqlTab("SELECT site, COUNT(*) AS pages FROM pages GROUP BY site");
+  });
+  await flush();
+  await act(async () => {
+    ui.getTabs().runSql(sqlTabId);
+  });
+  await flush();
+
+  await ui.click("Ask Agent");
+  assert.equal(ui.getTabs().active.kind, "agent");
+  assert.equal(ui.getTabs().active.contexts[0].kind, "sql");
+  assert.match(ui.getTabs().active.contexts[0].summary, /1 row/);
+
+  await ui.click("Context");
+  await ui.click("Acme Pricing");
+  assert.equal(ui.getTabs().active.contexts.length, 2);
+
+  await ui.click("Remove context SQL · pages");
+  assert.equal(ui.getTabs().active.contexts.length, 1);
+  assert.equal(ui.getTabs().active.contexts[0].kind, "browse");
+
+  const textarea = [...document.querySelectorAll('textarea[aria-label="Ask Agent"]')].find(
+    (el) => !el.closest("[hidden]"),
+  );
+  assert.ok(Boolean(textarea));
+  await act(async () => {
+    ui.setInputValue(textarea, "Explain this pricing page");
+  });
+  await ui.click("Send");
+
+  assert.equal(ui.mockAgent.calls.prompt.length, 1);
+  assert.match(ui.mockAgent.calls.prompt[0].prompt, /Browse page: https:\/\/acme\.example\/pricing/);
+  assert.match(ui.mockAgent.calls.prompt[0].prompt, /Explain this pricing page/);
+});
+
+test("Agent streams text, renders SQL card, handles Crawl approval and live progress, renders VisualCard and Floating Outputs Island, and supports Stop", async (t) => {
+  const crawlStatusCalls = [];
+  const controlImpl = {
+    query: async (input) => ({
+      mode: "navigation",
+      targetUrl: input,
+      results: [],
+      coverage: "1/1 indexers answered",
+      indexingUncertain: false,
+      answered: 1,
+      expected: 1,
+      missing: [],
+      capturesReady: 0,
+      capturesArchived: 0,
+      elapsedMs: 5,
+    }),
+    sql: async () => ({
+      indexingUncertain: false,
+      coverage: "2 of 2 indexers answered",
+      columns: ["url", "title"],
+      rows: [["https://acme.example/docs", "Acme Docs"]],
+      elapsedMs: 11,
+    }),
+    crawlStatus: async (_scope, key) => {
+      crawlStatusCalls.push(key);
+      return {
+        site: "acme.example",
+        name: "crawl-1",
+        pattern: "acme.example/docs/*",
+        from: "https://acme.example/docs/",
+        limit: 10,
+        began: "2026-12-21T10:00:00Z",
+        state: "Finished",
+        ended: "2026-12-21T10:01:00Z",
+        updated: "2026-12-21T10:01:00Z",
+        partial: false,
+        captures: 10,
+        ready_captures: 10,
+        awaiting_indexing: 0,
+        over_limit: null,
+        crawl_copies: 1,
+        end_note_copies: 1,
+        dispatchers: 1,
+        dispatch_answered: 1,
+        archive_copies: 1,
+        archivers: 1,
+        archive_answered: 1,
+        indexers: 1,
+        index_answered: 1,
+        holders: [],
+        text: "Finished",
+      };
+    },
+  };
+
+  const ui = await mountAgentWorkspace(t, { controlImpl });
+
+  await act(async () => {
+    ui.getTabs().openAgentTab();
+  });
+  await flush();
+
+  const agentTabId = ui.getTabs().active.id;
+  assert.equal(document.querySelector('[aria-label^="Session outputs"]'), null);
+
+  const textarea = document.querySelector('textarea[aria-label="Ask Agent"]');
+  await act(async () => {
+    ui.setInputValue(textarea, "Inspect acme.example docs and crawl missing pages");
+  });
+  await ui.click("Send");
+  const sessionId = ui.mockAgent.calls.startSession[0].sessionId;
+
+  await act(async () => {
+    ui.mockAgent.emit({
+      sessionId,
+      tabId: agentTabId,
+      event: { type: "ready", displayName: "Claude Code" },
+    });
+    ui.mockAgent.emit({
+      sessionId,
+      tabId: agentTabId,
+      event: { type: "textDelta", text: "See [Acme Docs](https://acme.example/docs) for details." },
+    });
+    ui.mockAgent.emit({
+      sessionId,
+      tabId: agentTabId,
+      event: {
+        type: "toolCall",
+        id: "sql-1",
+        name: "mcp__owc__sql",
+        rawInput: { query: "SELECT url, title FROM pages WHERE site = 'acme.example'" },
+      },
+    });
+    ui.mockAgent.emit({
+      sessionId,
+      tabId: agentTabId,
+      event: {
+        type: "toolCallUpdate",
+        id: "sql-1",
+        name: "mcp__owc__sql",
+        status: "completed",
+        outputText: JSON.stringify({
+          total_rows: 1,
+          returned_rows: 1,
+          elapsed_ms: 11,
+          coverage: { kind: "local", summary: "No collection data read." },
+        }),
+      },
+    });
+    ui.mockAgent.emit({
+      sessionId,
+      tabId: agentTabId,
+      event: {
+        type: "toolCallUpdate",
+        id: "vis-1",
+        name: "mcp__owc__visualize",
+        status: "completed",
+        outputText: JSON.stringify({
+          title: "Acme documentation pages",
+          kind: "table",
+          sql: "SELECT url, title FROM pages WHERE site = 'acme.example'",
+          spec: { url_column: "url" },
+          columns: ["url", "title"],
+          total_rows: 1,
+          sample_rows: [["https://acme.example/docs", "Acme Docs"]],
+          elapsed_ms: 11,
+        }),
+      },
+    });
+    ui.mockAgent.emit({
+      sessionId,
+      tabId: agentTabId,
+      event: {
+        type: "permissionRequest",
+        requestId: "req-approve",
+        toolName: "mcp__owc__crawl",
+        rawInput: {
+          from: "https://acme.example/docs/",
+          pattern: "acme.example/docs/*",
+          limit: 10,
+        },
+      },
+    });
+    ui.mockAgent.emit({
+      sessionId,
+      tabId: agentTabId,
+      event: {
+        type: "permissionRequest",
+        requestId: "req-decline",
+        toolName: "mcp__owc__crawl",
+        rawInput: {
+          pattern: "acme.example/blog/*",
+          limit: 50,
+        },
+      },
+    });
+  });
+  await flush();
+
+  assert.ok(ui.findButton("Stop") !== null);
+  await ui.click("Stop");
+  assert.deepEqual(ui.mockAgent.calls.cancelTurn, [sessionId]);
+
+  assert.match(ui.text(), /SQL #1/);
+  assert.match(ui.text(), /Acme documentation pages/);
+  assert.match(ui.text(), /acme\.example\/docs\/\*/);
+  assert.match(ui.text(), /10 pages/);
+
+  const approvalSections = [...document.querySelectorAll('section[aria-label="Crawl approval"]')];
+  assert.equal(approvalSections.length, 2);
+
+  const approveBtn = [...approvalSections[0].querySelectorAll("button")].find((btn) =>
+    btn.textContent.includes("Approve & start"),
+  );
+  const declineBtn = [...approvalSections[1].querySelectorAll("button")].find((btn) =>
+    btn.textContent.includes("Skip / Decline"),
+  );
+  assert.ok(approveBtn !== null);
+  assert.ok(declineBtn !== null);
+
+  await act(async () => {
+    approveBtn.click();
+    declineBtn.click();
+  });
+  await flush();
+
+  assert.deepEqual(ui.mockAgent.calls.respondPermission, [
+    { sessionId, requestId: "req-approve", allow: true },
+    { sessionId, requestId: "req-decline", allow: false },
+  ]);
+
+  await act(async () => {
+    ui.mockAgent.emit({
+      sessionId,
+      tabId: agentTabId,
+      event: {
+        type: "toolCallUpdate",
+        id: "crawl-1",
+        name: "mcp__owc__crawl",
+        status: "completed",
+        outputText: JSON.stringify({
+          state: "accepted",
+          crawl: "acme.example/crawl-1",
+          message: "crawl acme.example/crawl-1: saved on 1 dispatcher",
+        }),
+      },
+    });
+    ui.mockAgent.emit({
+      sessionId,
+      tabId: agentTabId,
+      event: { type: "turnDone", stopReason: "end_turn" },
+    });
+  });
+  await flush();
+
+  assert.deepEqual(crawlStatusCalls, ["acme.example/crawl-1"]);
+  assert.match(ui.text(), /10 captured pages/);
+  assert.match(ui.text(), /10 indexed/);
+
+  const islandButton = document.querySelector('button[aria-label="Session outputs: 1 visual · 1 SQL"]');
+  assert.ok(islandButton !== null);
+  await act(async () => {
+    islandButton.click();
+  });
+  await flush();
+
+  const dialog = document.querySelector('div[role="dialog"][aria-label="Session outputs"]');
+  assert.ok(dialog !== null);
+  assert.match(dialog.textContent, /Visuals/);
+  assert.match(dialog.textContent, /Acme documentation pages/);
+  assert.match(dialog.textContent, /SQL queries/);
+  assert.match(dialog.textContent, /#1/);
+
+  const jumpBtn = [...dialog.querySelectorAll("button")].find((btn) =>
+    btn.textContent.includes("Acme documentation pages"),
+  );
+  assert.ok(jumpBtn !== null);
+  await act(async () => {
+    jumpBtn.click();
+  });
+  await flush();
+  assert.equal(global.__lastScrolledId, `agent-visual-${agentTabId}-1`);
+
+  await act(async () => {
+    islandButton.click();
+  });
+  await flush();
+  const openSqlBtn = document.querySelector('button[aria-label="Open SQL #1"]');
+  assert.ok(openSqlBtn !== null);
+  await act(async () => {
+    openSqlBtn.click();
+  });
+  await flush();
+  assert.equal(ui.getTabs().active.kind, "sql");
+  assert.equal(ui.getTabs().active.sql, "SELECT url, title FROM pages WHERE site = 'acme.example'");
+
+  await act(async () => {
+    ui.getTabs().selectTab(agentTabId);
+  });
+  await flush();
+
+  await ui.click("View in Crawls");
+  assert.equal(ui.getTabs().active.kind, "utility");
+  assert.equal(ui.getTabs().active.view, "crawls");
+
+  await act(async () => {
+    ui.getTabs().selectTab(agentTabId);
+  });
+  await flush();
+
+  const docsLink = [...document.querySelectorAll("article button")].find((btn) =>
+    btn.textContent.includes("Acme Docs"),
+  );
+  assert.ok(docsLink !== null);
+  await act(async () => {
+    docsLink.click();
+  });
+  await flush();
+  assert.equal(ui.getTabs().active.kind, "browse");
+  assert.equal(ui.getTabs().active.draft, "https://acme.example/docs");
+});

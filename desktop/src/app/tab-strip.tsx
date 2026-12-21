@@ -5,6 +5,7 @@ import {
   ScrollText,
   Search,
   Server,
+  Sparkles,
   SquareTerminal,
   Waypoints,
   Workflow,
@@ -14,6 +15,7 @@ import { Fragment, type KeyboardEvent, useEffect, useRef } from "react";
 import { cn } from "cn";
 import { useTabs } from "@/app/tabs";
 import { type WorkspaceTab, tabElementId, tabTitle } from "@/app/tabs-state";
+import { hasPendingApproval } from "@/features/agent/state";
 
 function TabIcon({ tab }: { tab: WorkspaceTab }) {
   if (tab.kind === "sql") {
@@ -21,6 +23,12 @@ function TabIcon({ tab }: { tab: WorkspaceTab }) {
       return <Loader2 className="size-3.5 shrink-0 animate-spin" aria-hidden="true" />;
     }
     return <SquareTerminal className="size-3.5 shrink-0" aria-hidden="true" />;
+  }
+  if (tab.kind === "agent") {
+    if (tab.sessionStatus === "starting" || tab.sessionStatus === "streaming") {
+      return <Loader2 className="size-3.5 shrink-0 animate-spin" aria-hidden="true" />;
+    }
+    return <Sparkles className="size-3.5 shrink-0" aria-hidden="true" />;
   }
   if (tab.kind === "utility") {
     if (tab.view === "crawls") return <Workflow className="size-3.5 shrink-0" aria-hidden="true" />;
@@ -101,6 +109,7 @@ export function TabStrip() {
         const prevActive = index > 0 && tabs[index - 1].id === activeId;
         const title = tabTitle(tab);
         const hasInactiveSqlError = tab.kind === "sql" && tab.run.status === "failed" && !active;
+        const hasInactiveApproval = tab.kind === "agent" && hasPendingApproval(tab) && !active;
 
         return (
           <Fragment key={tab.id}>
@@ -150,6 +159,13 @@ export function TabStrip() {
                   aria-label="Query failed"
                   title="Query failed"
                   className="size-1.5 shrink-0 rounded-full bg-destructive"
+                />
+              )}
+              {hasInactiveApproval && (
+                <span
+                  aria-label="Approval needed"
+                  title="Approval needed"
+                  className="size-1.5 shrink-0 rounded-full bg-warning"
                 />
               )}
               <button

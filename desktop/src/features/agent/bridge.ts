@@ -1,0 +1,95 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+
+export const AGENT_EVENT = "agent-event";
+
+export type HarnessInfo = {
+  id: string;
+  displayName: string;
+  available: boolean;
+  needsDownload: boolean;
+  isClaude: boolean;
+  detail: string;
+};
+
+export type AgentEvent =
+  | { type: "ready"; displayName: string }
+  | { type: "statusMessage"; text: string }
+  | { type: "textDelta"; text: string }
+  | { type: "toolCall"; id: string; name?: string | null; rawInput?: unknown }
+  | {
+      type: "toolCallUpdate";
+      id: string;
+      name?: string | null;
+      status?: string | null;
+      rawInput?: unknown;
+      rawOutput?: unknown;
+      outputText?: string | null;
+    }
+  | { type: "permissionRequest"; requestId: string; toolName: string; rawInput?: unknown }
+  | { type: "turnDone"; stopReason: string }
+  | { type: "turnError"; message: string }
+  | { type: "closed" };
+
+export type AgentEventEnvelope = {
+  sessionId: string;
+  tabId: string;
+  event: AgentEvent;
+};
+
+export type StartSessionArgs = {
+  tabId: string;
+  generation: number;
+  networkId: string;
+  harnessOverride: string | null;
+};
+
+export type AgentBridge = {
+  harnesses: () => Promise<HarnessInfo[]>;
+  startSession: (args: StartSessionArgs) => Promise<string>;
+  prompt: (sessionId: string, prompt: string) => Promise<void>;
+  respondPermission: (sessionId: string, requestId: string, allow: boolean) => Promise<void>;
+  cancelTurn: (sessionId: string) => Promise<void>;
+  closeSession: (sessionId: string) => Promise<void>;
+  listen: (handler: (envelope: AgentEventEnvelope) => void) => Promise<() => void>;
+};
+
+const defaultBridge: AgentBridge = {
+  harnesses: () => invoke<HarnessInfo[]>("agent_harnesses"),
+  startSession: (args) =>
+    invoke<string>("agent_start_session", {
+      tabId: args.tabId,
+      generation: args.generation,
+      networkId: args.networkId,
+      harnessOverride: args.harnessOverride,
+    }),
+  prompt: (sessionId, prompt) => invoke<void>("agent_prompt", { sessionId, prompt }),
+  respondPermission: (sessionId, requestId, allow) =>
+    invoke<void>("agent_respond_permission", { sessionId, requestId, allow }),
+  cancelTurn: (sessionId) => invoke<void>("agent_cancel_turn", { sessionId }),
+  closeSession: (sessionId) => invoke<void>("agent_close_session", { sessionId }),
+  listen: async (handler) => {
+    try {
+      return await listen<AgentEventEnvelope>(AGENT_EVENT, (event) => handler(event.payload));
+    } catch {
+      return () => {};
+    }
+  },
+};
+
+let overrideBridge: AgentBridge | null = null;
+
+export function setAgentBridgeOverride(bridge: AgentBridge | null) {
+  overrideBridge = bridge;
+}
+
+export const agentBridge: AgentBridge = {
+  harnesses: () => (overrideBridge ?? defaultBridge).harnesses(),
+  startSession: (args) => (overrideBridge ?? defaultBridge).startSession(args),
+  prompt: (sessionId, prompt) => (overrideBridge ?? defaultBridge).prompt(sessionId, prompt),
+  respondPermission: (sessionId, requestId, allow) =>
+    (overrideBridge ?? defaultBridge).respondPermission(sessionId, requestId, allow),
+  cancelTurn: (sessionId) => (overrideBridge ?? defaultBridge).cancelTurn(sessionId),
+  closeSession: (sessionId) => (overrideBridge ?? defaultBridge).closeSession(sessionId),
+  listen: (handler) => (overrideBridge ?? defaultBridge).listen(handler),
+};

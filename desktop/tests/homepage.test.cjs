@@ -22,8 +22,9 @@ function homepage(t) {
 
 test("the homepage follows the desktop order, opens a linked site and waits for Run", (t) => {
   const { one, all, click, window } = homepage(t);
+  const previewLabels = destinations.filter((item) => item.command !== "go-agent").map((item) => item.label);
   for (const selector of ["#switch button", "#title option"]) {
-    assert.deepEqual(all(selector).map((item) => item.textContent), destinations.map((item) => item.label));
+    assert.deepEqual(all(selector).map((item) => item.textContent), previewLabels);
   }
   assert.equal(one("#switch [aria-current]").textContent, "Browse");
   one(".sites input").value = "missing.test";

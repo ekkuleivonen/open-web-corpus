@@ -462,7 +462,7 @@ test("right-clicking + opens New Tab kind menu, reveals tab strip, and operation
   });
 
   const newTabItems = [...document.querySelectorAll('[role="menuitem"]')].map((el) => el.textContent.trim());
-  assert.deepEqual(newTabItems, ["New Browse tabCtrl+T", "New SQL tab"]);
+  assert.deepEqual(newTabItems, ["New Browse tabCtrl+T", "New SQL tab", "New Agent tab"]);
 
   await ui.clickMenuItem("New SQL tab");
 
