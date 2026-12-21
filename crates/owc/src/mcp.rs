@@ -20,7 +20,15 @@ pub const MAX_OUTPUT_BYTES: usize = 256 * 1024;
 const DEFAULT_LOG_LIMIT: u16 = 50;
 const RECENT_EVENTS_LIMIT: usize = 15;
 
+pub fn schema_tables() -> &'static str {
+    SCHEMA_MD
+        .find("## Reading the tables")
+        .map(|index| &SCHEMA_MD[index..])
+        .unwrap_or(SCHEMA_MD)
+}
+
 pub fn instructions() -> String {
+    let schema = schema_tables();
     format!(
         "You are connected to Open Web Corpus (OWC) through its MCP tools (`sql`, `status`, and when enabled `crawl`).\n\
         Rules:\n\
@@ -29,7 +37,7 @@ pub fn instructions() -> String {
         - Never mention internal holder peer IDs or who holds data; users care about the data, its freshness and completeness.\n\
         - Use `pages` for the latest unflagged capture of each URL and `captures` for full history including failed or flagged fetches.\n\
         - `crawl` starts collection in the background and returns once saved; use `status` to inspect ongoing crawls and recent errors.\n\n\
-        {SCHEMA_MD}"
+        {schema}"
     )
 }
 
@@ -286,7 +294,7 @@ impl OwcMcp {
 
     #[tool(
         name = "crawl",
-        description = "Start a crawl of a public URL pattern on the connected peer. Returns once saved on its dispatchers and continues collecting in the background; check progress with status."
+        description = "Start a crawl of a public URL pattern on the connected peer. Returns once saved and continues collecting in the background; check progress with status."
     )]
     async fn crawl(&self, Parameters(params): Parameters<CrawlParams>) -> CallToolResult {
         if self.read_only {
@@ -403,11 +411,8 @@ impl OwcMcp {
         }
 
         tool_json(json!({
-            "peer": {
-                "peer_id": info.peer_id,
-                "network_id": info.network_id,
+            "network": {
                 "name": info.name,
-                "fleet_id": info.fleet_id,
                 "active_crawls": info.active_crawls,
                 "neighbours": info.neighbours.len(),
                 "known_peers": info.fleet_ids.len(),

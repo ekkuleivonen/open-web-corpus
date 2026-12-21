@@ -107,6 +107,7 @@ async fn mcp_crawl_status_and_sql_end_to_end() {
     let instructions = info.instructions.as_deref().unwrap_or("");
     assert!(instructions.contains("### `pages`"), "{instructions}");
     assert!(instructions.contains("### `captures`"), "{instructions}");
+    assert!(!instructions.contains("Client::sql"), "{instructions}");
 
     let tools = client.list_all_tools().await.unwrap();
     let names: Vec<&str> = tools.iter().map(|t| t.name.as_ref()).collect();
@@ -158,9 +159,10 @@ async fn mcp_crawl_status_and_sql_end_to_end() {
     assert_eq!(overview.is_error, Some(false), "{overview:?}");
     let overview_json: Value = serde_json::from_str(&result_text(&overview)).unwrap();
     assert!(
-        overview_json["peer"]["peer_id"].is_string(),
+        overview_json["network"]["active_crawls"].is_u64(),
         "{overview_json}"
     );
+    assert!(overview_json.get("peer").is_none(), "{overview_json}");
     assert!(
         overview_json["crawls"]
             .as_array()
