@@ -294,3 +294,65 @@ test("failed auto-clear reports error, does not claim Clipboard cleared, and kee
   assert.doesNotMatch(document.querySelector('[data-dialog="open"]').textContent, /Clear now/);
   assert.match(document.querySelector('[data-dialog="open"]').textContent, /Clipboard cleared\./);
 });
+
+test("failed Clear now during countdown shows alert immediately and after reopening", async (t) => {
+  const { root } = setupDom(t);
+  let active = { active: false, remainingMs: 0, ttlMs: 90_000, clearError: null };
+  let shouldFail = true;
+  let onClipboardEvent = () => {};
+
+  const { Invitations } = loader({
+    "@/components/ui/dialog": dialogStubs(),
+    "@/features/network/first-remote-peer": { FirstRemotePeer: () => null },
+    "@tauri-apps/api/event": {
+      listen: async (_name, handler) => {
+        onClipboardEvent = (payload) => handler({ payload });
+        return () => {};
+      },
+    },
+    "@/lib/control": {
+      control: {
+        copyPrivateInvitation: async () => {
+          active = { active: true, remainingMs: 90_000, ttlMs: 90_000, clearError: null };
+          return active;
+        },
+        clearPrivateInvitation: async () => {
+          if (shouldFail) {
+            const clearError = "Could not clear the system clipboard. Clear it manually.";
+            active = { active: true, remainingMs: 85_000, ttlMs: 90_000, clearError };
+            onClipboardEvent(active);
+            throw clearError;
+          }
+          active = { active: false, remainingMs: 0, ttlMs: 90_000, clearError: null };
+          onClipboardEvent(active);
+          return "cleared";
+        },
+        privateInvitationStatus: async () => active,
+        savePrivateFile: async () => false,
+      },
+    },
+  })("@/features/network/invitations");
+
+  await act(async () => root.render(createElement(Invitations, { status: localStatus })));
+  await clickButton("Add another computer");
+  await clickButton("Copy private invitation");
+
+  await clickButton("Clear now");
+  const dialog = document.querySelector('[data-dialog="open"]');
+  const alert = dialog.querySelector('[role="alert"]');
+  assert.ok(alert);
+  assert.match(alert.textContent, /Could not clear the system clipboard/);
+  assert.match(dialog.textContent, /Clear now/);
+
+  await clickButton("Close dialog");
+  await clickButton("Add another computer");
+  const reopened = document.querySelector('[data-dialog="open"]');
+  assert.ok(reopened.querySelector('[role="alert"]'));
+  assert.match(reopened.querySelector('[role="alert"]').textContent, /Could not clear the system clipboard/);
+  assert.match(reopened.textContent, /Clear now/);
+
+  shouldFail = false;
+  await clickButton("Clear now");
+  assert.equal(document.querySelector('[data-dialog="open"]').querySelector('[role="alert"]'), null);
+  assert.match(document.querySelector('[data-dialog="open"]').textContent, /Clipboard cleared\./);
+});

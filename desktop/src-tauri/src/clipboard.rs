@@ -37,7 +37,7 @@ pub enum ClearOutcome {
 
 pub trait ClipboardBackend: Send + Sync + 'static {
     fn write_concealed(&self, text: &str) -> Result<(), String>;
-    fn clear_if_matching(&self, digest: blake3::Hash) -> Result<bool, String>;
+    fn clear_if_matching(&self, digests: &[blake3::Hash]) -> Result<bool, String>;
     fn shutdown(&self) {}
 }
 
@@ -113,7 +113,7 @@ impl ClipboardBackend for SystemClipboard {
         })
     }
 
-    fn clear_if_matching(&self, digest: blake3::Hash) -> Result<bool, String> {
+    fn clear_if_matching(&self, digests: &[blake3::Hash]) -> Result<bool, String> {
         self.with_clipboard(CLIPBOARD_CLEAR_ERROR, |clipboard| {
             let current = match clipboard.get_text() {
                 Ok(text) => Some(Zeroizing::new(text)),
@@ -122,7 +122,7 @@ impl ClipboardBackend for SystemClipboard {
             };
             let matches = current
                 .as_deref()
-                .is_some_and(|text| blake3::hash(text.as_bytes()) == digest);
+                .is_some_and(|text| digests.contains(&blake3::hash(text.as_bytes())));
             drop(current);
             if matches {
                 clipboard
@@ -144,7 +144,7 @@ type ChangeListener = Arc<dyn Fn(ClipboardStatus) + Send + Sync>;
 
 struct ActiveCopy {
     copy_id: u64,
-    digest: blake3::Hash,
+    digests: Vec<blake3::Hash>,
     expires_at: Option<Duration>,
     timer: Option<AbortHandle>,
     clear_error: Option<String>,
@@ -239,7 +239,7 @@ impl PrivateClipboard {
             let write_result = self.0.backend.write_concealed(&secret);
             drop(secret);
             if let Err(write_error) = write_result {
-                match self.0.backend.clear_if_matching(digest) {
+                match self.0.backend.clear_if_matching(&[digest]) {
                     Ok(cleared) => {
                         let status = if cleared && let Some(previous) = state.active.take() {
                             if let Some(timer) = previous.timer {
@@ -252,20 +252,22 @@ impl PrivateClipboard {
                         Err((write_error, status))
                     }
                     Err(_) => {
-                        state.next_copy_id += 1;
-                        let copy_id = state.next_copy_id;
-                        if let Some(previous) = state.active.take()
-                            && let Some(timer) = previous.timer
-                        {
-                            timer.abort();
+                        if let Some(previous) = state.active.as_mut() {
+                            if !previous.digests.contains(&digest) {
+                                previous.digests.push(digest);
+                            }
+                            previous.clear_error = Some(CLIPBOARD_PARTIAL_WRITE_ERROR.to_owned());
+                        } else {
+                            state.next_copy_id += 1;
+                            let copy_id = state.next_copy_id;
+                            state.active = Some(ActiveCopy {
+                                copy_id,
+                                digests: vec![digest],
+                                expires_at: None,
+                                timer: None,
+                                clear_error: Some(CLIPBOARD_PARTIAL_WRITE_ERROR.to_owned()),
+                            });
                         }
-                        state.active = Some(ActiveCopy {
-                            copy_id,
-                            digest,
-                            expires_at: None,
-                            timer: None,
-                            clear_error: Some(CLIPBOARD_PARTIAL_WRITE_ERROR.to_owned()),
-                        });
                         let status = self.status_for(&state);
                         Err((CLIPBOARD_PARTIAL_WRITE_ERROR.to_owned(), Some(status)))
                     }
@@ -288,7 +290,7 @@ impl PrivateClipboard {
                 .abort_handle();
                 state.active = Some(ActiveCopy {
                     copy_id,
-                    digest,
+                    digests: vec![digest],
                     expires_at: Some(expires_at),
                     timer: Some(timer),
                     clear_error: None,
@@ -321,7 +323,7 @@ impl PrivateClipboard {
             if let Some(timer) = active.timer {
                 timer.abort();
             }
-            let _ = self.0.backend.clear_if_matching(active.digest);
+            let _ = self.0.backend.clear_if_matching(&active.digests);
         }
         self.0.backend.shutdown();
     }
@@ -343,8 +345,8 @@ impl PrivateClipboard {
             if expected_copy_id.is_some_and(|id| id != active.copy_id) {
                 return Ok(ClearOutcome::Idle);
             }
-            let digest = active.digest;
-            match self.0.backend.clear_if_matching(digest) {
+            let digests = active.digests.clone();
+            match self.0.backend.clear_if_matching(&digests) {
                 Ok(cleared) => {
                     if let Some(removed) = state.active.take()
                         && expected_copy_id.is_none()
@@ -450,7 +452,7 @@ pub(crate) mod tests {
             Ok(())
         }
 
-        fn clear_if_matching(&self, digest: blake3::Hash) -> Result<bool, String> {
+        fn clear_if_matching(&self, digests: &[blake3::Hash]) -> Result<bool, String> {
             let mut state = self.0.lock().unwrap();
             if state.fail_read {
                 return Err(CLIPBOARD_CLEAR_ERROR.into());
@@ -458,7 +460,7 @@ pub(crate) mod tests {
             let matches = state
                 .text
                 .as_deref()
-                .is_some_and(|text| blake3::hash(text.as_bytes()) == digest);
+                .is_some_and(|text| digests.contains(&blake3::hash(text.as_bytes())));
             if !matches {
                 return Ok(false);
             }
@@ -862,5 +864,64 @@ pub(crate) mod tests {
         assert_eq!(backend.text(), None);
         assert!(!manager.status().active);
         assert_eq!(clock.pending_timers(), 0);
+    }
+
+    #[tokio::test]
+    async fn failed_second_copy_with_failed_cleanup_preserves_previous_invitation_tracking() {
+        let backend = Arc::new(FakeClipboard::default());
+        let clock = Arc::new(FakeClock::default());
+        let manager =
+            PrivateClipboard::with_parts(backend.clone(), clock.clone(), PRIVATE_CLIPBOARD_TTL);
+
+        manager
+            .copy(Zeroizing::new("owc3-first-invitation".into()))
+            .unwrap();
+        assert_eq!(backend.text().as_deref(), Some("owc3-first-invitation"));
+
+        {
+            let mut state = backend.0.lock().unwrap();
+            state.fail_write = true;
+            state.fail_read = true;
+        }
+        let error = manager
+            .copy(Zeroizing::new("owc3-second-invitation".into()))
+            .unwrap_err();
+        assert_eq!(error, CLIPBOARD_PARTIAL_WRITE_ERROR);
+        assert_eq!(backend.text().as_deref(), Some("owc3-first-invitation"));
+        assert!(manager.status().active);
+        assert_eq!(
+            manager.status().clear_error.as_deref(),
+            Some(CLIPBOARD_PARTIAL_WRITE_ERROR)
+        );
+
+        {
+            let mut state = backend.0.lock().unwrap();
+            state.fail_write = false;
+            state.fail_read = false;
+        }
+        assert_eq!(manager.clear_now().unwrap(), ClearOutcome::Cleared);
+        assert_eq!(backend.text(), None);
+        assert!(!manager.status().active);
+        assert_eq!(manager.status().clear_error, None);
+
+        manager
+            .copy(Zeroizing::new("owc3-first-for-exit".into()))
+            .unwrap();
+        {
+            let mut state = backend.0.lock().unwrap();
+            state.fail_write = true;
+            state.fail_read = true;
+        }
+        let _ = manager
+            .copy(Zeroizing::new("owc3-second-for-exit".into()))
+            .unwrap_err();
+        {
+            let mut state = backend.0.lock().unwrap();
+            state.fail_write = false;
+            state.fail_read = false;
+        }
+        manager.clear_on_exit();
+        assert_eq!(backend.text(), None);
+        assert!(!manager.status().active);
     }
 }

@@ -26,7 +26,7 @@ export function Invitations({ status, newFleet = false }: { status: NetworkStatu
       setHasActive(true);
       setNow(current);
       setExpiresAt(current + next.remainingMs);
-      setClearError(null);
+      setClearError(next.clearError);
     } else if (next.active) {
       activeRef.current = true;
       setHasActive(true);
@@ -229,19 +229,19 @@ export function Invitations({ status, newFleet = false }: { status: NetworkStatu
                 <Copy />
                 Copy private invitation
               </Button>
-              {remainingSeconds > 0 ? (
-                <div className="flex items-center justify-between gap-2 rounded-lg border bg-muted/30 px-3 py-2 text-xs">
-                  <p role="status">
-                    Fleet invitation copied. Clears in {remainingSeconds} s unless you copy something else.
+              {clearError ? (
+                <div className="flex items-center justify-between gap-2 rounded-lg border border-destructive/35 bg-destructive/8 px-3 py-2 text-xs">
+                  <p role="alert" className="text-destructive-foreground">
+                    {clearError}
                   </p>
                   <Button size="sm" variant="outline" disabled={busy} onClick={() => void clearPrivate()}>
                     Clear now
                   </Button>
                 </div>
-              ) : clearError ? (
-                <div className="flex items-center justify-between gap-2 rounded-lg border border-destructive/35 bg-destructive/8 px-3 py-2 text-xs">
-                  <p role="alert" className="text-destructive-foreground">
-                    {clearError}
+              ) : remainingSeconds > 0 ? (
+                <div className="flex items-center justify-between gap-2 rounded-lg border bg-muted/30 px-3 py-2 text-xs">
+                  <p role="status">
+                    Fleet invitation copied. Clears in {remainingSeconds} s unless you copy something else.
                   </p>
                   <Button size="sm" variant="outline" disabled={busy} onClick={() => void clearPrivate()}>
                     Clear now
