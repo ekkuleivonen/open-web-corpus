@@ -1,5 +1,6 @@
 use std::fmt;
 
+use serde::Serialize;
 use url::Url;
 
 use owc_parse::normal::{consistent_percent, normal_form};
@@ -12,12 +13,28 @@ pub struct Pattern {
     any_subdomain: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct BadPattern(pub String);
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct BadPattern {
+    pub reason: &'static str,
+    pub fixes: Vec<String>,
+}
+
+impl BadPattern {
+    fn new(reason: &'static str, fixes: impl Into<Vec<String>>) -> Self {
+        Self {
+            reason,
+            fixes: fixes.into(),
+        }
+    }
+}
 
 impl fmt::Display for BadPattern {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(self.reason)?;
+        for fix in &self.fixes {
+            write!(f, "\n  {fix}")?;
+        }
+        Ok(())
     }
 }
 
@@ -25,37 +42,80 @@ impl std::error::Error for BadPattern {}
 
 impl Pattern {
     pub fn parse(written: &str) -> Result<Pattern, BadPattern> {
-        let bad = |why: &str| BadPattern(format!("{written}: {why}"));
-        let trimmed = written.trim();
-        let (scheme, rest) = match split_scheme(trimmed) {
+        Self::read(written.trim()).map_err(|mut error| {
+            error.fixes.retain(|fix| Self::read(fix).is_ok());
+            error
+        })
+    }
+
+    fn read(written: &str) -> Result<Pattern, BadPattern> {
+        let (scheme, rest) = match split_scheme(written) {
             Some((scheme, rest))
                 if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https") =>
             {
                 (scheme.to_ascii_lowercase(), rest)
             }
-            Some(_) => return Err(bad("only http and https can be crawled")),
-            None => ("https".to_owned(), trimmed),
+            Some((_, rest)) => {
+                return Err(BadPattern::new(
+                    "Only HTTP and HTTPS addresses can be crawled.",
+                    [format!("https://{rest}"), format!("http://{rest}")],
+                ));
+            }
+            None => ("https".to_owned(), written),
         };
+        let prefix = &written[..written.len() - rest.len()];
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+        let path = &rest[authority.len()..];
+        if let Some((_, host)) = authority.rsplit_once('@') {
+            return Err(BadPattern::new(
+                "Remove the user name and password from the address.",
+                [format!("{prefix}{host}{path}")],
+            ));
+        }
         let (any_subdomain, rest) = match rest.strip_prefix("*.") {
             Some(rest) => (true, rest),
             None => (false, rest),
         };
         if rest.is_empty() || rest.starts_with(['/', '?', '#', ':']) {
-            return Err(bad("it has no host"));
+            return Err(BadPattern::new(
+                "The address needs a host, such as example.org.",
+                [format!("{prefix}example.org{rest}")],
+            ));
         }
-        let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-        if authority.contains(['@', '\\']) {
-            return Err(bad("its host is not a host name"));
+        if authority.contains('\\') {
+            return Err(BadPattern::new("A host cannot contain a backslash.", []));
         }
-        let address =
-            Url::parse(&format!("{scheme}://{rest}")).map_err(|_| bad("it is not an address"))?;
+        if rest.starts_with("*.") {
+            return Err(BadPattern::new(
+                "One *. at the start already includes every subdomain.",
+                [format!("{prefix}{rest}")],
+            ));
+        }
+        let host = &rest[..rest.len() - path.len()];
+        if host.contains('*') {
+            let reason = if host.starts_with('*') && !any_subdomain {
+                "A * in the host must be followed by a dot."
+            } else {
+                "A * in the host can only go at the start, followed by a dot."
+            };
+            let host = host.replace('*', "").replace("..", ".");
+            return Err(BadPattern::new(
+                reason,
+                [
+                    format!("{prefix}{host}{path}"),
+                    format!("{prefix}*.{host}{path}"),
+                ],
+            ));
+        }
+        let invalid = || BadPattern::new("Enter a valid web address.", []);
+        let address = Url::parse(&format!("{scheme}://{rest}")).map_err(|_| invalid())?;
         let name = address
             .host_str()
             .unwrap_or_default()
             .trim_end_matches('.')
             .to_owned();
         if name.is_empty() || name.contains('*') {
-            return Err(bad("a host can only have * as its first label, written *."));
+            return Err(invalid());
         }
         let port = address.port();
         let path_and_query = |address: &Url| {
@@ -77,7 +137,7 @@ impl Pattern {
             port,
             any_subdomain,
         };
-        Url::parse(&pattern.start_text()).map_err(|_| bad("its start is not an address"))?;
+        Url::parse(&pattern.start_text()).map_err(|_| invalid())?;
         Ok(pattern)
     }
 
@@ -289,17 +349,53 @@ mod tests {
     }
 
     #[test]
-    fn patterns_that_cannot_start_anywhere_are_refused() {
-        for text in [
-            "ex*.com/*",
-            "*.*.example.com/",
-            "ftp://example.com/",
-            "user@example.com/*",
-            "\\example.com/*",
-            "/*",
-            "",
-        ] {
-            assert!(Pattern::parse(text).is_err(), "{text}");
-        }
+    fn a_star_stuck_to_the_host_offers_both_patterns() {
+        let error = Pattern::parse("*books.toscrape.com/*").unwrap_err();
+        assert_eq!(error.reason, "A * in the host must be followed by a dot.");
+        assert_eq!(
+            error.fixes,
+            ["books.toscrape.com/*", "*.books.toscrape.com/*"]
+        );
+    }
+
+    #[test]
+    fn moving_a_star_out_of_the_host_keeps_the_scheme_port_and_path() {
+        let error = Pattern::parse("http://ex*.com:80/a*").unwrap_err();
+        assert_eq!(
+            error.fixes,
+            ["http://ex.com:80/a*", "http://*.ex.com:80/a*"]
+        );
+    }
+
+    #[test]
+    fn one_star_covers_every_level_of_subdomain() {
+        let error = Pattern::parse("*.*.example.com/").unwrap_err();
+        assert_eq!(error.fixes, ["*.example.com/"]);
+    }
+
+    #[test]
+    fn an_unsupported_scheme_offers_both_web_schemes() {
+        let error = Pattern::parse("ftp://example.com/").unwrap_err();
+        assert_eq!(error.fixes, ["https://example.com/", "http://example.com/"]);
+    }
+
+    #[test]
+    fn a_missing_host_gets_an_example_before_the_path() {
+        let error = Pattern::parse("/*").unwrap_err();
+        assert_eq!(error.fixes, ["example.org/*"]);
+        assert!(Pattern::parse("").is_err());
+    }
+
+    #[test]
+    fn a_fix_never_repeats_credentials() {
+        let error = Pattern::parse("user:secret@example.com/*").unwrap_err();
+        assert_eq!(error.fixes, ["example.com/*"]);
+        assert!(!error.to_string().contains("secret"));
+    }
+
+    #[test]
+    fn a_fix_that_still_has_a_bad_host_is_not_offered() {
+        let error = Pattern::parse("user@\\example.com/*").unwrap_err();
+        assert!(error.fixes.is_empty());
     }
 }
