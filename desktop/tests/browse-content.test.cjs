@@ -53,8 +53,11 @@ function loadBrowse(imports = {}) {
     ...imports,
   };
   const load = loader(map);
+  const resizable = load("@/components/layout/resizable");
   map["./column-widths"] = load("@/components/column-widths");
-  map["./layout/resizable"] = load("@/components/layout/resizable");
+  map["./resizable"] = resizable;
+  map["./layout/resizable"] = resizable;
+  map["@/components/layout/resizable"] = resizable;
   map["@/components/data-table"] = load("@/components/data-table");
   for (const name of [
     "history",
@@ -327,7 +330,9 @@ test("prepareReadableHtml strips unsafe elements, neutralises images offline, fo
 
   const placeholders = [...parsed.querySelectorAll(".owc-img-placeholder")];
   assert.equal(placeholders.length, 1);
-  assert.equal(placeholders[0].textContent, "[Image: Mountain view]");
+  assert.equal(placeholders[0].textContent, "Mountain view");
+  assert.equal(placeholders[0].getAttribute("role"), "img");
+  assert.equal(placeholders[0].getAttribute("aria-label"), "Mountain view");
 
   const foldedSummaries = [...parsed.querySelectorAll("details.owc-folded > summary")].map((el) => el.textContent);
   assert.deepEqual(foldedSummaries, ["Header", "Navigation", "Aside", "Links (35)", "Footer"]);
@@ -412,7 +417,7 @@ test("Timeline rail renders dot kinds without fleet or peer IDs, skips flagged d
   const page1Rows = [
     makeCaptureRow({
       id: "cap-first",
-      observedAt: "2026-12-01T09:00:00Z",
+      observedAt: "2025-10-19T11:30:00Z",
       httpStatus: 200,
       contentSha256: "sha-first",
       previousHash: null,
@@ -473,9 +478,13 @@ test("Timeline rail renders dot kinds without fleet or peer IDs, skips flagged d
   const aside = document.querySelector('aside[aria-label="Capture timeline"]');
   assert.ok(aside);
   assert.doesNotMatch(aside.textContent, /peer-should-stay-hidden|fleet-should-stay-hidden|peer-secret-999|fleet-secret-777/);
-  assert.match(aside.textContent, /429 · blocked/);
+  assert.match(aside.textContent, /Timeline · UTC/);
+  assert.match(aside.textContent, /429 · Blocked/);
   assert.match(aside.textContent, /Latest/);
   assert.match(aside.textContent, /Same/);
+  const latestTime = aside.querySelector("li time");
+  assert.ok(latestTime);
+  assert.doesNotMatch(latestTime.textContent, /2026|UTC/);
 
   const dots = [...aside.querySelectorAll("[data-timeline-dot]")].map((el) => el.getAttribute("data-timeline-dot"));
   assert.equal(dots[0], "flagged");
@@ -499,6 +508,8 @@ test("Timeline rail renders dot kinds without fleet or peer IDs, skips flagged d
 
   await ui.click("Load more");
   assert.match(aside.textContent, /First/);
+  const loadedTimes = [...aside.querySelectorAll("li time")].map((el) => el.textContent);
+  assert.ok(loadedTimes.some((text) => text.includes("2025") && !text.includes("UTC")), `Expected cross-year timestamp in ${loadedTimes.join(" | ")}`);
 
   await ui.click("Fetch now");
   assert.deepEqual(ui.crawls, [
@@ -548,9 +559,9 @@ test("parseDelimited and DelimitedGrid handle CSV and TSV quotes, newlines, col 
     root.render(createElement(DelimitedGrid, { text: manyRows, format: "csv" }));
   });
 
-  const headers = [...document.querySelectorAll("thead th")].map((th) => th.textContent.trim());
+  const headers = [...document.querySelectorAll("thead th:not([aria-hidden])")].map((th) => th.textContent.trim());
   assert.deepEqual(headers, ["#", "col 1", "col 2"]);
-  const firstRowCells = [...document.querySelectorAll("tbody tr:first-child > *")].map((el) => el.textContent.trim());
+  const firstRowCells = [...document.querySelectorAll("tbody tr:first-child > :not([aria-hidden])")].map((el) => el.textContent.trim());
   assert.deepEqual(firstRowCells, ["1", "val-0", "second-0"]);
   assert.match(document.body.textContent, /Rows 1–200 of 205/);
 
@@ -590,11 +601,21 @@ test("JsonViewer renders collapsible syntax tree, caps large arrays, and falls b
     root.render(createElement(JsonViewer, { text: JSON.stringify(big) }));
   });
 
-  assert.match(document.body.textContent, /"Acme"/);
+  assert.match(document.body.textContent, /"name":"Acme"/);
+  assert.doesNotMatch(document.body.textContent, /"name" :/);
   assert.match(document.body.textContent, /true/);
   assert.match(document.body.textContent, /42/);
   assert.match(document.body.textContent, /null/);
   assert.match(document.body.textContent, /Show 20 more \(20 remaining\)/);
+
+  const rootBranch = document.querySelector('[data-json-branch="object"]');
+  assert.ok(rootBranch);
+  const rootChildren = rootBranch.querySelector(":scope > [data-json-children]");
+  const rootClose = rootBranch.querySelector(":scope > [data-json-close]");
+  assert.ok(rootChildren);
+  assert.ok(rootClose);
+  assert.equal(rootClose.textContent.trim(), "}");
+  assert.equal(rootChildren.contains(rootClose), false);
 
   const collapseBtn = [...document.querySelectorAll("button")].find((b) => b.textContent.trim() === "Collapse all");
   await act(async () => collapseBtn.click());
@@ -666,7 +687,7 @@ test("ContentView handles redirect, flagged with kept body, parse_error notice, 
     },
   });
 
-  assert.match(ui.text(), /Redirect response \(HTTP 301\)/);
+  assert.match(ui.text(), /301 Redirect/);
   assert.match(ui.text(), /https:\/\/acme\.example\/new/);
   assert.match(ui.text(), /No response body was kept for this capture\./);
   assert.match(ui.text(), /1\/2 indexers answered/);
@@ -679,11 +700,12 @@ test("ContentView handles redirect, flagged with kept body, parse_error notice, 
   assert.deepEqual(ui.openedUrls, ["https://acme.example/new"]);
 
   const aside = document.querySelector('aside[aria-label="Capture timeline"]');
-  const blockedBtn = [...aside.querySelectorAll("li button")].find((b) => b.textContent.includes("429 · blocked"));
+  const blockedBtn = [...aside.querySelectorAll("li button")].find((b) => b.textContent.includes("429 · Blocked"));
   await act(async () => blockedBtn.click());
 
-  assert.match(ui.text(), /Flagged capture \(HTTP 429\)/);
-  assert.match(ui.text(), /blocked, http_error/);
+  assert.match(ui.text(), /429 Too Many Requests/);
+  assert.match(ui.text(), /blocked/);
+  assert.match(ui.text(), /http_error/);
   assert.match(ui.text(), /320 ms/);
   assert.doesNotMatch(ui.text(), /Slow down please/);
 
@@ -766,10 +788,11 @@ test("Page actions menu opens Original source and Capture details dialogs backed
   const detailsDialog = document.querySelector('[role="dialog"]');
   assert.ok(detailsDialog);
   assert.match(detailsDialog.textContent, /Capture details/);
+  assert.match(detailsDialog.textContent, /Request.*Response.*Provenance/);
   assert.match(detailsDialog.textContent, /https:\/\/acme\.example\/guide#top/);
   assert.match(detailsDialog.textContent, /text\/html; charset=utf-8/);
   assert.match(detailsDialog.textContent, /88 ms/);
-  assert.match(detailsDialog.textContent, /1,024 B/);
+  assert.match(detailsDialog.textContent, /1\.0 KiB/);
   assert.match(detailsDialog.textContent, /abcdef0123456789/);
   assert.match(detailsDialog.textContent, /cap-guide-1/);
   assert.match(detailsDialog.textContent, /peer-xyz-123/);

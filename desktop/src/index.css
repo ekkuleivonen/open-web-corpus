@@ -149,6 +149,8 @@
 @layer base {
     * {
         @apply border-border outline-ring;
+        scrollbar-width: thin;
+        scrollbar-color: var(--border) transparent;
     }
     body {
         @apply cursor-default bg-background font-sans text-[13px] text-foreground antialiased tabular-nums select-none;

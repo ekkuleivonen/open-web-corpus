@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { control, type OmniboxHit, type Scope, type Value } from "@/lib/control";
 import { count, formatNumber } from "@/lib/text";
 import { documentContentQueryOptions } from "./content-view";
+import { formatSqlCoverage } from "./history";
 import {
   ROWS_PAGE_SIZE,
   type RowsTable,
@@ -30,17 +31,17 @@ const TABLE_COLUMNS: Record<RowsTable, readonly { name: string; align?: "right";
   dom: [
     { name: "node_index", align: "right", className: "font-mono" },
     { name: "depth", align: "right", className: "font-mono" },
-    { name: "kind", className: "font-mono" },
-    { name: "name", className: "font-mono" },
+    { name: "kind", className: "font-sans" },
+    { name: "name", className: "font-sans" },
     { name: "attributes", className: "font-mono max-w-[36ch]" },
-    { name: "text", fill: true, className: "font-mono" },
+    { name: "text", fill: true, className: "font-sans" },
   ],
   json: [
     { name: "value_index", align: "right", className: "font-mono" },
     { name: "parent_index", align: "right", className: "font-mono" },
     { name: "path", className: "font-mono max-w-[36ch]" },
     { name: "array_indices", className: "font-mono" },
-    { name: "kind", className: "font-mono" },
+    { name: "kind", className: "font-sans" },
     { name: "raw", fill: true, className: "font-mono" },
   ],
   csv: [
@@ -208,7 +209,7 @@ export function RowsView({ scope, hit, capture, refreshTick = 0 }: RowsViewProps
 
   if (!capture.hasBody) {
     return (
-      <div className="rounded-[var(--control-radius)] border bg-panel p-4 text-xs text-muted-foreground">
+      <div className="p-6 text-xs text-muted-foreground">
         {noBodyReason(capture)}
       </div>
     );
@@ -216,7 +217,7 @@ export function RowsView({ scope, hit, capture, refreshTick = 0 }: RowsViewProps
 
   if (baseTable === null) {
     return (
-      <div className="rounded-[var(--control-radius)] border bg-panel p-4 text-xs text-muted-foreground">
+      <div className="p-6 text-xs text-muted-foreground">
         Unparsed format{capture.mediaType ? ` (${capture.mediaType})` : ""} — no indexed parser rows were built for this capture. The Content tab still displays the kept text.
       </div>
     );
@@ -224,19 +225,21 @@ export function RowsView({ scope, hit, capture, refreshTick = 0 }: RowsViewProps
 
   if (docQuery.isError) {
     return (
-      <div role="alert" className="space-y-2.5 rounded-[var(--control-radius)] border border-destructive/40 bg-panel p-4 text-xs">
-        <p className="font-medium text-destructive-foreground">Could not check document parse status</p>
-        <p className="font-mono text-muted-foreground wrap-anywhere select-text">{errorText(docQuery.error)}</p>
-        <Button type="button" size="xs" variant="outline" onClick={() => void docQuery.refetch()}>
-          Try again
-        </Button>
+      <div className="p-6">
+        <div role="alert" className="max-w-xl space-y-2.5 rounded-[var(--control-radius)] border border-destructive/40 bg-panel p-4 text-xs">
+          <p className="font-medium text-destructive-foreground">Could not check document parse status</p>
+          <p className="font-mono text-muted-foreground wrap-anywhere select-text">{errorText(docQuery.error)}</p>
+          <Button type="button" size="xs" variant="outline" onClick={() => void docQuery.refetch()}>
+            Try again
+          </Button>
+        </div>
       </div>
     );
   }
 
   if (docQuery.isPending) {
     return (
-      <div role="status" className="flex items-center gap-2 py-4 text-xs text-muted-foreground">
+      <div role="status" className="flex items-center gap-2 p-6 text-xs text-muted-foreground">
         <Loader2 className="size-4 animate-spin" aria-hidden="true" />
         <span>Loading rows…</span>
       </div>
@@ -244,46 +247,43 @@ export function RowsView({ scope, hit, capture, refreshTick = 0 }: RowsViewProps
   }
 
   if (parseError !== null) {
+    const docCoverage = formatSqlCoverage([docQuery.data]);
     return (
-      <div className="space-y-3">
-        {docQuery.data.indexingUncertain && (
+      <div className="flex min-h-0 flex-1 flex-col overflow-auto">
+        {docCoverage && docCoverage.uncertain && (
           <p
             role="status"
-            className="flex items-center gap-1.5 rounded-[var(--control-radius)] border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-warning-foreground"
+            className="flex shrink-0 items-center gap-1.5 border-b bg-warning/10 px-4 py-1.5 text-xs text-warning-foreground"
           >
             <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" />
-            <span className="wrap-anywhere">{docQuery.data.coverage}</span>
+            <span className="wrap-anywhere">{docCoverage.text}</span>
           </p>
         )}
-        <div
-          role="status"
-          className="space-y-1.5 rounded-[var(--control-radius)] border border-warning/40 bg-warning/10 p-4 text-xs text-warning-foreground"
-        >
-          <p className="flex items-center gap-1.5 font-medium">
-            <AlertTriangle className="size-4 shrink-0" aria-hidden="true" />
-            <span>Parse error: {parseError}</span>
-          </p>
-          <p className="text-foreground">
-            No parser rows were built for this capture. The Content tab still shows the kept text.
-          </p>
+        <div className="p-6">
+          <div
+            role="status"
+            className="max-w-xl space-y-1.5 rounded-[var(--control-radius)] border border-warning/40 bg-warning/10 p-4 text-xs text-warning-foreground"
+          >
+            <p className="flex items-center gap-1.5 font-medium">
+              <AlertTriangle className="size-4 shrink-0" aria-hidden="true" />
+              <span>Parse error: {parseError}</span>
+            </p>
+            <p className="text-foreground">
+              No parser rows were built for this capture. The Content tab still shows the kept text.
+            </p>
+          </div>
         </div>
       </div>
     );
   }
 
-  const coverageParts: string[] = [];
-  for (const reply of [docQuery.data, primaryCountQuery.data, embeddedJsonCountQuery.data, rowsQuery.data]) {
-    const text = reply?.coverage?.trim();
-    if (text && !coverageParts.includes(text)) coverageParts.push(text);
-  }
-  const coverageText = coverageParts.join(" · ");
-
-  const indexingUncertain = Boolean(
-    docQuery.data.indexingUncertain ||
-      primaryCountQuery.data?.indexingUncertain ||
-      embeddedJsonCountQuery.data?.indexingUncertain ||
-      rowsQuery.data?.indexingUncertain,
-  );
+  const coverage = formatSqlCoverage([
+    docQuery.data,
+    primaryCountQuery.data,
+    embeddedJsonCountQuery.data,
+    rowsQuery.data,
+  ]);
+  const indexingUncertain = Boolean(coverage?.uncertain);
 
   const activeCount = activeTable === baseTable ? primaryCount : embeddedJsonCount;
   const showEmbeddedPill = supportsEmbeddedJson && embeddedJsonCount !== null && embeddedJsonCount > 0;
@@ -307,53 +307,65 @@ export function RowsView({ scope, hit, capture, refreshTick = 0 }: RowsViewProps
     if (supportsEmbeddedJson && embeddedJsonCountQuery.isError) void embeddedJsonCountQuery.refetch();
   }
 
-  const primaryLabel = primaryCount === null ? baseTable : `${baseTable} (${count(primaryCount, "row")})`;
-  const embeddedLabel = embeddedJsonCount === null ? "json" : `json (${formatNumber(embeddedJsonCount)} embedded)`;
-
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-3">
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--control-radius)] border bg-panel px-3 py-2 text-xs">
-        <div className="flex flex-wrap items-center gap-1.5">
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-4 py-2 text-xs">
+        <div className="flex flex-wrap items-center gap-2">
           {showEmbeddedPill ? (
-            <div role="tablist" aria-label="Indexed tables" className="inline-flex items-center gap-1 rounded-[var(--control-radius)] bg-muted p-0.5">
-              <button
+            <div role="tablist" aria-label="Indexed tables" className="flex shrink-0 rounded-md border bg-accent p-0.5">
+              <Button
                 type="button"
+                size="xs"
+                variant="segment"
                 role="tab"
                 aria-selected={activeTable === baseTable}
+                aria-pressed={activeTable === baseTable}
                 onClick={() => selectTable(baseTable)}
-                className={`rounded-[calc(var(--control-radius)-1px)] px-2.5 py-1 font-mono text-xs font-medium transition-colors ${
-                  activeTable === baseTable
-                    ? "bg-panel text-foreground shadow-xs dark:bg-selected"
-                    : "text-muted-foreground hover:text-foreground"
-                }`}
               >
-                {primaryLabel}
-              </button>
-              <button
+                <span className="font-mono font-semibold">{baseTable}</span>
+                {primaryCount !== null && (
+                  <>
+                    {" "}
+                    <span className="font-sans font-normal text-muted-foreground">{formatNumber(primaryCount)}</span>
+                  </>
+                )}
+              </Button>
+              <Button
                 type="button"
+                size="xs"
+                variant="segment"
                 role="tab"
                 aria-selected={activeTable === "json"}
+                aria-pressed={activeTable === "json"}
                 onClick={() => selectTable("json")}
-                className={`rounded-[calc(var(--control-radius)-1px)] px-2.5 py-1 font-mono text-xs font-medium transition-colors ${
-                  activeTable === "json"
-                    ? "bg-panel text-foreground shadow-xs dark:bg-selected"
-                    : "text-muted-foreground hover:text-foreground"
-                }`}
               >
-                {embeddedLabel}
-              </button>
+                <span className="font-mono font-semibold">json</span>
+                {embeddedJsonCount !== null && (
+                  <>
+                    {" "}
+                    <span className="font-sans font-normal text-muted-foreground">
+                      {formatNumber(embeddedJsonCount)} embedded
+                    </span>
+                  </>
+                )}
+              </Button>
             </div>
           ) : (
-            <span className="font-mono font-medium text-foreground">{primaryLabel}</span>
-          )}
-          {coverageText && !indexingUncertain && !rowsQuery.isError && (
-            <span className="pl-1 text-[11px] text-muted-foreground">{coverageText}</span>
+            <span className="inline-flex items-baseline gap-1.5 text-xs">
+              <span className="font-mono font-semibold text-foreground">{baseTable}</span>
+              {primaryCount !== null && (
+                <>
+                  {" "}
+                  <span className="text-muted-foreground">{count(primaryCount, "row")}</span>
+                </>
+              )}
+            </span>
           )}
         </div>
 
         <Button
           type="button"
-          size="xs"
+          size="sm"
           variant="outline"
           onClick={() => openQuery(rowsDraftSql(hit.site, capture.id, activeTable))}
         >
@@ -365,11 +377,11 @@ export function RowsView({ scope, hit, capture, refreshTick = 0 }: RowsViewProps
       {indexingUncertain && (
         <p
           role="status"
-          className="flex items-center gap-1.5 rounded-[var(--control-radius)] border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-warning-foreground"
+          className="flex shrink-0 items-center gap-1.5 border-b bg-warning/10 px-4 py-1.5 text-xs text-warning-foreground"
         >
           <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" />
           <span className="wrap-anywhere">
-            {coverageText || "Indexing is still catching up. Check indexing before ruling out rows."}
+            {coverage?.text || "Indexing is still catching up. Check indexing before ruling out rows."}
           </span>
         </p>
       )}
@@ -377,7 +389,7 @@ export function RowsView({ scope, hit, capture, refreshTick = 0 }: RowsViewProps
       {(primaryCountQuery.isError || (supportsEmbeddedJson && embeddedJsonCountQuery.isError)) && !rowsQuery.isError && (
         <div
           role="alert"
-          className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--control-radius)] border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-warning-foreground"
+          className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b bg-warning/10 px-4 py-1.5 text-xs text-warning-foreground"
         >
           <span className="wrap-anywhere">
             Could not load row count: {errorText(primaryCountQuery.error ?? embeddedJsonCountQuery.error)}
@@ -389,60 +401,34 @@ export function RowsView({ scope, hit, capture, refreshTick = 0 }: RowsViewProps
       )}
 
       {rowsQuery.isError ? (
-        <div
-          role="alert"
-          className="space-y-2.5 rounded-[var(--control-radius)] border border-destructive/40 bg-panel p-4 text-xs"
-        >
-          <p className="font-medium text-destructive-foreground">Could not load {activeTable} rows</p>
-          <p className="font-mono text-muted-foreground wrap-anywhere select-text">{errorText(rowsQuery.error)}</p>
-          <Button type="button" size="xs" variant="outline" onClick={retryAll}>
-            Try again
-          </Button>
+        <div className="p-6">
+          <div
+            role="alert"
+            className="max-w-xl space-y-2.5 rounded-[var(--control-radius)] border border-destructive/40 bg-panel p-4 text-xs"
+          >
+            <p className="font-medium text-destructive-foreground">Could not load {activeTable} rows</p>
+            <p className="font-mono text-muted-foreground wrap-anywhere select-text">{errorText(rowsQuery.error)}</p>
+            <Button type="button" size="xs" variant="outline" onClick={retryAll}>
+              Try again
+            </Button>
+          </div>
         </div>
       ) : rowsQuery.isPending ? (
-        <div role="status" className="flex items-center gap-2 py-4 text-xs text-muted-foreground">
+        <div role="status" className="flex items-center gap-2 p-6 text-xs text-muted-foreground">
           <Loader2 className="size-4 animate-spin" aria-hidden="true" />
           <span>Loading {activeTable} rows…</span>
         </div>
       ) : rows.length === 0 ? (
-        <div className="rounded-[var(--control-radius)] border bg-panel p-4 text-xs text-muted-foreground">
+        <div className="p-6 text-xs text-muted-foreground">
           {indexingUncertain
             ? "No rows indexed yet. Check indexing before ruling out rows for this capture."
             : `No indexed ${activeTable} rows for this capture.`}
         </div>
       ) : (
-        <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-[var(--control-radius)] border bg-panel">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b px-3 py-1.5 text-[11px] text-muted-foreground">
-            <span>
-              Rows {formatNumber(offset + 1)}–{formatNumber(offset + rows.length)}
-              {activeCount !== null ? ` of ${formatNumber(activeCount)}` : ""}
-            </span>
-            {(offset > 0 || hasMore) && (
-              <div className="flex items-center gap-1.5">
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="outline"
-                  disabled={offset === 0}
-                  onClick={() => changeOffset(offset - ROWS_PAGE_SIZE)}
-                >
-                  Previous
-                </Button>
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="outline"
-                  disabled={!hasMore}
-                  onClick={() => changeOffset(offset + ROWS_PAGE_SIZE)}
-                >
-                  Next
-                </Button>
-              </div>
-            )}
-          </div>
-
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
           <DataTable
             label={`Indexed ${activeTable} rows`}
+            rememberWidthsAs={`browse-rows-${activeTable}`}
             rows={rows}
             columns={columns}
             rowKey={(row) => String(row.index)}
@@ -492,6 +478,36 @@ export function RowsView({ scope, hit, capture, refreshTick = 0 }: RowsViewProps
               </dl>
             </section>
           )}
+
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t px-4 py-1.5 text-xs text-muted-foreground">
+            <span>
+              Rows {formatNumber(offset + 1)}–{formatNumber(offset + rows.length)}
+              {activeCount !== null ? ` of ${formatNumber(activeCount)}` : ""}
+              <span className="ml-2 text-[11px] text-muted-foreground/80">· Select a row to inspect</span>
+            </span>
+            {(offset > 0 || hasMore) && (
+              <div className="flex items-center gap-1.5">
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  disabled={offset === 0}
+                  onClick={() => changeOffset(offset - ROWS_PAGE_SIZE)}
+                >
+                  Previous
+                </Button>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  disabled={!hasMore}
+                  onClick={() => changeOffset(offset + ROWS_PAGE_SIZE)}
+                >
+                  Next
+                </Button>
+              </div>
+            )}
+          </div>
         </div>
       )}
     </div>

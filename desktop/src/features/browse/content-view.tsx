@@ -4,6 +4,7 @@ import { type MouseEvent, useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { control, type Scope } from "@/lib/control";
 import { count, formatNumber } from "@/lib/text";
+import { formatHttpStatus, formatSqlCoverage } from "./history";
 import { prepareReadableHtml } from "./html-reader";
 import {
   type TimelineCapture,
@@ -13,6 +14,12 @@ import {
 
 const JSON_PAGE_LIMIT = 100;
 const CSV_PAGE_SIZE = 200;
+const NUMERIC_CELL = /^-?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?%?$/;
+
+function isNumericCell(value: string): boolean {
+  const trimmed = value.trim();
+  return trimmed.length > 0 && NUMERIC_CELL.test(trimmed);
+}
 
 export function documentContentQueryOptions(
   scope: Scope,
@@ -130,12 +137,12 @@ function JsonNode({ label, value, depth, controlState }: JsonNodeProps) {
       colour = "text-muted-foreground italic";
     }
     return (
-      <div className="flex items-baseline gap-1 py-0.5 pl-5 font-mono text-xs wrap-anywhere select-text">
+      <div className="flex items-baseline rounded px-1 py-0.5 pl-5 font-mono text-xs wrap-anywhere select-text hover:bg-accent/50">
         {label !== undefined && (
-          <>
+          <span className="mr-1.5 shrink-0">
             <span className="text-attribute">{label}</span>
             <span className="text-muted-foreground">:</span>
-          </>
+          </span>
         )}
         <span className={colour}>{rendered}</span>
       </div>
@@ -154,49 +161,55 @@ function JsonNode({ label, value, depth, controlState }: JsonNodeProps) {
   const remaining = entries.length - visibleEntries.length;
 
   return (
-    <div className="font-mono text-xs">
-      <div className="flex items-center gap-1 py-0.5">
+    <div className="font-mono text-xs" data-json-branch={isArray ? "array" : "object"}>
+      <div className="flex items-center rounded px-1 py-0.5 hover:bg-accent/50">
         <button
           type="button"
           aria-expanded={open}
           onClick={() => setOverride({ version: controlState.version, open: !open })}
-          className="inline-flex items-center gap-1 rounded px-0.5 text-left hover:bg-accent"
+          className="inline-flex items-center text-left"
         >
-          <ChevronRight className={`size-3.5 shrink-0 text-muted-foreground transition-transform ${open ? "rotate-90" : ""}`} />
+          <ChevronRight
+            className={`mr-1 size-3.5 shrink-0 text-muted-foreground transition-transform ${open ? "rotate-90" : ""}`}
+          />
           {label !== undefined && (
-            <>
+            <span className="mr-1.5">
               <span className="text-attribute">{label}</span>
               <span className="text-muted-foreground">:</span>
-            </>
+            </span>
           )}
           <span className="text-muted-foreground">{open ? openBrace : summary}</span>
         </button>
       </div>
       {open && (
-        <div className="ml-3 border-l pl-2">
-          {visibleEntries.map(([key, child]) => (
-            <JsonNode
-              key={key}
-              label={isArray ? `[${key}]` : JSON.stringify(key)}
-              value={child}
-              depth={depth + 1}
-              controlState={controlState}
-            />
-          ))}
-          {remaining > 0 && (
-            <div className="py-1 pl-5">
-              <Button
-                type="button"
-                size="xs"
-                variant="outline"
-                onClick={() => setVisibleCount((current) => current + JSON_PAGE_LIMIT)}
-              >
-                Show {formatNumber(Math.min(remaining, JSON_PAGE_LIMIT))} more ({formatNumber(remaining)} remaining)
-              </Button>
-            </div>
-          )}
-          <div className="pl-5 text-muted-foreground">{closeBrace}</div>
-        </div>
+        <>
+          <div className="ml-[11px] border-l border-border/70 pl-2" data-json-children="">
+            {visibleEntries.map(([key, child]) => (
+              <JsonNode
+                key={key}
+                label={isArray ? `[${key}]` : JSON.stringify(key)}
+                value={child}
+                depth={depth + 1}
+                controlState={controlState}
+              />
+            ))}
+            {remaining > 0 && (
+              <div className="py-1 pl-5">
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  onClick={() => setVisibleCount((current) => current + JSON_PAGE_LIMIT)}
+                >
+                  Show {formatNumber(Math.min(remaining, JSON_PAGE_LIMIT))} more ({formatNumber(remaining)} remaining)
+                </Button>
+              </div>
+            )}
+          </div>
+          <div className="px-1 py-0.5 pl-5 text-muted-foreground" data-json-close="">
+            {closeBrace}
+          </div>
+        </>
       )}
     </div>
   );
@@ -217,7 +230,7 @@ export function JsonViewer({ text }: { text: string }) {
 
   if (!parsed.ok) {
     return (
-      <div className="space-y-3">
+      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto p-4">
         <p role="status" className="text-xs text-warning-foreground">
           Malformed JSON ({parsed.error}) — showing kept text.
         </p>
@@ -229,12 +242,12 @@ export function JsonViewer({ text }: { text: string }) {
   }
 
   return (
-    <div className="space-y-3">
-      <div className="flex items-center gap-2">
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+      <div className="flex shrink-0 items-center gap-1.5 border-b px-4 py-1.5">
         <Button
           type="button"
           size="xs"
-          variant="outline"
+          variant="ghost"
           onClick={() => setControlState((prev) => ({ mode: "expand", version: prev.version + 1 }))}
         >
           Expand all
@@ -242,13 +255,13 @@ export function JsonViewer({ text }: { text: string }) {
         <Button
           type="button"
           size="xs"
-          variant="outline"
+          variant="ghost"
           onClick={() => setControlState((prev) => ({ mode: "collapse", version: prev.version + 1 }))}
         >
           Collapse all
         </Button>
       </div>
-      <div className="rounded-[var(--control-radius)] border bg-panel p-3">
+      <div className="min-h-0 flex-1 overflow-auto p-4">
         <JsonNode value={parsed.value} depth={0} controlState={controlState} />
       </div>
     </div>
@@ -260,7 +273,7 @@ export function DelimitedGrid({ text, format }: { text: string; format: "csv" | 
   const rows = useMemo(() => parseDelimited(text, format === "tsv" ? "\t" : ","), [text, format]);
 
   if (rows.length === 0) {
-    return <p className="text-xs text-muted-foreground">Empty {format.toUpperCase()} document.</p>;
+    return <p className="p-6 text-xs text-muted-foreground">Empty {format.toUpperCase()} document.</p>;
   }
 
   const columnCount = Math.max(1, ...rows.map((row) => row.length));
@@ -270,14 +283,14 @@ export function DelimitedGrid({ text, format }: { text: string; format: "csv" | 
   const visibleRows = rows.slice(start, start + CSV_PAGE_SIZE);
 
   return (
-    <div className="space-y-3">
-      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-4 py-1.5 text-xs text-muted-foreground">
         <span>
           Rows {formatNumber(start + 1)}–{formatNumber(start + visibleRows.length)} of {formatNumber(rows.length)} ·{" "}
           {count(columnCount, "column")}
         </span>
         {totalPages > 1 && (
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5">
             <Button
               type="button"
               size="xs"
@@ -300,32 +313,52 @@ export function DelimitedGrid({ text, format }: { text: string; format: "csv" | 
         )}
       </div>
 
-      <div className="overflow-auto rounded-[var(--control-radius)] border bg-panel">
-        <table className="w-full border-collapse text-left font-mono text-xs">
-          <thead>
-            <tr className="border-b bg-table-header text-muted-foreground">
-              <th scope="col" className="w-12 border-r px-2.5 py-1.5 font-medium">#</th>
+      <div className="min-h-0 flex-1 overflow-auto">
+        <table className="w-max min-w-full border-separate border-spacing-0 text-left font-mono text-xs">
+          <thead className="sticky top-0 z-10 bg-panel">
+            <tr>
+              <th
+                scope="col"
+                className="h-7 w-12 border-r border-b px-2.5 text-right font-sans text-[11px] font-medium whitespace-nowrap text-muted-foreground"
+              >
+                #
+              </th>
               {Array.from({ length: columnCount }, (_, index) => (
-                <th key={index} scope="col" className="border-r px-2.5 py-1.5 font-medium last:border-r-0">
+                <th
+                  key={index}
+                  scope="col"
+                  className="h-7 min-w-[6rem] max-w-[32rem] border-r border-b px-3 font-sans text-[11px] font-medium whitespace-nowrap text-muted-foreground"
+                >
                   col {index + 1}
                 </th>
               ))}
+              <th aria-hidden="true" className="border-b" />
             </tr>
           </thead>
           <tbody>
             {visibleRows.map((cells, rowOffset) => (
-              <tr key={start + rowOffset} className="border-b last:border-b-0">
-                <th scope="row" className="border-r bg-table-header/50 px-2.5 py-1.5 font-normal text-muted-foreground">
+              <tr key={start + rowOffset} className="hover:bg-foreground/4">
+                <th
+                  scope="row"
+                  className="w-12 border-r border-b bg-panel/60 px-2.5 py-1.5 text-right font-normal text-muted-foreground tabular-nums"
+                >
                   {start + rowOffset + 1}
                 </th>
-                {Array.from({ length: columnCount }, (_, colIndex) => (
-                  <td
-                    key={colIndex}
-                    className="max-w-xs border-r px-2.5 py-1.5 align-top whitespace-pre-wrap wrap-anywhere select-text last:border-r-0"
-                  >
-                    {cells[colIndex] ?? ""}
-                  </td>
-                ))}
+                {Array.from({ length: columnCount }, (_, colIndex) => {
+                  const value = cells[colIndex] ?? "";
+                  const numeric = isNumericCell(value);
+                  return (
+                    <td
+                      key={colIndex}
+                      className={`max-w-[32rem] border-r border-b px-3 py-1.5 align-top whitespace-nowrap select-text ${
+                        numeric ? "text-right tabular-nums" : ""
+                      }`}
+                    >
+                      {value}
+                    </td>
+                  );
+                })}
+                <td aria-hidden="true" className="border-b" />
               </tr>
             ))}
           </tbody>
@@ -359,18 +392,22 @@ function HtmlReaderView({
 
   if (!readableHtml.trim() && text.trim()) {
     return (
-      <pre className="overflow-x-auto rounded-[var(--control-radius)] border bg-panel p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap wrap-anywhere select-text">
-        {text}
-      </pre>
+      <div className="min-h-0 flex-1 overflow-auto p-6">
+        <pre className="mx-auto max-w-[68ch] overflow-x-auto rounded-[var(--control-radius)] border bg-panel p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap wrap-anywhere select-text">
+          {text}
+        </pre>
+      </div>
     );
   }
 
   return (
-    <div
-      className="owc-reader"
-      onClick={handleClick}
-      dangerouslySetInnerHTML={{ __html: readableHtml }}
-    />
+    <div className="min-h-0 flex-1 overflow-auto px-6 py-6">
+      <div
+        className="owc-reader"
+        onClick={handleClick}
+        dangerouslySetInnerHTML={{ __html: readableHtml }}
+      />
+    </div>
   );
 }
 
@@ -395,25 +432,27 @@ function DocumentBody({
   });
 
   if (!capture.hasBody) {
-    return <p className="text-xs text-muted-foreground">No response body was kept for this capture.</p>;
+    return <p className="p-6 text-xs text-muted-foreground">No response body was kept for this capture.</p>;
   }
 
   if (query.isError) {
     const message = query.error instanceof Error ? query.error.message : String(query.error);
     return (
-      <div role="alert" className="space-y-2.5 rounded-[var(--control-radius)] border border-destructive/40 bg-panel p-4 text-xs">
-        <p className="font-medium text-destructive-foreground">Could not load document content</p>
-        <p className="font-mono text-muted-foreground wrap-anywhere select-text">{message}</p>
-        <Button type="button" size="xs" variant="outline" onClick={() => void query.refetch()}>
-          Try again
-        </Button>
+      <div className="p-6">
+        <div role="alert" className="max-w-xl space-y-2.5 rounded-[var(--control-radius)] border border-destructive/40 bg-panel p-4 text-xs">
+          <p className="font-medium text-destructive-foreground">Could not load document content</p>
+          <p className="font-mono text-muted-foreground wrap-anywhere select-text">{message}</p>
+          <Button type="button" size="xs" variant="outline" onClick={() => void query.refetch()}>
+            Try again
+          </Button>
+        </div>
       </div>
     );
   }
 
   if (query.isPending) {
     return (
-      <div role="status" className="flex items-center gap-2 py-4 text-xs text-muted-foreground">
+      <div role="status" className="flex items-center gap-2 p-6 text-xs text-muted-foreground">
         <Loader2 className="size-4 animate-spin" aria-hidden="true" />
         <span>Loading content…</span>
       </div>
@@ -421,18 +460,22 @@ function DocumentBody({
   }
 
   const doc = parseDocumentContent(query.data.rows);
+  const coverage = formatSqlCoverage([query.data]);
 
   return (
-    <div className="space-y-3">
-      {query.data.indexingUncertain && (
-        <p role="status" className="flex items-center gap-1.5 rounded-[var(--control-radius)] border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-warning-foreground">
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+      {coverage && coverage.uncertain && (
+        <p
+          role="status"
+          className="flex shrink-0 items-center gap-1.5 border-b bg-warning/10 px-4 py-1.5 text-xs text-warning-foreground"
+        >
           <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" />
-          <span className="wrap-anywhere">{query.data.coverage}</span>
+          <span className="wrap-anywhere">{coverage.text}</span>
         </p>
       )}
 
       {!doc ? (
-        <p className="text-xs text-muted-foreground">
+        <p className="p-6 text-xs text-muted-foreground">
           {query.data.indexingUncertain
             ? "No indexed document yet. Check indexing before ruling out content."
             : "No document text was found for this capture."}
@@ -440,7 +483,10 @@ function DocumentBody({
       ) : (
         <>
           {doc.parseError && (
-            <p role="status" className="flex items-center gap-1.5 rounded-[var(--control-radius)] border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-warning-foreground">
+            <p
+              role="status"
+              className="flex shrink-0 items-center gap-1.5 border-b bg-warning/10 px-4 py-1.5 text-xs text-warning-foreground"
+            >
               <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" />
               <span>Parser reported {doc.parseError}. Showing the kept document text.</span>
             </p>
@@ -453,7 +499,7 @@ function DocumentBody({
           ) : capture.format === "csv" || capture.format === "tsv" ? (
             <DelimitedGrid text={doc.text} format={capture.format} />
           ) : (
-            <div className="space-y-2">
+            <div className="min-h-0 flex-1 space-y-2 overflow-auto p-6">
               <p className="text-xs text-muted-foreground">
                 Unparsed format{capture.mediaType ? ` (${capture.mediaType})` : ""} — showing kept text.
               </p>
@@ -477,6 +523,16 @@ export type ContentViewProps = {
   refreshTick?: number;
 };
 
+function flaggedHeading(capture: TimelineCapture): string {
+  if (capture.redirectUrl) {
+    return capture.httpStatus !== null ? `${capture.httpStatus} Redirect` : "Redirect";
+  }
+  if (capture.httpStatus === null) {
+    return "No response";
+  }
+  return formatHttpStatus(capture.httpStatus);
+}
+
 export function ContentView({
   scope,
   site,
@@ -489,76 +545,87 @@ export function ContentView({
   const showFlaggedBody = expandedCaptureId === capture.id;
 
   if (capture.change === "flagged") {
-    const heading = capture.redirectUrl
-      ? capture.httpStatus !== null
-        ? `Redirect response (HTTP ${capture.httpStatus})`
-        : "Redirect response"
-      : capture.httpStatus === null
-        ? "Fetch failed with no response"
-        : `Flagged capture (HTTP ${capture.httpStatus})`;
+    const heading = flaggedHeading(capture);
 
     return (
-      <div className="space-y-4">
-        <div role="status" className="space-y-2.5 rounded-[var(--control-radius)] border border-warning/40 bg-warning/10 p-4 text-xs">
-          <div className="flex items-center gap-2 font-medium text-warning-foreground">
-            <AlertTriangle className="size-4 shrink-0" aria-hidden="true" />
-            <span>{heading}</span>
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+        <div className="shrink-0 p-6">
+          <div
+            role="status"
+            className="flex w-full max-w-xl items-start gap-2.5 rounded-[var(--control-radius)] border border-warning/40 bg-warning/10 p-4 text-xs"
+          >
+            <AlertTriangle className="mt-0.5 size-4 shrink-0 text-warning-foreground" aria-hidden="true" />
+            <div className="min-w-0 flex-1 space-y-2">
+              <div className="space-y-0.5">
+                <p className="font-semibold text-warning-foreground">{heading}</p>
+                {!capture.hasBody && (
+                  <p className="text-muted-foreground">No response body was kept for this capture.</p>
+                )}
+              </div>
+
+              {capture.flags.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {capture.flags.map((flag) => (
+                    <span
+                      key={flag}
+                      className="rounded border border-warning/35 bg-background/70 px-1.5 py-0.5 font-mono text-[11px] text-foreground"
+                    >
+                      {flag}
+                    </span>
+                  ))}
+                </div>
+              )}
+
+              {capture.redirectUrl && (
+                <div className="space-y-2 pt-0.5">
+                  <p className="font-mono text-foreground wrap-anywhere select-text">
+                    {capture.redirectUrl}
+                  </p>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => onOpenUrl(capture.redirectUrl!)}
+                  >
+                    <ExternalLink />
+                    Open redirect target
+                  </Button>
+                </div>
+              )}
+
+              {capture.responseTime !== null && (
+                <p className="text-muted-foreground">
+                  Response time: {formatNumber(capture.responseTime)} ms
+                </p>
+              )}
+
+              {capture.hasBody && (
+                <div className="pt-0.5">
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    onClick={() => setExpandedCaptureId(showFlaggedBody ? null : capture.id)}
+                  >
+                    {showFlaggedBody ? "Hide kept response" : "View kept response"}
+                  </Button>
+                </div>
+              )}
+            </div>
           </div>
-
-          {capture.flags.length > 0 && (
-            <p className="text-foreground">
-              Flags: <span className="font-mono">{capture.flags.join(", ")}</span>
-            </p>
-          )}
-
-          {capture.responseTime !== null && (
-            <p className="text-muted-foreground">
-              Response time: {formatNumber(capture.responseTime)} ms
-            </p>
-          )}
-
-          {capture.redirectUrl && (
-            <div className="space-y-2 pt-1">
-              <p className="font-mono text-foreground wrap-anywhere select-text">
-                {capture.redirectUrl}
-              </p>
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                onClick={() => onOpenUrl(capture.redirectUrl!)}
-              >
-                <ExternalLink />
-                Open redirect target
-              </Button>
-            </div>
-          )}
-
-          {!capture.hasBody ? (
-            <p className="text-muted-foreground">No response body was kept for this capture.</p>
-          ) : (
-            <div className="pt-1">
-              <Button
-                type="button"
-                size="xs"
-                variant="outline"
-                onClick={() => setExpandedCaptureId(showFlaggedBody ? null : capture.id)}
-              >
-                {showFlaggedBody ? "Hide kept response" : "View kept response"}
-              </Button>
-            </div>
-          )}
         </div>
 
         {capture.hasBody && showFlaggedBody && (
-          <DocumentBody
-            scope={scope}
-            site={site}
-            url={url}
-            capture={capture}
-            onOpenUrl={onOpenUrl}
-            refreshTick={refreshTick}
-          />
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden border-t">
+            <DocumentBody
+              scope={scope}
+              site={site}
+              url={url}
+              capture={capture}
+              onOpenUrl={onOpenUrl}
+              refreshTick={refreshTick}
+            />
+          </div>
         )}
       </div>
     );

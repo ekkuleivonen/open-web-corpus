@@ -101,7 +101,7 @@ export function LinksGraph({
     if (!groupEl || !window.ResizeObserver) return;
     const buttons = groupEl.querySelectorAll("button");
     const lines = groupEl.querySelectorAll("line");
-    const labels = groupEl.querySelectorAll("text");
+    const badges = groupEl.querySelectorAll<SVGGElement>("g.edge-badge");
     const reduced = window.matchMedia
       ? window.matchMedia("(prefers-reduced-motion: reduce)")
       : ({ matches: true, addEventListener: () => {}, removeEventListener: () => {} } as unknown as MediaQueryList);
@@ -118,7 +118,7 @@ export function LinksGraph({
       last = time;
       const points = current.tick(time, reduced.matches);
       const centrePoint = points[0];
-      const centreRadius = current.points[0].radius + (held.current === 0 ? 5 : 1);
+      const centreRadius = current.points[0].radius + (held.current === 0 ? 7 : 2);
 
       points.forEach(({ x, y, ux, uy, countPosition, labelWidth }, i) => {
         const button = buttons[i];
@@ -130,7 +130,7 @@ export function LinksGraph({
         const line = lines[i - 1];
         if (line && item) {
           const orbRadius =
-            current.points[i].radius + (held.current === i || item.id === selectedIdRef.current ? 5 : 1);
+            current.points[i].radius + (held.current === i || item.id === selectedIdRef.current ? 8 : 2);
           const distance = Math.hypot(centrePoint.x - x, centrePoint.y - y);
           const canTrim = distance > orbRadius + centreRadius + 4;
           if (item.direction === "incoming") {
@@ -145,12 +145,25 @@ export function LinksGraph({
             line.setAttribute("y2", String(canTrim ? y + uy * orbRadius : y));
           }
         }
-        const label = labels[i - 1];
-        if (label) {
-          label.style.visibility = countPosition ? "visible" : "hidden";
-          if (countPosition) {
-            label.setAttribute("x", String(countPosition.x));
-            label.setAttribute("y", String(countPosition.y));
+        const badge = badges[i - 1];
+        if (badge) {
+          badge.style.visibility = countPosition ? "visible" : "hidden";
+          if (countPosition && item) {
+            const labelText = compact.format(item.count);
+            const badgeWidth = Math.max(20, labelText.length * 6.5 + 10);
+            const badgeHeight = 16;
+            const rect = badge.querySelector("rect");
+            const text = badge.querySelector("text");
+            if (rect) {
+              rect.setAttribute("x", String(countPosition.x - badgeWidth / 2));
+              rect.setAttribute("y", String(countPosition.y - badgeHeight / 2));
+              rect.setAttribute("width", String(badgeWidth));
+              rect.setAttribute("height", String(badgeHeight));
+            }
+            if (text) {
+              text.setAttribute("x", String(countPosition.x));
+              text.setAttribute("y", String(countPosition.y));
+            }
           }
         }
       });
@@ -259,186 +272,183 @@ export function LinksGraph({
     hold(idx >= 0 ? idx + 1 : -1);
   }
 
-  const activeGroup =
-    highlight > 0
-      ? groups[highlight - 1] ?? null
-      : highlight === -1 && selectedId
-        ? groups.find((item) => item.id === selectedId) ?? null
-        : null;
+  const hoveredGroup = highlight > 0 ? groups[highlight - 1] ?? null : null;
+  const overlayText =
+    highlight === 0
+      ? `Current page · ${pageUrl}`
+      : hoveredGroup && hoveredGroup.id !== selectedId
+        ? describeLinkGroup(hoveredGroup)
+        : !selectedId
+          ? hint
+          : null;
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-2">
-      <p className="flex min-h-4 items-center gap-1 text-xs text-muted-foreground" aria-live="polite">
-        {highlight === 0 ? (
-          <>
-            <strong className="truncate font-medium text-foreground">Current page</strong>
-            <span aria-hidden="true">·</span>
-            <span className="truncate font-mono">{pageUrl}</span>
-          </>
-        ) : activeGroup ? (
-          <span className="truncate text-foreground">{describeLinkGroup(activeGroup)}</span>
-        ) : (
-          <span className="truncate">{hint}</span>
-        )}
-      </p>
-
-      <div
-        ref={field}
-        role="group"
-        aria-label={`Links for ${pageUrl}`}
-        className="links-graph relative min-h-[360px] flex-1 overflow-hidden rounded-lg border"
+    <div
+      ref={field}
+      role="group"
+      aria-label={`Links for ${pageUrl}`}
+      className="links-graph relative size-full min-h-0 flex-1 overflow-hidden"
+    >
+      <span
+        aria-hidden="true"
+        className="pointer-events-none absolute top-2.5 left-3.5 text-[11px] font-medium text-muted-foreground/80"
       >
-        <span
-          aria-hidden="true"
-          className="pointer-events-none absolute top-2.5 left-3 text-[10px] font-semibold tracking-wider text-muted-foreground/75 uppercase"
-        >
-          Incoming
-        </span>
-        <span
-          aria-hidden="true"
-          className="pointer-events-none absolute top-2.5 right-3 text-[10px] font-semibold tracking-wider text-muted-foreground/75 uppercase"
-        >
-          Outgoing
-        </span>
+        Incoming
+      </span>
+      <span
+        aria-hidden="true"
+        className="pointer-events-none absolute top-2.5 right-3.5 text-[11px] font-medium text-muted-foreground/80"
+      >
+        Outgoing
+      </span>
 
-        <svg aria-hidden="true" className="pointer-events-none absolute inset-0 size-full">
-          <defs>
-            <marker
-              id={edgeMarker}
-              markerUnits="userSpaceOnUse"
-              markerWidth="7"
-              markerHeight="8"
-              refX="7"
-              refY="4"
-              orient="auto"
+      <svg aria-hidden="true" className="pointer-events-none absolute inset-0 size-full">
+        <defs>
+          <marker
+            id={edgeMarker}
+            markerUnits="userSpaceOnUse"
+            markerWidth="7"
+            markerHeight="8"
+            refX="7"
+            refY="4"
+            orient="auto"
+          >
+            <path d="M0 0L7 4L0 8Z" fill="var(--edge)" />
+          </marker>
+          <marker
+            id={uncapturedMarker}
+            markerUnits="userSpaceOnUse"
+            markerWidth="7"
+            markerHeight="8"
+            refX="7"
+            refY="4"
+            orient="auto"
+          >
+            <path d="M0 0L7 4L0 8Z" fill="var(--edge-uncaptured)" />
+          </marker>
+          <marker
+            id={activeMarker}
+            markerUnits="userSpaceOnUse"
+            markerWidth="7"
+            markerHeight="8"
+            refX="7"
+            refY="4"
+            orient="auto"
+          >
+            <path d="M0 0L7 4L0 8Z" fill="var(--info-foreground)" />
+          </marker>
+        </defs>
+        {groups.map((item, i) => {
+          const active = i + 1 === highlight || item.id === selectedId;
+          const uncaptured = item.captured === false;
+          return (
+            <g
+              key={item.id}
+              data-direction={item.direction}
+              data-captured={item.captured === null ? "unknown" : String(item.captured)}
+              data-active={active}
             >
-              <path d="M0 0L7 4L0 8Z" fill="var(--edge)" />
-            </marker>
-            <marker
-              id={uncapturedMarker}
-              markerUnits="userSpaceOnUse"
-              markerWidth="7"
-              markerHeight="8"
-              refX="7"
-              refY="4"
-              orient="auto"
-            >
-              <path d="M0 0L7 4L0 8Z" fill="var(--edge-uncaptured)" />
-            </marker>
-            <marker
-              id={activeMarker}
-              markerUnits="userSpaceOnUse"
-              markerWidth="7"
-              markerHeight="8"
-              refX="7"
-              refY="4"
-              orient="auto"
-            >
-              <path d="M0 0L7 4L0 8Z" fill="var(--info-foreground)" />
-            </marker>
-          </defs>
-          {groups.map((item, i) => {
-            const active = i + 1 === highlight || item.id === selectedId;
-            const uncaptured = item.captured === false;
-            return (
-              <g
-                key={item.id}
-                data-direction={item.direction}
-                data-captured={item.captured === null ? "unknown" : String(item.captured)}
-                data-active={active}
-              >
-                <line
-                  stroke={
-                    active
-                      ? "var(--info-foreground)"
-                      : uncaptured
-                        ? "var(--edge-uncaptured)"
-                        : "var(--edge)"
-                  }
-                  strokeWidth={active ? 2 : 1.1}
-                  strokeDasharray={uncaptured ? "4 3" : undefined}
-                  markerEnd={
-                    active
-                      ? `url(#${activeMarker})`
-                      : uncaptured
-                        ? `url(#${uncapturedMarker})`
-                        : `url(#${edgeMarker})`
-                  }
-                />
-                <text textAnchor="middle" dy="0.35em">
+              <line
+                stroke={
+                  active
+                    ? "var(--info-foreground)"
+                    : uncaptured
+                      ? "var(--edge-uncaptured)"
+                      : "var(--edge)"
+                }
+                strokeWidth={active ? 2 : 1.1}
+                strokeDasharray={uncaptured ? "4 3" : undefined}
+                markerEnd={
+                  active
+                    ? `url(#${activeMarker})`
+                    : uncaptured
+                      ? `url(#${uncapturedMarker})`
+                      : `url(#${edgeMarker})`
+                }
+              />
+              <g className="edge-badge">
+                <rect className="edge-badge-bg" rx="8" ry="8" />
+                <text className="edge-badge-text" textAnchor="middle" dy="0.35em">
                   {compact.format(item.count)}
                 </text>
               </g>
-            );
-          })}
-        </svg>
-
-        <button
-          type="button"
-          value="__centre__"
-          aria-label={`Current page ${pageUrl}`}
-          title={pageUrl}
-          className="centre"
-          data-active={highlight === 0}
-          onFocus={() => hold(0)}
-          onBlur={() => hold(-1)}
-          onPointerEnter={(event) => {
-            if (event.pointerType !== "touch") hold(0);
-          }}
-          onPointerLeave={leave}
-          onPointerDown={(event) => start(event, 0)}
-          onPointerMove={move}
-          onPointerUp={end}
-          onPointerCancel={end}
-          onLostPointerCapture={end}
-          onClick={(event) => {
-            if (!event.detail || !moved.current) onSelect(null);
-          }}
-        >
-          <CentreContours />
-          <div className="centre-label">
-            <span className="centre-path truncate">{pathLabel}</span>
-            <span className="centre-host truncate">{hostLabel}</span>
-          </div>
-        </button>
-
-        {groups.map((item, i) => {
-          const index = i + 1;
-          const selected = item.id === selectedId;
-          const label = describeLinkGroup(item);
-          return (
-            <button
-              key={item.id}
-              type="button"
-              value={item.id}
-              aria-label={label}
-              aria-pressed={selected}
-              title={label}
-              className="linked"
-              data-direction={item.direction}
-              data-captured={item.captured === null ? "unknown" : String(item.captured)}
-              data-active={index === highlight}
-              onFocus={() => hold(index)}
-              onBlur={() => hold(-1)}
-              onPointerEnter={(event) => {
-                if (event.pointerType !== "touch") hold(index);
-              }}
-              onPointerLeave={leave}
-              onPointerDown={(event) => start(event, index)}
-              onPointerMove={move}
-              onPointerUp={end}
-              onPointerCancel={end}
-              onLostPointerCapture={end}
-              onClick={(event) => {
-                if (!event.detail || !moved.current) onSelect(item.id);
-              }}
-            >
-              <LinkedContours site={item.site} large={item.count >= peakCount / 4} />
-              <span className="truncate">{item.site}</span>
-            </button>
+            </g>
           );
         })}
-      </div>
+      </svg>
+
+      <button
+        type="button"
+        value="__centre__"
+        aria-label={`Current page ${pageUrl}`}
+        title={pageUrl}
+        className="centre"
+        data-active={highlight === 0}
+        onFocus={() => hold(0)}
+        onBlur={() => hold(-1)}
+        onPointerEnter={(event) => {
+          if (event.pointerType !== "touch") hold(0);
+        }}
+        onPointerLeave={leave}
+        onPointerDown={(event) => start(event, 0)}
+        onPointerMove={move}
+        onPointerUp={end}
+        onPointerCancel={end}
+        onLostPointerCapture={end}
+        onClick={(event) => {
+          if (!event.detail || !moved.current) onSelect(null);
+        }}
+      >
+        <CentreContours />
+        <div className="centre-label">
+          <span className="centre-path truncate">{pathLabel}</span>
+          <span className="centre-host truncate">{hostLabel}</span>
+        </div>
+      </button>
+
+      {groups.map((item, i) => {
+        const index = i + 1;
+        const selected = item.id === selectedId;
+        const label = describeLinkGroup(item);
+        return (
+          <button
+            key={item.id}
+            type="button"
+            value={item.id}
+            aria-label={label}
+            aria-pressed={selected}
+            title={label}
+            className="linked"
+            data-direction={item.direction}
+            data-captured={item.captured === null ? "unknown" : String(item.captured)}
+            data-active={index === highlight}
+            onFocus={() => hold(index)}
+            onBlur={() => hold(-1)}
+            onPointerEnter={(event) => {
+              if (event.pointerType !== "touch") hold(index);
+            }}
+            onPointerLeave={leave}
+            onPointerDown={(event) => start(event, index)}
+            onPointerMove={move}
+            onPointerUp={end}
+            onPointerCancel={end}
+            onLostPointerCapture={end}
+            onClick={(event) => {
+              if (!event.detail || !moved.current) onSelect(item.id);
+            }}
+          >
+            <LinkedContours site={item.site} large={item.count >= peakCount / 4} />
+            <span className="truncate">{item.site}</span>
+          </button>
+        );
+      })}
+
+      <p
+        aria-live="polite"
+        className="pointer-events-none absolute bottom-2.5 left-3.5 max-w-[calc(100%-28px)] truncate rounded bg-background/80 px-1.5 py-0.5 text-[11px] text-muted-foreground empty:hidden"
+      >
+        {overlayText}
+      </p>
     </div>
   );
 }

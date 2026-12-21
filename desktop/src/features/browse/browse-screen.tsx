@@ -1,12 +1,14 @@
 import { useRouterState } from "@tanstack/react-router";
-import { Compass, Loader2 } from "lucide-react";
+import { Compass } from "lucide-react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { Kbd } from "@/components/ui/kbd";
 import { control, type OmniboxHit, type OmniboxReply, type Scope } from "@/lib/control";
-import { useMenuEvents } from "@/lib/native";
+import { shortcut, useMenuEvents } from "@/lib/native";
 import {
   EMPTY_HISTORY,
   type HistoryState,
+  type PageTab,
   canBack,
   canForward,
   currentEntry,
@@ -16,19 +18,25 @@ import {
   goForward,
   isMissingHolderError,
   pushHistory,
+  setHistoryTab,
 } from "./history";
 import { Omnibox } from "./omnibox";
-import { PageView, type PageTab } from "./page-view";
+import { PageView } from "./page-view";
 import { ResultsList } from "./results-list";
 import { UncapturedView } from "./uncaptured-view";
 
 type BrowseView =
   | { kind: "landing" }
-  | { kind: "loading"; input: string }
   | { kind: "error"; input: string; message: string }
   | { kind: "results"; input: string; reply: OmniboxReply }
   | { kind: "uncaptured"; input: string; url: string; reply: OmniboxReply | null; networkDetail: string | null }
   | { kind: "page"; input: string; reply: OmniboxReply; hit: OmniboxHit };
+
+const STARTER_CHIPS = [
+  "site:example.org",
+  "pattern:example.org/docs/*",
+  "books.toscrape.com",
+] as const;
 
 function isEditableTarget(target: EventTarget | null): boolean {
   if (!target || typeof target !== "object") return false;
@@ -42,8 +50,10 @@ export function BrowseScreen({ scope }: { scope: Scope }) {
   const [history, setHistory] = useState<HistoryState>(EMPTY_HISTORY);
   const [draft, setDraft] = useState("");
   const [tab, setTab] = useState<PageTab>("content");
+  const [loading, setLoading] = useState(false);
   const [view, setView] = useState<BrowseView>({ kind: "landing" });
   const inputRef = useRef<HTMLInputElement>(null);
+  const autoFocusedRef = useRef(false);
   const controllerRef = useRef<AbortController | null>(null);
   const requestIdRef = useRef(0);
 
@@ -60,23 +70,32 @@ export function BrowseScreen({ scope }: { scope: Scope }) {
     [],
   );
 
+  useEffect(() => {
+    if (visible && view.kind === "landing" && !autoFocusedRef.current) {
+      autoFocusedRef.current = true;
+      inputRef.current?.focus();
+    }
+  }, [visible, view.kind]);
+
   function runLookup(input: string) {
     const trimmed = input.trim();
     abortActive();
     const id = ++requestIdRef.current;
     if (!trimmed) {
+      setLoading(false);
       setView({ kind: "landing" });
       return;
     }
 
     const controller = new AbortController();
     controllerRef.current = controller;
-    setView({ kind: "loading", input: trimmed });
+    setLoading(true);
 
     control.query(trimmed, controller.signal, scope).then(
       (reply) => {
         if (controller.signal.aborted || requestIdRef.current !== id) return;
         controllerRef.current = null;
+        setLoading(false);
         if (reply.mode === "navigation") {
           if (reply.results.length > 0) {
             const hit = reply.results[0];
@@ -94,6 +113,7 @@ export function BrowseScreen({ scope }: { scope: Scope }) {
       (error: unknown) => {
         if (controller.signal.aborted || requestIdRef.current !== id) return;
         controllerRef.current = null;
+        setLoading(false);
         const message = error instanceof Error ? error.message : String(error);
         const candidateUrl = isMissingHolderError(message) ? detectUrlCandidate(trimmed) : null;
         if (candidateUrl) {
@@ -114,10 +134,15 @@ export function BrowseScreen({ scope }: { scope: Scope }) {
   function submit(raw: string) {
     const trimmed = raw.trim();
     if (!trimmed) return;
-    setHistory((previous) => pushHistory(previous, trimmed));
+    setHistory((previous) => pushHistory(previous, trimmed, "content"));
     setDraft(trimmed);
     setTab("content");
     runLookup(trimmed);
+  }
+
+  function handleTabChange(nextTab: PageTab) {
+    setTab(nextTab);
+    setHistory((previous) => setHistoryTab(previous, nextTab));
   }
 
   function handleBack() {
@@ -127,7 +152,7 @@ export function BrowseScreen({ scope }: { scope: Scope }) {
     setHistory(next);
     if (entry) {
       setDraft(entry.input);
-      setTab("content");
+      setTab(entry.tab);
       runLookup(entry.input);
     }
   }
@@ -139,7 +164,7 @@ export function BrowseScreen({ scope }: { scope: Scope }) {
     setHistory(next);
     if (entry) {
       setDraft(entry.input);
-      setTab("content");
+      setTab(entry.tab);
       runLookup(entry.input);
     }
   }
@@ -152,7 +177,13 @@ export function BrowseScreen({ scope }: { scope: Scope }) {
   function handleCancel() {
     abortActive();
     requestIdRef.current += 1;
+    setLoading(false);
     setView({ kind: "error", input: draft, message: "Query cancelled." });
+  }
+
+  function fillStarter(chip: string) {
+    setDraft(chip);
+    inputRef.current?.focus();
   }
 
   useMenuEvents((id) => {
@@ -187,7 +218,7 @@ export function BrowseScreen({ scope }: { scope: Scope }) {
       handleForward();
       return;
     }
-    if (event.key === "Escape" && view.kind === "loading") {
+    if (event.key === "Escape" && loading) {
       event.preventDefault();
       handleCancel();
     }
@@ -206,64 +237,78 @@ export function BrowseScreen({ scope }: { scope: Scope }) {
         onSubmit={submit}
         onBack={handleBack}
         onForward={handleForward}
+        onRefresh={handleRefresh}
         onCancel={handleCancel}
         canBack={canBack(history)}
         canForward={canForward(history)}
-        loading={view.kind === "loading"}
-        isUrl={view.kind === "page" || view.kind === "uncaptured"}
+        canRefresh={currentEntry(history) !== null}
+        loading={loading}
         inputRef={inputRef}
       />
 
-      {view.kind === "landing" ? (
-        <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
-          <Compass className="size-8 text-muted-foreground/70" aria-hidden="true" />
-          <h1 className="text-base font-semibold text-foreground">Browse the corpus</h1>
-          <p className="max-w-md text-xs leading-relaxed text-muted-foreground">
-            Enter a web address to open a page, or type words and filters such as{" "}
-            <span className="font-mono text-foreground">site:example.org</span> to search indexed pages.
-          </p>
-        </div>
-      ) : view.kind === "loading" ? (
-        <div role="status" className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
-          <Loader2 className="size-5 animate-spin text-muted-foreground" aria-hidden="true" />
-          <p className="text-xs text-muted-foreground">
-            Looking up <span className="font-mono text-foreground">{view.input}</span>…
-          </p>
-          <Button type="button" size="xs" variant="outline" onClick={handleCancel}>
-            Cancel
-          </Button>
-        </div>
-      ) : view.kind === "error" ? (
-        <div role="alert" className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
-          <p className="text-sm font-medium text-destructive-foreground">Could not complete lookup</p>
-          <p className="max-w-lg font-mono text-xs text-muted-foreground wrap-anywhere select-text">
-            {view.message}
-          </p>
-          <Button type="button" size="sm" variant="outline" onClick={handleRefresh}>
-            Try again
-          </Button>
-        </div>
-      ) : view.kind === "results" ? (
-        <ResultsList reply={view.reply} onOpenUrl={submit} />
-      ) : view.kind === "uncaptured" ? (
-        <UncapturedView
-          scope={scope}
-          url={view.url}
-          reply={view.reply}
-          networkDetail={view.networkDetail}
-          onRefresh={handleRefresh}
-        />
-      ) : (
-        <PageView
-          scope={scope}
-          hit={view.hit}
-          coverage={formatCoverage(view.reply)}
-          tab={tab}
-          onTabChange={setTab}
-          onOpenUrl={submit}
-          onRefresh={handleRefresh}
-        />
-      )}
+      <div
+        aria-busy={loading}
+        className={`flex min-h-0 flex-1 flex-col overflow-hidden transition-opacity ${
+          loading ? "pointer-events-none opacity-60" : ""
+        }`}
+      >
+        {view.kind === "landing" ? (
+          <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
+            <Compass className="size-6 text-muted-foreground/60" aria-hidden="true" />
+            <div className="space-y-1">
+              <h1 className="text-sm font-semibold text-foreground">Browse the corpus</h1>
+              <p className="max-w-sm text-xs text-muted-foreground">
+                Enter a URL or search saved pages.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center justify-center gap-1.5 pt-1">
+              {STARTER_CHIPS.map((chip) => (
+                <button
+                  key={chip}
+                  type="button"
+                  onClick={() => fillStarter(chip)}
+                  className="rounded-[var(--control-radius)] border bg-panel px-2.5 py-1 font-mono text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                >
+                  {chip}
+                </button>
+              ))}
+            </div>
+            <p className="text-[11px] text-muted-foreground">
+              Press <Kbd>{shortcut("L")}</Kbd> to focus the address bar
+            </p>
+          </div>
+        ) : view.kind === "error" ? (
+          <div role="alert" className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
+            <p className="text-sm font-medium text-destructive-foreground">Could not complete lookup</p>
+            <p className="max-w-lg font-mono text-xs text-muted-foreground wrap-anywhere select-text">
+              {view.message}
+            </p>
+            <Button type="button" size="sm" variant="outline" onClick={handleRefresh}>
+              Try again
+            </Button>
+          </div>
+        ) : view.kind === "results" ? (
+          <ResultsList reply={view.reply} query={view.input} onOpenUrl={submit} />
+        ) : view.kind === "uncaptured" ? (
+          <UncapturedView
+            scope={scope}
+            url={view.url}
+            reply={view.reply}
+            networkDetail={view.networkDetail}
+            onRefresh={handleRefresh}
+          />
+        ) : (
+          <PageView
+            scope={scope}
+            hit={view.hit}
+            coverage={formatCoverage(view.reply)}
+            tab={tab}
+            onTabChange={handleTabChange}
+            onOpenUrl={submit}
+            onRefresh={handleRefresh}
+          />
+        )}
+      </div>
     </div>
   );
 }

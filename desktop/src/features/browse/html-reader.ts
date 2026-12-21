@@ -92,7 +92,9 @@ function replaceImages(doc: Document, root: Element) {
     if (alt) {
       const placeholder = doc.createElement("span");
       placeholder.setAttribute("class", "owc-img-placeholder");
-      placeholder.textContent = `[Image: ${alt}]`;
+      placeholder.setAttribute("role", "img");
+      placeholder.setAttribute("aria-label", alt);
+      placeholder.textContent = alt;
       img.replaceWith(placeholder);
     } else {
       img.remove();
