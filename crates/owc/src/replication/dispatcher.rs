@@ -417,7 +417,12 @@ impl Replication {
         }
         loop {
             tokio::time::sleep(Duration::from_millis(500)).await;
-            if let (Some(state), ..) = self.dispatch_coverage(&site, name).await?
+            let (state, answered, ..) = self.dispatch_coverage(&site, name).await?;
+            ensure!(
+                answered > 0 || !self.keep.dispatchers(&site).is_empty(),
+                "Crawl paused: no dispatcher is available. Its saved progress resumes when one returns."
+            );
+            if let Some(state) = state
                 && let Some(note) = state.end
             {
                 return Ok(Report {
@@ -495,6 +500,7 @@ impl Replication {
             }
         }
         let mut changes = registration.changes();
+        let mut board = self.keep.board_view();
         let parallel =
             super::routes::CONTACTS.min(self.policy.site_requests_per_second.get() as usize);
         let mut pending = FuturesUnordered::new();
@@ -546,7 +552,6 @@ impl Replication {
                         });
                     }
                     if give_back {
-                        ensure!(!ranks.is_empty(), "no dispatcher available");
                         self.hand_back_dispatch(dispatch, &ranks).await?;
                         return Ok(None);
                     }
@@ -584,7 +589,14 @@ impl Replication {
                 continue;
             }
             let page = tokio::select! {
+                biased;
                 _ = tokio::time::sleep_until(flush), if state.is_some() => continue,
+                _ = board.changed(), if state.is_some() => {
+                    if self.keep.dispatchers(&name).is_empty() {
+                        flush = Instant::now();
+                    }
+                    continue;
+                }
                 _ = changes.changed(), if pending.is_empty() => continue,
                 Some(page) = pending.next() => page?,
             };
