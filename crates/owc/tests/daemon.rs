@@ -110,13 +110,11 @@ async fn one_request_crawls_every_pattern_at_once_and_status_stays_responsive() 
     let crawl_data = dir.path().to_path_buf();
     let crawls = vec![
         CrawlArgs {
-            name: None,
             pattern: first_pattern.clone(),
             from: None,
             limit: Some(5),
         },
         CrawlArgs {
-            name: None,
             pattern: second_pattern.clone(),
             from: None,
             limit: Some(5),
@@ -220,7 +218,6 @@ async fn client_disconnect_leaves_crawl_running_to_completion() {
     write_frame(
         &mut raw,
         &Request::crawl(CrawlArgs {
-            name: None,
             pattern: pattern_for(&server, "big.test/*"),
             from: None,
             limit: Some(4),
@@ -275,7 +272,6 @@ async fn interrupting_the_crawl_request_stops_watching_without_stopping_the_peer
         .unwrap()
         .crawls_until(
             vec![CrawlArgs {
-                name: None,
                 pattern: pattern_for(&server, "big.test/*"),
                 from: None,
                 limit: Some(10),
@@ -334,7 +330,6 @@ async fn stop_cancels_active_crawl_without_faking_done() {
             .unwrap()
             .crawl(
                 CrawlArgs {
-                    name: None,
                     pattern: crawl_pattern,
                     from: None,
                     limit: Some(10),
@@ -450,13 +445,11 @@ async fn protocol_errors_fail_cleanly_without_stopping_daemon() {
         .crawls(
             vec![
                 CrawlArgs {
-                    name: None,
                     pattern: pattern_for(&server, "big.test/*"),
                     from: None,
                     limit: Some(1),
                 },
                 CrawlArgs {
-                    name: None,
                     pattern: "ftp://example.com/*".to_owned(),
                     from: None,
                     limit: Some(1),
@@ -510,7 +503,6 @@ async fn storage_failure_reports_error_and_exits_daemon_nonzero() {
         .unwrap()
         .crawl(
             CrawlArgs {
-                name: None,
                 pattern: pattern_for(&server, "big.test/*"),
                 from: None,
                 limit: Some(1),
@@ -557,7 +549,6 @@ async fn stalled_socket_subscriber_receives_the_end() {
     write_frame(
         &mut stalled,
         &Request::crawl(CrawlArgs {
-            name: None,
             pattern: pattern_for(&server, "big.test/*"),
             from: None,
             limit: Some(200),
@@ -786,7 +777,6 @@ async fn a_peer_writes_its_logs_and_no_query_reaches_it() {
         .unwrap()
         .crawls(
             vec![CrawlArgs {
-                name: None,
                 pattern: pattern_for(&server, "big.test/*"),
                 from: None,
                 limit: Some(2),
@@ -956,7 +946,7 @@ async fn cli_lists_started_and_watched_crawls_after_restart() {
             async move { serve(data, fetcher, parse_program(), std::future::pending()).await },
         )
     };
-    let cli = async |args: &[&str]| {
+    let cli_output = async |args: &[&str]| {
         let out = tokio::process::Command::new(env!("CARGO_BIN_EXE_owc"))
             .arg("--data")
             .arg(root.path())
@@ -966,39 +956,53 @@ async fn cli_lists_started_and_watched_crawls_after_restart() {
             .await
             .unwrap();
         assert!(out.status.success(), "{out:?}");
-        String::from_utf8(out.stdout).unwrap()
+        (
+            String::from_utf8(out.stdout).unwrap(),
+            String::from_utf8(out.stderr).unwrap(),
+        )
+    };
+    let cli = async |args: &[&str]| cli_output(args).await.0;
+    let saved_key = |stderr: &str| {
+        stderr
+            .lines()
+            .find_map(|line| line.strip_prefix("crawl ")?.split_once(": saved"))
+            .map(|(key, _)| key.to_owned())
+            .unwrap_or_else(|| panic!("missing saved crawl line: {stderr}"))
     };
     let daemon = start();
     wait::peer_answers(&data, &daemon).await;
-    cli(&[
-        &pattern_for(&server, "big.test/*"),
-        "--limit",
-        "1",
-        "--name",
-        "news",
-    ])
-    .await;
-    let key = "big.test/news";
+    let pattern = pattern_for(&server, "big.test/*");
+    let (_, first_err) = cli_output(&[&pattern, "--limit", "1"]).await;
+    let key = saved_key(&first_err);
+    let id = key.strip_prefix("big.test/").unwrap();
+    assert_eq!(id.len(), 32);
+    assert!(id.bytes().all(|b| b.is_ascii_hexdigit()));
     wait::until("the capture to be indexed", || async {
         let status = Client::connect(&data)
             .await
             .unwrap()
-            .crawl_status(key.into())
+            .crawl_status(key.clone())
             .await
             .unwrap();
         (status.ready_captures == 1).then_some(())
     })
     .await;
-    let text = cli(&["status", key]).await;
+    let text = cli(&["status", &key]).await;
     let status: owc_control::CrawlStatus =
-        serde_json::from_str(&cli(&["status", key, "--json"]).await).unwrap();
+        serde_json::from_str(&cli(&["status", &key, "--json"]).await).unwrap();
     assert_eq!(status.text, text.trim());
     assert_eq!(status.captures, 1);
     assert_eq!(status.state, owc_control::CrawlState::LimitReached);
     assert_eq!(status.holders[0].archived, 1);
-    assert!(cli(&["list"]).await.contains(key));
+    assert!(cli(&["list"]).await.contains(&key));
+    let (_, second_err) = cli_output(&[&pattern, "--limit", "1"]).await;
+    let second_key = saved_key(&second_err);
+    assert_ne!(second_key, key);
+    let second_id = second_key.strip_prefix("big.test/").unwrap();
+    assert_eq!(second_id.len(), 32);
+    assert!(second_id.bytes().all(|b| b.is_ascii_hexdigit()));
     cli(&["watch", "other.test/later"]).await;
-    cli(&["watch", key]).await;
+    cli(&["watch", &key]).await;
     Client::connect(&data).await.unwrap().stop().await.unwrap();
     daemon.await.unwrap().unwrap();
     let daemon = start();
@@ -1006,11 +1010,13 @@ async fn cli_lists_started_and_watched_crawls_after_restart() {
     wait::complete(&data).await;
     let rows: Vec<serde_json::Value> =
         serde_json::from_str(&cli(&["list", "--json"]).await).unwrap();
-    assert_eq!(rows.len(), 2);
-    assert_eq!(rows[0]["name"], "news");
-    assert_eq!(rows[0]["began"], status.began.unwrap());
-    assert_eq!(rows[0]["status"]["captures"], 1);
-    assert_eq!(rows[1]["status"]["state"], "Unknown");
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0]["name"], second_id);
+    assert_eq!(rows[1]["name"], id);
+    assert_eq!(rows[1]["began"], status.began.unwrap());
+    assert_eq!(rows[1]["status"]["captures"], 1);
+    assert_eq!(rows[2]["name"], "later");
+    assert_eq!(rows[2]["status"]["state"], "Unknown");
     Client::connect(&data).await.unwrap().stop().await.unwrap();
     daemon.await.unwrap().unwrap();
 }
@@ -1063,7 +1069,6 @@ async fn a_peer_that_has_not_rendered_a_page_holds_but_refuses_sql_and_crawls_un
             .crawl(
                 CrawlArgs {
                     pattern: pattern_for(&server, "big.test/*"),
-                    name: None,
                     from: None,
                     limit: Some(1),
                 },

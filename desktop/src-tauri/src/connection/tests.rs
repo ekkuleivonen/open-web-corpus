@@ -90,7 +90,6 @@ async fn a_crawl_request_explains_that_the_connected_peer_stopped() {
     let session = fixture.state.active().unwrap();
     drop(fixture.listener);
     let args = owc_control::CrawlArgs {
-        name: None,
         pattern: "example.org/*".into(),
         from: None,
         limit: Some(1),

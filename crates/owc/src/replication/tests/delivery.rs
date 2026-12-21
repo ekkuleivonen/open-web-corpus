@@ -316,7 +316,6 @@ async fn frontier_start(pattern: &str, from: bool) -> Result<Vec<(String, u16)>>
         .enable_crawling(Arc::new(server.fetcher()), Default::default());
     let root = format!("http://news.small.co.uk:{}/", server.main);
     let request = CrawlRequest {
-        name: None,
         pattern: Pattern::parse(&format!("{root}{pattern}"))?,
         from: from.then(|| root.parse()).transpose()?,
         limit: 3,
@@ -383,7 +382,6 @@ async fn a_large_list_of_links_caps_discovery_without_losing_the_capture() -> Re
     for kind in ["count", "bytes"] {
         let list = format!("{root}links/{kind}").parse::<url::Url>()?;
         let request = CrawlRequest {
-            name: None,
             pattern: Pattern::parse(&format!("{root}*"))?,
             from: Some(list.clone()),
             limit: 5,
@@ -457,7 +455,6 @@ async fn frontier_shares_a_site_between_crawls_and_ignores_unranked_neighbours()
     assert_eq!(rx.read_to_end(4).await?, [0; 4]);
     assert!(server.log().await.is_empty());
     let request = CrawlRequest {
-        name: None,
         pattern: Pattern::parse(&format!("{url}*"))?,
         from: None,
         limit: 4,
@@ -528,7 +525,6 @@ async fn frontier_hands_a_redirect_to_the_other_dispatcher_then_falls_back_local
             .enable_crawling(Arc::new(server.fetcher()), Default::default());
     }
     let mut request = CrawlRequest {
-        name: None,
         pattern: Pattern::parse("http://*.test/*")?,
         from: Some(format!("http://status.test:{}/redirect/other-site", server.main).parse()?),
         limit: 1,
@@ -762,7 +758,6 @@ async fn frontier_crawls_share_one_session_while_another_dispatcher_is_silent() 
                     service
                         .register(
                             &CrawlRequest {
-                                name: None,
                                 pattern,
                                 from: None,
                                 limit: 1,
@@ -832,7 +827,6 @@ async fn a_warm_connection_does_not_hide_an_unanswered_crawl_or_offer() -> Resul
     let _held = slots.acquire_many(slots.available_permits() as u32).await?;
     let (tx, _rx) = tokio::sync::mpsc::channel(1);
     let request = CrawlRequest {
-        name: None,
         pattern: Pattern::parse("http://other.test/")?,
         from: None,
         limit: 1,
@@ -913,7 +907,8 @@ fn next_page(
 }
 
 #[tokio::test]
-async fn losing_the_reply_does_not_stop_or_repeat_a_saved_crawl() -> Result<()> {
+async fn losing_the_reply_does_not_stop_a_saved_crawl_and_repeating_starts_a_new_one() -> Result<()>
+{
     let mut net = Network::new(None).unwrap();
     net.protection.site_requests_per_second = 1.try_into()?;
     let lookup = MemoryLookup::new();
@@ -934,69 +929,76 @@ async fn losing_the_reply_does_not_stop_or_repeat_a_saved_crawl() -> Result<()> 
     a.service
         .enable_crawling(Arc::new(server.fetcher()), Default::default());
     let request = CrawlRequest {
-        name: Some("news".into()),
         pattern: Pattern::parse(&server.pattern("big.test/*"))?,
         from: None,
         limit: 2,
     };
     let work = async {
         let (tx, mut rx) = tokio::sync::mpsc::channel(8);
-        let key = "big.test/news";
         assert!(
             starter
                 .service
-                .crawl_status(key)
+                .crawl_status("big.test/missing")
                 .await?
                 .text
                 .contains("unknown")
         );
         assert!(server.log().await.is_empty());
-        {
+        let key = {
             let run = starter.service.register(&request, tx);
             tokio::pin!(run);
-            tokio::select! {
+            let key = tokio::select! {
                 result=&mut run=>panic!("finished before receipt: {result:?}"),
                 update=rx.recv()=>{
-                    assert!(matches!(update,Some(owc_crawl::Update::Saved{name,copies:1,holders:2,local:false,existing:None}) if name==key));
-                    assert!(a.service.local_dispatch("big.test","news").await?.is_some());
+                    let Some(owc_crawl::Update::Saved{name,copies:1,holders:2,local:false}) = update else {
+                        panic!("unexpected update: {update:?}");
+                    };
+                    let id = name.strip_prefix("big.test/").unwrap();
+                    assert_eq!(id.len(), 32);
+                    assert!(id.bytes().all(|b| b.is_ascii_hexdigit()));
+                    assert!(a.service.local_dispatch("big.test", id).await?.is_some());
+                    name
                 }
-            }
+            };
             let connection = starter.service.requests.pool.get_or_connect(a.id()).await?;
             connection.close(1u8.into(), b"lost reply");
             let error = run.await.unwrap_err().to_string();
             assert!(error.contains("dispatcher stopped"), "{error}");
-        }
+            key
+        };
         starter.service.unreachable.lock().unwrap().insert(a.id());
         starter.service.note_other_version(&b.service);
-        let answer = starter.service.crawl_status(key).await?.text;
+        let answer = starter.service.crawl_status(&key).await?.text;
         assert!(answer.contains("2 of 2"), "{answer}");
         starter.router.shutdown().await?;
         ready(&a.service, 2).await?;
-        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
-        assert_eq!(
-            b.service.register(&request, tx).await?.ending,
-            owc_crawl::Ending::Existing
-        );
         assert!(
             b.service
-                .crawl_status(key)
+                .crawl_status(&key)
                 .await?
                 .text
                 .contains("2 captures")
         );
-        assert!(matches!(
-            rx.try_recv()?,
+        assert_eq!(server.log().await.len(), 2);
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        let second = b.service.register(&request, tx).await?;
+        assert_eq!(second.captured, 2);
+        assert_eq!(second.ending, owc_crawl::Ending::Capped);
+        let second_key = match rx.try_recv()? {
             owc_crawl::Update::Saved {
-                copies: 2,
+                name,
+                copies: 1,
                 holders: 2,
-                ..
-            }
-        ));
+                local: false,
+            } => name,
+            other => panic!("unexpected update: {other:?}"),
+        };
+        assert_ne!(second_key, key);
         let original = starter.service.list_crawls()?.remove(0);
         let repeated = b.service.list_crawls()?.remove(0);
-        assert_eq!(repeated.began, original.began);
-        assert_eq!(repeated.starter, None);
-        assert_eq!(server.log().await.len(), 2);
+        assert_ne!(repeated.name, original.name);
+        assert_eq!(repeated.starter, Some(b.id().to_string()));
+        assert_eq!(server.log().await.len(), 4);
         Ok::<_, anyhow::Error>(())
     };
     tokio::select! {_=a.service.run()=>unreachable!(),_=b.service.run()=>unreachable!(),result=timeout(Duration::from_secs(15),work)=>result?}
@@ -1027,7 +1029,9 @@ async fn status_uses_dispatch_end_and_counts_each_capture_once() -> Result<()> {
     } else {
         &b.service
     };
-    let mut state = primary.route_dispatch(crawl.clone()).await?.0;
+    let mut state = primary
+        .save_dispatch(&primary.new_dispatch(crawl.clone()))
+        .await?;
     assert!(
         a.service
             .crawl_status(key)
@@ -1040,7 +1044,9 @@ async fn status_uses_dispatch_end_and_counts_each_capture_once() -> Result<()> {
         pattern: "https://example.com/missing".into(),
         ..crawl.clone()
     };
-    let mut other = primary.route_dispatch(empty.clone()).await?.0;
+    let mut other = primary
+        .save_dispatch(&primary.new_dispatch(empty.clone()))
+        .await?;
     other.end = Some(EndNote {
         site: "example.com".into(),
         name: empty.name,
@@ -1188,7 +1194,10 @@ async fn a_clock_step_backwards_keeps_both_captures_inside_the_crawl() -> Result
         follows: None,
         attempt: 1,
     };
-    let mut state = a.service.route_dispatch(crawl.clone()).await?.0;
+    let mut state = a
+        .service
+        .save_dispatch(&a.service.new_dispatch(crawl.clone()))
+        .await?;
     a.service
         .keep
         .clock("status.test")
@@ -1224,7 +1233,9 @@ async fn status_counts_only_the_starting_site_even_when_a_holder_keeps_both() ->
         limit: 2,
         began: 10,
     };
-    a.service.route_dispatch(crawl).await?;
+    a.service
+        .save_dispatch(&a.service.new_dispatch(crawl))
+        .await?;
     for url in ["https://one.test/", "https://two.test/"] {
         let capture = prepare_capture(&store, url, 11);
         store.with_store(|s| s.archive_group(&[capture]))?;
@@ -1704,7 +1715,10 @@ async fn status_reads_the_second_holder_before_the_lagging_local_copy() -> Resul
         .into_iter()
         .find(|p| p.id() == a.service.keep.dispatchers("example.com")[0])
         .unwrap();
-    primary.service.route_dispatch(unfinished_crawl()).await?;
+    primary
+        .service
+        .save_dispatch(&primary.service.new_dispatch(unfinished_crawl()))
+        .await?;
     primary
         .service
         .repair_dispatch("example.com", "news")
@@ -1752,7 +1766,6 @@ async fn only_the_starters_fleet_lists_a_crawl_saved_on_another_fleets_dispatche
     c.service
         .enable_crawling(Arc::new(server.fetcher()), Default::default());
     let request = CrawlRequest {
-        name: Some("news".into()),
         pattern: Pattern::parse(&server.pattern("big.test/*"))?,
         from: None,
         limit: 1,
@@ -1771,16 +1784,16 @@ async fn only_the_starters_fleet_lists_a_crawl_saved_on_another_fleets_dispatche
             tokio::task::yield_now().await;
         }
         assert_eq!(b.service.list_crawls()?, list);
-        let key = "big.test/news";
+        let key = format!("big.test/{}", list[0].name);
         let status = loop {
-            let status = a.service.crawl_status(key).await?;
+            let status = a.service.crawl_status(&key).await?;
             if status.ready_captures == 1 {
                 break status;
             }
             tokio::task::yield_now().await;
         };
         assert_eq!(status.began, list[0].began);
-        assert_eq!(status, b.service.crawl_status(key).await?);
+        assert_eq!(status, b.service.crawl_status(&key).await?);
         assert!(c.service.list_crawls()?.is_empty());
         assert!(a.service.sync_crawls(c.id()).await.is_err());
         Ok(())
@@ -1809,7 +1822,7 @@ async fn dispatch_state_survives_an_unavailable_archive() -> Result<()> {
             name: name.into(),
             ..unfinished_crawl()
         };
-        let mut state = service.route_dispatch(crawl).await?.0;
+        let mut state = service.save_dispatch(&service.new_dispatch(crawl)).await?;
         if let Some(capped) = capped {
             state.end = Some(owc_store::EndNote {
                 site: "example.com".into(),

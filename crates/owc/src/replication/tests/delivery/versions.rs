@@ -32,7 +32,6 @@ async fn a_misdirected_crawl_cannot_split_a_healthy_site() -> Result<()> {
     b.service.keep.refresh(board.clone());
     c.service.keep.refresh(offers(&[b.id()]));
     let request = CrawlRequest {
-        name: None,
         pattern: Pattern::parse(&server.pattern("other.test/*"))?,
         from: None,
         limit: 1,
@@ -108,14 +107,18 @@ async fn a_version_change_preserves_holders_for_crawls_links_and_queries() -> Re
     b.service.note_other_version(&d.service);
     d.service.note_other_version(&b.service);
     let work = async {
-        let (tx, _rx) = tokio::sync::mpsc::channel(16);
+        let (tx, mut rx) = tokio::sync::mpsc::channel(16);
         let mut request = CrawlRequest {
-            name: Some("news".into()),
             pattern: Pattern::parse("http://*.test/*")?,
             from: Some(server.url("other.test/first")),
             limit: 1,
         };
         assert_eq!(d.service.register(&request, tx.clone()).await?.captured, 1);
+        let key = loop {
+            if let owc_crawl::Update::Saved { name, .. } = rx.try_recv()? {
+                break name;
+            }
+        };
         assert!(second.with_store(|s| s.has_site(site)));
         assert!(!first.with_store(|s| s.has_site(site)));
         ends::wait_for(&third, |s| s.has_site(site)).await?;
@@ -138,7 +141,7 @@ async fn a_version_change_preserves_holders_for_crawls_links_and_queries() -> Re
         }
         assert!(
             d.service
-                .crawl_status("other.test/news")
+                .crawl_status(&key)
                 .await?
                 .text
                 .contains("1 capture")

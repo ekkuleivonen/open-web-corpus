@@ -63,7 +63,6 @@ pub fn parse_crawl_request(args: &CrawlArgs) -> Result<CrawlRequest, String> {
         .transpose()?;
     let limit = limit(args.limit)?;
     Ok(CrawlRequest {
-        name: args.name.clone(),
         pattern,
         from,
         limit,
@@ -96,7 +95,6 @@ pub fn crawl_file(text: &str) -> Result<Vec<CrawlArgs>, String> {
             continue;
         };
         let mut args = CrawlArgs {
-            name: None,
             pattern: pattern.to_owned(),
             from: None,
             limit: None,
@@ -113,9 +111,8 @@ pub fn crawl_file(text: &str) -> Result<Vec<CrawlArgs>, String> {
                         .map_err(|_| said(format!("--limit {value} is not a number")))?;
                     args.limit = Some(limit);
                 }
-                "--name" => args.name = Some(value.to_owned()),
                 "--from" => args.from = Some(value.to_owned()),
-                other => return Err(said(format!("{other} is not --limit, --from or --name"))),
+                other => return Err(said(format!("{other} is not --limit or --from"))),
             }
         }
         parse_crawl_request(&args).map_err(said)?;
@@ -180,9 +177,6 @@ pub fn log_line(event: &CaptureEvent) -> String {
 }
 
 pub fn crawl_summary(report: &CrawlReport) -> String {
-    if report.existing {
-        return format!("crawl for {} already saved; no new crawl", report.pattern);
-    }
     let how = if report.capped { "capped" } else { "finished" };
     let pages = if report.captured == 1 {
         "page"
@@ -344,19 +338,16 @@ mod tests {
             read,
             vec![
                 CrawlArgs {
-                    name: None,
                     pattern: "example.com/hello/*".to_owned(),
                     from: None,
                     limit: Some(100),
                 },
                 CrawlArgs {
-                    name: None,
                     pattern: "example.org/*".to_owned(),
                     from: Some("example.org/start".to_owned()),
                     limit: Some(2),
                 },
                 CrawlArgs {
-                    name: None,
                     pattern: "example.net/".to_owned(),
                     from: None,
                     limit: None,
@@ -368,10 +359,16 @@ mod tests {
             ("example.com/*\nexample.org/* --limit\n", "line 2:"),
             ("example.com/* --limit 0\n", "line 1:"),
             ("example.com/* --depth 3\n", "line 1:"),
+            ("example.com/* --name news\n", "line 1:"),
         ] {
             let refusal = crawl_file(file).unwrap_err();
             assert!(refusal.starts_with(line), "{file:?}: {refusal}");
         }
+        assert!(
+            crawl_file("example.com/* --name news\n")
+                .unwrap_err()
+                .contains("--limit or --from")
+        );
         assert!(crawl_file("\n\n").is_err());
         assert!(crawl_file(&"example.com/*\n".repeat(MOST_PATTERNS)).is_ok());
         assert!(crawl_file(&"example.com/*\n".repeat(MOST_PATTERNS + 1)).is_err());

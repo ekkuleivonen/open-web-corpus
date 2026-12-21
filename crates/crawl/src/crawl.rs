@@ -21,7 +21,6 @@ pub const CEILING: u64 = 1_000_000;
 
 #[derive(Clone, Debug)]
 pub struct CrawlRequest {
-    pub name: Option<String>,
     pub pattern: Pattern,
     pub from: Option<Url>,
     pub limit: u64,
@@ -29,7 +28,6 @@ pub struct CrawlRequest {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Ending {
-    Existing,
     Finished,
     Capped,
 }
@@ -45,8 +43,6 @@ pub enum Update {
     Page(Box<CaptureReport>),
     Saved {
         name: String,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        existing: Option<Box<owc_store::SavedCrawl>>,
         copies: usize,
         holders: usize,
         local: bool,

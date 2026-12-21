@@ -4,7 +4,7 @@ use minicbor::data::Type;
 use minicbor::encode::Write;
 use minicbor::{Decode, Decoder, Encode, Encoder, decode, encode};
 
-pub const PROTOCOL_VERSION: u32 = 24;
+pub const PROTOCOL_VERSION: u32 = 25;
 
 pub const COMMAND_STATUS: u32 = 1;
 pub const COMMAND_CRAWL: u32 = 2;
@@ -413,8 +413,6 @@ pub struct CrawlStatus {
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
 #[cbor(map)]
 pub struct CrawlArgs {
-    #[n(3)]
-    pub name: Option<String>,
     #[n(0)]
     pub pattern: String,
     #[n(1)]
@@ -441,8 +439,6 @@ pub struct CaptureEvent {
 pub struct CrawlReport {
     #[n(6)]
     pub not_shown: u64,
-    #[n(5)]
-    pub existing: bool,
     #[n(1)]
     pub captured: u64,
     #[n(2)]

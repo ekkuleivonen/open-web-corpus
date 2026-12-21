@@ -76,7 +76,7 @@ For example, you manage the peers on your laptop and home server. Alice manages 
 
 ## Crawling
 
-**Crawl** — A named request to collect pages. The dispatcher saves its name, pattern, starting address, page limit and start time before lending the first address. Any peer can look it up by `site/name`. Your [fleet’s crawl list](running-a-peer.md#find-a-saved-crawl) shows crawls your fleet started or watches.
+**Crawl** — A request to collect pages, identified by an auto-generated `site/<id>` key. The dispatcher saves its ID, pattern, starting address, page limit and start time before lending the first address. Any peer can look it up by `site/<id>`. Your [fleet’s crawl list](running-a-peer.md#find-a-saved-crawl) shows crawls your fleet started or watches.
 
 **Pattern** — The rule for which addresses a crawl follows. For example, `books.toscrape.com/*` matches every path on that host, and `*.toscrape.com/*` matches the site and its subdomains.
 

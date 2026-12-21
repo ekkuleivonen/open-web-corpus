@@ -295,16 +295,6 @@ impl Replication {
         Ok(saved)
     }
 
-    pub(super) async fn route_dispatch(&self, crawl: SavedCrawl) -> Result<(Crawl, Option<usize>)> {
-        let site = crawl.site()?;
-        let (old, answered, copies, _) = self.dispatch_coverage(&site, &crawl.name).await?;
-        ensure!(answered > 0, "no dispatcher answered");
-        if let Some(old) = old {
-            self.dispatch_job(&site, old.footprint()?.0).await?;
-            return Ok((old, Some(copies)));
-        }
-        Ok((self.save_dispatch(&self.new_dispatch(crawl)).await?, None))
-    }
     async fn fetch_dispatch(
         &self,
         id: EndpointId,
@@ -504,7 +494,6 @@ impl Replication {
                 {
                     confirmation.send(owc_crawl::Update::Saved {
                         name: format!("{site}/{name}"),
-                        existing: None,
                         copies: 2,
                         holders: ranks.len(),
                         local: true,

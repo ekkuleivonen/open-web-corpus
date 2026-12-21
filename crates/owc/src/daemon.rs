@@ -399,14 +399,10 @@ async fn run_crawl_worker(
             let response = match capture {
                 owc_crawl::Update::Page(page) => Response::capture(capture_event(page)),
                 owc_crawl::Update::Saved {
-                    existing: Some(_), ..
-                } => return,
-                owc_crawl::Update::Saved {
                     name,
                     copies,
                     holders: dispatchers,
                     local,
-                    existing: None,
                 } => {
                     let warning = match (*copies, *local) {
                         (1, true) => "; only on this computer, not durable yet",
@@ -438,7 +434,6 @@ async fn run_crawl_worker(
         Ok(CrawlOutcome::Finished(report)) => {
             let _ = done.send(Ok(CrawlReport {
                 not_shown: report.captured - shown,
-                existing: report.ending == Ending::Existing,
                 captured: report.captured,
                 capped: report.ending == Ending::Capped,
                 pattern: submission.pattern,
@@ -1118,7 +1113,6 @@ mod tests {
                 &mut peer,
                 &Response::crawl_done(CrawlReport {
                     not_shown: 0,
-                    existing: false,
                     pattern: "status.test".into(),
                     captured: 1,
                     capped: false,
@@ -1130,7 +1124,6 @@ mod tests {
         let mut seen = Vec::new();
         let mut finished = false;
         let args = ["other.test", "status.test"].map(|name| CrawlArgs {
-            name: None,
             pattern: name.to_owned(),
             from: None,
             limit: Some(1),

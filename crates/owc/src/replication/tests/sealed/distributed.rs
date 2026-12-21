@@ -696,16 +696,14 @@ async fn split_site_queries_and_status_count_each_segment_once_after_index_failu
     let reader = &peers[0];
     let service = &reader.service;
     let dispatcher = peer(service.keep.dispatchers(SITE)[0]);
-    dispatcher
-        .service
-        .route_dispatch(owc_store::SavedCrawl {
-            name: "news".into(),
-            pattern: "https://example.com/*".into(),
-            from: "https://example.com/".into(),
-            limit: 3,
-            began: 1,
-        })
-        .await?;
+    let saved = dispatcher.service.new_dispatch(owc_store::SavedCrawl {
+        name: "news".into(),
+        pattern: "https://example.com/*".into(),
+        from: "https://example.com/".into(),
+        limit: 3,
+        began: 1,
+    });
+    dispatcher.service.save_dispatch(&saved).await?;
     let sql = "SELECT count(*), count(DISTINCT capture_id), count(DISTINCT url) FROM captures WHERE site = 'example.com'";
     let key = segment_key(SITE, 2);
     let indexes = service.keep.indexers(&key);

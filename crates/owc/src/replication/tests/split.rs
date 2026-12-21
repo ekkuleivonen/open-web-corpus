@@ -597,15 +597,18 @@ async fn root_dispatch_accepts_remote_fetches_saved_on_other_segment_holders() -
                         && keep.fetch_ranking(url.as_str().as_bytes())[0] != dispatcher
                 })
                 .unwrap();
-            let name = format!("page{p}");
             let request = owc_crawl::CrawlRequest {
-                name: Some(name.clone()),
                 pattern: owc_crawl::Pattern::parse(url.as_str())?,
                 from: None,
                 limit: 1,
             };
-            let (tx, _rx) = tokio::sync::mpsc::channel(8);
+            let (tx, mut rx) = tokio::sync::mpsc::channel(8);
             assert_eq!(peers[0].service.register(&request, tx).await?.captured, 1);
+            let name = loop {
+                if let owc_crawl::Update::Saved { name, .. } = rx.try_recv()? {
+                    break name.strip_prefix(&format!("{site}/")).unwrap().to_owned();
+                }
+            };
             assert!(
                 dispatch
                     .local_dispatch(site, &name)
@@ -838,13 +841,17 @@ async fn live_split_crawl(segments: u32) -> Result<()> {
     let service = &reader.service;
     let work = async {
         let request = owc_crawl::CrawlRequest {
-            name: Some("chain".into()),
             pattern: owc_crawl::Pattern::parse(&server.pattern("status.test/redirect/chain/*"))?,
             from: Some(url(first)),
             limit: 4,
         };
-        let (tx, _rx) = tokio::sync::mpsc::channel(32);
+        let (tx, mut rx) = tokio::sync::mpsc::channel(32);
         assert_eq!(service.register(&request, tx).await?.captured, 4);
+        let key = loop {
+            if let owc_crawl::Update::Saved { name, .. } = rx.try_recv()? {
+                break name;
+            }
+        };
         assert_eq!(server.log().await.len(), 4);
         assert_eq!(service.segment_count(site).await?, 1);
         let original = stores[root].with_store(|s| {
@@ -903,7 +910,7 @@ async fn live_split_crawl(segments: u32) -> Result<()> {
                 segments
             );
         }
-        let status = service.crawl_status("status.test/chain").await?;
+        let status = service.crawl_status(&key).await?;
         assert!(!status.partial, "{}", status.text);
         assert_eq!((status.captures, status.ready_captures), (4, 4));
         if segments == 4 {

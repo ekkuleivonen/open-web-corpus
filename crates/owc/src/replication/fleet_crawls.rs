@@ -136,7 +136,6 @@ impl Replication {
         &self,
         site: &str,
         crawl: &owc_store::SavedCrawl,
-        started: bool,
     ) -> Result<()> {
         self.merge_crawls(
             self.endpoint.id(),
@@ -147,7 +146,7 @@ impl Replication {
                 from: Some(crawl.from.clone()),
                 limit: Some(crawl.limit),
                 began: Some(crawl.began),
-                starter: started.then(|| self.endpoint.id().to_string()),
+                starter: Some(self.endpoint.id().to_string()),
                 fleet_id: self.fleets.own.binding.fleet_id.to_string(),
             }],
         )

@@ -76,21 +76,21 @@ Each request occupies one of N places until a second after the dispatcher receiv
 ### Find a saved crawl
 
 ```sh
-owc crawl 'example.com/*' --name news --limit 100
+owc crawl 'example.com/*' --limit 100
 owc crawl list
-owc crawl status example.com/news
-owc crawl watch example.com/news
+owc crawl status example.com/<id>
+owc crawl watch example.com/<id>
 ```
 
-`owc crawl list` shows crawls started or watched by your fleet, newest first. Use `watch` to add a `site/name` someone gave you, even if no holder can answer yet. Neither command visits the site. Add `--json` to `list` or `status` for structured results. Each entry includes the saved details and a live `status` (null if unavailable).
+`owc crawl list` shows crawls started or watched by your fleet, newest first. Use `watch` to add a `site/<id>` someone gave you, even if no holder can answer yet. Neither command visits the site. Add `--json` to `list` or `status` for structured results. Each entry includes the saved details and a live `status` (null if unavailable).
 
-In the desktop app, open **Crawls** (Ctrl+2 or Cmd+2) to see your fleet’s crawl list. Choose **New crawl** or paste a `site/name` into **Watch crawl**. Select a row for holder replies, indexed activity, HTTP outcomes and recent captures. **Starter logs** opens Logs for the connected starter or reads recent logs from another current fleet member. **Crawl again** fills in a new request; it doesn’t reuse the name.
+In the desktop app, open **Crawls** (Ctrl+2 or Cmd+2) to see your fleet’s crawl list. Choose **New crawl** or paste a `site/<id>` into **Watch crawl**. Select a row for holder replies, indexed activity, HTTP outcomes and recent captures. **Starter logs** opens Logs for the connected starter or reads recent logs from another current fleet member. **Crawl again** fills in a new request.
 
 **Progress unavailable** means the lookup failed. **Progress unknown** means the crawl or its archive counts couldn’t be confirmed. **Indexing unknown** means no indexer replied. The activity chart and **Open in SQL** match the pattern on the starting site from the start through the known end, inclusive. Without an end note there’s no upper bound. Overlapping requests can match the same captures. Check the SQL coverage as well as the saved counts.
 
 Your peer adds a crawl to your fleet’s crawl list when it learns that a dispatcher has saved it. Peers in your fleet exchange entries when they meet and after changes. Other fleets can keep the crawl and answer a status request, but cannot read your list. If you need the entry elsewhere, leave the starter running until another fleet peer has it. The list holds up to 1,024 entries or 512 KiB. A full list refuses additions rather than deleting older entries.
 
-Keep the printed `site/name`. Without `--name` OWC makes a name. A name belongs to the starting site. Give it up to 256 bytes without slashes or control characters. Repeating a name the dispatcher already has starts nothing. Use a new name for a fresh crawl. If the reply was lost, use `status`, not a fresh crawl. It reads the saved request, end note and captures without visiting the site.
+OWC generates a unique `site/<id>` key for each crawl and prints it when the dispatcher saves the request. Keep the printed `site/<id>` to check it with `status` or share it for `watch`. Running `owc crawl` again with the same pattern starts a new crawl with a new ID. If the reply was lost, use `list` or `status`, not a fresh crawl. They read the saved request, end note and captures without visiting the site.
 
 For a split site, `owc crawl status` shows the segment count and adds up archived and ready captures across all segments. Read the three reply counts separately: dispatchers report the saved crawl and end note, archivers report captures and indexers report how many are ready to query. A peer can answer as both archiver and indexer. **Files read** lists each of those peers once.
 
@@ -102,11 +102,11 @@ Check how many holders answered about the crawl and about captures. The copy cou
 
 **Captures on 1 of 2 archivers, not durable yet** means at least one capture has only one confirmed copy. Collection can finish like this. When the other archiver returns, check status again. **Captures on 2 of 2 archivers** means both have every capture counted. The desktop shows the same count under **Crawls → Holder coverage → Archive copies**. Indexing and the copies of the crawl itself are separate.
 
-The dispatcher starts fetching as soon as it has saved the crawl itself. **Saved on 1 of 2 dispatchers** means the crawl is **not durable yet**. If it says **only on this computer**, switching it off can leave no copy available. The command prints a new count when a second dispatcher confirms while you’re watching. Check `owc crawl status example.com/news` or **Crawls → Holder coverage** in the desktop app for the current counts, including after the crawl ends. Check the end note separately: the second dispatcher may have the crawl but not its end note yet.
+The dispatcher starts fetching as soon as it has saved the crawl itself. **Saved on 1 of 2 dispatchers** means the crawl is **not durable yet**. If it says **only on this computer**, switching it off can leave no copy available. The command prints a new count when a second dispatcher confirms while you’re watching. Check `owc crawl status example.com/<id>` or **Crawls → Holder coverage** in the desktop app for the current counts, including after the crawl ends. Check the end note separately: the second dispatcher may have the crawl but not its end note yet.
 
-During a handover, your request stays open while the board still names a dispatcher for the site, even if none answers. If the site’s Dispatch ranking is empty, the request ends with **Crawl paused: no dispatcher is available. Its saved progress resumes when one returns.** You don’t need to start another crawl. Use `owc crawl status example.com/news` or **Crawls** to check progress later.
+During a handover, your request stays open while the board still names a dispatcher for the site, even if none answers. If the site’s Dispatch ranking is empty, the request ends with **Crawl paused: no dispatcher is available. Its saved progress resumes when one returns.** You don’t need to start another crawl. Use `owc crawl status example.com/<id>` or **Crawls** to check progress later.
 
-If you supply `--name`, the dispatcher first checks for an existing crawl with that name. Asking again by the same name starts no new crawl. On restart or takeover, collection [resumes from a checkpoint](#how-holders-keep-a-site).
+On restart or takeover, collection [resumes from a checkpoint](#how-holders-keep-a-site).
 
 ## Ask from any peer
 

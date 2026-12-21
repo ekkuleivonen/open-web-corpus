@@ -243,19 +243,26 @@ async fn crawl(returns: bool) -> Result<()> {
     version.store(returns, Ordering::Relaxed);
     let blocked = b.service.live_bytes.acquire_many(LIVE_BYTES as u32).await?;
     let request = CrawlRequest {
-        name: Some("books".into()),
         pattern: Pattern::parse(&server.pattern("big.test/*"))?,
         from: None,
         limit: 20,
     };
     let work = async {
-        let (tx, _rx) = tokio::sync::mpsc::channel(32);
+        let (tx, mut rx) = tokio::sync::mpsc::channel(32);
         let report = a.service.register(&request, tx).await?;
+        let mut key = None;
+        while let Some(update) = rx.recv().await {
+            if let owc_crawl::Update::Saved { name, .. } = update {
+                key = Some(name);
+                break;
+            }
+        }
+        let key = key.expect("missing saved update");
         assert_eq!(report.captured, 20);
         assert_eq!(server.log().await.len(), 20);
         assert_eq!(copy.with_store(|s| s.verify())?, 0);
         assert!(a.service.keep.receipts(site).borrow().is_empty());
-        let status = a.service.crawl_status("big.test/books").await?;
+        let status = a.service.crawl_status(&key).await?;
         assert_eq!((status.captures, status.archive_copies), (20, 1));
         assert!(
             status
@@ -270,7 +277,7 @@ async fn crawl(returns: bool) -> Result<()> {
             connect(&a.service, b.id());
             a.service.changed.notify_one();
             ends::wait_for(&copy, |s| s.verify().unwrap() == 20).await?;
-            let status = a.service.crawl_status("big.test/books").await?;
+            let status = a.service.crawl_status(&key).await?;
             assert_eq!((status.captures, status.archive_copies), (20, 2));
             assert!(
                 status.text.contains("captures on 2 of 2 archivers;"),
