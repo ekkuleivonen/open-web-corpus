@@ -345,3 +345,32 @@ async fn a_displaced_archiver_passes_on_its_only_open_copy_after_several_board_c
         result = timeout(Duration::from_secs(15), work) => result?,
     }
 }
+
+#[tokio::test]
+async fn an_unanswered_feed_passes_the_capture_to_the_next_archiver() -> Result<()> {
+    let [a, b, c] = chain().await?;
+    let source = a.attach()?;
+    let _middle = b.attach()?;
+    let last = c.attach()?;
+    let _blocked = b.service.live_bytes.acquire_many(LIVE_BYTES as u32).await?;
+    let work = async {
+        let page = prepare_capture(&source, TERMS, 1);
+        assert_eq!(a.service.deliver_capture(&page).await?, (a.id(), 1, 1));
+        while b.service.keep.received.load(Ordering::Relaxed) == 0 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(last.with_store(|s| s.verify())?, 0);
+        tokio::time::pause();
+        tokio::time::advance(protocol::HANDSHAKE * 2).await;
+        tokio::time::resume();
+        let mut receipts = a.service.keep.receipts(SITE);
+        let file = source.with_store(|s| s.open_chunk(SITE)).unwrap();
+        drop(receipts.wait_for(|r| r.get(&c.id()) == Some(&file)).await?);
+        assert_eq!(last.with_store(|s| s.verify())?, 1);
+        Ok(())
+    };
+    tokio::select! {
+        _ = a.service.run() => unreachable!(),
+        result = timeout(protocol::HANDSHAKE * 3, work) => result?,
+    }
+}
