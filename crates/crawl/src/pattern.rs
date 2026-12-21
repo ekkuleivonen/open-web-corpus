@@ -17,6 +17,7 @@ pub struct Pattern {
 pub struct BadPattern {
     pub reason: &'static str,
     pub fixes: Vec<String>,
+    pub hint: Option<String>,
 }
 
 impl BadPattern {
@@ -24,6 +25,7 @@ impl BadPattern {
         Self {
             reason,
             fixes: fixes.into(),
+            hint: None,
         }
     }
 }
@@ -33,6 +35,9 @@ impl fmt::Display for BadPattern {
         f.write_str(self.reason)?;
         for fix in &self.fixes {
             write!(f, "\n  {fix}")?;
+        }
+        if let Some(hint) = &self.hint {
+            write!(f, "\n{hint}")?;
         }
         Ok(())
     }
@@ -44,6 +49,9 @@ impl Pattern {
     pub fn parse(written: &str) -> Result<Pattern, BadPattern> {
         Self::read(written.trim()).map_err(|mut error| {
             error.fixes.retain(|fix| Self::read(fix).is_ok());
+            if error.fixes.len() < 2 {
+                error.hint = None;
+            }
             error
         })
     }
@@ -99,13 +107,14 @@ impl Pattern {
                 "A * in the host can only go at the start, followed by a dot."
             };
             let host = host.replace('*', "").replace("..", ".");
-            return Err(BadPattern::new(
+            return Err(BadPattern {
                 reason,
-                [
+                fixes: vec![
                     format!("{prefix}{host}{path}"),
                     format!("{prefix}*.{host}{path}"),
                 ],
-            ));
+                hint: Some(format!("The second also covers subdomains of {host}.")),
+            });
         }
         let invalid = || BadPattern::new("Enter a valid web address.", []);
         let address = Url::parse(&format!("{scheme}://{rest}")).map_err(|_| invalid())?;

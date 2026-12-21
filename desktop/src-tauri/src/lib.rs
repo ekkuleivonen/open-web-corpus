@@ -277,9 +277,7 @@ async fn crawl(
     };
     state
         .session(generation)?
-        .call(true, Some(&network_id), |client| {
-            client.crawls(vec![args], |_| {}, |_| {})
-        })
+        .call(true, Some(&network_id), |client| client.request_crawl(args))
         .await
 }
 

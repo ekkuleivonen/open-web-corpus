@@ -21,6 +21,8 @@ import type {
   FleetCrawl,
   CrawlStatus,
   NewCrawl,
+  BadPattern,
+  CrawlChoice,
   QueryResult,
   TableInfo,
 } from "./types";
@@ -144,6 +146,8 @@ export const control = {
   listCrawls: (scope: Scope) => invoke<FleetCrawl[]>("list_crawls", { ...scope }),
   crawlStatus: (scope: Scope, key: string) => invoke<CrawlStatus>("crawl_status", { ...scope, key }),
   watchCrawl: (scope: Scope, key: string) => invoke<CrawlStatus>("watch_crawl", { ...scope, key }),
-  requestCrawl: ({ scope, request }: { scope: Scope; request: NewCrawl }) =>
+  checkPattern: (pattern: string) => invoke<BadPattern | null>("check_pattern", { pattern }),
+  crawlChoices: (start: string) => invoke<CrawlChoice[]>("crawl_choices", { start }),
+  requestCrawl: (scope: Scope, request: NewCrawl) =>
     invoke<void>("crawl", { ...scope, request }),
 };

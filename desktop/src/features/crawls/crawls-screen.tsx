@@ -11,13 +11,12 @@ import { Kbd } from "@/components/ui/kbd";
 import { useStatus } from "@/features/peer/queries";
 import type { PeerStatus, Scope } from "@/lib/control";
 import { copyText, shortcut, showContextMenu } from "@/lib/native";
-import { formatNumber } from "@/lib/text";
 import { CrawlDetails, CrawlStatus, indexedCount, savedCount } from "./details";
 import { useKnownPeers } from "@/features/peer/fleet";
 import { Timestamp } from "@/components/timestamp";
 import { PeerNames } from "./display";
 import { changeHistory, type Crawl, duration, type History, historyPage, initialHistory, type SortKey, statuses, timestamp, validKey } from "./history";
-import { useHistory, useRequests, useWatchCrawl } from "./queries";
+import { useHistory, useWatchCrawl } from "./queries";
 
 function useView() {
   const [history, setHistory] = useState(initialHistory);
@@ -46,8 +45,7 @@ function Crawls({ peer, scope }: { peer: PeerStatus; scope: Scope }) {
   const { history, setHistory, selected, select } = useContext(View)!;
   const [open, show] = useState(true);
   const client = useQueryClient();
-  const requests = useRequests(scope);
-  const { list, crawls, checking } = useHistory(scope, requests.length > 0 || peer.activeCrawls > 0);
+  const { list, crawls, checking } = useHistory(scope, peer.activeCrawls > 0);
   const { sort } = history;
   const now = Date.now();
   const { rows, page, pages, crawl } = historyPage(crawls, history, peer.peerId, selected, now);
@@ -91,7 +89,7 @@ function Crawls({ peer, scope }: { peer: PeerStatus; scope: Scope }) {
         <>
           {crawl && <InspectorButton label="crawl details" open={open} toggle={() => show(!open)} />}
           <RefreshButton busy={list.isFetching} onClick={() => void client.invalidateQueries({ queryKey: ["crawls", scope] })} />
-          <Button size="sm" onClick={openNewCrawl}><Plus />New crawl<Kbd>{shortcut("N")}</Kbd></Button>
+          <Button size="sm" onClick={() => openNewCrawl(scope)}><Plus />New crawl<Kbd>{shortcut("N")}</Kbd></Button>
         </>
       }
       inspector={crawl &&
@@ -116,9 +114,6 @@ function Crawls({ peer, scope }: { peer: PeerStatus; scope: Scope }) {
         </Select>
       </div>
       <WatchCrawl scope={scope} watched={(key) => { setHistory(initialHistory); pick(key); }} />
-      {requests.map(({ request }, i) => <div key={i} className="truncate border-b px-3 py-2 text-xs" title={request.pattern}>
-        Requested <code>{request.pattern}</code>{request.from && ` from ${request.from}`}{request.limit && ` · up to ${formatNumber(request.limit)}`}
-      </div>)}
       {list.isError && <p role="alert" className="border-b p-3 text-xs text-destructive-foreground select-text">
         Could not refresh crawls: {String(list.error)}{list.data && " Showing the last lookup."}
       </p>}
