@@ -3,9 +3,9 @@ name: desktop
 on:
   push:
     branches: [main]
-    paths: ["Cargo.toml", "desktop/**", "crates/control/**", "Makefile", "scripts/check_version.py", ".github/workflows/desktop.yml"]
+    paths: ["Cargo.toml", "desktop/**", "crates/control/**", "site/public/headless-install.sh", "Makefile", "scripts/check_version.py", ".github/workflows/desktop.yml"]
   pull_request:
-    paths: ["Cargo.toml", "desktop/**", "crates/control/**", "Makefile", "scripts/check_version.py", ".github/workflows/desktop.yml"]
+    paths: ["Cargo.toml", "desktop/**", "crates/control/**", "site/public/headless-install.sh", "Makefile", "scripts/check_version.py", ".github/workflows/desktop.yml"]
 
 concurrency:
   group: desktop-${{ github.ref }}
