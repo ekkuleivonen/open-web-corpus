@@ -155,6 +155,19 @@ test("restoring the measured contribution clears CPU and memory limits while kee
   assert.deepEqual(limits, { cpu_millicores: 25, memory_bytes: 512 * MiB, disk_bytes: 40 * GiB });
 });
 
+test("confirming setup carries the reviewed storage recommendation even without editing", () => {
+  const { confirmedLimits } = loader({})("@/features/network/contribution");
+  const GiB = 2 ** 30;
+  const recommended = { cpu_millicores: 2000, memory_bytes: 2 * GiB, disk_bytes: 69 * GiB };
+  assert.deepEqual(confirmedLimits({}, recommended), { disk_bytes: 69 * GiB });
+  assert.deepEqual(confirmedLimits({ cpu_millicores: 500 }, recommended), {
+    cpu_millicores: 500,
+    disk_bytes: 69 * GiB,
+  });
+  assert.deepEqual(confirmedLimits({ disk_bytes: 40 * GiB }, recommended), { disk_bytes: 40 * GiB });
+  assert.deepEqual(confirmedLimits({}, { ...recommended, disk_bytes: null }), {});
+});
+
 test("finish distinguishes a new fleet from a private invitation and connectivity from setup", () => {
   const { Finish } = loader({ "@/lib/control": {}, "@tanstack/react-router": { useNavigate: () => () => {} } })("@/features/network/setup");
   function finish(action, neighbours) {

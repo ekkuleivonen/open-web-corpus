@@ -421,6 +421,22 @@ impl Start {
         {
             return Err("the setup details changed; review again".into());
         }
+        if self.reviewed.is_some() {
+            if self.limits.disk_bytes.is_none() && recommended.disk_bytes.is_some() {
+                return Err("the setup details changed; review again".into());
+            }
+            for (limit, max) in [
+                (self.limits.cpu_millicores, recommended.cpu_millicores),
+                (self.limits.memory_bytes, recommended.memory_bytes),
+                (self.limits.disk_bytes, recommended.disk_bytes),
+            ] {
+                if limit.is_some_and(|n| max.is_none_or(|r| n > r)) {
+                    return Err(
+                        "the computer’s resources changed; review the contribution again".into(),
+                    );
+                }
+            }
+        }
         if !self.yes {
             eprintln!(
                 "{name}: {}",
@@ -453,8 +469,12 @@ impl Start {
             .permissions(fs::Permissions::from_mode(0o700))
             .tempdir_in(data)
             .map_err(|e| e.to_string())?;
-        if let Some(rec) = recommended.disk_bytes.filter(|n| *n > 0) {
-            self.limits.disk_bytes = Some(self.limits.disk_bytes.map_or(rec, |cap| cap.min(rec)));
+        if let Some(cap) = self.limits.disk_bytes {
+            if recommended.disk_bytes.is_none_or(|rec| cap > rec) {
+                return Err("storage limit exceeds the recommended contribution".into());
+            }
+        } else if let Some(rec) = recommended.disk_bytes.filter(|n| *n > 0) {
+            self.limits.disk_bytes = Some(rec);
         }
         self.limits.save(stage.path()).map_err(|e| e.to_string())?;
         let saved = match fleet {

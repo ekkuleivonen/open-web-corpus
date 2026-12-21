@@ -95,6 +95,11 @@ export function ContributionReview({ name, recommended, limits, save }: Props) {
   );
 }
 
+export function confirmedLimits(limits: Limits, recommended: Contribution): Limits {
+  if (limits.disk_bytes != null || recommended.disk_bytes == null) return limits;
+  return { ...limits, disk_bytes: recommended.disk_bytes };
+}
+
 export function editedLimits(form: FormData, recommended: Contribution, saved: Limits = {}) {
   const next: Limits = {};
   for (const field of fields) {

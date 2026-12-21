@@ -421,6 +421,7 @@ mod tests {
                 fingerprint: review["fingerprint"].as_str().unwrap().into(),
                 limits: Limits {
                     cpu_millicores: Some(19),
+                    disk_bytes: review["recommended"]["disk_bytes"].as_u64(),
                     ..Default::default()
                 },
                 replace: !review["replaces"].is_null(),
@@ -478,7 +479,58 @@ mod tests {
     async fn a_fresh_setup_reads_the_reviewed_contribution_only_in_its_network() {
         let computer = Computer::new();
         let create = || Source::Create("Nordic news".into());
-        let reviewed = computer.review(create(), None, "create").await;
+        let mut reviewed = computer.review(create(), None, "create").await;
+        let recommended = reviewed.limits.disk_bytes.unwrap();
+        let mut too_high = Confirmation {
+            fingerprint: reviewed.fingerprint.clone(),
+            limits: Limits {
+                disk_bytes: Some(recommended + (1 << 30)),
+                ..reviewed.limits
+            },
+            replace: reviewed.replace,
+        };
+        assert!(
+            computer
+                .1
+                .finish_setup(
+                    computer.1.snapshot().generation,
+                    Input {
+                        source: create(),
+                        recovery: None,
+                    },
+                    too_high,
+                )
+                .await
+                .is_err()
+        );
+        too_high = Confirmation {
+            fingerprint: reviewed.fingerprint.clone(),
+            limits: Limits {
+                disk_bytes: None,
+                ..reviewed.limits
+            },
+            replace: reviewed.replace,
+        };
+        assert!(
+            computer
+                .1
+                .finish_setup(
+                    computer.1.snapshot().generation,
+                    Input {
+                        source: create(),
+                        recovery: None,
+                    },
+                    too_high,
+                )
+                .await
+                .is_err()
+        );
+        let agreed = if recommended >= 2 << 30 {
+            recommended - (1 << 30)
+        } else {
+            (recommended / 2).max(1)
+        };
+        reviewed.limits.disk_bytes = Some(agreed);
         let peer = computer.finish(create(), None, reviewed).await;
         let session = computer.1.active().unwrap();
         assert_eq!(
@@ -499,13 +551,9 @@ mod tests {
             &std::fs::read(computer.0.path().join("peer/contribution.json")).unwrap(),
         )
         .unwrap();
-        let disk_bytes = saved["disk_bytes"].as_u64().unwrap();
-        assert!(disk_bytes > 0);
-        if disk_bytes >= 1 << 30 {
-            assert_eq!(disk_bytes % (1 << 30), 0);
-        }
-        assert_eq!(peer.contribution.disk_bytes, Some(disk_bytes));
-        assert_eq!(view.reports[0].contribution.disk_bytes, Some(disk_bytes));
+        assert_eq!(saved["disk_bytes"].as_u64(), Some(agreed));
+        assert_eq!(peer.contribution.disk_bytes, Some(agreed));
+        assert_eq!(view.reports[0].contribution.disk_bytes, Some(agreed));
     }
 
     #[tokio::test]

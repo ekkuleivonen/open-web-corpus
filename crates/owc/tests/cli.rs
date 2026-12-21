@@ -1115,6 +1115,96 @@ async fn setup_persists_storage_contribution_and_status_matches_board() {
 }
 
 #[tokio::test]
+async fn reviewed_setup_persists_exact_reviewed_storage_and_rejects_excess_or_missing() {
+    let a = Computer(short_dir());
+    let review = a
+        .command(&["network", "create", "--review", "--name", "Reviewed net"])
+        .await;
+    assert!(review.status.success());
+    let preview: serde_json::Value = serde_json::from_slice(&review.stdout).unwrap();
+    let fingerprint = preview["fingerprint"].as_str().unwrap();
+    let recommended = preview["recommended"]["disk_bytes"].as_u64().unwrap();
+    let too_high = (recommended + (1 << 30)).to_string();
+
+    let missing = a
+        .command(&[
+            "network",
+            "create",
+            "--yes",
+            "--no-start",
+            "--name",
+            "Reviewed net",
+            "--reviewed",
+            fingerprint,
+        ])
+        .await;
+    assert!(!missing.status.success());
+    assert!(!peer_dir(a.0.path()).exists());
+
+    let excessive = a
+        .command(&[
+            "network",
+            "create",
+            "--yes",
+            "--no-start",
+            "--name",
+            "Reviewed net",
+            "--reviewed",
+            fingerprint,
+            "--disk-bytes",
+            &too_high,
+        ])
+        .await;
+    assert!(!excessive.status.success());
+    assert!(
+        String::from_utf8_lossy(&excessive.stderr).contains("review"),
+        "{excessive:?}"
+    );
+    assert!(!peer_dir(a.0.path()).exists());
+
+    let cli_excessive = a
+        .command(&[
+            "network",
+            "create",
+            "--yes",
+            "--no-start",
+            "--name",
+            "Reviewed net",
+            "--disk-bytes",
+            &too_high,
+        ])
+        .await;
+    assert!(!cli_excessive.status.success());
+    assert!(!peer_dir(a.0.path()).exists());
+
+    let reviewed_storage = if recommended >= 2 << 30 {
+        recommended - (1 << 30)
+    } else {
+        (recommended / 2).max(1)
+    };
+    let reviewed_arg = reviewed_storage.to_string();
+    let created = a
+        .command(&[
+            "network",
+            "create",
+            "--yes",
+            "--no-start",
+            "--name",
+            "Reviewed net",
+            "--reviewed",
+            fingerprint,
+            "--disk-bytes",
+            &reviewed_arg,
+        ])
+        .await;
+    assert!(created.status.success(), "{created:?}");
+    let saved: serde_json::Value =
+        serde_json::from_slice(&fs::read(peer_dir(a.0.path()).join("contribution.json")).unwrap())
+            .unwrap();
+    assert_eq!(saved["disk_bytes"], reviewed_storage);
+}
+
+#[tokio::test]
 async fn a_network_without_protection_settings_is_kept_and_not_started() {
     let dir = short_dir();
     let data = dir.path().to_str().unwrap();
@@ -1372,6 +1462,10 @@ async fn an_offline_invitation_can_be_reused_and_connect_later_without_repeating
             .success()
     );
     assert!(!peer_dir(alice.0.path()).exists());
+    let reviewed_disk = preview["recommended"]["disk_bytes"]
+        .as_u64()
+        .unwrap()
+        .to_string();
     let joined = alice
         .join(
             &ticket,
@@ -1379,6 +1473,8 @@ async fn an_offline_invitation_can_be_reused_and_connect_later_without_repeating
                 "--yes",
                 "--reviewed",
                 preview["fingerprint"].as_str().unwrap(),
+                "--disk-bytes",
+                &reviewed_disk,
             ],
         )
         .await;
