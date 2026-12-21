@@ -359,7 +359,7 @@ class World:
         return described
 
     def browser_environment(self):
-        return {"OWC_BROWSER_HOME": "/browser", "OWC_BROWSER_CHECK_PAGES": f"http://{self.server_address}:8081/"}
+        return {"OWC_BROWSER_HOME": "/browser", "OWC_TEST_CHECK_PAGES": f"http://{self.server_address}:8081/"}
 
     def owc_for_install(self, target):
         return f"{target}:/target:ro", "owc"

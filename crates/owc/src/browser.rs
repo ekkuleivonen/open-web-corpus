@@ -13,21 +13,32 @@ const LONGEST_WAIT: Duration = Duration::from_secs(10 * 60);
 pub(crate) async fn keep_checking(browsers: Browsers, replication: Arc<Replication>, logs: Logs) {
     let mut wait = FIRST_WAIT;
     let mut reinstalled = false;
+    let mut held = None;
     loop {
-        let result = match browsers.install().await {
-            Ok(_) => browsers.check().await,
-            Err(error) => Err(error),
-        };
+        let result = async {
+            if held.is_none() {
+                held = Some(browsers.hold().await?);
+            }
+            browsers.install().await?;
+            browsers.check().await
+        }
+        .await;
         if let Err(error) = &result
             && error.is::<DidNotStart>()
             && !reinstalled
+            && damaged(&browsers).await
         {
-            reinstalled = true;
-            if browsers.uninstall().await.is_ok() {
-                logs.write(
-                    Line::new("browser_removed_to_reinstall").text("problem", format!("{error:#}")),
-                );
-                continue;
+            match browsers.reinstall().await {
+                Ok(_) => {
+                    reinstalled = true;
+                    logs.write(
+                        Line::new("browser_reinstalled").text("problem", format!("{error:#}")),
+                    );
+                    continue;
+                }
+                Err(failure) => logs.write(
+                    Line::new("browser_reinstall_failed").text("error", format!("{failure:#}")),
+                ),
             }
         }
         let checked_at = SystemTime::UNIX_EPOCH
@@ -49,12 +60,17 @@ pub(crate) async fn keep_checking(browsers: Browsers, replication: Arc<Replicati
                 check.page = Some(proof.page);
                 check.browser = Some(proof.browser);
                 replication.set_browser_check(check);
-                if let Err(error) = browsers.remove_others() {
-                    logs.write(
+                match browsers.remove_unused().await {
+                    Ok(removed) => {
+                        for version in removed {
+                            logs.write(Line::new("browser_removed").text("version", &version));
+                        }
+                    }
+                    Err(error) => logs.write(
                         Line::new("browser_cleanup_failed").text("error", format!("{error:#}")),
-                    );
+                    ),
                 }
-                return;
+                std::future::pending::<()>().await;
             }
             Err(error) => {
                 let problem = format!("{error:#}");
@@ -70,4 +86,11 @@ pub(crate) async fn keep_checking(browsers: Browsers, replication: Arc<Replicati
             }
         }
     }
+}
+
+async fn damaged(browsers: &Browsers) -> bool {
+    let browsers = browsers.clone();
+    tokio::task::spawn_blocking(move || !browsers.intact())
+        .await
+        .unwrap_or(false)
 }

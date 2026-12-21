@@ -16,6 +16,7 @@ const EXECUTABLE: &str = "chrome-headless-shell";
 const INSTALLED: &str = ".installed";
 const STAGING: &str = ".install-";
 const LOCK: &str = ".install.lock";
+const USING: &str = ".using-";
 const PROFILE: &str = "owc-browser-";
 const FONTS_CONF: &str = "owc-fonts.conf";
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -115,7 +116,7 @@ impl Browsers {
                 .unwrap_or_else(|| data.join("browser")),
             archives: std::env::var("OWC_BROWSER_ARCHIVES")
                 .unwrap_or_else(|_| format!("{RELEASES}/browser-{}", pin().version)),
-            pages: std::env::var("OWC_BROWSER_CHECK_PAGES")
+            pages: std::env::var("OWC_TEST_CHECK_PAGES")
                 .map(|pages| {
                     pages
                         .split(',')
@@ -132,44 +133,66 @@ impl Browsers {
         self.home.join(pin().version)
     }
 
-    pub fn installed(&self) -> bool {
-        let folder = self.folder();
-        let Ok((_, sum)) = pin().archive() else {
-            return false;
-        };
-        let Ok(manifest) = std::fs::read_to_string(folder.join(INSTALLED)) else {
-            return false;
-        };
+    fn listed(&self) -> Option<Vec<(u64, String, String)>> {
+        let (_, sum) = pin().archive().ok()?;
+        let manifest = std::fs::read_to_string(self.folder().join(INSTALLED)).ok()?;
         let mut lines = manifest.lines();
         if lines.next() != Some(sum) {
-            return false;
+            return None;
         }
-        let mut listed = false;
-        for line in lines {
-            let Some((size, path)) = line.split_once(' ') else {
-                return false;
-            };
-            let fits = std::fs::symlink_metadata(folder.join(path))
-                .is_ok_and(|meta| meta.is_file() && size.parse() == Ok(meta.len()));
-            if !fits {
-                return false;
-            }
-            listed |= path == EXECUTABLE;
-        }
-        listed
+        let files = lines
+            .map(|line| {
+                let mut parts = line.splitn(3, ' ');
+                Some((
+                    parts.next()?.parse().ok()?,
+                    parts.next()?.to_owned(),
+                    parts.next()?.to_owned(),
+                ))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        files
+            .iter()
+            .any(|(_, _, path)| path == EXECUTABLE)
+            .then_some(files)
+    }
+
+    pub fn installed(&self) -> bool {
+        let folder = self.folder();
+        self.listed().is_some_and(|files| {
+            files.iter().all(|(size, _, path)| {
+                std::fs::symlink_metadata(folder.join(path))
+                    .is_ok_and(|meta| meta.is_file() && meta.len() == *size)
+            })
+        })
+    }
+
+    pub fn intact(&self) -> bool {
+        let folder = self.folder();
+        self.installed()
+            && self.listed().is_some_and(|files| {
+                files
+                    .iter()
+                    .all(|(_, sum, path)| sha256(&folder.join(path)).is_ok_and(|got| got == *sum))
+            })
     }
 
     pub async fn install(&self) -> Result<PathBuf> {
+        self.put(false).await
+    }
+
+    pub async fn reinstall(&self) -> Result<PathBuf> {
+        self.put(true).await
+    }
+
+    async fn put(&self, again: bool) -> Result<PathBuf> {
         let (name, sum) = pin().archive()?;
         let folder = self.folder();
-        if self.installed() {
+        if !again && self.installed() {
             return Ok(folder);
         }
-        tokio::fs::create_dir_all(&self.home)
-            .await
-            .with_context(|| format!("cannot create {}", self.home.display()))?;
-        let _lock = lock(&self.home).await?;
-        if self.installed() {
+        self.create_home().await?;
+        let _lock = flock(&self.home.join(LOCK), Lock::Exclusive).await?;
+        if !again && self.installed() {
             return Ok(folder);
         }
         let staging = tempfile::Builder::new()
@@ -200,31 +223,45 @@ impl Browsers {
         Ok(folder)
     }
 
-    pub async fn uninstall(&self) -> Result<()> {
-        let folder = self.folder();
-        let _lock = lock(&self.home).await?;
-        if folder.exists() {
-            tokio::fs::remove_dir_all(&folder)
-                .await
-                .with_context(|| format!("cannot remove {}", folder.display()))?;
-        }
-        Ok(())
+    async fn create_home(&self) -> Result<()> {
+        tokio::fs::create_dir_all(&self.home)
+            .await
+            .with_context(|| format!("cannot create {}", self.home.display()))
     }
 
-    pub fn remove_others(&self) -> Result<()> {
+    pub async fn hold(&self) -> Result<File> {
+        self.create_home().await?;
+        flock(
+            &self.home.join(format!("{USING}{}", pin().version)),
+            Lock::Shared,
+        )
+        .await
+    }
+
+    pub async fn remove_unused(&self) -> Result<Vec<String>> {
         let Ok(entries) = std::fs::read_dir(&self.home) else {
-            return Ok(());
+            return Ok(Vec::new());
         };
-        let keep = pin().version;
+        let _lock = flock(&self.home.join(LOCK), Lock::Exclusive).await?;
+        let mut removed = Vec::new();
         for entry in entries {
             let entry = entry?;
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            if name != keep && !name.starts_with('.') && entry.file_type()?.is_dir() {
-                std::fs::remove_dir_all(entry.path())?;
+            let Some(version) = entry.file_name().to_str().map(String::from) else {
+                continue;
+            };
+            if version == pin().version || !is_version(&version) || !entry.file_type()?.is_dir() {
+                continue;
             }
+            let using = self.home.join(format!("{USING}{version}"));
+            let Some(_unused) = try_flock(&using, Lock::Exclusive)? else {
+                continue;
+            };
+            tokio::fs::remove_dir_all(entry.path())
+                .await
+                .with_context(|| format!("cannot remove {}", entry.path().display()))?;
+            removed.push(version);
         }
-        Ok(())
+        Ok(removed)
     }
 
     pub async fn check(&self) -> Result<Proof> {
@@ -312,22 +349,45 @@ pub fn sweep_profiles(profiles: &Path) {
     }
 }
 
-async fn lock(home: &Path) -> Result<File> {
+#[derive(Clone, Copy)]
+enum Lock {
+    Shared,
+    Exclusive,
+}
+
+fn try_flock(path: &Path, kind: Lock) -> Result<Option<File>> {
     let file = File::options()
         .create(true)
         .truncate(false)
         .write(true)
-        .open(home.join(LOCK))
-        .with_context(|| format!("cannot open the install lock in {}", home.display()))?;
-    loop {
-        match rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
-            Ok(()) => return Ok(file),
-            Err(rustix::io::Errno::WOULDBLOCK) => {
-                tokio::time::sleep(Duration::from_millis(100)).await
-            }
-            Err(error) => return Err(error.into()),
-        }
+        .open(path)
+        .with_context(|| format!("cannot open {}", path.display()))?;
+    let operation = match kind {
+        Lock::Shared => rustix::fs::FlockOperation::NonBlockingLockShared,
+        Lock::Exclusive => rustix::fs::FlockOperation::NonBlockingLockExclusive,
+    };
+    match rustix::fs::flock(&file, operation) {
+        Ok(()) => Ok(Some(file)),
+        Err(rustix::io::Errno::WOULDBLOCK) => Ok(None),
+        Err(error) => Err(error.into()),
     }
+}
+
+async fn flock(path: &Path, kind: Lock) -> Result<File> {
+    loop {
+        if let Some(file) = try_flock(path, kind)? {
+            return Ok(file);
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+fn is_version(name: &str) -> bool {
+    let parts: Vec<&str> = name.split('.').collect();
+    parts.len() == 4
+        && parts
+            .iter()
+            .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
 fn manifest(sum: &str, folder: &Path) -> Result<String> {
@@ -343,7 +403,11 @@ fn manifest(sum: &str, folder: &Path) -> Result<String> {
                 let path = entry.path();
                 let relative = path.strip_prefix(folder)?.to_string_lossy().into_owned();
                 if relative != INSTALLED && !relative.contains('\n') {
-                    lines.push(format!("{} {relative}", entry.metadata()?.len()));
+                    lines.push(format!(
+                        "{} {} {relative}",
+                        entry.metadata()?.len(),
+                        sha256(&path)?
+                    ));
                 }
             }
         }
@@ -484,6 +548,11 @@ fn sha256(path: &Path) -> Result<String> {
 
 async fn prove(browser: &Browser, pages: &[String]) -> Result<Proof> {
     let version = browser.version().await?.product;
+    ensure!(
+        version.rsplit('/').next() == Some(pin().version),
+        "the browser reports {version}, not the pinned {}",
+        pin().version
+    );
     let mut failures = Vec::new();
     for page in pages {
         match tokio::time::timeout(PAGE_TIMEOUT, render(browser, page)).await {

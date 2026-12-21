@@ -188,7 +188,7 @@ impl Remote {
             Some(26) => "The destination is busy or already exists. Check Find peer.",
             Some(27) => "Could not create the peer. Check the data folder permissions.",
             Some(28) => {
-                "Could not install the browser for this release. Check that the computer can reach GitHub and has about 400 MB free."
+                "Could not install the browser for this release. Check that the computer can reach GitHub and has about 500 MB free."
             }
             Some(30) => MANUAL,
             Some(31) => "Another change is in progress. Check again when it finishes.",

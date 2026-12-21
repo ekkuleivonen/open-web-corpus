@@ -29,7 +29,7 @@ function checkPage(t) {
 
 module.exports = function peer(t) {
   const folder = fs.mkdtempSync("/tmp/owc-");
-  const env = { ...process.env, OWC_DIRECT_ONLY: "1", OWC_BROWSER_CHECK_PAGES: checkPage(t) };
+  const env = { ...process.env, OWC_DIRECT_ONLY: "1", OWC_TEST_CHECK_PAGES: checkPage(t) };
   const owc = (...args) => execFileSync(process.env.OWC_TEST_PEER, ["--data", folder, ...args], {
     encoding: "utf8", timeout: 30000, env, stdio: "pipe",
   });

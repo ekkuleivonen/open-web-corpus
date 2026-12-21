@@ -28,7 +28,7 @@ fn short_dir() -> tempfile::TempDir {
 
 async fn run_cli(args: &[&str]) -> std::process::Output {
     Command::new(owc_bin())
-        .env("OWC_BROWSER_CHECK_PAGES", check_page::check_page())
+        .env("OWC_TEST_CHECK_PAGES", check_page::check_page())
         .args(args)
         .output()
         .await
@@ -77,7 +77,7 @@ async fn cli_peer_run_status_stop_and_lock_contention() {
     assert!(stderr.contains(&format!("owc --data {data_arg} peer start")));
 
     let mut first = Command::new(owc_bin())
-        .env("OWC_BROWSER_CHECK_PAGES", check_page::check_page())
+        .env("OWC_TEST_CHECK_PAGES", check_page::check_page())
         .args(["--data", data_arg, "peer", "run"])
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -215,7 +215,7 @@ async fn doctor_reports_a_recovered_peer_healthy_and_names_each_damaged_file() {
     drop(torn);
 
     let mut running = Command::new(owc_bin())
-        .env("OWC_BROWSER_CHECK_PAGES", check_page::check_page())
+        .env("OWC_TEST_CHECK_PAGES", check_page::check_page())
         .args(["--data", data, "peer", "run"])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -287,7 +287,7 @@ async fn cli_sql_answers_from_the_running_peers_store() {
     create_stopped(data_arg).await;
     store_with_failed_fetches(&peer_dir(dir.path()));
     let mut peer = Command::new(owc_bin())
-        .env("OWC_BROWSER_CHECK_PAGES", check_page::check_page())
+        .env("OWC_TEST_CHECK_PAGES", check_page::check_page())
         .args(["--data", data_arg, "peer", "run"])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -371,7 +371,7 @@ async fn cli_recovers_after_sigkill_and_exits_cleanly_on_sigterm() {
     let sock = socket_path(&peer_dir(dir.path()));
 
     let mut crashed = Command::new(owc_bin())
-        .env("OWC_BROWSER_CHECK_PAGES", check_page::check_page())
+        .env("OWC_TEST_CHECK_PAGES", check_page::check_page())
         .args(["--data", data_arg, "peer", "run"])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -388,7 +388,7 @@ async fn cli_recovers_after_sigkill_and_exits_cleanly_on_sigterm() {
     assert!(!dead_status.status.success());
 
     let mut recovered = Command::new(owc_bin())
-        .env("OWC_BROWSER_CHECK_PAGES", check_page::check_page())
+        .env("OWC_TEST_CHECK_PAGES", check_page::check_page())
         .args(["--data", data_arg, "peer", "run"])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -475,7 +475,7 @@ async fn cli_peer_start_survives_sighup_and_handles_concurrent_starters() {
     assert!(!sock.exists());
 
     let mut launcher = Command::new("python3")
-        .env("OWC_BROWSER_CHECK_PAGES", check_page::check_page())
+        .env("OWC_TEST_CHECK_PAGES", check_page::check_page())
         .args([
             "-c",
             "import signal, subprocess, sys, time; \
@@ -609,7 +609,7 @@ async fn a_created_network_runs_under_the_peer_key_it_printed_and_is_made_only_o
     assert!(String::from_utf8_lossy(&again.stderr).contains("already exists"));
 
     let mut peer = Command::new(owc_bin())
-        .env("OWC_BROWSER_CHECK_PAGES", check_page::check_page())
+        .env("OWC_TEST_CHECK_PAGES", check_page::check_page())
         .args(["--data", data_arg, "peer", "run"])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -680,7 +680,7 @@ struct Computer(tempfile::TempDir);
 impl Drop for Computer {
     fn drop(&mut self) {
         let _ = std::process::Command::new(owc_bin())
-            .env("OWC_BROWSER_CHECK_PAGES", check_page::check_page())
+            .env("OWC_TEST_CHECK_PAGES", check_page::check_page())
             .arg("--data")
             .arg(self.0.path())
             .args(["peer", "stop"])
@@ -692,7 +692,7 @@ impl Computer {
     async fn join(&self, ticket: &str, args: &[&str]) -> std::process::Output {
         use tokio::io::AsyncWriteExt;
         let mut child = Command::new(owc_bin())
-            .env("OWC_BROWSER_CHECK_PAGES", check_page::check_page())
+            .env("OWC_TEST_CHECK_PAGES", check_page::check_page())
             .arg("--data")
             .arg(self.0.path())
             .args(["join", "--stdin"])
@@ -718,7 +718,7 @@ impl Computer {
 
     async fn command(&self, args: &[&str]) -> std::process::Output {
         Command::new(owc_bin())
-            .env("OWC_BROWSER_CHECK_PAGES", check_page::check_page())
+            .env("OWC_TEST_CHECK_PAGES", check_page::check_page())
             .arg("--data")
             .arg(self.0.path())
             .args(args)
@@ -850,7 +850,7 @@ async fn broken_contributions_stop_the_peer_and_prevent_restart() {
         (None, "cannot read"),
     ] {
         let mut peer = Command::new(owc_bin())
-            .env("OWC_BROWSER_CHECK_PAGES", check_page::check_page())
+            .env("OWC_TEST_CHECK_PAGES", check_page::check_page())
             .args(["--data", data, "peer", "run"])
             .stderr(Stdio::piped())
             .kill_on_drop(true)

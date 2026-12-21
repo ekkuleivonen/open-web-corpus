@@ -85,6 +85,9 @@ async fn an_archive_that_does_not_match_the_pin_is_not_installed() {
     assert!(!browsers.installed());
 }
 
+const STARTS_NOT: &str = "275239824e00e61b0a220e61a41791c7e9b4bd726f8b0c27077a338f8131c9dc";
+const FONT: &str = "795ea3efa43d0872b63bf0067be97553b46983e4f075097669391e9d15388ecc";
+
 fn fake_install(home: &std::path::Path) -> Browsers {
     let (_, sum) = pin().archive().unwrap();
     let browsers = Browsers {
@@ -104,21 +107,46 @@ fn fake_install(home: &std::path::Path) -> Browsers {
     std::fs::write(folder.join("fonts/Sans.ttf"), "font").unwrap();
     std::fs::write(
         folder.join(".installed"),
-        format!("{sum}\n17 chrome-headless-shell\n4 fonts/Sans.ttf\n"),
+        format!("{sum}\n17 {STARTS_NOT} chrome-headless-shell\n4 {FONT} fonts/Sans.ttf\n"),
     )
     .unwrap();
     browsers
 }
 
 #[tokio::test]
-async fn a_browser_that_does_not_start_can_be_removed_and_installed_again() {
+async fn a_damaged_browser_is_replaced_only_by_a_good_download() {
     let home = tempfile::tempdir().unwrap();
     let browsers = fake_install(home.path());
-    assert!(browsers.installed());
+    assert!(browsers.intact());
     let error = browsers.check().await.unwrap_err();
     assert!(error.is::<owc_browser::DidNotStart>(), "{error:#}");
-    browsers.uninstall().await.unwrap();
-    assert!(!browsers.installed());
+    std::fs::write(browsers.folder().join("fonts/Sans.ttf"), "fonx").unwrap();
+    assert!(browsers.installed());
+    assert!(!browsers.intact());
+    let browsers = Browsers {
+        archives: home.path().join("nowhere").to_string_lossy().into_owned(),
+        ..browsers
+    };
+    browsers.reinstall().await.unwrap_err();
+    assert!(browsers.installed());
+}
+
+#[tokio::test]
+async fn only_browser_versions_no_peer_uses_are_removed() {
+    let home = tempfile::tempdir().unwrap();
+    let browsers = fake_install(home.path());
+    for folder in ["1.0.0.1", "1.0.0.2", "photos"] {
+        std::fs::create_dir_all(home.path().join(folder)).unwrap();
+    }
+    let using = std::fs::File::create(home.path().join(".using-1.0.0.2")).unwrap();
+    using.lock_shared().unwrap();
+    let _held = browsers.hold().await.unwrap();
+    assert_eq!(browsers.remove_unused().await.unwrap(), vec!["1.0.0.1"]);
+    assert!(home.path().join("1.0.0.2").exists());
+    assert!(home.path().join("photos").exists());
+    assert!(browsers.installed());
+    drop(using);
+    assert_eq!(browsers.remove_unused().await.unwrap(), vec!["1.0.0.2"]);
 }
 
 #[tokio::test]
