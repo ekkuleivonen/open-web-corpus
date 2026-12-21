@@ -232,20 +232,14 @@
       align-items: center;
     }
 
-    .cta-installs {
-      display: grid;
-      gap: 10px;
+    .cta-cli {
       margin-bottom: 18px;
       max-width: 100%;
-    }
-
-    .cta-cli {
-      max-width: 100%;
-      display: flex;
+      display: inline-flex;
       align-items: center;
       gap: 8px;
       height: 38px;
-      padding: 0 5px 0 12px;
+      padding: 0 5px 0 0;
       border-radius: 8px;
       border: 1px solid var(--border);
       background: rgba(10, 10, 10, 0.85);
@@ -254,16 +248,48 @@
       color: var(--fg);
     }
 
-    .cta-cli-kind {
+    .cta-select-wrap {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
       flex-shrink: 0;
-      width: 68px;
-      padding-right: 10px;
+      height: 100%;
       border-right: 1px solid var(--border-soft);
+      border-radius: 7px 0 0 7px;
+      transition: background 0.12s ease;
+    }
+
+    .cta-select-wrap:hover {
+      background: var(--tag-bg);
+    }
+
+    .cta-select {
+      appearance: none;
+      -webkit-appearance: none;
+      height: 100%;
+      padding: 0 24px 0 12px;
+      border: 0;
+      border-radius: 7px 0 0 7px;
+      background: transparent;
+      color: var(--fg);
       font-family: var(--font-sans);
       font-size: 12px;
       font-weight: 600;
+      cursor: pointer;
+    }
+
+    .cta-select option {
+      background: #0d0d0d;
       color: var(--fg);
-      text-align: left;
+    }
+
+    .cta-select-caret {
+      position: absolute;
+      right: 8px;
+      width: 12px;
+      height: 12px;
+      color: var(--muted);
+      pointer-events: none;
     }
 
     .cta-cli-prompt {
@@ -353,8 +379,8 @@
       .hero {
         padding: 56px 0 40px;
       }
-      .cta-installs {
-        width: calc(100vw - 32px);
+      .cta-cli {
+        max-width: calc(100vw - 32px);
       }
     }
   </style>
@@ -382,19 +408,17 @@
         <p class="sub">Open Web Corpus is an open-source project to share the work of collecting web data, so each question makes the next one easier to answer.</p>
 
         <div class="cta-stack">
-          <div class="cta-installs">
-            <div class="cta-cli">
-              <span class="cta-cli-kind">Desktop</span>
-              <span class="cta-cli-prompt" aria-hidden="true">$</span>
-              <code>curl -fsSL https://openwebcorpus.org/desktop-install.sh | sh</code>
-              <button type="button" class="copy-btn">Copy</button>
+          <div class="cta-cli">
+            <div class="cta-select-wrap">
+              <select class="cta-select" id="installKind" aria-label="Installation type">
+                <option value="https://openwebcorpus.org/desktop-install.sh" selected>Desktop</option>
+                <option value="https://openwebcorpus.org/headless-install.sh">Headless</option>
+              </select>
+              <svg class="cta-select-caret" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg>
             </div>
-            <div class="cta-cli">
-              <span class="cta-cli-kind">Headless</span>
-              <span class="cta-cli-prompt" aria-hidden="true">$</span>
-              <code>curl -fsSL https://openwebcorpus.org/headless-install.sh | sh</code>
-              <button type="button" class="copy-btn">Copy</button>
-            </div>
+            <span class="cta-cli-prompt" aria-hidden="true">$</span>
+            <code id="installCmd">curl -fsSL https://openwebcorpus.org/desktop-install.sh | sh</code>
+            <button type="button" class="copy-btn" id="copyInstallBtn">Copy</button>
           </div>
 
           <a class="cta-secondary" href="https://github.com/ekkuleivonen/open-web-corpus">
@@ -1125,21 +1149,28 @@
         if (!reducedMotion) spawnDistributedQuery();
       });
 
-      document.querySelectorAll(".cta-cli").forEach(function (box) {
-        const copyBtn = box.querySelector(".copy-btn");
-        const cmd = box.querySelector("code");
-        if (!copyBtn || !cmd) return;
+      const installKind = document.getElementById("installKind");
+      const copyInstallBtn = document.getElementById("copyInstallBtn");
+      const installCmd = document.getElementById("installCmd");
+      if (copyInstallBtn && installCmd) {
         let copyReset = 0;
         function setCopyLabel(label) {
-          copyBtn.textContent = label;
+          copyInstallBtn.textContent = label;
           window.clearTimeout(copyReset);
           copyReset = window.setTimeout(function () {
-            copyBtn.textContent = "Copy";
+            copyInstallBtn.textContent = "Copy";
           }, 1600);
+        }
+        if (installKind) {
+          installKind.addEventListener("change", function () {
+            installCmd.textContent = "curl -fsSL " + installKind.value + " | sh";
+            window.clearTimeout(copyReset);
+            copyInstallBtn.textContent = "Copy";
+          });
         }
         function selectCommand() {
           const range = document.createRange();
-          range.selectNodeContents(cmd);
+          range.selectNodeContents(installCmd);
           const selection = window.getSelection();
           if (selection) {
             selection.removeAllRanges();
@@ -1147,9 +1178,9 @@
           }
           setCopyLabel("Selected");
         }
-        copyBtn.addEventListener("click", function () {
+        copyInstallBtn.addEventListener("click", function () {
           if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
-            navigator.clipboard.writeText(cmd.textContent || "").then(
+            navigator.clipboard.writeText(installCmd.textContent || "").then(
               function () {
                 setCopyLabel("Copied");
               },
@@ -1159,7 +1190,7 @@
             selectCommand();
           }
         });
-      });
+      }
     })();
   </script>
 </body>
