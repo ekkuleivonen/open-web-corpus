@@ -5,14 +5,18 @@ mod test_server;
 mod wait;
 
 use std::fs;
-use std::io::Write;
+use std::io::{Cursor, Write};
+use std::os::unix::fs::symlink;
 use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 
 use flate2::Compression;
 use flate2::write::GzEncoder;
-use owc::ai::{ArchiveKind, ArchiveSpec, ToolKindDecision, classify_tool, ensure_cached_binary};
+use owc::ai::{
+    ArchiveKind, ArchiveSpec, ToolKindDecision, classify_tool, ensure_cached_binary,
+    safe_relative_path,
+};
 use owc::daemon::serve;
 use owc::network::{Network, Protection};
 use owc_control::peer_dir;
@@ -83,11 +87,23 @@ fn make_tar_gz(binary_name: &str, contents: &[u8]) -> Vec<u8> {
     encoder.finish().unwrap()
 }
 
-async fn serve_bytes_once(body: Vec<u8>) -> String {
+fn make_zip(binary_name: &str, contents: &[u8]) -> Vec<u8> {
+    let mut buf = Cursor::new(Vec::new());
+    {
+        let mut writer = zip::ZipWriter::new(&mut buf);
+        let options = zip::write::SimpleFileOptions::default().unix_permissions(0o755);
+        writer.start_file(binary_name, options).unwrap();
+        writer.write_all(contents).unwrap();
+        writer.finish().unwrap();
+    }
+    buf.into_inner()
+}
+
+async fn serve_bytes(body: Vec<u8>, times: usize) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
-        for _ in 0..2 {
+        for _ in 0..times {
             let Ok((mut stream, _)) = listener.accept().await else {
                 break;
             };
@@ -102,27 +118,39 @@ async fn serve_bytes_once(body: Vec<u8>) -> String {
             let _ = stream.shutdown().await;
         }
     });
-    format!("http://{addr}/claude-agent-acp.tar.gz")
+    format!("http://{addr}/archive")
 }
 
 #[test]
-fn classify_tool_only_allows_owc_tools() {
+fn classify_tool_requires_exact_owc_names() {
     assert_eq!(
-        classify_tool("mcp__owc__sql", "owc: sql"),
+        classify_tool("mcp__owc__sql"),
         ToolKindDecision::ReadOnlyOwc
     );
     assert_eq!(
-        classify_tool("mcp__owc__status", "owc: status"),
+        classify_tool("mcp__owc__status"),
         ToolKindDecision::ReadOnlyOwc
     );
+    assert_eq!(classify_tool("mcp__owc__crawl"), ToolKindDecision::CrawlOwc);
+    assert_eq!(classify_tool("Bash"), ToolKindDecision::Other);
+    assert_eq!(classify_tool("owc: sql"), ToolKindDecision::Other);
+    assert_eq!(classify_tool("mcp__other__sql"), ToolKindDecision::Other);
     assert_eq!(
-        classify_tool("mcp__owc__crawl", "owc: crawl"),
-        ToolKindDecision::CrawlOwc
-    );
-    assert_eq!(classify_tool("Bash", "Terminal"), ToolKindDecision::Other);
-    assert_eq!(
-        classify_tool("mcp__other__sql", "other: sql"),
+        classify_tool("mcp__owc__other__status"),
         ToolKindDecision::Other
+    );
+    assert_eq!(classify_tool(""), ToolKindDecision::Other);
+}
+
+#[test]
+fn safe_relative_path_rejects_traversal() {
+    assert!(safe_relative_path(Path::new("../evil")).is_err());
+    assert!(safe_relative_path(Path::new("/etc/passwd")).is_err());
+    assert!(safe_relative_path(Path::new("a/../b")).is_err());
+    assert!(safe_relative_path(Path::new("")).is_err());
+    assert_eq!(
+        safe_relative_path(Path::new("./claude-agent-acp")).unwrap(),
+        Path::new("claude-agent-acp")
     );
 }
 
@@ -130,6 +158,7 @@ fn classify_tool_only_allows_owc_tools() {
 async fn ai_fails_fast_when_peer_is_stopped() {
     let dir = temp_data_dir();
     let output = Command::new(owc_bin())
+        .stdin(Stdio::null())
         .arg("--data")
         .arg(dir.path())
         .args(["ai", "how many pages?"])
@@ -158,6 +187,7 @@ async fn ai_fails_cleanly_when_no_harness_is_installed() {
 
     let empty_home = tempfile::tempdir().unwrap();
     let output = Command::new(owc_bin())
+        .stdin(Stdio::null())
         .arg("--data")
         .arg(dir.path())
         .args(["ai", "hello"])
@@ -176,36 +206,31 @@ async fn ai_fails_cleanly_when_no_harness_is_installed() {
 }
 
 #[tokio::test]
-async fn ai_rejects_checksum_mismatch_and_caches_valid_archive() {
-    let archive = make_tar_gz("claude-agent-acp", b"#!/bin/sh\nexit 0\n");
-    let good_sha = sha256_hex(&archive);
-    let url = serve_bytes_once(archive).await;
+async fn ai_rejects_checksum_mismatch_and_caches_tar_gz_and_zip() {
+    let tar_bytes = make_tar_gz("claude-agent-acp", b"#!/bin/sh\nexit 0\n");
+    let tar_sha = sha256_hex(&tar_bytes);
+    let tar_url = serve_bytes(tar_bytes, 2).await;
     let dir = tempfile::tempdir().unwrap();
-    let cache_dir = dir
-        .path()
-        .join("agents")
-        .join("claude-agent-acp")
-        .join("test");
+    let tar_cache = dir.path().join("agents").join("tar-test");
 
     let bad = ensure_cached_binary(
-        &cache_dir,
+        &tar_cache,
         &ArchiveSpec {
-            url: url.clone(),
+            url: tar_url.clone(),
             sha256: "0".repeat(64),
             binary_name: "claude-agent-acp".into(),
             kind: ArchiveKind::TarGz,
         },
     )
     .await;
-    let err = bad.unwrap_err();
-    assert!(err.contains("checksum mismatch"), "{err}");
-    assert!(!cache_dir.exists());
+    assert!(bad.unwrap_err().contains("checksum mismatch"));
+    assert!(!tar_cache.exists());
 
     let ok = ensure_cached_binary(
-        &cache_dir,
+        &tar_cache,
         &ArchiveSpec {
-            url,
-            sha256: good_sha,
+            url: tar_url,
+            sha256: tar_sha,
             binary_name: "claude-agent-acp".into(),
             kind: ArchiveKind::TarGz,
         },
@@ -213,6 +238,38 @@ async fn ai_rejects_checksum_mismatch_and_caches_valid_archive() {
     .await
     .unwrap();
     assert!(ok.is_file());
+
+    let zip_bytes = make_zip("claude-agent-acp", b"#!/bin/sh\nexit 0\n");
+    let zip_sha = sha256_hex(&zip_bytes);
+    let zip_url = serve_bytes(zip_bytes, 1).await;
+    let zip_cache = dir.path().join("agents").join("zip-test");
+    let zip_bin = ensure_cached_binary(
+        &zip_cache,
+        &ArchiveSpec {
+            url: zip_url,
+            sha256: zip_sha,
+            binary_name: "claude-agent-acp".into(),
+            kind: ArchiveKind::Zip,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(zip_bin.is_file());
+
+    let symlink_cache = dir.path().join("agents").join("sym-test");
+    fs::create_dir_all(&symlink_cache).unwrap();
+    symlink(&zip_bin, symlink_cache.join("claude-agent-acp")).unwrap();
+    let sym_err = ensure_cached_binary(
+        &symlink_cache,
+        &ArchiveSpec {
+            url: "http://127.0.0.1:1/unreachable".into(),
+            sha256: "0".repeat(64),
+            binary_name: "claude-agent-acp".into(),
+            kind: ArchiveKind::Zip,
+        },
+    )
+    .await;
+    assert!(sym_err.is_err());
 }
 
 fn write_mock_acp_script(path: &Path) {
@@ -221,6 +278,7 @@ import json, os, sys
 
 mode_seen = None
 mcp_seen = None
+cwd_seen = None
 sys_prompt_seen = None
 decisions = {}
 req_id = 100
@@ -229,13 +287,18 @@ def send(obj):
     sys.stdout.write(json.dumps(obj) + "\n")
     sys.stdout.flush()
 
-def ask_permission(tool_name, title, raw_input=None):
+def ask_permission(tool_name, title, options=None):
     global req_id
     req_id += 1
     rid = req_id
-    fields = {"name": tool_name, "title": title}
-    if raw_input is not None:
-        fields["rawInput"] = raw_input
+    fields = {"title": title}
+    if tool_name is not None:
+        fields["name"] = tool_name
+    if options is None:
+        options = [
+            {"optionId": "allow-once", "name": "Yes", "kind": "allow_once"},
+            {"optionId": "reject", "name": "No", "kind": "reject_once"},
+        ]
     send({
         "jsonrpc": "2.0",
         "id": rid,
@@ -246,10 +309,7 @@ def ask_permission(tool_name, title, raw_input=None):
                 "toolCallId": f"tc-{rid}",
                 **fields,
             },
-            "options": [
-                {"optionId": "allow-once", "name": "Yes", "kind": "allow_once"},
-                {"optionId": "reject", "name": "No", "kind": "reject_once"},
-            ],
+            "options": options,
         },
     })
     while True:
@@ -288,6 +348,7 @@ while True:
     elif method == "session/new":
         params = msg["params"]
         mcp_seen = params.get("mcpServers", [])
+        cwd_seen = params.get("cwd")
         sys_prompt_seen = params.get("systemPrompt")
         send({
             "jsonrpc": "2.0",
@@ -304,6 +365,13 @@ while True:
             },
         })
     elif method == "session/set_mode":
+        if os.environ.get("MOCK_ACP_FAIL_MODE") == "1":
+            send({
+                "jsonrpc": "2.0",
+                "id": mid,
+                "error": {"code": -32603, "message": "mode switch refused"},
+            })
+            continue
         mode_seen = msg["params"]["modeId"]
         send({"jsonrpc": "2.0", "id": mid, "result": {}})
     elif method == "session/prompt":
@@ -315,11 +383,29 @@ while True:
             })
             continue
 
-        decisions["sql"] = ask_permission("mcp__owc__sql", "owc: sql", {"query": "SELECT 1"})
-        decisions["status"] = ask_permission("mcp__owc__status", "owc: status", {})
-        decisions["crawl"] = ask_permission("mcp__owc__crawl", "owc: crawl", {"pattern": "example.com/*"})
-        decisions["bash"] = ask_permission("Bash", "Terminal", {"command": "echo hi"})
+        decisions["sql"] = ask_permission("mcp__owc__sql", "owc: sql")
+        decisions["status"] = ask_permission("mcp__owc__status", "owc: status")
+        decisions["crawl"] = ask_permission("mcp__owc__crawl", "owc: crawl")
+        decisions["bash_titled_sql"] = ask_permission("Bash", "owc: sql")
+        decisions["other_mcp_titled_status"] = ask_permission("mcp__other__sql", "owc: status")
+        decisions["missing_name_titled_sql"] = ask_permission(None, "owc: sql")
+        decisions["allow_always_only"] = ask_permission(
+            "mcp__owc__sql",
+            "owc: sql",
+            [{"optionId": "allow-always", "name": "Always", "kind": "allow_always"}],
+        )
 
+        send({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "s1",
+                "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": {"type": "text", "text": "INTERMEDIATE_NARRATION"},
+                },
+            },
+        })
         send({
             "jsonrpc": "2.0",
             "method": "session/update",
@@ -348,13 +434,14 @@ while True:
                     "rawOutput": json.dumps({
                         "total_rows": 1,
                         "truncated": False,
-                        "coverage": {"summary": "1 of 1 peers answered. Coverage: 7 of 7 archived captures."},
+                        "coverage": {"summary": "1 of 1 expected replies answered. Coverage: 7 of 7 archived captures."},
                     }),
                 },
             },
         })
         summary = json.dumps({
             "mode": mode_seen,
+            "cwd": cwd_seen,
             "mcp_args": mcp_seen[0]["args"] if mcp_seen else [],
             "has_schema": "### `pages`" in json.dumps(sys_prompt_seen or {}),
             "decisions": decisions,
@@ -370,14 +457,15 @@ while True:
                 },
             },
         })
-        send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
+        stop_reason = os.environ.get("MOCK_ACP_STOP_REASON", "end_turn")
+        send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": stop_reason}})
 "####;
     let mut f = fs::File::create(path).unwrap();
     f.write_all(script.as_bytes()).unwrap();
 }
 
 #[tokio::test]
-async fn ai_wires_mcp_gates_permissions_and_translates_auth_errors() {
+async fn ai_wires_mcp_gates_permissions_checks_stop_reason_and_isolates_cwd() {
     let server = TestServer::start().await;
     let dir = temp_data_dir();
     let peer_path = peer_dir(dir.path());
@@ -415,8 +503,18 @@ async fn ai_wires_mcp_gates_permissions_and_translates_auth_errors() {
     );
     let stdout = String::from_utf8(output.stdout).unwrap();
     let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(!stdout.contains("INTERMEDIATE_NARRATION"), "{stdout}");
+    assert!(stderr.contains("INTERMEDIATE_NARRATION"), "{stderr}");
     let report: serde_json::Value = serde_json::from_str(stdout.trim()).unwrap();
     assert_eq!(report["mode"], "default", "{report}");
+    assert_eq!(
+        report["cwd"],
+        dir.path()
+            .join("agents")
+            .join("workspace")
+            .to_str()
+            .unwrap()
+    );
     assert_eq!(report["has_schema"], true, "{report}");
     let mcp_args = report["mcp_args"].as_array().unwrap();
     assert!(mcp_args.iter().any(|v| v == "mcp"), "{mcp_args:?}");
@@ -424,7 +522,10 @@ async fn ai_wires_mcp_gates_permissions_and_translates_auth_errors() {
     assert_eq!(report["decisions"]["sql"], "allow-once");
     assert_eq!(report["decisions"]["status"], "allow-once");
     assert_eq!(report["decisions"]["crawl"], "reject");
-    assert_eq!(report["decisions"]["bash"], "reject");
+    assert_eq!(report["decisions"]["bash_titled_sql"], "reject");
+    assert_eq!(report["decisions"]["other_mcp_titled_status"], "reject");
+    assert_eq!(report["decisions"]["missing_name_titled_sql"], "reject");
+    assert_eq!(report["decisions"]["allow_always_only"], "cancelled");
     assert!(
         stderr.contains("→ sql: SELECT count(*) FROM pages"),
         "{stderr}"
@@ -461,20 +562,81 @@ async fn ai_wires_mcp_gates_permissions_and_translates_auth_errors() {
         "{allow_mcp_args:?}"
     );
     assert_eq!(allow_report["decisions"]["crawl"], "allow-once");
-    assert_eq!(allow_report["decisions"]["bash"], "reject");
+    assert_eq!(allow_report["decisions"]["bash_titled_sql"], "reject");
 
-    let auth_out = Command::new(owc_bin())
+    let mode_fail = Command::new(owc_bin())
         .stdin(Stdio::null())
         .arg("--data")
         .arg(dir.path())
         .args(["ai", "--agent", &agent_cmd, "hello"])
+        .env("MOCK_ACP_FAIL_MODE", "1")
+        .output()
+        .await
+        .unwrap();
+    assert!(!mode_fail.status.success());
+
+    let truncated_turn = Command::new(owc_bin())
+        .stdin(Stdio::null())
+        .arg("--data")
+        .arg(dir.path())
+        .args(["ai", "--agent", &agent_cmd, "hello"])
+        .env("MOCK_ACP_STOP_REASON", "max_tokens")
+        .output()
+        .await
+        .unwrap();
+    assert!(!truncated_turn.status.success());
+    assert!(String::from_utf8_lossy(&truncated_turn.stdout).is_empty());
+    assert!(
+        String::from_utf8_lossy(&truncated_turn.stderr).contains("stopped early"),
+        "{}",
+        String::from_utf8_lossy(&truncated_turn.stderr)
+    );
+
+    let json_claude_cfg = serde_json::json!({
+        "command": "python3",
+        "args": [script_path.display().to_string()],
+        "env": {"SECRET_API_KEY": "sk-super-secret-value"}
+    })
+    .to_string();
+    let auth_out = Command::new(owc_bin())
+        .stdin(Stdio::null())
+        .arg("--data")
+        .arg(dir.path())
+        .args(["ai", "--agent", &json_claude_cfg, "hello"])
         .env("MOCK_ACP_AUTH_ERROR", "1")
         .output()
         .await
         .unwrap();
     assert!(!auth_out.status.success());
     let auth_err = String::from_utf8_lossy(&auth_out.stderr);
-    assert!(auth_err.contains("claude login"), "{auth_err}");
+    assert!(!auth_err.contains("sk-super-secret-value"), "{auth_err}");
+    assert!(auth_err.contains("requires sign-in"), "{auth_err}");
+
+    let claude_bin = dir.path().join("mock-claude-acp");
+    fs::write(
+        &claude_bin,
+        format!("#!/bin/sh\nexec python3 {}\n", script_path.display()),
+    )
+    .unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&claude_bin, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let claude_auth = Command::new(owc_bin())
+        .stdin(Stdio::null())
+        .arg("--data")
+        .arg(dir.path())
+        .args(["ai", "--agent", claude_bin.to_str().unwrap(), "hello"])
+        .env("MOCK_ACP_AUTH_ERROR", "1")
+        .output()
+        .await
+        .unwrap();
+    assert!(!claude_auth.status.success());
+    let claude_auth_err = String::from_utf8_lossy(&claude_auth.stderr);
+    assert!(
+        claude_auth_err.contains("claude auth login"),
+        "{claude_auth_err}"
+    );
 
     let _ = shutdown_tx.send(());
     let _ = daemon.await;

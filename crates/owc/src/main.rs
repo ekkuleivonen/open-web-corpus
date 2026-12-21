@@ -12,8 +12,8 @@ use std::time::Duration;
 use clap::{ArgGroup, Parser, Subcommand};
 use owc::daemon::serve;
 use owc::format::{
-    answer_table, crawl_file, crawl_summary, doctor_report, log_line, parse_crawl_request,
-    start_command_hint,
+    answer_table, crawl_file, crawl_summary, doctor_report, format_client_error, log_line,
+    parse_crawl_request,
 };
 use owc::network::{Membership, Network, Protection};
 use owc_control::{
@@ -144,7 +144,7 @@ enum Command {
         agent: Option<String>,
         #[arg(
             long,
-            help = "Allow the AI harness to start crawls without prompting for confirmation"
+            help = "Enable the crawl tool for this session (read-only by default)"
         )]
         allow_crawl: bool,
         #[arg(required = true, num_args = 1.., help = "Question to ask")]
@@ -264,19 +264,6 @@ async fn probe_status(peer_dir: &Path, limit: Duration) -> Result<StatusInfo, Pr
         Ok(Err(ClientError::NotRunning(_))) => Err(ProbeError::NotRunning),
         Ok(Err(error)) => Err(ProbeError::Failed(error)),
         Err(_) => Err(ProbeError::TimedOut),
-    }
-}
-
-fn format_client_error(error: ClientError, data_flag: Option<&Path>) -> String {
-    match error {
-        ClientError::NotRunning(path) => {
-            let hint = start_command_hint(data_flag);
-            format!(
-                "peer is not running ({}); start it with `{hint}`",
-                path.display()
-            )
-        }
-        other => other.to_string(),
     }
 }
 

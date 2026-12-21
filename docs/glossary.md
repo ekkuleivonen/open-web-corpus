@@ -92,7 +92,9 @@ For example, you manage the peers on your laptop and home server. Alice manages 
 
 **Page** — A normalised URL with an unflagged capture, unless its latest unflagged capture redirects. The `pages` table points to the selected capture. The history of the URL includes other attempts too.
 
-**Connected peer** — The peer the desktop uses for SQL and new crawls. Selecting a peer in **My fleet** does not change this connection. **This computer** means the computer running the desktop.
+**Connected peer** — The peer the desktop app, `owc mcp` or `owc ai` uses for SQL, status and new crawls. Selecting a peer in **My fleet** does not change this connection. **This computer** means the computer running the desktop.
+
+**AI harness** — A local AI assistant program installed on your computer (such as Claude Code) that `owc ai` connects to OWC over ACP and MCP using your own account or API key.
 
 **Explore** — The desktop view for following a site’s indexed pages down to individual captures and elements.
 

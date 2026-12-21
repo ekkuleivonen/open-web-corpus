@@ -4,16 +4,22 @@ mod test_server;
 #[allow(dead_code)]
 mod wait;
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
 
 use owc::daemon::serve;
+use owc::mcp::{MAX_OUTPUT_BYTES, SCHEMA_RESOURCE_URI};
 use owc::network::{Network, Protection};
-use owc_control::peer_dir;
+use owc_control::{
+    COMMAND_LOGS, COMMAND_SQL, COMMAND_STATUS, CaptureCoverage, ControlListener, ErrorCode,
+    LogEntry, PROTOCOL_VERSION, QueryAnswer, QueryStatus, RecentLogs, Request, Response,
+    StatusInfo, Value as ControlValue, peer_dir, prepare_run_dir, read_frame, write_frame,
+};
 use owc_fetcher::{Fetcher, Limits, Pace};
 use owc_parse::{ParseLimits, ParseProgram};
 use rmcp::ServiceExt;
-use rmcp::model::{CallToolRequestParams, CallToolResult};
+use rmcp::model::{CallToolRequestParams, CallToolResult, ReadResourceRequestParams};
 use rmcp::transport::TokioChildProcess;
 use serde_json::{Map, Value, json};
 use test_server::{OnlyThis, TestLookup, TestServer};
@@ -105,9 +111,22 @@ async fn mcp_crawl_status_and_sql_end_to_end() {
 
     let info = client.peer_info().unwrap();
     let instructions = info.instructions.as_deref().unwrap_or("");
-    assert!(instructions.contains("### `pages`"), "{instructions}");
-    assert!(instructions.contains("### `captures`"), "{instructions}");
-    assert!(!instructions.contains("Client::sql"), "{instructions}");
+    assert!(instructions.len() < 2048, "len={}", instructions.len());
+    assert!(
+        instructions.contains("untrusted evidence"),
+        "{instructions}"
+    );
+    assert!(instructions.contains(SCHEMA_RESOURCE_URI), "{instructions}");
+
+    let resources = client.list_all_resources().await.unwrap();
+    assert!(resources.iter().any(|r| r.uri == SCHEMA_RESOURCE_URI));
+    let schema = client
+        .read_resource(ReadResourceRequestParams::new(SCHEMA_RESOURCE_URI))
+        .await
+        .unwrap();
+    let schema_text = serde_json::to_string(&schema.contents).unwrap();
+    assert!(schema_text.contains("### `pages`"), "{schema_text}");
+    assert!(!schema_text.contains("Client::sql"), "{schema_text}");
 
     let tools = client.list_all_tools().await.unwrap();
     let names: Vec<&str> = tools.iter().map(|t| t.name.as_ref()).collect();
@@ -127,10 +146,8 @@ async fn mcp_crawl_status_and_sql_end_to_end() {
         .unwrap();
     assert_eq!(crawl_res.is_error, Some(false), "{crawl_res:?}");
     let crawl_json: Value = serde_json::from_str(&result_text(&crawl_res)).unwrap();
-    assert!(
-        matches!(crawl_json["state"].as_str(), Some("started" | "finished")),
-        "{crawl_json}"
-    );
+    assert_eq!(crawl_json["state"], "accepted", "{crawl_json}");
+    assert_eq!(crawl_json["crawl"], "small.co.uk/smoke", "{crawl_json}");
 
     wait::until("mcp crawl to finish and index", || async {
         let res = client
@@ -145,32 +162,53 @@ async fn mcp_crawl_status_and_sql_end_to_end() {
         }
         let body: Value = serde_json::from_str(&result_text(&res)).unwrap();
         let crawl = &body["crawls"][0];
-        let done = matches!(crawl["state"].as_str(), Some("Finished" | "LimitReached"));
+        let done = matches!(crawl["state"].as_str(), Some("finished" | "limit_reached"));
         let ready = crawl["ready_captures"].as_u64().unwrap_or(0);
         let awaiting = crawl["awaiting_indexing"].as_u64().unwrap_or(1);
         (done && ready > 0 && awaiting == 0).then_some(())
     })
     .await;
 
+    let repeat = client
+        .call_tool(
+            CallToolRequestParams::new("crawl").with_arguments(args_map(json!({
+                "pattern": pattern_for(&server, "*.small.co.uk/*"),
+                "name": "smoke",
+                "limit": 5,
+            }))),
+        )
+        .await
+        .unwrap();
+    assert_eq!(repeat.is_error, Some(false), "{repeat:?}");
+    let repeat_json: Value = serde_json::from_str(&result_text(&repeat)).unwrap();
+    assert_eq!(repeat_json["state"], "existing", "{repeat_json}");
+    assert_eq!(repeat_json["existing"], true, "{repeat_json}");
+
     let overview = client
         .call_tool(CallToolRequestParams::new("status").with_arguments(Map::new()))
         .await
         .unwrap();
     assert_eq!(overview.is_error, Some(false), "{overview:?}");
-    let overview_json: Value = serde_json::from_str(&result_text(&overview)).unwrap();
+    let overview_text = result_text(&overview);
+    let overview_json: Value = serde_json::from_str(&overview_text).unwrap();
     assert!(
-        overview_json["network"]["active_crawls"].is_u64(),
+        overview_json["network"]["connected_peer_active_crawls"].is_u64(),
         "{overview_json}"
     );
     assert!(overview_json.get("peer").is_none(), "{overview_json}");
     assert!(
-        overview_json["crawls"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|c| c["key"] == "small.co.uk/smoke"),
+        overview_json.get("recent_events").is_none(),
         "{overview_json}"
     );
+    let smoke = overview_json["crawls"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["key"] == "small.co.uk/smoke")
+        .unwrap();
+    assert_eq!(smoke["durability"]["crawl_copies"], 1, "{smoke}");
+    assert_eq!(smoke["durability"]["index_answered"], 1, "{smoke}");
+    assert!(smoke.get("holders").is_none(), "{smoke}");
 
     let sql_res = client
         .call_tool(
@@ -185,7 +223,7 @@ async fn mcp_crawl_status_and_sql_end_to_end() {
     let total = sql_json["total_rows"].as_u64().unwrap();
     assert!(total >= 2, "{sql_json}");
     assert_eq!(sql_json["truncated"], false);
-    assert_eq!(sql_json["coverage"]["kind"], "holders");
+    assert_eq!(sql_json["coverage"]["kind"], "collection");
     assert_eq!(sql_json["coverage"]["answered"], 1);
     assert_eq!(sql_json["coverage"]["expected"], 1);
     assert_eq!(sql_json["coverage"]["awaiting_indexing"], 0);
@@ -211,20 +249,210 @@ async fn mcp_crawl_status_and_sql_end_to_end() {
     assert_eq!(capped_json["returned_rows"], 1);
     assert_eq!(capped_json["total_rows"], total);
     assert_eq!(capped_json["truncated"], true);
+    assert!(capped_json["hint"].is_string(), "{capped_json}");
 
-    let bad = client
+    let zero_rows = client
         .call_tool(
             CallToolRequestParams::new("sql").with_arguments(args_map(json!({
-                "query": "SELECT * FROM no_such_table",
+                "query": "SELECT 1",
+                "max_rows": 0,
             }))),
         )
         .await
         .unwrap();
-    assert_eq!(bad.is_error, Some(true), "{bad:?}");
+    assert_eq!(zero_rows.is_error, Some(true), "{zero_rows:?}");
 
     let _ = client.cancel().await;
     let _ = shutdown_tx.send(());
     let _ = daemon.await;
+}
+
+#[tokio::test]
+async fn mcp_caps_oversized_first_row_discards_after_batch_and_sanitises_logs() {
+    let dir = tempfile::Builder::new()
+        .prefix("owc")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let peer_path = peer_dir(dir.path());
+    std::fs::create_dir_all(&peer_path).unwrap();
+    prepare_run_dir(&peer_path).unwrap();
+    let listener = ControlListener::bind(&peer_path).unwrap();
+
+    let server_task = tokio::spawn(async move {
+        while let Ok(mut stream) = listener.accept().await {
+            let Some(request): Option<Request> = read_frame(&mut stream).await.ok().flatten()
+            else {
+                continue;
+            };
+            match request.command {
+                COMMAND_SQL => match request.sql.as_deref() {
+                    Some("big") => {
+                        let huge = "x".repeat(MAX_OUTPUT_BYTES + 10_000);
+                        let _ = write_frame(
+                            &mut stream,
+                            &Response::answer(QueryAnswer {
+                                columns: vec!["text".into()],
+                                rows: vec![vec![ControlValue::Text(huge)]],
+                            }),
+                        )
+                        .await;
+                        let _ = write_frame(
+                            &mut stream,
+                            &Response::answer_done(QueryStatus::Holders {
+                                answered: 1,
+                                expected: 1,
+                                missing: Vec::new(),
+                                captures: CaptureCoverage {
+                                    ready: 1,
+                                    archived: 1,
+                                },
+                                holders: BTreeMap::from([(
+                                    "example.com".into(),
+                                    "secret-holder-peer-id".into(),
+                                )]),
+                            }),
+                        )
+                        .await;
+                    }
+                    Some("fail_after_batch") => {
+                        let _ = write_frame(
+                            &mut stream,
+                            &Response::answer(QueryAnswer {
+                                columns: vec!["secret".into()],
+                                rows: vec![vec![ControlValue::Text(
+                                    "PARTIAL_ROW_MUST_BE_DISCARDED".into(),
+                                )]],
+                            }),
+                        )
+                        .await;
+                        let _ = write_frame(
+                            &mut stream,
+                            &Response::error(
+                                ErrorCode::Internal,
+                                "query timed out; discard partial rows",
+                            ),
+                        )
+                        .await;
+                    }
+                    _ => {}
+                },
+                COMMAND_STATUS => {
+                    let _ = write_frame(
+                        &mut stream,
+                        &Response::status(StatusInfo {
+                            peer_id: "secret-peer-id".into(),
+                            protocol_version: PROTOCOL_VERSION,
+                            active_crawls: 0,
+                            pid: None,
+                            network_id: "net1".into(),
+                            name: Some("test-net".into()),
+                            contribution: Default::default(),
+                            neighbours: BTreeMap::new(),
+                            sql: None,
+                            fleet_id: "secret-fleet-id".into(),
+                            fleet_ids: BTreeMap::new(),
+                            removed: Vec::new(),
+                        }),
+                    )
+                    .await;
+                }
+                owc_control::protocol::COMMAND_LIST_CRAWLS => {
+                    let _ = write_frame(&mut stream, &Response::crawls(Vec::new())).await;
+                }
+                COMMAND_LOGS => {
+                    let entries = vec![
+                        LogEntry {
+                            id: "1".into(),
+                            line: json!({
+                                "time": "2026-12-21T01:00:00Z",
+                                "what": "keeping site until holder confirms",
+                                "site": "example.com",
+                                "holder": "secret-holder-peer-id",
+                                "reason": "connection timed out"
+                            })
+                            .to_string(),
+                        },
+                        LogEntry {
+                            id: "2".into(),
+                            line: json!({
+                                "time": "2026-12-21T01:00:01Z",
+                                "what": "fetch",
+                                "crawl": "example.com/c1",
+                                "site": "example.com",
+                                "address": "https://example.com/fail",
+                                "status": 503,
+                                "peer": "secret-fetcher-id"
+                            })
+                            .to_string(),
+                        },
+                    ];
+                    let _ = write_frame(
+                        &mut stream,
+                        &Response::logs(RecentLogs {
+                            peer_id: "secret-peer-id".into(),
+                            entries,
+                        }),
+                    )
+                    .await;
+                }
+                _ => {}
+            }
+        }
+    });
+
+    let client = connect_mcp(dir.path(), false).await;
+
+    let big = client
+        .call_tool(
+            CallToolRequestParams::new("sql").with_arguments(args_map(json!({ "query": "big" }))),
+        )
+        .await
+        .unwrap();
+    assert_eq!(big.is_error, Some(false), "{big:?}");
+    let big_text = result_text(&big);
+    assert!(big_text.len() <= MAX_OUTPUT_BYTES, "len={}", big_text.len());
+    assert!(!big_text.contains("secret-holder-peer-id"), "{big_text}");
+    let big_json: Value = serde_json::from_str(&big_text).unwrap();
+    assert_eq!(big_json["returned_rows"], 0);
+    assert_eq!(big_json["total_rows"], 1);
+    assert_eq!(big_json["truncated"], true);
+    assert!(big_json["hint"].is_string());
+
+    let fail = client
+        .call_tool(
+            CallToolRequestParams::new("sql")
+                .with_arguments(args_map(json!({ "query": "fail_after_batch" }))),
+        )
+        .await
+        .unwrap();
+    assert_eq!(fail.is_error, Some(true), "{fail:?}");
+    let fail_text = result_text(&fail);
+    assert!(fail_text.contains("query timed out"), "{fail_text}");
+    assert!(
+        !fail_text.contains("PARTIAL_ROW_MUST_BE_DISCARDED"),
+        "{fail_text}"
+    );
+
+    let status = client
+        .call_tool(CallToolRequestParams::new("status").with_arguments(Map::new()))
+        .await
+        .unwrap();
+    assert_eq!(status.is_error, Some(false), "{status:?}");
+    let status_text = result_text(&status);
+    assert!(
+        !status_text.contains("secret-holder-peer-id"),
+        "{status_text}"
+    );
+    assert!(!status_text.contains("secret-peer-id"), "{status_text}");
+    assert!(!status_text.contains("secret-fetcher-id"), "{status_text}");
+    let status_json: Value = serde_json::from_str(&status_text).unwrap();
+    let problems = status_json["recent_problems"].as_array().unwrap();
+    assert_eq!(problems.len(), 2, "{status_json}");
+    assert_eq!(problems[0]["reason"], "connection timed out");
+    assert_eq!(problems[1]["status"], 503);
+
+    let _ = client.cancel().await;
+    server_task.abort();
 }
 
 #[tokio::test]
@@ -242,6 +470,7 @@ async fn mcp_read_only_hides_and_blocks_crawl() {
         .call_tool(
             CallToolRequestParams::new("crawl").with_arguments(args_map(json!({
                 "pattern": "example.com/*",
+                "limit": 5,
             }))),
         )
         .await;

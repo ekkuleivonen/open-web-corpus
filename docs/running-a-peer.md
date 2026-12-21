@@ -123,14 +123,14 @@ If you have Claude Code installed and signed in, ask your connected peer a quest
 owc ai "how many Wikipedia pages do we have?"
 ```
 
-On the first run, `owc ai` downloads and checksum-verifies the official Claude Code ACP bridge into your data folder (`agents/claude-agent-acp/`). It connects your harness to OWC’s local MCP server with the [SQL reference](schema.md), prints the queries and coverage to standard error and writes the answer to standard output. Your prompt and harness stay on your computer; only the resulting SQL reaches ranked indexers.
+On the first run, `owc ai` downloads and verifies the official Claude Code ACP bridge (about 190 MB) into your data folder (`agents/claude-agent-acp/`). It runs the session in an empty private working folder, attaches OWC’s local MCP server with the [SQL reference](schema.md), prints the queries and completeness to standard error and writes the final answer to standard output.
 
-- `sql` and `status` are read-only and run automatically.
-- `crawl` asks for confirmation in an interactive terminal, or requires `--allow-crawl` (it is disabled in non-interactive shells unless `--allow-crawl` is passed).
-- Built-in shell and file tools are blocked so the harness stays within OWC’s tools.
-- Pass `--agent <command>` (or set `OWC_AI_AGENT`) to use another ACP-compatible harness.
+- **What leaves your computer:** your question, the SQL queries, and the rows returned by `sql` and `status` are sent to your AI harness’s model provider. Within your OWC network, answering peers receive the query conditions and operations—see [what others learn](#what-others-learn).
+- **Read-only by default:** `owc ai` disables `crawl` inside `owc mcp` unless you pass `--allow-crawl`. Even with `--allow-crawl`, only collect public pages you have permission to crawl; OWC does not check `robots.txt`.
+- **Tool boundaries:** for Claude Code, OWC disables built-in shell and file tools (`tools: []`) and switches the session to manual permission mode so only OWC’s tools are approved. Other harnesses passed via `--agent <command>` (or `OWC_AI_AGENT`) are trusted local programs and may retain their own tools, though OWC still keeps `crawl` disabled unless `--allow-crawl` is given.
+- **Provider independence:** OWC does not read or store your provider credentials; your installed harness handles sign-in and billing under your provider’s own terms.
 
-To attach OWC directly to an existing MCP client (such as Claude Code, Codex, Zed or Claude Desktop), configure it to run `owc mcp` (or `owc --data /path/to/folder mcp --read-only`). It serves three tools over standard input and output: `sql`, `crawl` and `status`.
+To attach OWC directly to an existing MCP client (such as Claude Code, Codex, Zed or Claude Desktop), configure it to run `owc mcp` (or `owc --data /path/to/folder mcp --read-only`). It serves `sql`, `status` and (unless `--read-only`) `crawl` over standard input and output, plus the `owc://schema` resource.
 
 ## Read headings while a crawl runs
 
