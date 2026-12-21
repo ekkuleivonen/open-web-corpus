@@ -33,7 +33,7 @@ impl Replication {
             Contribution {
                 cpu_millicores: Some(1000),
                 memory_bytes: Some(2 << 30),
-                disk_bytes: self.storage_baseline,
+                disk_bytes: self.settings.storage_baseline(),
                 ..Default::default()
             },
             Usage::default(),

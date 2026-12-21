@@ -69,7 +69,6 @@ pub(crate) struct Replication {
     pub active_crawls: management::ActiveCrawls,
     pub limits_changed: Notify,
     pub(crate) settings: Settings,
-    storage_baseline: Option<u64>,
     inspections: Arc<Semaphore>,
     pub fleets: Arc<fleet::Fleets>,
     policy: Protection,
@@ -177,8 +176,7 @@ impl Replication {
             fleets,
             active_crawls: Default::default(),
             limits_changed: Notify::new(),
-            settings: Settings::new(dir),
-            storage_baseline,
+            settings: Settings::new(dir, storage_baseline),
             inspections: Arc::new(Semaphore::new(4)),
             policy: network.protection,
             secret: network.membership_key(),
@@ -222,7 +220,7 @@ impl Replication {
         limits: &Limits,
         country: Option<String>,
     ) -> owc_control::Contribution {
-        capacity.contribution(limits, self.storage_baseline, country)
+        capacity.contribution(limits, self.settings.storage_baseline(), country)
     }
 
     pub(crate) fn local_contribution(

@@ -151,15 +151,21 @@ impl Limits {
 #[derive(Clone)]
 pub(crate) struct Settings {
     pub dir: std::path::PathBuf,
+    storage_baseline: Option<u64>,
     failure: tokio::sync::watch::Sender<Option<String>>,
 }
 
 impl Settings {
-    pub fn new(dir: &Path) -> Self {
+    pub fn new(dir: &Path, storage_baseline: Option<u64>) -> Self {
         Self {
             dir: dir.to_owned(),
+            storage_baseline,
             failure: tokio::sync::watch::Sender::new(None),
         }
+    }
+
+    pub fn storage_baseline(&self) -> Option<u64> {
+        self.storage_baseline
     }
 
     pub fn read(&self) -> anyhow::Result<Limits> {
@@ -168,6 +174,14 @@ impl Settings {
                 self.failure.send_replace(Some(error.clone()));
             })
             .map_err(anyhow::Error::msg)
+    }
+
+    pub fn write_limits(&self) -> anyhow::Result<Limits> {
+        let mut limits = self.read()?;
+        if limits.disk_bytes.is_none() {
+            limits.disk_bytes = self.storage_baseline;
+        }
+        Ok(limits)
     }
 
     pub async fn failed(&self) -> String {
@@ -278,10 +292,7 @@ impl Capacity {
         fn share(available: Option<u64>, cap: Option<u64>) -> Option<u64> {
             available.map(|n| (n / 2).min(cap.unwrap_or(u64::MAX)))
         }
-        let disk_bytes = match limits.disk_bytes {
-            Some(cap) => self.disk_total.map(|total| (total / 2).min(cap)),
-            None => storage_baseline,
-        };
+        let disk_bytes = limits.disk_bytes.or(storage_baseline);
         Contribution {
             cpu_millicores: share(self.cpu, limits.cpu_millicores),
             memory_bytes: share(self.memory, limits.memory_bytes),
@@ -430,7 +441,7 @@ mod tests {
     }
 
     #[test]
-    fn limits_can_only_reduce_the_recommended_share() {
+    fn persisted_disk_bytes_is_reported_unchanged_while_cpu_and_memory_stay_capped() {
         let capacity = Capacity {
             cpu: Some(8000),
             memory: Some(16 << 30),
@@ -452,7 +463,20 @@ mod tests {
             Contribution {
                 cpu_millicores: Some(500),
                 memory_bytes: Some(1),
-                disk_bytes: Some(320 << 30),
+                disk_bytes: Some(999_999_999_999),
+                ..Default::default()
+            }
+        );
+        let high = serde_json::from_str(
+            r#"{"cpu_millicores":999999,"memory_bytes":999999999999,"disk_bytes":999999999999}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            capacity.contribution(&high, baseline, None),
+            Contribution {
+                cpu_millicores: Some(4000),
+                memory_bytes: Some(8 << 30),
+                disk_bytes: Some(999_999_999_999),
                 ..Default::default()
             }
         );
