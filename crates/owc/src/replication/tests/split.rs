@@ -950,11 +950,14 @@ async fn live_split_crawl(segments: u32) -> Result<()> {
 async fn a_displaced_archiver_can_fill_a_missing_segment_after_a_split() -> Result<()> {
     let net = Network::new(None).unwrap();
     let peers = network(&net, &MemoryLookup::new()).await?;
-    let [a, b, c, d, ..] = peers.as_slice() else {
+    let [a, b, c, d, e, ..] = peers.as_slice() else {
         unreachable!()
     };
     let source = a.attach()?;
     let copies = [b.attach()?, c.attach()?, d.attach()?];
+    for peer in [a, e] {
+        peer.service.keep.refresh(offers(&[a.id(), e.id()]));
+    }
     a.service.raise_segment_count(SITE, 2).await?;
     add(&source, 1, 1)?;
     let scratch = tempfile::tempdir()?;
@@ -965,18 +968,17 @@ async fn a_displaced_archiver_can_fill_a_missing_segment_after_a_split() -> Resu
     for peer in [b, c, d, a] {
         peer.service.keep.refresh(offers(&[b.id(), c.id(), d.id()]));
     }
-    a.service.reconcile_segments(None).await;
-    for peer in [b, c, d] {
-        peer.service.follow(SITE, a.id(), false).await?;
-    }
-    for store in copies {
-        assert!(store.with_store(|s| correct(s, SITE, 0, 2, 1)));
-    }
-    timeout(protocol::HANDSHAKE, async {
+    let transferred = async {
         while source.with_store(|s| s.has_site(SITE)) {
             tokio::task::yield_now().await;
         }
-    })
-    .await?;
-    Ok(())
+        for store in copies {
+            assert!(store.with_store(|s| correct(s, SITE, 0, 2, 1)));
+        }
+        Ok(())
+    };
+    tokio::select! {
+        _ = a.service.run() => unreachable!(),
+        result = timeout(protocol::HANDSHAKE * 2, transferred) => result?,
+    }
 }

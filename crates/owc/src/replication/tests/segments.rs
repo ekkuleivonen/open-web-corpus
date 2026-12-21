@@ -300,7 +300,24 @@ async fn a_handover_cannot_replace_an_unrelated_count_or_reuse_a_signature() -> 
         &[first.id(), second.id()],
     );
     forged.count = 8;
-    for record in [record, serde_json::from_value(duplicate)?, forged] {
+    let witness = Peer::new(&net, &lookup).await;
+    first
+        .service
+        .fleets
+        .admit(witness.id(), witness.service.fleets.own)?;
+    let mut unrelated = record.clone();
+    unrelated.sign(
+        &witness.service.fleets,
+        SITE,
+        witness.service.endpoint.secret_key(),
+        &[other.id(), witness.id()],
+    );
+    for record in [
+        record,
+        serde_json::from_value(duplicate)?,
+        forged,
+        unrelated,
+    ] {
         assert!(
             first
                 .service
