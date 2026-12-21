@@ -9,6 +9,7 @@ const start = "https://books.toscrape.com/catalogue/page-2.html";
 const host = "books.toscrape.com/*";
 const fixes = [host, "*.books.toscrape.com/*"];
 const reason = "A * in the host must be followed by a dot.";
+const stopped = "The connected peer is stopped. Start it, then try again.";
 
 async function dialog(t) {
   const { window } = new JSDOM("<main></main>");
@@ -77,7 +78,11 @@ async function dialog(t) {
 
 test("a pattern cannot be sent before the check or after a refusal, and a fix is checked again", async (t) => {
   const ui = await dialog(t);
+  const follows = () => document.querySelector("form").textContent.includes("Follows matching links from the starting address");
+  assert.ok(follows());
   await ui.click("Edit");
+  assert.ok(follows());
+  assert.equal(document.querySelector("#crawl-limit").closest(".grid"), document.querySelector("#crawl-pattern").closest(".grid"));
   await ui.type("pattern", host);
   assert.equal(ui.button("Request crawl").disabled, false);
   await ui.type("pattern", `*${host}`);
@@ -114,8 +119,11 @@ test("a stopped peer leaves its refusal and the draft in the dialog, but changin
   await ui.type("start", start);
   await ui.render({ generation: 3, peer: null });
   await ui.click("Request crawl");
-  await act(async () => ui.reply.reject("The peer is stopped."));
-  assert.equal(document.querySelector('[role="alert"]').textContent, "The peer is stopped.");
+  await act(async () => ui.reply.reject(stopped));
+  const refusal = document.querySelector('[role="alert"]');
+  assert.equal(refusal.textContent, stopped);
+  assert.equal(refusal.nextElementSibling, ui.button("Request crawl").parentElement);
+  assert.equal(ui.button("Request crawl").disabled, false);
   assert.equal(document.querySelector("#crawl-start").value, start);
   assert.deepEqual(ui.opened, []);
   await ui.render({ generation: 4, peer: { networkId: "books" } });

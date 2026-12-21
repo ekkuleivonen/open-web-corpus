@@ -84,11 +84,14 @@ impl Pattern {
             Some(rest) => (true, rest),
             None => (false, rest),
         };
-        if rest.is_empty() || rest.starts_with(['/', '?', '#', ':']) {
-            return Err(BadPattern::new(
+        let missing_host = |rest: &str| {
+            BadPattern::new(
                 "The address needs a host, such as example.org.",
                 [format!("{prefix}example.org{rest}")],
-            ));
+            )
+        };
+        if rest.is_empty() || rest.starts_with(['/', '?', '#', ':']) {
+            return Err(missing_host(rest));
         }
         if authority.contains('\\') {
             return Err(BadPattern::new("A host cannot contain a backslash.", []));
@@ -96,7 +99,7 @@ impl Pattern {
         if rest.starts_with("*.") {
             return Err(BadPattern::new(
                 "One *. at the start already includes every subdomain.",
-                [format!("{prefix}{rest}")],
+                [format!("{prefix}*.{}", rest.trim_start_matches("*."))],
             ));
         }
         let host = &rest[..rest.len() - path.len()];
@@ -106,14 +109,24 @@ impl Pattern {
             } else {
                 "A * in the host can only go at the start, followed by a dot."
             };
-            let host = host.replace('*', "").replace("..", ".");
+            let (name, port) = host.split_at(host.find(':').unwrap_or(host.len()));
+            let name = name
+                .split('.')
+                .map(|label| label.replace('*', ""))
+                .filter(|label| !label.is_empty())
+                .collect::<Vec<_>>()
+                .join(".");
+            let port = if port.contains('*') { "" } else { port };
+            if name.is_empty() {
+                return Err(missing_host(&format!("{port}{path}")));
+            }
             return Err(BadPattern {
                 reason,
                 fixes: vec![
-                    format!("{prefix}{host}{path}"),
-                    format!("{prefix}*.{host}{path}"),
+                    format!("{prefix}{name}{port}{path}"),
+                    format!("{prefix}*.{name}{port}{path}"),
                 ],
-                hint: Some(format!("The second also covers subdomains of {host}.")),
+                hint: Some(format!("The second also covers subdomains of {name}.")),
             });
         }
         let invalid = || BadPattern::new("Enter a valid web address.", []);
@@ -377,9 +390,41 @@ mod tests {
     }
 
     #[test]
+    fn a_star_between_dots_leaves_no_empty_label_and_the_hint_names_the_host_alone() {
+        let error = Pattern::parse("http://foo.*.*.bar:80/x").unwrap_err();
+        assert_eq!(
+            error.fixes,
+            ["http://foo.bar:80/x", "http://*.foo.bar:80/x"]
+        );
+        assert_eq!(
+            error.hint.as_deref(),
+            Some("The second also covers subdomains of foo.bar.")
+        );
+        let error = Pattern::parse("**.example.com/*").unwrap_err();
+        assert_eq!(error.fixes, ["example.com/*", "*.example.com/*"]);
+    }
+
+    #[test]
+    fn a_host_of_only_a_star_is_a_missing_host() {
+        for (written, fix) in [
+            ("*", "example.org"),
+            ("https://*:80/*", "https://example.org:80/*"),
+        ] {
+            let error = Pattern::parse(written).unwrap_err();
+            assert_eq!(
+                error.reason,
+                "The address needs a host, such as example.org."
+            );
+            assert_eq!(error.fixes, [fix]);
+        }
+    }
+
+    #[test]
     fn one_star_covers_every_level_of_subdomain() {
-        let error = Pattern::parse("*.*.example.com/").unwrap_err();
-        assert_eq!(error.fixes, ["*.example.com/"]);
+        for written in ["*.*.example.com/", "*.*.*.example.com/"] {
+            let error = Pattern::parse(written).unwrap_err();
+            assert_eq!(error.fixes, ["*.example.com/"]);
+        }
     }
 
     #[test]

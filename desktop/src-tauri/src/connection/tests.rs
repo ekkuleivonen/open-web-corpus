@@ -99,7 +99,7 @@ async fn a_crawl_request_explains_that_the_connected_peer_stopped() {
         })
         .await
         .unwrap_err();
-    assert_eq!(refusal, "The peer is stopped.");
+    assert_eq!(refusal, STOPPED);
 }
 
 #[tokio::test]

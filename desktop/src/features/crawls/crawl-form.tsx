@@ -77,46 +77,54 @@ export function CrawlForm({ initial, submit, cancel, pending, error }: Props) {
             onChange={(event) => setStart(event.target.value)} placeholder="books.toscrape.com" className="font-mono text-xs" />
           {choices.isError && <p role="alert" className="text-xs text-destructive-foreground">{String(choices.error)}</p>}
         </div>
-        {editing ? (
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between">
-              <Label htmlFor="crawl-pattern" className="text-xs">Pattern</Label>
-              <Button type="button" variant="link" size="xs" onClick={() => edit(null)}>Use choices</Button>
-            </div>
-            <Input id="crawl-pattern" autoFocus required value={edited} onChange={(event) => edit(event.target.value)}
-              aria-invalid={!!problem} aria-describedby={problem ? "pattern-error" : undefined} className="font-mono text-xs" />
-            {problem && <>
-              <p id="pattern-error" role="alert" className="text-xs text-destructive-foreground">
-                {problem.reason} {problem.fixes.length > 1 && "Did you mean one of these?"}
-              </p>
-              <div className="flex flex-wrap gap-1.5">
-                {problem.fixes.map((fix) => <Button key={fix} type="button" variant="outline" size="xs"
-                  className="h-auto min-h-6 max-w-full font-mono whitespace-normal wrap-anywhere" onClick={() => edit(fix)}>{fix}</Button>)}
+        {!editing && choices.data && <Collect choices={choices.data} pattern={pattern} choose={choose} />}
+        <div className="space-y-1.5">
+          <div className="grid grid-cols-[minmax(0,1fr)_7rem] items-end gap-3">
+            <div className="space-y-1.5">
+              <div className="flex h-4 items-center justify-between">
+                <Label htmlFor="crawl-pattern" className="text-xs">Pattern</Label>
+                {editing && <Button type="button" variant="link" size="xs" onClick={() => edit(null)}>Use choices</Button>}
               </div>
-              {problem.hint && <p className="text-[11px] text-muted-foreground wrap-anywhere">{problem.hint}</p>}
-            </>}
-          </div>
-        ) : choices.data && <Collect choices={choices.data} pattern={pattern} choose={choose} />}
-        <div className="grid grid-cols-[minmax(0,1fr)_7rem] gap-3">
-          {!editing && <div className="space-y-1.5">
-            <Label htmlFor="crawl-pattern" className="text-xs">Pattern</Label>
-            <div className="flex h-8 items-center gap-2 rounded-[var(--control-radius)] border border-dashed bg-muted px-2">
-              <output id="crawl-pattern" title={pattern} className="flex-1 truncate font-mono text-xs select-text">{pattern}</output>
-              <Button type="button" variant="link" size="xs" onClick={() => edit(pattern)}>Edit</Button>
+              {editing ? (
+                <Input id="crawl-pattern" autoFocus required value={edited} onChange={(event) => edit(event.target.value)}
+                  aria-invalid={!!problem} aria-describedby={problem ? "pattern-error" : undefined} className="font-mono text-xs" />
+              ) : (
+                <div className="flex h-8 items-center gap-2 rounded-[var(--control-radius)] border border-dashed bg-muted px-2">
+                  <output id="crawl-pattern" title={pattern} className="flex-1 truncate font-mono text-xs select-text">{pattern}</output>
+                  <Button type="button" variant="link" size="xs" onClick={() => edit(pattern)}>Edit</Button>
+                </div>
+              )}
             </div>
-          </div>}
-          <div className="col-start-2 space-y-1.5">
-            <Label htmlFor="crawl-limit" className="text-xs">Capture limit</Label>
-            <Input id="crawl-limit" inputMode="numeric" value={limit} placeholder="1000000" className="font-mono text-xs tabular-nums"
-              onChange={(event) => setLimit(event.target.value.replace(/[^0-9]/g, ""))} />
+            <div className="space-y-1.5">
+              <Label htmlFor="crawl-limit" className="flex h-4 items-center text-xs">Capture limit</Label>
+              <Input id="crawl-limit" inputMode="numeric" value={limit} placeholder="1000000" className="font-mono text-xs tabular-nums"
+                onChange={(event) => setLimit(event.target.value.replace(/[^0-9]/g, "").slice(0, 7))} />
+            </div>
           </div>
+          {editing && problem && <>
+            <p id="pattern-error" role="alert" className="text-xs text-destructive-foreground">
+              {problem.reason} {problem.fixes.length > 1 && "Did you mean one of these?"}
+            </p>
+            <div className="flex flex-wrap gap-1.5">
+              {problem.fixes.map((fix) => <Button key={fix} type="button" variant="outline" size="xs"
+                className="h-auto min-h-6 max-w-full font-mono whitespace-normal wrap-anywhere" onClick={() => edit(fix)}>{fix}</Button>)}
+            </div>
+            {problem.hint && <p className="text-[11px] text-muted-foreground wrap-anywhere">{problem.hint}</p>}
+          </>}
+          {check.isError && <p role="alert" className="text-xs text-destructive-foreground">{String(check.error)}</p>}
+          <p className="text-[11px] text-muted-foreground">Follows matching links from the starting address, up to the capture limit.</p>
         </div>
-        {!editing && <p className="-mt-2 text-[11px] text-muted-foreground">Follows matching links from the start page, up to the capture limit.</p>}
-        {check.isError && <p role="alert" className="text-xs text-destructive-foreground">{String(check.error)}</p>}
-        {!!error && <p role="alert" className="text-xs text-destructive-foreground select-text wrap-anywhere">{String(error)}</p>}
-        <div className="flex justify-end gap-2">
-          <Button type="button" variant="ghost" size="sm" onClick={cancel}>Cancel</Button>
-          <Button type="submit" size="sm" disabled={!ready}>{pending ? "Requesting…" : "Request crawl"}</Button>
+        <div className="space-y-2">
+          {!!error && <p id="crawl-refusal" role="alert"
+            className="rounded-[var(--control-radius)] border border-destructive/35 bg-destructive/8 px-2.5 py-2 text-xs text-destructive-foreground select-text wrap-anywhere">
+            {String(error)}
+          </p>}
+          <div className="flex justify-end gap-2">
+            <Button type="button" variant="ghost" size="sm" onClick={cancel}>Cancel</Button>
+            <Button type="submit" size="sm" disabled={!ready} aria-describedby={error ? "crawl-refusal" : undefined}>
+              {pending ? "Requesting…" : "Request crawl"}
+            </Button>
+          </div>
         </div>
       </fieldset>
     </form>

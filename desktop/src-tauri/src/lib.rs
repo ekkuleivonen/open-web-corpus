@@ -269,6 +269,7 @@ async fn crawl(
     network_id: String,
     request: NewCrawl,
 ) -> Result<(), String> {
+    crawls::check_capture_limit(request.limit)?;
     let args = owc_control::CrawlArgs {
         name: None,
         pattern: request.pattern,

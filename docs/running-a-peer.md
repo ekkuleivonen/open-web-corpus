@@ -313,7 +313,7 @@ The dialog shows each pattern once. At the root there’s no separate folder cho
 
 Choose **Edit** to write a pattern yourself. The desktop checks it as you type, on this computer. It explains mistakes and lets you choose a suggested fix. **Start at** is optional when editing: leave it blank to start where `owc crawl` would without `--from`. Choose **Use choices** to go back.
 
-Set **Capture limit** and choose **Request crawl**. **Requesting…** lasts until the connected peer reports that the dispatcher has saved the crawl. The [crawl list](#find-a-saved-crawl) then opens, even if collection is still in progress. If the peer has stopped, the dialog stays open with the message **The peer is stopped.** A refused fetch is different: for a private network address, the crawl can be accepted but the fetcher records a `refused` capture without visiting the address.
+Set **Capture limit** and choose **Request crawl**. **Requesting…** lasts until the connected peer reports that the dispatcher has saved the crawl. The [crawl list](#find-a-saved-crawl) then opens, even if collection is still in progress. If the peer has stopped, the dialog stays open and says so above **Request crawl**. Start the peer, then request the crawl again. A refused fetch is different: for a private network address, the crawl can be accepted but the fetcher records a `refused` capture without visiting the address.
 
 ### Explore indexed pages
 

@@ -1,6 +1,6 @@
 use crate::Connections;
 use owc_control::Client;
-use owc_crawl::{BadPattern, Pattern};
+use owc_crawl::{BadPattern, CEILING, Pattern};
 use serde::Serialize;
 use serde_json::Value;
 use tauri::State;
@@ -8,6 +8,14 @@ use tauri::State;
 #[tauri::command]
 pub fn check_pattern(pattern: &str) -> Option<BadPattern> {
     Pattern::parse(pattern).err()
+}
+
+pub fn check_capture_limit(limit: Option<u64>) -> Result<(), String> {
+    match limit {
+        Some(0) => Err("Capture limit must be at least 1.".into()),
+        Some(limit) if limit > CEILING => Err(format!("Capture limit can be at most {CEILING}.")),
+        _ => Ok(()),
+    }
 }
 
 #[derive(Serialize)]
@@ -188,6 +196,26 @@ mod tests {
             ["192.168.1.10/", "192.168.1.10/*"]
         );
         assert_eq!(patterns("http://[::1]/"), ["[::1]/", "[::1]/*"]);
+    }
+
+    #[test]
+    fn a_registry_suffix_has_no_site_choice_and_a_port_stays_out_of_the_patterns() {
+        assert_eq!(patterns("https://co.uk/"), ["co.uk/", "co.uk/*"]);
+        assert_eq!(
+            patterns("http://localhost:3000/a/b"),
+            ["localhost/a/b", "localhost/a/*", "localhost/*"]
+        );
+    }
+
+    #[test]
+    fn a_capture_limit_the_peer_would_refuse_is_explained_without_cli_options() {
+        assert_eq!(check_capture_limit(None), Ok(()));
+        assert_eq!(check_capture_limit(Some(CEILING)), Ok(()));
+        assert_eq!(
+            check_capture_limit(Some(0)),
+            Err("Capture limit must be at least 1.".into())
+        );
+        assert!(check_capture_limit(Some(CEILING + 1)).is_err());
     }
 
     #[test]
