@@ -85,7 +85,7 @@ owc crawl watch example.com/<id>
 
 `owc crawl list` shows crawls started or watched by your fleet, newest first. Use `watch` to add a `site/<id>` someone gave you, even if no holder can answer yet. Neither command visits the site. Add `--json` to `list` or `status` for structured results. Each entry includes the saved details and a live `status` (null if unavailable).
 
-In the desktop app, open **Crawls** (Ctrl+3 or Cmd+3) to see your fleet’s crawl list. Choose **New crawl** or paste a `site/<id>` into **Watch crawl**. Select a row for holder replies, indexed activity, HTTP outcomes and recent captures. **Starter logs** opens Logs for the connected starter or reads recent logs from another current fleet member. **Crawl again** fills in a new request.
+In the desktop app, open **Crawls** (Ctrl+4 or Cmd+4, or from the top-right menu) to see your fleet’s crawl list. Choose **New crawl** or paste a `site/<id>` into **Watch crawl**. Select a row for holder replies, indexed activity, HTTP outcomes and recent captures. **Starter logs** opens Logs for the connected starter or reads recent logs from another current fleet member. **Crawl again** fills in a new request.
 
 **Progress unavailable** means the lookup failed. **Progress unknown** means the crawl or its archive counts couldn’t be confirmed. **Indexing unknown** means no indexer replied. The activity chart and **Open in SQL** match the pattern on the starting site from the start through the known end, inclusive. Without an end note there’s no upper bound. Overlapping requests can match the same captures. Check the SQL coverage as well as the saved counts.
 
@@ -121,20 +121,29 @@ The peer you ask reads its own captures only when the ranking names it. If the b
 
 ## Ask with an AI harness
 
-If you have Claude Code installed and signed in, ask your connected peer a question directly:
+If you have Claude Code installed and signed in, you can investigate your connected peer in a desktop **Agent** tab or from the terminal.
+
+In the desktop app, choose **Agent** on the **Start Page** (Ctrl+3 or Cmd+3, or right-click **+**), or click **Ask Agent** from a **Browse** page, an inspected row in **Rows**, or a **SQL** tab to open a sibling **Agent** tab with that page, row or query attached as context:
+
+- **Corpus-first and adaptive:** the agent checks what the network already holds with `sql`, surfaces coverage and gaps, and turns broad questions into concrete data checks before proposing new crawls.
+- **Explicit crawl approval:** any `crawl` call pauses for your **Approve & start** or **Skip / Decline** decision in the chat before requesting a normal crawl through the connected peer’s ranking.
+- **SQL-piped visuals and outputs island:** `visualize` renders inline charts (Vega-Lite), offline country maps and clickable evidence tables directly from live SQL against the connected peer, with **Refresh**, **SQL ↗**, **Browse ↗**, coverage warnings and a top-right floating outputs island listing all visuals and queries in the tab.
+- **Local or SSH connected peer:** the desktop app routes the session’s MCP tools through your active connected peer, including SSH peers, and closes the session cleanly if you switch peers or close the tab.
+
+From the terminal, ask your connected peer directly:
 
 ```sh
 owc ai "how many Wikipedia pages do we have?"
 ```
 
-On the first run, `owc ai` downloads and verifies the official Claude Code ACP bridge (about 190 MB) into your data folder (`agents/claude-agent-acp/`). It runs the session in an empty private working folder, attaches OWC’s local MCP server with the [SQL reference](schema.md), prints the queries and completeness to standard error and writes the final answer to standard output.
+On the first run, `owc ai` (or your first desktop **Agent** session) downloads and verifies the official Claude Code ACP bridge (about 190 MB) into your data folder (`agents/claude-agent-acp/`). It runs the session in an empty private working folder and attaches OWC’s local MCP server with the [SQL reference](schema.md). `owc ai` prints queries and completeness to standard error and writes the final answer to standard output.
 
-- **What leaves your computer:** your question, the SQL queries, and the rows returned by `sql` and `status` are sent to your AI harness’s model provider. Within your OWC network, answering peers receive the query conditions and operations—see [what others learn](#what-others-learn).
-- **Read-only by default:** `owc ai` disables `crawl` inside `owc mcp` unless you pass `--allow-crawl`. Even with `--allow-crawl`, only collect public pages you have permission to crawl; OWC does not check `robots.txt`.
+- **What leaves your computer:** your question, the SQL queries, and the rows returned by `sql`, `visualize` (summary and up to 5 sample rows) and `status` are sent to your AI harness’s model provider. Within your OWC network, answering peers receive the query conditions and operations—see [what others learn](#what-others-learn). Your conversation stays local to your computer.
+- **Read-only by default in CLI / explicit approval in desktop:** `owc ai` disables `crawl` inside `owc mcp` unless you pass `--allow-crawl`; the desktop **Agent** tab asks for explicit approval per crawl request. Only collect public pages you have permission to crawl; OWC does not check `robots.txt`.
 - **Tool boundaries:** for Claude Code, OWC disables built-in shell and file tools (`tools: []`) and switches the session to manual permission mode so only OWC’s tools are approved. Other harnesses passed via `--agent <command>` (or `OWC_AI_AGENT`) are trusted local programs and may retain their own tools, though OWC still keeps `crawl` disabled unless `--allow-crawl` is given.
 - **Provider independence:** OWC does not read or store your provider credentials; your installed harness handles sign-in and billing under your provider’s own terms.
 
-To attach OWC directly to an existing MCP client (such as Claude Code, Codex, Zed or Claude Desktop), configure it to run `owc mcp` (or `owc --data /path/to/folder mcp --read-only`). It serves `sql`, `status` and (unless `--read-only`) `crawl` over standard input and output, plus the `owc://schema` resource.
+To attach OWC directly to an existing MCP client (such as Claude Code, Codex, Zed or Claude Desktop), configure it to run `owc mcp` (or `owc --data /path/to/folder mcp --read-only`). It serves `sql`, `status`, `visualize` and (unless `--read-only`) `crawl` over standard input and output, plus the `owc://schema` resource. Pass `--socket /path/to/control.sock` to connect directly to a peer control Unix socket.
 
 ## Read headings while a crawl runs
 
@@ -351,7 +360,7 @@ Set **Capture limit** and choose **Request crawl**. **Requesting…** lasts unti
 
 ### Browse saved pages
 
-**Browse** (Ctrl+1 or Cmd+1) lets you read and follow saved pages directly, without writing SQL. **SQL** (Ctrl+2 or Cmd+2) runs custom queries across the corpus. Neither fetches a website unless you ask it to. You can run the same omnibox lookups from the terminal with `owc query`:
+**Browse** (Ctrl+1 or Cmd+1) lets you read and follow saved pages directly, without writing SQL. **SQL** (Ctrl+2 or Cmd+2) runs custom queries across the corpus, and **Agent** (Ctrl+3 or Cmd+3) opens a workspace tab to investigate the corpus with your local [AI harness](#ask-with-an-ai-harness). None fetches a website unless you ask or approve a crawl. You can run the same omnibox lookups from the terminal with `owc query`:
 
 ```sh
 owc query 'https://example.com/terms'
@@ -365,7 +374,7 @@ In the desktop app, use the omnibox at the top of **Browse** (focus it with Ctrl
 - **Timeline.** The left rail lists every capture of the current URL newest first, including failed, flagged and redirected attempts, with dots showing whether the kept document bytes changed compared with the previous capture. The newest unflagged capture is selected by default. Choose **Fetch now** to collect a fresh capture through the site’s dispatcher.
 - **Content.** Reads the selected capture offline: HTML and XML render in a sanitised reader where links navigate inside Browse (scripts, forms and external subresources are stripped), JSON renders as a collapsible tree, CSV and TSV render as a grid without assuming a header row, and unparsed formats show the kept text. Redirects, flagged captures and parse errors are called out clearly before showing any kept text.
 - **Links.** Shows a site link graph centred on the current page, with incoming sites on the left and outgoing sites on the right. Captured sites appear solid and uncaptured outgoing sites appear dashed. Select any site orb to inspect its links and anchor text and click a URL to open it in Browse.
-- **Rows.** Displays the indexed `dom`, `json` or `csv` rows for the selected capture in a paginated table (100 rows at a time). On HTML and XML pages that contain embedded JSON scripts, switch between `dom` and embedded `json` from the header bar. When parsing failed, Rows shows `documents.parse_error` and why no parser rows were built. Choose **Open in SQL** to open an editable SQL query for that table in **SQL**, then use **Back to Browse** to return.
+- **Rows.** Displays the indexed `dom`, `json` or `csv` rows for the selected capture in a paginated table (100 rows at a time). On HTML and XML pages that contain embedded JSON scripts, switch between `dom` and embedded `json` from the header bar. When parsing failed, Rows shows `documents.parse_error` and why no parser rows were built. Choose **Open in SQL** to open an editable SQL query in a new **SQL** tab, or **Ask Agent** from the page header or an inspected row to hand that page or element to an **Agent** tab.
 - **Page actions (`···`).** Open **Original source** to read or copy the kept document text from `documents`, or **Capture details** to inspect recorded metadata including HTTP status, media type, response time, byte length, SHA-256, flags, parse error, capture ID, fetcher peer and fleet.
 
 Every Browse lookup runs standard read-only OWC SQL through the peer’s normal ranking and surfaces its [coverage and limits](schema.md#coverage-and-remote-work). When indexing is still catching up or a holder did not answer, Browse shows a coverage warning rather than treating empty results as proof of absence. On an error, partial rows are discarded and **Try again** retries the lookup.
