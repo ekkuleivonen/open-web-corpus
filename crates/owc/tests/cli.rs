@@ -1637,3 +1637,40 @@ async fn fleet_invite_stdout_requires_expected_peer_non_tty_and_active_membershi
         String::from_utf8_lossy(&removed_stdout.stderr)
     );
 }
+
+#[tokio::test]
+async fn replace_with_excessive_storage_keeps_existing_peer_intact() {
+    let computer = Computer(short_dir());
+    computer
+        .run(&[
+            "network",
+            "create",
+            "--yes",
+            "--no-start",
+            "--name",
+            "Existing",
+        ])
+        .await;
+    let before = fs::read(peer_dir(computer.0.path()).join("network.json")).unwrap();
+    let refused = computer
+        .command(&[
+            "network",
+            "create",
+            "--yes",
+            "--no-start",
+            "--replace",
+            "--disk-bytes",
+            &u64::MAX.to_string(),
+        ])
+        .await;
+    assert!(!refused.status.success());
+    assert!(
+        String::from_utf8_lossy(&refused.stderr)
+            .contains("storage limit exceeds the recommended contribution")
+    );
+    assert!(peer_dir(computer.0.path()).exists());
+    assert_eq!(
+        fs::read(peer_dir(computer.0.path()).join("network.json")).unwrap(),
+        before
+    );
+}

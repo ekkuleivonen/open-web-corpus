@@ -461,6 +461,13 @@ impl Start {
             }
             confirm(name, &recommended, &mut self.limits)?;
         }
+        if let Some(cap) = self.limits.disk_bytes {
+            if recommended.disk_bytes.is_none_or(|rec| cap > rec) {
+                return Err("storage limit exceeds the recommended contribution".into());
+            }
+        } else if let Some(rec) = recommended.disk_bytes.filter(|n| *n > 0) {
+            self.limits.disk_bytes = Some(rec);
+        }
         if let Some(found) = &existing {
             replace::delete(data, found).await?;
         }
@@ -469,13 +476,6 @@ impl Start {
             .permissions(fs::Permissions::from_mode(0o700))
             .tempdir_in(data)
             .map_err(|e| e.to_string())?;
-        if let Some(cap) = self.limits.disk_bytes {
-            if recommended.disk_bytes.is_none_or(|rec| cap > rec) {
-                return Err("storage limit exceeds the recommended contribution".into());
-            }
-        } else if let Some(rec) = recommended.disk_bytes.filter(|n| *n > 0) {
-            self.limits.disk_bytes = Some(rec);
-        }
         self.limits.save(stage.path()).map_err(|e| e.to_string())?;
         let saved = match fleet {
             Some(fleet) => network.initialise_fleet(stage.path(), fleet),
