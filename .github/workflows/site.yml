@@ -3,9 +3,9 @@ name: site
 on:
   push:
     branches: [main]
-    paths: ["site/public/index.html", "site/public/install.sh", ".github/workflows/site.yml"]
+    paths: ["site/public/index.html", "site/public/desktop-install.sh", "site/public/headless-install.sh", "scripts/tests/test_install.py", ".github/workflows/release.yml", ".github/workflows/site.yml"]
   pull_request:
-    paths: ["site/public/index.html", "site/public/install.sh", ".github/workflows/site.yml"]
+    paths: ["site/public/index.html", "site/public/desktop-install.sh", "site/public/headless-install.sh", "scripts/tests/test_install.py", ".github/workflows/release.yml", ".github/workflows/site.yml"]
 
 jobs:
   downloads:

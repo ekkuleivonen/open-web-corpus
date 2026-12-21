@@ -73,7 +73,7 @@ pub fn quote(value: &str) -> String {
 pub const MANUAL: &str = "Cannot safely check this installation. On the remote computer, check owc status and stop the peer before updating manually.";
 
 pub fn with_installer(script: &str) -> String {
-    let installer = include_str!("../../../site/public/install.sh");
+    let installer = include_str!("../../../site/public/headless-install.sh");
     format!(
         r#"install_release() {{
     unset OWC_BASE_URL OWC_ARCH OWC_OS

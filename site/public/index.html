@@ -232,189 +232,200 @@
       align-items: center;
     }
 
-    .cta-download {
+    .cta-cli {
       position: relative;
-      display: inline-flex;
-      margin-bottom: 14px;
-    }
-
-    .cta-split {
-      display: inline-flex;
-      align-items: stretch;
-      height: 40px;
-      border-radius: 9px;
-      background: #f5f5f5;
-      color: #0a0a0a;
-      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.5), 0 1px 2px rgba(0, 0, 0, 0.5), 0 8px 24px rgba(255, 255, 255, 0.08);
-      overflow: hidden;
-    }
-
-    .cta-main {
+      max-width: 100%;
       display: inline-flex;
       align-items: center;
-      justify-content: center;
-      gap: 8px;
-      padding: 0 16px 0 18px;
-      color: inherit;
-      font-size: 14px;
-      font-weight: 600;
-      letter-spacing: -0.01em;
-      text-decoration: none;
-      transition: background 0.12s ease;
+      height: 46px;
+      padding: 5px;
+      border-radius: 11px;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      background: rgba(15, 15, 17, 0.92);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 12px 36px rgba(0, 0, 0, 0.75), 0 0 40px rgba(255, 255, 255, 0.04);
+      font-family: var(--font-mono);
+      font-size: 13px;
+      color: var(--fg);
+      transition: border-color 0.15s ease, box-shadow 0.15s ease;
     }
 
-    .cta-main:hover {
-      background: rgba(0, 0, 0, 0.06);
+    .cta-cli:hover {
+      border-color: rgba(255, 255, 255, 0.24);
     }
 
-    .cta-main svg {
-      width: 15px;
-      height: 15px;
+    .cta-kind-wrap {
+      position: relative;
       flex-shrink: 0;
     }
 
-    .cta-toggle {
+    .cta-kind-btn {
       display: inline-flex;
       align-items: center;
-      justify-content: center;
-      width: 34px;
-      padding: 0;
-      border: 0;
-      border-left: 1px solid rgba(0, 0, 0, 0.14);
-      background: transparent;
-      color: inherit;
+      gap: 6px;
+      height: 34px;
+      padding: 0 10px 0 12px;
+      border-radius: 7px;
+      border: 1px solid rgba(255, 255, 255, 0.09);
+      background: rgba(255, 255, 255, 0.07);
+      color: var(--fg);
+      font-family: var(--font-sans);
+      font-size: 13px;
+      font-weight: 550;
+      letter-spacing: -0.01em;
       cursor: pointer;
-      transition: background 0.12s ease;
+      transition: background 0.12s ease, border-color 0.12s ease;
     }
 
-    .cta-toggle:hover {
-      background: rgba(0, 0, 0, 0.08);
+    .cta-kind-btn:hover {
+      background: rgba(255, 255, 255, 0.12);
+      border-color: rgba(255, 255, 255, 0.16);
     }
 
-    .cta-toggle svg {
-      width: 13px;
-      height: 13px;
+    .cta-kind-btn svg {
+      width: 12px;
+      height: 12px;
+      color: var(--muted);
       transition: transform 0.14s ease;
     }
 
-    .cta-toggle[aria-expanded="true"] svg {
+    .cta-kind-btn[aria-expanded="true"] svg {
       transform: rotate(180deg);
     }
 
-    .dl-menu {
+    .cta-kind-menu {
       position: absolute;
-      top: calc(100% + 8px);
-      left: 50%;
-      transform: translateX(-50%);
-      width: 264px;
-      padding: 6px;
+      top: calc(100% + 10px);
+      left: 0;
+      width: 236px;
+      padding: 5px;
       border-radius: 10px;
-      border: 1px solid rgba(255, 255, 255, 0.14);
-      background: #0d0d0d;
-      box-shadow: 0 18px 48px rgba(0, 0, 0, 0.85), 0 0 0 1px rgba(0, 0, 0, 0.7);
+      border: 1px solid rgba(255, 255, 255, 0.15);
+      background: #0e0e10;
+      box-shadow: 0 18px 48px rgba(0, 0, 0, 0.9), 0 0 0 1px rgba(0, 0, 0, 0.7);
       text-align: left;
       z-index: 20;
     }
 
-    .dl-menu[hidden] {
+    .cta-kind-menu[hidden] {
       display: none;
     }
 
-    .dl-item {
+    .cta-kind-opt {
+      width: 100%;
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 10px;
-      padding: 7px 10px;
-      border-radius: 6px;
+      padding: 8px 10px;
+      border: 0;
+      border-radius: 7px;
+      background: transparent;
       color: var(--fg);
-      font-size: 12.5px;
-      font-weight: 500;
-      text-decoration: none;
+      font-family: var(--font-sans);
+      text-align: left;
+      cursor: pointer;
       transition: background 0.1s ease;
     }
 
-    .dl-item:hover {
+    .cta-kind-opt:hover {
       background: var(--active);
     }
 
-    .dl-ext {
-      font-family: var(--font-mono);
-      font-size: 10.5px;
+    .cta-kind-opt-text {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .cta-kind-opt-name {
+      font-size: 13px;
+      font-weight: 550;
+      letter-spacing: -0.01em;
+    }
+
+    .cta-kind-opt-desc {
+      font-size: 11.5px;
       color: var(--muted);
     }
 
-    .dl-sep {
-      height: 1px;
-      margin: 5px 4px;
-      background: var(--border-soft);
+    .cta-kind-check {
+      width: 14px;
+      height: 14px;
+      flex-shrink: 0;
+      color: var(--fg);
+      opacity: 0;
     }
 
-    .dl-note {
-      padding: 5px 10px 4px;
-      font-size: 11px;
-      color: var(--dim);
+    .cta-kind-opt[aria-checked="true"] .cta-kind-check {
+      opacity: 1;
+    }
+
+    .cta-cli-body {
       display: flex;
       align-items: center;
-      justify-content: space-between;
       gap: 8px;
-    }
-
-    .dl-note a {
-      color: var(--muted);
-      text-decoration: none;
-    }
-
-    .dl-note a:hover {
-      color: var(--fg);
-    }
-
-    .cta-cli {
-      margin-bottom: 18px;
-      max-width: 100%;
-      display: inline-flex;
-      align-items: center;
-      gap: 8px;
-      height: 34px;
-      padding: 0 5px 0 12px;
-      border-radius: 8px;
-      border: 1px solid var(--border);
-      background: rgba(10, 10, 10, 0.85);
-      font-family: var(--font-mono);
-      font-size: 12px;
-      color: var(--fg);
+      min-width: 0;
+      flex: 1;
+      padding: 0 14px 0 12px;
     }
 
     .cta-cli-prompt {
-      color: var(--dim);
+      color: rgba(255, 255, 255, 0.34);
       user-select: none;
     }
 
     .cta-cli code {
+      flex: 1;
+      min-width: 0;
       font-family: inherit;
+      letter-spacing: -0.01em;
+      color: #f0f0f2;
+      text-align: left;
       white-space: nowrap;
       overflow-x: auto;
     }
 
     .copy-btn {
       flex-shrink: 0;
-      height: 24px;
-      padding: 0 9px;
-      border-radius: 6px;
-      border: 1px solid var(--border);
-      background: var(--tag-bg);
-      color: var(--muted);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      height: 34px;
+      padding: 0 14px;
+      border-radius: 7px;
+      border: 0;
+      background: #f5f5f5;
+      color: #0a0a0a;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.6), 0 1px 2px rgba(0, 0, 0, 0.4);
       font-family: var(--font-sans);
-      font-size: 11px;
-      font-weight: 500;
+      font-size: 13px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
       cursor: pointer;
-      transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+      transition: background 0.12s ease, transform 0.1s ease;
     }
 
     .copy-btn:hover {
-      background: var(--active);
-      color: var(--fg);
-      border-color: rgba(255, 255, 255, 0.22);
+      background: #ffffff;
+    }
+
+    .copy-btn:active {
+      transform: translateY(0.5px);
+    }
+
+    .copy-btn svg {
+      width: 13px;
+      height: 13px;
+      flex-shrink: 0;
+    }
+
+    .cta-note {
+      margin: 10px 0 18px;
+      font-size: 12px;
+      color: var(--muted);
     }
 
     .cta-secondary {
@@ -498,58 +509,39 @@
         <p class="sub">Open Web Corpus is an open-source project to share the work of collecting web data, so each question makes the next one easier to answer.</p>
 
         <div class="cta-stack">
-          <div class="cta-download" id="downloadWrap">
-            <div class="cta-split">
-              <a class="cta-main" id="downloadPrimary" href="https://github.com/ekkuleivonen/open-web-corpus/releases/latest/download/Open-Web-Corpus-aarch64-apple-darwin.dmg">
-                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.5v8M5 7.5l3 3 3-3M3 13h10"/></svg>
-                <span id="downloadLabel">Download for macOS</span>
-              </a>
-              <button type="button" class="cta-toggle" id="downloadToggle" aria-haspopup="menu" aria-expanded="false" aria-controls="downloadMenu" aria-label="Other operating systems">
+          <div class="cta-cli">
+            <div class="cta-kind-wrap" id="installKindWrap">
+              <button type="button" class="cta-kind-btn" id="installKindBtn" aria-haspopup="menu" aria-expanded="false" aria-controls="installKindMenu">
+                <span id="installKindLabel">Desktop</span>
                 <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg>
               </button>
-            </div>
-            <div class="dl-menu" id="downloadMenu" role="menu" hidden>
-              <a class="dl-item" role="menuitem" href="https://github.com/ekkuleivonen/open-web-corpus/releases/latest/download/Open-Web-Corpus-aarch64-apple-darwin.dmg">
-                <span>macOS Apple Silicon</span>
-                <span class="dl-ext">.dmg</span>
-              </a>
-              <a class="dl-item" role="menuitem" href="https://github.com/ekkuleivonen/open-web-corpus/releases/latest/download/Open-Web-Corpus-x86_64-apple-darwin.dmg">
-                <span>macOS Intel</span>
-                <span class="dl-ext">.dmg</span>
-              </a>
-              <a class="dl-item" role="menuitem" href="https://github.com/ekkuleivonen/open-web-corpus/releases/latest/download/Open-Web-Corpus-x86_64-unknown-linux-gnu.AppImage">
-                <span>Linux x86_64</span>
-                <span class="dl-ext">.AppImage</span>
-              </a>
-              <a class="dl-item" role="menuitem" href="https://github.com/ekkuleivonen/open-web-corpus/releases/latest/download/Open-Web-Corpus-x86_64-unknown-linux-gnu.deb">
-                <span>Linux x86_64</span>
-                <span class="dl-ext">.deb</span>
-              </a>
-              <a class="dl-item" role="menuitem" href="https://github.com/ekkuleivonen/open-web-corpus/releases/latest/download/Open-Web-Corpus-aarch64-unknown-linux-gnu.AppImage">
-                <span>Linux ARM64</span>
-                <span class="dl-ext">.AppImage</span>
-              </a>
-              <a class="dl-item" role="menuitem" href="https://github.com/ekkuleivonen/open-web-corpus/releases/latest/download/Open-Web-Corpus-aarch64-unknown-linux-gnu.deb">
-                <span>Linux ARM64</span>
-                <span class="dl-ext">.deb</span>
-              </a>
-              <div class="dl-sep"></div>
-              <a class="dl-item" role="menuitem" href="https://github.com/ekkuleivonen/open-web-corpus/releases/latest">
-                <span>All releases</span>
-                <span class="dl-ext">↗</span>
-              </a>
-              <div class="dl-note">
-                <span>Windows follows #84</span>
-                <a href="https://github.com/ekkuleivonen/open-web-corpus/releases/latest/download/SHA256SUMS.txt">SHA256SUMS</a>
+              <div class="cta-kind-menu" id="installKindMenu" role="menu" hidden>
+                <button type="button" class="cta-kind-opt" role="menuitemradio" aria-checked="true" data-label="Desktop" data-url="https://openwebcorpus.org/desktop-install.sh">
+                  <span class="cta-kind-opt-text">
+                    <span class="cta-kind-opt-name">Desktop</span>
+                    <span class="cta-kind-opt-desc">App for macOS and Linux</span>
+                  </span>
+                  <svg class="cta-kind-check" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5l3 3 6-6.5"/></svg>
+                </button>
+                <button type="button" class="cta-kind-opt" role="menuitemradio" aria-checked="false" data-label="Headless" data-url="https://openwebcorpus.org/headless-install.sh">
+                  <span class="cta-kind-opt-text">
+                    <span class="cta-kind-opt-name">Headless</span>
+                    <span class="cta-kind-opt-desc">CLI peer for servers and SSH</span>
+                  </span>
+                  <svg class="cta-kind-check" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5l3 3 6-6.5"/></svg>
+                </button>
               </div>
             </div>
+            <div class="cta-cli-body">
+              <span class="cta-cli-prompt" aria-hidden="true">$</span>
+              <code id="installCmd">curl -fsSL https://openwebcorpus.org/desktop-install.sh | sh</code>
+            </div>
+            <button type="button" class="copy-btn" id="copyInstallBtn">
+              <svg id="copyIcon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 5.5V3.75A1.25 1.25 0 0 0 9.25 2.5h-5.5A1.25 1.25 0 0 0 2.5 3.75v5.5A1.25 1.25 0 0 0 3.75 10.5H5.5"/></svg>
+              <span id="copyLabel">Copy</span>
+            </button>
           </div>
-
-          <div class="cta-cli">
-            <span class="cta-cli-prompt" aria-hidden="true">$</span>
-            <code id="installCmd">curl -fsSL https://openwebcorpus.org/install.sh | sh</code>
-            <button type="button" class="copy-btn" id="copyInstallBtn">Copy</button>
-          </div>
+          <p class="cta-note">macOS &amp; Linux · paste in Terminal</p>
 
           <a class="cta-secondary" href="https://github.com/ekkuleivonen/open-web-corpus">
             <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>
@@ -1279,64 +1271,67 @@
         if (!reducedMotion) spawnDistributedQuery();
       });
 
-      const downloadWrap = document.getElementById("downloadWrap");
-      const downloadPrimary = document.getElementById("downloadPrimary");
-      const downloadLabel = document.getElementById("downloadLabel");
-      const downloadToggle = document.getElementById("downloadToggle");
-      const downloadMenu = document.getElementById("downloadMenu");
-      if (downloadWrap && downloadPrimary && downloadLabel && downloadToggle && downloadMenu) {
-        const base = "https://github.com/ekkuleivonen/open-web-corpus/releases/latest/download/";
-        const ua = (navigator.userAgent || "").toLowerCase();
-        const plat = ((navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || "").toLowerCase();
-        const isArm = /arm64|aarch64/.test(ua) || /arm64|aarch64/.test(plat);
-        let openOnClick = false;
-        if (plat.indexOf("linux") !== -1 || (ua.indexOf("linux") !== -1 && ua.indexOf("android") === -1)) {
-          downloadLabel.textContent = "Download for Linux";
-          downloadPrimary.href = base + (isArm ? "Open-Web-Corpus-aarch64-unknown-linux-gnu.AppImage" : "Open-Web-Corpus-x86_64-unknown-linux-gnu.AppImage");
-        } else if (plat.indexOf("mac") !== -1 || ua.indexOf("mac os") !== -1) {
-          downloadLabel.textContent = "Download for macOS";
-          downloadPrimary.href = base + "Open-Web-Corpus-aarch64-apple-darwin.dmg";
-        } else {
-          downloadLabel.textContent = "Download";
-          downloadPrimary.href = "https://github.com/ekkuleivonen/open-web-corpus/releases/latest";
-          openOnClick = true;
-        }
-        function setMenuOpen(open) {
-          downloadMenu.hidden = !open;
-          downloadToggle.setAttribute("aria-expanded", String(open));
-        }
-        downloadToggle.addEventListener("click", function () {
-          setMenuOpen(downloadMenu.hidden);
-        });
-        downloadPrimary.addEventListener("click", function (event) {
-          if (openOnClick) {
-            event.preventDefault();
-            setMenuOpen(downloadMenu.hidden);
-          }
-        });
-        document.addEventListener("click", function (event) {
-          if (!downloadMenu.hidden && !downloadWrap.contains(event.target)) {
-            setMenuOpen(false);
-          }
-        });
-        document.addEventListener("keydown", function (event) {
-          if (event.key === "Escape" && !downloadMenu.hidden) {
-            setMenuOpen(false);
-            downloadToggle.focus();
-          }
-        });
-      }
-
+      const installKindWrap = document.getElementById("installKindWrap");
+      const installKindBtn = document.getElementById("installKindBtn");
+      const installKindLabel = document.getElementById("installKindLabel");
+      const installKindMenu = document.getElementById("installKindMenu");
       const copyInstallBtn = document.getElementById("copyInstallBtn");
+      const copyLabel = document.getElementById("copyLabel");
+      const copyIcon = document.getElementById("copyIcon");
       const installCmd = document.getElementById("installCmd");
       if (copyInstallBtn && installCmd) {
         let copyReset = 0;
-        function setCopyLabel(label) {
-          copyInstallBtn.textContent = label;
+        const copyIconMarkup = copyIcon ? copyIcon.innerHTML : "";
+        const checkIconMarkup = "<path d=\"M3.5 8.5l3 3 6-6.5\"/>";
+        function setCopyState(label, copied) {
+          if (copyLabel) {
+            copyLabel.textContent = label;
+          } else {
+            copyInstallBtn.textContent = label;
+          }
+          if (copyIcon) {
+            copyIcon.innerHTML = copied ? checkIconMarkup : copyIconMarkup;
+          }
           window.clearTimeout(copyReset);
-          copyReset = window.setTimeout(function () {
-            copyInstallBtn.textContent = "Copy";
-          }, 1600);
+          if (label !== "Copy") {
+            copyReset = window.setTimeout(function () {
+              setCopyState("Copy", false);
+            }, 1600);
+          }
+        }
+        if (installKindWrap && installKindBtn && installKindLabel && installKindMenu) {
+          const options = installKindMenu.querySelectorAll(".cta-kind-opt");
+          function setMenuOpen(open) {
+            installKindMenu.hidden = !open;
+            installKindBtn.setAttribute("aria-expanded", String(open));
+          }
+          installKindBtn.addEventListener("click", function () {
+            setMenuOpen(installKindMenu.hidden);
+          });
+          options.forEach(function (option) {
+            option.addEventListener("click", function () {
+              const url = option.getAttribute("data-url") || "";
+              const label = option.getAttribute("data-label") || "";
+              installCmd.textContent = "curl -fsSL " + url + " | sh";
+              installKindLabel.textContent = label;
+              options.forEach(function (other) {
+                other.setAttribute("aria-checked", String(other === option));
+              });
+              setCopyState("Copy", false);
+              setMenuOpen(false);
+            });
+          });
+          document.addEventListener("click", function (event) {
+            if (!installKindMenu.hidden && !installKindWrap.contains(event.target)) {
+              setMenuOpen(false);
+            }
+          });
+          document.addEventListener("keydown", function (event) {
+            if (event.key === "Escape" && !installKindMenu.hidden) {
+              setMenuOpen(false);
+              installKindBtn.focus();
+            }
+          });
         }
         function selectCommand() {
           const range = document.createRange();
@@ -1346,13 +1341,13 @@
             selection.removeAllRanges();
             selection.addRange(range);
           }
-          setCopyLabel("Selected");
+          setCopyState("Selected", false);
         }
         copyInstallBtn.addEventListener("click", function () {
           if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
             navigator.clipboard.writeText(installCmd.textContent || "").then(
               function () {
-                setCopyLabel("Copied");
+                setCopyState("Copied", true);
               },
               selectCommand
             );

@@ -15,17 +15,45 @@ from pathlib import Path
 from scripts.check_version import MANIFESTS, check_versions
 
 ROOT = Path(__file__).resolve().parent.parent.parent
-INSTALL_SH = ROOT / "site" / "public" / "install.sh"
+HEADLESS_INSTALL_SH = ROOT / "site" / "public" / "headless-install.sh"
+DESKTOP_INSTALL_SH = ROOT / "site" / "public" / "desktop-install.sh"
+
+
+def make_tar_gz(entries: dict[str, tuple[bytes, int]]) -> bytes:
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        for name, (body, mode) in entries.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(body)
+            info.mode = mode
+            tar.addfile(info, io.BytesIO(body))
+    return buf.getvalue()
 
 
 def make_archive(binary_body: bytes) -> bytes:
-    buf = io.BytesIO()
-    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
-        info = tarfile.TarInfo("owc")
-        info.size = len(binary_body)
-        info.mode = 0o755
-        tar.addfile(info, io.BytesIO(binary_body))
-    return buf.getvalue()
+    return make_tar_gz({"owc": (binary_body, 0o755)})
+
+
+def make_macos_desktop_archive(owc_body: bytes) -> bytes:
+    return make_tar_gz(
+        {
+            "Open Web Corpus.app/Contents/Info.plist": (b"<plist/>", 0o644),
+            "Open Web Corpus.app/Contents/MacOS/owc-desktop": (b"#!/bin/sh\nexit 0\n", 0o755),
+            "Open Web Corpus.app/Contents/MacOS/owc": (owc_body, 0o755),
+            "LICENSE": (b"MIT\n", 0o644),
+        }
+    )
+
+
+def make_linux_desktop_archive(owc_body: bytes) -> bytes:
+    return make_tar_gz(
+        {
+            "owc-desktop": (b"#!/bin/sh\necho desktop-ok\n", 0o755),
+            "owc": (owc_body, 0o755),
+            "open-web-corpus.png": (b"\x89PNG\r\n\x1a\n", 0o644),
+            "LICENSE": (b"MIT\n", 0o644),
+        }
+    )
 
 
 class StaticServer:
@@ -101,7 +129,7 @@ class InstallScriptTest(unittest.TestCase):
         env.update({"HOME": str(self.home), "SHELL": "/bin/bash"})
         env.update(env_extra)
         return subprocess.run(
-            ["sh", str(INSTALL_SH)],
+            ["sh", str(HEADLESS_INSTALL_SH)],
             env=env,
             capture_output=True,
             text=True,
@@ -327,23 +355,205 @@ class InstallScriptTest(unittest.TestCase):
         self.assertEqual([p.name for p in self.home.iterdir()], ["bin"])
         self.assertNotIn("PATH", result.stdout)
 
-    def test_site_download_links_match_release_workflow(self):
+    def test_site_install_commands_match_scripts_and_release_workflow(self):
         import re
 
         index_html = (ROOT / "site" / "public" / "index.html").read_text(encoding="utf-8")
         workflow = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
-        targets = set(re.findall(r"target:\s*([a-z0-9_-]+)", workflow))
-        expected_assets = {"SHA256SUMS.txt"}
-        for target in targets:
-            expected_assets.add(f"owc-{target}.tar.gz")
-            if "apple-darwin" in target:
-                expected_assets.add(f"Open-Web-Corpus-{target}.dmg")
-            elif "linux" in target:
-                expected_assets.add(f"Open-Web-Corpus-{target}.deb")
-                expected_assets.add(f"Open-Web-Corpus-{target}.AppImage")
-        linked = set(re.findall(r"releases/latest/download/([A-Za-z0-9._-]+)", index_html))
-        self.assertTrue(linked)
-        self.assertTrue(linked.issubset(expected_assets), f"unexpected links: {linked - expected_assets}")
+        self.assertIn("https://openwebcorpus.org/desktop-install.sh", index_html)
+        self.assertIn("https://openwebcorpus.org/headless-install.sh", index_html)
+        self.assertNotIn("https://openwebcorpus.org/install.sh", index_html)
+        self.assertFalse(re.findall(r"\.(?:dmg|AppImage|deb)\b", index_html))
+        self.assertFalse(re.findall(r"\.(?:dmg|AppImage|deb)\b", workflow))
+        self.assertTrue(DESKTOP_INSTALL_SH.is_file())
+        self.assertTrue(HEADLESS_INSTALL_SH.is_file())
+        self.assertFalse((ROOT / "site" / "public" / "install.sh").exists())
+        self.assertIn("owc-${{ matrix.target }}.tar.gz", workflow)
+        self.assertIn("open-web-corpus-desktop-${{ matrix.target }}.tar.gz", workflow)
+
+
+class DesktopInstallScriptTest(unittest.TestCase):
+    def setUp(self):
+        home = tempfile.TemporaryDirectory()
+        self.addCleanup(home.cleanup)
+        self.home = Path(home.name)
+
+    def run_installer(self, env_extra: dict[str, str]) -> subprocess.CompletedProcess[str]:
+        env = os.environ.copy()
+        env.pop("XDG_DATA_HOME", None)
+        env.update({"HOME": str(self.home), "SHELL": "/bin/bash"})
+        env.update(env_extra)
+        return subprocess.run(
+            ["sh", str(DESKTOP_INSTALL_SH)],
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+
+    def test_installs_verified_macos_app_and_browser(self):
+        archive = make_macos_desktop_archive(
+            b'#!/bin/sh\necho "$*" >> "$(dirname "$0")/calls"\necho \'owc 0.1.19\'\n'
+        )
+        digest = hashlib.sha256(archive).hexdigest()
+        sums = f"{digest}  open-web-corpus-desktop-aarch64-apple-darwin.tar.gz\n".encode("utf-8")
+        files = {
+            "/latest/download/open-web-corpus-desktop-aarch64-apple-darwin.tar.gz": archive,
+            "/latest/download/SHA256SUMS.txt": sums,
+        }
+        with StaticServer(files) as server, tempfile.TemporaryDirectory() as tmp:
+            app_dir = Path(tmp) / "Applications"
+            result = self.run_installer(
+                {
+                    "OWC_BASE_URL": server.url,
+                    "OWC_APP_DIR": str(app_dir),
+                    "OWC_OS": "Darwin",
+                    "OWC_ARCH": "arm64",
+                }
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            owc = app_dir / "Open Web Corpus.app" / "Contents" / "MacOS" / "owc"
+            self.assertTrue(owc.is_file())
+            calls = (owc.parent / "calls").read_text().splitlines()
+            self.assertEqual(calls[-1], "browser install")
+
+    def test_installs_verified_linux_app_launcher_and_browser(self):
+        archive = make_linux_desktop_archive(
+            b'#!/bin/sh\necho "$*" >> "$(dirname "$0")/calls"\necho \'owc 0.1.19\'\n'
+        )
+        digest = hashlib.sha256(archive).hexdigest()
+        sums = f"{digest}  open-web-corpus-desktop-x86_64-unknown-linux-gnu.tar.gz\n".encode("utf-8")
+        files = {
+            "/latest/download/open-web-corpus-desktop-x86_64-unknown-linux-gnu.tar.gz": archive,
+            "/latest/download/SHA256SUMS.txt": sums,
+        }
+        with StaticServer(files) as server, tempfile.TemporaryDirectory() as tmp:
+            desktop_dir = Path(tmp) / "lib" / "open-web-corpus"
+            bin_dir = Path(tmp) / "bin"
+            data_home = Path(tmp) / "share"
+            result = self.run_installer(
+                {
+                    "OWC_BASE_URL": server.url,
+                    "OWC_DESKTOP_DIR": str(desktop_dir),
+                    "OWC_INSTALL_DIR": str(bin_dir),
+                    "XDG_DATA_HOME": str(data_home),
+                    "OWC_OS": "Linux",
+                    "OWC_ARCH": "x86_64",
+                }
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue((desktop_dir / "owc-desktop").is_file())
+            self.assertTrue((desktop_dir / "owc").is_file())
+            self.assertEqual((bin_dir / "open-web-corpus").resolve(), (desktop_dir / "owc-desktop").resolve())
+            self.assertTrue((data_home / "icons" / "hicolor" / "128x128" / "apps" / "open-web-corpus.png").is_file())
+            desktop_entry = (data_home / "applications" / "open-web-corpus.desktop").read_text(encoding="utf-8")
+            self.assertIn(f'Exec="{desktop_dir}/owc-desktop"', desktop_entry)
+            calls = (desktop_dir / "calls").read_text().splitlines()
+            self.assertEqual(calls[-1], "browser install")
+
+    def test_rejects_corrupted_desktop_archive_without_replacing_existing(self):
+        archive = make_linux_desktop_archive(b"#!/bin/sh\necho 'owc 0.1.19'\n")
+        bad_sums = b"0" * 64 + b"  open-web-corpus-desktop-x86_64-unknown-linux-gnu.tar.gz\n"
+        files = {
+            "/latest/download/open-web-corpus-desktop-x86_64-unknown-linux-gnu.tar.gz": archive,
+            "/latest/download/SHA256SUMS.txt": bad_sums,
+        }
+        with StaticServer(files) as server, tempfile.TemporaryDirectory() as tmp:
+            desktop_dir = Path(tmp) / "lib" / "open-web-corpus"
+            desktop_dir.mkdir(parents=True)
+            existing = desktop_dir / "owc"
+            existing.write_bytes(b"#!/bin/sh\necho 'owc 0.1.18'\n")
+            existing.chmod(0o755)
+            result = self.run_installer(
+                {
+                    "OWC_BASE_URL": server.url,
+                    "OWC_DESKTOP_DIR": str(desktop_dir),
+                    "OWC_OS": "Linux",
+                    "OWC_ARCH": "x86_64",
+                }
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("checksum mismatch", result.stderr)
+            out = subprocess.run([str(existing), "--version"], capture_output=True, text=True, check=True)
+            self.assertEqual(out.stdout.strip(), "owc 0.1.18")
+
+    def test_rejects_unrunnable_desktop_owc_without_replacing_existing(self):
+        archive = make_macos_desktop_archive(b"#!/bin/sh\nexit 17\n")
+        digest = hashlib.sha256(archive).hexdigest()
+        sums = f"{digest}  open-web-corpus-desktop-aarch64-apple-darwin.tar.gz\n".encode("utf-8")
+        files = {
+            "/latest/download/open-web-corpus-desktop-aarch64-apple-darwin.tar.gz": archive,
+            "/latest/download/SHA256SUMS.txt": sums,
+        }
+        with StaticServer(files) as server, tempfile.TemporaryDirectory() as tmp:
+            app_dir = Path(tmp) / "Applications"
+            existing_owc = app_dir / "Open Web Corpus.app" / "Contents" / "MacOS" / "owc"
+            existing_owc.parent.mkdir(parents=True)
+            existing_owc.write_bytes(b"#!/bin/sh\necho 'owc 0.1.18'\n")
+            existing_owc.chmod(0o755)
+            result = self.run_installer(
+                {
+                    "OWC_BASE_URL": server.url,
+                    "OWC_APP_DIR": str(app_dir),
+                    "OWC_OS": "Darwin",
+                    "OWC_ARCH": "arm64",
+                }
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("could not run", result.stderr)
+            out = subprocess.run([str(existing_owc), "--version"], capture_output=True, text=True, check=True)
+            self.assertEqual(out.stdout.strip(), "owc 0.1.18")
+
+    def test_rejects_missing_linux_shared_libraries_without_installing(self):
+        archive = make_linux_desktop_archive(b"#!/bin/sh\necho 'owc 0.1.19'\n")
+        digest = hashlib.sha256(archive).hexdigest()
+        sums = f"{digest}  open-web-corpus-desktop-x86_64-unknown-linux-gnu.tar.gz\n".encode("utf-8")
+        files = {
+            "/latest/download/open-web-corpus-desktop-x86_64-unknown-linux-gnu.tar.gz": archive,
+            "/latest/download/SHA256SUMS.txt": sums,
+        }
+        with StaticServer(files) as server, tempfile.TemporaryDirectory() as tmp:
+            fake_bin = Path(tmp) / "fake-bin"
+            fake_bin.mkdir()
+            fake_ldd = fake_bin / "ldd"
+            fake_ldd.write_text("#!/bin/sh\nprintf '\\tlibwebkit2gtk-4.1.so.0 => not found\\n'\n", encoding="utf-8")
+            fake_ldd.chmod(0o755)
+            desktop_dir = Path(tmp) / "lib" / "open-web-corpus"
+            result = self.run_installer(
+                {
+                    "OWC_BASE_URL": server.url,
+                    "OWC_DESKTOP_DIR": str(desktop_dir),
+                    "OWC_OS": "Linux",
+                    "OWC_ARCH": "x86_64",
+                    "PATH": f"{fake_bin}:{os.environ['PATH']}",
+                }
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("libwebkit2gtk-4.1.so.0", result.stderr)
+            self.assertFalse(desktop_dir.exists())
+
+    def test_keeps_desktop_app_when_browser_cannot_be_installed(self):
+        archive = make_linux_desktop_archive(b'#!/bin/sh\n[ "$1" = browser ] && exit 1\necho \'owc 0.1.19\'\n')
+        digest = hashlib.sha256(archive).hexdigest()
+        sums = f"{digest}  open-web-corpus-desktop-x86_64-unknown-linux-gnu.tar.gz\n".encode("utf-8")
+        files = {
+            "/latest/download/open-web-corpus-desktop-x86_64-unknown-linux-gnu.tar.gz": archive,
+            "/latest/download/SHA256SUMS.txt": sums,
+        }
+        with StaticServer(files) as server, tempfile.TemporaryDirectory() as tmp:
+            desktop_dir = Path(tmp) / "lib" / "open-web-corpus"
+            result = self.run_installer(
+                {
+                    "OWC_BASE_URL": server.url,
+                    "OWC_DESKTOP_DIR": str(desktop_dir),
+                    "OWC_INSTALL_DIR": str(Path(tmp) / "bin"),
+                    "XDG_DATA_HOME": str(Path(tmp) / "share"),
+                    "OWC_OS": "Linux",
+                    "OWC_ARCH": "x86_64",
+                }
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("browser for this release is not installed yet", result.stderr)
+            self.assertTrue((desktop_dir / "owc-desktop").is_file())
 
 
 if __name__ == "__main__":

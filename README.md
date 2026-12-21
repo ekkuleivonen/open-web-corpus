@@ -6,13 +6,17 @@ Open Web Corpus is open-source software for collecting public web pages, keeping
 
 ## Try it
 
-Install the command on macOS or Linux into `~/.local/bin`. If that folder isn’t on your `PATH`, the installer adds it in your shell’s startup file:
+Install the desktop app on macOS or Linux:
 
 ```sh
-curl -fsSL https://openwebcorpus.org/install.sh | sh
+curl -fsSL https://openwebcorpus.org/desktop-install.sh | sh
 ```
 
-Or download the [desktop app](https://github.com/ekkuleivonen/open-web-corpus/releases/latest). In v0.1.0 the app can query local data and show peer status. Use the command line to crawl pages. [Development builds](docs/running-a-peer.md#use-the-desktop-app) can also start or join a network, request crawls, show the logs and control a peer locally or over SSH.
+Or install the headless `owc` command into `~/.local/bin` (if that folder isn’t on your `PATH`, the installer adds it in your shell’s startup file):
+
+```sh
+curl -fsSL https://openwebcorpus.org/headless-install.sh | sh
+```
 
 Follow [Getting started](docs/getting-started.md) to build OWC, create a peer and crawl a few pages. This query shows which hosts you’ve collected data from and when you last saw them:
 
