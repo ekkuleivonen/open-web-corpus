@@ -1,12 +1,15 @@
-import { useState } from "react";
+import { useEffect, useEffectEvent, useState } from "react";
+import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { RunPeerAction, type PeerAction } from "@/features/peer/peer-action";
 import { Button } from "@/components/ui/button";
-import { Outlet } from "@tanstack/react-router";
-import { BrowseProvider } from "@/features/browse/browse-context";
 import { BrowseScreen } from "@/features/browse/browse-screen";
-import { CrawlView } from "@/features/crawls/crawls-screen";
+import { CrawlsScreen, CrawlView } from "@/features/crawls/crawls-screen";
 import { NewCrawlDialog } from "@/features/crawls/new-crawl-dialog";
+import { LogsScreen } from "@/features/logs/logs-screen";
+import { NetworkScreen } from "@/features/network/network-screen";
+import { PeerScreen } from "@/features/peer/peer-screen";
 import { useStatus } from "@/features/peer/queries";
+import { QueryScreen } from "@/features/query/query-screen";
 import { Finish, type Completion } from "@/features/network/setup";
 import { StartPage } from "@/features/network/start-page";
 import { connectionState } from "@/features/network/connection-state";
@@ -17,6 +20,8 @@ import { MenuBar } from "./menu-bar";
 import { MenuCommands } from "./menu-commands";
 import { NetworkScope } from "./network-scope";
 import { StatusBar } from "./status-bar";
+import { TabsProvider, useTabs } from "./tabs";
+import type { UtilityView } from "./tabs-state";
 
 export function Shell() {
   const choices = useChoices();
@@ -77,18 +82,90 @@ export function Shell() {
 
 function Workspace({ scope }: { scope: Scope }) {
   return (
-    <BrowseProvider scope={scope}>
+    <TabsProvider scope={scope}>
       <div className="flex h-screen flex-col overflow-hidden bg-background text-foreground">
         <BrowserBar />
         <main className="flex min-h-0 flex-1 flex-col">
-          <BrowseScreen />
           <CrawlView>
-            <Outlet />
+            <TabPanels />
           </CrawlView>
           <StatusBar />
         </main>
         <MenuCommands scope={scope} />
+        <RouteTabBridge />
       </div>
-    </BrowseProvider>
+    </TabsProvider>
   );
+}
+
+function TabPanels() {
+  const {
+    tabs,
+    activeId,
+    setSqlText,
+    runSql,
+    cancelSql,
+    clearSql,
+    toggleSqlInspector,
+  } = useTabs();
+
+  return (
+    <>
+      {tabs.map((tab) => {
+        const active = tab.id === activeId;
+        if (tab.kind === "browse") {
+          return <BrowseScreen key={tab.id} tab={tab} active={active} />;
+        }
+        if (tab.kind === "sql") {
+          return (
+            <div key={tab.id} hidden={!active} className="flex min-h-0 flex-1 flex-col">
+              <QueryScreen
+                tab={tab}
+                onSqlChange={(sql) => setSqlText(tab.id, sql)}
+                onRun={() => runSql(tab.id)}
+                onCancel={() => cancelSql(tab.id)}
+                onClear={() => clearSql(tab.id)}
+                onToggleInspector={() => toggleSqlInspector(tab.id)}
+              />
+            </div>
+          );
+        }
+        return (
+          <div key={tab.id} hidden={!active} className="flex min-h-0 flex-1 flex-col">
+            {tab.view === "crawls" ? (
+              <CrawlsScreen />
+            ) : tab.view === "peer" ? (
+              <PeerScreen />
+            ) : tab.view === "logs" ? (
+              <LogsScreen />
+            ) : (
+              <NetworkScreen />
+            )}
+          </div>
+        );
+      })}
+    </>
+  );
+}
+
+function RouteTabBridge() {
+  const pathname = useRouterState({ select: (state) => state.location.pathname });
+  const navigate = useNavigate();
+  const { openUtilityTab, focusOrOpenSqlTab } = useTabs();
+
+  const syncRoute = useEffectEvent((path: string) => {
+    if (path === "/crawls" || path === "/peer" || path === "/logs" || path === "/network") {
+      openUtilityTab(path.slice(1) as UtilityView);
+      void navigate({ to: "/browse", replace: true });
+    } else if (path === "/sql") {
+      focusOrOpenSqlTab();
+      void navigate({ to: "/browse", replace: true });
+    }
+  });
+
+  useEffect(() => {
+    syncRoute(pathname);
+  }, [pathname]);
+
+  return null;
 }

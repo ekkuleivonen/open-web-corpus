@@ -3,8 +3,58 @@ const { existsSync, readFileSync } = require("node:fs");
 const path = require("node:path");
 const { test } = require("node:test");
 const { JSDOM } = require("jsdom");
-const { act, createElement } = require("react");
+const { act, createContext, createElement, cloneElement, useContext, useState } = require("react");
 const loader = require("./loader.cjs");
+
+function createDropdownMenuStub() {
+  const MenuContext = createContext({ open: false, setOpen: () => {} });
+  return {
+    DropdownMenu: ({ open, onOpenChange, children }) => {
+      const [internalOpen, setInternalOpen] = useState(false);
+      const isOpen = open !== undefined ? open : internalOpen;
+      const setOpen = (next) => {
+        if (open === undefined) setInternalOpen(next);
+        onOpenChange?.(next);
+      };
+      return createElement(MenuContext.Provider, { value: { open: isOpen, setOpen } }, createElement("div", { "data-slot": "dropdown-menu" }, children));
+    },
+    DropdownMenuTrigger: ({ asChild, children }) => {
+      const { open, setOpen } = useContext(MenuContext);
+      if (asChild && children && typeof children === "object") {
+        const existingClick = children.props?.onClick;
+        return cloneElement(children, {
+          onClick: (event) => {
+            existingClick?.(event);
+            if (!event.defaultPrevented) setOpen(!open);
+          },
+        });
+      }
+      return createElement("button", { type: "button", onClick: () => setOpen(!open) }, children);
+    },
+    DropdownMenuContent: ({ children }) => {
+      const { open } = useContext(MenuContext);
+      if (!open) return null;
+      return createElement("div", { role: "menu" }, children);
+    },
+    DropdownMenuItem: ({ children, onSelect }) => {
+      const { setOpen } = useContext(MenuContext);
+      return createElement(
+        "button",
+        {
+          type: "button",
+          role: "menuitem",
+          onClick: () => {
+            onSelect?.();
+            setOpen(false);
+          },
+        },
+        children,
+      );
+    },
+    DropdownMenuSeparator: () => createElement("hr"),
+    DropdownMenuShortcut: ({ children }) => createElement("span", null, children),
+  };
+}
 
 function loadBrowseModules(imports = {}) {
   const map = { ...imports };
@@ -18,6 +68,18 @@ function loadBrowseModules(imports = {}) {
   const navigation = load("@/app/navigation");
   map["./navigation"] = navigation;
   map["@/app/navigation"] = navigation;
+  const tabsState = load("@/app/tabs-state");
+  map["./tabs-state"] = tabsState;
+  map["@/app/tabs-state"] = tabsState;
+  const tabs = load("@/app/tabs");
+  map["./tabs"] = tabs;
+  map["@/app/tabs"] = tabs;
+  const session = load("@/app/session");
+  map["./session"] = session;
+  map["@/app/session"] = session;
+  const tabStrip = load("@/app/tab-strip");
+  map["./tab-strip"] = tabStrip;
+  map["@/app/tab-strip"] = tabStrip;
   for (const name of [
     "history",
     "fetch-now",
@@ -34,7 +96,6 @@ function loadBrowseModules(imports = {}) {
     "results-list",
     "uncaptured-view",
     "page-view",
-    "browse-context",
     "browse-screen",
   ]) {
     const mod = load(`@/features/browse/${name}`);
@@ -44,10 +105,13 @@ function loadBrowseModules(imports = {}) {
   const browserBar = load("@/app/browser-bar");
   map["./browser-bar"] = browserBar;
   map["@/app/browser-bar"] = browserBar;
+  const menuCommands = load("@/app/menu-commands");
+  map["./menu-commands"] = menuCommands;
+  map["@/app/menu-commands"] = menuCommands;
   return map;
 }
 
-async function mountBrowse(t, control, initialPath = "/browse") {
+async function mountBrowse(t, control) {
   const { window } = new JSDOM("<main></main>");
   global.window = window;
   global.document = window.document;
@@ -67,8 +131,6 @@ async function mountBrowse(t, control, initialPath = "/browse") {
   });
 
   const scope = { generation: 3, networkId: "atlas" };
-  let pathname = initialPath;
-  const navigations = [];
   let menuListener = () => {};
   const controlWithSql = {
     sql: async () => ({
@@ -81,7 +143,6 @@ async function mountBrowse(t, control, initialPath = "/browse") {
     ...control,
   };
 
-  let rerender = () => {};
   const modules = loadBrowseModules({
     "@/lib/control": { control: controlWithSql },
     "@/lib/native": {
@@ -90,6 +151,10 @@ async function mountBrowse(t, control, initialPath = "/browse") {
       useMenuEvents: (listener) => {
         menuListener = listener;
       },
+    },
+    "@/components/ui/dropdown-menu": createDropdownMenuStub(),
+    "@/features/peer/queries": {
+      useStatus: () => ({ data: { peer: { activeCrawls: 0 } } }),
     },
     "@/features/network/network-switcher": {
       NetworkSwitcher: ({ compact }) =>
@@ -104,51 +169,44 @@ async function mountBrowse(t, control, initialPath = "/browse") {
         ),
     },
     "@tanstack/react-router": {
-      Link: ({ to, children, activeOptions, ...rest }) =>
-        createElement(
-          "a",
-          {
-            href: to,
-            "data-status": pathname === to ? "active" : "inactive",
-            ...rest,
-          },
-          children,
-        ),
-      useNavigate: () => (options) => {
-        navigations.push(options.to);
-        pathname = options.to;
-        rerender();
-      },
-      useRouterState: ({ select }) => select({ location: { pathname } }),
+      Link: ({ to, children, activeOptions, ...rest }) => createElement("a", { href: to, ...rest }, children),
+      useNavigate: () => () => {},
+      useRouterState: ({ select }) => select({ location: { pathname: "/browse" } }),
     },
   });
-  const { BrowseProvider } = modules["@/features/browse/browse-context"];
+  const { TabsProvider, useTabs } = modules["@/app/tabs"];
   const { BrowserBar } = modules["@/app/browser-bar"];
   const { BrowseScreen } = modules["@/features/browse/browse-screen"];
+  const { MenuCommands } = modules["@/app/menu-commands"];
 
-  const renderTree = () =>
-    createElement(
-      QueryClientProvider,
-      { client },
+  function WorkspaceView() {
+    const { tabs, activeId } = useTabs();
+    return createElement(
+      "div",
+      null,
+      createElement(BrowserBar),
+      tabs.map((tab) =>
+        tab.kind === "browse"
+          ? createElement(BrowseScreen, { key: tab.id, tab, active: tab.id === activeId })
+          : createElement(
+              "div",
+              { key: tab.id, hidden: tab.id !== activeId, "data-tab-kind": tab.kind },
+              tab.kind === "sql" ? `SQL:${tab.sql}` : `UTILITY:${tab.view}`,
+            ),
+      ),
+      createElement(MenuCommands, { scope }),
+    );
+  }
+
+  await act(async () => {
+    root.render(
       createElement(
-        BrowseProvider,
-        { scope },
-        createElement(BrowserBar),
-        createElement(BrowseScreen),
+        QueryClientProvider,
+        { client },
+        createElement(TabsProvider, { scope }, createElement(WorkspaceView)),
       ),
     );
-
-  rerender = () => {
-    root.render(renderTree());
-  };
-
-  const render = (nextPath = pathname) => {
-    pathname = nextPath;
-    return act(async () => {
-      root.render(renderTree());
-    });
-  };
-  await render(initialPath);
+  });
 
   const inputs = () => [...document.querySelectorAll('input[aria-label="Address or query"]')];
   const input = () => {
@@ -156,7 +214,8 @@ async function mountBrowse(t, control, initialPath = "/browse") {
     assert.equal(all.length, 1, `Expected 1 omnibox input, found ${all.length}`);
     return all[0];
   };
-  const headerInput = () => document.querySelector("header")?.querySelector('input[aria-label="Address or query"]') ?? null;
+  const headerInput = () =>
+    document.querySelector("header")?.querySelector('input[aria-label="Address or query"]') ?? null;
   const form = () => document.querySelector('form[role="search"]');
   const button = (label) => {
     const match = [...document.querySelectorAll("button")].find(
@@ -188,9 +247,6 @@ async function mountBrowse(t, control, initialPath = "/browse") {
     submit,
     click,
     text,
-    render,
-    navigations,
-    pathname: () => pathname,
     menu: (id) => act(async () => menuListener(id)),
   };
 }
@@ -272,8 +328,9 @@ test("URL candidate detection and coverage formatting match navigation rules", (
   assert.match(partial.text, /2\/3 indexers answered.*97 of 100 archived captures.*3 captures awaiting indexing.*Missing sites: news\.example/);
 });
 
-test("BrowserBar replaces sidebar, Home shows single central search bar, logo returns Home and top omnibox navigates from other routes", async (t) => {
+test("BrowserBar uses Safari toolbar, hides omnibox on Start Page, and opens new Browse tab from SQL omnibox", async (t) => {
   assert.equal(existsSync(path.join(__dirname, "../src/app/sidebar.tsx")), false);
+  assert.equal(existsSync(path.join(__dirname, "../src/features/browse/browse-context.tsx")), false);
 
   const queries = [];
   const hitA = {
@@ -305,38 +362,31 @@ test("BrowserBar replaces sidebar, Home shows single central search bar, logo re
   };
 
   const ui = await mountBrowse(t, control);
-  const navLinks = [...document.querySelectorAll('nav[aria-label="Primary"] a')];
-  assert.deepEqual(
-    navLinks.map((link) => link.getAttribute("aria-label")),
-    ["Browse", "SQL", "Crawls", "My fleet", "Logs", "Network"],
-  );
-  assert.ok(ui.button("Browse home"));
+  assert.equal(document.querySelector('nav[aria-label="Primary"]'), null);
   assert.equal(ui.button("Back").disabled, true);
   assert.equal(ui.button("Forward").disabled, true);
-  assert.equal(ui.button("Reload").disabled, true);
+  assert.ok(ui.button("Operations and network"));
+  assert.ok(ui.button("New tab"));
   const switcher = document.querySelector('[data-testid="network-switcher"]');
   assert.ok(switcher);
   assert.equal(switcher.getAttribute("data-compact"), "true");
 
-  assert.match(ui.text(), /Browse the captured public web/);
+  assert.equal(document.querySelector('[role="tablist"]'), null);
   assert.equal(ui.inputs().length, 1);
   assert.equal(ui.headerInput(), null);
+  assert.ok(document.querySelector('[role="group"][aria-label="New tab mode"]'));
 
   await ui.submit("pricing");
   assert.equal(ui.inputs().length, 1);
   assert.ok(ui.headerInput());
   assert.equal(ui.headerInput().value, "pricing");
+  assert.ok(ui.button("Reload"));
   assert.match(ui.text(), /Acme Pricing/);
 
-  await ui.click("Browse home");
-  assert.match(ui.text(), /Browse the captured public web/);
-  assert.equal(ui.inputs().length, 1);
-  assert.equal(ui.headerInput(), null);
-  assert.equal(ui.input().value, "");
-
-  await ui.render("/sql");
+  await ui.menu("go-sql");
   assert.equal(ui.inputs().length, 1);
   assert.ok(ui.headerInput());
+  assert.equal(ui.headerInput().value, "");
 
   await act(async () => {
     window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "l", ctrlKey: true, bubbles: true, cancelable: true }));
@@ -344,9 +394,8 @@ test("BrowserBar replaces sidebar, Home shows single central search bar, logo re
   assert.equal(document.activeElement, ui.headerInput());
 
   await ui.submit("plans");
-  assert.equal(ui.pathname(), "/browse");
-  assert.deepEqual(ui.navigations, ["/browse"]);
   assert.match(ui.text(), /Acme Pricing/);
+  assert.equal(document.querySelectorAll('[role="tab"]').length, 3);
   assert.deepEqual(
     queries.map((q) => q.input),
     ["pricing", "plans"],
@@ -412,7 +461,6 @@ test("omnibox search renders SERP coverage, opens Page View, switches tabs and n
   };
 
   const ui = await mountBrowse(t, control);
-  assert.match(ui.text(), /Browse the captured public web/);
   assert.equal(ui.button("Back").disabled, true);
   assert.equal(ui.button("Forward").disabled, true);
 
@@ -446,11 +494,10 @@ test("omnibox search renders SERP coverage, opens Page View, switches tabs and n
     },
   ]);
 
-  await ui.render("/sql");
-  assert.equal(ui.headerInput().value, "https://acme.example/pricing");
+  await ui.menu("go-sql");
+  assert.equal(ui.headerInput().value, "");
   assert.ok(document.querySelector("[hidden]"));
-  await ui.render("/browse");
-  assert.equal(document.querySelector("[hidden]"), null);
+  await ui.menu("go-browse");
   assert.equal(ui.input().value, "https://acme.example/pricing");
 
   assert.equal(ui.button("Back").disabled, false);

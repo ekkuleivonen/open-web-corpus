@@ -1,5 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { X } from "lucide-react";
+import { useOptionalTabs } from "@/app/tabs";
 import { StateDot } from "@/components/state-dot";
 import { useStatus } from "@/features/peer/queries";
 import { useStore } from "@/lib/store";
@@ -9,6 +10,7 @@ import { lastActionError } from "./session";
 export function StatusBar() {
   const { data, isError, isPending } = useStatus();
   const actionError = useStore(lastActionError);
+  const tabs = useOptionalTabs();
   const peer = data?.peer;
 
   const items = [
@@ -17,12 +19,28 @@ export function StatusBar() {
     peer && `${count(peer.activeCrawls, "crawl")} running`,
   ].filter((item): item is string => Boolean(item));
 
+  const peerLabel = (
+    <>
+      <StateDot tone={peer ? "success" : isError ? "error" : "idle"} />
+      {isPending ? "Asking the peer…" : isError ? "Peer unreachable" : peer ? "Peer running" : "No peer running"}
+    </>
+  );
+
   return (
     <footer className="flex h-6 shrink-0 items-center gap-2.5 border-t px-3 text-[11px] text-muted-foreground tabular-nums">
-      <Link to="/peer" className="flex cursor-default items-center gap-1.5 hover:text-foreground">
-        <StateDot tone={peer ? "success" : isError ? "error" : "idle"} />
-        {isPending ? "Asking the peer…" : isError ? "Peer unreachable" : peer ? "Peer running" : "No peer running"}
-      </Link>
+      {tabs ? (
+        <button
+          type="button"
+          onClick={() => tabs.openUtilityTab("peer")}
+          className="flex cursor-default items-center gap-1.5 hover:text-foreground"
+        >
+          {peerLabel}
+        </button>
+      ) : (
+        <Link to="/peer" className="flex cursor-default items-center gap-1.5 hover:text-foreground">
+          {peerLabel}
+        </Link>
+      )}
       {items.map((item) => (
         <span key={item} className="flex items-center gap-2.5">
           <span aria-hidden className="h-2.5 w-px bg-border" />

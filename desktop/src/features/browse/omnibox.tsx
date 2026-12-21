@@ -1,4 +1,4 @@
-import { Globe, Loader2, Search, X } from "lucide-react";
+import { Globe, Loader2, RotateCw, Search, X } from "lucide-react";
 import { type RefObject, useState } from "react";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
@@ -11,7 +11,10 @@ export type OmniboxInputProps = {
   onChange: (value: string) => void;
   onSubmit: (value: string) => void;
   onCancel: () => void;
+  onReload?: () => void;
+  canReload?: boolean;
   loading: boolean;
+  placeholder?: string;
   inputRef?: RefObject<HTMLInputElement | null>;
   className?: string;
 };
@@ -21,7 +24,10 @@ export function OmniboxInput({
   onChange,
   onSubmit,
   onCancel,
+  onReload,
+  canReload = false,
   loading,
+  placeholder = "Enter a URL or search saved pages…",
   inputRef,
   className,
 }: OmniboxInputProps) {
@@ -32,7 +38,7 @@ export function OmniboxInput({
     <form
       role="search"
       className={cn(
-        "flex h-8 min-w-0 items-center gap-2 rounded-[var(--control-radius)] border border-input bg-background px-2.5 transition-[border-color,box-shadow] focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/24",
+        "flex h-8 min-w-0 items-center gap-2 rounded-full border border-border/80 bg-background/70 px-3 transition-colors focus-within:border-foreground/30 focus-within:bg-background focus-within:ring-2 focus-within:ring-ring/20",
         className,
       )}
       onSubmit={(event) => {
@@ -53,7 +59,7 @@ export function OmniboxInput({
         ref={inputRef}
         type="text"
         aria-label="Address or query"
-        placeholder="Enter a URL or search query…"
+        placeholder={placeholder}
         autoComplete="off"
         autoCapitalize="none"
         spellCheck={false}
@@ -71,28 +77,47 @@ export function OmniboxInput({
           aria-label="Cancel query"
           title="Cancel query"
           onClick={onCancel}
+          className="rounded-full"
         >
           <X />
         </Button>
-      ) : value.length > 0 ? (
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-xs"
-          aria-label="Clear"
-          title="Clear"
-          onClick={() => {
-            onChange("");
-            inputRef?.current?.focus();
-          }}
-        >
-          <X />
-        </Button>
-      ) : !focused ? (
-        <span className="shrink-0 text-muted-foreground" aria-hidden="true">
-          <Kbd>{shortcut("L")}</Kbd>
-        </span>
-      ) : null}
+      ) : (
+        <div className="flex shrink-0 items-center gap-0.5">
+          {value.length > 0 && (focused || !canReload) && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              aria-label="Clear"
+              title="Clear"
+              onClick={() => {
+                onChange("");
+                inputRef?.current?.focus();
+              }}
+              className="rounded-full"
+            >
+              <X />
+            </Button>
+          )}
+          {canReload && onReload ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              aria-label="Reload"
+              title="Reload"
+              onClick={onReload}
+              className="rounded-full text-muted-foreground hover:text-foreground"
+            >
+              <RotateCw />
+            </Button>
+          ) : value.length === 0 && !focused ? (
+            <span className="shrink-0 text-muted-foreground" aria-hidden="true">
+              <Kbd>{shortcut("L")}</Kbd>
+            </span>
+          ) : null}
+        </div>
+      )}
     </form>
   );
 }
