@@ -138,7 +138,7 @@ async fn mcp_crawl_status_and_sql_end_to_end() {
         .call_tool(
             CallToolRequestParams::new("crawl").with_arguments(args_map(json!({
                 "pattern": pattern_for(&server, "*.small.co.uk/*"),
-                "name": "smoke",
+                "name": "smoke:2026",
                 "limit": 5,
             }))),
         )
@@ -147,13 +147,16 @@ async fn mcp_crawl_status_and_sql_end_to_end() {
     assert_eq!(crawl_res.is_error, Some(false), "{crawl_res:?}");
     let crawl_json: Value = serde_json::from_str(&result_text(&crawl_res)).unwrap();
     assert_eq!(crawl_json["state"], "accepted", "{crawl_json}");
-    assert_eq!(crawl_json["crawl"], "small.co.uk/smoke", "{crawl_json}");
+    assert_eq!(
+        crawl_json["crawl"], "small.co.uk/smoke:2026",
+        "{crawl_json}"
+    );
 
     wait::until("mcp crawl to finish and index", || async {
         let res = client
             .call_tool(
                 CallToolRequestParams::new("status")
-                    .with_arguments(args_map(json!({ "crawl": "small.co.uk/smoke" }))),
+                    .with_arguments(args_map(json!({ "crawl": "small.co.uk/smoke:2026" }))),
             )
             .await
             .unwrap();
@@ -173,7 +176,7 @@ async fn mcp_crawl_status_and_sql_end_to_end() {
         .call_tool(
             CallToolRequestParams::new("crawl").with_arguments(args_map(json!({
                 "pattern": pattern_for(&server, "*.small.co.uk/*"),
-                "name": "smoke",
+                "name": "smoke:2026",
                 "limit": 5,
             }))),
         )
@@ -204,7 +207,7 @@ async fn mcp_crawl_status_and_sql_end_to_end() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|c| c["key"] == "small.co.uk/smoke")
+        .find(|c| c["key"] == "small.co.uk/smoke:2026")
         .unwrap();
     assert_eq!(smoke["durability"]["crawl_copies"], 1, "{smoke}");
     assert_eq!(smoke["durability"]["index_answered"], 1, "{smoke}");
@@ -314,6 +317,19 @@ async fn mcp_caps_oversized_first_row_discards_after_batch_and_sanitises_logs() 
                         )
                         .await;
                     }
+                    Some("huge_meta") => {
+                        let _ = write_frame(
+                            &mut stream,
+                            &Response::answer(QueryAnswer {
+                                columns: vec!["c".repeat(MAX_OUTPUT_BYTES + 10_000)],
+                                rows: Vec::new(),
+                            }),
+                        )
+                        .await;
+                        let _ =
+                            write_frame(&mut stream, &Response::answer_done(QueryStatus::Local))
+                                .await;
+                    }
                     Some("fail_after_batch") => {
                         let _ = write_frame(
                             &mut stream,
@@ -359,6 +375,39 @@ async fn mcp_caps_oversized_first_row_discards_after_batch_and_sanitises_logs() 
                 owc_control::protocol::COMMAND_LIST_CRAWLS => {
                     let _ = write_frame(&mut stream, &Response::crawls(Vec::new())).await;
                 }
+                owc_control::protocol::COMMAND_CRAWL_STATUS => {
+                    let _ = write_frame(
+                        &mut stream,
+                        &Response::crawl_status(owc_control::CrawlStatus {
+                            site: "example.com".into(),
+                            name: "news".into(),
+                            pattern: Some("example.com/news/*".into()),
+                            from: None,
+                            limit: Some(10),
+                            began: None,
+                            ended: None,
+                            updated: None,
+                            state: owc_control::CrawlState::Finished,
+                            partial: false,
+                            captures: 1,
+                            over_limit: None,
+                            awaiting_indexing: 0,
+                            ready_captures: 1,
+                            crawl_copies: 1,
+                            end_note_copies: 1,
+                            dispatchers: 1,
+                            dispatch_answered: 1,
+                            archive_copies: 1,
+                            archivers: 1,
+                            archive_answered: 1,
+                            indexers: 1,
+                            index_answered: 1,
+                            holders: Vec::new(),
+                            text: String::new(),
+                        }),
+                    )
+                    .await;
+                }
                 COMMAND_LOGS => {
                     let entries = vec![
                         LogEntry {
@@ -377,11 +426,35 @@ async fn mcp_caps_oversized_first_row_discards_after_batch_and_sanitises_logs() 
                             line: json!({
                                 "time": "2026-12-21T01:00:01Z",
                                 "what": "fetch",
-                                "crawl": "example.com/c1",
+                                "crawl": "example.com/news",
                                 "site": "example.com",
-                                "address": "https://example.com/fail",
+                                "address": "https://example.com/news/fail",
                                 "status": 503,
                                 "peer": "secret-fetcher-id"
+                            })
+                            .to_string(),
+                        },
+                        LogEntry {
+                            id: "3".into(),
+                            line: json!({
+                                "time": "2026-12-21T01:00:02Z",
+                                "what": "fetch",
+                                "crawl": "example.com/shop",
+                                "site": "example.com",
+                                "address": "https://example.com/shop/fail",
+                                "status": 500
+                            })
+                            .to_string(),
+                        },
+                        LogEntry {
+                            id: "4".into(),
+                            line: json!({
+                                "time": "2026-12-21T01:00:03Z",
+                                "what": "fetch",
+                                "crawl": "news",
+                                "site": "other.com",
+                                "address": "https://other.com/news/fail",
+                                "status": 502
                             })
                             .to_string(),
                         },
@@ -418,6 +491,22 @@ async fn mcp_caps_oversized_first_row_discards_after_batch_and_sanitises_logs() 
     assert_eq!(big_json["truncated"], true);
     assert!(big_json["hint"].is_string());
 
+    let huge_meta = client
+        .call_tool(
+            CallToolRequestParams::new("sql")
+                .with_arguments(args_map(json!({ "query": "huge_meta" }))),
+        )
+        .await
+        .unwrap();
+    assert_eq!(huge_meta.is_error, Some(true), "{huge_meta:?}");
+    let huge_meta_text = result_text(&huge_meta);
+    assert!(
+        huge_meta_text.len() <= MAX_OUTPUT_BYTES,
+        "len={}",
+        huge_meta_text.len()
+    );
+    assert!(huge_meta_text.contains("output cap"), "{huge_meta_text}");
+
     let fail = client
         .call_tool(
             CallToolRequestParams::new("sql")
@@ -447,9 +536,29 @@ async fn mcp_caps_oversized_first_row_discards_after_batch_and_sanitises_logs() 
     assert!(!status_text.contains("secret-fetcher-id"), "{status_text}");
     let status_json: Value = serde_json::from_str(&status_text).unwrap();
     let problems = status_json["recent_problems"].as_array().unwrap();
-    assert_eq!(problems.len(), 2, "{status_json}");
+    assert_eq!(problems.len(), 4, "{status_json}");
     assert_eq!(problems[0]["reason"], "connection timed out");
     assert_eq!(problems[1]["status"], 503);
+
+    let scoped = client
+        .call_tool(
+            CallToolRequestParams::new("status")
+                .with_arguments(args_map(json!({ "crawl": "example.com/news" }))),
+        )
+        .await
+        .unwrap();
+    assert_eq!(scoped.is_error, Some(false), "{scoped:?}");
+    let scoped_text = result_text(&scoped);
+    assert!(!scoped_text.contains("example.com/shop"), "{scoped_text}");
+    assert!(!scoped_text.contains("other.com"), "{scoped_text}");
+    let scoped_json: Value = serde_json::from_str(&scoped_text).unwrap();
+    let scoped_problems = scoped_json["recent_problems"].as_array().unwrap();
+    assert_eq!(scoped_problems.len(), 2, "{scoped_json}");
+    assert_eq!(scoped_problems[0]["reason"], "connection timed out");
+    assert_eq!(
+        scoped_problems[1]["address"],
+        "https://example.com/news/fail"
+    );
 
     let _ = client.cancel().await;
     server_task.abort();

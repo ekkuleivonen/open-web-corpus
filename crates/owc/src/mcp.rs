@@ -167,7 +167,8 @@ fn crawl_status_to_json(status: &CrawlStatus) -> serde_json::Value {
 
 fn parse_saved_crawl_key(message: &str) -> Option<String> {
     let rest = message.strip_prefix("crawl ")?;
-    let key = rest.split(':').next()?.trim();
+    let (key, _) = rest.split_once(": saved on ")?;
+    let key = key.trim();
     if key.contains('/') && !key.is_empty() {
         Some(key.to_owned())
     } else {
@@ -222,15 +223,11 @@ fn project_problem_event(fields: &Map<String, serde_json::Value>) -> serde_json:
 
 fn event_matches_crawl(fields: &Map<String, serde_json::Value>, key: &str) -> bool {
     let (site, name) = key.split_once('/').unwrap_or((key, ""));
-    if let Some(crawl) = fields.get("crawl").and_then(serde_json::Value::as_str)
-        && (crawl == key || (!name.is_empty() && crawl == name))
-    {
-        return true;
+    let event_site = fields.get("site").and_then(serde_json::Value::as_str);
+    if let Some(crawl) = fields.get("crawl").and_then(serde_json::Value::as_str) {
+        return crawl == key || (!name.is_empty() && crawl == name && event_site == Some(site));
     }
-    fields
-        .get("site")
-        .and_then(serde_json::Value::as_str)
-        .is_some_and(|s| s == site)
+    event_site == Some(site)
 }
 
 fn build_sql_payload(
@@ -241,7 +238,7 @@ fn build_sql_payload(
     elapsed_ms: u64,
     status: &QueryStatus,
     byte_cap: usize,
-) -> serde_json::Value {
+) -> Result<String, String> {
     let coverage = coverage_to_json(status);
     let mut kept_rows = Vec::new();
     let mut truncated = truncated_before;
@@ -257,7 +254,14 @@ fn build_sql_payload(
         "hint": "Result exceeded the output size limit. Select fewer columns, add LIMIT, or slice large text columns such as substr(text, 1, 2000).",
     }))
     .map(|text| text.len())
-    .unwrap_or(0);
+    .unwrap_or(usize::MAX);
+
+    if base_len > byte_cap {
+        return Err(format!(
+            "SQL result metadata exceeded the {byte_cap}-byte output cap (columns={}, total_rows={total_rows}); use shorter column aliases or narrower site filters",
+            columns.len()
+        ));
+    }
 
     let mut used = base_len;
     for row in buffered_rows {
@@ -286,7 +290,13 @@ fn build_sql_payload(
             "Result exceeded the output size limit. Select fewer columns, add LIMIT, or slice large text columns such as substr(text, 1, 2000)."
         );
     }
-    payload
+    let text = payload.to_string();
+    if text.len() > byte_cap {
+        return Err(format!(
+            "SQL result exceeded the {byte_cap}-byte output cap (total_rows={total_rows}); select fewer columns or narrower site filters"
+        ));
+    }
+    Ok(text)
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -425,7 +435,7 @@ impl OwcMcp {
             Err(error) => return tool_error(format_client_error(error, self.data_flag.as_deref())),
         };
 
-        let payload = build_sql_payload(
+        match build_sql_payload(
             columns,
             rows,
             total_rows,
@@ -433,8 +443,10 @@ impl OwcMcp {
             started.elapsed().as_millis() as u64,
             &status,
             MAX_OUTPUT_BYTES,
-        );
-        tool_json(payload)
+        ) {
+            Ok(text) => CallToolResult::success(vec![ContentBlock::text(text)]),
+            Err(error) => tool_error(error),
+        }
     }
 
     #[tool(
