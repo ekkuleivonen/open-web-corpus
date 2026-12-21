@@ -12,6 +12,13 @@
     background-size: 22px 22px;
 }
 
+@media (prefers-color-scheme: dark) {
+    .links-graph {
+        --edge: color-mix(in srgb, var(--muted-foreground) 64%, var(--graph-surface));
+        --edge-uncaptured: color-mix(in srgb, var(--muted-foreground) 54%, var(--graph-surface));
+    }
+}
+
 .links-graph button {
     position: absolute;
     top: 0;

@@ -1,5 +1,5 @@
 import { AlertTriangle, Loader2 } from "lucide-react";
-import { type KeyboardEvent, type ReactNode, useRef, useState } from "react";
+import { type KeyboardEvent, type ReactNode, useId, useRef, useState } from "react";
 import { StateDot, type Tone } from "@/components/state-dot";
 import { Timestamp } from "@/components/timestamp";
 import { Button } from "@/components/ui/button";
@@ -72,6 +72,7 @@ export function PageView({
   renderTimeline,
   renderTab,
 }: PageViewProps) {
+  const idPrefix = useId();
   const [refreshTick, setRefreshTick] = useState(0);
   const targetKey = `${scope.generation}:${scope.networkId}:${hit.site}:${hit.url}`;
   const [selection, setSelection] = useState<{ key: string; captureId: string | null }>({
@@ -157,7 +158,7 @@ export function PageView({
           <div className="flex items-center justify-between gap-3">
             <h1
               title={hit.title || hit.url}
-              className="min-w-0 truncate text-sm leading-snug font-semibold text-foreground select-text"
+              className="min-w-0 truncate text-[13px] leading-tight font-semibold text-foreground select-text"
             >
               {heading}
             </h1>
@@ -209,11 +210,11 @@ export function PageView({
                   ref={(node) => {
                     tabRefs.current[item.id] = node;
                   }}
-                  id={`page-tab-${item.id}`}
+                  id={`${idPrefix}-page-tab-${item.id}`}
                   type="button"
                   role="tab"
                   aria-selected={selected}
-                  aria-controls={`page-panel-${item.id}`}
+                  aria-controls={`${idPrefix}-page-panel-${item.id}`}
                   tabIndex={selected ? 0 : -1}
                   onClick={() => onTabChange(item.id)}
                   onKeyDown={(event) => handleTabKeyDown(event, index)}
@@ -231,9 +232,9 @@ export function PageView({
         </div>
 
         <div
-          id={`page-panel-${tab}`}
+          id={`${idPrefix}-page-panel-${tab}`}
           role="tabpanel"
-          aria-labelledby={`page-tab-${tab}`}
+          aria-labelledby={`${idPrefix}-page-tab-${tab}`}
           className="flex min-h-0 flex-1 flex-col overflow-hidden"
         >
           {timeline.error ? (

@@ -1,4 +1,4 @@
-import { type LucideIcon, Globe, Compass, Workflow, ScrollText, Server, SquareTerminal } from "lucide-react";
+import { type LucideIcon, Compass, Workflow, ScrollText, Server, SquareTerminal, Waypoints } from "lucide-react";
 
 type Destination = {
   command: string;
@@ -14,7 +14,7 @@ export const destinations = [
   { command: "go-crawls", to: "/crawls", label: "Crawls", icon: Workflow, key: "3" },
   { command: "go-peer", to: "/peer", label: "My fleet", icon: Server, key: "4" },
   { command: "go-logs", to: "/logs", label: "Logs", icon: ScrollText, key: "5" },
-  { command: "go-network", to: "/network", label: "Network", icon: Globe, key: "6" },
+  { command: "go-network", to: "/network", label: "Network", icon: Waypoints, key: "6" },
 ] as const satisfies readonly Destination[];
 
 export type DestinationCommand = (typeof destinations)[number]["command"];

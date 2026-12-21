@@ -301,7 +301,7 @@ export function LinksView({ scope, hit, capture, onOpenUrl, refreshTick = 0 }: L
                 aria-label={`Links for ${selectedGroup.site}`}
                 className="flex max-h-[45%] shrink-0 flex-col overflow-hidden border-t bg-background @[820px]:max-h-none @[820px]:w-80 @[820px]:border-t-0 @[820px]:border-l"
               >
-                <div className="flex shrink-0 items-center justify-between gap-2 border-b bg-panel px-3 py-2 text-xs">
+                <div className="flex shrink-0 items-center justify-between gap-2 border-b bg-panel px-4 py-2 text-xs">
                   <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
                     <strong className="truncate font-semibold text-foreground">{selectedGroup.site}</strong>
                     <span className="text-muted-foreground" aria-hidden="true">
@@ -332,7 +332,7 @@ export function LinksView({ scope, hit, capture, onOpenUrl, refreshTick = 0 }: L
                       <button
                         type="button"
                         onClick={() => onOpenUrl(entry.url)}
-                        className="flex w-full items-baseline justify-between gap-3 px-3 py-2 text-left text-xs transition-colors hover:bg-accent/60 focus-visible:bg-accent/60"
+                        className="flex w-full items-baseline justify-between gap-3 px-4 py-2 text-left text-xs transition-colors hover:bg-accent/60 focus-visible:bg-accent/60"
                       >
                         <span className="min-w-0 flex-1 space-y-0.5">
                           <span className="block font-mono text-foreground wrap-anywhere">{entry.url}</span>

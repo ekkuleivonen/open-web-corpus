@@ -20,7 +20,7 @@ export function NetworkSwitcher() {
       <DropdownMenuTrigger asChild>
         <button
           type="button"
-          className="flex h-5 max-w-44 cursor-default items-center gap-1 rounded px-1.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-foreground/5 hover:text-foreground disabled:opacity-50"
+          className="flex h-5 max-w-44 shrink-0 cursor-default items-center gap-1 rounded px-1.5 text-[11px] font-medium whitespace-nowrap text-muted-foreground transition-colors hover:bg-foreground/5 hover:text-foreground disabled:opacity-50"
           disabled={change.isPending}
           title={selected.data ? `${label} · ${selected.data}` : label}
         >

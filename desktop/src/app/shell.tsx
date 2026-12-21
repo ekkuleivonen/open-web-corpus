@@ -102,6 +102,7 @@ function TabPanels() {
   const {
     tabs,
     activeId,
+    convertSqlTabToBrowse,
     setSqlText,
     runSql,
     cancelSql,
@@ -126,6 +127,7 @@ function TabPanels() {
                 onCancel={() => cancelSql(tab.id)}
                 onClear={() => clearSql(tab.id)}
                 onToggleInspector={() => toggleSqlInspector(tab.id)}
+                onSwitchToBrowse={() => convertSqlTabToBrowse(tab.id)}
               />
             </div>
           );
