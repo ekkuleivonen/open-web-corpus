@@ -541,20 +541,42 @@ async fn returning_first_dispatcher_takes_the_checkpoint_before_lending() -> Res
 #[tokio::test]
 async fn displaced_dispatcher_hands_the_live_frontier_to_the_new_first() -> Result<()> {
     let world = World::new().await?;
+    let mut board = world.board[..3].to_vec();
+    board[0].cpu_millicores = 1000;
+    hand_back_live_frontier(&world, board, false).await
+}
+
+#[tokio::test]
+async fn the_new_first_takes_the_live_frontier_over_its_older_checkpoint() -> Result<()> {
+    let world = World::new().await?;
+    let mut board = world.board.clone();
+    board[0].cpu_millicores = 100_000;
+    board[0].memory_bytes = 200 << 30;
+    hand_back_live_frontier(&world, board, true).await
+}
+
+async fn hand_back_live_frontier(
+    world: &World,
+    board: Vec<owc_ranking::Offer<String>>,
+    replicated: bool,
+) -> Result<()> {
     let site = "big.test";
     let ranks = world.keep().dispatchers(site);
     let first = world.peer(ranks[0]);
     let old = &world.peers[0];
     assert_eq!(ranks.len(), 3);
     assert!(!ranks.contains(&old.id()));
-    let mut board = world.board[..3].to_vec();
-    board[0].cpu_millicores = 1000;
     for p in &world.peers {
         p.service.keep.refresh(board.clone());
     }
     let previous = world.keep().dispatchers(site);
     assert_eq!(previous[0], old.id());
-    assert!(previous.iter().all(|id| !ranks.contains(id)));
+    if replicated {
+        assert_eq!(previous[1..], ranks[..2]);
+    } else {
+        assert!(previous.iter().all(|id| !ranks.contains(id)));
+    }
+    let last = world.peer(ranks[2]);
     let request = CrawlRequest {
         name: Some("first".into()),
         pattern: Pattern::parse(&world.server.pattern("big.test/*"))?,
@@ -565,19 +587,30 @@ async fn displaced_dispatcher_hands_the_live_frontier_to_the_new_first() -> Resu
     let work = async {
         let run = old.service.register(&request, tx);
         tokio::pin!(run);
-        tokio::select! {r=&mut run=>panic!("early end {r:?}"),r=wait(old,site,1,false)=>r?}
+        tokio::select! {r=&mut run=>panic!("early end {r:?}"),r=wait(world.peer(previous[2]),site,1,false)=>r?}
+        assert!(last.service.local_dispatch(site, "first").await?.is_none());
         let before = old.service.local_dispatch(site, "first").await?.unwrap();
         for p in &world.peers {
             assert_eq!(p.service.keep.dispatchers(site), previous);
             p.service.keep.refresh(world.board.clone());
             assert_eq!(p.service.keep.dispatchers(site), ranks);
         }
-        tokio::select! {r=&mut run=>panic!("failed handback {r:?}"),r=wait(first,site,1,false)=>r?}
-        let handed = first.service.local_dispatch(site, "first").await?.unwrap();
-        assert!(handed.checkpoint.clock > before.checkpoint.clock);
+        let handback = async {
+            loop {
+                if let Some(state) = first.service.local_dispatch(site, "first").await?
+                    && state.checkpoint.clock > before.checkpoint.clock
+                {
+                    return anyhow::Ok(state);
+                }
+                tokio::task::yield_now().await;
+            }
+        };
+        let handed = tokio::select! {r=&mut run=>panic!("failed handback {r:?}"),r=handback=>r?};
+        assert_eq!(handed.checkpoint.matched, 1);
         assert_eq!(handed.checkpoint.visited, before.checkpoint.visited);
         assert_eq!(run.await?.captured, 3);
         wait(first, site, 3, true).await?;
+        wait(last, site, 3, true).await?;
         assert!(first.service.keep.clock(site).load(Ordering::Relaxed) > 0);
         assert_eq!(world.server.log().await.len(), 3);
         world.captures(site, 3).await

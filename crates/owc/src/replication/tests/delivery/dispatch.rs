@@ -510,6 +510,25 @@ async fn recovered_second_dispatcher_gets_the_very_next_checkpoint() -> Result<(
     Ok(())
 }
 
+#[tokio::test]
+async fn a_refused_handback_continues_to_dispatchers_missing_the_crawl() -> Result<()> {
+    let [first, second, third, old] = four_peers_in_dispatch_order().await;
+    old.service.keep.refresh(offers(&[old.id()]));
+    let (mut state, _) = old.service.route_dispatch(crawl()).await?;
+    let board = offers(&[first.id(), second.id(), third.id(), old.id()]);
+    for peer in [&first, &second, &third, &old] {
+        peer.service.keep.refresh(board.clone());
+    }
+    let ranks = old.service.keep.dispatchers(SITE);
+    let (current, _) = first.service.route_dispatch(crawl()).await?;
+    state.checkpoint = progress();
+    old.service.hand_back_dispatch(&state, &ranks).await?;
+    for peer in [&first, &second, &third] {
+        assert_eq!(here(peer).await?.as_ref(), Some(&current));
+    }
+    Ok(())
+}
+
 async fn reject_overwrite(sender: &Peer, first: &Peer, live: Crawl) -> Result<()> {
     let read = sender.service.dispatch_status(SITE, NAME).await?.unwrap();
     assert_eq!(read, live);
