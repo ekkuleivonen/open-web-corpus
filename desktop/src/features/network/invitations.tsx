@@ -13,6 +13,8 @@ export function Invitations({ status, newFleet = false }: { status: NetworkStatu
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [expiresAt, setExpiresAt] = useState<number | null>(null);
+  const [hasActive, setHasActive] = useState(false);
+  const [clearError, setClearError] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
   const activeRef = useRef(false);
   const clearingRef = useRef(false);
@@ -21,18 +23,29 @@ export function Invitations({ status, newFleet = false }: { status: NetworkStatu
     if (next.active && next.remainingMs > 0) {
       const current = Date.now();
       activeRef.current = true;
+      setHasActive(true);
       setNow(current);
       setExpiresAt(current + next.remainingMs);
+      setClearError(null);
+    } else if (next.active) {
+      activeRef.current = true;
+      setHasActive(true);
+      setExpiresAt(null);
+      setClearError(next.clearError);
     } else {
       activeRef.current = false;
+      setHasActive(false);
       setExpiresAt(null);
+      setClearError(null);
     }
   }
 
   const onClipboardEvent = useEffectEvent((next: ClipboardStatus) => {
     const wasActive = activeRef.current;
     syncClipboard(next);
-    if (wasActive && !next.active && !clearingRef.current) {
+    if (next.clearError) {
+      setMessage("");
+    } else if (wasActive && !next.active && !clearingRef.current) {
       setMessage("Clipboard cleared.");
     }
   });
@@ -108,6 +121,10 @@ export function Invitations({ status, newFleet = false }: { status: NetworkStatu
       syncClipboard(next);
     } catch (reason) {
       setError(String(reason));
+      void control
+        .privateInvitationStatus()
+        .then(syncClipboard)
+        .catch(() => {});
     } finally {
       setBusy(false);
     }
@@ -119,20 +136,22 @@ export function Invitations({ status, newFleet = false }: { status: NetworkStatu
     try {
       const outcome = await control.clearPrivateInvitation();
       activeRef.current = false;
+      setHasActive(false);
       setExpiresAt(null);
+      setClearError(null);
       setMessage(
         outcome === "alreadyChanged"
           ? "Clipboard already changed; left untouched."
           : "Clipboard cleared.",
       );
     } catch (reason) {
-      setError(String(reason));
+      setClearError(String(reason));
     } finally {
       clearingRef.current = false;
       setBusy(false);
     }
   }
-  const feedback = error ? (
+  const feedback = error && error !== clearError ? (
     <p role="alert" className="text-destructive-foreground">
       {error}
     </p>
@@ -210,7 +229,7 @@ export function Invitations({ status, newFleet = false }: { status: NetworkStatu
                 <Copy />
                 Copy private invitation
               </Button>
-              {remainingSeconds > 0 && (
+              {remainingSeconds > 0 ? (
                 <div className="flex items-center justify-between gap-2 rounded-lg border bg-muted/30 px-3 py-2 text-xs">
                   <p role="status">
                     Fleet invitation copied. Clears in {remainingSeconds} s unless you copy something else.
@@ -219,6 +238,24 @@ export function Invitations({ status, newFleet = false }: { status: NetworkStatu
                     Clear now
                   </Button>
                 </div>
+              ) : clearError ? (
+                <div className="flex items-center justify-between gap-2 rounded-lg border border-destructive/35 bg-destructive/8 px-3 py-2 text-xs">
+                  <p role="alert" className="text-destructive-foreground">
+                    {clearError}
+                  </p>
+                  <Button size="sm" variant="outline" disabled={busy} onClick={() => void clearPrivate()}>
+                    Clear now
+                  </Button>
+                </div>
+              ) : (
+                hasActive && (
+                  <div className="flex items-center justify-between gap-2 rounded-lg border bg-muted/30 px-3 py-2 text-xs">
+                    <p role="status">Clearing clipboard…</p>
+                    <Button size="sm" variant="outline" disabled={busy} onClick={() => void clearPrivate()}>
+                      Clear now
+                    </Button>
+                  </div>
+                )
               )}
               <div className="flex flex-wrap gap-2 pt-1">
                 <Button variant="outline" disabled={busy} onClick={() => void act("invite")}>

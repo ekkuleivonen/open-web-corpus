@@ -80,7 +80,7 @@ const clickButton = (label) =>
 
 test("Add another computer warns with glossary terms, copies via Rust with countdown, survives close, and clears on Clear now", async (t) => {
   const { root, clipboardCalls } = setupDom(t);
-  let active = { active: false, remainingMs: 0, ttlMs: 90_000 };
+  let active = { active: false, remainingMs: 0, ttlMs: 90_000, clearError: null };
   let copyCalls = 0;
   let clearCalls = 0;
   let statusCalls = 0;
@@ -100,12 +100,12 @@ test("Add another computer warns with glossary terms, copies via Rust with count
       control: {
         copyPrivateInvitation: async () => {
           copyCalls += 1;
-          active = { active: true, remainingMs: 90_000, ttlMs: 90_000 };
+          active = { active: true, remainingMs: 90_000, ttlMs: 90_000, clearError: null };
           return active;
         },
         clearPrivateInvitation: async () => {
           clearCalls += 1;
-          active = { active: false, remainingMs: 0, ttlMs: 90_000 };
+          active = { active: false, remainingMs: 0, ttlMs: 90_000, clearError: null };
           return "cleared";
         },
         privateInvitationStatus: async () => {
@@ -139,7 +139,7 @@ test("Add another computer warns with glossary terms, copies via Rust with count
   assert.equal(document.querySelector('[data-dialog="open"]'), null);
   assert.equal(clearCalls, 0);
 
-  active = { active: true, remainingMs: 42_000, ttlMs: 90_000 };
+  active = { active: true, remainingMs: 42_000, ttlMs: 90_000, clearError: null };
   await clickButton("Add another computer");
   assert.ok(statusCalls >= 2);
   assert.match(document.querySelector('[data-dialog="open"]').textContent, /42 s.*Clear now|41 s.*Clear now/);
@@ -152,7 +152,7 @@ test("Add another computer warns with glossary terms, copies via Rust with count
   await clickButton("Copy private invitation");
   assert.match(document.querySelector('[data-dialog="open"]').textContent, /Clear now/);
   await act(async () => {
-    onClipboardEvent({ active: false, remainingMs: 0, ttlMs: 90_000 });
+    onClipboardEvent({ active: false, remainingMs: 0, ttlMs: 90_000, clearError: null });
   });
   assert.doesNotMatch(document.querySelector('[data-dialog="open"]').textContent, /Clear now/);
   assert.match(document.querySelector('[data-dialog="open"]').textContent, /Clipboard cleared\./);
@@ -170,7 +170,7 @@ test("clipboard backend failure reports an error without falling back to navigat
           throw new Error("Could not copy to the system clipboard. Save a private invitation file instead.");
         },
         clearPrivateInvitation: async () => "idle",
-        privateInvitationStatus: async () => ({ active: false, remainingMs: 0, ttlMs: 90_000 }),
+        privateInvitationStatus: async () => ({ active: false, remainingMs: 0, ttlMs: 90_000, clearError: null }),
         savePrivateFile: async () => false,
       },
     },
@@ -231,4 +231,66 @@ test("join review for a fleet invitation covers cleared clipboard and deleted fi
   assert.match(text, /clipboard/i);
   assert.match(text, /delete/i);
   assert.doesNotMatch(text, /Delete both copies of the private invitation/);
+});
+
+test("failed auto-clear reports error, does not claim Clipboard cleared, and keeps Clear now for retry", async (t) => {
+  const { root } = setupDom(t);
+  let active = { active: false, remainingMs: 0, ttlMs: 90_000, clearError: null };
+  let clearCalls = 0;
+  let onClipboardEvent = () => {};
+
+  const { Invitations } = loader({
+    "@/components/ui/dialog": dialogStubs(),
+    "@/features/network/first-remote-peer": { FirstRemotePeer: () => null },
+    "@tauri-apps/api/event": {
+      listen: async (_name, handler) => {
+        onClipboardEvent = (payload) => handler({ payload });
+        return () => {};
+      },
+    },
+    "@/lib/control": {
+      control: {
+        copyPrivateInvitation: async () => {
+          active = { active: true, remainingMs: 90_000, ttlMs: 90_000, clearError: null };
+          return active;
+        },
+        clearPrivateInvitation: async () => {
+          clearCalls += 1;
+          active = { active: false, remainingMs: 0, ttlMs: 90_000, clearError: null };
+          return "cleared";
+        },
+        privateInvitationStatus: async () => active,
+        savePrivateFile: async () => false,
+      },
+    },
+  })("@/features/network/invitations");
+
+  await act(async () => root.render(createElement(Invitations, { status: localStatus })));
+  await clickButton("Add another computer");
+  await clickButton("Copy private invitation");
+
+  const clearError = "Could not clear the system clipboard. Clear it manually.";
+  active = { active: true, remainingMs: 0, ttlMs: 90_000, clearError };
+  await act(async () => {
+    onClipboardEvent(active);
+  });
+
+  const dialog = document.querySelector('[data-dialog="open"]');
+  assert.doesNotMatch(dialog.textContent, /Clipboard cleared\./);
+  assert.doesNotMatch(dialog.textContent, /Fleet invitation copied\./);
+  const alert = dialog.querySelector('[role="alert"]');
+  assert.ok(alert);
+  assert.match(alert.textContent, /Could not clear the system clipboard/);
+  assert.match(dialog.textContent, /Clear now/);
+
+  await clickButton("Close dialog");
+  await clickButton("Add another computer");
+  const reopened = document.querySelector('[data-dialog="open"]');
+  assert.ok(reopened.querySelector('[role="alert"]'));
+  assert.match(reopened.textContent, /Clear now/);
+
+  await clickButton("Clear now");
+  assert.equal(clearCalls, 1);
+  assert.doesNotMatch(document.querySelector('[data-dialog="open"]').textContent, /Clear now/);
+  assert.match(document.querySelector('[data-dialog="open"]').textContent, /Clipboard cleared\./);
 });
