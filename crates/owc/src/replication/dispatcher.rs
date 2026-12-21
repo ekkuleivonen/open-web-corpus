@@ -806,6 +806,7 @@ impl Replication {
             tx.write_all(&report).await?;
             tx.write_all(&outcome).await?;
         }
+        drop(permit);
         tx.finish()?;
         timeout(HANDSHAKE, tx.stopped()).await??;
         Ok(())
