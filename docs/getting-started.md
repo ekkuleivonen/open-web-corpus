@@ -40,7 +40,13 @@ Choose a site you have permission to crawl. The crawler does not check `robots.t
 owc --data "$owc_data" crawl 'https://example.com/*' --limit 3
 ```
 
-The command prints requests and a final summary. The summary counts confirmed captures, not backups. Check the coverage below each SQL answer to see how many archived captures are ready. The limit is a target. A crawl can run out of matching links sooner. During a network split two dispatchers can go over the limit. [Check the saved crawl](running-a-peer.md#find-a-saved-crawl) to see by how much and which holders answered. Quote patterns so the shell does not expand `*`. To use your own site, replace the pattern with its public HTTP or HTTPS address. Localhost and private network addresses are refused.
+The [pattern](glossary.md#crawling) `https://example.com/*` follows links on `example.com`. Keep the quotes so your shell leaves `*` alone. If the pattern is wrong, `owc crawl` explains why and suggests fixes before it contacts the peer.
+
+If you’re using the desktop app instead, open [Crawls → New crawl](running-a-peer.md#start-a-crawl). Enter `https://example.com/` in **Start at**, choose **All of example.com**, set **Capture limit** to `3` and choose **Request crawl**. The crawl list opens when the dispatcher saves the crawl. You don’t have to wait for it to finish.
+
+The command prints requests and a final summary. The summary counts confirmed captures, not backups. Check the coverage below each SQL answer to see how many archived captures are ready. The limit is a target. A crawl can run out of matching links sooner. During a network split two dispatchers can go over the limit. [Check the saved crawl](running-a-peer.md#find-a-saved-crawl) to see by how much and which holders answered.
+
+Use a public HTTP or HTTPS address. A peer can accept a crawl for localhost or a private network address, but the fetcher refuses to visit it and records a `refused` capture.
 
 OWC lets you query text, not browser screenshots. OWC also [archives complete responses](running-a-peer.md#read-a-saved-response-offline), including binary files. OWC does not execute page JavaScript or get past bot challenges. A request can therefore succeed without producing the page you expected. Inspect captures rather than treating a small result as evidence that a site has little content.
 
