@@ -494,42 +494,18 @@ impl Keep {
         let site = segment_key(&capture.segment()?.site, segment);
         let own = peer.endpoint.id();
         ensure!(self.archivers(&site).contains(&own));
-        let mut receipts = self.receipts(&site);
-        let (file, end) = match self.enqueue(capture, site.clone(), count, permit).await? {
-            Receipt::Saved(position) => position,
-            Receipt::WrongSegment(actual) => return Ok(Receipt::WrongSegment(actual)),
-        };
-        let writer = peer.archive_writer()?;
-        let ranks = self.archivers(&site);
-        let rest = after(&ranks, own).context("archive ranking changed")?;
-        for &next in rest {
-            let wait = async {
-                loop {
-                    ensure!(self.archivers(&site) == ranks, "archive ranking changed");
-                    let rotated = {
-                        let saved = receipts.borrow_and_update();
-                        if rest
-                            .iter()
-                            .filter_map(|id| saved.get(id))
-                            .any(|f| f.id == file && f.end >= end)
-                        {
-                            return Ok::<_, anyhow::Error>(());
-                        }
-                        saved.values().any(|f| f.id != file)
-                    };
-                    if rotated && writer.with_store(|s| s.confirmed_through(file, end, rest))? {
-                        return Ok(());
-                    }
-                    receipts.changed().await?;
-                }
-            };
-            if let Ok(result) = timeout(HANDSHAKE * 2, wait).await {
-                return result.map(Receipt::Saved);
+        let receipts = self.receipts(&site);
+        match self.enqueue(capture, site, count, permit).await? {
+            Receipt::Saved((file, end)) => {
+                let copies = receipts
+                    .borrow()
+                    .values()
+                    .filter(|f| f.id == file && f.end >= end)
+                    .count();
+                Ok(Receipt::Saved(1 + copies as u8))
             }
-            self.announcements.announce(&site, true, Some(next));
+            Receipt::WrongSegment(actual) => Ok(Receipt::WrongSegment(actual)),
         }
-        ensure!(rest.is_empty(), "archive receipt missing");
-        Ok(Receipt::Saved(()))
     }
 
     async fn groups(&self, peer: &Replication) {

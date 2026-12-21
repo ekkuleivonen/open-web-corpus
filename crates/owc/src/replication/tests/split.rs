@@ -513,9 +513,9 @@ async fn live_delivery_uses_each_segment_chain_and_falls_back_to_its_second_arch
         for p in 0..4 {
             let capture = delivery::prepare_capture(&stores[i], &address(SITE, p), 1);
             let first = keep.archivers(&segment_key(SITE, p))[0];
-            assert_eq!(fetcher.deliver_capture(&capture).await?, (first, 4));
+            assert_eq!(fetcher.deliver_capture(&capture).await?, (first, 4, 1));
             if p == 1 {
-                assert_eq!(fetcher.deliver_capture(&capture).await?, (first, 4));
+                assert_eq!(fetcher.deliver_capture(&capture).await?, (first, 4, 1));
             }
             check_chains(&peers, &stores, SITE, p, 1, None).await?;
         }
@@ -523,7 +523,7 @@ async fn live_delivery_uses_each_segment_chain_and_falls_back_to_its_second_arch
         peers[rank(&peers, ranks[0])].router.shutdown().await?;
         lookup.remove_endpoint_info(ranks[0]);
         let capture = delivery::prepare_capture(&stores[i], &address(SITE, 3), 2);
-        assert_eq!(fetcher.deliver_capture(&capture).await?, (ranks[1], 4));
+        assert_eq!(fetcher.deliver_capture(&capture).await?, (ranks[1], 4, 1));
         check_chains(&peers, &stores, SITE, 3, 2, Some(ranks[0])).await
     };
     let run = futures::future::join_all(peers.iter().map(|p| p.service.run()));
@@ -546,7 +546,7 @@ async fn stale_local_and_remote_deliveries_redirect_before_writing() -> Result<(
             let capture = delivery::prepare_capture(&stores[i], &address(SITE, 3), 1);
             assert_eq!(
                 fetcher.deliver_capture(&capture).await?,
-                (fetcher.keep.archivers(&segment_key(SITE, 3))[0], 4)
+                (fetcher.keep.archivers(&segment_key(SITE, 3))[0], 4, 1)
             );
             assert_eq!(fetcher.delivery_count(SITE).await?, 4);
         }
@@ -645,7 +645,10 @@ async fn sealed_higher_segment_redirects_without_a_local_root_record() -> Result
     let work = async {
         for p in [1, 3] {
             let capture = delivery::prepare_capture(&stores[0], &address(&site, p), 1);
-            assert_eq!(fetcher.deliver_capture(&capture).await?, (peers[3].id(), 2));
+            assert_eq!(
+                fetcher.deliver_capture(&capture).await?,
+                (peers[3].id(), 2, 1)
+            );
         }
         stores[3].with_store(|s| s.seal_site(&source))?;
         peers[3].service.archive_sealed(Some(&source));
@@ -655,7 +658,7 @@ async fn sealed_higher_segment_redirects_without_a_local_root_record() -> Result
         assert_eq!(fetcher.delivery_count(&site).await?, 2);
         let capture = delivery::prepare_capture(&stores[0], &address(&site, 3), 2);
         let ranks = fetcher.keep.archivers(&target);
-        assert_eq!(fetcher.deliver_capture(&capture).await?, (ranks[0], 4));
+        assert_eq!(fetcher.deliver_capture(&capture).await?, (ranks[0], 4, 1));
         assert_eq!(fetcher.delivery_count(&site).await?, 4);
         assert!(stores[3].with_store(|s| correct(s, &source, 1, 4, 1)));
         for id in ranks {
@@ -708,7 +711,7 @@ async fn dispatcher_accepts_a_saved_receipt_when_a_split_advances_before_validat
         .unwrap();
     let work = async {
         let capture = delivery::prepare_capture(&stores[rank(&peers, root_first)], &url, 1);
-        let (holder, saved_count) = fetcher.deliver_capture(&capture).await?;
+        let (holder, saved_count, _) = fetcher.deliver_capture(&capture).await?;
         assert_eq!(saved_count, 2);
         assert!(segment_one.contains(&holder));
         fetcher.raise_segment_count(&site, 4).await?;

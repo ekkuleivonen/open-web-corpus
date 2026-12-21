@@ -387,7 +387,10 @@ async fn only_indexes_build_tables_and_keep_query_inputs_after_forwarding() -> R
         .await?;
     d.peer.service.route_dispatch(unfinished_crawl()).await?;
     let capture = prepare_capture(&d.store, TERMS, 11);
-    assert_eq!(d.peer.service.deliver_capture(&capture).await?, (a.id(), 1));
+    assert_eq!(
+        d.peer.service.deliver_capture(&capture).await?,
+        (a.id(), 1, 1)
+    );
     let file = a.store.with_store(|s| s.open_chunk(SITE)).unwrap();
     ends::wait_for(&i.store, |s| s.open_chunk(SITE) == Some(file)).await?;
     ready(&i.peer.service, 1).await?;
@@ -453,7 +456,10 @@ async fn the_next_archive_and_index_take_over_and_a_returning_index_catches_up()
             .store(true, Ordering::Relaxed);
     }
     let capture = prepare_capture(&d.store, TERMS, 1);
-    assert_eq!(d.peer.service.deliver_capture(&capture).await?, (b.id(), 1));
+    assert_eq!(
+        d.peer.service.deliver_capture(&capture).await?,
+        (b.id(), 1, 1)
+    );
     for node in [&i, k] {
         ready(&node.peer.service, 1).await?;
     }
@@ -479,7 +485,7 @@ async fn the_next_archive_and_index_take_over_and_a_returning_index_catches_up()
     drop((task, _rows, store));
     d.query(SITE, j.id(), 1).await?;
     let next = prepare_capture(&d.store, TERMS, 2);
-    assert_eq!(d.peer.service.deliver_capture(&next).await?, (b.id(), 1));
+    assert_eq!(d.peer.service.deliver_capture(&next).await?, (b.id(), 1, 1));
     b.seal()?;
     j.indexed(2).await?;
     let returning = Peer::open(
@@ -535,7 +541,10 @@ async fn a_retried_capture_on_overlapping_holders_is_indexed_once() -> Result<()
     let b = Node::new(b, &board)?;
     let capture = prepare_capture(&b.store, TERMS, 1);
     for _ in 0..2 {
-        assert_eq!(b.peer.service.deliver_capture(&capture).await?, (a.id(), 1));
+        assert_eq!(
+            b.peer.service.deliver_capture(&capture).await?,
+            (a.id(), 1, 1)
+        );
     }
     a.seal()?;
     for node in [&a, &b] {
@@ -613,7 +622,7 @@ async fn missing_overlap(rank: usize) -> Result<()> {
     let writer = &nodes[usize::from(rank == 0)];
     assert_eq!(
         d.peer.service.deliver_capture(&capture).await?,
-        (writer.id(), 1)
+        (writer.id(), 1, 1)
     );
     ready(&second.peer.service, 1).await?;
     writer.seal()?;
