@@ -400,10 +400,11 @@ impl Replication {
         result.awaiting_indexing = behind as u64;
         result.ready_captures = result.captures - result.awaiting_indexing;
         result.archive_copies = copies as u64;
+        let warning = if copies == 1 { ", not durable yet" } else { "" };
         result.text = format!(
             "crawl {key}: {source}{}, {minimum}{} {unit}, {excess}, {behind} awaiting indexing in these files; \
              {dispatch_copies}; \
-             captures on {copies} of {asked} archivers; {coverage}; files read: {}",
+             captures on {copies} of {asked} archivers{warning}; {coverage}; files read: {}",
             result.state,
             captures.len(),
             files.join("; ")
