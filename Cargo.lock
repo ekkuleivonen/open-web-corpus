@@ -4684,7 +4684,6 @@ checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
 name = "owc"
 version = "0.1.19"
 dependencies = [
- "agent-client-protocol",
  "anstream",
  "anstyle",
  "anyhow",
@@ -4709,6 +4708,7 @@ dependencies = [
  "maxminddb",
  "minicbor",
  "owc-address",
+ "owc-ai",
  "owc-browser",
  "owc-control",
  "owc-crawl",
@@ -4747,6 +4747,22 @@ name = "owc-address"
 version = "0.1.19"
 dependencies = [
  "psl",
+]
+
+[[package]]
+name = "owc-ai"
+version = "0.1.19"
+dependencies = [
+ "agent-client-protocol",
+ "flate2",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tar",
+ "tempfile",
+ "tokio",
+ "zip",
 ]
 
 [[package]]
