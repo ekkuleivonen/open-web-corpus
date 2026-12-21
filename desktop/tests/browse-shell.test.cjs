@@ -9,7 +9,20 @@ const loader = require("./loader.cjs");
 function loadBrowseModules(imports = {}) {
   const map = { ...imports };
   const load = loader(map);
-  for (const name of ["history", "fetch-now", "omnibox", "results-list", "uncaptured-view", "page-view", "browse-screen"]) {
+  for (const name of [
+    "history",
+    "fetch-now",
+    "sql",
+    "html-reader",
+    "timeline",
+    "content-view",
+    "capture-menu",
+    "omnibox",
+    "results-list",
+    "uncaptured-view",
+    "page-view",
+    "browse-screen",
+  ]) {
     const mod = load(`@/features/browse/${name}`);
     map[`./${name}`] = mod;
     map[`@/features/browse/${name}`] = mod;
@@ -23,9 +36,13 @@ async function mountBrowse(t, control) {
   global.document = window.document;
   global.IS_REACT_ACT_ENVIRONMENT = true;
   const { createRoot } = require("react-dom/client");
+  const { notifyManager, QueryClient, QueryClientProvider } = require("@tanstack/react-query");
+  notifyManager.setScheduler(queueMicrotask);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const root = createRoot(document.querySelector("main"));
   t.after(async () => {
     await act(async () => root.unmount());
+    client.clear();
     window.close();
     delete global.window;
     delete global.document;
@@ -35,8 +52,18 @@ async function mountBrowse(t, control) {
   const scope = { generation: 3, networkId: "atlas" };
   let pathname = "/browse";
   let menuListener = () => {};
+  const controlWithSql = {
+    sql: async () => ({
+      columns: [],
+      rows: [],
+      coverage: "1/1 indexers answered",
+      indexingUncertain: false,
+      elapsedMs: 1,
+    }),
+    ...control,
+  };
   const modules = loadBrowseModules({
-    "@/lib/control": { control },
+    "@/lib/control": { control: controlWithSql },
     "@/lib/native": {
       useMenuEvents: (listener) => {
         menuListener = listener;
@@ -51,7 +78,7 @@ async function mountBrowse(t, control) {
   const render = (nextPath = pathname) => {
     pathname = nextPath;
     return act(async () => {
-      root.render(createElement(BrowseScreen, { scope }));
+      root.render(createElement(QueryClientProvider, { client }, createElement(BrowseScreen, { scope })));
     });
   };
   await render("/browse");
