@@ -1,5 +1,4 @@
-import { ChevronDown, Unplug } from "lucide-react";
-import { Button } from "@/components/ui/button";
+import { ChevronsUpDown, Unplug } from "lucide-react";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -10,7 +9,7 @@ import {
 import { control } from "@/lib/control";
 import { useChoices, useChangeConnection } from "./queries";
 
-export function NetworkSwitcher({ compact = false }: { compact?: boolean } = {}) {
+export function NetworkSwitcher() {
   const choices = useChoices().data;
   const change = useChangeConnection();
   const selected = choices?.selected;
@@ -19,28 +18,17 @@ export function NetworkSwitcher({ compact = false }: { compact?: boolean } = {})
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        {compact ? (
-          <Button
-            variant="ghost"
-            size="sm"
-            className="h-7 max-w-44 gap-1 px-2 text-xs font-medium text-sidebar-foreground hover:bg-sidebar-row-hover"
-            disabled={change.isPending}
-            title={selected.data ? `${label} · ${selected.data}` : label}
-          >
-            <span className="truncate">{label}</span>
-            <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
-          </Button>
-        ) : (
-          <Button variant="ghost" className="h-auto w-full justify-between px-2.5 py-1.5" disabled={change.isPending}>
-            <span className="min-w-0 text-left">
-              <span className="block truncate">{label}</span>
-              {selected.data && <span className="block truncate text-xs text-muted-foreground">{selected.data}</span>}
-            </span>
-            <ChevronDown className="text-muted-foreground" />
-          </Button>
-        )}
+        <button
+          type="button"
+          className="flex h-5 max-w-44 cursor-default items-center gap-1 rounded px-1.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-foreground/5 hover:text-foreground disabled:opacity-50"
+          disabled={change.isPending}
+          title={selected.data ? `${label} · ${selected.data}` : label}
+        >
+          <span className="truncate">{label}</span>
+          <ChevronsUpDown className="size-3 shrink-0 opacity-70" />
+        </button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align={compact ? "end" : "start"} className="max-w-sm min-w-52">
+      <DropdownMenuContent side="top" align="end" className="max-w-sm min-w-52">
         {choices.saved.map(({ target }) => (
           <DropdownMenuItem
             key={JSON.stringify(target)}
