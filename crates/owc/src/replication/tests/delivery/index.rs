@@ -751,3 +751,32 @@ async fn an_index_offer_waits_for_the_receivers_board_to_catch_up() -> Result<()
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn archive_handover_preserves_an_earlier_index_confirmation() -> Result<()> {
+    let network = Network::new(None).unwrap();
+    let (peers, board) = ranked_peers(&network, &MemoryLookup::new(), SITE).await?;
+    let i = &peers[3];
+    let (store, _rows) = writer(&i.service, None)?;
+    let page = prepare_capture(&store, TERMS, 1);
+    store.with_store(|s| s.archive_group(&[page]))?;
+    store.with_store(|s| s.seal())?;
+    ready(&i.service, 1).await?;
+    for peer in &peers {
+        peer.service.keep.refresh(board.clone());
+    }
+    let _next = peers[4].attach()?;
+    peers[4].service.follow(SITE, i.id(), false).await?;
+    for peer in &peers[..3] {
+        let _archive = peer.attach()?;
+        peer.service.follow(SITE, i.id(), false).await?;
+    }
+    ends::wait_for(&store, |s| s.transient(SITE)).await?;
+    i.service
+        .keep
+        .cleanup_index(&i.service, SITE.into())
+        .await?;
+    assert!(store.with_store(|s| s.sealed_chunks(SITE))?.is_empty());
+    assert_eq!(store.with_store(|s| s.known_inputs(SITE))?.len(), 1);
+    Ok(())
+}
