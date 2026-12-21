@@ -56,45 +56,33 @@ async fn deliver(refuse: Option<usize>) -> Result<()> {
     let capture = prepare_capture(&source, TERMS, 1);
     let mut onward = b.service.keep.receipts(SITE);
     let work = async {
-        let delivery = sender.service.deliver_capture(&capture);
-        tokio::pin!(delivery);
-        let waiting = async {
-            while peers[next].service.keep.received.load(Ordering::Relaxed) == 0 {
-                tokio::task::yield_now().await;
-            }
-        };
-        tokio::select! { biased; result=&mut delivery=>panic!("early confirmation: {result:?}"), _=waiting=>() }
+        let saved = timeout(
+            protocol::HANDSHAKE,
+            sender.service.deliver_capture(&capture),
+        )
+        .await??;
+        assert_eq!(saved, (ranks[first], 1));
         let file = stores[first].with_store(|s| s.open_chunk(SITE)).unwrap();
         assert_eq!(stores[next].with_store(|s| s.open_chunk(SITE)), None);
+        let mut receipts = peers[first].service.keep.receipts(SITE);
+        assert!(receipts.borrow().is_empty());
         drop(gate);
-        assert_eq!(delivery.await?, (ranks[first], 1));
+        drop(
+            receipts
+                .wait_for(|r| r.get(&ranks[next]) == Some(&file))
+                .await?,
+        );
         assert_eq!(stores[next].with_store(|s| s.open_chunk(SITE)), Some(file));
         if let Some(last) = last {
             assert_eq!(stores[2].with_store(|s| s.open_chunk(SITE)), None);
             drop(last);
             drop(onward.wait_for(|r| r.get(&c.id()) == Some(&file)).await?);
-            assert!(!a.service.keep.receipts(SITE).borrow().contains_key(&c.id()));
-            let gate = block(b).await?;
-            let before = b.service.keep.received.load(Ordering::Relaxed);
-            let second = prepare_capture(&source, TERMS, 2);
-            let delivery = sender.service.deliver_capture(&second);
-            tokio::pin!(delivery);
-            tokio::select! {
-                biased;
-                result=&mut delivery=>panic!("old receipt accepted: {result:?}"),
-                _=async {while b.service.keep.received.load(Ordering::Relaxed)==before {tokio::task::yield_now().await;}}=>()
-            }
-            let later = stores[0].with_store(|s| s.open_chunk(SITE)).unwrap();
-            assert_eq!(later.id, file.id);
-            assert!(later.end > file.end);
-            drop(gate);
-            assert_eq!(delivery.await?, (a.id(), 1));
-            drop(onward.wait_for(|r| r.get(&c.id()) == Some(&later)).await?);
+            assert!(!receipts.borrow().contains_key(&c.id()));
         }
         for (i, store) in stores.iter().enumerate() {
             assert_eq!(
                 store.with_store(|s| s.verify())?,
-                u64::from(Some(i) != refuse) + u64::from(refuse.is_none())
+                u64::from(Some(i) != refuse)
             );
         }
         Ok(())
@@ -103,7 +91,7 @@ async fn deliver(refuse: Option<usize>) -> Result<()> {
 }
 
 #[tokio::test]
-async fn saved_waits_for_the_second_archive_but_not_the_third() -> Result<()> {
+async fn saved_precedes_the_second_archive_receipt() -> Result<()> {
     deliver(None).await
 }
 #[tokio::test]
@@ -194,7 +182,7 @@ async fn an_unranked_holder_another_version_or_a_different_signer_cannot_confirm
 }
 
 #[tokio::test]
-async fn a_group_that_seals_during_commit_still_needs_a_receipt() -> Result<()> {
+async fn a_group_that_seals_during_commit_is_copied_after_saved() -> Result<()> {
     let [a, b, _] = chain().await?;
     let board = offers(&[a.id(), b.id()]);
     for peer in [&a, &b] {
@@ -220,8 +208,54 @@ async fn a_group_that_seals_during_commit_still_needs_a_receipt() -> Result<()> 
         )?;
         assert_eq!((first, second), ((a.id(), 1), (a.id(), 1)));
         assert_eq!(source.with_store(|s| s.sealed_chunks(SITE))?.len(), 2);
+        ends::wait_for(&target, |s| s.sealed_chunks(SITE).unwrap().len() == 2).await?;
         assert_eq!(target.with_store(|s| s.verify())?, 2);
         Ok(())
     };
     tokio::select! {_=a.service.run()=>unreachable!(),_=b.service.run()=>unreachable!(),result=timeout(Duration::from_secs(10),work)=>result?}
+}
+
+#[tokio::test]
+async fn a_crawl_finishes_on_one_holder_when_the_second_archiver_never_confirms() -> Result<()> {
+    let [a, b, _] = chain().await?;
+    let mut board = offers(&[a.id(), b.id()]);
+    board[1].cpu_millicores = 0;
+    for peer in [&a, &b] {
+        peer.service.keep.refresh(board.clone());
+    }
+    let site = "big.test";
+    assert_eq!(a.service.keep.archivers(site), [a.id(), b.id()]);
+    let server = TestServer::start().await;
+    a.service
+        .enable_crawling(Arc::new(server.fetcher()), Default::default());
+    let (_store, _rows) = writer(&a.service, None)?;
+    let copy = b.attach()?;
+    let _blocked = b.service.live_bytes.acquire_many(LIVE_BYTES as u32).await?;
+    let request = CrawlRequest {
+        name: Some("books".into()),
+        pattern: Pattern::parse(&server.pattern("big.test/*"))?,
+        from: None,
+        limit: 20,
+    };
+    let work = async {
+        let (tx, _rx) = tokio::sync::mpsc::channel(32);
+        let report = a.service.register(&request, tx).await?;
+        assert_eq!(report.captured, 20);
+        assert_eq!(server.log().await.len(), 20);
+        assert!(b.service.keep.received.load(Ordering::Relaxed) > 0);
+        assert_eq!(copy.with_store(|s| s.verify())?, 0);
+        assert!(a.service.keep.receipts(site).borrow().is_empty());
+        let status = a.service.crawl_status("big.test/books").await?;
+        assert_eq!((status.captures, status.archive_copies), (20, 1));
+        assert!(
+            status.text.contains("captures on 1 of 2 archivers"),
+            "{}",
+            status.text
+        );
+        Ok(())
+    };
+    tokio::select! {
+        _ = a.service.run() => unreachable!(),
+        result = timeout(protocol::HANDSHAKE, work) => result?,
+    }
 }
