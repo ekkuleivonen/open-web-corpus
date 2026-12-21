@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use owc_control::{
-    Client, ClientError, CrawlArgs, MAX_LOG_ENTRIES, QueryStatus, StartedCrawl, Value,
+    Client, ClientError, CrawlArgs, CrawlStatus, MAX_LOG_ENTRIES, QueryStatus, StartedCrawl, Value,
 };
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
@@ -24,10 +24,11 @@ pub fn instructions() -> String {
     format!(
         "You are connected to Open Web Corpus (OWC) through its MCP tools (`sql`, `status`, and when enabled `crawl`).\n\
         Rules:\n\
-        - Limit SQL queries by `site` (for example `WHERE site = 'wikipedia.org'`) whenever the question is about specific sites so the peer asks only the ranked indexers for those sites.\n\
-        - Always report the coverage returned by `sql` (how many peers answered out of expected, ready vs archived captures, and any awaiting indexing). Never present incomplete coverage or an uncollected site as 'no matches'.\n\
+        - Limit SQL queries by `site` (for example `WHERE site = 'wikipedia.org'`) whenever the question is about specific sites so the query stays fast and narrow.\n\
+        - Report completeness from `sql` coverage (how many peers answered out of expected, ready vs archived captures, missing sites, and any awaiting indexing). Never present incomplete coverage or an uncollected site as 'no matches'.\n\
+        - Never mention internal holder peer IDs or who holds data; users care about the data, its freshness and completeness.\n\
         - Use `pages` for the latest unflagged capture of each URL and `captures` for full history including failed or flagged fetches.\n\
-        - `crawl` starts collection in the background and returns once the crawl is saved on its dispatchers; use `status` to inspect ongoing crawls and recent errors.\n\n\
+        - `crawl` starts collection in the background and returns once saved; use `status` to inspect ongoing crawls and recent errors.\n\n\
         {SCHEMA_MD}"
     )
 }
@@ -63,30 +64,73 @@ fn value_to_json(value: Value) -> serde_json::Value {
     }
 }
 
+fn coverage_summary(status: &QueryStatus) -> String {
+    match status {
+        QueryStatus::Local => "No collection data read.".to_owned(),
+        QueryStatus::Holders {
+            answered,
+            missing,
+            captures,
+            expected,
+            ..
+        } => {
+            let mut text = format!("{answered} of {expected} peers answered. ");
+            if !missing.is_empty() {
+                text.push_str(&format!("Missing sites: {}. ", missing.join(", ")));
+            }
+            if captures.archived == 0 {
+                text.push_str("No archived captures covered.");
+            } else {
+                text.push_str(&captures.to_string());
+            }
+            text
+        }
+    }
+}
+
 fn coverage_to_json(status: &QueryStatus) -> serde_json::Value {
     match status {
         QueryStatus::Local => json!({
             "kind": "local",
-            "summary": status.to_string(),
+            "summary": coverage_summary(status),
         }),
         QueryStatus::Holders {
             answered,
             missing,
             captures,
-            holders,
             expected,
+            ..
         } => json!({
             "kind": "holders",
-            "summary": status.to_string(),
+            "summary": coverage_summary(status),
             "answered": answered,
             "expected": expected,
             "missing_sites": missing,
             "ready_captures": captures.ready,
             "archived_captures": captures.archived,
             "awaiting_indexing": captures.archived.saturating_sub(captures.ready),
-            "holders": holders,
         }),
     }
+}
+
+fn crawl_status_to_json(status: &CrawlStatus) -> serde_json::Value {
+    json!({
+        "site": status.site,
+        "name": status.name,
+        "key": format!("{}/{}", status.site, status.name),
+        "pattern": status.pattern,
+        "from": status.from,
+        "limit": status.limit,
+        "began": status.began,
+        "ended": status.ended,
+        "updated": status.updated,
+        "state": status.state,
+        "partial": status.partial,
+        "captures": status.captures,
+        "over_limit": status.over_limit,
+        "ready_captures": status.ready_captures,
+        "awaiting_indexing": status.awaiting_indexing,
+    })
 }
 
 fn is_error_event(fields: &Map<String, serde_json::Value>) -> bool {
@@ -298,7 +342,7 @@ impl OwcMcp {
                 Err(error) => return tool_error(error),
             };
             match client.crawl_status(key).await {
-                Ok(status) => crawl_rows.push(json!(status)),
+                Ok(status) => crawl_rows.push(crawl_status_to_json(&status)),
                 Err(error) => return tool_error(client_error(error, self.data_flag.as_deref())),
             }
         } else {
@@ -316,9 +360,18 @@ impl OwcMcp {
                     Ok(c) => c.crawl_status(key.clone()).await.ok(),
                     Err(_) => None,
                 };
-                let mut row = json!(entry);
-                row["key"] = json!(key);
-                row["status"] = json!(detail);
+                let row = match detail {
+                    Some(status) => crawl_status_to_json(&status),
+                    None => json!({
+                        "site": entry.site,
+                        "name": entry.name,
+                        "key": key,
+                        "pattern": entry.pattern,
+                        "from": entry.from,
+                        "limit": entry.limit,
+                        "began": entry.began,
+                    }),
+                };
                 crawl_rows.push(row);
             }
         }

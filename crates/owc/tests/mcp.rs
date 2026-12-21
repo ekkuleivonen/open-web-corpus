@@ -187,6 +187,14 @@ async fn mcp_crawl_status_and_sql_end_to_end() {
     assert_eq!(sql_json["coverage"]["answered"], 1);
     assert_eq!(sql_json["coverage"]["expected"], 1);
     assert_eq!(sql_json["coverage"]["awaiting_indexing"], 0);
+    assert!(sql_json["coverage"].get("holders").is_none(), "{sql_json}");
+    assert!(
+        !sql_json["coverage"]["summary"]
+            .as_str()
+            .unwrap()
+            .contains("Holder for"),
+        "{sql_json}"
+    );
 
     let capped = client
         .call_tool(
