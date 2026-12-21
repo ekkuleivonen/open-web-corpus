@@ -174,8 +174,9 @@ impl Replication {
         let own = self.endpoint.id();
         let ranks = self.keep.dispatchers(&site);
         ensure!(ranks.contains(&own));
-        let handback = !ranks.contains(&peer);
-        if !ranks.contains(&state.author) {
+        let displaced = !ranks.contains(&state.author);
+        let handback = displaced || !ranks.contains(&peer);
+        if displaced && !tokio::fs::try_exists(store::path(&self.dir, &site, name)).await? {
             for &id in ranks.iter().take_while(|&&id| id != own) {
                 if let Ok(Reply::DispatchHead(author, ..)) =
                     self.dispatch_head(id, &site, name).await
@@ -207,10 +208,10 @@ impl Replication {
         let name = &state.crawl.name;
         let lock = self.dispatch_lock(&site, name).await;
         if let Some(old) = self.local_dispatch(&site, name).await? {
-            if old == state && !handback {
+            if old == state {
                 return Ok(Reply::Saved);
             }
-            if handback || !ranks.contains(&state.author) || !state.supersedes(&old, ranks) {
+            if (handback && state.author != old.author) || !state.supersedes(&old, ranks) {
                 return Ok(Reply::Stale);
             }
         }
@@ -289,14 +290,16 @@ impl Replication {
         let saved = self.commit_dispatch(state, ranks).await?;
         let site = saved.crawl.site()?;
         let file = store::path(&self.dir, &site, &saved.crawl.name);
+        let mut answered = false;
         for &id in ranks.iter().take_while(|&&id| id != self.endpoint.id()) {
             match self.pass_dispatch(&site, &file, id).await {
                 Ok(Reply::Saved) => return Ok(saved),
-                Ok(Reply::Stale) => anyhow::bail!("dispatcher has a different checkpoint"),
+                Ok(Reply::Stale) => answered = true,
                 _ => (),
             }
         }
-        anyhow::bail!("no higher dispatcher accepted the handback")
+        ensure!(answered, "no higher dispatcher answered the handback");
+        Ok(saved)
     }
 
     pub(super) async fn route_dispatch(&self, crawl: SavedCrawl) -> Result<(Crawl, Option<usize>)> {
@@ -445,10 +448,13 @@ impl Replication {
             let mut confirmed = true;
             for &id in &ranks {
                 confirmed &= match self.fetch_dispatch(id, site, name).await {
-                    Ok(Some(copy)) => copy == state || copy.supersedes(&state, &ranks),
-                    Ok(None) => {
-                        matches!(self.pass_dispatch(site, &path, id).await, Ok(Reply::Saved))
+                    Ok(Some(copy)) if copy == state || copy.supersedes(&state, &ranks) => true,
+                    Ok(Some(copy))
+                        if copy.author != state.author || !state.supersedes(&copy, &ranks) =>
+                    {
+                        false
                     }
+                    Ok(_) => matches!(self.pass_dispatch(site, &path, id).await, Ok(Reply::Saved)),
                     Err(_) => false,
                 };
             }

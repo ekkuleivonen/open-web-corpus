@@ -365,11 +365,11 @@ async fn a_displaced_replica_passes_on_the_checkpoint_when_the_author_cannot_ans
 async fn displaced_dispatcher_keeps_its_copy_until_all_current_holders_have_it() -> Result<()> {
     let (_, _, [a, b, c]) = ranked().await?;
     let used = a.service.used();
-    let saved = a
-        .service
-        .save_dispatch(&a.service.new_dispatch(crawl()))
-        .await?;
+    let (mut state, _) = a.service.route_dispatch(crawl()).await?;
     a.service.repair_dispatch(SITE, NAME).await?;
+    assert_eq!(here(&b).await?.as_ref(), Some(&state));
+    state.checkpoint = progress();
+    let saved = a.service.save_dispatch(&state).await?;
     for p in [&a, &b, &c] {
         p.service.keep.refresh(offers(&[b.id(), c.id()]));
     }
@@ -379,6 +379,7 @@ async fn displaced_dispatcher_keeps_its_copy_until_all_current_holders_have_it()
         .store(true, Ordering::Relaxed);
     assert!(a.service.repair_dispatch(SITE, NAME).await.is_err());
     assert_eq!(here(&a).await?, Some(saved.clone()));
+    assert_eq!(here(&b).await?, Some(saved.clone()));
     c.service
         .requests
         .other_version
@@ -423,14 +424,28 @@ async fn a_full_first_dispatcher_gives_way_and_accepts_a_missing_copy_from_anoth
     assert_eq!(here(&a).await?, Some(saved.clone()));
     let mut later = saved.clone();
     later.checkpoint = progress();
-    b.service
-        .commit_dispatch(&later, &b.service.keep.dispatchers(SITE))
-        .await?;
+    let ranks = b.service.keep.dispatchers(SITE);
+    let other = c.service.commit_dispatch(&later, &ranks).await?;
+    let copy = sender.dir.path().join("copy.json");
+    fs::write(&copy, serde_json::to_vec(&other)?)?;
     assert!(matches!(
-        sender.service.pass_dispatch(SITE, &file, a.id()).await?,
+        sender.service.pass_dispatch(SITE, &copy, a.id()).await?,
         Reply::Stale
     ));
-    assert_eq!(here(&a).await?, Some(saved));
+    assert_eq!(here(&a).await?.as_ref(), Some(&saved));
+    let advanced = b.service.commit_dispatch(&later, &ranks).await?;
+    for _ in 0..2 {
+        assert!(matches!(
+            sender.service.pass_dispatch(SITE, &file, a.id()).await?,
+            Reply::Saved
+        ));
+    }
+    fs::write(&copy, serde_json::to_vec(&saved)?)?;
+    assert!(matches!(
+        sender.service.pass_dispatch(SITE, &copy, a.id()).await?,
+        Reply::Stale
+    ));
+    assert_eq!(here(&a).await?, Some(advanced));
     Ok(())
 }
 
@@ -547,7 +562,7 @@ async fn reject_overwrite(sender: &Peer, first: &Peer, live: Crawl) -> Result<()
 }
 
 #[tokio::test]
-async fn a_displaced_dispatcher_can_hand_back_only_once() -> Result<()> {
+async fn a_displaced_dispatcher_cannot_replace_the_new_dispatchers_checkpoint() -> Result<()> {
     let (net, lookup, [a, b, c]) = ranked().await?;
     let old = Peer::new(&net, &lookup).await;
     let mut board = offers(&[a.id(), b.id(), c.id(), old.id()]);
@@ -566,7 +581,6 @@ async fn a_displaced_dispatcher_can_hand_back_only_once() -> Result<()> {
     let ranks = old.service.keep.dispatchers(SITE);
     let mut handed = old.service.hand_back_dispatch(&live, &ranks).await?;
     assert_eq!(here(&a).await?, Some(handed.clone()));
-    reject_overwrite(&old, &a, handed.clone()).await?;
     handed.checkpoint.clock += 1;
     let advanced = a.service.save_dispatch(&handed).await?;
     reject_overwrite(&old, &a, advanced.clone()).await?;
