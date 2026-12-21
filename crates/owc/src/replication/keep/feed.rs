@@ -89,6 +89,7 @@ impl Feed {
 }
 
 impl Keep {
+    #[cfg(test)]
     pub(in crate::replication) fn connected_feed(&self, id: EndpointId) -> bool {
         self.links
             .lock()
@@ -173,12 +174,20 @@ struct Turn {
 type Turns = tokio::sync::Mutex<Turn>;
 
 async fn exchange(turns: &Turns, frame: Frame, bytes: Vec<u8>) -> Result<Reply> {
+    let wait = if matches!(frame, Frame::Site(..)) {
+        TRANSFER
+    } else {
+        HANDSHAKE * 2
+    };
     let mut turn = turns.lock().await;
     turn.send
         .send((frame, bytes))
         .await
         .map_err(|_| anyhow::anyhow!("feed closed"))?;
-    turn.replies.recv().await.context("feed closed")
+    timeout(wait, turn.replies.recv())
+        .await
+        .inspect_err(|_| turn.replies.close())?
+        .context("feed closed")
 }
 
 impl Replication {
@@ -313,6 +322,7 @@ impl Replication {
             result = read => result,
             result = self.send_sites(id, &feed, &turns) => result,
             _ = conn.closed() => Ok(()),
+            _ = reply.closed() => Ok(()),
         }
     }
 

@@ -392,17 +392,8 @@ impl Keep {
             None => rest,
         };
         let Some(&id) = rest.first() else { return };
-        if only.is_some_and(|other| other != id) {
+        if only.is_some_and(|other| !rest.contains(&other)) {
             return;
-        }
-        if only.is_none()
-            && failed.is_none()
-            && let Some(&fallback) = rest.get(1)
-            && !self.connected_feed(id)
-            && self.connected_feed(fallback)
-            && self.receipts(site).borrow().contains_key(&fallback)
-        {
-            self.queue_site(fallback, site, live).await;
         }
         if !self.queue_site(id, site, live).await
             && self.offer_sealed(peer, id, site).await.is_err()
@@ -610,26 +601,36 @@ impl Keep {
         stream::iter(sites)
             .for_each_concurrent(8, |segment| async move {
                 let site = segment.site;
-                let holders = self.archivers(&site);
-                if holders.is_empty() {
-                    return;
-                }
                 let Ok(writer) = peer.archive_writer() else {
                     return;
                 };
                 let name = site.clone();
-                let Ok((open, local, has_files)) = blocking(move || {
-                    writer.with_store(|s| {
-                        (s.open_chunk(&name), !s.following(&name), s.has_site(&name))
+                let view = self.view.subscribe();
+                let own = peer.endpoint.id();
+                let Ok(Ok(Some((holders, open, local)))) = blocking(move || {
+                    let board = view.borrow();
+                    let ranks = holders(&board, &name);
+                    writer.with_store(|s| -> io::Result<_> {
+                        if ranks.is_empty() || !s.has_site(&name) {
+                            return Ok(None);
+                        }
+                        if !ranks.contains(&own)
+                            && !s.transient(&name)
+                            && let Some(file) = s.open_chunk(&name)
+                        {
+                            if s.following(&name) {
+                                s.seal_followed(&name, file)?;
+                            } else {
+                                s.seal_site(&name)?;
+                            }
+                        }
+                        Ok(Some((ranks, s.open_chunk(&name), !s.following(&name))))
                     })
                 })
                 .await
                 else {
                     return;
                 };
-                if !has_files {
-                    return;
-                }
                 self.announcements.split.push(&site, false, None);
                 let index = self.index_reconcile(peer, &site, only, open.is_some());
                 let archive = async {
