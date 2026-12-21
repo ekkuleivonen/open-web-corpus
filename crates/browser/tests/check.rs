@@ -132,10 +132,10 @@ async fn a_damaged_browser_is_replaced_only_by_a_good_download() {
 }
 
 #[tokio::test]
-async fn only_browser_versions_no_peer_uses_are_removed() {
+async fn only_older_browser_versions_no_peer_uses_are_removed() {
     let home = tempfile::tempdir().unwrap();
     let browsers = fake_install(home.path());
-    for folder in ["1.0.0.1", "1.0.0.2", "photos"] {
+    for folder in ["1.0.0.1", "1.0.0.2", "999.0.0.1", "photos"] {
         std::fs::create_dir_all(home.path().join(folder)).unwrap();
     }
     let using = std::fs::File::create(home.path().join(".using-1.0.0.2")).unwrap();
@@ -143,10 +143,29 @@ async fn only_browser_versions_no_peer_uses_are_removed() {
     let _held = browsers.hold().await.unwrap();
     assert_eq!(browsers.remove_unused().await.unwrap(), vec!["1.0.0.1"]);
     assert!(home.path().join("1.0.0.2").exists());
+    assert!(home.path().join("999.0.0.1").exists());
     assert!(home.path().join("photos").exists());
     assert!(browsers.installed());
-    drop(using);
+    using.unlock().unwrap();
     assert_eq!(browsers.remove_unused().await.unwrap(), vec!["1.0.0.2"]);
+}
+
+#[tokio::test]
+async fn a_peer_holds_its_browser_in_a_home_it_cannot_write() {
+    let home = tempfile::tempdir().unwrap();
+    let browsers = fake_install(home.path());
+    browsers.install().await.unwrap();
+    let mode = |mode| {
+        std::fs::set_permissions(
+            home.path(),
+            std::os::unix::fs::PermissionsExt::from_mode(mode),
+        )
+        .unwrap()
+    };
+    mode(0o555);
+    let held = browsers.hold().await;
+    mode(0o755);
+    held.unwrap();
 }
 
 #[tokio::test]

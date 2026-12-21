@@ -187,12 +187,22 @@ impl Browsers {
     async fn put(&self, again: bool) -> Result<PathBuf> {
         let (name, sum) = pin().archive()?;
         let folder = self.folder();
+        self.create_home().await?;
+        let _held = self.hold().await?;
         if !again && self.installed() {
             return Ok(folder);
         }
-        self.create_home().await?;
         let _lock = flock(&self.home.join(LOCK), Lock::Exclusive).await?;
-        if !again && self.installed() {
+        let browsers = self.clone();
+        let done = tokio::task::spawn_blocking(move || {
+            if again {
+                browsers.intact()
+            } else {
+                browsers.installed()
+            }
+        })
+        .await?;
+        if done {
             return Ok(folder);
         }
         let staging = tempfile::Builder::new()
@@ -211,12 +221,17 @@ impl Browsers {
             anyhow::Ok(())
         })
         .await??;
-        if folder.exists() {
-            tokio::fs::remove_dir_all(&folder).await?;
+        let previous = staging.path().join("previous");
+        let replaced = folder.exists();
+        if replaced {
+            tokio::fs::rename(&folder, &previous)
+                .await
+                .with_context(|| format!("cannot move {} aside", folder.display()))?;
         }
-        if let Err(error) = tokio::fs::rename(&unpacked, &folder).await
-            && !self.installed()
-        {
+        if let Err(error) = tokio::fs::rename(&unpacked, &folder).await {
+            if replaced {
+                tokio::fs::rename(&previous, &folder).await?;
+            }
             return Err(error)
                 .with_context(|| format!("cannot move the browser into {}", folder.display()));
         }
@@ -229,37 +244,40 @@ impl Browsers {
             .with_context(|| format!("cannot create {}", self.home.display()))
     }
 
+    fn using(&self) -> PathBuf {
+        self.home.join(format!("{USING}{}", pin().version))
+    }
+
     pub async fn hold(&self) -> Result<File> {
-        self.create_home().await?;
-        flock(
-            &self.home.join(format!("{USING}{}", pin().version)),
-            Lock::Shared,
-        )
-        .await
+        flock(&self.using(), Lock::Shared).await
     }
 
     pub async fn remove_unused(&self) -> Result<Vec<String>> {
-        let Ok(entries) = std::fs::read_dir(&self.home) else {
+        if !self.home.is_dir() {
             return Ok(Vec::new());
-        };
+        }
         let _lock = flock(&self.home.join(LOCK), Lock::Exclusive).await?;
+        let ours = version(pin().version).context("the pinned browser version is unreadable")?;
         let mut removed = Vec::new();
-        for entry in entries {
+        for entry in std::fs::read_dir(&self.home)? {
             let entry = entry?;
-            let Some(version) = entry.file_name().to_str().map(String::from) else {
+            let Some(name) = entry.file_name().to_str().map(String::from) else {
                 continue;
             };
-            if version == pin().version || !is_version(&version) || !entry.file_type()?.is_dir() {
+            if version(&name).is_none_or(|older| older >= ours) || !entry.path().is_dir() {
                 continue;
             }
-            let using = self.home.join(format!("{USING}{version}"));
+            let using = self.home.join(format!("{USING}{name}"));
             let Some(_unused) = try_flock(&using, Lock::Exclusive)? else {
                 continue;
             };
-            tokio::fs::remove_dir_all(entry.path())
-                .await
-                .with_context(|| format!("cannot remove {}", entry.path().display()))?;
-            removed.push(version);
+            match tokio::fs::remove_dir_all(entry.path()).await {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(error)
+                        .with_context(|| format!("cannot remove {}", entry.path().display()));
+                }
+                _ => removed.push(name),
+            }
         }
         Ok(removed)
     }
@@ -355,13 +373,20 @@ enum Lock {
     Exclusive,
 }
 
+fn open(path: &Path) -> Result<File> {
+    match File::open(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(path),
+        opened => opened,
+    }
+    .with_context(|| format!("cannot open {}", path.display()))
+}
+
 fn try_flock(path: &Path, kind: Lock) -> Result<Option<File>> {
-    let file = File::options()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(path)
-        .with_context(|| format!("cannot open {}", path.display()))?;
+    let file = open(path)?;
     let operation = match kind {
         Lock::Shared => rustix::fs::FlockOperation::NonBlockingLockShared,
         Lock::Exclusive => rustix::fs::FlockOperation::NonBlockingLockExclusive,
@@ -382,12 +407,16 @@ async fn flock(path: &Path, kind: Lock) -> Result<File> {
     }
 }
 
-fn is_version(name: &str) -> bool {
-    let parts: Vec<&str> = name.split('.').collect();
-    parts.len() == 4
-        && parts
-            .iter()
-            .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+fn version(name: &str) -> Option<[u64; 4]> {
+    let parts = name
+        .split('.')
+        .map(|part| {
+            (!part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+                .then(|| part.parse().ok())
+                .flatten()
+        })
+        .collect::<Option<Vec<u64>>>()?;
+    parts.try_into().ok()
 }
 
 fn manifest(sum: &str, folder: &Path) -> Result<String> {
