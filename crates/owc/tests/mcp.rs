@@ -134,11 +134,26 @@ async fn mcp_crawl_status_and_sql_end_to_end() {
     assert!(names.contains(&"crawl"), "{names:?}");
     assert!(names.contains(&"status"), "{names:?}");
 
+    let bad_pattern = client
+        .call_tool(
+            CallToolRequestParams::new("crawl").with_arguments(args_map(json!({
+                "pattern": "*small.co.uk/*",
+                "limit": 5,
+            }))),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bad_pattern.is_error, Some(true), "{bad_pattern:?}");
+    assert!(
+        result_text(&bad_pattern).contains("*.small.co.uk/*"),
+        "{}",
+        result_text(&bad_pattern)
+    );
+
     let crawl_res = client
         .call_tool(
             CallToolRequestParams::new("crawl").with_arguments(args_map(json!({
                 "pattern": pattern_for(&server, "*.small.co.uk/*"),
-                "name": "smoke:2026",
                 "limit": 5,
             }))),
         )
@@ -147,45 +162,32 @@ async fn mcp_crawl_status_and_sql_end_to_end() {
     assert_eq!(crawl_res.is_error, Some(false), "{crawl_res:?}");
     let crawl_json: Value = serde_json::from_str(&result_text(&crawl_res)).unwrap();
     assert_eq!(crawl_json["state"], "accepted", "{crawl_json}");
-    assert_eq!(
-        crawl_json["crawl"], "small.co.uk/smoke:2026",
-        "{crawl_json}"
-    );
+    let crawl_key = crawl_json["crawl"].as_str().unwrap().to_owned();
+    assert!(crawl_key.starts_with("small.co.uk/"), "{crawl_json}");
 
-    wait::until("mcp crawl to finish and index", || async {
-        let res = client
-            .call_tool(
-                CallToolRequestParams::new("status")
-                    .with_arguments(args_map(json!({ "crawl": "small.co.uk/smoke:2026" }))),
-            )
-            .await
-            .unwrap();
-        if res.is_error == Some(true) {
-            return None;
+    wait::until("mcp crawl to finish and index", || {
+        let crawl_key = crawl_key.clone();
+        let client = &client;
+        async move {
+            let res = client
+                .call_tool(
+                    CallToolRequestParams::new("status")
+                        .with_arguments(args_map(json!({ "crawl": crawl_key }))),
+                )
+                .await
+                .unwrap();
+            if res.is_error == Some(true) {
+                return None;
+            }
+            let body: Value = serde_json::from_str(&result_text(&res)).unwrap();
+            let crawl = &body["crawls"][0];
+            let done = matches!(crawl["state"].as_str(), Some("finished" | "limit_reached"));
+            let ready = crawl["ready_captures"].as_u64().unwrap_or(0);
+            let awaiting = crawl["awaiting_indexing"].as_u64().unwrap_or(1);
+            (done && ready > 0 && awaiting == 0).then_some(())
         }
-        let body: Value = serde_json::from_str(&result_text(&res)).unwrap();
-        let crawl = &body["crawls"][0];
-        let done = matches!(crawl["state"].as_str(), Some("finished" | "limit_reached"));
-        let ready = crawl["ready_captures"].as_u64().unwrap_or(0);
-        let awaiting = crawl["awaiting_indexing"].as_u64().unwrap_or(1);
-        (done && ready > 0 && awaiting == 0).then_some(())
     })
     .await;
-
-    let repeat = client
-        .call_tool(
-            CallToolRequestParams::new("crawl").with_arguments(args_map(json!({
-                "pattern": pattern_for(&server, "*.small.co.uk/*"),
-                "name": "smoke:2026",
-                "limit": 5,
-            }))),
-        )
-        .await
-        .unwrap();
-    assert_eq!(repeat.is_error, Some(false), "{repeat:?}");
-    let repeat_json: Value = serde_json::from_str(&result_text(&repeat)).unwrap();
-    assert_eq!(repeat_json["state"], "existing", "{repeat_json}");
-    assert_eq!(repeat_json["existing"], true, "{repeat_json}");
 
     let overview = client
         .call_tool(CallToolRequestParams::new("status").with_arguments(Map::new()))
@@ -207,7 +209,7 @@ async fn mcp_crawl_status_and_sql_end_to_end() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|c| c["key"] == "small.co.uk/smoke:2026")
+        .find(|c| c["key"] == crawl_key)
         .unwrap();
     assert_eq!(smoke["durability"]["crawl_copies"], 1, "{smoke}");
     assert_eq!(smoke["durability"]["index_answered"], 1, "{smoke}");

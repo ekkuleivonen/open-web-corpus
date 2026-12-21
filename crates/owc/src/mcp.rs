@@ -319,8 +319,6 @@ struct CrawlParams {
         description = "Maximum number of pages to capture (required, 1 to 1,000,000). Use a modest limit when exploring."
     )]
     limit: u64,
-    #[schemars(description = "Optional name for this crawl.")]
-    name: Option<String>,
     #[schemars(
         description = "Optional starting page URL if different from the pattern's own start."
     )]
@@ -463,7 +461,7 @@ impl OwcMcp {
             return tool_error("crawl is disabled in read-only mode");
         }
         let args = CrawlArgs {
-            name: params.name,
+            name: None,
             pattern: params.pattern,
             from: params.from,
             limit: Some(params.limit),
