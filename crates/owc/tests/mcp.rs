@@ -370,6 +370,7 @@ async fn mcp_caps_oversized_first_row_discards_after_batch_and_sanitises_logs() 
                             fleet_id: "secret-fleet-id".into(),
                             fleet_ids: BTreeMap::new(),
                             removed: Vec::new(),
+                            browser: Default::default(),
                         }),
                     )
                     .await;
