@@ -181,13 +181,10 @@ impl Replication {
                 if let Ok(Reply::DispatchHead(author, ..)) =
                     self.dispatch_head(id, &site, name).await
                     && ranks.contains(&author)
+                    && let Ok(Some((higher, file))) = self.read_snapshot(id, &site, name).await
+                    && ranks.contains(&higher.author)
                 {
                     drop(staged);
-                    let (higher, file) = self
-                        .read_snapshot(id, &site, name)
-                        .await?
-                        .context("missing dispatcher copy")?;
-                    ensure!(ranks.contains(&higher.author));
                     self.install_dispatch(higher, file, &ranks, handback)
                         .await?;
                     return Ok(Reply::Stale);
@@ -290,15 +287,11 @@ impl Replication {
         let saved = self.commit_dispatch(state, ranks).await?;
         let site = saved.crawl.site()?;
         let file = store::path(&self.dir, &site, &saved.crawl.name);
-        let mut answered = false;
         for &id in ranks.iter().take_while(|&&id| id != self.endpoint.id()) {
-            match self.pass_dispatch(&site, &file, id).await {
-                Ok(Reply::Saved) => return Ok(saved),
-                Ok(Reply::Stale) => answered = true,
-                _ => (),
+            if matches!(self.pass_dispatch(&site, &file, id).await, Ok(Reply::Saved)) {
+                break;
             }
         }
-        ensure!(answered, "no higher dispatcher answered the handback");
         Ok(saved)
     }
 

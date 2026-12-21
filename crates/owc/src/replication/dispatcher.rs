@@ -417,7 +417,7 @@ impl Replication {
         }
         loop {
             tokio::time::sleep(Duration::from_millis(500)).await;
-            if let Some(state) = self.dispatch_status(&site, name).await?
+            if let (Some(state), ..) = self.dispatch_coverage(&site, name).await?
                 && let Some(note) = state.end
             {
                 return Ok(Report {
