@@ -39,7 +39,9 @@ function clamp(value: number, min: number, max: number) {
 function hemisphereAngles(total: number): number[] {
   if (total <= 0) return [];
   if (total === 1) return [0];
-  const span = Math.min(1.06, 0.36 + (total - 1) * 0.14);
+  if (total === 2) return [-0.62, 0.62];
+  if (total === 3) return [-0.84, 0, 0.84];
+  const span = Math.min(1.16, 0.78 + (total - 3) * 0.08);
   return Array.from({ length: total }, (_, index) => -span + (2 * span * index) / (total - 1));
 }
 
@@ -50,7 +52,7 @@ export function linksLayout(items: LinksLayoutInput[], width: number, height: nu
   const compact = safeWidth < 540 || safeHeight < 350;
   const short = safeHeight < 420;
   const countWidth = short ? 24 : 30;
-  const innerRing = short ? 0.86 : 0.74;
+  const innerRing = short ? 0.86 : 0.76;
   const spread = !arrive ? 1 : safeWidth < 660 ? 0.86 : 0.68;
   const peak = Math.max(1, ...items.map((item) => item.count));
 
@@ -72,7 +74,7 @@ export function linksLayout(items: LinksLayoutInput[], width: number, height: nu
 
   const centreRadius = compact ? 36 : 46;
   const horizontalReach = Math.max(96, centreX - 56);
-  const verticalReach = Math.max(64, safeHeight / 2 - 54);
+  const verticalReach = Math.max(72, safeHeight / 2 - 48);
 
   const points: LinksLayoutPoint[] = [
     {
@@ -89,7 +91,7 @@ export function linksLayout(items: LinksLayoutInput[], width: number, height: nu
       const sideIndex = isIncoming ? incomingOrder.get(index)! : outgoingOrder.get(index)!;
       const sideTotal = isIncoming ? incomingTotal : outgoingTotal;
       const localAngle = isIncoming ? incomingAngles[sideIndex] : outgoingAngles[sideIndex];
-      const distance = sideTotal < 4 ? 0.78 : sideIndex % 2 === 0 ? 1 : innerRing;
+      const distance = sideTotal < 4 ? 0.82 : sideIndex % 2 === 0 ? 1 : innerRing;
       const sign = isIncoming ? -1 : 1;
       const dx = sign * horizontalReach * distance * Math.cos(localAngle);
       const dy = verticalReach * distance * Math.sin(localAngle);

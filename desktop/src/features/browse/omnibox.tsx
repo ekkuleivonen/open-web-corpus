@@ -1,6 +1,9 @@
-import { ArrowLeft, ArrowRight, Globe, Loader2, Search, X } from "lucide-react";
-import type { RefObject } from "react";
+import { ArrowLeft, ArrowRight, Globe, Loader2, RotateCw, Search, X } from "lucide-react";
+import { type RefObject, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { Kbd } from "@/components/ui/kbd";
+import { isMac, shortcut } from "@/lib/native";
+import { detectUrlCandidate } from "./history";
 
 export type OmniboxProps = {
   value: string;
@@ -8,11 +11,12 @@ export type OmniboxProps = {
   onSubmit: (value: string) => void;
   onBack: () => void;
   onForward: () => void;
+  onRefresh: () => void;
   onCancel: () => void;
   canBack: boolean;
   canForward: boolean;
+  canRefresh: boolean;
   loading: boolean;
-  isUrl?: boolean;
   inputRef?: RefObject<HTMLInputElement | null>;
 };
 
@@ -22,22 +26,28 @@ export function Omnibox({
   onSubmit,
   onBack,
   onForward,
+  onRefresh,
   onCancel,
   canBack,
   canForward,
+  canRefresh,
   loading,
-  isUrl = false,
   inputRef,
 }: OmniboxProps) {
+  const [focused, setFocused] = useState(false);
+  const looksLikeUrl = detectUrlCandidate(value) !== null;
+  const backTitle = isMac ? "Back (⌘[)" : "Back (Alt+←)";
+  const forwardTitle = isMac ? "Forward (⌘])" : "Forward (Alt+→)";
+
   return (
-    <header data-tauri-drag-region className="flex h-13 shrink-0 items-center gap-2 border-b bg-background px-3">
-      <div className="flex items-center gap-1">
+    <header data-tauri-drag-region className="flex h-13 shrink-0 items-center gap-2 border-b bg-background px-4">
+      <div className="flex shrink-0 items-center gap-0.5">
         <Button
           type="button"
           variant="ghost"
           size="icon-sm"
           aria-label="Back"
-          title="Back"
+          title={backTitle}
           disabled={!canBack}
           onClick={onBack}
         >
@@ -48,16 +58,27 @@ export function Omnibox({
           variant="ghost"
           size="icon-sm"
           aria-label="Forward"
-          title="Forward"
+          title={forwardTitle}
           disabled={!canForward}
           onClick={onForward}
         >
           <ArrowRight />
         </Button>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          aria-label="Reload"
+          title="Reload"
+          disabled={!canRefresh || loading}
+          onClick={onRefresh}
+        >
+          <RotateCw />
+        </Button>
       </div>
       <form
         role="search"
-        className="flex min-w-0 flex-1 items-center gap-2 rounded-full border border-input bg-popover px-3 py-1 shadow-xs/5 transition-[border-color,box-shadow] focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/24 dark:bg-input/32"
+        className="flex h-8 min-w-0 flex-1 max-w-3xl items-center gap-2 rounded-[var(--control-radius)] border border-input bg-background px-2.5 transition-[border-color,box-shadow] focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/24"
         onSubmit={(event) => {
           event.preventDefault();
           onSubmit(value);
@@ -66,7 +87,7 @@ export function Omnibox({
         <span className="flex shrink-0 items-center text-muted-foreground" aria-hidden="true">
           {loading ? (
             <Loader2 className="size-3.5 animate-spin" />
-          ) : isUrl ? (
+          ) : looksLikeUrl ? (
             <Globe className="size-3.5" />
           ) : (
             <Search className="size-3.5" />
@@ -81,10 +102,12 @@ export function Omnibox({
           autoCapitalize="none"
           spellCheck={false}
           value={value}
+          onFocus={() => setFocused(true)}
+          onBlur={() => setFocused(false)}
           onChange={(event) => onChange(event.target.value)}
-          className="h-6 min-w-0 flex-1 bg-transparent text-[13px] text-foreground outline-none placeholder:text-muted-foreground"
+          className="h-full min-w-0 flex-1 bg-transparent py-0 text-[13px] leading-none text-foreground outline-none placeholder:text-muted-foreground"
         />
-        {loading && (
+        {loading ? (
           <Button
             type="button"
             variant="ghost"
@@ -92,11 +115,28 @@ export function Omnibox({
             aria-label="Cancel query"
             title="Cancel query"
             onClick={onCancel}
-            className="rounded-full"
           >
             <X />
           </Button>
-        )}
+        ) : value.length > 0 ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            aria-label="Clear"
+            title="Clear"
+            onClick={() => {
+              onChange("");
+              inputRef?.current?.focus();
+            }}
+          >
+            <X />
+          </Button>
+        ) : !focused ? (
+          <span className="shrink-0 text-muted-foreground" aria-hidden="true">
+            <Kbd>{shortcut("L")}</Kbd>
+          </span>
+        ) : null}
       </form>
     </header>
   );

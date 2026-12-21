@@ -13,8 +13,11 @@ function loadRowsModules(imports = {}) {
     ...imports,
   };
   const load = loader(map);
+  const resizable = load("@/components/layout/resizable");
   map["./column-widths"] = load("@/components/column-widths");
-  map["./layout/resizable"] = load("@/components/layout/resizable");
+  map["./resizable"] = resizable;
+  map["./layout/resizable"] = resizable;
+  map["@/components/layout/resizable"] = resizable;
   map["@/components/data-table"] = load("@/components/data-table");
   for (const name of [
     "history",
@@ -240,8 +243,8 @@ test("RowsView shows HTML dom table, embedded json switch, pagination and Open i
     },
   });
 
-  assert.equal(ui.button("dom (101 rows)").getAttribute("aria-selected"), "true");
-  assert.equal(ui.button("json (2 embedded)").getAttribute("aria-selected"), "false");
+  assert.equal(ui.button("dom 101").getAttribute("aria-selected"), "true");
+  assert.equal(ui.button("json 2 embedded").getAttribute("aria-selected"), "false");
   assert.match(ui.text(), /Rows 1–100 of 101/);
   assert.match(ui.text(), /Node text 0/);
   assert.equal(ui.button("Previous").disabled, true);
@@ -256,8 +259,8 @@ test("RowsView shows HTML dom table, embedded json switch, pagination and Open i
   await ui.click("Previous");
   assert.match(ui.text(), /Rows 1–100 of 101/);
 
-  await ui.click("json (2 embedded)");
-  assert.equal(ui.button("json (2 embedded)").getAttribute("aria-selected"), "true");
+  await ui.click("json 2 embedded");
+  assert.equal(ui.button("json 2 embedded").getAttribute("aria-selected"), "true");
   assert.match(ui.text(), /Rows 1–2 of 2/);
   assert.match(ui.text(), /\["price"\]/);
   assert.match(ui.text(), /42/);
@@ -316,7 +319,7 @@ test("RowsView renders standalone JSON and CSV tables with count headers and Ope
     },
   });
 
-  assert.match(ui.text(), /json \(2 rows\)/);
+  assert.match(ui.text(), /json 2 rows/);
   assert.match(ui.text(), /\["a"\]/);
   assert.equal(document.querySelector('[role="tablist"]'), null);
 
@@ -325,7 +328,7 @@ test("RowsView renders standalone JSON and CSV tables with count headers and Ope
     capture: makeCapture({ id: "cap-csv", format: "csv", mediaType: "text/csv" }),
   });
 
-  assert.match(ui.text(), /csv \(2 rows\)/);
+  assert.match(ui.text(), /csv 2 rows/);
   assert.match(ui.text(), /k,v/);
 
   await ui.click("Open in SQL");
@@ -420,7 +423,7 @@ test("RowsView surfaces uncertain coverage and discards partial rows on error wi
     },
   });
 
-  assert.match(ui.text(), /2 awaiting indexing/);
+  assert.match(ui.text(), /8 of 10 archived captures · 2 captures awaiting indexing/);
   assert.match(ui.text(), /Could not load dom rows.*holder stopped mid-stream/);
   assert.equal(document.querySelector('table[role="grid"]'), null);
 
@@ -428,5 +431,5 @@ test("RowsView surfaces uncertain coverage and discards partial rows on error wi
   await ui.click("Try again");
   assert.ok(document.querySelector('table[role="grid"]'));
   assert.match(ui.text(), /Recovered row/);
-  assert.match(ui.text(), /2 awaiting indexing/);
+  assert.match(ui.text(), /8 of 10 archived captures · 2 captures awaiting indexing/);
 });

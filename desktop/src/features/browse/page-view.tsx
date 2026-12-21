@@ -1,5 +1,5 @@
 import { AlertTriangle, Loader2 } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import { type KeyboardEvent, type ReactNode, useRef, useState } from "react";
 import { StateDot, type Tone } from "@/components/state-dot";
 import { Timestamp } from "@/components/timestamp";
 import { Button } from "@/components/ui/button";
@@ -7,13 +7,13 @@ import type { OmniboxHit, Scope } from "@/lib/control";
 import { count } from "@/lib/text";
 import { CaptureMenu } from "./capture-menu";
 import { ContentView } from "./content-view";
-import type { CoverageSummary } from "./history";
+import { type CoverageSummary, type PageTab, displayTitle, formatHttpStatus } from "./history";
 import { LinksView } from "./links-view";
 import { RowsView } from "./rows-view";
 import { type TimelineCapture, defaultCapture } from "./sql";
 import { TimelineRail, useTimeline } from "./timeline";
 
-export type PageTab = "content" | "links" | "rows";
+export type { PageTab };
 
 const PAGE_TABS: readonly { id: PageTab; label: string }[] = [
   { id: "content", label: "Content" },
@@ -21,48 +21,18 @@ const PAGE_TABS: readonly { id: PageTab; label: string }[] = [
   { id: "rows", label: "Rows" },
 ];
 
-const HTTP_REASONS: Record<number, string> = {
-  200: "OK",
-  201: "Created",
-  202: "Accepted",
-  204: "No Content",
-  206: "Partial Content",
-  301: "Moved Permanently",
-  302: "Found",
-  303: "See Other",
-  304: "Not Modified",
-  307: "Temporary Redirect",
-  308: "Permanent Redirect",
-  400: "Bad Request",
-  401: "Unauthorised",
-  403: "Forbidden",
-  404: "Not Found",
-  410: "Gone",
-  429: "Too Many Requests",
-  500: "Internal Server Error",
-  502: "Bad Gateway",
-  503: "Service Unavailable",
-  504: "Gateway Timeout",
-};
-
 function formatStatus(capture: TimelineCapture): { tone: Tone; label: string } {
   if (capture.httpStatus === null) {
-    return {
-      tone: "warning",
-      label: capture.flags.length > 0 ? `No response (${capture.flags.join(", ")})` : "No response",
-    };
+    return { tone: "warning", label: "No response" };
   }
-  const reason = HTTP_REASONS[capture.httpStatus];
-  const base = reason ? `${capture.httpStatus} ${reason}` : `HTTP ${capture.httpStatus}`;
+  const label = formatHttpStatus(capture.httpStatus);
   if (capture.change === "flagged") {
-    const suffix = capture.redirectUrl
-      ? "Redirect"
-      : capture.flags.length > 0
-        ? capture.flags.join(", ")
-        : null;
-    return { tone: "warning", label: suffix ? `${base} · ${suffix}` : base };
+    return { tone: "warning", label };
   }
-  return { tone: capture.httpStatus >= 200 && capture.httpStatus < 300 ? "success" : "info", label: base };
+  return {
+    tone: capture.httpStatus >= 200 && capture.httpStatus < 300 ? "success" : "info",
+    label,
+  };
 }
 
 export type PageTabProps = {
@@ -108,6 +78,7 @@ export function PageView({
     key: targetKey,
     captureId: null,
   });
+  const tabRefs = useRef<Partial<Record<PageTab, HTMLButtonElement | null>>>({});
 
   const timeline = useTimeline(scope, hit.site, hit.url, refreshTick);
   const preferredCapture = defaultCapture(timeline.captures);
@@ -129,7 +100,26 @@ export function PageView({
     onRefresh();
   }
 
+  function handleTabKeyDown(event: KeyboardEvent<HTMLButtonElement>, currentIndex: number) {
+    let nextIndex: number | null = null;
+    if (event.key === "ArrowRight") {
+      nextIndex = (currentIndex + 1) % PAGE_TABS.length;
+    } else if (event.key === "ArrowLeft") {
+      nextIndex = (currentIndex - 1 + PAGE_TABS.length) % PAGE_TABS.length;
+    } else if (event.key === "Home") {
+      nextIndex = 0;
+    } else if (event.key === "End") {
+      nextIndex = PAGE_TABS.length - 1;
+    }
+    if (nextIndex === null) return;
+    event.preventDefault();
+    const nextTab = PAGE_TABS[nextIndex].id;
+    onTabChange(nextTab);
+    tabRefs.current[nextTab]?.focus();
+  }
+
   const status = selectedCapture ? formatStatus(selectedCapture) : null;
+  const heading = displayTitle(hit.title, hit.url);
 
   return (
     <div className="flex min-h-0 flex-1 overflow-hidden">
@@ -163,39 +153,14 @@ export function PageView({
       )}
 
       <section className="flex min-w-0 flex-1 flex-col overflow-hidden">
-        <div className="flex shrink-0 flex-col gap-2.5 border-b px-5 pt-4 pb-3">
-          <div className="flex items-start justify-between gap-3">
-            <div className="min-w-0 space-y-1">
-              <h1 className="text-base leading-snug font-semibold text-foreground wrap-anywhere select-text">
-                {hit.title || hit.url}
-              </h1>
-              <p className="flex flex-wrap items-center gap-x-1.5 text-xs text-muted-foreground">
-                {selectedCapture && status ? (
-                  <>
-                    <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
-                      <StateDot tone={status.tone} />
-                      <span>{status.label}</span>
-                    </span>
-                    <span aria-hidden="true">·</span>
-                    <span className="uppercase">{selectedCapture.format}</span>
-                    <span aria-hidden="true">·</span>
-                    <Timestamp value={selectedCapture.observedAt} />
-                    <span aria-hidden="true">·</span>
-                    <span className="font-mono wrap-anywhere select-text">{hit.url}</span>
-                  </>
-                ) : (
-                  <>
-                    <span className="font-mono wrap-anywhere select-text">{hit.url}</span>
-                    <span aria-hidden="true">·</span>
-                    <span className="uppercase">{hit.format}</span>
-                    <span aria-hidden="true">·</span>
-                    <span>{count(hit.captures, "capture")}</span>
-                    <span aria-hidden="true">·</span>
-                    <Timestamp value={hit.observedAt} />
-                  </>
-                )}
-              </p>
-            </div>
+        <div className="flex shrink-0 flex-col border-b px-4 pt-3 pb-0">
+          <div className="flex items-center justify-between gap-3">
+            <h1
+              title={hit.title || hit.url}
+              className="min-w-0 truncate text-sm leading-snug font-semibold text-foreground select-text"
+            >
+              {heading}
+            </h1>
             <CaptureMenu
               scope={scope}
               site={hit.site}
@@ -205,27 +170,57 @@ export function PageView({
             />
           </div>
 
+          <p className="mt-1 flex flex-wrap items-center gap-x-1.5 text-[11px] text-muted-foreground">
+            {selectedCapture && status ? (
+              <>
+                <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
+                  <StateDot tone={status.tone} />
+                  <span>{status.label}</span>
+                </span>
+                <span aria-hidden="true">·</span>
+                <span className="uppercase">{selectedCapture.format}</span>
+                <span aria-hidden="true">·</span>
+                <Timestamp value={selectedCapture.observedAt} />
+              </>
+            ) : (
+              <>
+                <span className="uppercase">{hit.format}</span>
+                <span aria-hidden="true">·</span>
+                <span>{count(hit.captures, "capture")}</span>
+                <span aria-hidden="true">·</span>
+                <Timestamp value={hit.observedAt} />
+              </>
+            )}
+          </p>
+
           {coverage && coverage.uncertain && (
-            <p role="status" className="flex items-center gap-1.5 text-xs text-warning-foreground">
+            <p role="status" className="mt-1.5 flex items-center gap-1.5 text-[11px] text-warning-foreground">
               <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" />
               <span>{coverage.text}</span>
             </p>
           )}
 
-          <div role="tablist" aria-label="Page views" className="inline-flex w-fit items-center gap-1 rounded-[var(--control-radius)] bg-muted p-0.5">
-            {PAGE_TABS.map((item) => {
+          <div role="tablist" aria-label="Page views" className="mt-1.5 flex items-center gap-4">
+            {PAGE_TABS.map((item, index) => {
               const selected = tab === item.id;
               return (
                 <button
                   key={item.id}
+                  ref={(node) => {
+                    tabRefs.current[item.id] = node;
+                  }}
+                  id={`page-tab-${item.id}`}
                   type="button"
                   role="tab"
                   aria-selected={selected}
+                  aria-controls={`page-panel-${item.id}`}
+                  tabIndex={selected ? 0 : -1}
                   onClick={() => onTabChange(item.id)}
-                  className={`rounded-[calc(var(--control-radius)-1px)] px-3 py-1 text-xs font-medium transition-colors ${
+                  onKeyDown={(event) => handleTabKeyDown(event, index)}
+                  className={`relative -mb-px flex h-8 items-center border-b-2 px-0.5 text-xs transition-colors ${
                     selected
-                      ? "bg-panel text-foreground shadow-xs dark:bg-selected"
-                      : "text-muted-foreground hover:text-foreground"
+                      ? "border-foreground font-semibold text-foreground"
+                      : "border-transparent font-medium text-muted-foreground hover:border-border hover:text-foreground"
                   }`}
                 >
                   {item.label}
@@ -235,9 +230,14 @@ export function PageView({
           </div>
         </div>
 
-        <div role="tabpanel" className="flex min-h-0 flex-1 flex-col overflow-auto p-5">
+        <div
+          id={`page-panel-${tab}`}
+          role="tabpanel"
+          aria-labelledby={`page-tab-${tab}`}
+          className="flex min-h-0 flex-1 flex-col overflow-hidden"
+        >
           {timeline.error ? (
-            <div role="alert" className="space-y-2.5 text-xs">
+            <div role="alert" className="space-y-2.5 p-6 text-xs">
               <p className="font-medium text-destructive-foreground">Could not load capture history</p>
               <p className="font-mono text-muted-foreground wrap-anywhere select-text">{timeline.error}</p>
               <Button type="button" size="xs" variant="outline" onClick={timeline.retry}>
@@ -245,12 +245,12 @@ export function PageView({
               </Button>
             </div>
           ) : timeline.isLoading && !selectedCapture ? (
-            <div role="status" className="flex items-center gap-2 py-4 text-xs text-muted-foreground">
+            <div role="status" className="flex items-center gap-2 p-6 text-xs text-muted-foreground">
               <Loader2 className="size-4 animate-spin" aria-hidden="true" />
               <span>Loading capture…</span>
             </div>
           ) : !selectedCapture ? (
-            <p className="text-xs text-muted-foreground">
+            <p className="p-6 text-xs text-muted-foreground">
               {timeline.indexingUncertain
                 ? "No captures ready yet. Check indexing before ruling out this page."
                 : "No captures found for this URL."}

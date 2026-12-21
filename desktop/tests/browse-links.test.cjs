@@ -13,8 +13,11 @@ function loadLinksModules(imports = {}) {
     ...imports,
   };
   const load = loader(map);
+  const resizable = load("@/components/layout/resizable");
   map["./column-widths"] = load("@/components/column-widths");
-  map["./layout/resizable"] = load("@/components/layout/resizable");
+  map["./resizable"] = resizable;
+  map["./layout/resizable"] = resizable;
+  map["@/components/layout/resizable"] = resizable;
   map["@/components/data-table"] = load("@/components/data-table");
   for (const name of [
     "history",
@@ -385,7 +388,8 @@ test("LinksView renders incoming and outgoing orbs, marks uncaptured sites dashe
 
   assert.match(ui.text(), /2 incoming links across 1 site/);
   assert.match(ui.text(), /3 outgoing links across 2 sites/);
-  assert.match(ui.text(), /Click a site orb to inspect its links/);
+  assert.match(ui.text(), /Select a site to inspect its links\./);
+  assert.doesNotMatch(ui.text(), /indexers answered|peers answered/);
 
   const inOrb = ui.orb("in:watchdog.org");
   const capturedOrb = ui.orb("out:ec.europa.eu");
@@ -517,7 +521,7 @@ test("LinksView surfaces incoming errors, uncertain coverage and caps honestly w
 
   assert.match(ui.text(), /Could not load incoming links.*cross-site peer timed out/);
   assert.match(ui.text(), /Could not check which outgoing sites are captured: hosts table unreachable/);
-  assert.match(ui.text(), /5 awaiting indexing/);
+  assert.match(ui.text(), /95 of 100 archived captures · 5 captures awaiting indexing/);
   assert.match(ui.text(), /Outgoing links capped at 500/);
   assert.match(ui.text(), /Showing top 12 outgoing sites \(2 more not shown\)/);
   assert.equal(ui.orbs().length, 12);
@@ -542,9 +546,50 @@ test("LinksView distinguishes uncertain empty results from confirmed empty resul
     }),
   });
 
-  assert.match(ui.text(), /1\/3 indexers answered · 4 awaiting indexing/);
+  assert.match(ui.text(), /1\/3 indexers answered · 4 captures awaiting indexing/);
   assert.match(ui.text(), /No links indexed yet\. Check indexing before ruling out links for this page\./);
   assert.doesNotMatch(ui.text(), /No incoming or outgoing links indexed for this page\./);
+});
+
+test("LinksView deduplicates and normalises partial SQL coverage without concatenating peers", async (t) => {
+  const ui = await mountLinksView(t, {
+    sqlHandler: async (sql) => {
+      if (sql.includes("FROM pages p")) {
+        return {
+          columns: ["site", "url", "anchor_text"],
+          rows: [["watchdog.org", "https://watchdog.org/review", "Review"]],
+          coverage: "4 of 6 peers answered. Missing sites: news.test. Coverage: 1,089 of 1,100 archived captures. 11 awaiting indexing.",
+          indexingUncertain: true,
+          elapsedMs: 5,
+        };
+      }
+      if (sql.includes("FROM captures c")) {
+        return {
+          columns: ["target_site", "target_url", "anchor_text"],
+          rows: [["ec.europa.eu", "https://ec.europa.eu/privacy", "Privacy"]],
+          coverage: "1 of 1 peers answered. Coverage: 12 of 12 archived captures.",
+          indexingUncertain: false,
+          elapsedMs: 3,
+        };
+      }
+      if (sql.includes("FROM hosts")) {
+        return {
+          columns: ["site"],
+          rows: [["ec.europa.eu"]],
+          coverage: "6 of 6 peers answered. Coverage: 1,100 of 1,100 archived captures.",
+          indexingUncertain: false,
+          elapsedMs: 2,
+        };
+      }
+      throw new Error(`Unexpected SQL: ${sql}`);
+    },
+  });
+
+  assert.match(
+    ui.text(),
+    /4\/6 indexers answered · 1,089 of 1,100 archived captures · 11 captures awaiting indexing · Missing sites: news\.test/,
+  );
+  assert.doesNotMatch(ui.text(), /peers answered|1\/1 indexers answered|6\/6 indexers answered/);
 });
 
 test("PageView wires the Links tab to LinksView and navigates when a link URL is clicked", async (t) => {

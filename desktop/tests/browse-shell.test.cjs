@@ -9,8 +9,11 @@ const loader = require("./loader.cjs");
 function loadBrowseModules(imports = {}) {
   const map = { ...imports };
   const load = loader(map);
+  const resizable = load("@/components/layout/resizable");
   map["./column-widths"] = load("@/components/column-widths");
-  map["./layout/resizable"] = load("@/components/layout/resizable");
+  map["./resizable"] = resizable;
+  map["./layout/resizable"] = resizable;
+  map["@/components/layout/resizable"] = resizable;
   map["@/components/data-table"] = load("@/components/data-table");
   for (const name of [
     "history",
@@ -72,6 +75,8 @@ async function mountBrowse(t, control) {
   const modules = loadBrowseModules({
     "@/lib/control": { control: controlWithSql },
     "@/lib/native": {
+      isMac: false,
+      shortcut: (key) => `Ctrl+${key}`,
       useMenuEvents: (listener) => {
         menuListener = listener;
       },
@@ -133,33 +138,39 @@ test("history stack supports push, back, forward, replace and forward truncation
   assert.equal(history.canForward(state), false);
 
   state = history.pushHistory(state, "pricing");
-  assert.deepEqual(history.currentEntry(state), { input: "pricing" });
+  assert.deepEqual(history.currentEntry(state), { input: "pricing", tab: "content" });
   assert.equal(history.canBack(state), false);
   assert.equal(history.canForward(state), false);
 
   state = history.pushHistory(state, "https://acme.example/pricing");
-  assert.deepEqual(history.currentEntry(state), { input: "https://acme.example/pricing" });
+  assert.deepEqual(history.currentEntry(state), { input: "https://acme.example/pricing", tab: "content" });
   assert.equal(history.canBack(state), true);
   assert.equal(history.canForward(state), false);
 
+  state = history.setHistoryTab(state, "rows");
+  assert.deepEqual(history.currentEntry(state), { input: "https://acme.example/pricing", tab: "rows" });
+
   state = history.goBack(state);
-  assert.deepEqual(history.currentEntry(state), { input: "pricing" });
+  assert.deepEqual(history.currentEntry(state), { input: "pricing", tab: "content" });
   assert.equal(history.canBack(state), false);
   assert.equal(history.canForward(state), true);
 
   state = history.goForward(state);
-  assert.deepEqual(history.currentEntry(state), { input: "https://acme.example/pricing" });
+  assert.deepEqual(history.currentEntry(state), { input: "https://acme.example/pricing", tab: "rows" });
   assert.equal(history.canBack(state), true);
   assert.equal(history.canForward(state), false);
 
   state = history.goBack(state);
   state = history.pushHistory(state, "https://other.example/docs");
-  assert.deepEqual(state.entries, [{ input: "pricing" }, { input: "https://other.example/docs" }]);
+  assert.deepEqual(state.entries, [
+    { input: "pricing", tab: "content" },
+    { input: "https://other.example/docs", tab: "content" },
+  ]);
   assert.equal(state.index, 1);
   assert.equal(history.canForward(state), false);
 
   state = history.replaceHistory(state, "https://other.example/docs/");
-  assert.deepEqual(history.currentEntry(state), { input: "https://other.example/docs/" });
+  assert.deepEqual(history.currentEntry(state), { input: "https://other.example/docs/", tab: "content" });
   assert.equal(state.entries.length, 2);
 });
 
@@ -304,6 +315,8 @@ test("omnibox search renders SERP coverage, opens Page View, switches tabs and n
   await ui.click("Forward");
   assert.equal(ui.input().value, "https://acme.example/pricing");
   assert.match(ui.text(), /Acme Pricing/);
+  assert.equal(ui.button("Rows").getAttribute("aria-selected"), "true");
+  assert.equal(ui.button("Content").getAttribute("aria-selected"), "false");
   assert.deepEqual(
     queries.map((q) => q.input),
     ["pricing", "https://acme.example/pricing", "pricing", "https://acme.example/pricing"],
@@ -334,7 +347,9 @@ test("uncaptured URL view triggers 1-page ranked crawl on Fetch this page", asyn
   const ui = await mountBrowse(t, control);
   await ui.submit("acme.example/terms");
   assert.match(ui.text(), /https:\/\/acme\.example\/terms/);
-  assert.match(ui.text(), /No captures of this URL in the network yet\./);
+  assert.match(ui.text(), /No captures found for this URL/);
+  assert.match(ui.text(), /Index coverage: 1\/1 indexers answered/);
+  assert.equal(document.querySelector('aside[aria-label="Capture timeline"]'), null);
 
   await ui.click("Fetch this page");
   assert.deepEqual(crawls, [
@@ -407,8 +422,10 @@ test("failed query discards prior results and missing holder on URL offers Fetch
 
   await ui.submit("acme.example/terms");
   assert.match(ui.text(), /https:\/\/acme\.example\/terms/);
-  assert.match(ui.text(), /No captures of this URL in the network yet\./);
+  assert.match(ui.text(), /Could not check whether this URL is captured/);
+  assert.doesNotMatch(ui.text(), /No captures found for this URL/);
   assert.match(ui.text(), /no holder could be read for acme\.example\/terms/);
+  assert.ok(ui.button("Try again"));
 
   await ui.click("Fetch this page");
   assert.deepEqual(crawls, [
