@@ -6,7 +6,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use comfy_table::{CellAlignment, ContentArrangement, Table, presets};
 use owc::display::{
     Theme, count, display_id, format_bytes, format_bytes_opt, format_contribution_inline,
-    format_cpu, format_cpu_millicores, format_relative_age, short_id,
+    format_cpu, format_cpu_millicores, format_relative_age, short_id, terminal_prose_width,
+    wrap_prose,
 };
 use owc::format::start_command_hint;
 use owc::network::Membership;
@@ -60,7 +61,15 @@ pub fn board(
         })
         .to_string();
     }
-    render_board(&view, full, all, is_tty, now_secs(), theme)
+    render_board(
+        &view,
+        full,
+        all,
+        is_tty,
+        terminal_prose_width(is_tty),
+        now_secs(),
+        theme,
+    )
 }
 
 fn render_board(
@@ -68,6 +77,7 @@ fn render_board(
     full: bool,
     all: bool,
     is_tty: bool,
+    width: usize,
     now: u64,
     theme: &Theme,
 ) -> String {
@@ -187,11 +197,15 @@ fn render_board(
         sections.push(table_lines.join("\n"));
 
         if !show_all {
-            sections.push(theme.muted(format!(
-                "… showing {} of {} (use --all for every peer, --full for full IDs)",
-                shown.len(),
-                count(total_peers, "peer", "peers"),
-            )));
+            let notice = wrap_prose(
+                &format!(
+                    "… showing {} of {} (use --all for every peer, --full for full IDs)",
+                    shown.len(),
+                    count(total_peers, "peer", "peers"),
+                ),
+                width,
+            );
+            sections.push(theme.muted(notice));
         }
 
         let mut total_cpu = 0u64;
@@ -238,33 +252,53 @@ fn render_board(
             },
             format_bytes(total_stored),
         );
-        sections.push(summary);
+        sections.push(wrap_prose(&summary, width));
     }
 
-    let sync_line = if caught_up {
+    let (sync_plain, sync_styled) = if caught_up {
         let detail = view
             .last_board_match
             .map(|at| format!(" (matched {})", format_relative_age(at, now)))
             .unwrap_or_default();
-        theme.ok(format!("Caught up with a neighbour{detail}"))
+        let text = format!("Caught up with a neighbour{detail}");
+        let styled = theme.ok(&text);
+        (text, styled)
     } else if view.neighbours {
         let detail = view
             .last_board_match
             .map(|at| format!(" (last matched {})", format_relative_age(at, now)))
             .unwrap_or_else(|| " (not yet matched)".into());
-        theme.warn(format!("Catching up with neighbours{detail}"))
+        let text = format!("Catching up with neighbours{detail}");
+        let styled = theme.warn(&text);
+        (text, styled)
     } else {
-        theme.muted("No neighbours yet")
+        let text = "No neighbours yet".to_owned();
+        let styled = theme.muted(&text);
+        (text, styled)
     };
 
-    let mut legend = vec![sync_line];
+    let mut legend_plain = Vec::new();
+    let mut legend_styled = Vec::new();
     if has_this_peer {
-        legend.push(theme.muted("* this peer"));
+        legend_plain.push("* this peer");
+        legend_styled.push(theme.muted("* this peer"));
     }
     if has_other_own_fleet {
-        legend.push(theme.muted("+ your fleet"));
+        legend_plain.push("+ your fleet");
+        legend_styled.push(theme.muted("+ your fleet"));
     }
-    sections.push(legend.join(" · "));
+    let footer_line = if legend_plain.is_empty() {
+        sync_styled
+    } else {
+        let combined_len =
+            sync_plain.chars().count() + 3 + legend_plain.join(" · ").chars().count();
+        if combined_len <= width {
+            format!("{sync_styled} · {}", legend_styled.join(" · "))
+        } else {
+            format!("{sync_styled}\n{}", legend_styled.join(" · "))
+        }
+    };
+    sections.push(footer_line);
 
     sections.join("\n\n")
 }
@@ -879,12 +913,12 @@ mod tests {
         let plain = Theme::plain();
         let now = 1_800_000_000;
 
-        let one = render_board(&sample_board(1, 0), false, false, true, now, &plain);
+        let one = render_board(&sample_board(1, 0), false, false, true, 80, now, &plain);
         assert!(one.contains("* this peer"), "{one}");
         assert!(one.contains("No neighbours yet"), "{one}");
         assert!(one.contains("1 peer (1 fleet)"), "{one}");
 
-        let two = render_board(&sample_board(2, 1), false, false, true, now, &plain);
+        let two = render_board(&sample_board(2, 1), false, false, true, 80, now, &plain);
         assert!(two.contains("* this peer"), "{two}");
         assert!(two.contains("+ your fleet"), "{two}");
         assert!(
@@ -892,38 +926,44 @@ mod tests {
             "{two}"
         );
 
-        let four = render_board(&sample_board(4, 1), false, false, true, now, &plain);
+        let four = render_board(&sample_board(4, 1), false, false, true, 80, now, &plain);
         assert!(four.contains("0.5 cores"), "{four}");
         assert!(four.contains("16 cores"), "{four}");
         assert!(four.contains("512 MiB"), "{four}");
         assert!(four.contains("1.2 TiB"), "{four}");
-        let table_block = four.split("\n\n").next().unwrap();
-        for line in table_block.lines() {
+        for line in four.lines() {
             assert!(
                 line.chars().count() <= 80,
-                "table line exceeded 80 columns ({}): {line}",
+                "board line exceeded 80 columns ({}): {line}",
                 line.chars().count()
             );
         }
 
         let many_view = sample_board(120, 1);
-        let tty_capped = render_board(&many_view, false, false, true, now, &plain);
+        let tty_capped = render_board(&many_view, false, false, true, 80, now, &plain);
         assert!(
             tty_capped.contains("showing 25 of 120 peers"),
             "{tty_capped}"
         );
         assert!(tty_capped.contains("120 peers"), "{tty_capped}");
         assert!(tty_capped.contains(&hex_id(3)[..12]), "{tty_capped}");
+        for line in tty_capped.lines() {
+            assert!(
+                line.chars().count() <= 80,
+                "120-peer board line exceeded 80 columns ({}): {line}",
+                line.chars().count()
+            );
+        }
 
-        let tty_all = render_board(&many_view, false, true, true, now, &plain);
+        let tty_all = render_board(&many_view, false, true, true, 80, now, &plain);
         assert!(!tty_all.contains("showing 25"), "{tty_all}");
         assert!(tty_all.contains(&hex_id(100 + 119)[..12]), "{tty_all}");
 
-        let piped = render_board(&many_view, false, false, false, now, &plain);
+        let piped = render_board(&many_view, false, false, false, 80, now, &plain);
         assert!(!piped.contains("showing 25"), "{piped}");
         assert!(piped.contains(&hex_id(100 + 119)[..12]), "{piped}");
 
-        let full = render_board(&many_view, true, false, true, now, &plain);
+        let full = render_board(&many_view, true, false, true, 80, now, &plain);
         assert!(full.contains(&hex_id(100 + 119)), "{full}");
     }
 

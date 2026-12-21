@@ -260,7 +260,8 @@ fn edit(
             continue;
         };
         draft.cpu_millicores = match recommended.cpu_millicores {
-            Some(max) if n == max || format_cpu_millicores(n) == format_cpu_millicores(max) => None,
+            Some(max) if n == max => None,
+            Some(max) if n > max && format_cpu_millicores(n) == format_cpu_millicores(max) => None,
             Some(max) if n > max => {
                 write_stderr(&format!(
                     "Enter at most {} for CPU.",
@@ -308,7 +309,8 @@ fn edit(
                 continue;
             };
             *field = match recommendation {
-                Some(max) if n == max || format_bytes(n) == format_bytes(max) => {
+                Some(max) if n == max => persist.then_some(max),
+                Some(max) if n > max && format_bytes(n) == format_bytes(max) => {
                     persist.then_some(max)
                 }
                 Some(max) if n > max => {
@@ -725,5 +727,51 @@ mod tests {
         assert_eq!(limits.cpu_millicores, None);
         assert_eq!(limits.memory_bytes, None);
         assert_eq!(limits.disk_bytes, Some(100 << 30));
+    }
+
+    #[test]
+    fn contribution_edits_keep_explicit_lower_limits_that_round_to_the_same_display_text() {
+        let max_cpu = 10_290;
+        let max_mem = parse_gib_bytes("3.29").unwrap();
+        let max_disk = parse_gib_bytes("186.89").unwrap();
+        assert_eq!(format_cpu_millicores(max_cpu), "10.3 cores");
+        assert_eq!(format_bytes(max_mem), "3.3 GiB");
+        assert_eq!(format_bytes(max_disk), "186.9 GiB");
+
+        let recommended = Contribution {
+            cpu_millicores: Some(max_cpu),
+            memory_bytes: Some(max_mem),
+            disk_bytes: Some(max_disk),
+            ..Contribution::default()
+        };
+        let mut limits = Limits::default();
+        let plain = Theme::plain();
+        let mut answers = ["10.26", "3.26", "186.86"].into_iter();
+        edit(
+            &recommended,
+            &mut limits,
+            80,
+            &plain,
+            |_| Ok(answers.next().unwrap().to_owned()),
+            || Ok(true),
+        )
+        .unwrap();
+        assert_eq!(limits.cpu_millicores, Some(10_260));
+        assert_eq!(limits.memory_bytes, parse_gib_bytes("3.26"));
+        assert_eq!(limits.disk_bytes, parse_gib_bytes("186.86"));
+
+        let mut answers = ["10.3", "3.3", "186.9"].into_iter();
+        edit(
+            &recommended,
+            &mut limits,
+            80,
+            &plain,
+            |_| Ok(answers.next().unwrap().to_owned()),
+            || Ok(true),
+        )
+        .unwrap();
+        assert_eq!(limits.cpu_millicores, None);
+        assert_eq!(limits.memory_bytes, None);
+        assert_eq!(limits.disk_bytes, Some(max_disk));
     }
 }

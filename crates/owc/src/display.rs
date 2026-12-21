@@ -142,8 +142,8 @@ pub fn display_id(id: &str, full: bool) -> &str {
 
 pub fn format_cpu_millicores(millicores: u64) -> String {
     let value = if millicores >= 10_000 {
-        let tenths = (millicores + 50) / 100;
-        let whole = tenths / 10;
+        let tenths = (u128::from(millicores) + 50) / 100;
+        let whole = (tenths / 10) as u64;
         let frac = tenths % 10;
         if frac == 0 {
             format_u64(whole)
@@ -323,6 +323,8 @@ mod tests {
         assert_eq!(format_cpu(Some(17)), "0.017 cores");
         assert_eq!(format_cpu(Some(16_000)), "16 cores");
         assert_eq!(format_cpu(Some(10_250)), "10.3 cores");
+        assert_eq!(parse_cpu_cores("18446744073709551.615"), Some(u64::MAX));
+        assert_eq!(format_cpu(Some(u64::MAX)), "18,446,744,073,709,551.6 cores");
 
         assert_eq!(format_bytes_opt(None), "unknown");
         assert_eq!(format_bytes(0), "0 B");
