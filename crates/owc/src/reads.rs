@@ -89,11 +89,26 @@ fn complete(check: Option<&BrowserCheck>) -> String {
     }
 }
 
+pub(crate) fn network_label(name: Option<&str>) -> &str {
+    name.unwrap_or("Unnamed network")
+}
+
+fn network_heading(name: Option<&str>, id: &str) -> String {
+    format!("{} · {}", network_label(name), id.get(..12).unwrap_or(id))
+}
+
 fn describe(info: &StatusInfo) -> String {
-    let mut lines = vec![format!("network {}", info.network_id)];
-    if let Some(name) = &info.name {
-        lines.push(format!("name {name}"));
-    }
+    let mut lines = vec![
+        format!(
+            "{} · {} on the board",
+            network_heading(info.name.as_deref(), &info.network_id),
+            match info.board_peers {
+                1 => "1 peer".to_owned(),
+                n => format!("{n} peers"),
+            }
+        ),
+        format!("network {}", info.network_id),
+    ];
     lines.extend([
         format!("fleet {}", info.fleet_id),
         format!("peer {}", info.peer_id),
@@ -156,14 +171,9 @@ pub async fn status(folder: &Path, data: Option<&Path>, json: bool) -> Result<St
         } else {
             String::new()
         };
-        let label = saved
-            .network
-            .name
-            .as_ref()
-            .map(|name| format!("name {name}\n"))
-            .unwrap_or_default();
         return Err(format!(
-            "network {network}\n{label}fleet {}\npeer {peer}\nstatus {state}{hint}",
+            "{}\nnetwork {network}\nfleet {}\npeer {peer}\nstatus {state}{hint}",
+            network_heading(saved.network.name.as_deref(), &network),
             saved.fleet_id
         ));
     }
@@ -187,6 +197,7 @@ pub async fn status(folder: &Path, data: Option<&Path>, json: bool) -> Result<St
         "sql": status.as_ref().and_then(|s| s.sql.as_ref()),
         "contribution": status.as_ref().map(|s| &s.contribution),
         "neighbourCount": status.as_ref().map(|s| s.neighbours.len()),
+        "boardPeers": status.as_ref().map(|s| s.board_peers),
         "neighbours": status.as_ref().map(|s| &s.neighbours),
     });
     Ok(result.to_string())

@@ -22,7 +22,7 @@ fn short_dir() -> tempfile::TempDir {
 
 #[tokio::test]
 async fn wire_fixtures_decode_as_specified() {
-    let status_request_cbor: &[u8] = &[0xa2, 0x00, 0x17, 0x01, 0x01];
+    let status_request_cbor: &[u8] = &[0xa2, 0x00, 0x18, 0x01, 0x01];
     let mut framed = (status_request_cbor.len() as u32).to_be_bytes().to_vec();
     framed.extend_from_slice(status_request_cbor);
     let mut reader = Cursor::new(framed);
@@ -98,7 +98,7 @@ async fn unknown_additive_fields_and_error_codes_are_tolerated() {
     encoder.map(4).unwrap();
     encoder.u32(0).unwrap().u32(PROTOCOL_VERSION).unwrap();
     encoder.u32(1).unwrap().u32(RESPONSE_STATUS).unwrap();
-    encoder.u32(2).unwrap().map(10).unwrap();
+    encoder.u32(2).unwrap().map(11).unwrap();
     encoder.u32(0).unwrap().str("abcd").unwrap();
     encoder.u32(1).unwrap().u32(PROTOCOL_VERSION).unwrap();
     encoder.u32(2).unwrap().u32(3).unwrap();
@@ -112,6 +112,7 @@ async fn unknown_additive_fields_and_error_codes_are_tolerated() {
     encoder.u32(11).unwrap().str("fleet").unwrap();
     encoder.u32(12).unwrap().map(0).unwrap();
     encoder.u32(13).unwrap().array(0).unwrap();
+    encoder.u32(14).unwrap().u32(0).unwrap();
     encoder.u32(99).unwrap().str("future-field").unwrap();
     encoder.u32(88).unwrap().u64(12345).unwrap();
     let mut framed = (buffer.len() as u32).to_be_bytes().to_vec();
@@ -129,6 +130,7 @@ async fn unknown_additive_fields_and_error_codes_are_tolerated() {
             fleet_id: "fleet".into(),
             fleet_ids: Default::default(),
             removed: Vec::new(),
+            board_peers: 0,
             browser: None,
             name: None,
             contribution: Default::default(),

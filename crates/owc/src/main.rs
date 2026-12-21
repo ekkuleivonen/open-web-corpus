@@ -1,4 +1,5 @@
 mod reads;
+mod replace;
 mod setup;
 
 use std::fs::{self, OpenOptions};
@@ -427,16 +428,6 @@ fn recent_log(path: &Path, offset: u64) -> String {
 async fn run_command(cli: Owc) -> Result<ExitCode, String> {
     let data_flag = cli.data.clone();
     let data = resolve_data_dir(cli.data)?;
-    if data
-        .join("networks")
-        .try_exists()
-        .map_err(|e| e.to_string())?
-    {
-        eprintln!(
-            "owc: this folder contains data from an older OWC layout; keep it and choose a fresh --data folder"
-        );
-        return Ok(ExitCode::from(owc_control::OLDER_LAYOUT_EXIT));
-    }
     let peer_dir = peer_dir(&data);
     let client_error = |error| format_client_error(error, data_flag.as_deref());
     let invite = async || {

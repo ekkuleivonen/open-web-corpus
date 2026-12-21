@@ -259,6 +259,10 @@ impl Replication {
             .collect()
     }
 
+    pub(crate) fn board_peers(&self) -> u32 {
+        self.current_reports(self.report_time()).latest.len() as u32
+    }
+
     pub(crate) fn network_view(&self) -> NetworkView {
         let neighbours = !self.fleets.removed(self.endpoint.id())
             && self

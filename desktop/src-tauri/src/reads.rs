@@ -39,9 +39,6 @@ fn failure(code: Option<i32>) -> &'static str {
         Some(127) => "owc is missing from ~/.local/bin on the remote computer.",
         Some(126) => "Permission denied running owc on the remote computer.",
         Some(2) => "Update owc on the chosen computer to support JSON reads.",
-        Some(code) if code == i32::from(owc_control::OLDER_LAYOUT_EXIT) => {
-            "This folder contains data from an older version of OWC. Stop its peers with that version, then back up and move the whole data folder aside before setting up a new peer."
-        }
         _ => "owc could not read the peer files. Check the data folder and its permissions.",
     }
 }
@@ -106,17 +103,6 @@ pub async fn discover(ssh: Option<String>, data: Option<String>) -> Result<Optio
 mod tests {
     use super::*;
     use owc_control::remote::status;
-
-    #[tokio::test]
-    async fn older_local_data_needs_a_backup_not_a_permissions_change() {
-        let dir = tempfile::tempdir_in("/tmp").unwrap();
-        std::fs::create_dir(dir.path().join("networks")).unwrap();
-        let error = local_peer(dir.path()).await.unwrap_err();
-        assert!(
-            error.contains("older") && error.contains("back up"),
-            "{error}"
-        );
-    }
 
     #[tokio::test]
     async fn empty_discovery_requires_a_complete_supported_reply_and_successful_exit() {

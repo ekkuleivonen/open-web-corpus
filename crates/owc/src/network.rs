@@ -106,7 +106,7 @@ impl Membership {
             .map_err(|e| format!("{}: {e}; create or join a network first", file.display()))?;
         let saved: Self = serde_json::from_slice(&bytes).map_err(|_| {
             format!(
-                "{} is damaged or from an older build; keep the original folder and use `owc --data <fresh-folder> network create` to start a separate collection",
+                "{} is damaged or from an older build; create or join a network to replace it",
                 file.display()
             )
         })?;

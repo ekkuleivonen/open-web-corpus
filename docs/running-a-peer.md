@@ -17,10 +17,10 @@ Use `owc --help` and `owc <command> --help` to check your installed version. See
 | Create a network and start its first peer | `owc network create --name 'Nordic news'` |
 | Save my fleet secret | `owc fleet backup <file>` |
 | Invite another person into the network | `owc network invite` on a running peer |
-| Accept either invitation | `owc join` (hidden paste) or `owc join --stdin < desktop.invitation` in a fresh data folder |
+| Accept either invitation | `owc join` (hidden paste) or `owc join --stdin < desktop.invitation` |
 | Add another computer to my fleet | `owc fleet add user@computer` over SSH, or `owc fleet invite desktop.invitation` and transfer the file privately |
 | Remove a peer in my fleet | `owc fleet remove <peer-id>` on a running peer |
-| Recover my fleet | `owc join --fleet-secret my-fleet.key` with a network invitation in a fresh data folder |
+| Recover my fleet | `owc join --fleet-secret my-fleet.key` with a network invitation |
 | Start a stopped peer | `owc peer start` in the background or `owc peer run` in the foreground |
 | Check on it | `owc status`, or [`owc logs`](#read-the-logs) for recent events |
 | Ask for a crawl | `owc crawl 'example.com/*' --limit 10`. Choose a starting page with `--from` or supply patterns with `--file`. |
@@ -31,7 +31,7 @@ Use `owc --help` and `owc <command> --help` to check your installed version. See
 | Check that the collection is healthy | `owc doctor` on the running peer, or `owc doctor --json` |
 | Install this release’s browser | `owc browser install`. The installers already do this. |
 
-One data folder holds one peer in one network. The default is `~/.local/share/owc`. Use `owc --data /path/to/folder` before each command to run a separate peer. OWC won’t replace a peer or convert older collections. Keep old data with its original program and use a fresh folder for this build. A name is a display label, not a way to select a folder or join a network.
+A computer runs one peer, in one network. Its data folder is `~/.local/share/owc`. `owc status` starts with the network’s name and how many peers are on its board, for example `Nordic news · 1f3a9c0d7b2e · 3 peers on the board`, then the full network ID. To take part in another network instead, create or join it. If the folder already holds a peer or data this build can’t use, the review says so and shows where its captures are kept as standard WARC files. Copy them first if you want to keep them. OWC deletes the old data only when you confirm. With `--yes`, add `--replace` to allow it. Joining the network your peer is already in is refused. OWC never moves old captures into another network. Use `owc --data /path/to/folder` before each command only for a temporary peer, such as the [first query](getting-started.md). A name is a display label, not a way to select a folder or join a network.
 
 Quote patterns so your shell leaves `*` alone. Use `example.com/a` for one address, `example.com/docs/*` for a path or `*.example.com/*` to include subdomains. A crawl follows matching links. It may miss unlinked pages or finish below the limit.
 
@@ -171,7 +171,7 @@ Both `owc network create` and `owc join` show the network, what will happen to y
 
 For unattended use, explicitly confirm with `--yes`. For example, `owc network create --name 'Nordic news' --yes --cpu-millicores 500` or `owc join --stdin --yes --memory-bytes 2147483648 --disk-bytes 10737418240 < desktop.invitation`. These skip review. Use only invitations you’ve checked. Don’t put invitation text or keys in commands, logs or shell history.
 
-Each peer belongs to one [fleet](glossary.md) in one network. For example, your laptop and VPS share your fleet. Alice has her own fleet in the same network. OWC checks the keys, not who owns the computers. Setting up another network on the laptop requires another data folder, peer and fleet.
+Each peer belongs to one [fleet](glossary.md) in one network. For example, your laptop and VPS share your fleet. Alice has her own fleet in the same network. OWC checks the keys, not who owns the computers. For the laptop to take part in another network, its peer is replaced, with a new peer and fleet.
 
 **Save your fleet secret somewhere safe.** Run `owc fleet backup my-fleet.key` and move the file to private storage away from this computer. It won’t overwrite an existing file. Anyone with the secret can act as your fleet. OWC cannot recover it for you. A fleet secret alone is neither a network invitation nor a backup of your collection. Backups and fleet invitations need local access to the peer’s files. They do not send the fleet secret through the control socket.
 
@@ -179,7 +179,7 @@ Each peer belongs to one [fleet](glossary.md) in one network. For example, your 
 
 On your laptop with the peer running, choose **My fleet → Add another computer**. Either route uses a private invitation containing **your fleet secret**. Only add a computer you trust with that secret. Connecting to an existing peer doesn’t add it to your fleet.
 
-- **Save private invitation…** or run `owc fleet invite my-vps.invitation`. Never publish this file. Transfer it privately to your VPS and run `owc join --stdin < my-vps.invitation` there in a fresh data folder. Check that the review says you’ll join the sender’s fleet. Confirm, then delete the invitation from both computers.
+- **Save private invitation…** or run `owc fleet invite my-vps.invitation`. Never publish this file. Transfer it privately to your VPS and run `owc join --stdin < my-vps.invitation` there. Check that the review says you’ll join the sender’s fleet. Confirm, then delete the invitation from both computers.
 - **SSH…** or run `owc fleet add user@computer` in a terminal. Use a trusted SSH alias or login on Linux with glibc (x86-64 or ARM64). First verify the host in Terminal and set up non-interactive login. Check the account, installation and available space. If needed, confirm installation of the matching release in `~/.local/bin`. You need a matching build on the other computer; the v0.1.0 download is incompatible. Review the **other computer’s** recommended contribution and choose **Add and start peer**. OWC sends the private invitation through SSH to `owc join` on that computer, not through the fleet connection. Its new peer uses `~/.local/share/owc/peer`. Setup won’t replace an existing peer. If interrupted, check `owc status` there before doing anything else.
 
 Check `owc status`: the network and fleet IDs should match, but the peer IDs must differ. Don’t copy the laptop’s peer key. Any of your peers can invite another; the laptop has no special powers.
@@ -190,7 +190,7 @@ Run `owc network invite` and send the output to Alice. This reusable network inv
 
 You can share a network invitation privately or publish it as-is on a static website. Anyone with a copy can join and invite others. Taking it down doesn’t revoke copies. Publishing it doesn’t make untrusted participation safe. **Never publish a fleet invitation or backup.**
 
-With a matching build and a fresh data folder, Alice runs `owc join`, pastes the complete invitation at the hidden prompt and presses Return. For a file she can use `owc join --stdin < news.invitation` and still review in the terminal. Either way, she should see **Nordic news** and a new fleet before she confirms. She should save her own fleet secret. A network ID or a damaged invitation is rejected before a peer is created. Ask for another invitation and try again.
+With a matching build, Alice runs `owc join`, pastes the complete invitation at the hidden prompt and presses Return. For a file she can use `owc join --stdin < news.invitation` and still review in the terminal. Either way, she should see **Nordic news** and a new fleet before she confirms. She should save her own fleet secret. A network ID or a damaged invitation is rejected before a peer is created. Ask for another invitation and try again.
 
 Verification and setup don’t need a connection to the inviter. Setup waits up to 15 seconds for a neighbour. **Still looking for other peers in the background** means setup succeeded but there’s no neighbour yet. Don’t join again. Bring the inviter online and check `owc status` on both computers. They should show the same network ID, distinct fleet and peer IDs and, once connected, each other’s contributions. Each new peer starts with one contact and uses normal discovery. If many people join at once that contact can get busy. Another member can send an invitation from their own peer.
 
@@ -202,7 +202,7 @@ Each peer privately keeps up to four recent neighbours’ IDs and direct or rela
 
 Without internet discovery, at least one side needs a working route to the other. Each peer tries to reuse its original UDP ports. If a port is busy, it starts on an available port and logs a warning in `peer/run/peer.log`. Free the original port and restart that peer to try it again.
 
-If no known route works, bring a former neighbour back online or restore connectivity. If neither side can reach the other, you need a fresh contact. A new invitation lets a new peer join from a fresh data folder. It doesn’t update the contacts of a stopped peer. Don’t replace an existing data folder or repeat `owc join` there.
+If no known route works, bring a former neighbour back online or restore connectivity. If neither side can reach the other, you need a fresh contact. A new invitation doesn’t update the contacts of a stopped peer, and `owc join` refuses on a computer whose peer is already in that network.
 
 ### Recognise, remove or recover peers
 
@@ -210,7 +210,7 @@ If no known route works, bring a former neighbour back online or restore connect
 
 To remove the VPS, find its peer ID in status and run `owc fleet remove <peer-id>` on your laptop. You can remove an offline peer but not a member of another fleet. Peers store signed removals and pass them on to neighbours, including on reconnect. Each peer rejects the removed ID once it learns of the removal, including after restarting. Removals accumulate, even if two peers remove one another. This doesn’t delete files, rewrite evidence or revoke the fleet secret. **Anyone still holding that secret can create a new peer and act as the fleet.**
 
-If both computers are unavailable, ask Alice for a fresh **network invitation**. Use `owc join --fleet-secret my-fleet.key` in a fresh data folder and paste the invitation at the hidden prompt. Or choose **Recover your fleet…** in the desktop join review and open the backup. The saved secret must belong to that network. Check for your original fleet ID and a new peer ID. Recovery neither removes other peers nor reverses removals. It doesn’t restore lost data.
+If both computers are unavailable, ask Alice for a fresh **network invitation**. Use `owc join --fleet-secret my-fleet.key` and paste the invitation at the hidden prompt. Or choose **Recover your fleet…** in the desktop join review and open the backup. The saved secret must belong to that network. Check for your original fleet ID and a new peer ID. Recovery neither removes other peers nor reverses removals. It doesn’t restore lost data.
 
 ### What others learn
 
@@ -269,7 +269,7 @@ When a peer starts, it opens `https://www.wikipedia.org/` in the browser, or `ht
 ## Use the desktop app
 
 1. At **Welcome**, choose **Join a network** and paste, drop or open an invitation. Or choose **Start a new network**, give it a name such as **Nordic news** and choose **Review network**.
-2. Check the network name and whether you’ll have your own fleet or join the sender’s. Choose **Edit contribution** to change limits. **Restore recommendations** resets the draft; **Cancel** leaves the review unchanged. Choose **Save changes**, then **Join network** or **Start network**. This starts the peer in the background.
+2. Check the network name and whether you’ll have your own fleet or join the sender’s. Choose **Edit contribution** to change limits. **Restore recommendations** resets the draft; **Cancel** leaves the review unchanged. Choose **Save changes**, then **Join network** or **Start network**. This starts the peer in the background. If this computer already has a peer or older data, the review names it and shows where its WARC files are, and the button becomes **Delete and join network** or **Delete and start network**. To save the old peer’s fleet secret first, go back and connect to it.
 3. At **Finish**, choose **Save fleet secret…** for a new fleet. Keep the backup safe away from this computer. You can also do this later from **My fleet**. **Invite someone** copies a network invitation after you choose **Copy invitation**. It is also on the **Network** screen at any time. **Add another computer** lets you save a private fleet invitation or [add a Linux computer over SSH](#add-my-computer). Both are optional. Choose **Open Network**. Reopening the app checks the saved peer; you don’t need to set it up again.
 
 **Connect to an existing peer** is separate. Choose a saved connection or find the peer on **This computer** or **Remote computer via SSH**. Check its ID and save the connection. This doesn’t create a peer or change its network or fleet. If setup was interrupted, check here first. Start a stopped peer rather than joining again. Forgetting a connection doesn’t remove the peer. Switching, disconnecting and quitting leave the peer running. On macOS, closing the window leaves the app in the menu bar.
@@ -400,7 +400,7 @@ A signature identifies the signer. It doesn’t prove the fetch happened as reco
 
 On an archiver, look in `peer/archive/YYYY-MM-DD/` for sealed chunks. Work on a copy with the peer stopped.
 
-This build refuses older per-site WARC, Arrow or Parquet archives. Leave the old folder in place and use `owc --data /path/to/fresh-folder network create` to start a separate collection.
+This build can’t read older per-site WARC, Arrow or Parquet archives. When you create or join a network, the review shows where their WARC files are and offers to delete them.
 
 A complete fetch has linked WARC 1.1 metadata, request and response records, each compressed separately. The response body is what the HTTP client received **before** decoding `Content-Encoding`, even for binary files. This is not a packet recording. OWC represents the exchange as HTTP/1.1, reconstructs the host and status line and leaves out transfer framing already removed by the client. The signed capture includes the client’s headers, including repeated values, and a separate hash of the original body. OWC doesn’t infer the fetching country from the site’s address.
 

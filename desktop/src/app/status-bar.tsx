@@ -12,7 +12,7 @@ export function StatusBar() {
   const peer = data?.peer;
 
   const items = [
-    data?.network,
+    data?.network && peer && networkHeading(data.network, peer.networkId, peer.boardPeers),
     peer && Object.keys(peer.neighbours).length === 0 && "Looking for other peers",
     peer && `${count(peer.activeCrawls, "crawl")} running`,
   ].filter((item): item is string => Boolean(item));
@@ -47,4 +47,9 @@ export function StatusBar() {
       </span>
     </footer>
   );
+}
+
+function networkHeading(name: string, id: string, boardPeers: number) {
+  const short = id.slice(0, 12);
+  return `${name === short ? short : `${name} · ${short}`} · ${count(boardPeers, "peer")} on the board`;
 }

@@ -4,7 +4,7 @@ use minicbor::data::Type;
 use minicbor::encode::Write;
 use minicbor::{Decode, Decoder, Encode, Encoder, decode, encode};
 
-pub const PROTOCOL_VERSION: u32 = 23;
+pub const PROTOCOL_VERSION: u32 = 24;
 
 pub const COMMAND_STATUS: u32 = 1;
 pub const COMMAND_CRAWL: u32 = 2;
@@ -139,6 +139,8 @@ pub struct StatusInfo {
     #[n(13)]
     pub removed: Vec<String>,
     #[n(14)]
+    pub board_peers: u32,
+    #[n(15)]
     pub browser: Option<BrowserCheck>,
 }
 

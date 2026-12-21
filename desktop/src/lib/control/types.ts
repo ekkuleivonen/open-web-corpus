@@ -35,6 +35,7 @@ export type PeerStatus = {
   neighbours: Record<string, Contribution | null>;
   peerId: string;
   activeCrawls: number;
+  boardPeers: number;
 };
 
 export type Target = { ssh: string | null; data: string | null };
@@ -162,6 +163,14 @@ export type SetupReview = {
   name: string;
   fingerprint: string;
   recommended: Contribution;
+  replaces: Replaces | null;
+};
+export type Replaces = {
+  kind: "older" | "unreadable" | "peer";
+  network: string | null;
+  archiveFiles: number;
+  archiveBytes: number;
+  archiveFolder: string | null;
 };
 
 export type Member = Scope & { fleetId: string; peerId: string };
