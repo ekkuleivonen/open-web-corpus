@@ -388,11 +388,14 @@ async fn run_crawl_worker(
             let response = match capture {
                 owc_crawl::Update::Page(page) => Response::capture(capture_event(page)),
                 owc_crawl::Update::Saved {
+                    existing: Some(_), ..
+                } => return,
+                owc_crawl::Update::Saved {
                     name,
                     copies,
                     holders: dispatchers,
                     local,
-                    ..
+                    existing: None,
                 } => {
                     let warning = match (*copies, *local) {
                         (1, true) => "; only on this computer, not durable yet",
