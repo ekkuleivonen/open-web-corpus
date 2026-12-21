@@ -148,6 +148,7 @@ export const control = {
   watchCrawl: (scope: Scope, key: string) => invoke<CrawlStatus>("watch_crawl", { ...scope, key }),
   checkPattern: (pattern: string) => invoke<BadPattern | null>("check_pattern", { pattern }),
   crawlChoices: (start: string) => invoke<CrawlChoice[]>("crawl_choices", { start }),
+  patternStart: (pattern: string) => invoke<string | null>("pattern_start", { pattern }),
   requestCrawl: (scope: Scope, request: NewCrawl) =>
     invoke<void>("crawl", { ...scope, request }),
 };

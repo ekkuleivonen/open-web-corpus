@@ -460,6 +460,7 @@ pub fn run() {
             crawl,
             crawls::check_pattern,
             crawls::crawl_choices,
+            crawls::pattern_start,
             crawls::list_crawls,
             crawls::crawl_status,
             crawls::watch_crawl,

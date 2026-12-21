@@ -38,10 +38,18 @@ function Collect({ choices, pattern, choose }: { choices: CrawlChoice[]; pattern
 }
 
 export function CrawlForm({ initial, submit, cancel, pending, error }: Props) {
-  const [start, setStart] = useState(initial.from ?? "");
-  const [choice, choose] = useState("");
-  const [edited, edit] = useState<string | null>(initial.pattern || null);
+  const [typed, setStart] = useState(initial.from);
+  const [choice, choose] = useState(initial.pattern);
+  const [edited, edit] = useState<string | null>(null);
   const [limit, setLimit] = useState(initial.limit?.toString() ?? "");
+  const opening = useQuery({
+    queryKey: ["pattern-start", initial.pattern],
+    queryFn: () => control.patternStart(initial.pattern),
+    enabled: typed === null && !!initial.pattern,
+    networkMode: "always",
+    gcTime: 0,
+  });
+  const start = typed ?? opening.data ?? "";
   const from = start.trim();
   const choices = useQuery({
     queryKey: ["crawl-choices", from],
@@ -50,9 +58,12 @@ export function CrawlForm({ initial, submit, cancel, pending, error }: Props) {
     networkMode: "always",
     gcTime: 0,
   });
-  const editing = edited !== null;
+  const settled = from ? choices.isFetched : !opening.isFetching;
+  const kept = !!initial.pattern && choice === initial.pattern && edited === null && settled
+    && !choices.data?.some((c) => c.pattern === initial.pattern);
+  const editing = edited !== null || kept;
   const selected = choices.data?.find((c) => c.pattern === choice) ?? choices.data?.[0];
-  const pattern = edited?.trim() ?? selected?.pattern ?? "";
+  const pattern = edited?.trim() ?? (kept ? initial.pattern : selected?.pattern) ?? "";
   const check = useQuery({
     queryKey: ["check-pattern", pattern],
     queryFn: () => control.checkPattern(pattern),
@@ -83,10 +94,10 @@ export function CrawlForm({ initial, submit, cancel, pending, error }: Props) {
             <div className="space-y-1.5">
               <div className="flex h-4 items-center justify-between">
                 <Label htmlFor="crawl-pattern" className="text-xs">Pattern</Label>
-                {editing && <Button type="button" variant="link" size="xs" onClick={() => edit(null)}>Use choices</Button>}
+                {editing && <Button type="button" variant="link" size="xs" onClick={() => { edit(null); choose(""); }}>Use choices</Button>}
               </div>
               {editing ? (
-                <Input id="crawl-pattern" autoFocus required value={edited} onChange={(event) => edit(event.target.value)}
+                <Input id="crawl-pattern" autoFocus required value={edited ?? initial.pattern} onChange={(event) => edit(event.target.value)}
                   aria-invalid={!!problem} aria-describedby={problem ? "pattern-error" : undefined} className="font-mono text-xs" />
               ) : (
                 <div className="flex h-8 items-center gap-2 rounded-[var(--control-radius)] border border-dashed bg-muted px-2">

@@ -11,7 +11,7 @@ const fixes = [host, "*.books.toscrape.com/*"];
 const reason = "A * in the host must be followed by a dot.";
 const stopped = "The connected peer is stopped. Start it, then try again.";
 
-async function dialog(t) {
+async function dialog(t, initial) {
   const { window } = new JSDOM("<main></main>");
   global.window = window;
   global.document = window.document;
@@ -35,6 +35,7 @@ async function dialog(t) {
   let status = { generation: 3, peer: { networkId: "books" } };
   const control = {
     checkPattern: async (pattern) => pattern === `*${host}` ? check.promise : null,
+    patternStart: async (pattern) => pattern === host ? "https://books.toscrape.com/" : null,
     crawlChoices: async () => [
       { kind: "page", pattern: "books.toscrape.com/catalogue/page-2.html" },
       { kind: "host", name: "books.toscrape.com", pattern: host },
@@ -64,7 +65,7 @@ async function dialog(t) {
     root.render(createElement(QueryClientProvider, { client }, createElement(Fragment, null,
       createElement(NetworkScope), createElement(NewCrawlDialog))));
   });
-  session.openNewCrawl(scope);
+  session.openNewCrawl(scope, initial);
   await render(status);
   const button = (text) => [...document.querySelectorAll("button")].find((b) => b.textContent === text);
   const click = (text) => act(async () => button(text).click());
@@ -128,4 +129,26 @@ test("a stopped peer leaves its refusal and the draft in the dialog, but changin
   assert.deepEqual(ui.opened, []);
   await ui.render({ generation: 4, peer: { networkId: "books" } });
   assert.equal(document.querySelector("form"), null);
+});
+
+test("crawl again opens on the choice that matches the saved crawl", async (t) => {
+  const checked = () => document.querySelector('input[type="radio"]:checked');
+  await dialog(t, { pattern: host, from: start, limit: 10 });
+  assert.equal(document.querySelector("#crawl-start").value, start);
+  assert.equal(checked(), document.querySelectorAll('input[type="radio"]')[1]);
+  assert.equal(document.querySelector("output").textContent, host);
+  assert.equal(document.querySelector("#crawl-limit").value, "10");
+});
+
+test("crawl again without a starting address starts where its pattern starts", async (t) => {
+  await dialog(t, { pattern: host, from: null, limit: null });
+  assert.equal(document.querySelector("#crawl-start").value, "https://books.toscrape.com/");
+  assert.equal(document.querySelector("output").textContent, host);
+});
+
+test("crawl again with a pattern no choice offers opens it for editing", async (t) => {
+  const ui = await dialog(t, { pattern: "books.toscrape.com/catalogue/page-*", from: start, limit: null });
+  assert.equal(document.querySelector("#crawl-pattern").value, "books.toscrape.com/catalogue/page-*");
+  await ui.click("Use choices");
+  assert.equal(document.querySelector("output").textContent, "books.toscrape.com/catalogue/page-2.html");
 });
