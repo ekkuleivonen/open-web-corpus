@@ -22,7 +22,7 @@ class RankedWorld(WorldTest):
         for peer in self.world.peers:
             container = self.world.container(peer)
             run('docker', 'exec', '-i', container, 'tee', f'{self.root}/contribution.json',
-                input=json.dumps({'cpu_millicores': 1000, 'memory_bytes': 2 << 30}))
+                input=json.dumps({'cpu_millicores': 20, 'memory_bytes': 2 << 30}))
             ids[peer] = json.loads(run('docker', 'exec', container, 'cat', f'{self.root}/network.json'))['peer']
         return ids
 
@@ -348,7 +348,7 @@ class FourPeers(RankedWorld):
         self.wait_for_count(returning, query, 2)
         displaced = next(p for p in ids if p != writer)
         run('docker', 'exec', '-i', self.world.container(displaced), 'tee', f'{self.root}/contribution.json',
-            input=json.dumps({'cpu_millicores': 1000, 'memory_bytes': 2 << 30, 'disk_bytes': 1}))
+            input=json.dumps({'cpu_millicores': 20, 'memory_bytes': 2 << 30, 'disk_bytes': 1}))
         self.assertEqual(settled(displaced, 2), before)
         self.wait_for_indexes(ids, ['big.test'])
 
@@ -449,7 +449,7 @@ for file in pathlib.Path(sys.argv[1]).rglob('*.warc.gz'):
             self.assertFalse(crawl.done())
             limit = 16 << 20
             run('docker', 'exec', '-i', self.world.container(archiver), 'tee', f'{self.root}/contribution.json',
-                input=json.dumps({'cpu_millicores': 1000, 'memory_bytes': 2 << 30, 'disk_bytes': limit}))
+                input=json.dumps({'cpu_millicores': 20, 'memory_bytes': 2 << 30, 'disk_bytes': limit}))
             remaining = self.board(ids, (ids[archiver], limit))
             current = self.ranking(first, remaining, ['big.test'])['big.test']
             self.assertEqual(current[0], order[1])
@@ -468,7 +468,7 @@ for file in pathlib.Path(sys.argv[1]).rglob('*.warc.gz'):
         replacement, = set(self.ranking(first, rest, [site])[site]) - set(after[site])
         self.world.cut([displaced], [peers[replacement]])
         run('docker', 'exec', '-i', self.world.container(displaced), 'tee', f'{self.root}/contribution.json',
-            input=json.dumps({'cpu_millicores': 1000, 'memory_bytes': 2 << 30, 'disk_bytes': 1}))
+            input=json.dumps({'cpu_millicores': 20, 'memory_bytes': 2 << 30, 'disk_bytes': 1}))
         deadline = time.monotonic() + 30
         while True:
             entries = json.loads(self.world.owc(displaced, 'logs', '--json', '--limit', '100'))['entries']
