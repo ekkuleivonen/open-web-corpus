@@ -158,7 +158,10 @@ impl Browsers {
 
     pub fn installed(&self) -> bool {
         let folder = self.folder();
-        self.listed().is_some_and(|files| {
+        let runs = std::fs::metadata(folder.join(EXECUTABLE)).is_ok_and(|meta| {
+            std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o111 != 0
+        });
+        runs && self.listed().is_some_and(|files| {
             files.iter().all(|(size, _, path)| {
                 std::fs::symlink_metadata(folder.join(path))
                     .is_ok_and(|meta| meta.is_file() && meta.len() == *size)
@@ -187,11 +190,11 @@ impl Browsers {
     async fn put(&self, again: bool) -> Result<PathBuf> {
         let (name, sum) = pin().archive()?;
         let folder = self.folder();
-        let _held = self.hold().await?;
+        let held = self.hold().await?;
         if !again && self.installed() {
             return Ok(folder);
         }
-        let _lock = flock(&self.home.join(LOCK), Lock::Exclusive).await?;
+        let lock = flock(&self.home.join(LOCK), Lock::Exclusive).await?;
         let browsers = self.clone();
         let done = tokio::task::spawn_blocking(move || {
             if again {
@@ -214,6 +217,7 @@ impl Browsers {
             .with_context(|| format!("cannot download the browser from {from}"))?;
         let into = folder.clone();
         tokio::task::spawn_blocking(move || {
+            let _locks = (held, lock);
             let unpacked = staging.path().join("browser");
             unpack(&archive, sum, &unpacked)?;
             std::fs::write(unpacked.join(INSTALLED), manifest(sum, &unpacked)?)?;
@@ -227,9 +231,10 @@ impl Browsers {
                 let error = anyhow::Error::from(error)
                     .context(format!("cannot move the browser into {}", into.display()));
                 if replaced && let Err(restore) = std::fs::rename(&previous, &into) {
+                    let kept = staging.keep();
                     return Err(error.context(format!(
-                        "and cannot put the old browser back from {}: {restore}",
-                        previous.display()
+                        "and cannot put the old browser back, so it is kept in {}: {restore}",
+                        kept.join("previous").display()
                     )));
                 }
                 return Err(error);
@@ -259,32 +264,39 @@ impl Browsers {
         if !self.home.is_dir() {
             return Ok(Vec::new());
         }
-        let _lock = flock(&self.home.join(LOCK), Lock::Exclusive).await?;
-        let ours = version(pin().version).context("the pinned browser version is unreadable")?;
-        let mut removed = Vec::new();
-        for entry in std::fs::read_dir(&self.home)? {
-            let entry = entry?;
-            let Some(name) = entry.file_name().to_str().map(String::from) else {
-                continue;
-            };
-            let folder = std::fs::symlink_metadata(entry.path()).is_ok_and(|meta| meta.is_dir());
-            if version(&name).is_none_or(|older| older >= ours) || !folder {
-                continue;
-            }
-            let using = self.home.join(format!("{USING}{name}"));
-            let Some(_unused) = try_flock(&using, Lock::Exclusive)? else {
-                continue;
-            };
-            match tokio::fs::remove_dir_all(entry.path()).await {
-                Ok(()) => removed.push(name),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => {
-                    return Err(error)
-                        .with_context(|| format!("cannot remove {}", entry.path().display()));
+        let lock = flock(&self.home.join(LOCK), Lock::Exclusive).await?;
+        let home = self.home.clone();
+        tokio::task::spawn_blocking(move || {
+            let _lock = lock;
+            let ours =
+                version(pin().version).context("the pinned browser version is unreadable")?;
+            let mut removed = Vec::new();
+            for entry in std::fs::read_dir(&home)? {
+                let entry = entry?;
+                let Some(name) = entry.file_name().to_str().map(String::from) else {
+                    continue;
+                };
+                let folder =
+                    std::fs::symlink_metadata(entry.path()).is_ok_and(|meta| meta.is_dir());
+                if version(&name).is_none_or(|older| older >= ours) || !folder {
+                    continue;
+                }
+                let using = home.join(format!("{USING}{name}"));
+                let Some(_unused) = try_flock(&using, Lock::Exclusive)? else {
+                    continue;
+                };
+                match std::fs::remove_dir_all(entry.path()) {
+                    Ok(()) => removed.push(name),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => {
+                        return Err(error)
+                            .with_context(|| format!("cannot remove {}", entry.path().display()));
+                    }
                 }
             }
-        }
-        Ok(removed)
+            Ok(removed)
+        })
+        .await?
     }
 
     pub async fn check(&self) -> Result<Proof> {

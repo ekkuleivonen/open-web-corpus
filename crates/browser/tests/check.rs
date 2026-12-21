@@ -301,9 +301,21 @@ async fn a_browser_left_by_a_peer_that_died_is_stopped_and_its_profile_removed()
 }
 
 #[test]
-fn a_missing_or_changed_file_means_the_browser_must_be_installed_again() {
+fn a_missing_changed_or_unrunnable_file_means_the_browser_must_be_installed_again() {
     let home = tempfile::tempdir().unwrap();
     let browsers = fake_install(home.path());
+    assert!(browsers.installed());
+    let executable = browsers.folder().join("chrome-headless-shell");
+    let mode = |mode| {
+        std::fs::set_permissions(
+            &executable,
+            std::os::unix::fs::PermissionsExt::from_mode(mode),
+        )
+        .unwrap()
+    };
+    mode(0o644);
+    assert!(!browsers.installed());
+    mode(0o755);
     assert!(browsers.installed());
     std::fs::write(browsers.folder().join("fonts/Sans.ttf"), "changed").unwrap();
     assert!(!browsers.installed());
