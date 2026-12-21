@@ -89,7 +89,7 @@ impl Feed {
 }
 
 impl Keep {
-    pub(super) fn connected_feed(&self, id: EndpointId) -> bool {
+    pub(in crate::replication) fn connected_feed(&self, id: EndpointId) -> bool {
         self.links
             .lock()
             .unwrap()

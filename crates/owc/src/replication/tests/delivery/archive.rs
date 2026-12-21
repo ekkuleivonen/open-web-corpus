@@ -259,3 +259,89 @@ async fn a_crawl_finishes_on_one_holder_when_the_second_archiver_never_confirms(
         result = timeout(protocol::HANDSHAKE, work) => result?,
     }
 }
+
+#[tokio::test]
+async fn a_returning_third_archiver_gets_the_interrupted_copy_while_the_second_is_away()
+-> Result<()> {
+    let [a, b, c] = chain().await?;
+    b.service
+        .requests
+        .other_version
+        .store(true, Ordering::Relaxed);
+    let source = a.attach()?;
+    let copy = c.attach()?;
+    let first = prepare_capture(&source, TERMS, 1);
+    source.with_store(|s| s.archive_group(&[first]))?;
+    source.with_store(|s| s.seal())?;
+    let next = large_capture(&source, 2)?;
+    source.with_store(|s| s.archive_group(&[next]))?;
+    let file = source.with_store(|s| s.open_chunk(SITE)).unwrap();
+    let interrupted = c.service.keep.interrupt_after_chunk();
+    let keep = &a.service.keep;
+    let work = async {
+        interrupted.await?;
+        while keep.connected_feed(c.id()) {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(copy.with_store(|s| s.verify())?, 1);
+        assert_eq!(source.with_store(|s| s.verify())?, 2);
+        connect(&a.service, c.id());
+        a.service.changed.notify_one();
+        let mut receipts = keep.receipts(SITE);
+        drop(receipts.wait_for(|r| r.get(&c.id()) == Some(&file)).await?);
+        assert_eq!(copy.with_store(|s| s.verify())?, 2);
+        Ok(())
+    };
+    tokio::select! {
+        _ = a.service.run() => unreachable!(),
+        result = timeout(protocol::HANDSHAKE, work) => result?,
+    }
+}
+
+#[tokio::test]
+async fn a_displaced_archiver_passes_on_its_only_open_copy_after_several_board_changes()
+-> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    let c = Peer::new(&net, &lookup).await;
+    let d = Peer::new(&net, &lookup).await;
+    let source = a.attach()?;
+    let copies = [b.attach()?, c.attach()?, d.attach()?];
+    let keep = &a.service.keep;
+    keep.refresh(offers(&[a.id()]));
+    let work = async {
+        for at in 1..=2 {
+            a.service
+                .deliver_capture(&prepare_capture(&source, TERMS, at))
+                .await?;
+            if at == 1 {
+                source.with_store(|s| s.seal())?;
+            }
+        }
+        let version = &b.service.requests.other_version;
+        version.store(true, Ordering::Relaxed);
+        keep.refresh(offers(&[b.id()]));
+        for p in [&b, &c, &d, &a] {
+            p.service.keep.refresh(offers(&[b.id(), c.id(), d.id()]));
+        }
+        for copy in &copies[1..] {
+            ends::wait_for(copy, |s| s.verify().unwrap() == 2).await?;
+        }
+        assert_eq!(source.with_store(|s| s.verify())?, 2);
+        assert_eq!(copies[0].with_store(|s| s.verify())?, 0);
+        version.store(false, Ordering::Relaxed);
+        connect(&a.service, b.id());
+        a.service.changed.notify_one();
+        ends::wait_for(&source, |s| !s.has_site(SITE)).await?;
+        for copy in copies {
+            assert_eq!(copy.with_store(|s| s.verify())?, 2);
+        }
+        Ok(())
+    };
+    tokio::select! {
+        _ = a.service.run() => unreachable!(),
+        result = timeout(Duration::from_secs(15), work) => result?,
+    }
+}
