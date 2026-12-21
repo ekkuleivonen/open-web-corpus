@@ -126,8 +126,8 @@ export const control = {
   },
   chooseSetupFile: (recovery: boolean) => invoke<string | null>("choose_setup_file", { recovery }),
   reviewSetup: (input: SetupInput) => workspace<SetupReview>("review_setup", { input }),
-  finishSetup: (input: SetupInput, fingerprint: string, limits: Limits, generation: number) =>
-    choices("finish_setup", { generation, input, confirmation: { fingerprint, limits } }),
+  finishSetup: (input: SetupInput, fingerprint: string, limits: Limits, replace: boolean, generation: number) =>
+    choices("finish_setup", { generation, input, confirmation: { fingerprint, limits, replace } }),
   networkInvitation: () => workspace<string>("network_invitation"),
   savePrivateFile: (kind: "invite" | "backup") => workspace<boolean>("save_private_file", { kind }),
   savedConnections: () => choices("saved_connections"),

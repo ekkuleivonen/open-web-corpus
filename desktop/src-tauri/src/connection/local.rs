@@ -43,6 +43,7 @@ pub use owc_control::fleet::Amounts as Limits;
 pub struct Confirmation {
     fingerprint: String,
     limits: Limits,
+    replace: bool,
 }
 
 #[tauri::command]
@@ -88,9 +89,6 @@ impl Connections {
         if choices.generation != generation || choices.selected.is_some() {
             return Err(CHANGED.into());
         }
-        if choices.saved.iter().any(|c| c.target == Target::local()) {
-            return Err("This computer has a saved connection. Check it first. If the peer is gone, forget that connection before setup.".into());
-        }
         Ok(())
     }
 
@@ -129,6 +127,9 @@ impl Connections {
                 .args(["--yes", "--reviewed"])
                 .arg(confirmation.fingerprint)
                 .args(confirmation.limits.arguments());
+            if confirmation.replace {
+                command.arg("--replace");
+            }
         } else {
             command.arg("--review");
         }
@@ -343,6 +344,7 @@ mod tests {
                     cpu_millicores: Some(19),
                     ..Default::default()
                 },
+                replace: !review["replaces"].is_null(),
             }
         }
 
@@ -368,6 +370,29 @@ mod tests {
             assert_eq!(status.contribution.cpu_millicores, Some(19));
             status
         }
+    }
+
+    #[tokio::test]
+    async fn older_local_data_is_reviewed_and_deleted_only_when_confirmed() {
+        let computer = Computer::new();
+        let old = computer.0.path().join("networks/old");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join("a.warc.gz"), b"keep").unwrap();
+        let create = || Source::Create("Nordic news".into());
+        let mut reviewed = computer.review(create(), None, "create").await;
+        assert!(reviewed.replace);
+        reviewed.replace = false;
+        let input = Input {
+            source: create(),
+            recovery: None,
+        };
+        let generation = computer.1.snapshot().generation;
+        let refused = computer.1.finish_setup(generation, input, reviewed).await;
+        assert!(refused.err().unwrap().contains("--replace"));
+        assert_eq!(std::fs::read(old.join("a.warc.gz")).unwrap(), b"keep");
+        let reviewed = computer.review(create(), None, "create").await;
+        computer.finish(create(), None, reviewed).await;
+        assert!(!computer.0.path().join("networks").exists());
     }
 
     #[tokio::test]

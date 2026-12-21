@@ -8,7 +8,8 @@ import { Input } from "@/components/ui/input";
 import { ContributionReview } from "@/features/network/contribution";
 import { InviteSomeone, Invitations } from "@/features/network/invitations";
 import { useChangeConnection } from "@/features/network/queries";
-import { control, type Limits, type NetworkStatus, type SetupInput, type SetupReview } from "@/lib/control";
+import { control, type Limits, type NetworkStatus, type Replaces, type SetupInput, type SetupReview } from "@/lib/control";
+import { amount, count } from "@/lib/text";
 
 export type Completion = { generation: number; action: SetupReview["action"] };
 
@@ -121,7 +122,7 @@ export function Setup({ generation, connect, finish, remote, saved }: Props) {
     setError("");
     change.mutate(async () => {
       if (!input.current) throw Error("Setup cancelled.");
-      const choices = await control.finishSetup(input.current, review.fingerprint, limits, generation);
+      const choices = await control.finishSetup(input.current, review.fingerprint, limits, review.replaces != null, generation);
       input.current = null;
       finish({ generation: choices.generation, action: review.action });
       return choices;
@@ -187,14 +188,17 @@ export function Setup({ generation, connect, finish, remote, saved }: Props) {
               Recover your fleet…
             </Button>
           )}
+          {review.replaces && <Replacing replaces={review.replaces} />}
           <ContributionReview
             name={review.name}
             recommended={review.recommended}
             limits={limits}
             save={setLimits}
           />
-          <Button className="w-full" size="lg" onClick={start}>
-            {change.isPending ? "Starting peer…" : review.action === "create" ? "Start network" : "Join network"}
+          <Button className="w-full" size="lg" variant={review.replaces ? "destructive" : "default"} onClick={start}>
+            {change.isPending
+              ? "Starting peer…"
+              : `${review.replaces ? "Delete and " : ""}${review.action === "create" ? "start network" : "join network"}`.replace(/^./, (c) => c.toUpperCase())}
             <ArrowRight />
           </Button>
         </>
@@ -346,5 +350,25 @@ export function Finish({
         You can also back up and invite later from My fleet.
       </p>
     </SetupPage>
+  );
+}
+
+function Replacing({ replaces }: { replaces: Replaces }) {
+  return (
+    <div role="alert" className="space-y-2 rounded-lg border border-destructive/35 p-3 text-sm select-text">
+      <p className="font-medium text-destructive-foreground">
+        {replaces.kind === "peer"
+          ? `This computer’s peer is in ${replaces.network}. Continuing deletes it and leaves ${replaces.network}.`
+          : replaces.kind === "older"
+            ? "This computer has data from an older OWC version that this build can’t use. Continuing deletes it."
+            : "This computer has a peer this build can’t read. It is damaged or from an older build. Continuing deletes it."}
+      </p>
+      {replaces.kind === "peer" && <p>If you haven’t yet, go back, connect to it and save its fleet secret from My fleet.</p>}
+      <p>
+        {replaces.archiveFolder
+          ? `Its captures are ${count(replaces.archiveFiles, "standard WARC file")} (${amount("disk_bytes", replaces.archiveBytes)}) in ${replaces.archiveFolder}. Copy them first if you want to keep them.`
+          : "It holds no captures."}
+      </p>
+    </div>
   );
 }
