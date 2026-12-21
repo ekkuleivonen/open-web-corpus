@@ -529,6 +529,54 @@ async fn the_last_dispatcher_saves_the_live_frontier_before_reporting_a_pause() 
 }
 
 #[tokio::test]
+async fn a_paused_crawl_resumes_from_the_saved_frontier_when_dispatchers_return() -> Result<()> {
+    let world = World::new().await?;
+    let ranks = world.keep().dispatchers(SITE);
+    let old = world.peer(ranks[1]);
+    for peer in &world.peers {
+        peer.service.keep.refresh(offers(&[old.id()]));
+    }
+    let request = request(&world.server, "first")?;
+    let (tx, _rx) = tokio::sync::mpsc::channel(8);
+    let work = async {
+        let run = old.service.register(&request, tx);
+        tokio::pin!(run);
+        tokio::select! {r=&mut run=>panic!("early end {r:?}"),r=wait(old,SITE,1,false)=>r?}
+        for peer in &world.peers {
+            peer.service.keep.refresh(Vec::new());
+        }
+        assert!(world.keep().dispatchers(SITE).is_empty());
+        assert_eq!(run.await.unwrap_err().to_string(), PAUSED);
+        let saved = old.service.local_dispatch(SITE, "first").await?.unwrap();
+        assert!(saved.end.is_none());
+        assert_eq!(saved.checkpoint.matched, 1);
+        assert_eq!(saved.checkpoint.pending.len(), 1);
+        assert_eq!(saved.checkpoint.pending[0].linked.path(), "/next");
+        assert_eq!(world.server.log().await.len(), 1);
+
+        for peer in &world.peers {
+            peer.service.keep.refresh(world.board.clone());
+        }
+        let first = world.peer(ranks[0]);
+        wait(first, SITE, request.limit, true).await?;
+        let finished = first.service.local_dispatch(SITE, "first").await?.unwrap();
+        assert_eq!(finished.crawl, saved.crawl);
+        for &id in &ranks[1..] {
+            let peer = world.peer(id);
+            wait(peer, SITE, request.limit, true).await?;
+            let copy = peer.service.local_dispatch(SITE, "first").await?.unwrap();
+            assert_eq!(copy.end, finished.end);
+        }
+        once(&world.server).await;
+        Ok(())
+    };
+    tokio::select! {
+        _ = world.run(None) => unreachable!(),
+        result = timeout(Duration::from_secs(20), work) => result?,
+    }
+}
+
+#[tokio::test]
 async fn the_starter_follows_the_crawl_when_the_first_dispatcher_disconnects_during_handback()
 -> Result<()> {
     interrupted_handback(true).await
