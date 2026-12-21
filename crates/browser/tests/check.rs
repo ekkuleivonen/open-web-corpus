@@ -138,16 +138,30 @@ async fn only_older_browser_versions_no_peer_uses_are_removed() {
     for folder in ["1.0.0.1", "1.0.0.2", "999.0.0.1", "photos"] {
         std::fs::create_dir_all(home.path().join(folder)).unwrap();
     }
+    std::os::unix::fs::symlink(home.path().join("photos"), home.path().join("1.0.0.3")).unwrap();
     let using = std::fs::File::create(home.path().join(".using-1.0.0.2")).unwrap();
     using.lock_shared().unwrap();
     let _held = browsers.hold().await.unwrap();
     assert_eq!(browsers.remove_unused().await.unwrap(), vec!["1.0.0.1"]);
     assert!(home.path().join("1.0.0.2").exists());
     assert!(home.path().join("999.0.0.1").exists());
+    assert!(home.path().join("1.0.0.3").exists());
     assert!(home.path().join("photos").exists());
     assert!(browsers.installed());
     using.unlock().unwrap();
     assert_eq!(browsers.remove_unused().await.unwrap(), vec!["1.0.0.2"]);
+}
+
+#[tokio::test]
+async fn a_peer_holds_its_browser_before_the_home_exists() {
+    let home = tempfile::tempdir().unwrap();
+    let browsers = Browsers {
+        home: home.path().join("browser"),
+        archives: String::new(),
+        pages: Vec::new(),
+    };
+    let _held = browsers.hold().await.unwrap();
+    assert!(!browsers.installed());
 }
 
 #[tokio::test]

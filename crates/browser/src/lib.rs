@@ -187,7 +187,6 @@ impl Browsers {
     async fn put(&self, again: bool) -> Result<PathBuf> {
         let (name, sum) = pin().archive()?;
         let folder = self.folder();
-        self.create_home().await?;
         let _held = self.hold().await?;
         if !again && self.installed() {
             return Ok(folder);
@@ -213,28 +212,31 @@ impl Browsers {
         fetch(&from, &archive)
             .await
             .with_context(|| format!("cannot download the browser from {from}"))?;
-        let unpacked = staging.path().join("browser");
-        let target = unpacked.clone();
+        let into = folder.clone();
         tokio::task::spawn_blocking(move || {
-            unpack(&archive, sum, &target)?;
-            std::fs::write(target.join(INSTALLED), manifest(sum, &target)?)?;
+            let unpacked = staging.path().join("browser");
+            unpack(&archive, sum, &unpacked)?;
+            std::fs::write(unpacked.join(INSTALLED), manifest(sum, &unpacked)?)?;
+            let previous = staging.path().join("previous");
+            let replaced = into.symlink_metadata().is_ok();
+            if replaced {
+                std::fs::rename(&into, &previous)
+                    .with_context(|| format!("cannot move {} aside", into.display()))?;
+            }
+            if let Err(error) = std::fs::rename(&unpacked, &into) {
+                let error = anyhow::Error::from(error)
+                    .context(format!("cannot move the browser into {}", into.display()));
+                if replaced && let Err(restore) = std::fs::rename(&previous, &into) {
+                    return Err(error.context(format!(
+                        "and cannot put the old browser back from {}: {restore}",
+                        previous.display()
+                    )));
+                }
+                return Err(error);
+            }
             anyhow::Ok(())
         })
         .await??;
-        let previous = staging.path().join("previous");
-        let replaced = folder.exists();
-        if replaced {
-            tokio::fs::rename(&folder, &previous)
-                .await
-                .with_context(|| format!("cannot move {} aside", folder.display()))?;
-        }
-        if let Err(error) = tokio::fs::rename(&unpacked, &folder).await {
-            if replaced {
-                tokio::fs::rename(&previous, &folder).await?;
-            }
-            return Err(error)
-                .with_context(|| format!("cannot move the browser into {}", folder.display()));
-        }
         Ok(folder)
     }
 
@@ -249,6 +251,7 @@ impl Browsers {
     }
 
     pub async fn hold(&self) -> Result<File> {
+        self.create_home().await?;
         flock(&self.using(), Lock::Shared).await
     }
 
@@ -264,7 +267,8 @@ impl Browsers {
             let Some(name) = entry.file_name().to_str().map(String::from) else {
                 continue;
             };
-            if version(&name).is_none_or(|older| older >= ours) || !entry.path().is_dir() {
+            let folder = std::fs::symlink_metadata(entry.path()).is_ok_and(|meta| meta.is_dir());
+            if version(&name).is_none_or(|older| older >= ours) || !folder {
                 continue;
             }
             let using = self.home.join(format!("{USING}{name}"));
@@ -272,11 +276,12 @@ impl Browsers {
                 continue;
             };
             match tokio::fs::remove_dir_all(entry.path()).await {
-                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                Ok(()) => removed.push(name),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
                     return Err(error)
                         .with_context(|| format!("cannot remove {}", entry.path().display()));
                 }
-                _ => removed.push(name),
             }
         }
         Ok(removed)
