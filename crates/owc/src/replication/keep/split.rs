@@ -349,13 +349,11 @@ impl Replication {
         let ranks = self.keep.archivers(site);
         let indexing = !ranks.contains(&own);
         ensure!(!indexing || self.accept_index(site, sender));
-        let handover = !indexing && !ranks.contains(&sender);
         let current = self.segment_count(root_site(site)).await?;
         ensure!(current >= count);
-        let original = self.archive_writer()?.with_store(|s| -> Result<_> {
-            ensure!(!handover || !s.has_site(site));
+        let original = self.archive_writer()?.with_store(|s| {
             s.seal_site(site)?;
-            Ok(s.sealed_chunks(site)?)
+            s.sealed_chunks(site)
         })?;
         let mut length = [0; 8];
         timeout(HANDSHAKE, rx.read_exact(&mut length)).await??;
@@ -380,18 +378,19 @@ impl Replication {
         let (original, destinations) = if indexing || original.is_empty() {
             (original, Vec::new())
         } else {
-            let _space = self.reserve(original.iter().map(|f| f.end).sum())?;
-            let scratch = self.split_scratch()?;
+            let bytes = original.iter().map(|f| f.end).sum::<u64>();
+            reservations.push(self.reserve(bytes.saturating_mul(2))?);
+            let scratch = temp.path().to_owned();
             let holder = self.archive_writer()?;
             let name = site.to_owned();
-            let (split, _scratch) = blocking(move || {
-                holder
-                    .with_store(|s| {
-                        s.prepare_moving(&name, count, current, original, scratch.path())
-                    })
-                    .map(|split| (split, scratch))
+            let (split, merged) = blocking(move || {
+                let split = holder.with_store(|s| {
+                    s.prepare_merge(&name, count, current, original, &mut incoming, &scratch)
+                })?;
+                Ok::<_, io::Error>((split, incoming))
             })
             .await??;
+            incoming = merged;
             let destinations = self.deliver_moving(site, current, &split).await?;
             (split.into_original(), destinations)
         };
@@ -413,7 +412,6 @@ impl Replication {
             );
             let _temp = temp;
             holder.with_store(|s| -> Result<()> {
-                ensure!(!handover || !s.has_site(&name));
                 ensure!(s.compacted_count(&name)? == previous);
                 account(
                     &used,
