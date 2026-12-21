@@ -50,7 +50,7 @@ These were settled with the maintainer. Nothing that goes against one of them is
 
 Five rows follow from the second [principle](../principles.md), a failure falls back onto the next in the ranking: peers on another version, a writer that stops, which holder answers, whether a holder may answer, and which holder a holder catches up from. The rows on a question about everything and on a board that names no holder follow from the first: the ranking is asked, and what it needs is on the board. The second principle also settles four more things that were open:
 
-- **Never knowingly down to one copy.** When the writer cannot deliver a file to a holder, it delivers to the next peer the ranking names. Section 10 planned a temporary holder and a check of who is answering. Neither is needed.
+- **Try the next holder in the ranking.** If none confirms a second copy of the crawl, the dispatcher carries on with its local copy. It reports how many holders have the crawl and says it is not durable yet.
 - **A holder whose disk is full.** Refusing a file is a failure, and the next peer the ranking names takes it.
 - **A link to another site whose dispatcher does not answer.** The next dispatcher in that site’s ranking takes the link.
 - **A question that loses a peer part-way.** That part goes to the next holder the ranking names. Whether the query library can do this without starting the question again has not been measured.
@@ -429,7 +429,7 @@ The saved crawl says what to count. Captures do not belong to a crawl. Status ma
 
 A fetcher learns only the addresses it was given.
 
-- **The request goes to the site’s dispatcher.** It says what to collect and how much. The dispatcher saves the named crawl before it lends the first address. If there are lower ranks, it waits for the next available dispatcher to confirm a copy. The reply counts confirmed copies, not offers. The peer that asked can stop once another computer has a copy.
+- **The request goes to the site’s dispatcher.** It says what to collect and how much. The dispatcher starts on its own saved copy and passes the crawl on in the background, trying lower dispatchers in ranking order until one confirms. The first reply counts the local copy. Until the next available dispatcher saves it, the crawl is not durable yet. The starter gets an updated count when that dispatcher confirms. The peer that asked can stop once another computer has a copy.
 - **The starter need not stay connected.** If the dispatcher stops too, the next dispatcher can carry on from the saved crawl and checkpoint. A dispatcher alone can restart from disk.
 - **Each peer follows its own board.** A split can leave two dispatchers collecting the same site. Each keeps the pace and counts towards the limit by itself. When the groups meet again, the holders exchange missing files and return to one dispatcher.
 - **Repeated work is fine.** Fetching a page twice wastes a little and harms nothing. Each fetch is a real capture with its own capture ID, and no capture is counted twice in an answer.
@@ -834,7 +834,10 @@ The first real build of following was then checked that way: a writer and three 
 ### The dispatcher
 
 - **The first available dispatcher coordinates the crawl.** Dispatch 1 sets the pace, lends addresses and takes back only `(URL, status, links)`. The captures never pass through it. It slows the crawl when the archive cannot keep up.
-- **Each dispatcher needs a little disk.** Dispatch 1 saves crawls, crawl checkpoints and end notes locally and passes them to Dispatch 2, which passes them to Dispatch 3. At each step a copy is durable when the next dispatcher has saved it, as the third [principle](../principles.md) says.
+- **Each dispatcher needs a little disk.** Dispatch 1 saves crawls, crawl checkpoints and end notes locally and passes them to Dispatch 2, which passes them to Dispatch 3. At each step a copy is durable when the next dispatcher has saved it, as the third [principle](../principles.md) says. When the board changes or a dispatcher becomes reachable again, dispatchers pass on missing copies of the saved crawl, latest checkpoint and any end note, even after collection has ended.
+- **A displaced dispatcher passes on what it has saved.** It tries the current dispatchers in ranking order, even if an earlier one cannot answer. It keeps its copy until every current dispatcher confirms the same or a later checkpoint. If the author of an unfinished checkpoint says it is still collecting, the other displaced dispatchers leave it to hand back the live frontier. If it cannot answer, they pass on their saved copies.
+- **A handover can fill a missing crawl or bring its checkpoint up to date.** A current dispatcher missing the crawl can take a copy from any network member after checking the author’s signature. It need not know who held the crawl on an earlier board. If it already has the crawl, it confirms an identical copy with `Saved` without writing it again. It accepts a change only for a newer revision of the same crawl signed by the same author. On refusal the sender tries the next rank. After takeover the current dispatchers pass on the new dispatcher’s checkpoints as usual.
+- **The board decides how long the starter waits.** During handover the starter keeps following the crawl while the site’s Dispatch ranking names at least one peer, even if none answers. If the ranking is empty, the dispatcher keeps the saved frontier and the starter reports that the crawl is paused. Collection resumes when a dispatcher returns.
 - **The queue is temporary.** After a restart the dispatcher can pick up from its checkpoint. If it cannot answer, the next dispatcher takes over. A dispatcher that sees only itself on the board gives the board one connection deadline to change before resuming another dispatcher’s checkpoint. This does not delay new crawls or a lone dispatcher’s own restart. `owc crawl status` can still find the crawl and its end note without looking in the archive.
 
 We considered `iroh-docs` for checkpoints. We would have to share namespace secrets and run a gossip swarm for each site. The signed entry and its contents travel separately, as we saw in section 2. There is no `Saved` to say the next dispatcher has the checkpoint itself.
@@ -992,7 +995,6 @@ Every peer learns that a site exists and how many peers contribute to it. Nobody
 - **"What we hold to".** An owner also picks sites, where today an owner sets only what the peer offers. The third [principle](../principles.md), on when data is durable, is then only as strong as a site’s contributors: a site that one fleet contributes to can be lost with that fleet.
 - **Sections 5 and 6.** The ranking for a site runs over its contributors, not over every peer on the board.
 - **Section 8.** A question that names no site goes to the holders of the sites the asker contributes to and to its own fleet, not to every peer on the board.
-- **Section 10.** "Never knowingly down to one copy" cannot hold for a site with one contributor.
 - **Section 11.** A newcomer is in the rankings of the sites it contributes to, not in every ranking. The second peer to join copies the sites it contributes to, not everything.
 - **Section 12.** Extra holders for a busy site come from its contributors.
 - **Sections 7, 9 and 16.** A crawl started by hand is dispatched, kept and answered inside the fleet that started it, not by the site’s dispatcher and holders. How that works is not decided.
