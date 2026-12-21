@@ -27,6 +27,7 @@ arboard = { version = "3.6", default-features = false }
 blake3 = "1"
 serde_json = "1"
 semver = "1"
+owc-ai = { path = "../../crates/ai" }
 owc-control = { path = "../../crates/control" }
 owc-crawl = { path = "../../crates/crawl" }
 serde = { version = "1", features = ["derive"] }

@@ -568,5 +568,8 @@ impl Drop for AgentSession {
         if let Some(tx) = self.shutdown_tx.take() {
             let _ = tx.send(());
         }
+        if let Some(handle) = self.driver_task.take() {
+            handle.abort();
+        }
     }
 }

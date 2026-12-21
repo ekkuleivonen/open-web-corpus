@@ -5,8 +5,9 @@ use std::path::Path;
 use std::time::Duration;
 
 use owc_ai::{
-    AgentSession, CLAUDE_ACP_VERSION, CrawlPolicy, SessionConfig, SessionEvent, StopReason,
-    ToolCallStatus, ToolKindDecision, classify_tool, detect_harnesses,
+    AgentSession, CLAUDE_ACP_VERSION, CLAUDE_HARNESS_ID, CrawlPolicy, OVERRIDE_HARNESS_ID,
+    SCHEMA_RESOURCE_URI, SessionConfig, SessionEvent, StopReason, ToolCallStatus, ToolKindDecision,
+    ai_instructions, classify_tool, detect_harnesses, mcp_instructions, schema_tables,
 };
 use tokio::sync::mpsc::UnboundedReceiver;
 
@@ -372,6 +373,66 @@ async fn multi_turn_session_handles_interactive_crawl_permissions_and_cancel() {
     let cancel_report: serde_json::Value = serde_json::from_str(&cancel_text).unwrap();
     assert_eq!(cancel_report["turn"], 3);
     assert_eq!(cancel_report["cancelled"], true);
+
+    session.close().await;
+    assert!(matches!(
+        next_event(&mut events).await,
+        SessionEvent::Closed
+    ));
+}
+
+#[test]
+fn shared_instructions_include_schema_reference_and_tables() {
+    let tables = schema_tables();
+    assert!(tables.starts_with("## Reading the tables"));
+    assert!(mcp_instructions().contains(SCHEMA_RESOURCE_URI));
+    assert!(ai_instructions().contains(tables));
+}
+
+#[tokio::test]
+async fn claude_harness_id_launches_cached_claude_binary() {
+    let dir = tempfile::tempdir().unwrap();
+    let script_path = dir.path().join("mock_claude_acp.py");
+    write_multi_turn_mock_agent(&script_path);
+
+    let cache_dir = dir
+        .path()
+        .join("agents")
+        .join("claude-agent-acp")
+        .join(CLAUDE_ACP_VERSION);
+    fs::create_dir_all(&cache_dir).unwrap();
+    let binary = cache_dir.join("claude-agent-acp");
+    fs::write(
+        &binary,
+        format!("#!/bin/sh\nexec python3 {}\n", script_path.display()),
+    )
+    .unwrap();
+    fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let harnesses = detect_harnesses(dir.path(), None);
+    let claude = harnesses
+        .iter()
+        .find(|h| h.id == CLAUDE_HARNESS_ID)
+        .expect("expected claude harness");
+    assert!(claude.available);
+    assert!(!claude.needs_download);
+    assert_eq!(OVERRIDE_HARNESS_ID, "override");
+
+    let (session, mut events) = AgentSession::start(SessionConfig {
+        data_dir: dir.path().to_path_buf(),
+        agent_override: Some(claude.id.clone()),
+        owc_exe: Path::new("/bin/true").to_path_buf(),
+        mcp_args: vec!["mcp".into()],
+        instructions: ai_instructions(),
+        crawl_policy: CrawlPolicy::AskUser,
+    })
+    .await
+    .unwrap();
+
+    match next_event(&mut events).await {
+        SessionEvent::Ready { display_name } => assert_eq!(display_name, "Claude Code"),
+        other => panic!("expected Ready for Claude Code, got {other:?}"),
+    }
 
     session.close().await;
     assert!(matches!(

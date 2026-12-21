@@ -9,6 +9,9 @@ use crate::archive::{
     is_verified_cached_binary,
 };
 
+pub const CLAUDE_HARNESS_ID: &str = "claude";
+pub const OVERRIDE_HARNESS_ID: &str = "override";
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HarnessInfo {
@@ -152,7 +155,7 @@ pub fn detect_harnesses(data_dir: &Path, agent_override: Option<&str>) -> Vec<Ha
             format!("Invalid agent command for '{display_name}'")
         };
         harnesses.push(HarnessInfo {
-            id: "override".to_owned(),
+            id: OVERRIDE_HARNESS_ID.to_owned(),
             display_name,
             available,
             needs_download: false,
@@ -167,7 +170,7 @@ pub fn detect_harnesses(data_dir: &Path, agent_override: Option<&str>) -> Vec<Ha
     let has_cached = is_verified_cached_binary(&cached_binary);
     if has_cached {
         harnesses.push(HarnessInfo {
-            id: "claude".to_owned(),
+            id: CLAUDE_HARNESS_ID.to_owned(),
             display_name: "Claude Code".to_owned(),
             available: true,
             needs_download: false,
@@ -177,7 +180,7 @@ pub fn detect_harnesses(data_dir: &Path, agent_override: Option<&str>) -> Vec<Ha
     } else if claude_cli.is_some() {
         if claude_acp_spec().is_some() {
             harnesses.push(HarnessInfo {
-                id: "claude".to_owned(),
+                id: CLAUDE_HARNESS_ID.to_owned(),
                 display_name: "Claude Code".to_owned(),
                 available: true,
                 needs_download: true,
@@ -186,7 +189,7 @@ pub fn detect_harnesses(data_dir: &Path, agent_override: Option<&str>) -> Vec<Ha
             });
         } else {
             harnesses.push(HarnessInfo {
-                id: "claude".to_owned(),
+                id: CLAUDE_HARNESS_ID.to_owned(),
                 display_name: "Claude Code".to_owned(),
                 available: false,
                 needs_download: false,
@@ -200,7 +203,7 @@ pub fn detect_harnesses(data_dir: &Path, agent_override: Option<&str>) -> Vec<Ha
         }
     } else {
         harnesses.push(HarnessInfo {
-            id: "claude".to_owned(),
+            id: CLAUDE_HARNESS_ID.to_owned(),
             display_name: "Claude Code".to_owned(),
             available: false,
             needs_download: false,
@@ -216,11 +219,20 @@ pub(crate) fn plan_agent(
     data_dir: &Path,
     agent_override: Option<&str>,
 ) -> Result<LaunchPlan, String> {
-    let explicit = agent_override.map(str::to_owned).or_else(|| {
-        std::env::var("OWC_AI_AGENT")
+    let trimmed = agent_override.map(str::trim).filter(|v| !v.is_empty());
+    let explicit = match trimmed {
+        Some(CLAUDE_HARNESS_ID) => None,
+        Some(OVERRIDE_HARNESS_ID) => Some(
+            std::env::var("OWC_AI_AGENT")
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+                .ok_or_else(|| "OWC_AI_AGENT is not set".to_owned())?,
+        ),
+        Some(command) => Some(command.to_owned()),
+        None => std::env::var("OWC_AI_AGENT")
             .ok()
-            .filter(|v| !v.trim().is_empty())
-    });
+            .filter(|v| !v.trim().is_empty()),
+    };
     if let Some(command) = explicit {
         let (display_name, is_claude) = safe_override_label(&command);
         let agent = AcpAgent::from_str(&command)

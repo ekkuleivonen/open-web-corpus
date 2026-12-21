@@ -11,7 +11,6 @@ pub use owc_ai::{
 };
 
 use crate::format::format_client_error;
-use crate::mcp;
 
 pub struct RunOptions {
     pub data_dir: PathBuf,
@@ -130,7 +129,7 @@ pub async fn run(options: RunOptions) -> Result<(), String> {
         agent_override: options.agent_override,
         owc_exe: self_exe,
         mcp_args,
-        instructions: mcp::ai_instructions(),
+        instructions: owc_ai::ai_instructions(),
         crawl_policy: if options.allow_crawl {
             CrawlPolicy::AllowAll
         } else {
