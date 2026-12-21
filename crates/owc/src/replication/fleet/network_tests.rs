@@ -106,13 +106,13 @@ async fn simultaneous_dials_share_signed_reports_after_idle_request_sessions_exp
     run(&mut tasks, &a);
     run(&mut tasks, &b);
     timeout(Duration::from_secs(20), async {
-        wait(|| connected(&a, &b)).await;
         let requests = || {
             [
                 a.replication.traffic.lock().unwrap().len(),
                 b.replication.traffic.lock().unwrap().len(),
             ]
         };
+        wait(|| connected(&a, &b) && requests().iter().all(|&n| n >= 2)).await;
         assert_eq!(requests(), [2, 2]);
         let sessions = connections(&a, ALPN);
         assert_eq!(sessions.len(), 2);
