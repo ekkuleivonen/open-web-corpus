@@ -1,11 +1,15 @@
-import { AlertTriangle, Clock, MoreHorizontal, Plus, RefreshCw } from "lucide-react";
-import type { ReactNode } from "react";
+import { AlertTriangle, Loader2 } from "lucide-react";
+import { type ReactNode, useState } from "react";
+import { StateDot, type Tone } from "@/components/state-dot";
 import { Timestamp } from "@/components/timestamp";
 import { Button } from "@/components/ui/button";
 import type { OmniboxHit, Scope } from "@/lib/control";
 import { count } from "@/lib/text";
-import { useFetchNow } from "./fetch-now";
+import { CaptureMenu } from "./capture-menu";
+import { ContentView } from "./content-view";
 import type { CoverageSummary } from "./history";
+import { type TimelineCapture, defaultCapture } from "./sql";
+import { TimelineRail, useTimeline } from "./timeline";
 
 export type PageTab = "content" | "links" | "rows";
 
@@ -15,6 +19,58 @@ const PAGE_TABS: readonly { id: PageTab; label: string }[] = [
   { id: "rows", label: "Rows" },
 ];
 
+const HTTP_REASONS: Record<number, string> = {
+  200: "OK",
+  201: "Created",
+  202: "Accepted",
+  204: "No Content",
+  206: "Partial Content",
+  301: "Moved Permanently",
+  302: "Found",
+  303: "See Other",
+  304: "Not Modified",
+  307: "Temporary Redirect",
+  308: "Permanent Redirect",
+  400: "Bad Request",
+  401: "Unauthorised",
+  403: "Forbidden",
+  404: "Not Found",
+  410: "Gone",
+  429: "Too Many Requests",
+  500: "Internal Server Error",
+  502: "Bad Gateway",
+  503: "Service Unavailable",
+  504: "Gateway Timeout",
+};
+
+function formatStatus(capture: TimelineCapture): { tone: Tone; label: string } {
+  if (capture.httpStatus === null) {
+    return {
+      tone: "warning",
+      label: capture.flags.length > 0 ? `No response (${capture.flags.join(", ")})` : "No response",
+    };
+  }
+  const reason = HTTP_REASONS[capture.httpStatus];
+  const base = reason ? `${capture.httpStatus} ${reason}` : `HTTP ${capture.httpStatus}`;
+  if (capture.change === "flagged") {
+    const suffix = capture.redirectUrl
+      ? "Redirect"
+      : capture.flags.length > 0
+        ? capture.flags.join(", ")
+        : null;
+    return { tone: "warning", label: suffix ? `${base} · ${suffix}` : base };
+  }
+  return { tone: capture.httpStatus >= 200 && capture.httpStatus < 300 ? "success" : "info", label: base };
+}
+
+export type PageTabProps = {
+  scope: Scope;
+  hit: OmniboxHit;
+  capture: TimelineCapture;
+  tab: PageTab;
+  onOpenUrl: (url: string) => void;
+};
+
 export type PageViewProps = {
   scope: Scope;
   hit: OmniboxHit;
@@ -23,13 +79,14 @@ export type PageViewProps = {
   onTabChange: (tab: PageTab) => void;
   onOpenUrl: (url: string) => void;
   onRefresh: () => void;
-  renderTimeline?: (props: { scope: Scope; hit: OmniboxHit }) => ReactNode;
-  renderTab?: (props: {
+  renderTimeline?: (props: {
     scope: Scope;
     hit: OmniboxHit;
-    tab: PageTab;
-    onOpenUrl: (url: string) => void;
+    captures: TimelineCapture[];
+    selectedCapture: TimelineCapture | null;
+    onSelectCapture: (captureId: string) => void;
   }) => ReactNode;
+  renderTab?: (props: PageTabProps) => ReactNode;
 };
 
 export function PageView({
@@ -43,56 +100,65 @@ export function PageView({
   renderTimeline,
   renderTab,
 }: PageViewProps) {
-  const fetchState = useFetchNow(scope, hit.url);
+  const [refreshTick, setRefreshTick] = useState(0);
+  const targetKey = `${scope.generation}:${scope.networkId}:${hit.site}:${hit.url}`;
+  const [selection, setSelection] = useState<{ key: string; captureId: string | null }>({
+    key: targetKey,
+    captureId: null,
+  });
+
+  const timeline = useTimeline(scope, hit.site, hit.url, refreshTick);
+  const preferredCapture = defaultCapture(timeline.captures);
+  const activeSelectionId = selection.key === targetKey ? selection.captureId : null;
+  const selectedCapture =
+    (activeSelectionId ? timeline.captures.find((item) => item.id === activeSelectionId) : null) ??
+    preferredCapture;
+
+  function handleSelectCapture(captureId: string) {
+    setSelection({ key: targetKey, captureId });
+  }
+
+  function handleRefreshTimeline() {
+    setRefreshTick((value) => value + 1);
+  }
+
+  function handleRefreshAll() {
+    setRefreshTick((value) => value + 1);
+    onRefresh();
+  }
+
+  const status = selectedCapture ? formatStatus(selectedCapture) : null;
 
   return (
     <div className="flex min-h-0 flex-1 overflow-hidden">
-      <aside className="flex w-56 shrink-0 flex-col border-r bg-panel">
-        <div className="border-b px-3.5 py-2.5">
-          <h2 className="text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">Timeline</h2>
-        </div>
-        <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto p-3">
-          <button
-            type="button"
-            disabled={fetchState.isPending}
-            onClick={() => void fetchState.fetchNow()}
-            className="flex w-full items-center justify-center gap-1.5 rounded-[var(--control-radius)] border border-dashed border-input bg-background/60 px-2.5 py-2 text-xs font-medium text-foreground transition-colors hover:bg-accent disabled:pointer-events-none disabled:opacity-50"
-          >
-            <Plus className="size-3.5" aria-hidden="true" />
-            {fetchState.isPending ? "Requesting…" : "Fetch now"}
-          </button>
-
-          {fetchState.requested && (
-            <div role="status" className="space-y-1.5 rounded-[var(--control-radius)] border bg-background px-2.5 py-2 text-[11px]">
-              <p className="text-success-foreground">Fetch requested.</p>
-              <Button type="button" size="xs" variant="outline" onClick={onRefresh} className="w-full">
-                <RefreshCw />
-                Refresh
-              </Button>
-            </div>
-          )}
-
-          {fetchState.error && (
-            <p role="alert" className="px-1 text-[11px] text-destructive-foreground select-text">
-              {fetchState.error}
-            </p>
-          )}
-
-          {renderTimeline ? (
-            renderTimeline({ scope, hit })
-          ) : (
-            <div className="space-y-1.5 rounded-[var(--control-radius)] border bg-background px-2.5 py-2 text-xs">
-              <div className="flex items-center gap-1.5 font-medium text-foreground">
-                <Clock className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-                <Timestamp value={hit.observedAt} short />
-              </div>
-              <p className="text-[11px] text-muted-foreground">
-                <span className="uppercase">{hit.format}</span> · {count(hit.captures, "capture")}
-              </p>
-            </div>
-          )}
-        </div>
-      </aside>
+      {renderTimeline ? (
+        renderTimeline({
+          scope,
+          hit,
+          captures: timeline.captures,
+          selectedCapture,
+          onSelectCapture: handleSelectCapture,
+        })
+      ) : (
+        <TimelineRail
+          scope={scope}
+          url={hit.url}
+          captures={timeline.captures}
+          selectedCaptureId={selectedCapture?.id ?? null}
+          defaultCaptureId={preferredCapture?.id ?? null}
+          hasMore={timeline.hasMore}
+          isLoading={timeline.isLoading}
+          isLoadingMore={timeline.isLoadingMore}
+          error={timeline.error}
+          coverage={timeline.coverage}
+          indexingUncertain={timeline.indexingUncertain}
+          onSelectCapture={handleSelectCapture}
+          onLoadMore={timeline.loadMore}
+          onRetry={timeline.retry}
+          onRefresh={handleRefreshAll}
+          onFetchComplete={handleRefreshTimeline}
+        />
+      )}
 
       <section className="flex min-w-0 flex-1 flex-col overflow-hidden">
         <div className="flex shrink-0 flex-col gap-2.5 border-b px-5 pt-4 pb-3">
@@ -102,25 +168,39 @@ export function PageView({
                 {hit.title || hit.url}
               </h1>
               <p className="flex flex-wrap items-center gap-x-1.5 text-xs text-muted-foreground">
-                <span className="font-mono wrap-anywhere select-text">{hit.url}</span>
-                <span aria-hidden="true">·</span>
-                <span className="uppercase">{hit.format}</span>
-                <span aria-hidden="true">·</span>
-                <span>{count(hit.captures, "capture")}</span>
-                <span aria-hidden="true">·</span>
-                <Timestamp value={hit.observedAt} />
+                {selectedCapture && status ? (
+                  <>
+                    <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
+                      <StateDot tone={status.tone} />
+                      <span>{status.label}</span>
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span className="uppercase">{selectedCapture.format}</span>
+                    <span aria-hidden="true">·</span>
+                    <Timestamp value={selectedCapture.observedAt} />
+                    <span aria-hidden="true">·</span>
+                    <span className="font-mono wrap-anywhere select-text">{hit.url}</span>
+                  </>
+                ) : (
+                  <>
+                    <span className="font-mono wrap-anywhere select-text">{hit.url}</span>
+                    <span aria-hidden="true">·</span>
+                    <span className="uppercase">{hit.format}</span>
+                    <span aria-hidden="true">·</span>
+                    <span>{count(hit.captures, "capture")}</span>
+                    <span aria-hidden="true">·</span>
+                    <Timestamp value={hit.observedAt} />
+                  </>
+                )}
               </p>
             </div>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              aria-label="Page actions"
-              title="Page actions"
-              disabled
-            >
-              <MoreHorizontal />
-            </Button>
+            <CaptureMenu
+              scope={scope}
+              site={hit.site}
+              url={hit.url}
+              capture={selectedCapture}
+              refreshTick={refreshTick}
+            />
           </div>
 
           {coverage && coverage.uncertain && (
@@ -154,16 +234,36 @@ export function PageView({
         </div>
 
         <div role="tabpanel" className="flex min-h-0 flex-1 flex-col overflow-auto p-5">
-          {renderTab ? (
-            renderTab({ scope, hit, tab, onOpenUrl })
-          ) : tab === "content" ? (
-            <div className="space-y-3 text-sm">
-              {hit.snippet ? (
-                <p className="max-w-prose leading-relaxed text-foreground select-text">{hit.snippet}</p>
-              ) : (
-                <p className="text-xs text-muted-foreground">No content preview available yet.</p>
-              )}
+          {timeline.error ? (
+            <div role="alert" className="space-y-2.5 text-xs">
+              <p className="font-medium text-destructive-foreground">Could not load capture history</p>
+              <p className="font-mono text-muted-foreground wrap-anywhere select-text">{timeline.error}</p>
+              <Button type="button" size="xs" variant="outline" onClick={timeline.retry}>
+                Try again
+              </Button>
             </div>
+          ) : timeline.isLoading && !selectedCapture ? (
+            <div role="status" className="flex items-center gap-2 py-4 text-xs text-muted-foreground">
+              <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+              <span>Loading capture…</span>
+            </div>
+          ) : !selectedCapture ? (
+            <p className="text-xs text-muted-foreground">
+              {timeline.indexingUncertain
+                ? "No captures ready yet. Check indexing before ruling out this page."
+                : "No captures found for this URL."}
+            </p>
+          ) : renderTab ? (
+            renderTab({ scope, hit, capture: selectedCapture, tab, onOpenUrl })
+          ) : tab === "content" ? (
+            <ContentView
+              scope={scope}
+              site={hit.site}
+              url={hit.url}
+              capture={selectedCapture}
+              onOpenUrl={onOpenUrl}
+              refreshTick={refreshTick}
+            />
           ) : tab === "links" ? (
             <p className="text-xs text-muted-foreground">Links for this page will appear here.</p>
           ) : (
