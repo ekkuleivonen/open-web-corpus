@@ -1,6 +1,5 @@
 use std::path::{Path, PathBuf};
 
-pub const OLDER_LAYOUT_EXIT: u8 = 3;
 pub const MAX_INVITATION: usize = 8192;
 
 pub fn check_network_name(name: &str) -> Result<(), &'static str> {

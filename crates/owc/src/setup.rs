@@ -8,12 +8,13 @@ use owc::network::{Joined, Membership, Network, Protection};
 use owc_control::remote::{self, Computer, PeerState, Remote};
 use owc_control::{Contribution, MAX_INVITATION, peer_dir};
 use owc_keys::FleetSecret;
+
+use super::replace::{self, Found};
 use rustix::fs::{CWD, RenameFlags, renameat_with};
 use serde_json::json;
 use tokio::time::{Duration, timeout};
 
-const DUPLICATE: &str =
-    "a peer already exists; connect to it, use `owc peer start` or choose a fresh --data folder";
+const DUPLICATE: &str = "another peer appeared in this folder during setup; check `owc status`";
 const TERMINAL: &str = "review requires a terminal; for unattended setup use --yes and supply invitations with --stdin";
 
 #[derive(clap::Args)]
@@ -22,6 +23,11 @@ pub struct Start {
     yes: bool,
     #[arg(long, help = "Leave the peer stopped until peer start or peer run")]
     no_start: bool,
+    #[arg(
+        long,
+        help = "With --yes, delete a peer or older data already in the data folder"
+    )]
+    replace: bool,
     #[command(flatten)]
     limits: Limits,
     #[arg(long, hide = true, conflicts_with = "yes")]
@@ -44,7 +50,7 @@ pub struct Add {
 impl Add {
     pub async fn run(mut self, folder: &Path) -> Result<Option<String>, String> {
         let (saved, key) = Membership::load(folder)?;
-        let name = saved.network.name.as_deref().unwrap_or("Unnamed network");
+        let name = super::reads::network_label(saved.network.name.as_deref());
         let native = self.reviewed.is_some();
         let computer: Computer = if let Some(json) = self.reviewed {
             serde_json::from_str(&json).map_err(|_| "Invalid destination.")?
@@ -268,14 +274,6 @@ fn confirm(name: &str, recommended: &Contribution, limits: &mut Limits) -> Resul
     }
 }
 
-fn check_destination(data: &Path) -> Result<(), String> {
-    let folder = peer_dir(data);
-    if folder.try_exists().map_err(|e| e.to_string())? || folder.is_symlink() {
-        return Err(DUPLICATE.into());
-    }
-    Ok(())
-}
-
 impl Start {
     pub async fn create(
         self,
@@ -283,7 +281,7 @@ impl Start {
         name: Option<String>,
         protection: Protection,
     ) -> Result<Option<String>, String> {
-        check_destination(data)?;
+        let existing = replace::found(data)?;
         let name = match name {
             None if !self.yes && !self.review => Some(prompt("Network name:")?),
             other => other,
@@ -298,6 +296,7 @@ impl Start {
             },
             "create",
             fingerprint,
+            existing,
         )
         .await
     }
@@ -308,7 +307,7 @@ impl Start {
         stdin: bool,
         backup: Option<PathBuf>,
     ) -> Result<Option<String>, String> {
-        check_destination(data)?;
+        let existing = replace::found(data)?;
         let ticket = if stdin {
             if io::stdin().is_terminal() {
                 return Err(
@@ -356,7 +355,7 @@ impl Start {
                 "recover"
             }
         };
-        self.finish(data, joined, action, fingerprint.finalize())
+        self.finish(data, joined, action, fingerprint.finalize(), existing)
             .await
     }
 
@@ -366,13 +365,35 @@ impl Start {
         joined: Joined,
         action: &str,
         fingerprint: blake3::Hash,
+        existing: Option<Found>,
     ) -> Result<Option<String>, String> {
         let folder = peer_dir(data);
         let Joined { network, fleet } = joined;
-        let name = network.name.as_deref().unwrap_or("Unnamed network");
+        let name = super::reads::network_label(network.name.as_deref());
+        if let Some(current) = existing
+            .as_ref()
+            .and_then(|found| found.same_network(&network.id()))
+        {
+            return Err(format!(
+                "this computer’s peer is already in {current}; start it with `owc peer start`"
+            ));
+        }
+        if let Some(found) = &existing
+            && self.yes
+            && !self.replace
+        {
+            return Err(format!(
+                "{}\nAdd --replace to delete it and continue.",
+                found.describe()
+            ));
+        }
+        let fingerprint = match &existing {
+            Some(found) => blake3::hash(&[fingerprint.as_bytes(), found.key().as_bytes()].concat()),
+            None => fingerprint,
+        };
         let recommended = Limits::recommended(data);
         if self.review {
-            return Ok(Some(json!({"name":name, "action":action, "recommended":recommended, "fingerprint":fingerprint.to_string()}).to_string()));
+            return Ok(Some(json!({"name":name, "action":action, "recommended":recommended, "fingerprint":fingerprint.to_string(), "replaces": existing.as_ref().map(Found::json)}).to_string()));
         }
         if self
             .reviewed
@@ -392,7 +413,21 @@ impl Start {
                     _ => "Join the sender’s fleet. Only use this on your own computers.",
                 }
             );
+            if let Some(found) = &existing {
+                eprintln!("{}", found.describe());
+                if !matches!(
+                    prompt("Delete it and continue? [y/N]")?
+                        .to_lowercase()
+                        .as_str(),
+                    "y" | "yes"
+                ) {
+                    return Err("setup cancelled; nothing was deleted".into());
+                }
+            }
             confirm(name, &recommended, &mut self.limits)?;
+        }
+        if let Some(found) = &existing {
+            replace::delete(data, found).await?;
         }
         fs::create_dir_all(data).map_err(|e| e.to_string())?;
         let stage = tempfile::Builder::new()

@@ -18,6 +18,7 @@ fn status(peer: &str) -> Response {
         fleet_id: "ef01".repeat(16),
         fleet_ids: Default::default(),
         removed: Vec::new(),
+        board_peers: 0,
         name: None,
         contribution: Default::default(),
         sql: None,

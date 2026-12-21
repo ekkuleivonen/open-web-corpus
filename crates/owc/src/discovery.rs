@@ -234,6 +234,7 @@ impl Discovery {
             fleet_id: self.replication.fleets.own.binding.fleet_id.to_string(),
             fleet_ids,
             removed,
+            board_peers: self.replication.board_peers(),
             protocol_version: PROTOCOL_VERSION,
             active_crawls,
             pid: Some(std::process::id()),
