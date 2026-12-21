@@ -7,6 +7,7 @@ function loader(modules) {
     if (modules[id]) return modules[id];
     if (!id.startsWith("@/")) return require(id);
     const base = path.join(__dirname, "../src", id.slice(2));
+    if (id.endsWith(".json")) return require(base);
     const fileName = fs.existsSync(`${base}.tsx`) ? `${base}.tsx` : `${base}.ts`;
     const { outputText } = ts.transpileModule(fs.readFileSync(fileName, "utf8"), {
       fileName,

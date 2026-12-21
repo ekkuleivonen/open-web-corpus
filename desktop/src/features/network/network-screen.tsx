@@ -3,12 +3,13 @@ import { Select } from "@/components/ui/select";
 import { useState } from "react";
 import { Screen, EmptyState } from "@/components/layout/screen";
 import { Button, RefreshButton } from "@/components/ui/button";
+import { WorldMap } from "@/components/world-map";
 import { InviteSomeone } from "@/features/network/invitations";
 import { useStatus } from "@/features/peer/queries";
 import { control, type PeerReport as Report, type NetworkView, type Scope } from "@/lib/control";
 import { amount, count, formatNumber } from "@/lib/text";
 import {
-  byPlace, countries, display, distribution, median, names, placeName, readings, resources, unknown, usage,
+  byPlace, display, distribution, median, names, placeName, readings, resources, unknown, usage,
   type Metric, type Resource,
 } from "./reports";
 
@@ -144,30 +145,22 @@ type WorldProps = {
 
 function World({ groups, continents, metric, place, choose }: WorldProps) {
   const amounts = new Map([...groups].filter(([id]) => id !== unknown).map(([id, reports]) => [id, readings(reports, metric).total]));
-  const maximum = Math.max(0, ...[...amounts.values()].map((value) => value ?? 0));
-  const tint = (value: number) => `color-mix(in srgb, var(--info-foreground) ${22 + 78 * (maximum ? value / maximum : 0)}%, var(--background))`;
-  return <>
-    <svg className="mx-auto block h-[clamp(14rem,43vh,32rem)] w-full" viewBox="0 0 2000 1060" role="img" aria-label={`${names[metric]} by ${continents ? "continent" : "IP country"}. Use Show figures for to select a place.`}>
-      {Object.entries(countries).map(([id, [continent, path]]) => {
-        if (!path) return null;
-        const key = continents ? continent : id;
-        const value = amounts.get(key);
-        const active = key === place;
-        return <path key={id} d={path} fillRule="evenodd"
-          fill={value == null ? "color-mix(in srgb, var(--foreground) 11%, var(--background))" : tint(value)}
-          stroke={active ? "var(--foreground)" : "var(--background)"} strokeWidth={active ? 4 : 1.6}
-          className={value !== undefined ? "cursor-pointer hover:stroke-foreground" : undefined}
-          onClick={value !== undefined ? () => choose(key) : undefined}>
-          <title>{placeName(key)} · {value === undefined ? "No reports" : display(metric, value)}</title>
-        </path>;
-      })}
-    </svg>
-    <div className={`flex flex-wrap items-center justify-between gap-2 ${note}`}>
-      <span>Grey: no reading</span>
-      {!amounts.size ? "No known IP countries" : !maximum ? ([...amounts.values()].some((n) => n === 0) ? "Blue: zero reported" : "No known amounts") :
-        <span className="flex items-center gap-2">0<span className="h-2 w-24 rounded-xs" style={{ background: `linear-gradient(to right, ${tint(0)}, ${tint(maximum)})` }} />{display(metric, maximum)}</span>}
-    </div>
-  </>;
+  return (
+    <WorldMap
+      values={amounts}
+      groupBy={continents ? "continent" : "country"}
+      selected={place}
+      onSelect={choose}
+      formatValue={(value) => display(metric, value)}
+      formatLabel={placeName}
+      noDataLabel="No reports"
+      legendNoDataLabel="Grey: no reading"
+      legendEmptyLabel="No known IP countries"
+      legendZeroLabel="Blue: zero reported"
+      legendNoAmountsLabel="No known amounts"
+      ariaLabel={`${names[metric]} by ${continents ? "continent" : "IP country"}. Use Show figures for to select a place.`}
+    />
+  );
 }
 
 function Contributions({ reports }: { reports: Report[] }) {
