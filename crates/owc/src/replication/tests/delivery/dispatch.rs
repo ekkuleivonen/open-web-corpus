@@ -526,6 +526,41 @@ async fn recovered_second_dispatcher_gets_the_very_next_checkpoint() -> Result<(
 }
 
 #[tokio::test]
+async fn a_missing_crawl_keeps_the_signed_copy_if_the_higher_dispatcher_disconnects_after_its_head()
+-> Result<()> {
+    let (net, lookup, [first, second, third]) = ranked().await?;
+    let old = Peer::new(&net, &lookup).await;
+    old.service.keep.refresh(offers(&[old.id()]));
+    let (saved, _) = old.service.route_dispatch(crawl()).await?;
+    let (current, _) = first.service.route_dispatch(crawl()).await?;
+    let ranks = [first.id(), second.id(), third.id()];
+    old.service.keep.refresh(offers(&ranks));
+    let file = old.dir.path().join("copy.json");
+    fs::write(&file, serde_json::to_vec(&saved)?)?;
+    {
+        let _held = first.service.reply_gate.lock().await;
+        let copy = old.service.pass_dispatch(SITE, &file, second.id());
+        tokio::pin!(copy);
+        tokio::select! {
+            _ = &mut copy => panic!("no request for the higher checkpoint"),
+            ready = timeout(protocol::HANDSHAKE, first.service.reached_gate.notified()) => ready?,
+        }
+        first.router.shutdown().await?;
+        assert!(matches!(copy.await?, Reply::Saved));
+    }
+    assert_eq!(here(&second).await?, Some(saved));
+    let first = with_board(first, &ranks, &net, &lookup).await?;
+    first.service.repair_dispatch(SITE, NAME).await?;
+    assert_eq!(here(&second).await?.as_ref(), Some(&current));
+    assert!(matches!(
+        old.service.pass_dispatch(SITE, &file, second.id()).await?,
+        Reply::Stale
+    ));
+    assert_eq!(here(&second).await?, Some(current));
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_refused_handback_continues_to_dispatchers_missing_the_crawl() -> Result<()> {
     let [first, second, third, old] = four_peers_in_dispatch_order().await;
     old.service.keep.refresh(offers(&[old.id()]));

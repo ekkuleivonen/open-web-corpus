@@ -496,6 +496,80 @@ async fn cross_site_redirect_uses_the_destination_dispatcher_and_archive() -> Re
 }
 
 #[tokio::test]
+async fn the_starter_follows_the_crawl_when_the_first_dispatcher_disconnects_during_handback()
+-> Result<()> {
+    let mut net = Network::new(None).unwrap();
+    net.protection.site_requests_per_second = 1.try_into()?;
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    let board = offers(&[a.id(), b.id()]);
+    a.service.keep.refresh(board.clone());
+    let (first, old) = if a.service.keep.dispatchers(SITE)[0] == a.id() {
+        (a, b)
+    } else {
+        (b, a)
+    };
+    let ranks = [first.id(), old.id()];
+    old.service.keep.refresh(offers(&[old.id()]));
+    first.service.keep.refresh(board.clone());
+    let server = TestServer::start().await;
+    let (_store, _rows) = enable(&old, &server)?;
+    let request = request(&server, "first")?;
+    let (tx, _rx) = tokio::sync::mpsc::channel(8);
+    let work = async {
+        let run = old.service.register(&request, tx);
+        tokio::pin!(run);
+        tokio::select! {r=&mut run=>panic!("early end {r:?}"),r=wait(&old,SITE,1,false)=>r?}
+        let before = old.service.local_dispatch(SITE, "first").await?.unwrap();
+        {
+            let _held = first.service.reply_gate.lock().await;
+            old.service.keep.refresh(board);
+            tokio::select! {
+                r = &mut run => panic!("no handback {r:?}"),
+                _ = first.service.reached_gate.notified() => (),
+            }
+            old.service.keep.refresh(offers(&[first.id()]));
+            first.router.shutdown().await?;
+        }
+        let repair = old.service.run_dispatch();
+        tokio::pin!(repair);
+        tokio::select! {
+            _ = &mut repair => unreachable!(),
+            r = &mut run => panic!("lost the starter {r:?}"),
+            _ = old.service.reached_gate.notified() => (),
+        }
+        let saved = old.service.local_dispatch(SITE, "first").await?.unwrap();
+        assert!(saved.checkpoint.clock > before.checkpoint.clock);
+        assert_eq!(saved.checkpoint.visited, before.checkpoint.visited);
+        let first = with_board(first, &ranks, &net, &lookup).await?;
+        assert!(first.service.local_dispatch(SITE, "first").await?.is_none());
+        let (_store, _rows) = enable(&first, &server)?;
+        old.service.keep.refresh(offers(&ranks));
+        tokio::select! {
+            _ = &mut repair => unreachable!(),
+            _ = first.service.run() => unreachable!(),
+            result = &mut run => assert_eq!(result?.captured, request.limit),
+        }
+        assert!(
+            first
+                .service
+                .local_dispatch(SITE, "first")
+                .await?
+                .unwrap()
+                .end
+                .is_some()
+        );
+        once(&server).await;
+        Ok(())
+    };
+    tokio::select! {
+        _ = old.service.keep.run(&old.service) => unreachable!(),
+        result = timeout(Duration::from_secs(25), work) => result?,
+    }
+}
+
+#[tokio::test]
 async fn returning_first_dispatcher_takes_the_checkpoint_before_lending() -> Result<()> {
     let world = World::new().await?;
     let site = "big.test";

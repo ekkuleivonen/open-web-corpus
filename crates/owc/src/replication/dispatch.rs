@@ -362,6 +362,10 @@ impl Replication {
                 }
             }
         }
+        #[cfg(test)]
+        if answered == 0 {
+            self.reached_gate.notify_one();
+        }
         let ended = notes
             .iter()
             .filter(|n| n.is_some() && found.as_ref().is_some_and(|s| s.end == **n))

@@ -93,7 +93,14 @@ impl Replication {
                 ensure!(self.keep.dispatchers(&site).contains(&self.endpoint.id()));
                 ensure!(timeout(HANDSHAKE, rx.read_to_end(0)).await??.is_empty());
                 match File::open(store::path(&self.dir, &site, &name)).await {
-                    Ok(file) => timeout(TRANSFER, send_file(tx, file)).await??,
+                    Ok(file) => {
+                        #[cfg(test)]
+                        {
+                            self.reached_gate.notify_one();
+                            drop(self.reply_gate.lock().await);
+                        }
+                        timeout(TRANSFER, send_file(tx, file)).await??;
+                    }
                     Err(e) if e.kind() == ErrorKind::NotFound => {
                         tx.write_u64_le(0).await?;
                         tx.finish()?;
