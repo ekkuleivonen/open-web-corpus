@@ -2,6 +2,7 @@ use super::{Crawl, Replication};
 use crate::replication::{Hash, Reservation, disk, protocol::blocking};
 use anyhow::{Context, Result, ensure};
 use std::{
+    collections::{BTreeMap, BTreeSet},
     fs::{self, File},
     io::{BufReader, BufWriter},
     path::{Path, PathBuf},
@@ -33,14 +34,16 @@ pub(super) fn decode(file: File, network: [u8; 32]) -> Result<Crawl> {
     Ok(state)
 }
 
+type Key = (String, String);
+type Confirmation = tokio::sync::mpsc::OwnedPermit<owc_crawl::Update>;
+
 #[derive(Default)]
 pub(in crate::replication) struct Store {
     locks: [Arc<Mutex<()>>; 32],
-    pub(in crate::replication) active:
-        std::sync::Mutex<std::collections::BTreeSet<(String, String)>>,
-    pub(super) unfinished: std::sync::Mutex<std::collections::BTreeSet<(String, String)>>,
+    pub(in crate::replication) active: std::sync::Mutex<BTreeMap<Key, Option<Confirmation>>>,
+    pub(super) unfinished: std::sync::Mutex<BTreeSet<Key>>,
     pub(super) changed: Notify,
-    pub(super) dirty: std::sync::Mutex<std::collections::BTreeSet<(String, String)>>,
+    pub(super) dirty: std::sync::Mutex<BTreeSet<Key>>,
 }
 
 impl Store {
@@ -54,7 +57,7 @@ impl Store {
     }
 }
 
-pub(super) fn key(site: &str, name: &str) -> Hash {
+fn key(site: &str, name: &str) -> Hash {
     Hash::new(serde_json::to_vec(&(site, name)).unwrap())
 }
 
@@ -158,9 +161,8 @@ impl Replication {
         state: Crawl,
         guard: OwnedMutexGuard<()>,
         ranks: &[iroh::EndpointId],
-        downstream: &[iroh::EndpointId],
     ) -> Result<Crawl> {
-        let site = state.validate()?;
+        state.validate()?;
         let (snapshot, size) = blocking(move || {
             let size = state.footprint()?.0;
             anyhow::Ok((state, size))
@@ -177,10 +179,6 @@ impl Replication {
             anyhow::Ok((snapshot, staged))
         })
         .await??;
-        if !downstream.is_empty() {
-            self.pass_dispatch(&site, staged.file.path(), downstream)
-                .await?;
-        }
         self.publish_dispatch(&state, guard, ranks, staged).await?;
         Ok(state)
     }
@@ -199,11 +197,8 @@ impl Replication {
             space,
             size,
         } = staged;
-        let former = (state.author != self.endpoint.id() && !ranks.contains(&state.author))
-            .then_some(state.author);
         let view = self.keep.board_view();
         let ranks = ranks.to_vec();
-        let crawl = key(&site, &state.crawl.name);
         let target = site.clone();
         let used = self.used.clone();
         blocking(move || {
@@ -213,11 +208,14 @@ impl Replication {
             } else {
                 0
             };
-            view.borrow()
-                .hand_over(&target, crawl, &ranks, former, || {
-                    staged.persist(&file)?;
-                    Ok(())
-                })?;
+            {
+                let board = view.borrow();
+                ensure!(
+                    board.dispatchers(&target) == ranks,
+                    "dispatcher ranking changed"
+                );
+                staged.persist(&file)?;
+            }
             space.commit(size);
             used.fetch_sub(old, Ordering::Relaxed);
             File::open(file.parent().unwrap())?.sync_all()?;
@@ -225,7 +223,13 @@ impl Replication {
         })
         .await??;
         self.dispatch
-            .track(site, state.crawl.name.clone(), state.end.is_none());
+            .track(site.clone(), state.crawl.name.clone(), state.end.is_none());
+        self.dispatch
+            .dirty
+            .lock()
+            .unwrap()
+            .insert((site, state.crawl.name.clone()));
+        self.dispatch.changed.notify_one();
         Ok(())
     }
 

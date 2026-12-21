@@ -411,6 +411,23 @@ async fn cli_recovers_after_sigkill_and_exits_cleanly_on_sigterm() {
 }
 
 #[tokio::test]
+async fn a_bad_crawl_pattern_prints_the_reason_and_fixes_without_a_peer() {
+    let dir = short_dir();
+    let output = run_cli(&[
+        "--data",
+        dir.path().to_str().unwrap(),
+        "crawl",
+        "*books.toscrape.com/*",
+    ])
+    .await;
+    assert!(!output.status.success());
+    let message = String::from_utf8(output.stderr).unwrap();
+    assert!(message.contains(
+        "A * in the host must be followed by a dot.\n  books.toscrape.com/*\n  *.books.toscrape.com/*"
+    ));
+}
+
+#[tokio::test]
 async fn conflicting_flags_fail_in_clap() {
     let dir = short_dir();
     let data_arg = dir.path().to_str().unwrap();
@@ -1095,6 +1112,7 @@ async fn add_my_vps_invite_alice_remove_offline_and_recover_without_either_compu
     let created = laptop.command(&["network", "create", "--yes"]).await;
     assert!(created.status.success());
     assert!(String::from_utf8_lossy(&created.stderr).contains("cannot recover"));
+    assert!(String::from_utf8_lossy(&created.stdout).contains("No other peers yet."));
     let first = laptop.status().await;
     let mine = first["fleetId"].as_str().unwrap();
     let starter = first["peerId"].as_str().unwrap();
@@ -1107,6 +1125,7 @@ async fn add_my_vps_invite_alice_remove_offline_and_recover_without_either_compu
     let joined = alice.join(&ticket, &["--yes"]).await;
     assert!(joined.status.success());
     assert!(String::from_utf8_lossy(&joined.stderr).contains("cannot recover"));
+    assert!(String::from_utf8_lossy(&joined.stdout).contains("Connected to 1 other peer."));
     let hers = alice.status().await;
     assert_ne!(hers["fleetId"], mine);
     assert_eq!(hers["networkId"], first["networkId"]);

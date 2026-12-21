@@ -405,10 +405,10 @@ async fn run_crawl_worker(
                     local,
                     ..
                 } => {
-                    let warning = if *local && *copies == 1 {
-                        "; only on this computer"
-                    } else {
-                        ""
+                    let warning = match (*copies, *local) {
+                        (1, true) => "; only on this computer, not durable yet",
+                        (1, false) => "; not durable yet",
+                        _ => "",
                     };
                     Response::crawl(format!(
                         "crawl {name}: saved on {copies} of {dispatchers} dispatchers{warning}"

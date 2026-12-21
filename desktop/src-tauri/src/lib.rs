@@ -292,6 +292,7 @@ async fn crawl(
     network_id: String,
     request: NewCrawl,
 ) -> Result<(), String> {
+    crawls::check_capture_limit(request.limit)?;
     let args = owc_control::CrawlArgs {
         name: None,
         pattern: request.pattern,
@@ -300,9 +301,7 @@ async fn crawl(
     };
     state
         .session(generation)?
-        .call(true, Some(&network_id), |client| {
-            client.crawls(vec![args], |_| {}, |_| {})
-        })
+        .call(true, Some(&network_id), |client| client.request_crawl(args))
         .await
 }
 
@@ -484,6 +483,9 @@ pub fn run() {
             connection::select_connection,
             connection::confirm_connection,
             crawl,
+            crawls::check_pattern,
+            crawls::crawl_choices,
+            crawls::pattern_start,
             crawls::list_crawls,
             crawls::crawl_status,
             crawls::watch_crawl,

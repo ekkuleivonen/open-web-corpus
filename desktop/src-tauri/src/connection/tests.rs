@@ -84,6 +84,26 @@ impl Fixture {
 }
 
 #[tokio::test]
+async fn a_crawl_request_explains_that_the_connected_peer_stopped() {
+    let fixture = Fixture::confirmed().await;
+    let session = fixture.state.active().unwrap();
+    drop(fixture.listener);
+    let args = owc_control::CrawlArgs {
+        name: None,
+        pattern: "example.org/*".into(),
+        from: None,
+        limit: Some(1),
+    };
+    let refusal = session
+        .call(true, Some(&"abcd".repeat(16)), |client| {
+            client.request_crawl(args)
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(refusal, STOPPED);
+}
+
+#[tokio::test]
 async fn a_reinstalled_peer_does_not_receive_a_change() {
     let fixture = Fixture::confirmed().await;
     let session = fixture.state.active().unwrap();

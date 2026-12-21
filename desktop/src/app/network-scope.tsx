@@ -15,15 +15,19 @@ export function NetworkScope() {
   const previous = useRef<string | null>(null);
 
   useLayoutEffect(() => {
-    if (previous.current !== null && previous.current !== scope) {
+    const draft = newCrawlSheet.get();
+    if (draft && (!isSuccess || status.confirm || status.generation !== draft.scope.generation ||
+      (peerNetwork && peerNetwork !== draft.scope.networkId))) {
       newCrawlSheet.set(null);
+    }
+    if (previous.current !== null && previous.current !== scope) {
       clearQuery();
       queryDraft.set(null);
       lastActionError.set(null);
       void queryClient.resetQueries({ predicate: (query) => !KEPT.has(query.queryKey[0]) });
     }
     previous.current = scope;
-  }, [scope, queryClient]);
+  }, [scope, queryClient, status, isSuccess, peerNetwork]);
 
   return null;
 }

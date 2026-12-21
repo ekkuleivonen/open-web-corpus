@@ -31,6 +31,7 @@ static MEMORY: Memory = memory();
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 const START_TIMEOUT: Duration = Duration::from_secs(10);
+const PEERS_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Open Web Corpus: the public web, kept as tables.
 #[derive(Parser)]
@@ -295,7 +296,14 @@ fn ignore_hangup() {
     }
 }
 
-async fn run_peer_start(data: &Path) -> Result<Option<String>, String> {
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Peers {
+    Expected,
+    Known,
+    Unwatched,
+}
+
+async fn run_peer_start(data: &Path, peers: Peers) -> Result<Option<String>, String> {
     let peer_dir = peer_dir(data);
     let (saved, _) = Membership::load(&peer_dir)?;
     let network = saved.network.id();
@@ -361,18 +369,44 @@ async fn run_peer_start(data: &Path) -> Result<Option<String>, String> {
         if let Ok(info) = probe_status(&peer_dir, remaining.min(PROBE_TIMEOUT)).await
             && info.pid == Some(child_pid)
         {
-            return Ok(Some(format!(
-                "peer started (network {network}, peer {}){}",
-                info.peer_id,
-                if info.neighbours.is_empty() {
-                    "\nLooking for other peers"
-                } else {
-                    ""
-                }
-            )));
+            let started = format!("peer started (network {network}, peer {})", info.peer_id);
+            let others = info.fleet_ids.keys().any(|id| *id != info.peer_id);
+            if peers == Peers::Unwatched {
+                return Ok(Some(started));
+            }
+            if peers == Peers::Known && !others {
+                return Ok(Some(format!(
+                    "{started}\nNo other peers yet. Invite someone with `owc network invite`."
+                )));
+            }
+            if info.neighbours.is_empty() {
+                eprintln!("Looking for other peers…");
+            }
+            let neighbours = wait_for_neighbours(&peer_dir, info.neighbours.len()).await;
+            return Ok(Some(if neighbours == 0 {
+                format!(
+                    "{started}\nStill looking for other peers in the background. Check with `owc status`."
+                )
+            } else {
+                format!(
+                    "{started}\nConnected to {neighbours} other {}.",
+                    if neighbours == 1 { "peer" } else { "peers" }
+                )
+            }));
         }
         sleep(Duration::from_millis(20)).await;
     }
+}
+
+async fn wait_for_neighbours(peer_dir: &Path, mut neighbours: usize) -> usize {
+    let deadline = Instant::now() + PEERS_TIMEOUT;
+    while neighbours == 0 && Instant::now() < deadline {
+        sleep(Duration::from_millis(250)).await;
+        if let Ok(info) = probe_status(peer_dir, PROBE_TIMEOUT).await {
+            neighbours = info.neighbours.len();
+        }
+    }
+    neighbours
 }
 
 fn recent_log(path: &Path, offset: u64) -> String {
@@ -545,7 +579,7 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
             Ok(None)
         }
         Command::Peer { command } => match command {
-            PeerCommand::Start => run_peer_start(&data).await,
+            PeerCommand::Start => run_peer_start(&data, Peers::Known).await,
             PeerCommand::Run => {
                 ignore_hangup();
                 let owc = std::env::current_exe()

@@ -78,6 +78,8 @@ For example, you manage the peers on your laptop and home server. Alice manages 
 
 **Crawl** — A named request to collect pages. The dispatcher saves its name, pattern, starting address, page limit and start time before lending the first address. Any peer can look it up by `site/name`. Your [fleet’s crawl list](running-a-peer.md#find-a-saved-crawl) shows crawls your fleet started or watches.
 
+**Pattern** — The rule for which addresses a crawl follows. For example, `books.toscrape.com/*` matches every path on that host, and `*.toscrape.com/*` matches the site and its subdomains.
+
 **Frontier** — The addresses still to fetch. Each site’s dispatcher saves the state of its queue in checkpoints so another dispatcher can continue without reading the archive.
 
 **Dispatch / Dispatcher** — Dispatchers keep a site’s crawls, frontier checkpoints and end notes. The first available dispatcher in the ranking lends addresses at the site’s pace.

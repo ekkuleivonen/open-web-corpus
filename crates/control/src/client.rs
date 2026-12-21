@@ -287,6 +287,14 @@ impl Client {
         }
     }
 
+    pub async fn request_crawl(self, args: CrawlArgs) -> Result<(), ClientError> {
+        self.crawl_response(Request::crawl(args), crate::protocol::RESPONSE_CRAWL)
+            .await?
+            .crawl
+            .map(|_| ())
+            .ok_or_else(|| ClientError::Protocol("missing saved crawl".into()))
+    }
+
     pub async fn crawl(
         self,
         args: CrawlArgs,

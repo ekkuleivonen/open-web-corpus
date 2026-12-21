@@ -31,7 +31,11 @@ Use `owc --help` and `owc <command> --help` to check your installed version. See
 
 One data folder holds one peer in one network. The default is `~/.local/share/owc`. Use `owc --data /path/to/folder` before each command to run a separate peer. OWC won’t replace a peer or convert older collections. Keep old data with its original program and use a fresh folder for this build. A name is a display label, not a way to select a folder or join a network.
 
-Quote patterns so your shell leaves `*` alone. Use `example.com/a` for one address, `example.com/docs/*` for a path or `*.example.com/*` to include subdomains. A crawl follows matching links. It may miss unlinked pages or finish below the limit. Closing the terminal doesn’t stop an accepted crawl. Press **Ctrl-C** to stop watching. A saved crawl continues on its dispatcher. If the display falls behind, collection continues. The final line counts all captures and says how many page lines you missed.
+Quote patterns so your shell leaves `*` alone. Use `example.com/a` for one address, `example.com/docs/*` for a path or `*.example.com/*` to include subdomains. A crawl follows matching links. It may miss unlinked pages or finish below the limit.
+
+If you write `owc crawl '*books.toscrape.com/*'`, the command exits unsuccessfully before sending a request. It tells you that a `*` in the host must be followed by a dot and offers two fixes: `books.toscrape.com/*` for that host alone or `*.books.toscrape.com/*` to include its subdomains too.
+
+Closing the terminal doesn’t stop an accepted crawl. Press **Ctrl-C** to stop watching. A saved crawl continues on its dispatcher. If the display falls behind, collection continues. The final line counts all captures and says how many page lines you missed.
 
 ### Read the logs
 
@@ -94,7 +98,11 @@ Status says **still collecting**, **finished** or **limit reached** according to
 
 Check how many holders answered about the crawl and about captures. The copy counts are what those replies confirm, with the fewest copies for any one capture. **Partial** means a reply was missing or cut short, or the pattern can reach other sites, which are not counted. The state is then what those replies show and the total is a lower bound. The excess can be unknown. Even if every holder replies, the files may be behind.
 
-Before fetching, the dispatcher saves the crawl and waits for the next available dispatcher to confirm a copy if there are lower ranks. The first reply counts the copies found. If it says **only on this computer**, switching it off can leave no copy available. Asking again by the same name starts no new crawl. On restart or takeover, collection [resumes from a checkpoint](#how-holders-keep-a-site).
+The dispatcher starts fetching as soon as it has saved the crawl itself. **Saved on 1 of 2 dispatchers** means the crawl is **not durable yet**. If it says **only on this computer**, switching it off can leave no copy available. The command prints a new count when a second dispatcher confirms while you’re watching. Check `owc crawl status example.com/news` or **Crawls → Holder coverage** in the desktop app for the current counts, including after the crawl ends. Check the end note separately: the second dispatcher may have the crawl but not its end note yet.
+
+During a handover, your request stays open while the board still names a dispatcher for the site, even if none answers. If the site’s Dispatch ranking is empty, the request ends with **Crawl paused: no dispatcher is available. Its saved progress resumes when one returns.** You don’t need to start another crawl. Use `owc crawl status example.com/news` or **Crawls** to check progress later.
+
+If you supply `--name`, the dispatcher first checks for an existing crawl with that name. Asking again by the same name starts no new crawl. On restart or takeover, collection [resumes from a checkpoint](#how-holders-keep-a-site).
 
 ## Ask from any peer
 
@@ -138,7 +146,7 @@ If the doctor reports no other problem and only the parsed index is damaged, sto
 
 **Check permission to share before inviting or joining.** Peers can fetch public pages for other members. Archivers share captures automatically. Indexers receive the same bytes to build tables. Files can include request and response headers (including cookies), URLs, bodies and failed attempts. Members can keep copies even after you stop sharing. Your computer may also hold other members’ files.
 
-Both `owc network create` and `owc join` show the network, what will happen to your fleet and this computer’s recommended [contribution](glossary.md) before you confirm. Press `e` to edit CPU in millicores and memory and storage in MiB. Enter a lower amount to set a limit or the displayed recommendation to clear it. Press Return to keep an amount or `c` to cancel the edit. Save changes to return to the review. Press `r` there to restore the recommendations, `y` to confirm or `n` to cancel setup. The limits apply from the first announcement.
+Both `owc network create` and `owc join` show the network, what will happen to your fleet and this computer’s recommended [contribution](glossary.md) before you confirm. Press `e` to edit CPU in millicores, memory in MiB and storage in GiB. Enter a lower amount to set a limit or the displayed recommendation to clear it. Press Return to keep an amount or `c` to cancel the edit. Save changes to return to the review. Press `r` there to restore the recommendations, `y` to confirm or `n` to cancel setup. The limits apply from the first announcement.
 
 For unattended use, explicitly confirm with `--yes`. For example, `owc network create --name 'Nordic news' --yes --cpu-millicores 500` or `owc join --stdin --yes --memory-bytes 2147483648 --disk-bytes 10737418240 < desktop.invitation`. These skip review. Use only invitations you’ve checked. Don’t put invitation text or keys in commands, logs or shell history.
 
@@ -163,7 +171,7 @@ You can share a network invitation privately or publish it as-is on a static web
 
 With a matching build and a fresh data folder, Alice runs `owc join`, pastes the complete invitation at the hidden prompt and presses Return. For a file she can use `owc join --stdin < news.invitation` and still review in the terminal. Either way, she should see **Nordic news** and a new fleet before she confirms. She should save her own fleet secret. A network ID or a damaged invitation is rejected before a peer is created. Ask for another invitation and try again.
 
-Verification and setup don’t need a connection to the inviter. **Looking for other peers** means setup succeeded but there’s no neighbour yet. Don’t join again. Bring the inviter online and check `owc status` on both computers. They should show the same network ID, distinct fleet and peer IDs and, once connected, each other’s contributions. Each new peer starts with one contact and uses normal discovery. If many people join at once that contact can get busy. Another member can send an invitation from their own peer.
+Verification and setup don’t need a connection to the inviter. Setup waits up to 15 seconds for a neighbour. **Still looking for other peers in the background** means setup succeeded but there’s no neighbour yet. Don’t join again. Bring the inviter online and check `owc status` on both computers. They should show the same network ID, distinct fleet and peer IDs and, once connected, each other’s contributions. Each new peer starts with one contact and uses normal discovery. If many people join at once that contact can get busy. Another member can send an invitation from their own peer.
 
 ### Reconnect after a restart
 
@@ -241,7 +249,7 @@ When a peer starts, it opens `https://www.wikipedia.org/` in the browser, or `ht
 
 1. At **Welcome**, choose **Join a network** and paste, drop or open an invitation. Or choose **Start a new network**, give it a name such as **Nordic news** and choose **Review network**.
 2. Check the network name and whether you’ll have your own fleet or join the sender’s. Choose **Edit contribution** to change limits. **Restore recommendations** resets the draft; **Cancel** leaves the review unchanged. Choose **Save changes**, then **Join network** or **Start network**. This starts the peer in the background.
-3. At **Finish**, choose **Save fleet secret…** for a new fleet. Keep the backup safe away from this computer. You can also do this later from **My fleet**. **Invite someone** copies a network invitation after you choose **Copy invitation**. **Add another computer** lets you save a private fleet invitation or [add a Linux computer over SSH](#add-my-computer). Both are optional. Choose **Open Network**. Reopening the app checks the saved peer; you don’t need to set it up again.
+3. At **Finish**, choose **Save fleet secret…** for a new fleet. Keep the backup safe away from this computer. You can also do this later from **My fleet**. **Invite someone** copies a network invitation after you choose **Copy invitation**. It is also on the **Network** screen at any time. **Add another computer** lets you save a private fleet invitation or [add a Linux computer over SSH](#add-my-computer). Both are optional. Choose **Open Network**. Reopening the app checks the saved peer; you don’t need to set it up again.
 
 **Connect to an existing peer** is separate. Choose a saved connection or find the peer on **This computer** or **Remote computer via SSH**. Check its ID and save the connection. This doesn’t create a peer or change its network or fleet. If setup was interrupted, check here first. Start a stopped peer rather than joining again. Forgetting a connection doesn’t remove the peer. Switching, disconnecting and quitting leave the peer running. On macOS, closing the window leaves the app in the menu bar.
 
@@ -303,7 +311,20 @@ Choose **Restart via SSH** only if needed. Enter a trusted alias or `user@comput
 
 ### Start a crawl
 
-Choose **File → New Crawl Request…** (Ctrl+N or Command+N), enter `example.org/*`, set the capture limit and choose **Request crawl**. Use **Explore** or **Query** to check the saved pages.
+Open **Crawls → New crawl** (Ctrl+N or Command+N). Paste an address into **Start at**, for example `https://books.toscrape.com/catalogue/page-2.html`. The crawl starts at that address, keeping the scheme you entered. **Collect** sets the [pattern](glossary.md#crawling):
+
+| Collect | Pattern |
+|---|---|
+| Only this page | `books.toscrape.com/catalogue/page-2.html` |
+| Pages under `/catalogue/` | `books.toscrape.com/catalogue/*` |
+| All of `books.toscrape.com` | `books.toscrape.com/*` |
+| All of `toscrape.com`, including subdomains | `*.toscrape.com/*` |
+
+The dialog shows each pattern once. At the root there’s no separate folder choice. For `www.example.org`, the site choice covers `www` too. An IP address has no subdomains.
+
+Choose **Edit** to write a pattern yourself. The desktop checks it as you type, on this computer. It explains mistakes and lets you choose a suggested fix. **Start at** is optional when editing: leave it blank to start where `owc crawl` would without `--from`. Choose **Use choices** to go back.
+
+Set **Capture limit** and choose **Request crawl**. **Requesting…** lasts until the connected peer reports that the dispatcher has saved the crawl. The [crawl list](#find-a-saved-crawl) then opens, even if collection is still in progress. If the peer has stopped, the dialog stays open and says so above **Request crawl**. Start the peer, then request the crawl again. A refused fetch is different: for a private network address, the crawl can be accepted but the fetcher records a `refused` capture without visiting the address.
 
 ### Explore indexed pages
 
@@ -338,7 +359,9 @@ Archivers compare sealed chunks by hash, one segment at a time, waiting ten seco
 
 When the ranking changes, a displaced peer keeps the segment until there is no open chunk and every current holder has confirmed every sealed chunk by hash. If Iroh has no address for a holder, the peer can ask for [recommendations](#what-others-learn). A recommendation can supply an address, never a different holder. If the connection fails, look for `keeping site until holder confirms` in `owc logs`. On a quiet site the extra copy can stay until the holder reconnects or the ranking changes.
 
-**Dispatch 1 → 2 → 3.** Dispatchers pass on crawls, checkpoints and end notes, with the same next-rank confirmation rule. These live in `peer/dispatch`, not in the chunks. The dispatcher groups changes over about 50 milliseconds. It saves the remaining addresses, visited addresses, progress and site pace together. It saves immediately when the crawl ends or it hands back the work.
+**Dispatch 1 → 2 → 3.** Each dispatcher passes on the saved crawl, its latest checkpoint and any end note in the background. If the next dispatcher does not answer, it tries the next rank. It checks for missing copies when the board changes or a dispatcher reconnects, even for crawls that have ended. These copies live in `peer/dispatch`, not in the chunks. The dispatcher groups changes over about 50 milliseconds. It saves the remaining addresses, visited addresses, progress and site pace together. It saves immediately when the crawl ends or it hands back the work.
+
+When the ranking changes, a displaced dispatcher keeps its copy until all current dispatchers confirm they have the same or a later checkpoint. A dispatcher missing the crawl can take a copy from any network member after checking the author’s signature, even if the board has changed again. If it already has the crawl, it can still take a newer checkpoint signed by the same author. It confirms an identical copy without writing it again. If it refuses the handover, the sender tries the next rank.
 
 If a dispatcher stops, the next available dispatcher resumes unfinished crawls from the saved checkpoints without reading captures or SQL tables. A sudden stop can cause pages since the last checkpoint to be fetched again. When a higher-ranked dispatcher returns, the one collecting saves its latest checkpoint and stops lending. On one computer, restarting the peer resumes its own unfinished crawls from disk. If the only peer on the board has a checkpoint written by another dispatcher, it gives reports up to five seconds to arrive before taking over. A changed ranking triggers a fresh check. A long network split can still lead to repeated requests.
 

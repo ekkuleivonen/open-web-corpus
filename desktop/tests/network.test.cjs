@@ -91,6 +91,7 @@ test("Network opens and refreshes locally; native keyboard choices filter one ne
     box.dispatchEvent(new window.Event("change", { bubbles: true }));
   });
   await render();
+  assert.equal([...document.querySelectorAll("button")].filter((b) => b.textContent === "Invite someone").length, 1);
   assert.match(text(), /4 peers from 3 fleets reported on the board.*Catching up.*Known IP countries2.*3 of 4 peers reported an IP country/);
   assert.match(details(), /CPU16 cores2 cores4 of 4/);
   assert.match(details(), /4 cores used on average · 16 cores contributed · 25%/);

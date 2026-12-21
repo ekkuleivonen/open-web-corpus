@@ -33,6 +33,7 @@ export function Shell() {
   return (
     <RunPeerAction.Provider value={run}>
       <NetworkScope />
+      <NewCrawlDialog />
       <MenuBar choices={current} state={state} blocked={!!action} />
       {action && current?.selected ? (
         <main className="flex h-screen overflow-y-auto bg-background p-8 text-sm text-foreground">
@@ -84,8 +85,7 @@ function Workspace({ scope }: { scope: Scope }) {
         </CrawlView>
         <StatusBar />
       </main>
-      <MenuCommands />
-      <NewCrawlDialog />
+      <MenuCommands scope={scope} />
     </div>
   );
 }

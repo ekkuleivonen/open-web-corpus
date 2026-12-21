@@ -63,6 +63,199 @@ async fn alone_after_restart() -> Result<()> {
     Ok(())
 }
 
+#[tokio::test]
+async fn a_generated_crawl_name_does_not_wait_for_a_sleeping_dispatcher() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let first = Peer::new(&net, &lookup).await;
+    let starter = Peer::new(&net, &lookup).await;
+    let silent = SecretKey::generate().public();
+    let socket = std::net::UdpSocket::bind("127.0.0.1:0")?;
+    lookup.add_endpoint_info(EndpointAddr::new(silent).with_ip_addr(socket.local_addr()?));
+    let board = offers(&[first.id(), silent]);
+    for p in [&first, &starter] {
+        p.service.keep.refresh(board.clone());
+    }
+    let site = (0..)
+        .map(|i| format!("site-{i}.test"))
+        .find(|site| first.service.keep.dispatchers(site)[0] == first.id())
+        .unwrap();
+    let server = TestServer::start().await;
+    let (_store, _rows) = enable(&first, &server)?;
+    let request = CrawlRequest {
+        name: None,
+        pattern: Pattern::parse(&server.pattern(&format!("{site}/*")))?,
+        from: None,
+        limit: 1,
+    };
+    let (tx, mut updates) = tokio::sync::mpsc::channel(8);
+    tokio::select! {
+        _ = first.service.run() => unreachable!(),
+        result = starter.service.register(&request, tx) => panic!("no receipt: {result:?}"),
+        update = timeout(protocol::HANDSHAKE / 2, updates.recv()) => {
+            assert!(matches!(update?, Some(owc_crawl::Update::Saved {
+                copies: 1, holders: 2, local: false, ..
+            })));
+        }
+    }
+    Ok(())
+}
+
+async fn dispatchers() -> Result<[Peer; 3]> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let mut peers = [
+        Peer::new(&net, &lookup).await,
+        Peer::new(&net, &lookup).await,
+        Peer::new(&net, &lookup).await,
+    ];
+    let keep = &peers[0].service.keep;
+    keep.refresh(offers(&peers.each_ref().map(Peer::id)));
+    let order = keep.dispatchers(SITE);
+    peers.sort_by_key(|p| order.iter().position(|id| *id == p.id()));
+    let [first, _, last] = &peers;
+    let board = offers(&[last.id(), first.id()]);
+    for peer in &peers {
+        peer.service.keep.refresh(board.clone());
+    }
+    assert_eq!(
+        first.service.keep.dispatchers(SITE),
+        [first.id(), last.id()]
+    );
+    assert_eq!(first.service.keep.archivers(SITE), [last.id(), first.id()]);
+    Ok(peers)
+}
+
+#[tokio::test]
+async fn a_crawl_reaches_its_limit_without_a_second_dispatcher_reply() -> Result<()> {
+    let [first, _, last] = dispatchers().await?;
+    let server = TestServer::start().await;
+    let (_store, _rows) = enable(&first, &server)?;
+    let _archive = last.attach()?;
+    let _held = last.service.reply_gate.lock().await;
+    let work = async {
+        let (tx, mut updates) = tokio::sync::mpsc::channel(8);
+        let mut request = request(&server, "first")?;
+        request.limit = 1;
+        let report = first.service.register(&request, tx).await?;
+        assert_eq!(report.captured, request.limit);
+        assert_eq!(report.ending, owc_crawl::Ending::Capped);
+        last.service.reached_gate.notified().await;
+        let mut counts = Vec::new();
+        while let Some(update) = updates.recv().await {
+            if let owc_crawl::Update::Saved {
+                copies, holders, ..
+            } = update
+            {
+                counts.push((copies, holders));
+            }
+        }
+        assert_eq!(counts, [(1, 2)]);
+        let status = first.service.crawl_status("resume.test/first").await?;
+        assert_eq!((status.crawl_copies, status.end_note_copies), (1, 1));
+        assert!(status.text.contains("not durable yet"), "{}", status.text);
+        assert_eq!(server.log().await.len(), 1);
+        Ok(())
+    };
+    tokio::select! {
+        _ = first.service.run() => unreachable!(),
+        _ = last.service.run() => unreachable!(),
+        result = timeout(protocol::HANDSHAKE, work) => result?,
+    }
+}
+
+#[tokio::test]
+async fn the_starter_sees_the_second_dispatcher_save_without_another_checkpoint() -> Result<()> {
+    let [first, starter, last] = dispatchers().await?;
+    let server = TestServer::start().await;
+    let (_store, _rows) = enable(&first, &server)?;
+    let _archive = last.attach()?;
+    let held = last.service.reply_gate.lock().await;
+    let pause = last
+        .service
+        .live_bytes
+        .acquire_many(LIVE_BYTES as u32)
+        .await?;
+    let work = async {
+        let (tx, mut updates) = tokio::sync::mpsc::channel(8);
+        let request = request(&server, "first")?;
+        let run = starter.service.register(&request, tx);
+        let observe = async {
+            assert!(matches!(
+                updates.recv().await,
+                Some(owc_crawl::Update::Saved {
+                    copies: 1,
+                    holders: 2,
+                    local: false,
+                    ..
+                })
+            ));
+            last.service.reached_gate.notified().await;
+            drop(held);
+            assert!(matches!(
+                updates.recv().await,
+                Some(owc_crawl::Update::Saved {
+                    copies: 2,
+                    holders: 2,
+                    local: false,
+                    ..
+                })
+            ));
+        };
+        tokio::pin!(run);
+        tokio::select! {
+            result = &mut run => panic!("ended before the second copy: {result:?}"),
+            _ = observe => (),
+        }
+        wait(&last, SITE, 0, false).await?;
+        drop(pause);
+        assert_eq!(run.await?.captured, request.limit);
+        Ok(())
+    };
+    tokio::select! {
+        _ = first.service.run() => unreachable!(),
+        _ = last.service.run() => unreachable!(),
+        result = timeout(protocol::HANDSHAKE, work) => result?,
+    }
+}
+
+#[tokio::test]
+async fn an_ended_crawl_reaches_a_returning_dispatcher_then_a_new_higher_rank() -> Result<()> {
+    let [first, middle, last] = dispatchers().await?;
+    let server = TestServer::start().await;
+    let (_store, _rows) = enable(&first, &server)?;
+    let version = &last.service.requests.other_version;
+    version.store(true, Ordering::Relaxed);
+    let work = async {
+        let (tx, _updates) = tokio::sync::mpsc::channel(8);
+        let request = request(&server, "first")?;
+        assert_eq!(first.service.register(&request, tx).await?.captured, 2);
+        let saved = first.service.local_dispatch(SITE, "first").await?;
+        assert!(saved.as_ref().unwrap().end.is_some());
+        assert!(last.service.local_dispatch(SITE, "first").await?.is_none());
+        version.store(false, Ordering::Relaxed);
+        connect(&first.service, last.id());
+        first.service.changed.notify_one();
+        wait(&last, SITE, 2, true).await?;
+        assert_eq!(last.service.local_dispatch(SITE, "first").await?, saved);
+        let status = first.service.crawl_status("resume.test/first").await?;
+        assert_eq!((status.crawl_copies, status.end_note_copies), (2, 2));
+        let order = [first.id(), middle.id(), last.id()];
+        for peer in [&middle, &last, &first] {
+            peer.service.keep.refresh(offers(&order));
+        }
+        assert_eq!(first.service.keep.dispatchers(SITE), order);
+        wait(&middle, SITE, 2, true).await?;
+        assert_eq!(middle.service.local_dispatch(SITE, "first").await?, saved);
+        once(&server).await;
+        Ok(())
+    };
+    tokio::select! {
+        _ = first.service.run() => unreachable!(),
+        result = timeout(Duration::from_secs(10), work) => result?,
+    }
+}
+
 struct World {
     peers: Vec<Peer>,
     stores: Vec<(Arc<CrawlStore>, RowsBuilder)>,
@@ -302,6 +495,185 @@ async fn cross_site_redirect_uses_the_destination_dispatcher_and_archive() -> Re
     tokio::select! {_=world.run(None)=>unreachable!(),r=timeout(Duration::from_secs(15),work)=>r?}
 }
 
+const PAUSED: &str =
+    "Crawl paused: no dispatcher is available. Its saved progress resumes when one returns.";
+
+#[tokio::test]
+async fn the_last_dispatcher_saves_the_live_frontier_before_reporting_a_pause() -> Result<()> {
+    let mut net = Network::new(None).unwrap();
+    net.protection.site_requests_per_second = 1.try_into()?;
+    let lookup = MemoryLookup::new();
+    let peer = Peer::new(&net, &lookup).await;
+    peer.service.keep.refresh(offers(&[peer.id()]));
+    let server = TestServer::start().await;
+    let (_store, _rows) = enable(&peer, &server)?;
+    let request = request(&server, "first")?;
+    let (tx, _rx) = tokio::sync::mpsc::channel(8);
+    let work = async {
+        let run = peer.service.register(&request, tx);
+        tokio::pin!(run);
+        tokio::select! {r=&mut run=>panic!("early end {r:?}"),r=wait(&peer,SITE,1,false)=>r?}
+        let before = peer.service.local_dispatch(SITE, "first").await?.unwrap();
+        peer.service.keep.refresh(Vec::new());
+        assert!(peer.service.keep.dispatchers(SITE).is_empty());
+        assert_eq!(run.await.unwrap_err().to_string(), PAUSED);
+        let saved = peer.service.local_dispatch(SITE, "first").await?.unwrap();
+        assert!(saved.checkpoint.clock > before.checkpoint.clock);
+        assert_eq!(saved.checkpoint.visited, before.checkpoint.visited);
+        Ok(())
+    };
+    tokio::select! {
+        _ = peer.service.run() => unreachable!(),
+        result = timeout(protocol::HANDSHAKE, work) => result?,
+    }
+}
+
+#[tokio::test]
+async fn a_paused_crawl_resumes_from_the_saved_frontier_when_dispatchers_return() -> Result<()> {
+    let world = World::new().await?;
+    let ranks = world.keep().dispatchers(SITE);
+    let old = world.peer(ranks[1]);
+    for peer in &world.peers {
+        peer.service.keep.refresh(offers(&[old.id()]));
+    }
+    let request = request(&world.server, "first")?;
+    let (tx, _rx) = tokio::sync::mpsc::channel(8);
+    let work = async {
+        let run = old.service.register(&request, tx);
+        tokio::pin!(run);
+        tokio::select! {r=&mut run=>panic!("early end {r:?}"),r=wait(old,SITE,1,false)=>r?}
+        for peer in &world.peers {
+            peer.service.keep.refresh(Vec::new());
+        }
+        assert!(world.keep().dispatchers(SITE).is_empty());
+        assert_eq!(run.await.unwrap_err().to_string(), PAUSED);
+        let saved = old.service.local_dispatch(SITE, "first").await?.unwrap();
+        assert!(saved.end.is_none());
+        assert_eq!(saved.checkpoint.matched, 1);
+        assert_eq!(saved.checkpoint.pending.len(), 1);
+        assert_eq!(saved.checkpoint.pending[0].linked.path(), "/next");
+        assert_eq!(world.server.log().await.len(), 1);
+
+        for peer in &world.peers {
+            peer.service.keep.refresh(world.board.clone());
+        }
+        let first = world.peer(ranks[0]);
+        wait(first, SITE, request.limit, true).await?;
+        let finished = first.service.local_dispatch(SITE, "first").await?.unwrap();
+        assert_eq!(finished.crawl, saved.crawl);
+        for &id in &ranks[1..] {
+            let peer = world.peer(id);
+            wait(peer, SITE, request.limit, true).await?;
+            let copy = peer.service.local_dispatch(SITE, "first").await?.unwrap();
+            assert_eq!(copy.end, finished.end);
+        }
+        once(&world.server).await;
+        Ok(())
+    };
+    tokio::select! {
+        _ = world.run(None) => unreachable!(),
+        result = timeout(Duration::from_secs(20), work) => result?,
+    }
+}
+
+#[tokio::test]
+async fn the_starter_follows_the_crawl_when_the_first_dispatcher_disconnects_during_handback()
+-> Result<()> {
+    interrupted_handback(true).await
+}
+
+#[tokio::test]
+async fn the_starter_reports_a_paused_crawl_when_the_last_dispatcher_leaves_the_board() -> Result<()>
+{
+    interrupted_handback(false).await
+}
+
+async fn interrupted_handback(first_returns: bool) -> Result<()> {
+    let mut net = Network::new(None).unwrap();
+    net.protection.site_requests_per_second = 1.try_into()?;
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    let board = offers(&[a.id(), b.id()]);
+    a.service.keep.refresh(board.clone());
+    let (first, old) = if a.service.keep.dispatchers(SITE)[0] == a.id() {
+        (a, b)
+    } else {
+        (b, a)
+    };
+    let ranks = [first.id(), old.id()];
+    old.service.keep.refresh(offers(&[old.id()]));
+    first.service.keep.refresh(board.clone());
+    let server = TestServer::start().await;
+    let (_store, _rows) = enable(&old, &server)?;
+    let request = request(&server, "first")?;
+    let (tx, _rx) = tokio::sync::mpsc::channel(8);
+    let work = async {
+        let run = old.service.register(&request, tx);
+        tokio::pin!(run);
+        tokio::select! {r=&mut run=>panic!("early end {r:?}"),r=wait(&old,SITE,1,false)=>r?}
+        let before = old.service.local_dispatch(SITE, "first").await?.unwrap();
+        {
+            let _held = first.service.reply_gate.lock().await;
+            old.service.keep.refresh(board);
+            tokio::select! {
+                r = &mut run => panic!("no handback {r:?}"),
+                _ = first.service.reached_gate.notified() => (),
+            }
+            old.service.keep.refresh(offers(&[first.id()]));
+            first.router.shutdown().await?;
+        }
+        let repair = old.service.run_dispatch();
+        tokio::pin!(repair);
+        tokio::select! {
+            _ = &mut repair => unreachable!(),
+            r = &mut run => panic!("lost the starter {r:?}"),
+            _ = old.service.reached_gate.notified() => (),
+        }
+        let saved = old.service.local_dispatch(SITE, "first").await?.unwrap();
+        assert!(saved.checkpoint.clock > before.checkpoint.clock);
+        assert_eq!(saved.checkpoint.visited, before.checkpoint.visited);
+        if !first_returns {
+            old.service.keep.refresh(Vec::new());
+            assert!(old.service.keep.dispatchers(SITE).is_empty());
+            let result = tokio::select! {
+                _ = &mut repair => unreachable!(),
+                result = timeout(protocol::HANDSHAKE, &mut run) => result?,
+            };
+            assert_eq!(result.unwrap_err().to_string(), PAUSED);
+            assert_eq!(
+                old.service.local_dispatch(SITE, "first").await?,
+                Some(saved)
+            );
+            return Ok(());
+        }
+        let first = with_board(first, &ranks, &net, &lookup).await?;
+        assert!(first.service.local_dispatch(SITE, "first").await?.is_none());
+        let (_store, _rows) = enable(&first, &server)?;
+        old.service.keep.refresh(offers(&ranks));
+        tokio::select! {
+            _ = &mut repair => unreachable!(),
+            _ = first.service.run() => unreachable!(),
+            result = &mut run => assert_eq!(result?.captured, request.limit),
+        }
+        assert!(
+            first
+                .service
+                .local_dispatch(SITE, "first")
+                .await?
+                .unwrap()
+                .end
+                .is_some()
+        );
+        once(&server).await;
+        Ok(())
+    };
+    tokio::select! {
+        _ = old.service.keep.run(&old.service) => unreachable!(),
+        result = timeout(Duration::from_secs(25), work) => result?,
+    }
+}
+
 #[tokio::test]
 async fn returning_first_dispatcher_takes_the_checkpoint_before_lending() -> Result<()> {
     let world = World::new().await?;
@@ -348,20 +720,42 @@ async fn returning_first_dispatcher_takes_the_checkpoint_before_lending() -> Res
 #[tokio::test]
 async fn displaced_dispatcher_hands_the_live_frontier_to_the_new_first() -> Result<()> {
     let world = World::new().await?;
+    let mut board = world.board[..3].to_vec();
+    board[0].cpu_millicores = 1000;
+    hand_back_live_frontier(&world, board, false).await
+}
+
+#[tokio::test]
+async fn the_new_first_takes_the_live_frontier_over_its_older_checkpoint() -> Result<()> {
+    let world = World::new().await?;
+    let mut board = world.board.clone();
+    board[0].cpu_millicores = 100_000;
+    board[0].memory_bytes = 200 << 30;
+    hand_back_live_frontier(&world, board, true).await
+}
+
+async fn hand_back_live_frontier(
+    world: &World,
+    board: Vec<owc_ranking::Offer<String>>,
+    replicated: bool,
+) -> Result<()> {
     let site = "big.test";
     let ranks = world.keep().dispatchers(site);
     let first = world.peer(ranks[0]);
     let old = &world.peers[0];
     assert_eq!(ranks.len(), 3);
     assert!(!ranks.contains(&old.id()));
-    let mut board = world.board[..3].to_vec();
-    board[0].cpu_millicores = 1000;
     for p in &world.peers {
         p.service.keep.refresh(board.clone());
     }
     let previous = world.keep().dispatchers(site);
     assert_eq!(previous[0], old.id());
-    assert!(previous.iter().all(|id| !ranks.contains(id)));
+    if replicated {
+        assert_eq!(previous[1..], ranks[..2]);
+    } else {
+        assert!(previous.iter().all(|id| !ranks.contains(id)));
+    }
+    let last = world.peer(ranks[2]);
     let request = CrawlRequest {
         name: Some("first".into()),
         pattern: Pattern::parse(&world.server.pattern("big.test/*"))?,
@@ -372,19 +766,30 @@ async fn displaced_dispatcher_hands_the_live_frontier_to_the_new_first() -> Resu
     let work = async {
         let run = old.service.register(&request, tx);
         tokio::pin!(run);
-        tokio::select! {r=&mut run=>panic!("early end {r:?}"),r=wait(old,site,1,false)=>r?}
+        tokio::select! {r=&mut run=>panic!("early end {r:?}"),r=wait(world.peer(previous[2]),site,1,false)=>r?}
+        assert!(last.service.local_dispatch(site, "first").await?.is_none());
         let before = old.service.local_dispatch(site, "first").await?.unwrap();
         for p in &world.peers {
             assert_eq!(p.service.keep.dispatchers(site), previous);
             p.service.keep.refresh(world.board.clone());
             assert_eq!(p.service.keep.dispatchers(site), ranks);
         }
-        tokio::select! {r=&mut run=>panic!("failed handback {r:?}"),r=wait(first,site,1,false)=>r?}
-        let handed = first.service.local_dispatch(site, "first").await?.unwrap();
-        assert!(handed.checkpoint.clock > before.checkpoint.clock);
+        let handback = async {
+            loop {
+                if let Some(state) = first.service.local_dispatch(site, "first").await?
+                    && state.checkpoint.clock > before.checkpoint.clock
+                {
+                    return anyhow::Ok(state);
+                }
+                tokio::task::yield_now().await;
+            }
+        };
+        let handed = tokio::select! {r=&mut run=>panic!("failed handback {r:?}"),r=handback=>r?};
+        assert_eq!(handed.checkpoint.matched, 1);
         assert_eq!(handed.checkpoint.visited, before.checkpoint.visited);
         assert_eq!(run.await?.captured, 3);
         wait(first, site, 3, true).await?;
+        wait(last, site, 3, true).await?;
         assert!(first.service.keep.clock(site).load(Ordering::Relaxed) > 0);
         assert_eq!(world.server.log().await.len(), 3);
         world.captures(site, 3).await

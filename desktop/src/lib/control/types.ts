@@ -79,6 +79,13 @@ export type QueryResult = {
 
 export type Scope = { generation: number; networkId: string };
 
+export type CrawlChoice = { pattern: string } & (
+  | { kind: "page" }
+  | { kind: "folder" | "host" | "site"; name: string }
+);
+
+export type BadPattern = { reason: string; fixes: string[]; hint: string | null };
+
 export type NewCrawl = {
   pattern: string;
   from: string | null;

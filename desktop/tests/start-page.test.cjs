@@ -14,7 +14,7 @@ function screen(target, data, error, saved = []) {
     "@/features/peer/queries": { useStatus: () => ({ data, error }) },
     "@/features/explore/explore-screen": { ExploreScreen: () => null },
     "@/features/crawls/crawls-screen": { CrawlView: React.Fragment },
-    "@/features/crawls/new-crawl-dialog": { NewCrawlDialog: () => "crawl-dialog" },
+    "@/features/crawls/new-crawl-dialog": { NewCrawlDialog: () => null },
     "@tanstack/react-router": { Outlet: () => "workspace-screen" },
     "./menu-bar": { MenuBar: () => null },
     "./menu-commands": { MenuCommands: () => "workspace-shortcuts" },
@@ -32,20 +32,20 @@ const remote = { ssh: "vps", data: null };
 const verified = { peer: { peerId: "abc", activeCrawls: 0 }, generation: 1, network: "lab", ssh: "vps" };
 
 function blocked(text) {
-  assert.doesNotMatch(text, /workspace-screen|workspace-shortcuts|crawl-dialog/);
+  assert.doesNotMatch(text, /workspace-screen|workspace-shortcuts/);
   assert.match(text, /New connection/);
 }
 
 test("only a verified running peer opens the workspace and shortcuts", () => {
   const welcome = screen(null, verified);
-  assert.doesNotMatch(welcome, /workspace-screen|workspace-shortcuts|crawl-dialog|Start peer/);
+  assert.doesNotMatch(welcome, /workspace-screen|workspace-shortcuts|Start peer/);
   assert.match(welcome, /Welcome.*Network.*Finish.*Welcome to Open Web Corpus.*Join a network.*Start a new network.*Connect to an existing peer/);
   assert.match(screen(null, null, null, [{ target: remote }]), /Saved connections/);
   blocked(screen(remote));
   const changed = screen(remote, { confirm: { target: remote, peerId: "different-peer" } });
   blocked(changed);
   assert.match(changed, /different-peer.*Save and connect/);
-  assert.match(screen(remote, verified), /workspace-screen.*workspace-shortcuts.*crawl-dialog/);
+  assert.match(screen(remote, verified), /workspace-screen.*workspace-shortcuts/);
 });
 
 test("a failed poll closes the workspace and never offers a local start for SSH", () => {
@@ -137,11 +137,11 @@ test("menu switches use the shared selection, reject old menu events and disconn
 test("restoring the measured contribution clears custom limits without capping rounded recommendations", () => {
   const { ContributionReview, editedLimits } = loader({})("@/features/network/contribution");
   const MiB = 2 ** 20;
-  const recommended = { cpu_millicores: 375, memory_bytes: 750 * MiB + 600, disk_bytes: 4095 * MiB + 33 };
+  const recommended = { cpu_millicores: 375, memory_bytes: 750 * MiB + 600, disk_bytes: 40 * 2 ** 30 + 33 };
   const draft = new FormData();
   draft.set("cpu_millicores", "25");
   draft.set("memory_bytes", "512");
-  draft.set("disk_bytes", "4095");
+  draft.set("disk_bytes", "40");
   const limits = editedLimits(draft, recommended);
   assert.deepEqual(limits, { cpu_millicores: 25, memory_bytes: 512 * MiB });
   const render = (limits) => renderToStaticMarkup(React.createElement(ContributionReview, { name: "Nordic news", recommended, limits }));
@@ -161,7 +161,7 @@ test("finish distinguishes a new fleet from a private invitation and connectivit
     return renderToStaticMarkup(React.createElement(Finish, { action, status })).replace(/<[^>]*>/g, " ");
   }
   const waiting = finish("network", {});
-  assert.match(waiting, /Looking for other peers.*don’t need to join again.*cannot recover.*Save fleet secret.*Invite someone.*Add another computer.*Open Network/);
+  assert.match(waiting, /Looking for other peers.*don’t need to join again.*Invite someone.*cannot recover.*Save fleet secret.*Add another computer.*Open Network/);
   assert.doesNotMatch(waiting, /Connected to other peers/);
   const added = finish("fleet", { laptop: null });
   assert.match(added, /Connected to other peers/);

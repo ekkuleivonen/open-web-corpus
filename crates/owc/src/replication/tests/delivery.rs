@@ -841,6 +841,10 @@ async fn a_warm_connection_does_not_hide_an_unanswered_crawl_or_offer() -> Resul
         let started = tokio::time::Instant::now();
         let error = a.service.register(&request, tx).await.unwrap_err();
         assert!(error.is::<tokio::time::error::Elapsed>(), "{error}");
+        assert_eq!(
+            error.to_string(),
+            "the dispatcher for other.test did not answer (deadline has elapsed)"
+        );
         assert!(started.elapsed() >= protocol::HANDSHAKE);
         assert!(conn.close_reason().is_none());
         loop {
@@ -953,8 +957,8 @@ async fn losing_the_reply_does_not_stop_or_repeat_a_saved_crawl() -> Result<()> 
             tokio::select! {
                 result=&mut run=>panic!("finished before receipt: {result:?}"),
                 update=rx.recv()=>{
-                    assert!(matches!(update,Some(owc_crawl::Update::Saved{name,copies:2,holders:2,local:false,existing:None}) if name==key));
-                    assert!(b.service.local_dispatch("big.test","news").await?.is_some());
+                    assert!(matches!(update,Some(owc_crawl::Update::Saved{name,copies:1,holders:2,local:false,existing:None}) if name==key));
+                    assert!(a.service.local_dispatch("big.test","news").await?.is_some());
                 }
             }
             let connection = starter.service.requests.pool.get_or_connect(a.id()).await?;
@@ -1045,13 +1049,10 @@ async fn status_uses_dispatch_end_and_counts_each_capture_once() -> Result<()> {
         capped: false,
     });
     primary.save_dispatch(&other).await?;
-    assert!(
-        a.service
-            .crawl_status("example.com/empty")
-            .await?
-            .text
-            .contains("finished, 0 captures")
-    );
+    primary.repair_dispatch("example.com", "empty").await?;
+    let status = a.service.crawl_status("example.com/empty").await?;
+    assert_eq!((status.crawl_copies, status.end_note_copies), (2, 2));
+    assert!(status.text.contains("finished, 0 captures"));
     let common = prepare_capture(&left, TERMS, 11);
     for (store, ended) in [(&left, 15), (&right, 20)] {
         let captures = [
@@ -1070,6 +1071,7 @@ async fn status_uses_dispatch_end_and_counts_each_capture_once() -> Result<()> {
         capped: true,
     });
     primary.save_dispatch(&state).await?;
+    primary.repair_dispatch("example.com", "news").await?;
     a.service.note_other_version(&b.service);
     let status = a.service.crawl_status(key).await?;
     assert_eq!(

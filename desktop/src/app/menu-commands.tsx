@@ -1,10 +1,11 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
+import type { Scope } from "@/lib/control";
 import { useMenuEvents } from "@/lib/native";
 import { destinationFor } from "./navigation";
 import { openNewCrawl } from "./session";
 
-export function MenuCommands() {
+export function MenuCommands({ scope }: { scope: Scope }) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
 
@@ -14,7 +15,7 @@ export function MenuCommands() {
       return;
     }
     if (id === "new-crawl") {
-      openNewCrawl();
+      openNewCrawl(scope);
       return;
     }
     const destination = destinationFor(id);

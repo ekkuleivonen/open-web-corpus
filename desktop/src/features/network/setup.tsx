@@ -6,7 +6,7 @@ import { OwcLogo } from "@/components/brand/owc-logo";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { ContributionReview } from "@/features/network/contribution";
-import { Invitations } from "@/features/network/invitations";
+import { InviteSomeone, Invitations } from "@/features/network/invitations";
 import { useChangeConnection } from "@/features/network/queries";
 import { control, type Limits, type NetworkStatus, type SetupInput, type SetupReview } from "@/lib/control";
 
@@ -329,6 +329,7 @@ export function Finish({
       <p className="text-muted-foreground">
         This computer is set up. {waiting && "OWC will keep looking. You don’t need to join again."}
       </p>
+      <InviteSomeone />
       <Invitations status={status} newFleet={action === "network" || action === "create"} />
       <Button
         className="mt-3 w-full"

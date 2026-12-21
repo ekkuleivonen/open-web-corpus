@@ -156,7 +156,14 @@ fn amount(recommended: Option<u64>, limit: Option<u64>, unit: &str) -> String {
     let value = recommended.map(|n| n.min(limit.unwrap_or(u64::MAX)));
     value.map_or_else(
         || "unknown".into(),
-        |n| format!("{} {unit}", if unit == "MiB" { n >> 20 } else { n }),
+        |n| {
+            let n = match unit {
+                "MiB" => n >> 20,
+                "GiB" => n >> 30,
+                _ => n,
+            };
+            format!("{n} {unit}")
+        },
     )
 }
 
@@ -170,6 +177,7 @@ fn edit(
     );
     let mut draft = limits.clone();
     let mib = 1 << 20;
+    let gib = 1 << 30;
     for (label, field, recommendation, unit) in [
         (
             "CPU (millicores)",
@@ -184,10 +192,10 @@ fn edit(
             mib,
         ),
         (
-            "Storage (MiB)",
+            "Storage (GiB)",
             &mut draft.disk_bytes,
             recommended.disk_bytes,
-            mib,
+            gib,
         ),
     ] {
         let max = recommendation.map(|n| n / unit);
@@ -246,7 +254,7 @@ fn confirm(name: &str, recommended: &Contribution, limits: &mut Limits) -> Resul
                 "millicores"
             ),
             amount(recommended.memory_bytes, limits.memory_bytes, "MiB"),
-            amount(recommended.disk_bytes, limits.disk_bytes, "MiB")
+            amount(recommended.disk_bytes, limits.disk_bytes, "GiB")
         );
         match prompt("Continue? [y]es / [e]dit contribution / [r]estore recommendations / [N]o:")?
             .to_lowercase()
@@ -422,7 +430,14 @@ impl Start {
                 saved.peer
             ))
         } else {
-            super::run_peer_start(data).await.map_err(|e| format!("peer created; check `owc status` and use `owc peer start` if stopped, not setup: {e}"))?
+            let peers = if self.reviewed.is_some() {
+                super::Peers::Unwatched
+            } else if action == "create" {
+                super::Peers::Known
+            } else {
+                super::Peers::Expected
+            };
+            super::run_peer_start(data, peers).await.map_err(|e| format!("peer created; check `owc status` and use `owc peer start` if stopped, not setup: {e}"))?
         };
         if self.reviewed.is_some() {
             return Ok(Some(saved.peer.to_string()));
@@ -440,20 +455,20 @@ mod tests {
         let recommended = Contribution {
             cpu_millicores: Some(500),
             memory_bytes: Some((256 << 20) + 1),
-            disk_bytes: Some(1024 << 20),
+            disk_bytes: Some(100 << 30),
             ..Contribution::default()
         };
         let mut limits = Limits::default();
-        let mut answers = ["501", "0", "25", "0", "256", "0", "100", "Y"].into_iter();
+        let mut answers = ["501", "0", "25", "0", "256", "0", "40", "Y"].into_iter();
         edit(&recommended, &mut limits, |_| {
             Ok(answers.next().unwrap().to_owned())
         })
         .unwrap();
         assert_eq!(limits.cpu_millicores, Some(25));
         assert_eq!(limits.memory_bytes, None);
-        assert_eq!(limits.disk_bytes, Some(100 << 20));
+        assert_eq!(limits.disk_bytes, Some(40 << 30));
 
-        let mut answers = ["500", "", "1024", "yes"].into_iter();
+        let mut answers = ["500", "", "100", "yes"].into_iter();
         edit(&recommended, &mut limits, |_| {
             Ok(answers.next().unwrap().to_owned())
         })

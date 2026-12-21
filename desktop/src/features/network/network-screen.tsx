@@ -3,6 +3,7 @@ import { Select } from "@/components/ui/select";
 import { useState } from "react";
 import { Screen, EmptyState } from "@/components/layout/screen";
 import { Button, RefreshButton } from "@/components/ui/button";
+import { InviteSomeone } from "@/features/network/invitations";
 import { useStatus } from "@/features/peer/queries";
 import { control, type PeerReport as Report, type NetworkView, type Scope } from "@/lib/control";
 import { amount, count, formatNumber } from "@/lib/text";
@@ -32,9 +33,10 @@ function Network({ scope, name, removed }: { scope: Scope; name: string; removed
   });
   const excluded = new Set(removed);
   return (
-    <Screen title="Network" subtitle={name} actions={
+    <Screen title="Network" subtitle={name} actions={<>
+      <InviteSomeone />
       <RefreshButton busy={query.isFetching} onClick={() => void query.refetch()} />
-    }>
+    </>}>
       {query.isError ? <EmptyState><p role="alert">Cannot read peer reports from the connected peer. {String(query.error)}</p></EmptyState>
         : !query.data ? <EmptyState>Reading peer reports…</EmptyState>
         : <Overview view={{ ...query.data, reports: query.data.reports.filter((report) => !excluded.has(report.peer_id)) }} />}

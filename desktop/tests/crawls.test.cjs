@@ -299,6 +299,8 @@ test("a lifecycle survives missing replies without claiming zero captures, index
   assert.match(show(noIndex), /Saved<\/div><div[^>]*>12<.*Indexing unknown.*At least 2 over limit/);
   assert.match(show({ ...noIndex, indexers: 0 }), /Indexed<\/div><div[^>]*>0</);
   assert.match(show(progress, "here"), /Indexed<\/div><div[^>]*>9<.*2 over limit.*href="\/logs".*Crawl copies2 of 2.*End note copies1 of 2.*Archiver replies2 of 2.*Both/);
+  assert.match(show({ ...progress, crawl_copies: 1 }), /Crawl copies1 of 2 · Not durable yet/);
+  assert.doesNotMatch(show({ ...progress, end_note_copies: 2 }), /Not durable yet/);
   assert.doesNotMatch(show(progress, null), /Starter logs/);
   const unknown = { ...none, state: "Unknown", pattern: null, began: null };
   assert.match(show(unknown), /example.org\/\*.*Progress unknown/);
@@ -348,7 +350,7 @@ test("a slow lookup does not hide fleet rows; keyboard selection, remote logs, r
     },
     sql: async (sql) => { calls.push(sql); return { rows: [], coverage: "" }; },
   };
-  const session = { newCrawlSheet: { set: (next) => { repeat = next; } }, useOpenQuery: (origin, scope) => (sql) => { draft = { origin, scope, sql }; } };
+  const session = { openNewCrawl: (scope, initial) => { repeat = { scope, initial }; }, useOpenQuery: (origin, scope) => (sql) => { draft = { origin, scope, sql }; } };
   const queries = load("queries", { "@/lib/control": { control }, "@/features/peer/queries": {}, "./history": history, "./captures": captures });
   const captureDetails = load("capture-details", {
     "@/components/layout/screen": layout, "@/app/session": session, "./queries": queries, "./captures": captures, "./activity": {},
@@ -373,7 +375,7 @@ test("a slow lookup does not hide fleet rows; keyboard selection, remote logs, r
   await click("Open in SQL");
   assert.deepEqual(draft, { origin: "/crawls", scope: { generation: 3, networkId: "test" }, sql: capturesSql(crawl, filters) });
   await click("Crawl again");
-  assert.deepEqual(repeat, { pattern: fleetCrawl.pattern, from: fleetCrawl.from, limit: 10 });
+  assert.deepEqual(repeat, { scope: { generation: 3, networkId: "test" }, initial: { pattern: fleetCrawl.pattern, from: fleetCrawl.from, limit: 10 } });
   await click("Started here");
   const input = document.querySelector("form input");
   const type = (value) => act(async () => {

@@ -126,7 +126,13 @@ impl Replication {
                 Ok(Reply::Ready)
             }
             Message::Running(site, name) => Ok(
-                if self.dispatch.active.lock().unwrap().contains(&(site, name)) {
+                if self
+                    .dispatch
+                    .active
+                    .lock()
+                    .unwrap()
+                    .contains_key(&(site, name))
+                {
                     Reply::Busy
                 } else {
                     Reply::Ready
@@ -144,6 +150,14 @@ impl Replication {
         }
     }
 
+    async fn dispatch_running(&self, id: EndpointId, site: &str, name: &str) -> bool {
+        matches!(
+            self.dispatch_request(id, Message::Running(site.into(), name.into()))
+                .await,
+            Ok(Reply::Busy)
+        )
+    }
+
     async fn dispatch_head(&self, id: EndpointId, site: &str, name: &str) -> Result<Reply> {
         self.dispatch_request(id, Message::Head(site.into(), name.into()))
             .await
@@ -158,22 +172,21 @@ impl Replication {
         let site = state.validate()?;
         let name = &state.crawl.name;
         let own = self.endpoint.id();
-        let ranks = self.keep.dispatch_copy(&site, own, peer)?;
-        let handback = !ranks.contains(&peer);
-        ensure!(!handback || (peer == state.author && state.revision > 1));
-        if !ranks.contains(&state.author) {
+        let ranks = self.keep.dispatchers(&site);
+        ensure!(ranks.contains(&own));
+        let displaced = !ranks.contains(&state.author);
+        let handback = displaced || !ranks.contains(&peer);
+        if displaced && !tokio::fs::try_exists(store::path(&self.dir, &site, name)).await? {
             for &id in ranks.iter().take_while(|&&id| id != own) {
                 if let Ok(Reply::DispatchHead(author, ..)) =
                     self.dispatch_head(id, &site, name).await
                     && ranks.contains(&author)
+                    && let Ok(Some((higher, file))) = self.read_snapshot(id, &site, name).await
+                    && ranks.contains(&higher.author)
                 {
                     drop(staged);
-                    let (higher, file) = self
-                        .read_snapshot(id, &site, name)
-                        .await?
-                        .context("missing dispatcher copy")?;
-                    ensure!(ranks.contains(&higher.author));
-                    self.install_dispatch(higher, file, &ranks, false).await?;
+                    self.install_dispatch(higher, file, &ranks, handback)
+                        .await?;
                     return Ok(Reply::Stale);
                 }
             }
@@ -192,20 +205,14 @@ impl Replication {
         let name = &state.crawl.name;
         let lock = self.dispatch_lock(&site, name).await;
         if let Some(old) = self.local_dispatch(&site, name).await? {
-            if old == state && !handback {
+            if old == state {
                 return Ok(Reply::Saved);
             }
-            if !state.supersedes(&old, ranks) {
+            if (handback && state.author != old.author) || !state.supersedes(&old, ranks) {
                 return Ok(Reply::Stale);
             }
         }
         self.publish_dispatch(&state, lock, ranks, staged).await?;
-        self.dispatch
-            .dirty
-            .lock()
-            .unwrap()
-            .insert((site, name.clone()));
-        self.dispatch.changed.notify_one();
         Ok(Reply::Saved)
     }
 
@@ -234,16 +241,14 @@ impl Replication {
 
     pub(super) async fn save_dispatch(&self, state: &Crawl) -> Result<Crawl> {
         let site = state.validate()?;
-        let (ranks, rank) = self.dispatch_job(&site, state.footprint()?.0).await?;
-        self.commit_dispatch(state, &ranks, &ranks[rank + 1..])
-            .await
+        let (ranks, _) = self.dispatch_job(&site, state.footprint()?.0).await?;
+        self.commit_dispatch(state, &ranks).await
     }
 
     pub(super) async fn commit_dispatch(
         &self,
         state: &Crawl,
         ranks: &[EndpointId],
-        downstream: &[EndpointId],
     ) -> Result<Crawl> {
         let site = state.validate()?;
         let name = &state.crawl.name;
@@ -251,10 +256,6 @@ impl Replication {
         if let Some(old) = self.local_dispatch(&site, name).await? {
             ensure!(old.crawl == state.crawl, "crawl name already taken");
             if state.revision == 0 || old == *state {
-                if !downstream.is_empty() {
-                    self.pass_dispatch(&site, &store::path(&self.dir, &site, name), downstream)
-                        .await?;
-                }
                 return Ok(old);
             }
             ensure!(
@@ -275,16 +276,34 @@ impl Replication {
                 .secret_key()
                 .sign(&next.message(self.fleets.own.binding.network_id)?),
         );
-        self.store_dispatch(next, lock, ranks, downstream).await
+        self.store_dispatch(next, lock, ranks).await
     }
 
-    pub(super) async fn route_dispatch(&self, crawl: SavedCrawl) -> Result<(Crawl, bool)> {
-        let site = crawl.site()?;
-        if let Some(old) = self.dispatch_status(&site, &crawl.name).await? {
-            self.dispatch_job(&site, old.footprint()?.0).await?;
-            return Ok((old, true));
+    pub(super) async fn hand_back_dispatch(
+        &self,
+        state: &Crawl,
+        ranks: &[EndpointId],
+    ) -> Result<Crawl> {
+        let saved = self.commit_dispatch(state, ranks).await?;
+        let site = saved.crawl.site()?;
+        let file = store::path(&self.dir, &site, &saved.crawl.name);
+        for &id in ranks.iter().take_while(|&&id| id != self.endpoint.id()) {
+            if matches!(self.pass_dispatch(&site, &file, id).await, Ok(Reply::Saved)) {
+                break;
+            }
         }
-        Ok((self.save_dispatch(&self.new_dispatch(crawl)).await?, false))
+        Ok(saved)
+    }
+
+    pub(super) async fn route_dispatch(&self, crawl: SavedCrawl) -> Result<(Crawl, Option<usize>)> {
+        let site = crawl.site()?;
+        let (old, answered, copies, _) = self.dispatch_coverage(&site, &crawl.name).await?;
+        ensure!(answered > 0, "no dispatcher answered");
+        if let Some(old) = old {
+            self.dispatch_job(&site, old.footprint()?.0).await?;
+            return Ok((old, Some(copies)));
+        }
+        Ok((self.save_dispatch(&self.new_dispatch(crawl)).await?, None))
     }
     async fn fetch_dispatch(
         &self,
@@ -336,6 +355,10 @@ impl Replication {
                 }
             }
         }
+        #[cfg(test)]
+        if answered == 0 {
+            self.reached_gate.notify_one();
+        }
         let ended = notes
             .iter()
             .filter(|n| n.is_some() && found.as_ref().is_some_and(|s| s.end == **n))
@@ -361,11 +384,7 @@ impl Replication {
             drop(self.reply_gate.lock().await);
         }
         for &id in &ranks[rank + 1..] {
-            if matches!(
-                self.dispatch_request(id, Message::Running(site.into(), name.into()))
-                    .await,
-                Ok(Reply::Busy)
-            ) {
+            if self.dispatch_running(id, site, name).await {
                 return Ok(None);
             }
         }
@@ -388,15 +407,12 @@ impl Replication {
         let old = self.local_dispatch(site, name).await?;
         if old.as_ref() != Some(&state) {
             ensure!(old.is_none_or(|old| state.supersedes(&old, &ranks)));
-            state = self.store_dispatch(state, guard, &ranks, &[]).await?;
+            state = self.store_dispatch(state, guard, &ranks).await?;
         } else {
-            self.keep.board_view().borrow().hand_over(
-                site,
-                store::key(site, name),
-                &ranks,
-                None,
-                || Ok(()),
-            )?;
+            ensure!(
+                self.keep.dispatchers(site) == ranks,
+                "dispatcher ranking changed"
+            );
         }
         Ok(state.end.is_none().then_some((state, running)))
     }
@@ -415,17 +431,31 @@ impl Replication {
                 .active
                 .lock()
                 .unwrap()
-                .contains(&(site.into(), name.into()))
+                .contains_key(&(site.into(), name.into()))
             {
                 return Ok(());
             }
-            for &id in &ranks {
-                let copy = self
-                    .fetch_dispatch(id, site, name)
-                    .await?
-                    .context("missing dispatcher copy")?;
-                ensure!(copy == state || copy.supersedes(&state, &ranks));
+            if state.end.is_none()
+                && state.author != own
+                && self.dispatch_running(state.author, site, name).await
+            {
+                return Ok(());
             }
+            let path = store::path(&self.dir, site, name);
+            let mut confirmed = true;
+            for &id in &ranks {
+                confirmed &= match self.fetch_dispatch(id, site, name).await {
+                    Ok(Some(copy)) if copy == state || copy.supersedes(&state, &ranks) => true,
+                    Ok(Some(copy))
+                        if copy.author != state.author || !state.supersedes(&copy, &ranks) =>
+                    {
+                        false
+                    }
+                    Ok(_) => matches!(self.pass_dispatch(site, &path, id).await, Ok(Reply::Saved)),
+                    Err(_) => false,
+                };
+            }
+            ensure!(confirmed, "missing dispatcher copy");
             let guard = self.dispatch_lock(site, name).await;
             ensure!(
                 ranks == self.keep.dispatchers(site)
@@ -451,19 +481,36 @@ impl Replication {
                                 .await?
                                 .context("missing dispatcher copy")?;
                             self.accept_dispatch(id, newer, staged).await?;
+                            break;
                         }
-                        break;
                     }
-                    Ok(Reply::Missing | Reply::DispatchHead(..))
-                        if self
-                            .pass_dispatch(site, &store::path(&self.dir, site, name), &[id])
-                            .await
-                            .is_ok() =>
-                    {
-                        break;
+                    Ok(Reply::Missing | Reply::DispatchHead(..)) => {
+                        let path = store::path(&self.dir, site, name);
+                        if !matches!(self.pass_dispatch(site, &path, id).await, Ok(Reply::Saved)) {
+                            continue;
+                        }
                     }
-                    _ => (),
+                    _ => continue,
                 }
+                if super::keep::downstream(&ranks, own, id)
+                    && self.keep.dispatchers(site) == ranks
+                    && let Some(confirmation) = self
+                        .dispatch
+                        .active
+                        .lock()
+                        .unwrap()
+                        .get_mut(&(site.into(), name.into()))
+                        .and_then(Option::take)
+                {
+                    confirmation.send(owc_crawl::Update::Saved {
+                        name: format!("{site}/{name}"),
+                        existing: None,
+                        copies: 2,
+                        holders: ranks.len(),
+                        local: true,
+                    });
+                }
+                break;
             }
         }
         Ok(())
@@ -491,7 +538,7 @@ impl Replication {
             while active.len() < super::routes::MAX_ROOTS
                 && let Some(key) = pending.pop_first()
             {
-                if !self.dispatch.active.lock().unwrap().contains(&key)
+                if !self.dispatch.active.lock().unwrap().contains_key(&key)
                     && checking.insert(key.clone())
                 {
                     active.push(async move {
