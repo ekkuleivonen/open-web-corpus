@@ -58,6 +58,15 @@ fn format_tool_call_line(name: &str, input: Option<&serde_json::Value>) -> Optio
                 None => Some("→ status".to_owned()),
             }
         }
+        "mcp__owc__visualize" => {
+            let title = input?.get("title")?.as_str()?;
+            let kind = input
+                .and_then(|v| v.get("kind"))
+                .and_then(serde_json::Value::as_str)
+                .map(|k| format!(" ({k})"))
+                .unwrap_or_default();
+            Some(format!("→ visualize{kind}: {title}"))
+        }
         _ => None,
     }
 }

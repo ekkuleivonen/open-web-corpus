@@ -131,6 +131,10 @@ fn classify_tool_requires_exact_owc_names() {
         classify_tool("mcp__owc__status"),
         ToolKindDecision::ReadOnlyOwc
     );
+    assert_eq!(
+        classify_tool("mcp__owc__visualize"),
+        ToolKindDecision::ReadOnlyOwc
+    );
     assert_eq!(classify_tool("mcp__owc__crawl"), ToolKindDecision::CrawlOwc);
     assert_eq!(classify_tool("Bash"), ToolKindDecision::Other);
     assert_eq!(classify_tool("owc: sql"), ToolKindDecision::Other);
@@ -385,6 +389,7 @@ while True:
 
         decisions["sql"] = ask_permission("mcp__owc__sql", "owc: sql")
         decisions["status"] = ask_permission("mcp__owc__status", "owc: status")
+        decisions["visualize"] = ask_permission("mcp__owc__visualize", "owc: visualize")
         decisions["crawl"] = ask_permission("mcp__owc__crawl", "owc: crawl")
         decisions["bash_titled_sql"] = ask_permission("Bash", "owc: sql")
         decisions["other_mcp_titled_status"] = ask_permission("mcp__other__sql", "owc: status")
@@ -434,6 +439,38 @@ while True:
                     "rawOutput": json.dumps({
                         "total_rows": 1,
                         "truncated": False,
+                        "coverage": {"summary": "1 of 1 expected replies answered. Coverage: 7 of 7 archived captures."},
+                    }),
+                },
+            },
+        })
+        send({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "s1",
+                "update": {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "tc-viz",
+                    "title": "owc: visualize",
+                    "name": "mcp__owc__visualize",
+                    "kind": "other",
+                    "status": "pending",
+                    "rawInput": {"title": "Pages by site", "kind": "chart"},
+                },
+            },
+        })
+        send({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "s1",
+                "update": {
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "tc-viz",
+                    "status": "completed",
+                    "rawOutput": json.dumps({
+                        "total_rows": 3,
                         "coverage": {"summary": "1 of 1 expected replies answered. Coverage: 7 of 7 archived captures."},
                     }),
                 },
@@ -521,6 +558,7 @@ async fn ai_wires_mcp_gates_permissions_checks_stop_reason_and_isolates_cwd() {
     assert!(mcp_args.iter().any(|v| v == "--read-only"), "{mcp_args:?}");
     assert_eq!(report["decisions"]["sql"], "allow-once");
     assert_eq!(report["decisions"]["status"], "allow-once");
+    assert_eq!(report["decisions"]["visualize"], "allow-once");
     assert_eq!(report["decisions"]["crawl"], "reject");
     assert_eq!(report["decisions"]["bash_titled_sql"], "reject");
     assert_eq!(report["decisions"]["other_mcp_titled_status"], "reject");
@@ -528,6 +566,14 @@ async fn ai_wires_mcp_gates_permissions_checks_stop_reason_and_isolates_cwd() {
     assert_eq!(report["decisions"]["allow_always_only"], "cancelled");
     assert!(
         stderr.contains("→ sql: SELECT count(*) FROM pages"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("→ visualize (chart): Pages by site"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("3 rows · 1 of 1 expected replies answered"),
         "{stderr}"
     );
     assert!(

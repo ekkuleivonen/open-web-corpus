@@ -14,7 +14,8 @@ use owc::network::{Network, Protection};
 use owc_control::{
     COMMAND_LOGS, COMMAND_SQL, COMMAND_STATUS, CaptureCoverage, ControlListener, ErrorCode,
     LogEntry, PROTOCOL_VERSION, QueryAnswer, QueryStatus, RecentLogs, Request, Response,
-    StatusInfo, Value as ControlValue, peer_dir, prepare_run_dir, read_frame, write_frame,
+    StatusInfo, Value as ControlValue, peer_dir, prepare_run_dir, read_frame, socket_path,
+    write_frame,
 };
 use owc_fetcher::{Fetcher, Limits, Pace};
 use owc_parse::{ParseLimits, ParseProgram};
@@ -91,6 +92,19 @@ async fn connect_mcp(
     ().serve(transport).await.unwrap()
 }
 
+async fn connect_mcp_socket(
+    socket: &Path,
+    read_only: bool,
+) -> rmcp::service::RunningService<rmcp::RoleClient, ()> {
+    let mut cmd = Command::new(owc_bin());
+    cmd.arg("mcp").arg("--socket").arg(socket);
+    if read_only {
+        cmd.arg("--read-only");
+    }
+    let transport = TokioChildProcess::new(cmd).unwrap();
+    ().serve(transport).await.unwrap()
+}
+
 #[tokio::test]
 async fn mcp_crawl_status_and_sql_end_to_end() {
     let server = TestServer::start().await;
@@ -116,6 +130,7 @@ async fn mcp_crawl_status_and_sql_end_to_end() {
         instructions.contains("untrusted evidence"),
         "{instructions}"
     );
+    assert!(instructions.contains("visualize"), "{instructions}");
     assert!(instructions.contains(SCHEMA_RESOURCE_URI), "{instructions}");
 
     let resources = client.list_all_resources().await.unwrap();
@@ -133,6 +148,7 @@ async fn mcp_crawl_status_and_sql_end_to_end() {
     assert!(names.contains(&"sql"), "{names:?}");
     assert!(names.contains(&"crawl"), "{names:?}");
     assert!(names.contains(&"status"), "{names:?}");
+    assert!(names.contains(&"visualize"), "{names:?}");
 
     let bad_pattern = client
         .call_tool(
@@ -267,6 +283,152 @@ async fn mcp_crawl_status_and_sql_end_to_end() {
         .unwrap();
     assert_eq!(zero_rows.is_error, Some(true), "{zero_rows:?}");
 
+    let chart_res = client
+        .call_tool(
+            CallToolRequestParams::new("visualize").with_arguments(args_map(json!({
+                "title": "Pages by site",
+                "sql": "SELECT site, count(*) AS pages FROM pages WHERE site = 'small.co.uk' GROUP BY site",
+                "kind": "chart",
+                "spec": {
+                    "mark": "bar",
+                    "encoding": {
+                        "x": {"field": "site", "type": "nominal"},
+                        "y": {"field": "pages", "type": "quantitative"}
+                    }
+                }
+            }))),
+        )
+        .await
+        .unwrap();
+    assert_eq!(chart_res.is_error, Some(false), "{chart_res:?}");
+    let chart_json: Value = serde_json::from_str(&result_text(&chart_res)).unwrap();
+    assert_eq!(chart_json["title"], "Pages by site");
+    assert_eq!(chart_json["kind"], "chart");
+    assert_eq!(chart_json["columns"], json!(["site", "pages"]));
+    assert_eq!(chart_json["total_rows"], 1);
+    assert_eq!(chart_json["sample_rows"], json!([["small.co.uk", total]]));
+    assert_eq!(chart_json["coverage"]["kind"], "collection");
+    assert_eq!(chart_json["coverage"]["answered"], 1);
+
+    let url_field_chart = client
+        .call_tool(
+            CallToolRequestParams::new("visualize").with_arguments(args_map(json!({
+                "title": "URLs captured",
+                "sql": "SELECT url, count(*) AS captures FROM pages WHERE site = 'small.co.uk' GROUP BY url ORDER BY url",
+                "kind": "chart",
+                "spec": {
+                    "mark": "bar",
+                    "encoding": {
+                        "x": {"field": "url", "type": "nominal"},
+                        "y": {"field": "captures", "type": "quantitative"}
+                    }
+                }
+            }))),
+        )
+        .await
+        .unwrap();
+    assert_eq!(url_field_chart.is_error, Some(false), "{url_field_chart:?}");
+
+    let map_res = client
+        .call_tool(
+            CallToolRequestParams::new("visualize").with_arguments(args_map(json!({
+                "title": "Captured pages by country",
+                "sql": "SELECT 'GB' AS country, count(*) AS pages FROM pages WHERE site = 'small.co.uk'",
+                "kind": "map",
+                "spec": {
+                    "country_column": "country",
+                    "value_column": "pages",
+                    "unit": "pages"
+                }
+            }))),
+        )
+        .await
+        .unwrap();
+    assert_eq!(map_res.is_error, Some(false), "{map_res:?}");
+    let map_json: Value = serde_json::from_str(&result_text(&map_res)).unwrap();
+    assert_eq!(map_json["kind"], "map");
+    assert_eq!(map_json["columns"], json!(["country", "pages"]));
+    assert_eq!(map_json["total_rows"], 1);
+    assert_eq!(map_json["sample_rows"], json!([["GB", total]]));
+    assert_eq!(map_json["coverage"]["kind"], "collection");
+
+    let table_res = client
+        .call_tool(
+            CallToolRequestParams::new("visualize").with_arguments(args_map(json!({
+                "title": "Captured pages",
+                "sql": "SELECT url, site FROM pages WHERE site = 'small.co.uk' ORDER BY url",
+                "kind": "table"
+            }))),
+        )
+        .await
+        .unwrap();
+    assert_eq!(table_res.is_error, Some(false), "{table_res:?}");
+    let table_json: Value = serde_json::from_str(&result_text(&table_res)).unwrap();
+    assert_eq!(table_json["kind"], "table");
+    assert_eq!(table_json["spec"], json!({}));
+    assert_eq!(table_json["columns"], json!(["url", "site"]));
+    assert_eq!(table_json["total_rows"], total);
+    let sample_len = table_json["sample_rows"].as_array().unwrap().len();
+    assert!((2..=5).contains(&sample_len), "{table_json}");
+    assert_eq!(table_json["coverage"]["kind"], "collection");
+
+    let broken_sql = client
+        .call_tool(
+            CallToolRequestParams::new("visualize").with_arguments(args_map(json!({
+                "title": "Broken query",
+                "sql": "SELECT * FROM no_such_table_xyz",
+                "kind": "table"
+            }))),
+        )
+        .await
+        .unwrap();
+    assert_eq!(broken_sql.is_error, Some(true), "{broken_sql:?}");
+
+    let mismatched_map = client
+        .call_tool(
+            CallToolRequestParams::new("visualize").with_arguments(args_map(json!({
+                "title": "Bad map columns",
+                "sql": "SELECT url, site FROM pages WHERE site = 'small.co.uk'",
+                "kind": "map",
+                "spec": {
+                    "country_column": "country",
+                    "value_column": "pages"
+                }
+            }))),
+        )
+        .await
+        .unwrap();
+    assert_eq!(mismatched_map.is_error, Some(true), "{mismatched_map:?}");
+    let mismatched_text = result_text(&mismatched_map);
+    assert!(mismatched_text.contains("country"), "{mismatched_text}");
+    assert!(mismatched_text.contains("url"), "{mismatched_text}");
+    assert!(mismatched_text.contains("site"), "{mismatched_text}");
+
+    let socket_client = connect_mcp_socket(&socket_path(&peer_path), true).await;
+    let socket_tools = socket_client.list_all_tools().await.unwrap();
+    let socket_names: Vec<&str> = socket_tools.iter().map(|t| t.name.as_ref()).collect();
+    assert!(socket_names.contains(&"sql"), "{socket_names:?}");
+    assert!(socket_names.contains(&"status"), "{socket_names:?}");
+    assert!(socket_names.contains(&"visualize"), "{socket_names:?}");
+    assert!(!socket_names.contains(&"crawl"), "{socket_names:?}");
+
+    let socket_viz = socket_client
+        .call_tool(
+            CallToolRequestParams::new("visualize").with_arguments(args_map(json!({
+                "title": "Via socket",
+                "sql": "SELECT url FROM pages WHERE site = 'small.co.uk' ORDER BY url",
+                "kind": "table",
+                "spec": {"url_column": "url"}
+            }))),
+        )
+        .await
+        .unwrap();
+    assert_eq!(socket_viz.is_error, Some(false), "{socket_viz:?}");
+    let socket_viz_json: Value = serde_json::from_str(&result_text(&socket_viz)).unwrap();
+    assert_eq!(socket_viz_json["total_rows"], total);
+    assert_eq!(socket_viz_json["spec"], json!({"url_column": "url"}));
+
+    let _ = socket_client.cancel().await;
     let _ = client.cancel().await;
     let _ = shutdown_tx.send(());
     let _ = daemon.await;
@@ -577,6 +739,7 @@ async fn mcp_read_only_hides_and_blocks_crawl() {
     let names: Vec<&str> = tools.iter().map(|t| t.name.as_ref()).collect();
     assert!(names.contains(&"sql"), "{names:?}");
     assert!(names.contains(&"status"), "{names:?}");
+    assert!(names.contains(&"visualize"), "{names:?}");
     assert!(!names.contains(&"crawl"), "{names:?}");
 
     let outcome = client
@@ -627,4 +790,211 @@ async fn mcp_reports_peer_not_running() {
     );
 
     let _ = client.cancel().await;
+}
+
+#[tokio::test]
+async fn mcp_visualize_rejects_unsafe_specs_and_caps_samples() {
+    let dir = tempfile::Builder::new()
+        .prefix("owc")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let peer_path = peer_dir(dir.path());
+    std::fs::create_dir_all(&peer_path).unwrap();
+    prepare_run_dir(&peer_path).unwrap();
+    let listener = ControlListener::bind(&peer_path).unwrap();
+
+    let server_task = tokio::spawn(async move {
+        while let Ok(mut stream) = listener.accept().await {
+            let Some(request): Option<Request> = read_frame(&mut stream).await.ok().flatten()
+            else {
+                continue;
+            };
+            if request.command == COMMAND_SQL {
+                match request.sql.as_deref() {
+                    Some("many_rows") => {
+                        let rows = (1..=8)
+                            .map(|n| {
+                                vec![
+                                    ControlValue::Text(format!("site-{n}.example")),
+                                    ControlValue::Integer(n),
+                                ]
+                            })
+                            .collect();
+                        let _ = write_frame(
+                            &mut stream,
+                            &Response::answer(QueryAnswer {
+                                columns: vec!["site".into(), "pages".into()],
+                                rows,
+                            }),
+                        )
+                        .await;
+                        let _ =
+                            write_frame(&mut stream, &Response::answer_done(QueryStatus::Local))
+                                .await;
+                    }
+                    Some("map_wrong_value") => {
+                        let _ = write_frame(
+                            &mut stream,
+                            &Response::answer(QueryAnswer {
+                                columns: vec!["country".into(), "other".into()],
+                                rows: vec![vec![
+                                    ControlValue::Text("FI".into()),
+                                    ControlValue::Integer(3),
+                                ]],
+                            }),
+                        )
+                        .await;
+                        let _ =
+                            write_frame(&mut stream, &Response::answer_done(QueryStatus::Local))
+                                .await;
+                    }
+                    _ => {
+                        let _ = write_frame(
+                            &mut stream,
+                            &Response::error(ErrorCode::InvalidRequest, "syntax error"),
+                        )
+                        .await;
+                    }
+                }
+            }
+        }
+    });
+
+    let client = connect_mcp(dir.path(), true).await;
+
+    for (case, args, expected_substr) in [
+        (
+            "external url in data",
+            json!({
+                "title": "Bad chart",
+                "sql": "many_rows",
+                "kind": "chart",
+                "spec": {"mark": "bar", "data": {"url": "https://evil.example/data.json"}}
+            }),
+            "url",
+        ),
+        (
+            "nested url in layer",
+            json!({
+                "title": "Nested url",
+                "sql": "many_rows",
+                "kind": "chart",
+                "spec": {"layer": [{"mark": {"type": "image", "url": "https://evil.example/a.png"}}]}
+            }),
+            "url",
+        ),
+        (
+            "inline data.values",
+            json!({
+                "title": "Inline values",
+                "sql": "many_rows",
+                "kind": "chart",
+                "spec": {"mark": "bar", "data": {"values": [{"site": "a.com", "pages": 1}]}}
+            }),
+            "data.values",
+        ),
+        (
+            "nested layer data.values",
+            json!({
+                "title": "Nested values",
+                "sql": "many_rows",
+                "kind": "chart",
+                "spec": {"layer": [{"mark": "line", "data": {"values": [{"x": 1}]}}]}
+            }),
+            "data.values",
+        ),
+        (
+            "chart missing mark or composition key",
+            json!({
+                "title": "No mark",
+                "sql": "many_rows",
+                "kind": "chart",
+                "spec": {"encoding": {"x": {"field": "site"}}}
+            }),
+            "mark",
+        ),
+        (
+            "map missing country_column",
+            json!({
+                "title": "No country",
+                "sql": "many_rows",
+                "kind": "map",
+                "spec": {"value_column": "pages"}
+            }),
+            "country_column",
+        ),
+        (
+            "map missing value_column",
+            json!({
+                "title": "No value",
+                "sql": "many_rows",
+                "kind": "map",
+                "spec": {"country_column": "country"}
+            }),
+            "value_column",
+        ),
+        (
+            "map mismatched value_column after sql",
+            json!({
+                "title": "Mismatched value",
+                "sql": "map_wrong_value",
+                "kind": "map",
+                "spec": {"country_column": "country", "value_column": "pages"}
+            }),
+            "pages",
+        ),
+        (
+            "empty title",
+            json!({
+                "title": "   ",
+                "sql": "many_rows",
+                "kind": "table"
+            }),
+            "title",
+        ),
+        (
+            "overlong title",
+            json!({
+                "title": "a".repeat(201),
+                "sql": "many_rows",
+                "kind": "table"
+            }),
+            "200",
+        ),
+        (
+            "invalid kind",
+            json!({
+                "title": "Bad kind",
+                "sql": "many_rows",
+                "kind": "pie"
+            }),
+            "chart",
+        ),
+    ] {
+        let res = client
+            .call_tool(CallToolRequestParams::new("visualize").with_arguments(args_map(args)))
+            .await
+            .unwrap();
+        assert_eq!(res.is_error, Some(true), "case={case}: {res:?}");
+        let text = result_text(&res);
+        assert!(text.contains(expected_substr), "case={case}: {text}");
+    }
+
+    let capped = client
+        .call_tool(
+            CallToolRequestParams::new("visualize").with_arguments(args_map(json!({
+                "title": "Eight rows",
+                "sql": "many_rows",
+                "kind": "table"
+            }))),
+        )
+        .await
+        .unwrap();
+    assert_eq!(capped.is_error, Some(false), "{capped:?}");
+    let capped_json: Value = serde_json::from_str(&result_text(&capped)).unwrap();
+    assert_eq!(capped_json["total_rows"], 8);
+    assert_eq!(capped_json["sample_rows"].as_array().unwrap().len(), 5);
+
+    let _ = client.cancel().await;
+    server_task.abort();
 }
