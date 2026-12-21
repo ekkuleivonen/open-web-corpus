@@ -18,7 +18,7 @@ run-test-server:
 	$(PYTHON) -m testserver
 
 browser:
-	cargo run -q -p owc -- browser install
+	cargo run -q -p owc $(SIDECAR_BUILD_FLAGS) -- browser install
 
 test: browser
 	OWC_DIRECT_ONLY=1 cargo nextest run --workspace
