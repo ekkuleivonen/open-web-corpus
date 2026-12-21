@@ -208,7 +208,7 @@ impl Replication {
         site: &str,
         ranks: &[EndpointId],
         mut record: SegmentRecord,
-        authorise: impl FnOnce(&keep::View, &Stored) -> Result<()> + Send + 'static,
+        authorise: impl FnOnce(&keep::View, &Stored, &SegmentRecord) -> Result<()> + Send + 'static,
     ) -> Result<SegmentRecord> {
         let view = self.keep.board_view();
         let lock = self.segment_writes.clone();
@@ -225,7 +225,7 @@ impl Replication {
             ensure!(keep::holders(&board, &site) == ranks);
             ensure!(!fleets.removed(fleets.own.peer));
             let current = stored(&dir, &fleets, &site);
-            authorise(&board, &current)?;
+            authorise(&board, &current, &record)?;
             if let Stored::Valid(old) = &current {
                 if old.count > record.count {
                     record = old.clone();
@@ -267,7 +267,7 @@ impl Replication {
         let rest = keep::after(&ranks, own).context("not a root archiver")?;
         let copy = matches!(action, Action::Copy(_));
         let handover = matches!(action, Action::Handover(_));
-        let (incoming, multiple) = match action {
+        let incoming = match action {
             Action::Read => {
                 return match self.load_segments(site).await? {
                     Stored::Missing => Ok(SegmentRecord::new(1)),
@@ -277,36 +277,32 @@ impl Replication {
             }
             Action::Raise(min) => {
                 ensure!(is_valid_segment_count(min));
-                (SegmentRecord::new(min), false)
+                SegmentRecord::new(min)
             }
             Action::Copy(mut record) | Action::Handover(mut record) => {
                 ensure!(segment == 0);
                 record.verify(&self.fleets, site)?;
-                let durable = record.witnesses.len() >= 2;
                 record.prune(&self.fleets);
                 if copy {
                     ensure!(keep::downstream(&ranks, sender, own) && record.signed_by(sender));
                 } else {
                     ensure!(record.count > 1 && !record.witnesses.is_empty());
                 }
-                (record, durable)
+                record
             }
         };
         let expected = ranks.clone();
         let key = key.to_owned();
-        let count = incoming.count;
-        let author = incoming.witnesses.first().map(|w| w.peer);
         let record = self
-            .save_segments(site, &ranks, incoming, move |board, current| {
+            .save_segments(site, &ranks, incoming, move |board, current, incoming| {
                 if handover {
-                    if !multiple {
-                        ensure!(match current {
-                            Stored::Missing => true,
-                            Stored::Valid(old) =>
-                                old.count >= count || author.is_some_and(|id| old.signed_by(id)),
-                            Stored::Corrupt => false,
-                        });
-                    }
+                    ensure!(match current {
+                        Stored::Missing => true,
+                        Stored::Valid(old) =>
+                            old.count >= incoming.count
+                                || old.witnesses.iter().any(|w| incoming.signed_by(w.peer)),
+                        Stored::Corrupt => false,
+                    });
                 } else if !expected.contains(&sender) {
                     ensure!(
                         matches!(current, Stored::Valid(old) if segment < old.count)
@@ -326,7 +322,7 @@ impl Replication {
                 .await
             {
                 let confirmed = self
-                    .save_segments(site, &ranks, saved, |_, _| Ok(()))
+                    .save_segments(site, &ranks, saved, |_, _, _| Ok(()))
                     .await?;
                 ensure!(confirmed.witnesses.len() >= 2);
                 return Ok(confirmed);
@@ -413,7 +409,7 @@ impl Replication {
                 }
                 let Some(record) = best else { return };
                 let Ok(saved) = self
-                    .save_segments(site, &ranks, record, |_, _| Ok(()))
+                    .save_segments(site, &ranks, record, |_, _, _| Ok(()))
                     .await
                 else {
                     return;

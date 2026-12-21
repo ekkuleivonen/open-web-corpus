@@ -571,10 +571,8 @@ impl Keep {
     }
 
     async fn reconcile(&self, peer: &Replication, only: Option<EndpointId>) {
-        tokio::join!(
-            peer.reconcile_segments(only),
-            self.reconcile_files(peer, only)
-        );
+        peer.reconcile_segments(only).await;
+        self.reconcile_files(peer, only).await;
     }
 
     async fn reconcile_files(&self, peer: &Replication, only: Option<EndpointId>) {
