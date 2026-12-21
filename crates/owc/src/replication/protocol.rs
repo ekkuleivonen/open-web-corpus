@@ -675,12 +675,9 @@ impl Replication {
 
     async fn reply(&self, peer: EndpointId, request: Request) -> Result<Reply> {
         Ok(match request {
-            Request::Segments(key, action) => match self.receive_segments(peer, &key, action).await
-            {
-                Ok(record) => Reply::Segments(record),
-                Err(error) if error.is::<super::segments::HandoverRefused>() => Reply::Refused,
-                Err(error) => return Err(error),
-            },
+            Request::Segments(key, action) => {
+                Reply::Segments(self.receive_segments(peer, &key, action).await?)
+            }
             Request::Dispatch(msg) => self.receive_dispatch(*msg).await?,
             Request::Frontier(_) => Reply::Refused,
             Request::BoardDigest => self.board_digest(peer)?,

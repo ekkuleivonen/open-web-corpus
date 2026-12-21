@@ -338,6 +338,11 @@ impl Replication {
         }
         tx.finish()?;
         let _ = timeout(HANDSHAKE, tx.stopped()).await;
+        if !self.archive_writer()?.with_store(|s| s.transient(site)) {
+            self.keep
+                .confirm(self, site, conn.remote_id(), files)
+                .await?;
+        }
         Ok(())
     }
 
@@ -353,16 +358,14 @@ impl Replication {
         let sender = conn.remote_id();
         let ranks = self.keep.archivers(site);
         let indexing = !ranks.contains(&own);
-        ensure!(if indexing {
-            self.accept_index(site, sender)
-        } else {
-            ranks.contains(&sender)
-        });
+        ensure!(!indexing || self.accept_index(site, sender));
+        let handover = !indexing && !ranks.contains(&sender);
         let current = self.segment_count(root_site(site)).await?;
         ensure!(current >= count);
-        let original = self.archive_writer()?.with_store(|s| {
+        let original = self.archive_writer()?.with_store(|s| -> Result<_> {
+            ensure!(!handover || !s.has_site(site));
             s.seal_site(site)?;
-            s.sealed_chunks(site)
+            Ok(s.sealed_chunks(site)?)
         })?;
         let mut length = [0; 8];
         timeout(HANDSHAKE, rx.read_exact(&mut length)).await??;
@@ -420,6 +423,7 @@ impl Replication {
             );
             let _temp = temp;
             holder.with_store(|s| -> Result<()> {
+                ensure!(!handover || !s.has_site(&name));
                 ensure!(s.compacted_count(&name)? == previous);
                 account(
                     &used,

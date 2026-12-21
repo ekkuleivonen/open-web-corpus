@@ -38,18 +38,11 @@ type Board = Vec<Offer<String>>;
 #[derive(Default)]
 pub(super) struct View {
     board: Board,
-    previous_archive: Board,
 }
 
 impl View {
     pub(super) fn dispatchers(&self, site: &str) -> Vec<EndpointId> {
         first_three(&ranking_for(&self.board, Job::Dispatch, site.as_bytes()))
-    }
-
-    pub(super) fn former_archivers(&self, site: &str, ranks: &[EndpointId]) -> Vec<EndpointId> {
-        let mut former = archive_ranks(&self.previous_archive, site);
-        former.retain(|peer| !ranks.contains(peer));
-        former
     }
 }
 
@@ -318,12 +311,7 @@ impl Keep {
                     segment.receipts.send_replace(BTreeMap::new());
                 }
             }
-            let before = std::mem::replace(&mut old.board, view);
-            if owc_ranking::weighted_peers(&before, Job::Archive)
-                != owc_ranking::weighted_peers(&old.board, Job::Archive)
-            {
-                old.previous_archive = before;
-            }
+            old.board = view;
             true
         }) {
             self.dispatch_changed.notify_one();

@@ -14,15 +14,6 @@ pub(super) enum Action {
     Handover(SegmentRecord),
 }
 
-#[derive(Debug)]
-pub(super) struct HandoverRefused;
-
-impl std::fmt::Display for HandoverRefused {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("segment count handover refused")
-    }
-}
-
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub(super) struct SegmentRecord {
     pub(super) count: u32,
@@ -193,7 +184,6 @@ impl Replication {
         let request = Request::Segments(key.to_owned(), action);
         let mut record = match self.ask(self.address(id).await, request).await? {
             Reply::Segments(record) => record,
-            Reply::Refused => bail!(HandoverRefused),
             _ => bail!("unexpected segment count reply"),
         };
         ensure!(!self.fleets.removed(id));
@@ -297,26 +287,25 @@ impl Replication {
                 if copy {
                     ensure!(keep::downstream(&ranks, sender, own) && record.signed_by(sender));
                 } else {
-                    ensure!(record.count > 1);
+                    ensure!(record.count > 1 && !record.witnesses.is_empty());
                 }
-                let multiple = durable && !record.witnesses.is_empty();
-                (record, multiple)
+                (record, durable)
             }
         };
         let expected = ranks.clone();
         let key = key.to_owned();
-        let signed = incoming.signed_by(sender);
+        let count = incoming.count;
+        let author = incoming.witnesses.first().map(|w| w.peer);
         let record = self
             .save_segments(site, &ranks, incoming, move |board, current| {
                 if handover {
                     if !multiple {
-                        ensure!(
-                            signed
-                                && (expected.contains(&sender)
-                                    || board.former_archivers(&key, &expected).contains(&sender)),
-                            HandoverRefused
-                        );
-                        ensure!(!matches!(current, Stored::Corrupt));
+                        ensure!(match current {
+                            Stored::Missing => true,
+                            Stored::Valid(old) =>
+                                old.count >= count || author.is_some_and(|id| old.signed_by(id)),
+                            Stored::Corrupt => false,
+                        });
                     }
                 } else if !expected.contains(&sender) {
                     ensure!(
@@ -328,6 +317,9 @@ impl Replication {
                 Ok(())
             })
             .await?;
+        if handover {
+            return Ok(record);
+        }
         for &next in rest {
             if let Ok(saved) = self
                 .ask_segments(next, site, Action::Copy(record.clone()))
@@ -340,10 +332,7 @@ impl Replication {
                 return Ok(confirmed);
             }
         }
-        ensure!(
-            copy || handover,
-            "only one archiver saved the segment count"
-        );
+        ensure!(copy, "only one archiver saved the segment count");
         Ok(record)
     }
 
@@ -360,25 +349,17 @@ impl Replication {
         ranks: &[EndpointId],
         record: SegmentRecord,
     ) -> Result<()> {
-        let mut all_refused = true;
+        let mut confirmed = true;
         for &id in ranks {
-            match self
+            confirmed &= self
                 .ask_segments(id, site, Action::Handover(record.clone()))
                 .await
-            {
-                Ok(_) => {
-                    all_refused = false;
-                    break;
-                }
-                Err(error) if error.is::<HandoverRefused>() => (),
-                Err(_) => all_refused = false,
-            }
+                .is_ok();
         }
-        if !all_refused || record.witnesses.len() >= 2 {
-            for &id in ranks {
-                ensure!(self.ask_segments(id, site, Action::Read).await?.count >= record.count);
-            }
-        }
+        ensure!(
+            confirmed,
+            "not every root archiver confirmed the segment count"
+        );
         let lock = self.segment_writes.clone();
         let view = self.keep.board_view();
         let used = self.used.clone();
