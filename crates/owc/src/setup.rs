@@ -184,24 +184,27 @@ fn edit(
     let mut draft = limits.clone();
     let mib = 1 << 20;
     let gib = 1 << 30;
-    for (label, field, recommendation, unit) in [
+    for (label, field, recommendation, unit, persist) in [
         (
             "CPU (millicores)",
             &mut draft.cpu_millicores,
             recommended.cpu_millicores,
             1,
+            false,
         ),
         (
             "Memory (MiB)",
             &mut draft.memory_bytes,
             recommended.memory_bytes,
             mib,
+            false,
         ),
         (
             "Storage (GiB)",
             &mut draft.disk_bytes,
             recommended.disk_bytes,
             gib,
+            true,
         ),
     ] {
         let max = recommendation.map(|n| n / unit);
@@ -227,7 +230,7 @@ fn edit(
                     eprintln!("Enter at most {max} for {label}.");
                     continue;
                 }
-                Some(max) if n / unit == max => None,
+                Some(max) if !persist && n / unit == max => None,
                 _ => Some(n),
             };
             break;
@@ -246,11 +249,17 @@ fn confirm(name: &str, recommended: &Contribution, limits: &mut Limits) -> Resul
     eprintln!(
         "The peer can fetch and index public pages, help answer queries, and store and share pages.\nPeers can pass on signed reports of your peer and fleet IDs, contribution, IP country when known and OWC CPU, memory and storage usage while the report stays on the board. IP Geolocation by DB-IP (https://db-ip.com/)."
     );
+    let default_storage = recommended.disk_bytes.filter(|n| *n > 0);
     loop {
-        let label = if *limits == Limits::default() {
-            "recommended contribution"
-        } else {
+        let custom = limits.cpu_millicores.is_some()
+            || limits.memory_bytes.is_some()
+            || limits
+                .disk_bytes
+                .is_some_and(|n| Some(n) != default_storage);
+        let label = if custom {
             "contribution"
+        } else {
+            "recommended contribution"
         };
         eprintln!(
             "Your {label} to {name} (based on the peer’s computer):\nCPU {} · Memory {} · Storage {}",
@@ -266,8 +275,18 @@ fn confirm(name: &str, recommended: &Contribution, limits: &mut Limits) -> Resul
             .to_lowercase()
             .as_str()
         {
-            "y" | "yes" => return Ok(()),
-            "r" => *limits = Limits::default(),
+            "y" | "yes" => {
+                if let Some(rec) = default_storage {
+                    limits.disk_bytes = Some(limits.disk_bytes.map_or(rec, |cap| cap.min(rec)));
+                }
+                return Ok(());
+            }
+            "r" => {
+                *limits = Limits {
+                    disk_bytes: default_storage,
+                    ..Limits::default()
+                };
+            }
             "e" => edit(recommended, limits, prompt)?,
             _ => return Err("setup cancelled".into()),
         }
@@ -434,6 +453,9 @@ impl Start {
             .permissions(fs::Permissions::from_mode(0o700))
             .tempdir_in(data)
             .map_err(|e| e.to_string())?;
+        if let Some(rec) = recommended.disk_bytes.filter(|n| *n > 0) {
+            self.limits.disk_bytes = Some(self.limits.disk_bytes.map_or(rec, |cap| cap.min(rec)));
+        }
         self.limits.save(stage.path()).map_err(|e| e.to_string())?;
         let saved = match fleet {
             Some(fleet) => network.initialise_fleet(stage.path(), fleet),
@@ -508,6 +530,8 @@ mod tests {
             Ok(answers.next().unwrap().to_owned())
         })
         .unwrap();
-        assert!(limits == Limits::default());
+        assert_eq!(limits.cpu_millicores, None);
+        assert_eq!(limits.memory_bytes, None);
+        assert_eq!(limits.disk_bytes, Some(100 << 30));
     }
 }

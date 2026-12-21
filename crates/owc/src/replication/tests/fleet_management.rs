@@ -131,6 +131,41 @@ async fn non_neighbours_read_and_edit_the_selected_peer_only() -> Result<()> {
 }
 
 #[tokio::test]
+async fn storage_contribution_stays_total_and_restore_saves_fresh_recommendation() -> Result<()> {
+    let net = Network::new(Some("Nordic news".into())).unwrap();
+    let lookup = MemoryLookup::new();
+    let laptop = Peer::new(&net, &lookup).await;
+    let server = laptop.in_fleet(&net, &lookup).await?;
+    laptop
+        .service
+        .fleets
+        .admit(server.id(), server.service.fleets.own)?;
+    fs::write(
+        server.dir.path().join("contribution.json"),
+        r#"{"disk_bytes":1000000}"#,
+    )?;
+    server.service.used.store(400_000, Ordering::Relaxed);
+    let info = details(&laptop, &server, Operation::Inspect).await;
+    assert_eq!(info.stored_bytes, 400_000);
+    assert_eq!(info.contribution.disk_bytes, Some(1_000_000));
+    let restored = details(
+        &laptop,
+        &server,
+        Operation::Edit {
+            cpu_millicores: Limit::Keep,
+            memory_bytes: Limit::Keep,
+            disk_bytes: Limit::Recommended,
+        },
+    )
+    .await;
+    let saved = restored.limits.unwrap().disk_bytes;
+    assert!(saved.is_some());
+    assert_eq!(saved, restored.recommended.disk_bytes);
+    assert_eq!(restored.contribution.disk_bytes, saved);
+    Ok(())
+}
+
+#[tokio::test]
 async fn network_membership_never_grants_private_reads_or_writes_and_removal_closes_an_open_request()
 -> Result<()> {
     let net = Network::new(None).unwrap();

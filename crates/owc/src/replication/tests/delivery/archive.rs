@@ -104,6 +104,58 @@ async fn the_writer_skips_a_full_second_archive() -> Result<()> {
 }
 
 #[tokio::test]
+async fn write_refusal_falls_back_when_stored_plus_capture_exceeds_disk_bytes() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let sender = Peer::new(&net, &lookup).await;
+    let mut peers = Vec::new();
+    for i in 1..=2 {
+        peers.push(
+            Peer::open(
+                &net,
+                &lookup,
+                tempfile::tempdir()?,
+                SecretKey::from_bytes(&[i; 32]),
+            )
+            .await,
+        );
+    }
+    let board = offers(&peers.iter().map(Peer::id).collect::<Vec<_>>());
+    for peer in peers.iter().chain([&sender]) {
+        peer.service.keep.refresh(board.clone());
+    }
+    let ranks = sender.service.keep.archivers(SITE);
+    peers.sort_by_key(|p| ranks.iter().position(|id| *id == p.id()));
+    let [a, b] = peers.as_slice() else {
+        unreachable!()
+    };
+    let stores = peers.iter().map(Peer::attach).collect::<Result<Vec<_>>>()?;
+    let source = sender.attach()?;
+    let capture = prepare_capture(&source, TERMS, 1);
+    let needed = SignedCapture::space_for(capture.encoded().len(), capture.body().len())?;
+    a.service.used.store(1000, Ordering::Relaxed);
+    Limits {
+        disk_bytes: Some(1000 + needed - 1),
+        ..Default::default()
+    }
+    .save(a.dir.path())?;
+    let refusal = a.service.reserve(needed).err().unwrap();
+    assert!(refusal.to_string().contains("not enough storage space"));
+    let work = async {
+        let saved = timeout(
+            protocol::HANDSHAKE,
+            sender.service.deliver_capture(&capture),
+        )
+        .await??;
+        assert_eq!(saved, (b.id(), 1, 1));
+        assert_eq!(stores[0].with_store(|s| s.verify())?, 0);
+        assert_eq!(stores[1].with_store(|s| s.verify())?, 1);
+        Ok(())
+    };
+    tokio::select! { _ = a.service.run() => unreachable!(), _ = b.service.run() => unreachable!(), result = timeout(Duration::from_secs(10), work) => result? }
+}
+
+#[tokio::test]
 async fn a_lone_archive_saves_locally_without_building_tables() -> Result<()> {
     let peer = Peer::new(&Network::new(None).unwrap(), &MemoryLookup::new()).await;
     peer.service.keep.refresh(offers(&[peer.id()]));

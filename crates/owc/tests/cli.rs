@@ -1063,6 +1063,58 @@ async fn invitation_links_distinct_identities_and_exchanges_only_current_contrib
 }
 
 #[tokio::test]
+async fn setup_persists_storage_contribution_and_status_matches_board() {
+    let a = Computer(short_dir());
+    let b = Computer(short_dir());
+    a.run(&["network", "create", "--yes"]).await;
+    let saved_a: serde_json::Value =
+        serde_json::from_slice(&fs::read(peer_dir(a.0.path()).join("contribution.json")).unwrap())
+            .unwrap();
+    let disk_a = saved_a["disk_bytes"].as_u64().unwrap();
+    assert!(disk_a > 0);
+    if disk_a >= 1 << 30 {
+        assert_eq!(disk_a % (1 << 30), 0);
+    }
+    let status_a = a.status().await;
+    let alice = status_a["peerId"].as_str().unwrap();
+    assert_eq!(status_a["contribution"]["disk_bytes"], disk_a);
+    let board_a: serde_json::Value =
+        serde_json::from_str(&a.run(&["board", "--json"]).await).unwrap();
+    let report_a = board_a["board"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["peerId"] == alice)
+        .unwrap();
+    assert_eq!(report_a["storageOffered"], disk_a);
+
+    let ticket = a.run(&["network", "invite"]).await;
+    assert!(b.join(ticket.trim(), &["--yes"]).await.status.success());
+    let saved_b: serde_json::Value =
+        serde_json::from_slice(&fs::read(peer_dir(b.0.path()).join("contribution.json")).unwrap())
+            .unwrap();
+    let disk_b = saved_b["disk_bytes"].as_u64().unwrap();
+    assert!(disk_b > 0);
+    if disk_b >= 1 << 30 {
+        assert_eq!(disk_b % (1 << 30), 0);
+    }
+    let status_b = b.status().await;
+    let bob = status_b["peerId"].as_str().unwrap();
+    assert_eq!(status_b["contribution"]["disk_bytes"], disk_b);
+    let seen_by_a = a.sees(bob, None).await;
+    assert_eq!(seen_by_a["disk_bytes"], disk_b);
+    let board_a: serde_json::Value =
+        serde_json::from_str(&a.run(&["board", "--json"]).await).unwrap();
+    let report_b = board_a["board"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["peerId"] == bob)
+        .unwrap();
+    assert_eq!(report_b["storageOffered"], disk_b);
+}
+
+#[tokio::test]
 async fn a_network_without_protection_settings_is_kept_and_not_started() {
     let dir = short_dir();
     let data = dir.path().to_str().unwrap();
