@@ -96,10 +96,12 @@ For example, you manage the peers on your laptop and home server. Alice manages 
 
 **Page** — A normalised URL with an unflagged capture, unless its latest unflagged capture redirects. The `pages` table points to the selected capture. The history of the URL includes other attempts too.
 
-**Connected peer** — The peer the desktop app, `owc mcp` or `owc ai` uses for SQL, status and new crawls. Selecting a peer in **My fleet** does not change this connection. **This computer** means the computer running the desktop.
+**Connected peer** — The peer the desktop app, `owc mcp` or `owc ai` uses for queries, SQL, status and new crawls. Selecting a peer in **My fleet** does not change this connection. **This computer** means the computer running the desktop.
 
 **AI harness** — A local AI assistant program installed on your computer (such as Claude Code) that `owc ai` connects to OWC over ACP and MCP using your own account or API key.
 
-**Explore** — The desktop view for following a site’s indexed pages down to individual captures and elements.
+**Query** — Looking up captured pages in the network through the desktop omnibox or `owc query`, using a scheme-optional URL, `site:`, `page:` or `pattern:` filters, or plain text. Distinct from **SQL**.
 
-**Element** — In Explore, a DOM node, a JSON value or a cell in a CSV or TSV row, as indexed for one capture.
+**SQL** — Running read-only SQL directly over the corpus tables through `owc sql` or the desktop **SQL** view.
+
+**Browse** — The desktop web data browser for navigating captured URLs and running omnibox queries. For each URL it shows the capture timeline alongside **Content** (readable offline HTML, JSON, CSV or plain text), **Links** (incoming and outgoing sites and URLs) and **Rows** (indexed `dom`, `json` and `csv` rows), plus **Fetch now** to capture a fresh version through the ranking.
