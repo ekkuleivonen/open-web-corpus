@@ -58,6 +58,34 @@ release_prefix() {
   fi
 }
 
+stop_peer() {
+  restart=""
+  [ -f "$1" ] || return 0
+  said="$("$1" peer stop </dev/null 2>&1)" && stopped=0 || stopped=$?
+  case "${stopped}:${said}" in
+    0:*)
+      printf 'Stopped the peer to upgrade it.\n'
+      restart=1
+      ;;
+    126:* | 127:* | *"peer is not running"*) ;;
+    *) fail "could not stop the running peer, so nothing was replaced: ${said}" ;;
+  esac
+}
+
+start_peer() {
+  [ -n "$restart" ] || return 0
+  printf 'Starting the peer again...\n'
+  if ! "$1" peer start </dev/null; then
+    fail "the peer did not start again. Start it with: \"$1\" peer start"
+  fi
+}
+
+install_browser() {
+  if [ -z "${OWC_NO_BROWSER:-}" ] && ! "$1" browser install; then
+    printf '\nwarning: the browser for this release is not installed yet. The peer will keep trying when it starts.\n' >&2
+  fi
+}
+
 main() {
   target="$(detect_target)"
   archive="owc-${target}.tar.gz"
@@ -89,17 +117,21 @@ main() {
     fail "downloaded owc binary could not run on this system"
   fi
 
+  install_browser "${tmp}/owc"
+
   mkdir -p "$INSTALL_DIR"
   cp "${tmp}/owc" "${INSTALL_DIR}/owc.tmp.$$"
   chmod 755 "${INSTALL_DIR}/owc.tmp.$$"
-  mv "${INSTALL_DIR}/owc.tmp.$$" "${INSTALL_DIR}/owc"
+  stop_peer "${INSTALL_DIR}/owc"
+  if ! mv "${INSTALL_DIR}/owc.tmp.$$" "${INSTALL_DIR}/owc"; then
+    rm -f "${INSTALL_DIR}/owc.tmp.$$"
+    start_peer "${INSTALL_DIR}/owc"
+    fail "could not install owc into ${INSTALL_DIR}"
+  fi
 
   printf 'Installed owc to %s/owc\n' "$INSTALL_DIR"
   printf '%s\n' "$installed_version"
-
-  if [ -z "${OWC_NO_BROWSER:-}" ] && ! "${INSTALL_DIR}/owc" browser install; then
-    printf '\nwarning: the browser for this release is not installed yet. The peer will keep trying when it starts.\n' >&2
-  fi
+  start_peer "${INSTALL_DIR}/owc"
 
   case ":${PATH}:" in
     *":${INSTALL_DIR}:"*) ;;

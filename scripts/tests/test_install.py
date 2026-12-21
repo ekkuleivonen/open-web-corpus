@@ -56,6 +56,36 @@ def make_linux_desktop_archive(owc_body: bytes) -> bytes:
     )
 
 
+def fake_owc(version: str, log: Path, running: Path, start_fails: bool = False) -> bytes:
+    start = "exit 1" if start_fails else f'touch "{running}"; echo "Peer started"'
+    return f"""#!/bin/sh
+echo "{version} $*" >> "{log}"
+case "$*" in
+  --version) echo "owc {version}" ;;
+  "peer stop")
+    [ -e "{running}" ] || {{ echo "owc: peer is not running (sock)" >&2; exit 1; }}
+    rm "{running}"
+    echo "peer stopped"
+    ;;
+  "peer start") {start} ;;
+esac
+""".encode()
+
+
+def place_owc(path: Path, body: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(body)
+    path.chmod(0o755)
+
+
+def release(archive_name: str, archive: bytes, bad_checksum: bool = False) -> dict[str, bytes]:
+    digest = "0" * 64 if bad_checksum else hashlib.sha256(archive).hexdigest()
+    return {
+        f"/latest/download/{archive_name}": archive,
+        "/latest/download/SHA256SUMS.txt": f"{digest}  {archive_name}\n".encode(),
+    }
+
+
 class StaticServer:
     def __init__(self, files: dict[str, bytes]):
         self.files = files
@@ -159,27 +189,98 @@ class InstallScriptTest(unittest.TestCase):
             out = subprocess.run([str(binary), "--version"], capture_output=True, text=True, check=True)
             self.assertEqual(out.stdout.strip(), "owc 0.1.0")
 
-    def test_installs_the_browser_after_owc(self):
-        archive = make_archive(b'#!/bin/sh\necho "$*" >> "$(dirname "$0")/calls"\necho \'owc 0.1.0\'\n')
-        digest = hashlib.sha256(archive).hexdigest()
-        sums = f"{digest}  owc-x86_64-unknown-linux-gnu.tar.gz\n".encode("utf-8")
-        files = {
-            "/latest/download/owc-x86_64-unknown-linux-gnu.tar.gz": archive,
-            "/latest/download/SHA256SUMS.txt": sums,
-        }
-        with StaticServer(files) as server, tempfile.TemporaryDirectory() as tmp:
-            install_dir = Path(tmp) / "bin"
+    def upgrade(self, new_owc: bytes, old_owc: bytes | None = None, bad_checksum: bool = False, env_extra: dict[str, str] | None = None):
+        install_dir = self.home / ".local" / "bin"
+        if old_owc is not None:
+            place_owc(install_dir / "owc", old_owc)
+        files = release("owc-x86_64-unknown-linux-gnu.tar.gz", make_archive(new_owc), bad_checksum)
+        with StaticServer(files) as server:
             result = self.run_installer(
                 {
                     "OWC_BASE_URL": server.url,
                     "OWC_INSTALL_DIR": str(install_dir),
                     "OWC_OS": "Linux",
                     "OWC_ARCH": "x86_64",
+                    "PATH": f"{install_dir}:{os.environ['PATH']}",
+                    **(env_extra or {}),
                 }
             )
-            self.assertEqual(result.returncode, 0, result.stderr)
-            calls = (install_dir / "calls").read_text().splitlines()
-            self.assertEqual(calls[-1], "browser install")
+        return result, install_dir / "owc"
+
+    def calls(self) -> list[str]:
+        log = self.home / "calls"
+        return log.read_text().splitlines() if log.exists() else []
+
+    def test_installs_the_browser_with_the_new_owc_before_replacing_it(self):
+        log, running = self.home / "calls", self.home / "running"
+        result, _ = self.upgrade(fake_owc("0.1.20", log, running))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.calls(), ["0.1.20 --version", "0.1.20 browser install"])
+
+    def test_upgrade_stops_a_running_peer_and_starts_it_on_the_new_version(self):
+        log, running = self.home / "calls", self.home / "running"
+        running.touch()
+        result, owc = self.upgrade(fake_owc("0.1.20", log, running), fake_owc("0.1.19", log, running))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            self.calls(),
+            ["0.1.20 --version", "0.1.20 browser install", "0.1.19 peer stop", "0.1.20 peer start"],
+        )
+        self.assertTrue(running.exists())
+        self.assertIn("Stopped the peer to upgrade it.", result.stdout)
+        self.assertIn("owc 0.1.20\nStarting the peer again...\nPeer started", result.stdout)
+        out = subprocess.run([str(owc), "--version"], capture_output=True, text=True, check=True)
+        self.assertEqual(out.stdout.strip(), "owc 0.1.20")
+
+    def test_upgrade_leaves_a_stopped_peer_stopped(self):
+        log, running = self.home / "calls", self.home / "running"
+        result, _ = self.upgrade(fake_owc("0.1.20", log, running), fake_owc("0.1.19", log, running))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("0.1.20 peer start", self.calls())
+        self.assertFalse(running.exists())
+        self.assertNotIn("Starting the peer", result.stdout)
+
+    def test_install_into_an_empty_folder_as_the_app_does_touches_no_peer(self):
+        log, running = self.home / "calls", self.home / "running"
+        running.touch()
+        result, _ = self.upgrade(fake_owc("0.1.20", log, running), env_extra={"OWC_NO_BROWSER": "1"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.calls(), ["0.1.20 --version"])
+        self.assertTrue(running.exists())
+
+    def test_a_bad_download_leaves_the_peer_running_on_the_old_version(self):
+        log, running = self.home / "calls", self.home / "running"
+        running.touch()
+        for new_owc, bad_checksum, said in [
+            (fake_owc("0.1.20", log, running), True, "checksum mismatch"),
+            (b"#!/bin/sh\nexit 23\n", False, "could not run"),
+        ]:
+            with self.subTest(said=said):
+                result, owc = self.upgrade(new_owc, fake_owc("0.1.19", log, running), bad_checksum)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(said, result.stderr)
+                self.assertNotIn("0.1.19 peer stop", self.calls())
+                self.assertTrue(running.exists())
+                out = subprocess.run([str(owc), "--version"], capture_output=True, text=True, check=True)
+                self.assertEqual(out.stdout.strip(), "owc 0.1.19")
+
+    def test_a_peer_that_will_not_stop_keeps_the_old_version(self):
+        log, running = self.home / "calls", self.home / "running"
+        stuck = b'#!/bin/sh\n[ "$1" = peer ] && { echo "owc: peer control socket is unresponsive" >&2; exit 1; }\necho "owc 0.1.19"\n'
+        result, owc = self.upgrade(fake_owc("0.1.20", log, running), stuck)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("could not stop the running peer, so nothing was replaced: owc: peer control socket is unresponsive", result.stderr)
+        out = subprocess.run([str(owc), "--version"], capture_output=True, text=True, check=True)
+        self.assertEqual(out.stdout.strip(), "owc 0.1.19")
+
+    def test_a_peer_that_does_not_start_again_is_reported(self):
+        log, running = self.home / "calls", self.home / "running"
+        running.touch()
+        result, owc = self.upgrade(fake_owc("0.1.20", log, running, start_fails=True), fake_owc("0.1.19", log, running))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f'the peer did not start again. Start it with: "{owc}" peer start', result.stderr)
+        out = subprocess.run([str(owc), "--version"], capture_output=True, text=True, check=True)
+        self.assertEqual(out.stdout.strip(), "owc 0.1.20")
 
     def test_keeps_owc_when_the_browser_cannot_be_installed(self):
         archive = make_archive(b'#!/bin/sh\n[ "$1" = browser ] && exit 1\necho \'owc 0.1.0\'\n')
@@ -390,91 +491,120 @@ class DesktopInstallScriptTest(unittest.TestCase):
             text=True,
         )
 
-    def test_installs_verified_macos_app_and_browser(self):
-        archive = make_macos_desktop_archive(
-            b'#!/bin/sh\necho "$*" >> "$(dirname "$0")/calls"\necho \'owc 0.1.19\'\n'
-        )
-        digest = hashlib.sha256(archive).hexdigest()
-        sums = f"{digest}  open-web-corpus-desktop-aarch64-apple-darwin.tar.gz\n".encode("utf-8")
-        files = {
-            "/latest/download/open-web-corpus-desktop-aarch64-apple-darwin.tar.gz": archive,
-            "/latest/download/SHA256SUMS.txt": sums,
-        }
-        with StaticServer(files) as server, tempfile.TemporaryDirectory() as tmp:
-            app_dir = Path(tmp) / "Applications"
+    def install_macos(self, new_owc: bytes, old_owc: bytes | None = None, env_extra: dict[str, str] | None = None):
+        app_dir = self.home / "Applications"
+        owc = app_dir / "Open Web Corpus.app" / "Contents" / "MacOS" / "owc"
+        if old_owc is not None:
+            place_owc(owc, old_owc)
+        files = release("open-web-corpus-desktop-aarch64-apple-darwin.tar.gz", make_macos_desktop_archive(new_owc))
+        with StaticServer(files) as server:
             result = self.run_installer(
                 {
                     "OWC_BASE_URL": server.url,
                     "OWC_APP_DIR": str(app_dir),
                     "OWC_OS": "Darwin",
                     "OWC_ARCH": "arm64",
+                    **(env_extra or {}),
                 }
             )
-            self.assertEqual(result.returncode, 0, result.stderr)
-            owc = app_dir / "Open Web Corpus.app" / "Contents" / "MacOS" / "owc"
-            self.assertTrue(owc.is_file())
-            calls = (owc.parent / "calls").read_text().splitlines()
-            self.assertEqual(calls[-1], "browser install")
+        return result, owc
+
+    def install_linux(self, new_owc: bytes, old_owc: bytes | None = None, bad_checksum: bool = False, env_extra: dict[str, str] | None = None):
+        desktop_dir = self.home / "lib" / "open-web-corpus"
+        if old_owc is not None:
+            place_owc(desktop_dir / "owc", old_owc)
+        archive = make_linux_desktop_archive(new_owc)
+        files = release("open-web-corpus-desktop-x86_64-unknown-linux-gnu.tar.gz", archive, bad_checksum)
+        with StaticServer(files) as server:
+            result = self.run_installer(
+                {
+                    "OWC_BASE_URL": server.url,
+                    "OWC_DESKTOP_DIR": str(desktop_dir),
+                    "OWC_INSTALL_DIR": str(self.home / "bin"),
+                    "XDG_DATA_HOME": str(self.home / "share"),
+                    "OWC_OS": "Linux",
+                    "OWC_ARCH": "x86_64",
+                    **(env_extra or {}),
+                }
+            )
+        return result, desktop_dir
+
+    def calls(self) -> list[str]:
+        log = self.home / "calls"
+        return log.read_text().splitlines() if log.exists() else []
+
+    def app_open(self) -> dict[str, str]:
+        fake_bin = self.home / "fake-bin"
+        place_owc(fake_bin / "pgrep", b'#!/bin/sh\n[ "$*" = "-x owc-desktop" ]\n')
+        return {"PATH": f"{fake_bin}:{os.environ['PATH']}"}
+
+    def test_installs_verified_macos_app_and_browser(self):
+        log, running = self.home / "calls", self.home / "running"
+        result, owc = self.install_macos(fake_owc("0.1.20", log, running))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(owc.is_file())
+        self.assertEqual(self.calls(), ["0.1.20 --version", "0.1.20 browser install"])
 
     def test_installs_verified_linux_app_launcher_and_browser(self):
-        archive = make_linux_desktop_archive(
-            b'#!/bin/sh\necho "$*" >> "$(dirname "$0")/calls"\necho \'owc 0.1.19\'\n'
-        )
-        digest = hashlib.sha256(archive).hexdigest()
-        sums = f"{digest}  open-web-corpus-desktop-x86_64-unknown-linux-gnu.tar.gz\n".encode("utf-8")
-        files = {
-            "/latest/download/open-web-corpus-desktop-x86_64-unknown-linux-gnu.tar.gz": archive,
-            "/latest/download/SHA256SUMS.txt": sums,
-        }
-        with StaticServer(files) as server, tempfile.TemporaryDirectory() as tmp:
-            desktop_dir = Path(tmp) / "lib" / "open-web-corpus"
-            bin_dir = Path(tmp) / "bin"
-            data_home = Path(tmp) / "share"
-            result = self.run_installer(
-                {
-                    "OWC_BASE_URL": server.url,
-                    "OWC_DESKTOP_DIR": str(desktop_dir),
-                    "OWC_INSTALL_DIR": str(bin_dir),
-                    "XDG_DATA_HOME": str(data_home),
-                    "OWC_OS": "Linux",
-                    "OWC_ARCH": "x86_64",
-                }
-            )
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertTrue((desktop_dir / "owc-desktop").is_file())
-            self.assertTrue((desktop_dir / "owc").is_file())
-            self.assertEqual((bin_dir / "open-web-corpus").resolve(), (desktop_dir / "owc-desktop").resolve())
-            self.assertTrue((data_home / "icons" / "hicolor" / "128x128" / "apps" / "open-web-corpus.png").is_file())
-            desktop_entry = (data_home / "applications" / "open-web-corpus.desktop").read_text(encoding="utf-8")
-            self.assertIn(f'Exec="{desktop_dir}/owc-desktop"', desktop_entry)
-            calls = (desktop_dir / "calls").read_text().splitlines()
-            self.assertEqual(calls[-1], "browser install")
+        log, running = self.home / "calls", self.home / "running"
+        result, desktop_dir = self.install_linux(fake_owc("0.1.20", log, running))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((desktop_dir / "owc-desktop").is_file())
+        self.assertTrue((desktop_dir / "owc").is_file())
+        bin_dir, data_home = self.home / "bin", self.home / "share"
+        self.assertEqual((bin_dir / "open-web-corpus").resolve(), (desktop_dir / "owc-desktop").resolve())
+        self.assertTrue((data_home / "icons" / "hicolor" / "128x128" / "apps" / "open-web-corpus.png").is_file())
+        desktop_entry = (data_home / "applications" / "open-web-corpus.desktop").read_text(encoding="utf-8")
+        self.assertIn(f'Exec="{desktop_dir}/owc-desktop"', desktop_entry)
+        self.assertEqual(self.calls(), ["0.1.20 --version", "0.1.20 browser install"])
+        self.assertNotIn("Quit it and open it again", result.stdout)
 
-    def test_rejects_corrupted_desktop_archive_without_replacing_existing(self):
-        archive = make_linux_desktop_archive(b"#!/bin/sh\necho 'owc 0.1.19'\n")
-        bad_sums = b"0" * 64 + b"  open-web-corpus-desktop-x86_64-unknown-linux-gnu.tar.gz\n"
-        files = {
-            "/latest/download/open-web-corpus-desktop-x86_64-unknown-linux-gnu.tar.gz": archive,
-            "/latest/download/SHA256SUMS.txt": bad_sums,
-        }
-        with StaticServer(files) as server, tempfile.TemporaryDirectory() as tmp:
-            desktop_dir = Path(tmp) / "lib" / "open-web-corpus"
-            desktop_dir.mkdir(parents=True)
-            existing = desktop_dir / "owc"
-            existing.write_bytes(b"#!/bin/sh\necho 'owc 0.1.18'\n")
-            existing.chmod(0o755)
-            result = self.run_installer(
-                {
-                    "OWC_BASE_URL": server.url,
-                    "OWC_DESKTOP_DIR": str(desktop_dir),
-                    "OWC_OS": "Linux",
-                    "OWC_ARCH": "x86_64",
-                }
-            )
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn("checksum mismatch", result.stderr)
-            out = subprocess.run([str(existing), "--version"], capture_output=True, text=True, check=True)
-            self.assertEqual(out.stdout.strip(), "owc 0.1.18")
+    def test_macos_upgrade_restarts_a_running_peer_and_asks_to_reopen_the_app(self):
+        log, running = self.home / "calls", self.home / "running"
+        running.touch()
+        result, owc = self.install_macos(fake_owc("0.1.20", log, running), fake_owc("0.1.19", log, running), self.app_open())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            self.calls(),
+            ["0.1.20 --version", "0.1.20 browser install", "0.1.19 peer stop", "0.1.20 peer start"],
+        )
+        self.assertTrue(running.exists())
+        self.assertIn("Open Web Corpus is open. Quit it and open it again to use the new version.", result.stdout)
+        out = subprocess.run([str(owc), "--version"], capture_output=True, text=True, check=True)
+        self.assertEqual(out.stdout.strip(), "owc 0.1.20")
+
+    def test_linux_upgrade_restarts_a_running_peer(self):
+        log, running = self.home / "calls", self.home / "running"
+        running.touch()
+        result, desktop_dir = self.install_linux(fake_owc("0.1.20", log, running), fake_owc("0.1.19", log, running))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            self.calls(),
+            ["0.1.20 --version", "0.1.20 browser install", "0.1.19 peer stop", "0.1.20 peer start"],
+        )
+        self.assertTrue(running.exists())
+        out = subprocess.run([str(desktop_dir / "owc"), "--version"], capture_output=True, text=True, check=True)
+        self.assertEqual(out.stdout.strip(), "owc 0.1.20")
+
+    def test_linux_upgrade_leaves_a_stopped_peer_stopped(self):
+        log, running = self.home / "calls", self.home / "running"
+        result, _ = self.install_linux(fake_owc("0.1.20", log, running), fake_owc("0.1.19", log, running))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("0.1.20 peer start", self.calls())
+        self.assertFalse(running.exists())
+
+    def test_a_bad_desktop_download_leaves_the_peer_running_on_the_old_version(self):
+        log, running = self.home / "calls", self.home / "running"
+        running.touch()
+        result, desktop_dir = self.install_linux(
+            fake_owc("0.1.20", log, running), fake_owc("0.1.19", log, running), bad_checksum=True
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("checksum mismatch", result.stderr)
+        self.assertEqual(self.calls(), [])
+        self.assertTrue(running.exists())
+        out = subprocess.run([str(desktop_dir / "owc"), "--version"], capture_output=True, text=True, check=True)
+        self.assertEqual(out.stdout.strip(), "owc 0.1.19")
 
     def test_rejects_unrunnable_desktop_owc_without_replacing_existing(self):
         archive = make_macos_desktop_archive(b"#!/bin/sh\nexit 17\n")

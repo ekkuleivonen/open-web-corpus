@@ -73,6 +73,34 @@ install_browser() {
   fi
 }
 
+stop_peer() {
+  restart=""
+  [ -f "$1" ] || return 0
+  said="$("$1" peer stop </dev/null 2>&1)" && stopped=0 || stopped=$?
+  case "${stopped}:${said}" in
+    0:*)
+      printf 'Stopped the peer to upgrade it.\n'
+      restart=1
+      ;;
+    126:* | 127:* | *"peer is not running"*) ;;
+    *) fail "could not stop the running peer, so nothing was replaced: ${said}" ;;
+  esac
+}
+
+start_peer() {
+  [ -n "$restart" ] || return 0
+  printf 'Starting the peer again...\n'
+  if ! "$1" peer start </dev/null; then
+    fail "the peer did not start again. Start it with: \"$1\" peer start"
+  fi
+}
+
+app_open_notice() {
+  if command -v pgrep >/dev/null 2>&1 && pgrep -x owc-desktop >/dev/null 2>&1; then
+    printf 'Open Web Corpus is open. Quit it and open it again to use the new version.\n'
+  fi
+}
+
 install_macos() {
   tmp="$1"
   archive="$2"
@@ -95,12 +123,15 @@ install_macos() {
     app_dir="$HOME/Applications"
   fi
 
+  install_browser "$src_owc"
+
   mkdir -p "$app_dir"
   dest="${app_dir}/Open Web Corpus.app"
   staged="${app_dir}/.Open Web Corpus.app.tmp.$$"
   backup="${app_dir}/.Open Web Corpus.app.old.$$"
   rm -rf "$staged" "$backup"
   cp -pR "$src_app" "$staged"
+  stop_peer "${dest}/Contents/MacOS/owc"
   if [ -e "$dest" ]; then
     mv "$dest" "$backup"
   fi
@@ -111,12 +142,14 @@ install_macos() {
     if [ -e "$backup" ]; then
       mv "$backup" "$dest"
     fi
+    start_peer "${dest}/Contents/MacOS/owc"
     fail "could not install Open Web Corpus.app into ${app_dir}"
   fi
 
   printf 'Installed Open Web Corpus to %s\n' "$dest"
   printf '%s\n' "$installed_version"
-  install_browser "${dest}/Contents/MacOS/owc"
+  start_peer "${dest}/Contents/MacOS/owc"
+  app_open_notice
   printf 'Open it from Applications or run:\n  open "%s"\n' "$dest"
 }
 
@@ -140,6 +173,8 @@ install_linux() {
     fi
   fi
 
+  install_browser "${tmp}/owc"
+
   desktop_dir="${OWC_DESKTOP_DIR:-$HOME/.local/lib/open-web-corpus}"
   bin_dir="${OWC_INSTALL_DIR:-$HOME/.local/bin}"
   data_home="${XDG_DATA_HOME:-$HOME/.local/share}"
@@ -159,6 +194,7 @@ install_linux() {
   if [ -f "${tmp}/LICENSE" ]; then
     cp "${tmp}/LICENSE" "${staged}/LICENSE"
   fi
+  stop_peer "${desktop_dir}/owc"
   if [ -e "$desktop_dir" ]; then
     mv "$desktop_dir" "$backup"
   fi
@@ -169,6 +205,7 @@ install_linux() {
     if [ -e "$backup" ]; then
       mv "$backup" "$desktop_dir"
     fi
+    start_peer "${desktop_dir}/owc"
     fail "could not install Open Web Corpus into ${desktop_dir}"
   fi
 
@@ -194,7 +231,8 @@ EOF
 
   printf 'Installed Open Web Corpus to %s\n' "$desktop_dir"
   printf '%s\n' "$installed_version"
-  install_browser "${desktop_dir}/owc"
+  start_peer "${desktop_dir}/owc"
+  app_open_notice
   printf 'Open it from your application launcher or run:\n  "%s/open-web-corpus"\n' "$bin_dir"
 }
 

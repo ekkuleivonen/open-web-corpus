@@ -18,6 +18,8 @@ Or install the headless `owc` command into `~/.local/bin` (if that folder isn’
 curl -fsSL https://openwebcorpus.org/headless-install.sh | sh
 ```
 
+Run the same command again to upgrade. If a peer is running, the installer stops it, upgrades it and starts it again.
+
 Follow [Getting started](docs/getting-started.md) to build OWC, create a peer and crawl a few pages. This query shows which hosts you’ve collected data from and when you last saw them:
 
 ```sql
