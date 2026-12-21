@@ -606,7 +606,7 @@ mod tests {
             .status();
         let started = started.unwrap();
         let peer_id = reached.unwrap();
-        assert!(started.contains(&peer_id), "{started}");
+        assert!(started.contains(&peer_id[..12]), "{started}");
         assert!(again.unwrap_err().contains("is already running"));
         assert!(stopped.unwrap().success());
     }

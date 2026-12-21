@@ -68,7 +68,7 @@ async fn cli_peer_run_status_stop_and_lock_contention() {
     let before = run_cli(&["--data", data_arg, "status"]).await;
     assert!(!before.status.success());
     let stderr = String::from_utf8_lossy(&before.stderr);
-    assert!(stderr.contains("status stopped"));
+    assert!(stderr.contains("Status:   stopped"), "{stderr}");
     assert!(stderr.contains(&format!("owc --data {data_arg} peer start")));
     let logs = run_cli(&["--data", data_arg, "logs"]).await;
     assert!(!logs.status.success() && logs.stdout.is_empty());
@@ -86,10 +86,16 @@ async fn cli_peer_run_status_stop_and_lock_contention() {
         .unwrap();
 
     let status = wait_for_status(&mut first, dir.path()).await;
-    assert!(status.contains("neighbours 0"));
-    assert!(status.contains("status running"));
-    assert!(status.contains("active crawls 0"));
-    let peer = line_value(&status, "peer ").unwrap().to_owned();
+    assert!(status.contains("no neighbours yet"), "{status}");
+    assert!(status.contains("Status:        running"), "{status}");
+    assert!(status.contains("Active crawls: 0"), "{status}");
+    let full_status = String::from_utf8(
+        run_cli(&["--data", data_arg, "status", "--full"])
+            .await
+            .stdout,
+    )
+    .unwrap();
+    let peer = line_value(&full_status, "  Peer:").unwrap().to_owned();
 
     let logs = run_cli(&["--data", data_arg, "logs"]).await;
     assert!(logs.status.success(), "{logs:?}");
@@ -499,7 +505,7 @@ async fn cli_peer_start_survives_sighup_and_handles_concurrent_starters() {
     assert!(
         String::from_utf8(status.stdout)
             .unwrap()
-            .contains("status running")
+            .contains("Status:        running")
     );
 
     let log_mode = fs::metadata(peer_dir.join(RUN_DIR).join("peer.log"))
@@ -628,10 +634,17 @@ async fn a_created_network_runs_under_the_peer_key_it_printed_and_is_made_only_o
     .await;
     assert!(created.status.success(), "{created:?}");
     let stopped = run_cli(&["--data", data_arg, "status"]).await;
-    assert!(String::from_utf8_lossy(&stopped.stderr).starts_with("owc: My collection · "));
-    let created_peer = line_value(&String::from_utf8(created.stdout).unwrap(), "peer ")
-        .unwrap()
-        .to_owned();
+    assert!(String::from_utf8_lossy(&stopped.stderr).starts_with("My collection · "));
+    let created_out = String::from_utf8(created.stdout).unwrap();
+    let created_json: serde_json::Value = serde_json::from_slice(
+        &run_cli(&["--data", data_arg, "status", "--json"])
+            .await
+            .stdout,
+    )
+    .unwrap();
+    let created_peer = created_json["peer"]["peerId"].as_str().unwrap().to_owned();
+    assert!(created_out.contains(&created_peer[..12]), "{created_out}");
+    assert!(!created_out.contains(&created_peer), "{created_out}");
 
     let again = run_cli(&[
         "--data",
@@ -660,7 +673,17 @@ async fn a_created_network_runs_under_the_peer_key_it_printed_and_is_made_only_o
     let status = wait_for_status(&mut peer, dir.path()).await;
     assert!(status.starts_with("My collection · "), "{status}");
     assert!(status.lines().next().unwrap().ends_with(" on the board"));
-    assert_eq!(line_value(&status, "peer "), Some(created_peer.as_str()));
+    assert_eq!(line_value(&status, "  Peer:"), Some(&created_peer[..12]));
+    let full_status = String::from_utf8(
+        run_cli(&["--data", data_arg, "status", "--full"])
+            .await
+            .stdout,
+    )
+    .unwrap();
+    assert_eq!(
+        line_value(&full_status, "  Peer:"),
+        Some(created_peer.as_str())
+    );
 
     let replaced = run_cli(&[
         "--data",
@@ -677,10 +700,19 @@ async fn a_created_network_runs_under_the_peer_key_it_printed_and_is_made_only_o
     assert!(replaced.status.success(), "{replaced:?}");
     assert!(peer.wait().await.unwrap().success());
     let stopped = run_cli(&["--data", data_arg, "status"]).await;
-    assert!(String::from_utf8_lossy(&stopped.stderr).starts_with("owc: Other collection · "));
-    assert_ne!(
-        line_value(&String::from_utf8(replaced.stdout).unwrap(), "peer "),
-        Some(created_peer.as_str())
+    assert!(String::from_utf8_lossy(&stopped.stderr).starts_with("Other collection · "));
+    let replaced_json: serde_json::Value = serde_json::from_slice(
+        &run_cli(&["--data", data_arg, "status", "--json"])
+            .await
+            .stdout,
+    )
+    .unwrap();
+    let replaced_peer = replaced_json["peer"]["peerId"].as_str().unwrap();
+    assert_ne!(replaced_peer, created_peer.as_str());
+    assert!(
+        String::from_utf8(replaced.stdout)
+            .unwrap()
+            .contains(&replaced_peer[..12])
     );
 }
 
@@ -1483,7 +1515,7 @@ async fn an_offline_invitation_can_be_reused_and_connect_later_without_repeating
         alice
             .run(&["status"])
             .await
-            .contains("Looking for other peers")
+            .contains("looking for other peers")
     );
     assert!(
         bob.join(&ticket, &["--yes", "--no-start"])
@@ -1672,5 +1704,353 @@ async fn replace_with_excessive_storage_keeps_existing_peer_intact() {
     assert_eq!(
         fs::read(peer_dir(computer.0.path()).join("network.json")).unwrap(),
         before
+    );
+}
+
+#[tokio::test]
+async fn cli_readability_status_board_and_no_ansi_on_pipes_and_no_color() {
+    let computer = Computer(short_dir());
+    let data = computer.0.path().to_str().unwrap();
+
+    let created = Command::new(owc_bin())
+        .env("OWC_TEST_CHECK_PAGES", check_page::check_page())
+        .env("NO_COLOR", "1")
+        .args([
+            "--data",
+            data,
+            "network",
+            "create",
+            "--yes",
+            "--name",
+            "Nordic news",
+        ])
+        .output()
+        .await
+        .unwrap();
+    assert!(created.status.success(), "{created:?}");
+    let created_out = String::from_utf8(created.stdout).unwrap();
+    let created_err = String::from_utf8(created.stderr).unwrap();
+    assert!(!created_out.contains("\x1b["), "{created_out:?}");
+    assert!(!created_err.contains("\x1b["), "{created_err:?}");
+    assert!(created_err.contains("cannot recover"), "{created_err}");
+
+    let status_json = computer.status().await;
+    let full_network = status_json["networkId"].as_str().unwrap();
+    let full_fleet = status_json["fleetId"].as_str().unwrap();
+    let full_peer = status_json["peerId"].as_str().unwrap();
+
+    assert!(!created_out.contains(full_network), "{created_out}");
+    assert!(!created_out.contains(full_peer), "{created_out}");
+    assert!(created_out.contains(&full_peer[..12]), "{created_out}");
+
+    let status = Command::new(owc_bin())
+        .env("OWC_TEST_CHECK_PAGES", check_page::check_page())
+        .env("NO_COLOR", "1")
+        .args(["--data", data, "status"])
+        .output()
+        .await
+        .unwrap();
+    assert!(status.status.success(), "{status:?}");
+    let status_out = String::from_utf8(status.stdout).unwrap();
+    assert!(!status_out.contains("\x1b["), "{status_out:?}");
+    assert!(!status_out.contains("cpu_millicores"), "{status_out}");
+    assert!(!status_out.contains('{'), "{status_out}");
+    assert!(!status_out.contains(full_peer), "{status_out}");
+    assert!(status_out.contains(&full_peer[..12]), "{status_out}");
+    assert!(
+        status_out.contains("core"),
+        "expected human CPU units: {status_out}"
+    );
+    assert!(
+        status_out.contains("no neighbours yet"),
+        "expected calm no-neighbours status: {status_out}"
+    );
+
+    let status_full = computer.command(&["status", "--full"]).await;
+    assert!(status_full.status.success(), "{status_full:?}");
+    let status_full_out = String::from_utf8(status_full.stdout).unwrap();
+    assert!(!status_full_out.contains("\x1b["), "{status_full_out:?}");
+    assert!(status_full_out.contains(full_network), "{status_full_out}");
+    assert!(status_full_out.contains(full_fleet), "{status_full_out}");
+    assert!(status_full_out.contains(full_peer), "{status_full_out}");
+
+    let board = Command::new(owc_bin())
+        .env("OWC_TEST_CHECK_PAGES", check_page::check_page())
+        .env("NO_COLOR", "1")
+        .args(["--data", data, "board"])
+        .output()
+        .await
+        .unwrap();
+    assert!(board.status.success(), "{board:?}");
+    let board_out = String::from_utf8(board.stdout).unwrap();
+    assert!(!board_out.contains("\x1b["), "{board_out:?}");
+    assert!(!board_out.contains(full_peer), "{board_out}");
+    assert!(board_out.contains(&full_peer[..12]), "{board_out}");
+    assert!(board_out.contains('*'), "{board_out}");
+    assert!(board_out.contains("Peer"), "{board_out}");
+    assert!(board_out.contains("CPU"), "{board_out}");
+    assert!(board_out.contains("Memory"), "{board_out}");
+    assert!(board_out.contains("Storage"), "{board_out}");
+
+    let board_full = computer.command(&["board", "--full"]).await;
+    assert!(board_full.status.success(), "{board_full:?}");
+    let board_full_out = String::from_utf8(board_full.stdout).unwrap();
+    assert!(!board_full_out.contains("\x1b["), "{board_full_out:?}");
+    assert!(board_full_out.contains(full_peer), "{board_full_out}");
+
+    let board_all = computer.command(&["board", "--all"]).await;
+    assert!(board_all.status.success(), "{board_all:?}");
+
+    let board_json: serde_json::Value =
+        serde_json::from_str(&computer.run(&["board", "--json"]).await).unwrap();
+    assert_eq!(board_json["version"], 1);
+    assert_eq!(board_json["board"][0]["peerId"], full_peer);
+
+    computer.run(&["peer", "stop"]).await;
+    let stopped = computer.command(&["status"]).await;
+    assert!(!stopped.status.success());
+    assert!(stopped.stdout.is_empty());
+    let stopped_err = String::from_utf8(stopped.stderr).unwrap();
+    assert!(!stopped_err.contains("\x1b["), "{stopped_err:?}");
+    assert!(stopped_err.starts_with("Nordic news · "), "{stopped_err}");
+    assert!(stopped_err.contains("stopped"), "{stopped_err}");
+    assert!(
+        stopped_err.contains(&format!("owc --data {data} peer start")),
+        "{stopped_err}"
+    );
+}
+
+#[tokio::test]
+async fn cli_setup_non_tty_invalid_paste_and_no_secret_leak() {
+    let empty = Computer(short_dir());
+    let no_tty_create = empty.command(&["network", "create"]).await;
+    assert!(!no_tty_create.status.success());
+    let err = String::from_utf8_lossy(&no_tty_create.stderr);
+    assert!(err.contains("--yes"), "{err}");
+    assert!(!peer_dir(empty.0.path()).exists());
+
+    let no_tty_join = empty.command(&["join"]).await;
+    assert!(!no_tty_join.status.success());
+    let err = String::from_utf8_lossy(&no_tty_join.stderr);
+    assert!(err.contains("--yes") && err.contains("--stdin"), "{err}");
+    assert!(!peer_dir(empty.0.path()).exists());
+
+    let bad_secret = "owc3invalidsecretpayloadshouldneverecho";
+    let bad_join = empty.join(bad_secret, &["--yes"]).await;
+    assert!(!bad_join.status.success());
+    let bad_out = String::from_utf8_lossy(&bad_join.stdout);
+    let bad_err = String::from_utf8_lossy(&bad_join.stderr);
+    assert!(!bad_out.contains("Invitation read"), "{bad_out}");
+    assert!(!bad_err.contains("Invitation read"), "{bad_err}");
+    assert!(!bad_out.contains(bad_secret), "{bad_out}");
+    assert!(!bad_err.contains(bad_secret), "{bad_err}");
+    assert!(!peer_dir(empty.0.path()).exists());
+
+    let host = Computer(short_dir());
+    host.run(&["network", "create", "--yes", "--name", "Alpha"])
+        .await;
+    let net_ticket = host.run(&["network", "invite"]).await;
+
+    let guest = Computer(short_dir());
+    let joined = guest.join(&net_ticket, &["--yes"]).await;
+    assert!(joined.status.success(), "{joined:?}");
+    let join_err = String::from_utf8_lossy(&joined.stderr);
+    assert!(join_err.contains("✓ Invitation read"), "{join_err}");
+    assert!(join_err.contains("cannot recover"), "{join_err}");
+
+    let files = short_dir();
+    let fleet_inv_path = files.path().join("fleet.invitation");
+    host.run(&["fleet", "invite", fleet_inv_path.to_str().unwrap()])
+        .await;
+    let fleet_ticket = fs::read_to_string(&fleet_inv_path).unwrap();
+
+    let second = Computer(short_dir());
+    let fleet_joined = second.join(&fleet_ticket, &["--yes"]).await;
+    assert!(fleet_joined.status.success(), "{fleet_joined:?}");
+    let fleet_err = String::from_utf8_lossy(&fleet_joined.stderr);
+    assert!(fleet_err.contains("✓ Invitation read"), "{fleet_err}");
+    assert!(fleet_err.contains("Delete both copies"), "{fleet_err}");
+
+    for computer in [&host, &guest, &second] {
+        let dir = peer_dir(computer.0.path());
+        let saved: serde_json::Value =
+            serde_json::from_slice(&fs::read(dir.join("network.json")).unwrap()).unwrap();
+        let combined = [
+            computer.run(&["status"]).await,
+            computer.run(&["status", "--full"]).await,
+            computer.run(&["board"]).await,
+            computer.run(&["board", "--full"]).await,
+            fs::read_to_string(dir.join("run/peer.log")).unwrap(),
+        ]
+        .join("\n");
+        for private in [
+            owc_keys::FleetSecret::load(&dir).unwrap().key.to_bytes(),
+            owc_keys::load(&dir).unwrap().to_bytes(),
+            serde_json::from_value(saved["network"]["topic"].clone()).unwrap(),
+        ] {
+            assert!(!combined.contains(&owc_store::hex(&private)));
+            assert!(!combined.contains(&serde_json::to_string(&private).unwrap()));
+        }
+        assert!(!combined.contains(net_ticket.trim()));
+        assert!(!combined.contains(fleet_ticket.trim()));
+    }
+}
+
+#[tokio::test]
+async fn cli_interactive_pty_wrapping_selectable_menu_and_warning_order() {
+    let dir_create = short_dir();
+    let dir_join = short_dir();
+    let dir_bad = short_dir();
+    let inv_file = dir_join.path().join("net.invitation");
+    let script = r#"
+import fcntl, os, pty, re, select, struct, subprocess, sys, termios, time
+
+owc, check_page, dir_create, dir_join, dir_bad, inv_file = sys.argv[1:]
+ansi_re = re.compile(rb"\x1b\[[0-9;?]*[ -/]*[@-~]")
+sgr_color_re = re.compile(rb"\x1b\[[0-9;]*m")
+
+def run_pty(args, cols, steps, stdin_path=None, no_color=True):
+    master, slave = pty.openpty()
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 30, cols, 0, 0))
+    env = os.environ.copy()
+    env["OWC_TEST_CHECK_PAGES"] = check_page
+    env["OWC_DIRECT_ONLY"] = "1"
+    if no_color:
+        env["NO_COLOR"] = "1"
+    else:
+        env.pop("NO_COLOR", None)
+    def preexec():
+        os.setsid()
+        fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
+    stdin_file = open(stdin_path, "rb") if stdin_path else None
+    try:
+        proc = subprocess.Popen(
+            [owc] + args,
+            stdin=stdin_file if stdin_file else slave,
+            stdout=slave,
+            stderr=slave,
+            env=env,
+            preexec_fn=preexec,
+            close_fds=True,
+        )
+    finally:
+        os.close(slave)
+        if stdin_file:
+            stdin_file.close()
+    buf = b""
+    step_idx = 0
+    deadline = time.time() + 25
+    while time.time() < deadline:
+        r, _, _ = select.select([master], [], [], 0.1)
+        if r:
+            try:
+                chunk = os.read(master, 4096)
+                if not chunk:
+                    break
+                buf += chunk
+            except OSError:
+                break
+        if step_idx < len(steps):
+            marker, payload = steps[step_idx]
+            if marker in ansi_re.sub(b"", buf):
+                time.sleep(0.05)
+                os.write(master, payload)
+                step_idx += 1
+        if proc.poll() is not None:
+            break
+    rc = proc.wait(timeout=5)
+    while True:
+        r, _, _ = select.select([master], [], [], 0.1)
+        if not r:
+            break
+        try:
+            chunk = os.read(master, 4096)
+            if not chunk:
+                break
+            buf += chunk
+        except OSError:
+            break
+    os.close(master)
+    return rc, buf
+
+rc, raw = run_pty(
+    ["--data", dir_create, "network", "create"],
+    60,
+    [
+        (b"Network name", b"Nordic news\r"),
+        (b"Start peer", b"\r"),
+    ],
+    no_color=True,
+)
+clean = ansi_re.sub(b"", raw).decode("utf-8", "replace")
+assert rc == 0, f"create rc={rc}\n{clean}"
+assert not sgr_color_re.search(raw), f"NO_COLOR emitted SGR: {raw!r}"
+assert "[y]es" not in clean, clean
+assert "millicores" not in clean, clean
+assert "core" in clean, clean
+for line in clean.splitlines():
+    stripped = line.rstrip("\r")
+    if stripped.startswith("The peer can fetch") or stripped.startswith("Peers can pass") or stripped.startswith("Warning:"):
+        assert len(stripped) <= 60, f"line exceeded 60 cols ({len(stripped)}): {stripped!r}"
+started_pos = clean.find("Peer started")
+warn_pos = clean.find("cannot recover")
+assert started_pos != -1 and warn_pos != -1 and warn_pos > started_pos, clean
+
+ticket = subprocess.check_output(
+    [owc, "--data", dir_create, "network", "invite"],
+    env={**os.environ, "OWC_TEST_CHECK_PAGES": check_page, "OWC_DIRECT_ONLY": "1"},
+).decode().strip()
+with open(inv_file, "w") as f:
+    f.write(ticket + "\n")
+
+rc, raw = run_pty(
+    ["--data", dir_join, "join", "--stdin"],
+    80,
+    [(b"Start peer", b"\r")],
+    stdin_path=inv_file,
+    no_color=True,
+)
+clean = ansi_re.sub(b"", raw).decode("utf-8", "replace")
+assert rc == 0, f"join --stdin rc={rc}\n{clean}"
+assert "✓ Invitation read" in clean, clean
+assert ticket not in clean, clean
+started_pos = clean.find("Peer started")
+warn_pos = clean.find("cannot recover")
+assert started_pos != -1 and warn_pos != -1 and warn_pos > started_pos, clean
+
+bad_secret = "owc3badhiddenpaste9999999"
+rc, raw = run_pty(
+    ["--data", dir_bad, "join"],
+    80,
+    [(b"Paste invitation", (bad_secret + "\r").encode())],
+    no_color=True,
+)
+clean = ansi_re.sub(b"", raw).decode("utf-8", "replace")
+assert rc != 0, f"expected non-zero for bad paste:\n{clean}"
+assert "Invitation read" not in clean, clean
+assert bad_secret not in clean, clean
+
+subprocess.run([owc, "--data", dir_create, "peer", "stop"], check=True)
+subprocess.run([owc, "--data", dir_join, "peer", "stop"], check=True)
+"#;
+    let output = Command::new("python3")
+        .args([
+            "-c",
+            script,
+            owc_bin(),
+            check_page::check_page(),
+            dir_create.path().to_str().unwrap(),
+            dir_join.path().to_str().unwrap(),
+            dir_bad.path().to_str().unwrap(),
+            inv_file.to_str().unwrap(),
+        ])
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
     );
 }
