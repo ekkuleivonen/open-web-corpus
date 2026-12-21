@@ -463,7 +463,7 @@ impl Start {
             }
             text
         } else {
-            if !io::stdin().is_terminal() {
+            if !io::stdin().is_terminal() || (!self.yes && !io::stderr().is_terminal()) {
                 return Err(TERMINAL.into());
             }
             rpassword::prompt_password("Paste invitation (hidden): ")

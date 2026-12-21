@@ -813,6 +813,7 @@ impl Computer {
 
     async fn command(&self, args: &[&str]) -> std::process::Output {
         Command::new(owc_bin())
+            .stdin(Stdio::null())
             .env("OWC_TEST_CHECK_PAGES", check_page::check_page())
             .arg("--data")
             .arg(self.0.path())
