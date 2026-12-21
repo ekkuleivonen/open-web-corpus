@@ -23,14 +23,14 @@ async fn saved_questions_match_local_answers_with_site_holders() -> Result<()> {
     for (peer, store) in [&first, &second].into_iter().zip(&stores) {
         build(peer, store, RowsPolicy::default()).await?;
     }
-    let mut explore = include_str!("explore.sql").to_owned();
-    for page in ["product", "table.csv"] {
+    let mut browse = include_str!("browse.sql").to_owned();
+    for page in ["product", "table.csv", "links"] {
         let sql = format!("SELECT capture_id FROM pages WHERE url = 'https://example.com/{page}'");
         let ids = reference(&[&first, &second], &sql).await?;
         let Some(Value::Text(id)) = ids.first().and_then(|row| row.first()) else {
             panic!("missing capture ID for {page}")
         };
-        explore = explore.replace(&format!("'{page}'"), &format!("'{id}'"));
+        browse = browse.replace(&format!("'{page}'"), &format!("'{id}'"));
     }
     let extra = [
         "SELECT url, capture_id FROM captures ORDER BY observed_at DESC, capture_id LIMIT 7 OFFSET 9",
@@ -45,7 +45,7 @@ async fn saved_questions_match_local_answers_with_site_holders() -> Result<()> {
         "SELECT count(*) FROM captures WHERE byte_length > (SELECT avg(byte_length) FROM captures)",
     ];
     let saved = QUESTIONS.iter().chain(&extra).copied();
-    let reads = explore.trim().split_terminator(';').map(str::trim);
+    let reads = browse.trim().split_terminator(';').map(str::trim);
     for (i, sql) in saved.chain(reads).enumerate() {
         if i == QUESTIONS.len() {
             println!(

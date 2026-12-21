@@ -45,8 +45,17 @@ function makeCaptureRow(overrides = {}) {
 }
 
 function loadBrowse(imports = {}) {
-  const map = { ...imports };
+  const map = {
+    "@tanstack/react-router": {
+      useNavigate: () => () => {},
+      useRouterState: ({ select }) => select({ location: { pathname: "/browse" } }),
+    },
+    ...imports,
+  };
   const load = loader(map);
+  map["./column-widths"] = load("@/components/column-widths");
+  map["./layout/resizable"] = load("@/components/layout/resizable");
+  map["@/components/data-table"] = load("@/components/data-table");
   for (const name of [
     "history",
     "fetch-now",
@@ -57,6 +66,7 @@ function loadBrowse(imports = {}) {
     "links-layout",
     "links-graph",
     "links-view",
+    "rows-view",
     "capture-menu",
     "page-view",
   ]) {

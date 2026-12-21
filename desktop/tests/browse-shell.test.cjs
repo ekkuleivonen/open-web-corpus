@@ -9,6 +9,9 @@ const loader = require("./loader.cjs");
 function loadBrowseModules(imports = {}) {
   const map = { ...imports };
   const load = loader(map);
+  map["./column-widths"] = load("@/components/column-widths");
+  map["./layout/resizable"] = load("@/components/layout/resizable");
+  map["@/components/data-table"] = load("@/components/data-table");
   for (const name of [
     "history",
     "fetch-now",
@@ -19,6 +22,7 @@ function loadBrowseModules(imports = {}) {
     "links-layout",
     "links-graph",
     "links-view",
+    "rows-view",
     "capture-menu",
     "omnibox",
     "results-list",
@@ -73,6 +77,7 @@ async function mountBrowse(t, control) {
       },
     },
     "@tanstack/react-router": {
+      useNavigate: () => () => {},
       useRouterState: ({ select }) => select({ location: { pathname } }),
     },
   });
