@@ -137,7 +137,7 @@ mod tests {
         assert_eq!(existing(&command, &bundled).unwrap(), Existing::Other);
 
         std::fs::remove_file(&command).unwrap();
-        std::fs::write(&command, "installed by install.sh").unwrap();
+        std::fs::write(&command, "installed by headless-install.sh").unwrap();
         assert_eq!(existing(&command, &bundled).unwrap(), Existing::Other);
 
         std::fs::remove_dir_all(&folder).unwrap();
