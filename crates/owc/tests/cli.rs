@@ -1356,3 +1356,136 @@ async fn an_offline_invitation_can_be_reused_and_connect_later_without_repeating
     alice.sees(first["peerId"].as_str().unwrap(), None).await;
     assert_eq!(alice.status().await["peerId"], second["peerId"]);
 }
+
+#[tokio::test]
+async fn fleet_invite_stdout_requires_expected_peer_non_tty_and_active_membership() {
+    let help = run_cli(&["fleet", "invite", "--help"]).await;
+    assert!(help.status.success());
+    let help_text = String::from_utf8(help.stdout).unwrap();
+    assert!(!help_text.contains("--stdout"), "{help_text}");
+    assert!(!help_text.contains("--expected-peer"), "{help_text}");
+
+    let [laptop, desktop] = std::array::from_fn(|_| Computer(short_dir()));
+    laptop
+        .run(&["network", "create", "--yes", "--name", "Nordic news"])
+        .await;
+    let first = laptop.status().await;
+    let starter = first["peerId"].as_str().unwrap().to_owned();
+    let fleet_id = first["fleetId"].as_str().unwrap().to_owned();
+    let network_id = first["networkId"].as_str().unwrap().to_owned();
+
+    let missing_expected = laptop.command(&["fleet", "invite", "--stdout"]).await;
+    assert!(!missing_expected.status.success());
+    assert!(missing_expected.stdout.is_empty());
+
+    let wrong_expected = laptop
+        .command(&["fleet", "invite", "--stdout", "--expected-peer", "wrong"])
+        .await;
+    assert!(!wrong_expected.status.success());
+    assert!(wrong_expected.stdout.is_empty());
+
+    let conflict = laptop
+        .command(&[
+            "fleet",
+            "invite",
+            "--stdout",
+            "--expected-peer",
+            &starter,
+            "unused.invitation",
+        ])
+        .await;
+    assert!(!conflict.status.success());
+    assert!(conflict.stdout.is_empty());
+
+    let pty_check = Command::new("python3")
+        .args([
+            "-c",
+            "import os, pty, select, subprocess, sys\nm, s = pty.openpty()\np = subprocess.Popen(sys.argv[1:], stdout=s, stderr=subprocess.PIPE)\nos.close(s)\nout = bytearray()\nwhile True:\n    r, _, _ = select.select([m], [], [], 0.2)\n    if r:\n        try:\n            chunk = os.read(m, 4096)\n            if not chunk: break\n            out.extend(chunk)\n        except OSError:\n            break\n    elif p.poll() is not None:\n        break\nos.close(m)\nerr = p.stderr.read()\np.wait()\nsys.stdout.buffer.write(out)\nsys.stderr.buffer.write(err)\nsys.exit(p.returncode)\n",
+            owc_bin(),
+            "--data",
+            laptop.0.path().to_str().unwrap(),
+            "fleet",
+            "invite",
+            "--stdout",
+            "--expected-peer",
+            &starter,
+        ])
+        .output()
+        .await
+        .unwrap();
+    assert!(!pty_check.status.success());
+    assert!(!String::from_utf8_lossy(&pty_check.stdout).contains("owc3"));
+    assert!(
+        String::from_utf8_lossy(&pty_check.stderr).contains("terminal"),
+        "{}",
+        String::from_utf8_lossy(&pty_check.stderr)
+    );
+
+    let piped = laptop
+        .command(&["fleet", "invite", "--stdout", "--expected-peer", &starter])
+        .await;
+    assert!(
+        piped.status.success(),
+        "{}",
+        String::from_utf8_lossy(&piped.stderr)
+    );
+    let ticket = String::from_utf8(piped.stdout).unwrap();
+    let trimmed = ticket.trim();
+    assert!(trimmed.starts_with("owc3"), "{trimmed}");
+
+    let joined = desktop.join(trimmed, &["--yes"]).await;
+    assert!(
+        joined.status.success(),
+        "{}",
+        String::from_utf8_lossy(&joined.stderr)
+    );
+    let second = desktop.status().await;
+    let desktop_id = second["peerId"].as_str().unwrap().to_owned();
+    assert_eq!(second["networkId"], network_id);
+    assert_eq!(second["fleetId"], fleet_id);
+    assert_ne!(desktop_id, starter);
+
+    tokio::time::timeout(
+        Duration::from_secs(25),
+        wait::until("fleet membership synced", || async {
+            (laptop.status().await["fleetIds"][&desktop_id] == fleet_id
+                && desktop.status().await["fleetIds"][&starter] == fleet_id)
+                .then_some(())
+        }),
+    )
+    .await
+    .unwrap();
+
+    for computer in [&laptop, &desktop] {
+        let data = peer_dir(computer.0.path());
+        let text = [
+            computer.run(&["logs", "--json"]).await,
+            fs::read_to_string(data.join("run/peer.log")).unwrap(),
+        ]
+        .join("\n");
+        assert!(!text.contains(trimmed));
+    }
+
+    desktop.run(&["fleet", "remove", &desktop_id]).await;
+    assert_eq!(
+        desktop.status().await["removed"],
+        serde_json::json!([&desktop_id])
+    );
+
+    let removed_stdout = desktop
+        .command(&[
+            "fleet",
+            "invite",
+            "--stdout",
+            "--expected-peer",
+            &desktop_id,
+        ])
+        .await;
+    assert!(!removed_stdout.status.success());
+    assert!(removed_stdout.stdout.is_empty());
+    assert!(
+        String::from_utf8_lossy(&removed_stdout.stderr).contains("Not a current member"),
+        "{}",
+        String::from_utf8_lossy(&removed_stdout.stderr)
+    );
+}
