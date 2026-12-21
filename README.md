@@ -6,7 +6,7 @@ Open Web Corpus is open-source software for collecting public web pages, keeping
 
 ## Try it
 
-Install the command on macOS or Linux into `~/.local/bin`:
+Install the command on macOS or Linux into `~/.local/bin`. If that folder isn’t on your `PATH`, the installer adds it in your shell’s startup file:
 
 ```sh
 curl -fsSL https://openwebcorpus.org/install.sh | sh
