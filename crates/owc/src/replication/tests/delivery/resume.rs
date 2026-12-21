@@ -498,6 +498,16 @@ async fn cross_site_redirect_uses_the_destination_dispatcher_and_archive() -> Re
 #[tokio::test]
 async fn the_starter_follows_the_crawl_when_the_first_dispatcher_disconnects_during_handback()
 -> Result<()> {
+    interrupted_handback(true).await
+}
+
+#[tokio::test]
+async fn the_starter_reports_a_paused_crawl_when_the_last_dispatcher_leaves_the_board() -> Result<()>
+{
+    interrupted_handback(false).await
+}
+
+async fn interrupted_handback(first_returns: bool) -> Result<()> {
     let mut net = Network::new(None).unwrap();
     net.protection.site_requests_per_second = 1.try_into()?;
     let lookup = MemoryLookup::new();
@@ -542,6 +552,23 @@ async fn the_starter_follows_the_crawl_when_the_first_dispatcher_disconnects_dur
         let saved = old.service.local_dispatch(SITE, "first").await?.unwrap();
         assert!(saved.checkpoint.clock > before.checkpoint.clock);
         assert_eq!(saved.checkpoint.visited, before.checkpoint.visited);
+        if !first_returns {
+            old.service.keep.refresh(Vec::new());
+            assert!(old.service.keep.dispatchers(SITE).is_empty());
+            let result = tokio::select! {
+                _ = &mut repair => unreachable!(),
+                result = timeout(protocol::HANDSHAKE, &mut run) => result?,
+            };
+            assert_eq!(
+                result.unwrap_err().to_string(),
+                "Crawl paused: no dispatcher is available. Its saved progress resumes when one returns."
+            );
+            assert_eq!(
+                old.service.local_dispatch(SITE, "first").await?,
+                Some(saved)
+            );
+            return Ok(());
+        }
         let first = with_board(first, &ranks, &net, &lookup).await?;
         assert!(first.service.local_dispatch(SITE, "first").await?.is_none());
         let (_store, _rows) = enable(&first, &server)?;
