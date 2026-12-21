@@ -326,10 +326,9 @@ impl Replication {
     }
 
     fn publish(&self, at: u64, mut contribution: Contribution, usage: Usage) {
-        let Ok(limits) = self.settings.read() else {
+        if self.settings.read().is_err() {
             return;
-        };
-        contribution.disk_bytes = limits.storage_offered(&self.dir);
+        }
         contribution.inbound_bytes_per_second = None;
         contribution.outbound_bytes_per_second = None;
         let counter = match self.next_counter() {

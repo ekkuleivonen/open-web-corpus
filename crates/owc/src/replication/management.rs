@@ -16,7 +16,7 @@ use owc_control::fleet::{Details, Operation, Profile, Reply};
 use tokio::time::timeout;
 
 use super::{
-    Capacity, Limits, Replication, disk,
+    Capacity, Replication, disk,
     protocol::{self, MAX_METADATA},
 };
 
@@ -215,8 +215,8 @@ impl Replication {
     fn details(&self, peer: EndpointId, operation: Operation) -> Result<Details, String> {
         let profile = self.dir.join("peer-profile.json");
         let measured = Capacity::measure(&self.dir);
-        let recommended = measured.contribution(&Limits::default(), None);
         let stored_bytes = self.used();
+        let recommended = measured.recommended(stored_bytes);
         let (profile, limits) = self.fleets.while_member(peer, || {
             let mut limits = self.settings.read().map_err(|_| SETTINGS)?;
             match operation {
@@ -235,13 +235,7 @@ impl Replication {
                     memory_bytes,
                     disk_bytes,
                 } => {
-                    limits.edit(
-                        &recommended,
-                        stored_bytes,
-                        cpu_millicores,
-                        memory_bytes,
-                        disk_bytes,
-                    )?;
+                    limits.edit(&recommended, cpu_millicores, memory_bytes, disk_bytes)?;
                     disk::save(&self.dir.join("contribution.json"), &limits)
                         .map_err(|_| SETTINGS)?;
                     self.limits_changed.notify_one();
@@ -253,8 +247,8 @@ impl Replication {
             }
             Ok((value, limits))
         })?;
-        let contribution = measured.contribution(&limits.clone().after_storing(stored_bytes), None);
-        let (capacity, available) = measured.readings(&self.dir);
+        let contribution = self.contribution_from(&measured, &limits, None);
+        let (capacity, available) = measured.readings();
         let logs = owc_logs::recent(&self.dir, 20).ok().map(|entries| {
             let mut remaining: usize = 128 << 10;
             entries

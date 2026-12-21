@@ -186,14 +186,12 @@ impl Discovery {
         admission.attach(&replication);
         let limits = replication.settings.read().map_err(|e| e.to_string())?;
         let capacity = contribution::Capacity::measure(dir);
-        capacity.check()?;
-        if limits.storage_offered(dir).is_none_or(|n| n == 0) {
-            return Err("cannot measure storage for the board".into());
-        }
-        let own = capacity.contribution(
-            &limits.clone().after_storing(replication.used()),
+        let own = replication.contribution_from(
+            &capacity,
+            &limits,
             contribution::country(&endpoint.addr()),
         );
+        capacity.check(&own)?;
         *replication.own_contribution.lock().unwrap() = own;
         let contacts = Contacts::load(dir, &network, endpoint.id());
         let gossip = Gossip::builder().alpn(GOSSIP_ALPN).spawn(endpoint.clone());
@@ -432,10 +430,9 @@ impl Discovery {
                     self.refresh_contacts(dir).await;
                 }
             }
-            let mut own = self.replication.local_contribution(
-                &limits.clone().after_storing(self.replication.used()),
-                country.clone(),
-            );
+            let mut own = self
+                .replication
+                .local_contribution(&limits, country.clone());
             own.outbound_bytes_per_second = self.replication.resources().0;
             self.replication.changed.notify_one();
             *self.replication.own_contribution.lock().unwrap() = own;

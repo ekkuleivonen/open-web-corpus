@@ -132,7 +132,7 @@ export function Details({ info, save, network }: { info: PeerDetails; save?: Sav
           </table>
         </div>
         <p className="text-xs text-muted-foreground">
-          Contribution is an estimate, not usage or a reservation. For storage it means additional space.
+          Contribution is an estimate, not usage or a reservation.
         </p>
         {info.limits ? (
           <div className="flex flex-wrap items-center justify-between gap-1 text-xs">

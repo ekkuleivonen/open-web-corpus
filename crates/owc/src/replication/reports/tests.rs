@@ -33,6 +33,7 @@ impl Replication {
             Contribution {
                 cpu_millicores: Some(1000),
                 memory_bytes: Some(2 << 30),
+                disk_bytes: self.settings.storage_baseline(),
                 ..Default::default()
             },
             Usage::default(),
@@ -336,13 +337,7 @@ async fn catch_up_continues_after_a_full_reply_but_does_not_displace_the_local_p
         .iter()
         .find(|r| r.peer_id == view.connected_peer)
         .unwrap();
-    assert_eq!(
-        local.contribution,
-        Contribution {
-            disk_bytes: crate::Limits::default().storage_offered(dir.path()),
-            ..Default::default()
-        }
-    );
+    assert_eq!(local.contribution, Contribution::default());
     assert!(view.reports.iter().any(|r| r.peer_id == other.to_string()));
     assert_eq!(view.reports.len(), LIMIT);
     assert!(service.current_reports(at + FRESH).latest.is_empty());
@@ -999,10 +994,11 @@ async fn stored_bytes_do_not_change_a_holders_offer() -> Result<()> {
     let service = &local.replication;
     let at = now();
     let offer = |stored_bytes| {
-        let contribution = Contribution {
-            disk_bytes: Some(1_000_000 - stored_bytes),
-            ..Default::default()
-        };
+        service
+            .used
+            .store(stored_bytes, std::sync::atomic::Ordering::Relaxed);
+        let limits = service.settings.read().unwrap();
+        let contribution = service.local_contribution(&limits, None);
         service.publish(
             at,
             contribution,
@@ -1022,6 +1018,72 @@ async fn stored_bytes_do_not_change_a_holders_offer() -> Result<()> {
     )?;
     assert_eq!(offer(0), 1_000_000);
     assert_eq!(offer(900_000), 1_000_000);
+    Ok(())
+}
+
+#[tokio::test]
+async fn status_and_board_agree_on_storage_offered_and_ignore_stored_bytes() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let local = peer(dir.path(), Network::new(None).unwrap()).await;
+    let service = &local.replication;
+    let at = now() - 10;
+    service.publish(at, local.contribution(), Usage::default());
+    let initial_status = local.status(0).contribution.disk_bytes.unwrap();
+    let initial_board = service.network_view().reports[0]
+        .contribution
+        .disk_bytes
+        .unwrap();
+    assert_eq!(initial_status, initial_board);
+    let ranks_before: Vec<_> = (0..10)
+        .map(|n| service.keep.archivers(&format!("site-{n}.test")))
+        .collect();
+
+    service
+        .used
+        .store(400_000, std::sync::atomic::Ordering::Relaxed);
+    let limits = service.settings.read()?;
+    let refreshed = service.local_contribution(&limits, None);
+    *service.own_contribution.lock().unwrap() = refreshed.clone();
+    service.publish(
+        at + 1,
+        refreshed,
+        Usage {
+            stored_bytes: service.used(),
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        local.status(0).contribution.disk_bytes,
+        Some(initial_status)
+    );
+    let report = service.network_view().reports.pop().unwrap();
+    assert_eq!(report.contribution.disk_bytes, Some(initial_status));
+    assert_eq!(report.usage.stored_bytes, 400_000);
+    let ranks_after: Vec<_> = (0..10)
+        .map(|n| service.keep.archivers(&format!("site-{n}.test")))
+        .collect();
+    assert_eq!(ranks_before, ranks_after);
+
+    std::fs::write(
+        dir.path().join("contribution.json"),
+        r#"{"disk_bytes":1000000}"#,
+    )?;
+    let limits = service.settings.read()?;
+    let persisted = service.local_contribution(&limits, None);
+    *service.own_contribution.lock().unwrap() = persisted.clone();
+    service.publish(
+        at + 2,
+        persisted,
+        Usage {
+            stored_bytes: service.used(),
+            ..Default::default()
+        },
+    );
+    assert_eq!(local.status(0).contribution.disk_bytes, Some(1_000_000));
+    assert_eq!(
+        service.network_view().reports[0].contribution.disk_bytes,
+        Some(1_000_000)
+    );
     Ok(())
 }
 

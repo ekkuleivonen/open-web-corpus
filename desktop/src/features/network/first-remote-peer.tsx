@@ -2,7 +2,7 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { ContributionReview } from "@/features/network/contribution";
+import { ContributionReview, confirmedLimits } from "@/features/network/contribution";
 import { control, type Connection, type FirstPeer, type NetworkStatus, type Limits } from "@/lib/control";
 
 import { rememberSSH } from "@/features/peer/fleet";
@@ -151,7 +151,15 @@ export function FirstRemotePeer({ ready, setPreparing, fleet }: Props) {
                 SHA-256 checksum. Review the contribution before creating a peer.
               </p>
             )}
-            <Button onClick={() => setup.mutate({ computer, limits, name: name.trim() })}>
+            <Button
+              onClick={() =>
+                setup.mutate({
+                  computer,
+                  limits: info.recommended ? confirmedLimits(limits, info.recommended) : limits,
+                  name: name.trim(),
+                })
+              }
+            >
               {setup.isPending
                 ? "Preparing…"
                 : info.recommended

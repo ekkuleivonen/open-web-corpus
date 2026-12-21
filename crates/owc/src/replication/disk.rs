@@ -29,7 +29,7 @@ impl Reservation {
             return Ok(());
         }
         let extra = bytes - self.bytes;
-        let limits = settings.read()?;
+        let limits = settings.write_limits()?;
         self.used
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
                 let space = limits.clone().after_storing(current).space(&settings.dir)?;
@@ -49,7 +49,7 @@ impl Reservation {
     }
 
     pub(super) fn fits_capture(&self, settings: &Settings) -> bool {
-        settings.read().is_ok_and(|limits| {
+        settings.write_limits().is_ok_and(|limits| {
             limits.fits_in_memory(self.bytes) && self.fits(&settings.dir, limits)
         })
     }

@@ -43,7 +43,7 @@ impl Replication {
     }
 
     pub(super) fn admits(&self, bytes: u64) -> bool {
-        self.settings.read().is_ok_and(|limits| {
+        self.settings.write_limits().is_ok_and(|limits| {
             limits.fits_in_memory(bytes)
                 && limits
                     .after_storing(self.used())

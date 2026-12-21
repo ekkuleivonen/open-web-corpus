@@ -154,6 +154,7 @@ impl Replication {
         let (fleet_crawls, size) =
             fleet_crawls::FleetCrawls::open(dir, fleets.own.binding.fleet_id)?;
         let used = size + disk::stored(dir, network.network_id())? + segments.values().sum::<u64>();
+        let storage_baseline = Capacity::measure(dir).storage_recommendation(used);
         Ok(Self {
             fleet_crawls,
             dir: dir.to_owned(),
@@ -175,7 +176,7 @@ impl Replication {
             fleets,
             active_crawls: Default::default(),
             limits_changed: Notify::new(),
-            settings: Settings::new(dir),
+            settings: Settings::new(dir, storage_baseline),
             inspections: Arc::new(Semaphore::new(4)),
             policy: network.protection,
             secret: network.membership_key(),
@@ -213,6 +214,15 @@ impl Replication {
         })
     }
 
+    pub(crate) fn contribution_from(
+        &self,
+        capacity: &Capacity,
+        limits: &Limits,
+        country: Option<String>,
+    ) -> owc_control::Contribution {
+        capacity.contribution(limits, self.settings.storage_baseline(), country)
+    }
+
     pub(crate) fn local_contribution(
         &self,
         limits: &Limits,
@@ -220,9 +230,9 @@ impl Replication {
     ) -> owc_control::Contribution {
         #[cfg(test)]
         if let Some(capacity) = self.capacity.get() {
-            return capacity.contribution(limits, country);
+            return self.contribution_from(capacity, limits, country);
         }
-        Capacity::measure(&self.dir).contribution(limits, country)
+        self.contribution_from(&Capacity::measure(&self.dir), limits, country)
     }
 
     pub fn used(&self) -> u64 {

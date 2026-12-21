@@ -5,7 +5,7 @@ import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { OwcLogo } from "@/components/brand/owc-logo";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { ContributionReview } from "@/features/network/contribution";
+import { ContributionReview, confirmedLimits } from "@/features/network/contribution";
 import { InviteSomeone, Invitations } from "@/features/network/invitations";
 import { useChangeConnection } from "@/features/network/queries";
 import { control, type Limits, type NetworkStatus, type Replaces, type SetupInput, type SetupReview } from "@/lib/control";
@@ -122,7 +122,13 @@ export function Setup({ generation, connect, finish, remote, saved }: Props) {
     setError("");
     change.mutate(async () => {
       if (!input.current) throw Error("Setup cancelled.");
-      const choices = await control.finishSetup(input.current, review.fingerprint, limits, review.replaces != null, generation);
+      const choices = await control.finishSetup(
+        input.current,
+        review.fingerprint,
+        confirmedLimits(limits, review.recommended),
+        review.replaces != null,
+        generation,
+      );
       input.current = null;
       finish({ generation: choices.generation, action: review.action });
       return choices;

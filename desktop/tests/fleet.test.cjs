@@ -197,19 +197,19 @@ test("only a missing fleet protocol offers an update without a successful inspec
   }
 });
 
-test("the editor can reduce a saved cap above the recommendation and includes existing storage", () => {
-  const { Editor, editedLimits } = loader({
+test("the editor can reduce a saved cap above the recommendation and keeps storage persisted", () => {
+  const { Editor, editedLimits, changes } = loader({
     "@/components/ui/dialog": Object.fromEntries(
       ["Content", "Description", "Footer", "Header", "Title"].map((k) => ["Dialog" + k, "div"]),
     ),
   })("@/features/network/contribution");
   const GiB = 2 ** 30;
-  const recommended = { cpu_millicores: 2000, memory_bytes: 2 * GiB, disk_bytes: 20 * GiB };
+  const recommended = { cpu_millicores: 2000, memory_bytes: 2 * GiB, disk_bytes: 45 * GiB };
   const limits = { memory_bytes: 3 * GiB, disk_bytes: 17 };
   const html = renderToStaticMarkup(createElement(Editor, {
     name: "Nordic news", recommended, storedBytes: 50 * GiB, limits, save() {}, cancel() {},
   }));
-  for (const [name, max] of [["cpu_millicores", 2000], ["memory_bytes", 3072], ["disk_bytes", 70 * GiB]]) {
+  for (const [name, max] of [["cpu_millicores", 2000], ["memory_bytes", 3072], ["disk_bytes", 45 * GiB]]) {
     const field = html.match(new RegExp(`<input[^>]*id="${name}"[^>]*>`))[0];
     assert.match(field, /min="1"/);
     assert.match(field, new RegExp(`max="${max}"`));
@@ -218,4 +218,44 @@ test("the editor can reduce a saved cap above the recommendation and includes ex
   draft.set("memory_bytes", "2048");
   draft.set("disk_bytes", "17");
   assert.deepEqual(editedLimits(draft, recommended, limits), { memory_bytes: 2 * GiB, disk_bytes: 17 });
+  const restored = new FormData();
+  restored.set("cpu_millicores", "2000");
+  restored.set("memory_bytes", "2048");
+  restored.set("disk_bytes", "45");
+  assert.deepEqual(editedLimits(restored, recommended, {}), { disk_bytes: 45 * GiB });
+  assert.deepEqual(changes(limits, editedLimits(restored, recommended, {})), {
+    cpu_millicores: "Keep",
+    memory_bytes: "Recommended",
+    disk_bytes: { At: 45 * GiB },
+  });
+});
+
+test("peer details describe contribution without claiming storage is additional space", () => {
+  const { Details } = loader({
+    "@/components/layout/screen": { InspectorSection: ({ children }) => children },
+    "@/components/timestamp": { Timestamp: () => null },
+    "@/components/ui/button": { Button: "button" },
+    "@/components/ui/dialog": Object.fromEntries(
+      ["", "Content", "Description", "Footer", "Header", "Title"].map((k) => ["Dialog" + k, "div"]),
+    ),
+    "@/components/ui/input": { Input: "input" },
+    "@/features/network/contribution": { Editor: () => null, changes: () => ({}) },
+  })("@/features/peer/details");
+  const GiB = 2 ** 30;
+  const html = renderToStaticMarkup(createElement(Details, {
+    network: "Nordic news",
+    info: {
+      capacity: { cpu_millicores: 4000, memory_bytes: 8 * GiB, disk_bytes: 460 * GiB },
+      available: { cpu_millicores: 2000, memory_bytes: 4 * GiB, disk_bytes: 138 * GiB },
+      contribution: { cpu_millicores: 2000, memory_bytes: 2 * GiB, disk_bytes: 69 * GiB },
+      recommended: { cpu_millicores: 2000, memory_bytes: 2 * GiB, disk_bytes: 69 * GiB },
+      limits: { cpu_millicores: null, memory_bytes: null, disk_bytes: 69 * GiB },
+      storedBytes: 10 * GiB,
+      activeCrawls: 0,
+      patterns: [],
+      logs: [],
+    },
+  }));
+  assert.match(html, /Contribution is an estimate, not usage or a reservation\./);
+  assert.doesNotMatch(html, /additional space/);
 });

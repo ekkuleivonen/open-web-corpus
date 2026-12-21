@@ -302,13 +302,13 @@ A ranking does not say whether a peer really has something or is running right n
 
 What a peer does is decided by the algorithm, not by its owner. An owner sets what the peer offers: storage, CPU and memory. The program suggests all three from the computer’s hardware, and most owners never change them. Someone who knows what they want can, for example by offering a big disk and little CPU to help with the archive. Owners do not select jobs. If peers turn out to be overloaded, the ranking is adjusted.
 
-Archive and Index divide the storage offered as section 15 describes. The offer is half the size of the peer’s disk, or less if the owner has set a lower limit. It is a figure that does not fall as the peer fills, so filling up moves no site. Systems that place data by weight, such as Ceph and Swift, take the weight from capacity for the same reason. Whether a peer has room for a capture is still checked against the space it really has.
+Archive and Index divide the storage offered as section 15 describes. Setup saves the agreed storage contribution in `contribution.json` (by default half of the available space on the data filesystem, rounded to whole GiB when at least 1 GiB), and the peer reports and weighs that exact total everywhere. It includes OWC usage already stored and does not fall as the peer fills or as other files use the disk, so filling up moves no site. Systems that place data by weight, such as Ceph and Swift, use a stable storage weight for the same reason. If `contribution.json` omits `disk_bytes`, the peer measures `(available + stored_bytes) / 2` once at startup as a stable in-memory baseline instead of half the filesystem size. Whether a peer has room for a capture is still checked against both the remaining storage contribution and half of the live free space.
 
 In a simulation of 10 peers and 15,000 copies, weighing by the space a peer has left moved 2,423 copies as peers filled. Weighing by capacity moved none. A peer halving its offer moved 717, and a peer joining moved 2,685, which is about its share. Section 15 divides that capacity between the archive and the tables. Dispatchers and fetchers are weighed by CPU and memory offered, not by disk. Beyond the key and the weight, a second way of ranking is added only when a measurement shows a purpose needs it.
 
 ### Still to decide
 
-- What happens to a peer whose disk is mostly taken by other things. Its weight says it has room that it does not have. The fullness step in section 6 is meant for that and is not built.
+- What happens to a peer whose disk is later taken by other things. Its weight says it has room that it does not have. The fullness step in section 6 is meant for that and is not built.
 
 ## 6. A site’s captures are kept together
 

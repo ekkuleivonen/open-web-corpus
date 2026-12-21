@@ -1063,6 +1063,148 @@ async fn invitation_links_distinct_identities_and_exchanges_only_current_contrib
 }
 
 #[tokio::test]
+async fn setup_persists_storage_contribution_and_status_matches_board() {
+    let a = Computer(short_dir());
+    let b = Computer(short_dir());
+    a.run(&["network", "create", "--yes"]).await;
+    let saved_a: serde_json::Value =
+        serde_json::from_slice(&fs::read(peer_dir(a.0.path()).join("contribution.json")).unwrap())
+            .unwrap();
+    let disk_a = saved_a["disk_bytes"].as_u64().unwrap();
+    assert!(disk_a > 0);
+    if disk_a >= 1 << 30 {
+        assert_eq!(disk_a % (1 << 30), 0);
+    }
+    let status_a = a.status().await;
+    let alice = status_a["peerId"].as_str().unwrap();
+    assert_eq!(status_a["contribution"]["disk_bytes"], disk_a);
+    let board_a: serde_json::Value =
+        serde_json::from_str(&a.run(&["board", "--json"]).await).unwrap();
+    let report_a = board_a["board"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["peerId"] == alice)
+        .unwrap();
+    assert_eq!(report_a["storageOffered"], disk_a);
+
+    let ticket = a.run(&["network", "invite"]).await;
+    assert!(b.join(ticket.trim(), &["--yes"]).await.status.success());
+    let saved_b: serde_json::Value =
+        serde_json::from_slice(&fs::read(peer_dir(b.0.path()).join("contribution.json")).unwrap())
+            .unwrap();
+    let disk_b = saved_b["disk_bytes"].as_u64().unwrap();
+    assert!(disk_b > 0);
+    if disk_b >= 1 << 30 {
+        assert_eq!(disk_b % (1 << 30), 0);
+    }
+    let status_b = b.status().await;
+    let bob = status_b["peerId"].as_str().unwrap();
+    assert_eq!(status_b["contribution"]["disk_bytes"], disk_b);
+    let seen_by_a = a.sees(bob, None).await;
+    assert_eq!(seen_by_a["disk_bytes"], disk_b);
+    let board_a: serde_json::Value =
+        serde_json::from_str(&a.run(&["board", "--json"]).await).unwrap();
+    let report_b = board_a["board"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["peerId"] == bob)
+        .unwrap();
+    assert_eq!(report_b["storageOffered"], disk_b);
+}
+
+#[tokio::test]
+async fn reviewed_setup_persists_exact_reviewed_storage_and_rejects_excess_or_missing() {
+    let a = Computer(short_dir());
+    let review = a
+        .command(&["network", "create", "--review", "--name", "Reviewed net"])
+        .await;
+    assert!(review.status.success());
+    let preview: serde_json::Value = serde_json::from_slice(&review.stdout).unwrap();
+    let fingerprint = preview["fingerprint"].as_str().unwrap();
+    let recommended = preview["recommended"]["disk_bytes"].as_u64().unwrap();
+    let too_high = (recommended + (1 << 30)).to_string();
+
+    let missing = a
+        .command(&[
+            "network",
+            "create",
+            "--yes",
+            "--no-start",
+            "--name",
+            "Reviewed net",
+            "--reviewed",
+            fingerprint,
+        ])
+        .await;
+    assert!(!missing.status.success());
+    assert!(!peer_dir(a.0.path()).exists());
+
+    let excessive = a
+        .command(&[
+            "network",
+            "create",
+            "--yes",
+            "--no-start",
+            "--name",
+            "Reviewed net",
+            "--reviewed",
+            fingerprint,
+            "--disk-bytes",
+            &too_high,
+        ])
+        .await;
+    assert!(!excessive.status.success());
+    assert!(
+        String::from_utf8_lossy(&excessive.stderr).contains("review"),
+        "{excessive:?}"
+    );
+    assert!(!peer_dir(a.0.path()).exists());
+
+    let cli_excessive = a
+        .command(&[
+            "network",
+            "create",
+            "--yes",
+            "--no-start",
+            "--name",
+            "Reviewed net",
+            "--disk-bytes",
+            &too_high,
+        ])
+        .await;
+    assert!(!cli_excessive.status.success());
+    assert!(!peer_dir(a.0.path()).exists());
+
+    let reviewed_storage = if recommended >= 2 << 30 {
+        recommended - (1 << 30)
+    } else {
+        (recommended / 2).max(1)
+    };
+    let reviewed_arg = reviewed_storage.to_string();
+    let created = a
+        .command(&[
+            "network",
+            "create",
+            "--yes",
+            "--no-start",
+            "--name",
+            "Reviewed net",
+            "--reviewed",
+            fingerprint,
+            "--disk-bytes",
+            &reviewed_arg,
+        ])
+        .await;
+    assert!(created.status.success(), "{created:?}");
+    let saved: serde_json::Value =
+        serde_json::from_slice(&fs::read(peer_dir(a.0.path()).join("contribution.json")).unwrap())
+            .unwrap();
+    assert_eq!(saved["disk_bytes"], reviewed_storage);
+}
+
+#[tokio::test]
 async fn a_network_without_protection_settings_is_kept_and_not_started() {
     let dir = short_dir();
     let data = dir.path().to_str().unwrap();
@@ -1320,6 +1462,10 @@ async fn an_offline_invitation_can_be_reused_and_connect_later_without_repeating
             .success()
     );
     assert!(!peer_dir(alice.0.path()).exists());
+    let reviewed_disk = preview["recommended"]["disk_bytes"]
+        .as_u64()
+        .unwrap()
+        .to_string();
     let joined = alice
         .join(
             &ticket,
@@ -1327,6 +1473,8 @@ async fn an_offline_invitation_can_be_reused_and_connect_later_without_repeating
                 "--yes",
                 "--reviewed",
                 preview["fingerprint"].as_str().unwrap(),
+                "--disk-bytes",
+                &reviewed_disk,
             ],
         )
         .await;
@@ -1487,5 +1635,42 @@ async fn fleet_invite_stdout_requires_expected_peer_non_tty_and_active_membershi
         String::from_utf8_lossy(&removed_stdout.stderr).contains("Not a current member"),
         "{}",
         String::from_utf8_lossy(&removed_stdout.stderr)
+    );
+}
+
+#[tokio::test]
+async fn replace_with_excessive_storage_keeps_existing_peer_intact() {
+    let computer = Computer(short_dir());
+    computer
+        .run(&[
+            "network",
+            "create",
+            "--yes",
+            "--no-start",
+            "--name",
+            "Existing",
+        ])
+        .await;
+    let before = fs::read(peer_dir(computer.0.path()).join("network.json")).unwrap();
+    let refused = computer
+        .command(&[
+            "network",
+            "create",
+            "--yes",
+            "--no-start",
+            "--replace",
+            "--disk-bytes",
+            &u64::MAX.to_string(),
+        ])
+        .await;
+    assert!(!refused.status.success());
+    assert!(
+        String::from_utf8_lossy(&refused.stderr)
+            .contains("storage limit exceeds the recommended contribution")
+    );
+    assert!(peer_dir(computer.0.path()).exists());
+    assert_eq!(
+        fs::read(peer_dir(computer.0.path()).join("network.json")).unwrap(),
+        before
     );
 }
