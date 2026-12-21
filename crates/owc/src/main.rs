@@ -135,6 +135,26 @@ enum Command {
         #[command(flatten)]
         start: Start,
     },
+    #[command(about = "Ask a question about your network using your local AI harness")]
+    Ai {
+        #[arg(
+            long,
+            help = "ACP agent command to use instead of automatic harness detection"
+        )]
+        agent: Option<String>,
+        #[arg(
+            long,
+            help = "Allow the AI harness to start crawls without prompting for confirmation"
+        )]
+        allow_crawl: bool,
+        #[arg(required = true, num_args = 1.., help = "Question to ask")]
+        prompt: Vec<String>,
+    },
+    #[command(about = "Run a stdio MCP server (sql, crawl, status) for the connected peer")]
+    Mcp {
+        #[arg(long, help = "Disable the crawl tool so only sql and status can run")]
+        read_only: bool,
+    },
     #[command(about = "Start a new network or invite another person")]
     Network {
         #[command(subcommand)]
@@ -580,6 +600,25 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
                 ))
             }
         },
+        Command::Ai {
+            agent,
+            allow_crawl,
+            prompt,
+        } => {
+            owc::ai::run(owc::ai::RunOptions {
+                data_dir: data,
+                data_flag,
+                prompt: prompt.join(" "),
+                agent_override: agent,
+                allow_crawl,
+            })
+            .await?;
+            Ok(None)
+        }
+        Command::Mcp { read_only } => {
+            owc::mcp::serve_stdio(peer_dir, data_flag, read_only).await?;
+            Ok(None)
+        }
         Command::Network { command } => match command {
             NetworkCommand::Create {
                 name,

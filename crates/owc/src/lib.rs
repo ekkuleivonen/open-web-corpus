@@ -1,9 +1,11 @@
+pub mod ai;
 mod contribution;
 pub use contribution::Limits;
 pub mod daemon;
 mod discovery;
 mod doctor;
 pub mod format;
+pub mod mcp;
 pub mod network;
 mod replication;
 

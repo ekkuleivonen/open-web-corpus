@@ -25,6 +25,8 @@ Use `owc --help` and `owc <command> --help` to check your installed version. See
 | Check on it | `owc status`, or [`owc logs`](#read-the-logs) for recent events |
 | Ask for a crawl | `owc crawl 'example.com/*' --limit 10`. Choose a starting page with `--from` or supply patterns with `--file`. |
 | Ask a question | `owc sql 'SELECT count(*) FROM captures'` or `owc sql --file question.sql` |
+| Ask in plain English with your AI harness | [`owc ai 'how many Wikipedia pages do we have?'`](#ask-with-an-ai-harness) |
+| Expose your peer as a stdio MCP server | [`owc mcp`](#ask-with-an-ai-harness) (add `--read-only` to disable `crawl`) |
 | Stop without deleting data | `owc peer stop` |
 | Check that the collection is healthy | `owc doctor` on the running peer, or `owc doctor --json` |
 
@@ -112,6 +114,23 @@ Read the line below the rows. **1 of 1 peers answered. Coverage: 97 of 100 archi
 Try `owc sql "SELECT count(*) FROM captures"` for all sites. The peer checks which peers with a positive Index weight on its [board](#read-the-board) are available. Everyone available gets the same list of peers and Index weights. Each counts only the segments it holds for which it ranks first on that list. **3 of 4 peers answered** means the fourth peer’s rows are unknown, not zero. Even **4 of 4** can miss a segment if the peer that ranks first hasn’t received it yet. A peer alone counts all its own sites.
 
 The peer you ask reads its own captures only when the ranking names it. If the board names no holder, a question about the collection fails, even if the peer has a local copy. `SHOW TABLES` and `DESCRIBE captures` still work locally.
+
+## Ask with an AI harness
+
+If you have Claude Code installed and signed in, ask your connected peer a question directly:
+
+```sh
+owc ai "how many Wikipedia pages do we have?"
+```
+
+On the first run, `owc ai` downloads and checksum-verifies the official Claude Code ACP bridge into your data folder (`agents/claude-agent-acp/`). It connects your harness to OWC’s local MCP server with the [SQL reference](schema.md), prints the queries and coverage to standard error and writes the answer to standard output. Your prompt and harness stay on your computer; only the resulting SQL reaches ranked indexers.
+
+- `sql` and `status` are read-only and run automatically.
+- `crawl` asks for confirmation in an interactive terminal, or requires `--allow-crawl` (it is disabled in non-interactive shells unless `--allow-crawl` is passed).
+- Built-in shell and file tools are blocked so the harness stays within OWC’s tools.
+- Pass `--agent <command>` (or set `OWC_AI_AGENT`) to use another ACP-compatible harness.
+
+To attach OWC directly to an existing MCP client (such as Claude Code, Codex, Zed or Claude Desktop), configure it to run `owc mcp` (or `owc --data /path/to/folder mcp --read-only`). It serves three tools over standard input and output: `sql`, `crawl` and `status`.
 
 ## Read headings while a crawl runs
 
