@@ -23,6 +23,8 @@ all = { level = "warn", priority = -1 }
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+arboard = { version = "3.6", default-features = false }
+blake3 = "1"
 serde_json = "1"
 semver = "1"
 owc-control = { path = "../../crates/control" }
@@ -32,6 +34,7 @@ tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 tokio = { version = "1.54.1", features = ["rt", "time", "fs", "sync", "process", "macros", "net", "io-util"] }
 tempfile = "3"
+zeroize = "1"
 
 [dev-dependencies]
 tokio = { version = "1.54.1", features = ["test-util"] }
@@ -39,6 +42,9 @@ tokio = { version = "1.54.1", features = ["test-util"] }
 [profile.release]
 codegen-units = 1
 lto = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+arboard = { version = "3.6", default-features = false, features = ["wayland-data-control"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 tauri = { version = "2", features = ["tray-icon"] }
