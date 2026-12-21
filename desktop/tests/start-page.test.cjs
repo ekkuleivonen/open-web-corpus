@@ -134,24 +134,25 @@ test("menu switches use the shared selection, reject old menu events and disconn
   assert.deepEqual(selections, [remote, null]);
 });
 
-test("restoring the measured contribution clears custom limits without capping rounded recommendations", () => {
+test("restoring the measured contribution clears CPU and memory limits while keeping storage persisted", () => {
   const { ContributionReview, editedLimits } = loader({})("@/features/network/contribution");
   const MiB = 2 ** 20;
-  const recommended = { cpu_millicores: 375, memory_bytes: 750 * MiB + 600, disk_bytes: 40 * 2 ** 30 + 33 };
+  const GiB = 2 ** 30;
+  const recommended = { cpu_millicores: 375, memory_bytes: 750 * MiB + 600, disk_bytes: 40 * GiB };
   const draft = new FormData();
   draft.set("cpu_millicores", "25");
   draft.set("memory_bytes", "512");
   draft.set("disk_bytes", "40");
   const limits = editedLimits(draft, recommended);
-  assert.deepEqual(limits, { cpu_millicores: 25, memory_bytes: 512 * MiB });
+  assert.deepEqual(limits, { cpu_millicores: 25, memory_bytes: 512 * MiB, disk_bytes: 40 * GiB });
   const render = (limits) => renderToStaticMarkup(React.createElement(ContributionReview, { name: "Nordic news", recommended, limits }));
   assert.match(render(limits), /Your contribution to Nordic news.*25 millicores.*512 MiB/);
   draft.set("cpu_millicores", "375");
   draft.set("memory_bytes", "750");
   const restored = editedLimits(draft, recommended);
-  assert.deepEqual(restored, {});
+  assert.deepEqual(restored, { disk_bytes: 40 * GiB });
   assert.match(render(restored), /Your recommended contribution to Nordic news.*375 millicores.*750 MiB/);
-  assert.deepEqual(limits, { cpu_millicores: 25, memory_bytes: 512 * MiB });
+  assert.deepEqual(limits, { cpu_millicores: 25, memory_bytes: 512 * MiB, disk_bytes: 40 * GiB });
 });
 
 test("finish distinguishes a new fleet from a private invitation and connectivity from setup", () => {

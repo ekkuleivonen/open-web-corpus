@@ -28,7 +28,7 @@ type Props = { name: string; recommended: Contribution; limits: Limits; save: (l
 
 export function ContributionReview({ name, recommended, limits, save }: Props) {
   const [editing, edit] = useState(false);
-  const custom = Object.keys(limits).length > 0;
+  const custom = fields.some(({ key }) => limits[key] != null && limits[key] !== recommended[key]);
   return (
     <div className="space-y-3">
       <p>Help fetch and index public pages, answer queries, and store and share archives.</p>
@@ -108,7 +108,10 @@ export function editedLimits(form: FormData, recommended: Contribution, saved: L
       continue;
     }
     if (amount === null || amount === "") continue;
-    if (max != null && (previous == null || previous <= max) && Number(amount) === Math.floor(max / scale)) continue;
+    if (max != null && (previous == null || previous <= max) && Number(amount) === Math.floor(max / scale)) {
+      if (key === "disk_bytes") next[key] = max;
+      continue;
+    }
     next[key] = Number(amount) * scale;
   }
   return next;
@@ -126,17 +129,13 @@ export function changes(saved: Limits, next: Limits): Edit {
 
 export function Editor({
   name,
-  recommended: contribution,
+  recommended,
   storedBytes = 0,
   limits,
   save,
   cancel,
 }: Omit<Props, "save"> & { storedBytes?: number; save?: Props["save"]; cancel: () => void }) {
   const [reset, restore] = useState(0);
-  const recommended = {
-    ...contribution,
-    disk_bytes: contribution.disk_bytes == null ? null : contribution.disk_bytes + storedBytes,
-  };
   return (
     <DialogContent>
       <DialogHeader>

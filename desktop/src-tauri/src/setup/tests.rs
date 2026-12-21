@@ -136,6 +136,11 @@ async fn interrupted_setup_does_not_publish_or_replace_a_peer() {
     let limits: serde_json::Value =
         serde_json::from_slice(&fs::read(data.join("peer/contribution.json")).unwrap()).unwrap();
     assert_eq!(limits["cpu_millicores"], 13);
+    let disk_bytes = limits["disk_bytes"].as_u64().unwrap();
+    assert!(disk_bytes > 0);
+    if disk_bytes >= 1 << 30 {
+        assert_eq!(disk_bytes % (1 << 30), 0);
+    }
     assert_ne!(peer, saved.peer_id);
     let key = data.join("peer/peer.key");
     let original = fs::read(&key).unwrap();

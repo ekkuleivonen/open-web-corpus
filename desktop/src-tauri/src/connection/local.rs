@@ -495,6 +495,17 @@ mod tests {
         assert_eq!(view.connected_peer, peer.peer_id);
         assert_eq!(view.reports.len(), 1);
         assert_eq!(view.reports[0].contribution.cpu_millicores, Some(19));
+        let saved: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(computer.0.path().join("peer/contribution.json")).unwrap(),
+        )
+        .unwrap();
+        let disk_bytes = saved["disk_bytes"].as_u64().unwrap();
+        assert!(disk_bytes > 0);
+        if disk_bytes >= 1 << 30 {
+            assert_eq!(disk_bytes % (1 << 30), 0);
+        }
+        assert_eq!(peer.contribution.disk_bytes, Some(disk_bytes));
+        assert_eq!(view.reports[0].contribution.disk_bytes, Some(disk_bytes));
     }
 
     #[tokio::test]
