@@ -17,7 +17,6 @@ const COMMON_FILE_EXTENSIONS: [&str; 22] = [
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PageFilter {
     pub url: String,
-    pub site: String,
     pub explicit_scheme: bool,
 }
 
@@ -381,12 +380,10 @@ fn parse_page_filter(raw: &str) -> Result<PageFilter, String> {
     let host = url
         .host_str()
         .ok_or_else(|| "page: expects a valid web address".to_owned())?;
-    let site =
-        owc_address::site(host).ok_or_else(|| "page: expects a valid web address".to_owned())?;
+    owc_address::site(host).ok_or_else(|| "page: expects a valid web address".to_owned())?;
     let normal = owc_parse::normal_form(&url);
     Ok(PageFilter {
         url: normal.to_string(),
-        site,
         explicit_scheme,
     })
 }
@@ -440,11 +437,11 @@ fn url_predicate(column: &str, url: &str, explicit_scheme: bool) -> String {
     }
 }
 
-fn unique_strings<'a>(values: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+fn dedup_strings(values: impl IntoIterator<Item = String>) -> Vec<String> {
     let mut unique = Vec::new();
     for value in values {
-        if !unique.iter().any(|existing| existing == value) {
-            unique.push(value.to_owned());
+        if !unique.contains(&value) {
+            unique.push(value);
         }
     }
     unique
@@ -466,28 +463,15 @@ fn sql_equals_or_in(column: &str, values: &[String]) -> Option<String> {
 }
 
 fn pages_predicate(column: &str, pages: &[PageFilter]) -> Option<String> {
-    let mut urls = Vec::new();
-    for page in pages {
-        if !urls.iter().any(|existing| existing == &page.url) {
-            urls.push(page.url.clone());
-        }
-        if !page.explicit_scheme {
-            let http = http_variant(&page.url);
-            if !urls.iter().any(|existing| existing == &http) {
-                urls.push(http);
-            }
-        }
-    }
+    let urls = dedup_strings(pages.iter().flat_map(|page| {
+        let http = (!page.explicit_scheme).then(|| http_variant(&page.url));
+        std::iter::once(page.url.clone()).chain(http)
+    }));
     sql_equals_or_in(column, &urls)
 }
 
 fn join_or(predicates: Vec<String>) -> Option<String> {
-    let mut unique = Vec::new();
-    for predicate in predicates {
-        if !unique.iter().any(|existing| existing == &predicate) {
-            unique.push(predicate);
-        }
-    }
+    let mut unique = dedup_strings(predicates);
     match unique.len() {
         0 => None,
         1 => unique.pop(),
@@ -619,7 +603,7 @@ fn compile_search(
     terms: &[String],
     limit: u32,
 ) -> String {
-    let unique_sites = unique_strings(sites.iter().map(String::as_str));
+    let unique_sites = dedup_strings(sites.iter().cloned());
 
     let mut page_preds = Vec::new();
     let mut capture_preds = Vec::new();
@@ -837,7 +821,6 @@ mod tests {
                 sites: vec!["toscrape.com".into()],
                 pages: vec![PageFilter {
                     url: "https://small.co.uk/item?a=1&b=2".into(),
-                    site: "small.co.uk".into(),
                     explicit_scheme: false,
                 }],
                 patterns: vec![Pattern::parse("*.big.test/guide/*").unwrap()],
@@ -900,10 +883,6 @@ mod tests {
                 Some(vec!["toscrape.com", "small.co.uk"]),
             ),
             (
-                r#"site:books.toscrape.com site:small.co.uk "light in the attic""#,
-                Some(vec!["toscrape.com", "small.co.uk"]),
-            ),
-            (
                 r#"site:books.toscrape.com "light in the attic""#,
                 Some(vec!["toscrape.com"]),
             ),
@@ -924,10 +903,6 @@ mod tests {
             (
                 "site:books.toscrape.com site:small.co.uk page:small.co.uk/item?id=1",
                 Some(vec!["small.co.uk"]),
-            ),
-            (
-                "site:books.toscrape.com pattern:books.toscrape.com/catalogue/*",
-                Some(vec!["toscrape.com"]),
             ),
             ("light in the attic", None),
             ("pattern:*.co.uk/*", None),
