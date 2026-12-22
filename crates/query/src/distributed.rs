@@ -42,11 +42,19 @@ pub struct Question {
 }
 
 pub async fn question(sql: &str, limits: QueryLimits) -> Result<Question, String> {
-    let context = context_over(session(limits)?, empty_tables()).await?;
+    question_with_views(sql, limits, &[]).await
+}
+
+pub async fn question_with_views(
+    sql: &str,
+    limits: QueryLimits,
+    views: &[crate::views::FleetView],
+) -> Result<Question, String> {
+    let (context, resolved_views) = context_over(session(limits)?, empty_tables(), views).await?;
     let frame = context
         .sql_with_options(sql, only_questions())
         .await
-        .map_err(|e| limits.said(&e))?;
+        .map_err(|e| crate::views::broken_view_error(sql, &resolved_views, limits.said(&e)))?;
     let reads_collection = scans_collection(frame.logical_plan());
     let plan = context
         .state()
@@ -600,7 +608,7 @@ pub async fn holder(
     guard: &Arc<ReaderGuard>,
     message_bytes: usize,
 ) -> Result<Holder, String> {
-    let (context, pending) = over_segments(segments, limits, guard, None).await?;
+    let (context, _, pending) = over_segments(segments, limits, guard, None, &[]).await?;
     make_holder(
         fragments,
         context,
@@ -665,8 +673,8 @@ impl Distributed {
         limits: QueryLimits,
         guard: &Arc<ReaderGuard>,
     ) -> Result<Holder, String> {
-        let (context, pending) =
-            over_segments(segments, limits, guard, Some(&self.context)).await?;
+        let (context, _, pending) =
+            over_segments(segments, limits, guard, Some(&self.context), &[]).await?;
         make_holder(&self.fragments, context, pending, limits, None).await
     }
 

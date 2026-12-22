@@ -119,17 +119,19 @@ impl super::Question {
 
 fn targets(plan: &LogicalPlan, views: &[LogicalPlan]) -> Option<SiteTargets> {
     if let LogicalPlan::Filter(f) = plan
-        && (fragment::same_site(&f.input)
-            || matches!(&*f.input, LogicalPlan::SubqueryAlias(a) if views.contains(&a.input)))
+        && fragment::same_site_with_views(&f.input, views)
         && let Some(found) = condition(&f.predicate)
     {
-        return Some(found);
+        return Some(match targets(&f.input, views) {
+            Some(inner) => intersect_targets(found, inner),
+            None => found,
+        });
     }
     let inputs = plan.inputs();
     if inputs.is_empty() {
         return None;
     }
-    if matches!(plan, LogicalPlan::Join(_)) && fragment::same_site(plan) {
+    if matches!(plan, LogicalPlan::Join(_)) && fragment::same_site_with_views(plan, views) {
         return inputs
             .into_iter()
             .filter_map(|input| targets(input, views))

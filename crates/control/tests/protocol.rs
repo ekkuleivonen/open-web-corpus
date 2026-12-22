@@ -22,7 +22,7 @@ fn short_dir() -> tempfile::TempDir {
 
 #[tokio::test]
 async fn wire_fixtures_decode_as_specified() {
-    let status_request_cbor: &[u8] = &[0xa2, 0x00, 0x18, 0x1b, 0x01, 0x01];
+    let status_request_cbor: &[u8] = &[0xa2, 0x00, 0x18, 0x1c, 0x01, 0x01];
     let mut framed = (status_request_cbor.len() as u32).to_be_bytes().to_vec();
     framed.extend_from_slice(status_request_cbor);
     let mut reader = Cursor::new(framed);
@@ -489,4 +489,120 @@ async fn browser_sandbox_request_and_reply_round_trip_over_the_wire() {
         handle.await.unwrap();
         assert_eq!(received, expected);
     }
+}
+
+#[tokio::test]
+async fn view_requests_and_responses_round_trip_over_cbor_and_the_wire() {
+    use std::collections::BTreeMap;
+
+    use owc_control::{DeleteViewRequest, SaveViewRequest, ViewColumn, ViewInfo};
+
+    let info = ViewInfo {
+        name: "recent_pages".into(),
+        sql: "SELECT url, observed_at FROM captures".into(),
+        description: "Most recently observed pages".into(),
+        updated_at: 1_800_000_000,
+        author: "peer-1".into(),
+        columns: vec![
+            ViewColumn {
+                name: "url".into(),
+                data_type: "Utf8".into(),
+                description: Some("Captured page address".into()),
+            },
+            ViewColumn {
+                name: "observed_at".into(),
+                data_type: "Timestamp".into(),
+                description: None,
+            },
+        ],
+        uses: vec!["captures".into()],
+        used_by: vec!["top_hosts".into()],
+        error: None,
+    };
+    let save_req = SaveViewRequest {
+        name: info.name.clone(),
+        sql: info.sql.clone(),
+        description: info.description.clone(),
+        column_descriptions: BTreeMap::from([("url".into(), "Captured page address".into())]),
+        dry_run: true,
+    };
+    let delete_req = DeleteViewRequest {
+        name: info.name.clone(),
+        cascade: true,
+    };
+
+    for request in [
+        Request::list_views(),
+        Request::save_view(save_req.clone()),
+        Request::delete_view(delete_req.clone()),
+    ] {
+        let encoded = minicbor::to_vec(&request).unwrap();
+        let decoded: Request = minicbor::decode(&encoded).unwrap();
+        assert_eq!(decoded, request);
+    }
+
+    for response in [
+        Response::views(vec![info.clone()]),
+        Response::view(info.clone()),
+        Response::views_deleted(vec!["top_hosts".into(), "recent_pages".into()]),
+    ] {
+        let encoded = minicbor::to_vec(&response).unwrap();
+        let decoded: Response = minicbor::decode(&encoded).unwrap();
+        assert_eq!(decoded, response);
+    }
+
+    let encoded_json = serde_json::to_string(&info).unwrap();
+    assert!(encoded_json.contains("\"updated_at\":1800000000"));
+    assert!(encoded_json.contains("\"data_type\":\"Utf8\""));
+    assert!(encoded_json.contains("\"used_by\":[\"top_hosts\"]"));
+    let decoded_json: ViewInfo = serde_json::from_str(&encoded_json).unwrap();
+    assert_eq!(decoded_json, info);
+
+    let (client, mut server) = UnixStream::pair().unwrap();
+    let expected = vec![info.clone()];
+    let handle = tokio::spawn(async move {
+        let req: Request = read_frame(&mut server).await.unwrap().unwrap();
+        assert_eq!(req, Request::list_views());
+        write_frame(&mut server, &Response::views(expected))
+            .await
+            .unwrap();
+    });
+    let received = Client::from_stream(client).list_views().await.unwrap();
+    handle.await.unwrap();
+    assert_eq!(received, vec![info.clone()]);
+
+    let (client, mut server) = UnixStream::pair().unwrap();
+    let expected_req = save_req.clone();
+    let expected_view = info.clone();
+    let handle = tokio::spawn(async move {
+        let req: Request = read_frame(&mut server).await.unwrap().unwrap();
+        assert_eq!(req, Request::save_view(expected_req));
+        write_frame(&mut server, &Response::view(expected_view))
+            .await
+            .unwrap();
+    });
+    let received = Client::from_stream(client)
+        .save_view(save_req)
+        .await
+        .unwrap();
+    handle.await.unwrap();
+    assert_eq!(received, info);
+
+    let (client, mut server) = UnixStream::pair().unwrap();
+    let expected_req = delete_req.clone();
+    let deleted = vec!["top_hosts".into(), "recent_pages".into()];
+    let expected_deleted = deleted.clone();
+    let handle = tokio::spawn(async move {
+        let req: Request = read_frame(&mut server).await.unwrap().unwrap();
+        assert_eq!(req, Request::delete_view(expected_req));
+        write_frame(&mut server, &Response::views_deleted(expected_deleted))
+            .await
+            .unwrap();
+    });
+    let received = Client::from_stream(client)
+        .delete_view(delete_req)
+        .await
+        .unwrap();
+    handle.await.unwrap();
+    assert_eq!(received, deleted);
 }

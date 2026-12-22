@@ -326,6 +326,44 @@ pub(super) fn aligned(plan: &LogicalPlan) -> bool {
 }
 
 pub(super) fn same_site(plan: &LogicalPlan) -> bool {
+    same_site_with_views(plan, &[])
+}
+
+fn joins_on_capture_id(j: &datafusion::logical_expr::Join) -> bool {
+    if j.on.iter().any(|(a, b)| {
+        matches!(
+            (a, b),
+            (Expr::Column(a), Expr::Column(b)) if a.name == "capture_id" && b.name == "capture_id"
+        )
+    }) {
+        return true;
+    }
+    let Some(filter) = &j.filter else {
+        return false;
+    };
+    let left = j.left.schema();
+    let right = j.right.schema();
+    datafusion::logical_expr::utils::split_conjunction(filter)
+        .into_iter()
+        .any(|term| {
+            matches!(
+                term,
+                Expr::BinaryExpr(b)
+                    if b.op == Operator::Eq
+                        && matches!(
+                            (&*b.left, &*b.right),
+                            (Expr::Column(a), Expr::Column(b))
+                                if a.name == "capture_id"
+                                    && b.name == "capture_id"
+                                    && a != b
+                                    && ((left.has_column(a) && right.has_column(b))
+                                        || (left.has_column(b) && right.has_column(a)))
+                        )
+            )
+        })
+}
+
+pub(super) fn same_site_with_views(plan: &LogicalPlan, views: &[LogicalPlan]) -> bool {
     match plan {
         LogicalPlan::TableScan(s) if s.skip.unwrap_or_default() == 0 && s.filters.is_empty() => {
             let name = s.table_name.table();
@@ -337,19 +375,31 @@ pub(super) fn same_site(plan: &LogicalPlan) -> bool {
                 JoinType::Inner | JoinType::LeftSemi | JoinType::RightSemi
             ) =>
         {
-            let [(Expr::Column(a), Expr::Column(b))] = j.on.as_slice() else {
-                return false;
-            };
-            a.name == "capture_id"
-                && b.name == "capture_id"
-                && same_site(&j.left)
-                && same_site(&j.right)
+            joins_on_capture_id(j)
+                && same_site_with_views(&j.left, views)
+                && same_site_with_views(&j.right, views)
         }
-        LogicalPlan::Filter(f) => same_site(&f.input),
-        LogicalPlan::SubqueryAlias(a) => same_site(&a.input),
+        LogicalPlan::Filter(f) => same_site_with_views(&f.input, views),
+        LogicalPlan::SubqueryAlias(a) => {
+            views.contains(&a.input) || same_site_with_views(&a.input, views)
+        }
+        LogicalPlan::Distinct(Distinct::All(input)) => same_site_with_views(input, views),
         LogicalPlan::Projection(p) => {
-            same_site(&p.input)
+            same_site_with_views(&p.input, views)
                 && p.expr.iter().all(|e| {
+                    preserves_column(e, "site")
+                        && preserves_column(e, "host")
+                        && preserves_column(e, "url")
+                        && preserves_column(e, "capture_id")
+                })
+        }
+        LogicalPlan::Aggregate(agg) => {
+            same_site_with_views(&agg.input, views)
+                && !agg
+                    .group_expr
+                    .iter()
+                    .any(|e| matches!(e, Expr::GroupingSet(_)))
+                && agg.group_expr.iter().chain(&agg.aggr_expr).all(|e| {
                     preserves_column(e, "site")
                         && preserves_column(e, "host")
                         && preserves_column(e, "url")
@@ -446,7 +496,7 @@ mod tests {
 
     #[tokio::test]
     async fn volatile_functions_are_refused_in_remote_fragments() {
-        let ctx = crate::context_over(SessionContext::new(), empty_tables())
+        let (ctx, _) = crate::context_over(SessionContext::new(), empty_tables(), &[])
             .await
             .unwrap();
         let plan = ctx
@@ -461,7 +511,7 @@ mod tests {
 
     #[tokio::test]
     async fn unaligned_joins_oversized_in_lists_and_deep_plans_are_refused() {
-        let ctx = crate::context_over(SessionContext::new(), empty_tables())
+        let (ctx, _) = crate::context_over(SessionContext::new(), empty_tables(), &[])
             .await
             .unwrap();
         let unaligned = ctx
