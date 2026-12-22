@@ -3,6 +3,7 @@ import { useEffect } from "react";
 import { TabsProvider, useOptionalTabs, useTabs } from "@/app/tabs";
 import { type BrowseTab, isBlankBrowseTab, tabElementId } from "@/app/tabs-state";
 import { OwcLogo } from "@/components/brand/owc-logo";
+import { LoadingProgress } from "@/components/loading-progress";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
 import type { Scope } from "@/lib/control";
@@ -68,6 +69,7 @@ function BrowseTabContent({ tab, active }: { tab: BrowseTab; active: boolean }) 
     setBrowseDraft,
     submitBrowse,
     openBrowseUrl,
+    fetchBrowseUrl,
     selectBrowsePageTab,
     reloadBrowse,
     cancelBrowse,
@@ -89,7 +91,9 @@ function BrowseTabContent({ tab, active }: { tab: BrowseTab; active: boolean }) 
       <div
         aria-busy={tab.loading}
         className={`flex min-h-0 flex-1 flex-col overflow-hidden transition-opacity ${
-          tab.loading && tab.view.kind !== "landing" ? "pointer-events-none opacity-60" : ""
+          tab.loading && tab.view.kind !== "landing" && tab.view.kind !== "fetching"
+            ? "pointer-events-none opacity-60"
+            : ""
         }`}
       >
         {tab.view.kind === "landing" ? (
@@ -244,9 +248,24 @@ function BrowseTabContent({ tab, active }: { tab: BrowseTab; active: boolean }) 
               <Loader2 className="size-4 animate-spin" aria-hidden="true" />
             </div>
           )
+        ) : tab.view.kind === "fetching" ? (
+          <LoadingProgress
+            startedAt={tab.view.startedAt}
+            label={tab.view.phase === "requesting" ? "Requesting fetch…" : "Fetching page…"}
+            detail={tab.view.url}
+            onCancel={() => cancelBrowse(tab.id)}
+            handleEscape={false}
+          />
         ) : tab.view.kind === "error" ? (
           <div role="alert" className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
-            <p className="text-sm font-medium text-destructive-foreground">Could not complete lookup</p>
+            <p className="text-sm font-medium text-destructive-foreground">
+              {tab.view.title ?? "Could not complete lookup"}
+            </p>
+            {tab.view.url && (
+              <p className="max-w-lg font-mono text-xs text-muted-foreground wrap-anywhere select-text">
+                {tab.view.url}
+              </p>
+            )}
             <p className="max-w-lg font-mono text-xs text-muted-foreground wrap-anywhere select-text">
               {tab.view.message}
             </p>
@@ -261,13 +280,20 @@ function BrowseTabContent({ tab, active }: { tab: BrowseTab; active: boolean }) 
             onOpenUrl={(url) => openBrowseUrl(tab.id, url)}
           />
         ) : tab.view.kind === "uncaptured" ? (
-          <UncapturedView
-            scope={scope}
-            url={tab.view.url}
-            reply={tab.view.reply}
-            networkDetail={tab.view.networkDetail}
-            onRefresh={() => reloadBrowse(tab.id)}
-          />
+          (() => {
+            const uncaptured = tab.view;
+            return (
+              <UncapturedView
+                scope={scope}
+                url={uncaptured.url}
+                reply={uncaptured.reply}
+                networkDetail={uncaptured.networkDetail}
+                fetchRequested={uncaptured.fetchRequested}
+                onFetch={() => fetchBrowseUrl(tab.id, uncaptured.url)}
+                onRefresh={() => reloadBrowse(tab.id)}
+              />
+            );
+          })()
         ) : (
           <PageView
             scope={scope}

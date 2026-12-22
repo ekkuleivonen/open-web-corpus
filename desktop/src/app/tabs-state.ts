@@ -44,9 +44,24 @@ export type BrowseHistory = HistoryState;
 
 export type BrowseView =
   | { kind: "landing" }
-  | { kind: "error"; input: string; message: string }
+  | { kind: "fetching"; input: string; url: string; phase: "requesting" | "waiting"; startedAt: number }
+  | {
+      kind: "error";
+      input: string;
+      message: string;
+      title?: string;
+      url?: string;
+      autoFetch?: boolean;
+    }
   | { kind: "results"; input: string; reply: OmniboxReply }
-  | { kind: "uncaptured"; input: string; url: string; reply: OmniboxReply | null; networkDetail: string | null }
+  | {
+      kind: "uncaptured";
+      input: string;
+      url: string;
+      reply: OmniboxReply | null;
+      networkDetail: string | null;
+      fetchRequested?: boolean;
+    }
   | { kind: "page"; input: string; reply: OmniboxReply; hit: OmniboxHit };
 
 export type SqlTabRun =
@@ -59,6 +74,7 @@ export type BrowseRollback = {
   history: BrowseHistory;
   tab: PageTab;
   draft: string;
+  view: BrowseView;
 };
 
 export type BrowseTab = {
@@ -124,6 +140,14 @@ export type WorkspaceTabsAction =
   | { type: "browse-set-draft"; id: string; draft: string }
   | { type: "browse-start-submit"; id: string; input: string }
   | { type: "browse-start-loading"; id: string }
+  | {
+      type: "browse-start-fetch";
+      id: string;
+      input: string;
+      url: string;
+      phase: "requesting" | "waiting";
+      startedAt: number;
+    }
   | { type: "browse-resolve"; id: string; view: BrowseView; draft?: string }
   | { type: "browse-cancel"; id: string }
   | { type: "browse-select-page-tab"; id: string; tab: PageTab }
@@ -197,7 +221,7 @@ export function createBrowseTab(id: string, initialInput?: string): BrowseTab {
       loading: true,
       error: null,
       view: { kind: "landing" },
-      pending: { history: EMPTY_HISTORY, tab: "content", draft: trimmed },
+      pending: { history: EMPTY_HISTORY, tab: "content", draft: trimmed, view: { kind: "landing" } },
     };
   }
   return {
@@ -272,7 +296,7 @@ export function committedBrowseInput(tab: WorkspaceTab): string | null {
   const entry = currentEntry(tab.history);
   if (!entry) return null;
   if (tab.view.kind === "page") return tab.view.hit.url;
-  if (tab.view.kind === "uncaptured") return tab.view.url;
+  if (tab.view.kind === "uncaptured" || tab.view.kind === "fetching") return tab.view.url;
   return entry.input;
 }
 
@@ -282,6 +306,7 @@ function rollbackOf(tab: BrowseTab, draftWithoutPage: string): BrowseRollback {
       history: tab.history,
       tab: tab.tab,
       draft: committedBrowseInput(tab) ?? draftWithoutPage,
+      view: tab.view,
     }
   );
 }
@@ -307,6 +332,9 @@ export function tabTitle(tab: WorkspaceTab): string {
   }
   if (tab.view.kind === "page") {
     return displayTitle(tab.view.hit.title, tab.view.hit.url);
+  }
+  if (tab.view.kind === "fetching") {
+    return displayTitle(null, tab.view.url);
   }
   if (tab.view.kind === "results" || tab.view.kind === "uncaptured") {
     return tab.view.input;
@@ -476,6 +504,29 @@ export function tabsReducer(state: WorkspaceTabsState, action: WorkspaceTabsActi
         return { ...tab, loading: true, error: null, pending: rollback };
       });
     }
+    case "browse-start-fetch": {
+      return updateTab(state, action.id, (tab) => {
+        if (tab.kind !== "browse") return tab;
+        const rollback = rollbackOf(tab, action.url);
+        const keepEditedDraft = tab.draft !== action.input && tab.draft !== action.url;
+        const startedAt =
+          tab.view.kind === "fetching" && tab.view.url === action.url ? tab.view.startedAt : action.startedAt;
+        return {
+          ...tab,
+          loading: true,
+          error: null,
+          draft: keepEditedDraft ? tab.draft : action.url,
+          view: {
+            kind: "fetching",
+            input: action.input,
+            url: action.url,
+            phase: action.phase,
+            startedAt,
+          },
+          pending: rollback,
+        };
+      });
+    }
     case "browse-resolve": {
       return updateTab(state, action.id, (tab) => {
         if (tab.kind !== "browse") return tab;
@@ -498,6 +549,7 @@ export function tabsReducer(state: WorkspaceTabsState, action: WorkspaceTabsActi
           history: rollback ? rollback.history : tab.history,
           tab: rollback ? rollback.tab : tab.tab,
           draft: rollback ? rollback.draft : tab.draft,
+          view: rollback ? rollback.view : tab.view,
           loading: false,
           error: null,
           pending: undefined,

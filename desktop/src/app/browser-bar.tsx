@@ -92,7 +92,7 @@ export function BrowserBar() {
       submitBrowse(activeBrowse.id, trimmed);
     } else {
       setQuickDraft("");
-      openBrowseTab(trimmed);
+      openBrowseTab(trimmed, { autoFetch: true });
     }
   }
 
