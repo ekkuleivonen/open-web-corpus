@@ -702,6 +702,9 @@ pub struct SaveViewRequest {
     pub column_descriptions: std::collections::BTreeMap<String, String>,
     #[n(4)]
     pub dry_run: bool,
+    #[n(5)]
+    #[serde(default)]
+    pub create_only: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, serde::Serialize, serde::Deserialize)]

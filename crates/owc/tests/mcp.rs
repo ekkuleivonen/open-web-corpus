@@ -74,17 +74,25 @@ fn args_map(value: Value) -> Map<String, Value> {
     value.as_object().cloned().unwrap()
 }
 
+async fn connect_mcp_flags(
+    data: &Path,
+    flags: &[&str],
+) -> rmcp::service::RunningService<rmcp::RoleClient, ()> {
+    let mut cmd = Command::new(owc_bin());
+    cmd.arg("--data").arg(data).arg("mcp").args(flags);
+    let transport = TokioChildProcess::new(cmd).unwrap();
+    ().serve(transport).await.unwrap()
+}
+
 async fn connect_mcp(
     data: &Path,
     read_only: bool,
 ) -> rmcp::service::RunningService<rmcp::RoleClient, ()> {
-    let mut cmd = Command::new(owc_bin());
-    cmd.arg("--data").arg(data).arg("mcp");
     if read_only {
-        cmd.arg("--read-only");
+        connect_mcp_flags(data, &["--read-only"]).await
+    } else {
+        connect_mcp_flags(data, &[]).await
     }
-    let transport = TokioChildProcess::new(cmd).unwrap();
-    ().serve(transport).await.unwrap()
 }
 
 async fn connect_mcp_socket(
@@ -786,6 +794,103 @@ async fn mcp_read_only_hides_and_blocks_crawl() {
 }
 
 #[tokio::test]
+async fn mcp_isolates_crawl_and_view_flags_across_all_four_combinations() {
+    let dir = temp_data_dir();
+    let cases: &[(&[&str], bool, bool)] = &[
+        (&["--read-only"], false, false),
+        (&["--no-views"], true, false),
+        (&["--no-crawl"], false, true),
+        (&[], true, true),
+    ];
+
+    for &(flags, allow_crawl, allow_views) in cases {
+        let client = connect_mcp_flags(dir.path(), flags).await;
+        let tools = client.list_all_tools().await.unwrap();
+        let names: Vec<&str> = tools.iter().map(|t| t.name.as_ref()).collect();
+        assert!(names.contains(&"sql"), "flags={flags:?}: {names:?}");
+        assert!(names.contains(&"status"), "flags={flags:?}: {names:?}");
+        assert!(names.contains(&"visualize"), "flags={flags:?}: {names:?}");
+        assert_eq!(
+            names.contains(&"crawl"),
+            allow_crawl,
+            "flags={flags:?}: {names:?}"
+        );
+        assert_eq!(
+            names.contains(&"save_view"),
+            allow_views,
+            "flags={flags:?}: {names:?}"
+        );
+        assert_eq!(
+            names.contains(&"delete_view"),
+            allow_views,
+            "flags={flags:?}: {names:?}"
+        );
+
+        if allow_views {
+            let save_tool = tools.iter().find(|t| t.name == "save_view").unwrap();
+            assert_eq!(
+                save_tool
+                    .annotations
+                    .as_ref()
+                    .and_then(|a| a.destructive_hint),
+                Some(true),
+                "save_view must advertise destructive_hint = true"
+            );
+        }
+
+        if !allow_crawl {
+            let outcome = client
+                .call_tool(
+                    CallToolRequestParams::new("crawl").with_arguments(args_map(json!({
+                        "pattern": "example.com/*",
+                        "limit": 5,
+                    }))),
+                )
+                .await;
+            match outcome {
+                Err(_) => {}
+                Ok(result) => {
+                    assert_eq!(result.is_error, Some(true), "flags={flags:?}: {result:?}")
+                }
+            }
+        }
+
+        if !allow_views {
+            let save_outcome = client
+                .call_tool(
+                    CallToolRequestParams::new("save_view").with_arguments(args_map(json!({
+                        "name": "ok_pages",
+                        "sql": "SELECT site FROM pages",
+                    }))),
+                )
+                .await;
+            match save_outcome {
+                Err(_) => {}
+                Ok(result) => {
+                    assert_eq!(result.is_error, Some(true), "flags={flags:?}: {result:?}")
+                }
+            }
+
+            let delete_outcome = client
+                .call_tool(
+                    CallToolRequestParams::new("delete_view").with_arguments(args_map(json!({
+                        "name": "ok_pages",
+                    }))),
+                )
+                .await;
+            match delete_outcome {
+                Err(_) => {}
+                Ok(result) => {
+                    assert_eq!(result.is_error, Some(true), "flags={flags:?}: {result:?}")
+                }
+            }
+        }
+
+        let _ = client.cancel().await;
+    }
+}
+
+#[tokio::test]
 async fn mcp_reports_peer_not_running() {
     let dir = temp_data_dir();
     let client = connect_mcp(dir.path(), false).await;
@@ -1085,6 +1190,43 @@ async fn mcp_fleet_views_schema_and_save_delete_flow() {
     assert_eq!(base_cols[0]["name"], "site");
     assert_eq!(base_cols[0]["description"], "Registrable site name");
     assert_eq!(base_cols[1]["name"], "url");
+
+    let refused_overwrite = client
+        .call_tool(
+            CallToolRequestParams::new("save_view").with_arguments(args_map(json!({
+                "name": "ok_pages",
+                "sql": "SELECT site, url FROM pages",
+                "description": "Accidental overwrite without replace.",
+            }))),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        refused_overwrite.is_error,
+        Some(true),
+        "{refused_overwrite:?}"
+    );
+    assert!(
+        result_text(&refused_overwrite).contains("already exists"),
+        "{}",
+        result_text(&refused_overwrite)
+    );
+
+    let replaced = client
+        .call_tool(
+            CallToolRequestParams::new("save_view").with_arguments(args_map(json!({
+                "name": "ok_pages",
+                "sql": "SELECT site, url FROM pages WHERE last_attempt_http_status = 200",
+                "description": "Latest HTTP 200 pages across the fleet.",
+                "column_descriptions": {
+                    "site": "Registrable site name"
+                },
+                "replace": true
+            }))),
+        )
+        .await
+        .unwrap();
+    assert_eq!(replaced.is_error, Some(false), "{replaced:?}");
 
     let save_dep = client
         .call_tool(

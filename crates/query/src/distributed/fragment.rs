@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use datafusion::common::tree_node::{Transformed, TreeNode, TreeNodeRecursion};
 use datafusion::common::{Result, ScalarValue, TableReference, plan_err};
 use datafusion::datasource::provider_as_source;
-use datafusion::logical_expr::{Distinct, Expr, JoinType, LogicalPlan, Operator};
+use datafusion::logical_expr::{Distinct, Expr, JoinType, LogicalPlan, Operator, SubqueryAlias};
 use datafusion::prelude::SessionContext;
 use datafusion_proto::logical_plan::{AsLogicalPlan, DefaultLogicalExtensionCodec};
 use datafusion_proto::protobuf::{
@@ -192,10 +192,131 @@ pub(super) fn verify_expressions(plan: &LogicalPlan) -> Result<()> {
     Ok(())
 }
 
+fn map_view_ref(
+    table_ref: &TableReference,
+    aliases: &mut BTreeMap<String, TableReference>,
+) -> Option<TableReference> {
+    if table_ref.catalog().is_none_or(|c| c == "datafusion")
+        && table_ref.schema() == Some(crate::views::VIEW_SCHEMA)
+    {
+        let key = table_ref.table().to_owned();
+        let next = aliases.len();
+        let mapped = aliases
+            .entry(key)
+            .or_insert_with(|| TableReference::bare(format!("__owc_v{next}")))
+            .clone();
+        Some(mapped)
+    } else {
+        None
+    }
+}
+
+fn rewrite_name_view_refs(name: &str, aliases: &BTreeMap<String, TableReference>) -> String {
+    let mut out = name.to_owned();
+    for (view_name, mapped) in aliases {
+        let full = format!("datafusion.{}.{view_name}.", crate::views::VIEW_SCHEMA);
+        let partial = format!("{}.{view_name}.", crate::views::VIEW_SCHEMA);
+        let replacement = format!("{}.", mapped.table());
+        if out.contains(&full) {
+            out = out.replace(&full, &replacement);
+        }
+        if out.contains(&partial) {
+            out = out.replace(&partial, &replacement);
+        }
+    }
+    out
+}
+
+fn rewrite_view_expr(
+    expr: Expr,
+    aliases: &mut BTreeMap<String, TableReference>,
+    col_renames: &BTreeMap<String, String>,
+) -> Result<Transformed<Expr>> {
+    expr.transform_up(|e| match e {
+        Expr::Column(mut col) => {
+            let mut changed = false;
+            if let Some(rel) = col.relation.as_ref()
+                && let Some(mapped) = map_view_ref(rel, aliases)
+            {
+                col.relation = Some(mapped);
+                changed = true;
+            }
+            if let Some(renamed) = col_renames.get(&col.name) {
+                col.name = renamed.clone();
+                changed = true;
+            }
+            Ok(if changed {
+                Transformed::yes(Expr::Column(col))
+            } else {
+                Transformed::no(Expr::Column(col))
+            })
+        }
+        Expr::Alias(mut alias) => {
+            let mut changed = false;
+            if let Some(rel) = alias.relation.as_ref()
+                && let Some(mapped) = map_view_ref(rel, aliases)
+            {
+                alias.relation = Some(mapped);
+                changed = true;
+            }
+            let rewritten_name = col_renames
+                .get(&alias.name)
+                .cloned()
+                .unwrap_or_else(|| rewrite_name_view_refs(&alias.name, aliases));
+            if rewritten_name != alias.name {
+                alias.name = rewritten_name;
+                changed = true;
+            }
+            Ok(if changed {
+                Transformed::yes(Expr::Alias(alias))
+            } else {
+                Transformed::no(Expr::Alias(alias))
+            })
+        }
+        other => Ok(Transformed::no(other)),
+    })
+}
+
+pub(super) fn strip_view_aliases(plan: &LogicalPlan) -> Result<LogicalPlan> {
+    let mut aliases = BTreeMap::new();
+    let mut col_renames = BTreeMap::new();
+    let transformed = plan.clone().transform_up(|node| {
+        let old_fields: Vec<String> = node
+            .schema()
+            .fields()
+            .iter()
+            .map(|f| f.name().clone())
+            .collect();
+        let updated = match node {
+            LogicalPlan::SubqueryAlias(a) => {
+                let mapped = map_view_ref(&a.alias, &mut aliases);
+                let alias = mapped.unwrap_or(a.alias);
+                LogicalPlan::SubqueryAlias(SubqueryAlias::try_new(a.input, alias)?)
+            }
+            other => {
+                let rewritten =
+                    other.map_expressions(|e| rewrite_view_expr(e, &mut aliases, &col_renames))?;
+                rewritten.data.recompute_schema()?
+            }
+        };
+        if old_fields.len() == updated.schema().fields().len() {
+            for (old_name, new_field) in old_fields.into_iter().zip(updated.schema().fields()) {
+                if old_name != *new_field.name() {
+                    col_renames.insert(old_name, new_field.name().clone());
+                }
+            }
+        }
+        Ok(Transformed::yes(updated))
+    })?;
+    Ok(transformed.data)
+}
+
 impl Fragment {
     pub(super) fn new(plan: &LogicalPlan, kind: Kind) -> Result<Self> {
-        verify_expressions(plan)?;
-        let proto = LogicalPlanNode::try_from_logical_plan(plan, &DefaultLogicalExtensionCodec {})?;
+        let stripped = strip_view_aliases(plan)?;
+        verify_expressions(&stripped)?;
+        let proto =
+            LogicalPlanNode::try_from_logical_plan(&stripped, &DefaultLogicalExtensionCodec {})?;
         let mut tables = BTreeSet::new();
         let mut scans = 0;
         check_proto(&proto, 0, &mut tables, &mut scans)?;
@@ -204,6 +325,15 @@ impl Fragment {
             return plan_err!("remote SQL fragment too large");
         }
         Ok(Self { plan: bytes, kind })
+    }
+
+    pub fn plan_bytes(&self) -> &[u8] {
+        &self.plan
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn bind_for_test(&self, context: &SessionContext) -> Result<LogicalPlan> {
+        self.bind(context).await
     }
 
     pub fn pattern(&self) -> &'static str {
@@ -496,7 +626,7 @@ mod tests {
 
     #[tokio::test]
     async fn volatile_functions_are_refused_in_remote_fragments() {
-        let (ctx, _) = crate::context_over(SessionContext::new(), empty_tables(), &[])
+        let (ctx, _) = crate::context_over(SessionContext::new(), empty_tables(), &[], None)
             .await
             .unwrap();
         let plan = ctx
@@ -511,7 +641,7 @@ mod tests {
 
     #[tokio::test]
     async fn unaligned_joins_oversized_in_lists_and_deep_plans_are_refused() {
-        let (ctx, _) = crate::context_over(SessionContext::new(), empty_tables(), &[])
+        let (ctx, _) = crate::context_over(SessionContext::new(), empty_tables(), &[], None)
             .await
             .unwrap();
         let unaligned = ctx

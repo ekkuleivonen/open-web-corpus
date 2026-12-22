@@ -617,6 +617,14 @@ async fn ai_wires_mcp_gates_permissions_checks_stop_reason_and_isolates_cwd() {
         !allow_mcp_args.iter().any(|v| v == "--read-only"),
         "{allow_mcp_args:?}"
     );
+    assert!(
+        allow_mcp_args.iter().any(|v| v == "--no-views"),
+        "{allow_mcp_args:?}"
+    );
+    assert!(
+        !allow_mcp_args.iter().any(|v| v == "--no-crawl"),
+        "{allow_mcp_args:?}"
+    );
     assert_eq!(allow_report["decisions"]["crawl"], "allow-once");
     assert_eq!(allow_report["decisions"]["save_view"], "reject");
     assert_eq!(allow_report["decisions"]["delete_view"], "reject");
@@ -642,10 +650,51 @@ async fn ai_wires_mcp_gates_permissions_checks_stop_reason_and_isolates_cwd() {
         !allow_views_mcp_args.iter().any(|v| v == "--read-only"),
         "{allow_views_mcp_args:?}"
     );
+    assert!(
+        allow_views_mcp_args.iter().any(|v| v == "--no-crawl"),
+        "{allow_views_mcp_args:?}"
+    );
+    assert!(
+        !allow_views_mcp_args.iter().any(|v| v == "--no-views"),
+        "{allow_views_mcp_args:?}"
+    );
     assert_eq!(allow_views_report["decisions"]["crawl"], "reject");
     assert_eq!(allow_views_report["decisions"]["save_view"], "allow-once");
     assert_eq!(allow_views_report["decisions"]["delete_view"], "allow-once");
     assert_eq!(allow_views_report["decisions"]["bash_titled_sql"], "reject");
+
+    let allow_both_out = Command::new(owc_bin())
+        .stdin(Stdio::null())
+        .arg("--data")
+        .arg(dir.path())
+        .args([
+            "ai",
+            "--agent",
+            &agent_cmd,
+            "--allow-crawl",
+            "--allow-views",
+            "crawl and save view",
+        ])
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        allow_both_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&allow_both_out.stderr)
+    );
+    let allow_both_report: serde_json::Value =
+        serde_json::from_str(String::from_utf8(allow_both_out.stdout).unwrap().trim()).unwrap();
+    let allow_both_mcp_args = allow_both_report["mcp_args"].as_array().unwrap();
+    assert!(
+        !allow_both_mcp_args
+            .iter()
+            .any(|v| v == "--read-only" || v == "--no-crawl" || v == "--no-views"),
+        "{allow_both_mcp_args:?}"
+    );
+    assert_eq!(allow_both_report["decisions"]["crawl"], "allow-once");
+    assert_eq!(allow_both_report["decisions"]["save_view"], "allow-once");
+    assert_eq!(allow_both_report["decisions"]["delete_view"], "allow-once");
 
     let mode_fail = Command::new(owc_bin())
         .stdin(Stdio::null())

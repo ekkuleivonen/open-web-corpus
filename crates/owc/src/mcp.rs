@@ -533,6 +533,8 @@ struct SaveViewParams {
         description = "Optional short per-column descriptions keyed by output column name."
     )]
     column_descriptions: Option<BTreeMap<String, String>>,
+    #[schemars(description = "Overwrite an existing view with the same name (defaults to false).")]
+    replace: Option<bool>,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -553,22 +555,31 @@ pub enum PeerTarget {
 pub struct OwcMcp {
     target: PeerTarget,
     data_flag: Option<PathBuf>,
-    read_only: bool,
+    allow_crawl: bool,
+    allow_views: bool,
     tool_router: ToolRouter<Self>,
 }
 
 impl OwcMcp {
-    pub fn new(target: PeerTarget, data_flag: Option<PathBuf>, read_only: bool) -> Self {
+    pub fn new(
+        target: PeerTarget,
+        data_flag: Option<PathBuf>,
+        allow_crawl: bool,
+        allow_views: bool,
+    ) -> Self {
         let mut tool_router = Self::tool_router();
-        if read_only {
+        if !allow_crawl {
             tool_router.disable_route("crawl");
+        }
+        if !allow_views {
             tool_router.disable_route("save_view");
             tool_router.disable_route("delete_view");
         }
         Self {
             target,
             data_flag,
-            read_only,
+            allow_crawl,
+            allow_views,
             tool_router,
         }
     }
@@ -756,8 +767,8 @@ impl OwcMcp {
         )
     )]
     async fn crawl(&self, Parameters(params): Parameters<CrawlParams>) -> CallToolResult {
-        if self.read_only {
-            return tool_error("crawl is disabled in read-only mode");
+        if !self.allow_crawl {
+            return tool_error("crawl is disabled");
         }
         let args = CrawlArgs {
             pattern: params.pattern,
@@ -952,16 +963,16 @@ impl OwcMcp {
 
     #[tool(
         name = "save_view",
-        description = "Create or update a documented fleet view under views.*. Validates the read-only SELECT query and returns the saved view metadata, columns, types and dependencies.",
+        description = "Create or replace a documented fleet view under views.*. Refuses to overwrite an existing view unless replace is true. Validates the read-only SELECT query and returns the saved view metadata, columns, types and dependencies.",
         annotations(
             read_only_hint = false,
-            destructive_hint = false,
+            destructive_hint = true,
             open_world_hint = false
         )
     )]
     async fn save_view(&self, Parameters(params): Parameters<SaveViewParams>) -> CallToolResult {
-        if self.read_only {
-            return tool_error("save_view is disabled in read-only mode");
+        if !self.allow_views {
+            return tool_error("save_view is disabled");
         }
         let client = match self.connect().await {
             Ok(client) => client,
@@ -974,6 +985,7 @@ impl OwcMcp {
                 description: params.description.unwrap_or_default(),
                 column_descriptions: params.column_descriptions.unwrap_or_default(),
                 dry_run: false,
+                create_only: !params.replace.unwrap_or(false),
             })
             .await
         {
@@ -1008,16 +1020,21 @@ impl OwcMcp {
         &self,
         Parameters(params): Parameters<DeleteViewParams>,
     ) -> CallToolResult {
-        if self.read_only {
-            return tool_error("delete_view is disabled in read-only mode");
+        if !self.allow_views {
+            return tool_error("delete_view is disabled");
         }
         let client = match self.connect().await {
             Ok(client) => client,
             Err(error) => return tool_error(error),
         };
+        let name = params
+            .name
+            .strip_prefix("views.")
+            .unwrap_or(&params.name)
+            .to_owned();
         match client
             .delete_view(DeleteViewRequest {
-                name: params.name,
+                name,
                 cascade: params.cascade.unwrap_or(false),
             })
             .await
@@ -1089,9 +1106,10 @@ impl ServerHandler for OwcMcp {
 pub async fn serve_stdio(
     target: PeerTarget,
     data_flag: Option<PathBuf>,
-    read_only: bool,
+    allow_crawl: bool,
+    allow_views: bool,
 ) -> Result<(), String> {
-    let service = OwcMcp::new(target, data_flag, read_only)
+    let service = OwcMcp::new(target, data_flag, allow_crawl, allow_views)
         .serve(rmcp::transport::stdio())
         .await
         .map_err(|error| format!("starting MCP server: {error}"))?;
@@ -1100,4 +1118,51 @@ pub async fn serve_stdio(
         .await
         .map_err(|error| format!("MCP server stopped with error: {error}"))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn handler_guards_enforce_crawl_and_views_independently() {
+        let crawl_only = OwcMcp::new(
+            PeerTarget::Dir(PathBuf::from("/nonexistent")),
+            None,
+            true,
+            false,
+        );
+        let save_res = crawl_only
+            .save_view(Parameters(SaveViewParams {
+                name: "v".into(),
+                sql: "SELECT 1".into(),
+                description: None,
+                column_descriptions: None,
+                replace: None,
+            }))
+            .await;
+        assert_eq!(save_res.is_error, Some(true));
+        let del_res = crawl_only
+            .delete_view(Parameters(DeleteViewParams {
+                name: "v".into(),
+                cascade: None,
+            }))
+            .await;
+        assert_eq!(del_res.is_error, Some(true));
+
+        let views_only = OwcMcp::new(
+            PeerTarget::Dir(PathBuf::from("/nonexistent")),
+            None,
+            false,
+            true,
+        );
+        let crawl_res = views_only
+            .crawl(Parameters(CrawlParams {
+                pattern: "example.com/*".into(),
+                limit: 1,
+                from: None,
+            }))
+            .await;
+        assert_eq!(crawl_res.is_error, Some(true));
+    }
 }

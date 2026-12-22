@@ -343,7 +343,7 @@ pub async fn agent_start_session(
         .call(false, Some(&network_id), |client| client.list_views())
         .await
     {
-        Ok(views) => Some(owc_ai::format_fleet_views_markdown(&views)),
+        Ok(views) => Some(owc_ai::format_fleet_views_for_instructions(&views)),
         Err(_) => None,
     };
     let proxy = ControlProxy::start(session.clone(), network_id)?;

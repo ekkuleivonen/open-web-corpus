@@ -1118,14 +1118,32 @@ async fn distributed_query_through_fleet_views_narrows_sites_and_stays_private_f
     }
 
     let store_c = attach(&c)?;
-    for (site, url, n, body) in [
-        ("shop.test", "https://shop.test/cheap", 1, "<h2>40</h2>"),
-        ("shop.test", "https://shop.test/fancy", 2, "<h2>120</h2>"),
-        ("other.test", "https://other.test/item", 3, "<h2>999</h2>"),
+    for (site, url, n, format, body) in [
+        (
+            "shop.test",
+            "https://shop.test/cheap.json",
+            1,
+            "json",
+            r#"{"offers":{"price":"40"}}"#,
+        ),
+        (
+            "shop.test",
+            "https://shop.test/fancy.json",
+            2,
+            "json",
+            r#"{"offers":{"price":"120"}}"#,
+        ),
+        (
+            "other.test",
+            "https://other.test/item.json",
+            3,
+            "json",
+            r#"{"offers":{"price":"999"}}"#,
+        ),
     ] {
         let mut record = CaptureRecord::new(url, n, "prices");
         record.http_status = Some(200);
-        record.format = Some("html".into());
+        record.format = Some(format.into());
         store_c.with_store(|s| {
             s.record_response(
                 &Segment::from_key(site),
@@ -1142,10 +1160,11 @@ async fn distributed_query_through_fleet_views_narrows_sites_and_stays_private_f
     a.service
         .save_view(owc_control::SaveViewRequest {
             name: "product_prices".into(),
-            sql: "SELECT c.site, c.url, CAST(d.text AS BIGINT) AS price FROM captures c JOIN dom d USING (capture_id) WHERE d.name = 'h2'".into(),
-            description: "Product prices from headings".into(),
+            sql: "SELECT p.site, p.url, CAST(j.string_value AS BIGINT) AS price FROM json j JOIN pages p USING (capture_id) WHERE j.path = '[\"offers\",\"price\"]'".into(),
+            description: "Product prices from JSON offers".into(),
             column_descriptions,
             dry_run: false,
+            create_only: false,
         })
         .await?;
     a.service
@@ -1155,6 +1174,7 @@ async fn distributed_query_through_fleet_views_narrows_sites_and_stays_private_f
             description: "Expensive products".into(),
             column_descriptions: BTreeMap::new(),
             dry_run: false,
+            create_only: false,
         })
         .await?;
 
@@ -1182,6 +1202,27 @@ async fn distributed_query_through_fleet_views_narrows_sites_and_stays_private_f
         );
     }
 
+    let info_views_run = start(
+        &b,
+        "SELECT table_schema, table_name FROM information_schema.views WHERE table_schema = 'views' ORDER BY table_name",
+    )
+    .await?;
+    assert!(matches!(info_views_run.status, QueryStatus::Local));
+    let (info_views_rows, _) = collect(info_views_run).await?;
+    assert_eq!(
+        info_views_rows,
+        vec![
+            vec![
+                Value::Text("views".into()),
+                Value::Text("expensive_products".into()),
+            ],
+            vec![
+                Value::Text("views".into()),
+                Value::Text("product_prices".into()),
+            ],
+        ]
+    );
+
     let desc_run = start(&b, "DESCRIBE views.product_prices").await?;
     assert!(matches!(desc_run.status, QueryStatus::Local));
     let (desc_rows, _) = collect(desc_run).await?;
@@ -1193,6 +1234,22 @@ async fn distributed_query_through_fleet_views_narrows_sites_and_stays_private_f
         })
         .collect();
     assert_eq!(desc_cols, vec!["site", "url", "price"]);
+
+    let distributed_plan = owc_query::distributed::question_with_views(
+        "SELECT url, price FROM views.expensive_products WHERE site = 'shop.test' ORDER BY price",
+        owc_query::QueryLimits::of_this_machine().unwrap(),
+        &b.service.active_views(),
+    )
+    .await
+    .map_err(anyhow::Error::msg)?
+    .distribute()
+    .map_err(anyhow::Error::msg)?;
+    assert!(!distributed_plan.fragments.is_empty());
+    for fragment in &distributed_plan.fragments {
+        let bytes = String::from_utf8_lossy(fragment.plan_bytes());
+        assert!(!bytes.contains("product_prices"), "{bytes}");
+        assert!(!bytes.contains("expensive_products"), "{bytes}");
+    }
 
     let prices_run = start(
         &b,
@@ -1221,11 +1278,11 @@ async fn distributed_query_through_fleet_views_narrows_sites_and_stays_private_f
         collect(prices_run).await?.0,
         vec![
             vec![
-                Value::Text("https://shop.test/cheap".into()),
+                Value::Text("https://shop.test/cheap.json".into()),
                 Value::Integer(40),
             ],
             vec![
-                Value::Text("https://shop.test/fancy".into()),
+                Value::Text("https://shop.test/fancy.json".into()),
                 Value::Integer(120),
             ],
         ]
@@ -1251,7 +1308,7 @@ async fn distributed_query_through_fleet_views_narrows_sites_and_stays_private_f
     assert_eq!(
         collect(expensive_run).await?.0,
         vec![vec![
-            Value::Text("https://shop.test/fancy".into()),
+            Value::Text("https://shop.test/fancy.json".into()),
             Value::Integer(120),
         ]]
     );

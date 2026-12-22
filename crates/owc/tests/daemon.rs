@@ -1443,6 +1443,7 @@ async fn fleet_views_control_sql_and_cli_work_end_to_end() {
                 description: String::new(),
                 column_descriptions: BTreeMap::new(),
                 dry_run: true,
+                create_only: false,
             });
             req.save_view = None;
             req
@@ -1483,6 +1484,7 @@ async fn fleet_views_control_sql_and_cli_work_end_to_end() {
             description: "Captured pages by site".into(),
             column_descriptions: BTreeMap::from([("site".into(), "Canonical site".into())]),
             dry_run: true,
+            create_only: true,
         })
         .await
         .unwrap();
@@ -1511,10 +1513,46 @@ async fn fleet_views_control_sql_and_cli_work_end_to_end() {
             description: "Captured pages by site".into(),
             column_descriptions: BTreeMap::from([("site".into(), "Canonical site".into())]),
             dry_run: false,
+            create_only: true,
         })
         .await
         .unwrap();
     assert_eq!(saved.name, "site_pages");
+
+    for dry_run in [true, false] {
+        let dup_err = Client::connect(&data)
+            .await
+            .unwrap()
+            .save_view(SaveViewRequest {
+                name: "site_pages".into(),
+                sql: "SELECT site, url FROM pages".into(),
+                description: "Duplicate".into(),
+                column_descriptions: BTreeMap::new(),
+                dry_run,
+                create_only: true,
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&dup_err, ClientError::Remote(e) if e.error_code() == ErrorCode::InvalidRequest && e.message.contains("already exists")),
+            "dry_run={dry_run}: {dup_err:?}"
+        );
+    }
+
+    let replaced = Client::connect(&data)
+        .await
+        .unwrap()
+        .save_view(SaveViewRequest {
+            name: "site_pages".into(),
+            sql: "SELECT site, url FROM pages".into(),
+            description: "Captured pages by site (updated)".into(),
+            column_descriptions: BTreeMap::from([("site".into(), "Canonical site".into())]),
+            dry_run: false,
+            create_only: false,
+        })
+        .await
+        .unwrap();
+    assert_eq!(replaced.description, "Captured pages by site (updated)");
 
     let dependent = Client::connect(&data)
         .await
@@ -1528,6 +1566,7 @@ async fn fleet_views_control_sql_and_cli_work_end_to_end() {
                 "Number of captured pages".into(),
             )]),
             dry_run: false,
+            create_only: true,
         })
         .await
         .unwrap();
@@ -1695,6 +1734,19 @@ async fn fleet_views_control_sql_and_cli_work_end_to_end() {
     );
     assert!(dry_stdout.contains("views.cli_view"), "{dry_stdout}");
 
+    let dry_json_cli = run_cli(&[
+        "save",
+        "cli_view",
+        "SELECT site FROM pages",
+        "--dry-run",
+        "--json",
+    ])
+    .await;
+    assert!(dry_json_cli.status.success(), "{dry_json_cli:?}");
+    let dry_json: serde_json::Value = serde_json::from_slice(&dry_json_cli.stdout).unwrap();
+    assert_eq!(dry_json["dry_run"], true);
+    assert_eq!(dry_json["name"], "cli_view");
+
     let save_cli = run_cli(&[
         "save",
         "cli_view",
@@ -1710,7 +1762,35 @@ async fn fleet_views_control_sql_and_cli_work_end_to_end() {
     let saved_json: ViewInfo = serde_json::from_slice(&save_cli.stdout).unwrap();
     assert_eq!(saved_json.name, "cli_view");
 
-    let show_cli = run_cli(&["show", "cli_view"]).await;
+    let overwrite_refused = run_cli(&[
+        "save",
+        "cli_view",
+        "SELECT site FROM pages",
+        "--description",
+        "No replace flag",
+    ])
+    .await;
+    assert!(!overwrite_refused.status.success());
+    assert!(
+        String::from_utf8(overwrite_refused.stderr)
+            .unwrap()
+            .contains("already exists")
+    );
+
+    let overwrite_ok = run_cli(&[
+        "save",
+        "cli_view",
+        "SELECT site FROM pages",
+        "--description",
+        "Sites captured",
+        "--column",
+        "site=Canonical site",
+        "--replace",
+    ])
+    .await;
+    assert!(overwrite_ok.status.success(), "{overwrite_ok:?}");
+
+    let show_cli = run_cli(&["show", "views.cli_view"]).await;
     assert!(show_cli.status.success(), "{show_cli:?}");
     let show_stdout = String::from_utf8(show_cli.stdout).unwrap();
     assert!(show_stdout.contains("views.cli_view"), "{show_stdout}");
@@ -1730,7 +1810,7 @@ async fn fleet_views_control_sql_and_cli_work_end_to_end() {
     assert!(list_stdout.contains("views.cli_view"), "{list_stdout}");
     assert!(list_stdout.contains("Sites captured"), "{list_stdout}");
 
-    let delete_cli = run_cli(&["delete", "cli_view"]).await;
+    let delete_cli = run_cli(&["delete", "views.cli_view"]).await;
     assert!(delete_cli.status.success(), "{delete_cli:?}");
     assert_eq!(
         String::from_utf8(delete_cli.stdout).unwrap().trim(),

@@ -525,6 +525,7 @@ async fn view_requests_and_responses_round_trip_over_cbor_and_the_wire() {
         description: info.description.clone(),
         column_descriptions: BTreeMap::from([("url".into(), "Captured page address".into())]),
         dry_run: true,
+        create_only: true,
     };
     let delete_req = DeleteViewRequest {
         name: info.name.clone(),
@@ -557,6 +558,12 @@ async fn view_requests_and_responses_round_trip_over_cbor_and_the_wire() {
     assert!(encoded_json.contains("\"used_by\":[\"top_hosts\"]"));
     let decoded_json: ViewInfo = serde_json::from_str(&encoded_json).unwrap();
     assert_eq!(decoded_json, info);
+
+    let legacy_save: SaveViewRequest = serde_json::from_str(
+        r#"{"name":"v","sql":"SELECT 1","description":"","column_descriptions":{},"dry_run":false}"#,
+    )
+    .unwrap();
+    assert!(!legacy_save.create_only);
 
     let (client, mut server) = UnixStream::pair().unwrap();
     let expected = vec![info.clone()];

@@ -185,6 +185,10 @@ enum Command {
             help = "Disable crawl, save_view and delete_view so only sql, status and visualize can run"
         )]
         read_only: bool,
+        #[arg(long, help = "Disable the crawl tool")]
+        no_crawl: bool,
+        #[arg(long, help = "Disable the save_view and delete_view tools")]
+        no_views: bool,
         #[arg(
             long,
             help = "Connect directly to a control Unix socket instead of a local data directory"
@@ -262,6 +266,8 @@ enum ViewCommand {
             help = "Describe an output column (repeatable)"
         )]
         columns: Vec<String>,
+        #[arg(long, help = "Overwrite an existing view with the same name")]
+        replace: bool,
         #[arg(long, help = "Validate the view without saving it")]
         dry_run: bool,
         #[arg(long, help = "Print JSON instead")]
@@ -372,6 +378,10 @@ struct FleetInvite {
     expected_peer: Option<String>,
     #[arg(long, hide = true, requires = "expected_peer")]
     stdout: bool,
+}
+
+fn strip_view_schema(name: &str) -> &str {
+    name.strip_prefix("views.").unwrap_or(name)
 }
 
 fn parse_column_descriptions(columns: Vec<String>) -> Result<BTreeMap<String, String>, String> {
@@ -580,10 +590,18 @@ fn recent_log(path: &Path, offset: u64) -> String {
 async fn run_command(cli: Owc) -> Result<ExitCode, String> {
     if let Command::Mcp {
         read_only,
+        no_crawl,
+        no_views,
         socket: Some(socket),
     } = cli.command
     {
-        owc::mcp::serve_stdio(owc::mcp::PeerTarget::Socket(socket), cli.data, read_only).await?;
+        owc::mcp::serve_stdio(
+            owc::mcp::PeerTarget::Socket(socket),
+            cli.data,
+            !read_only && !no_crawl,
+            !read_only && !no_views,
+        )
+        .await?;
         return Ok(ExitCode::SUCCESS);
     }
     let data_flag = cli.data.clone();
@@ -900,9 +918,19 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
             .await?;
             Ok(None)
         }
-        Command::Mcp { read_only, .. } => {
-            owc::mcp::serve_stdio(owc::mcp::PeerTarget::Dir(peer_dir), data_flag, read_only)
-                .await?;
+        Command::Mcp {
+            read_only,
+            no_crawl,
+            no_views,
+            ..
+        } => {
+            owc::mcp::serve_stdio(
+                owc::mcp::PeerTarget::Dir(peer_dir),
+                data_flag,
+                !read_only && !no_crawl,
+                !read_only && !no_views,
+            )
+            .await?;
             Ok(None)
         }
         Command::Network { command } => match command {
@@ -928,6 +956,7 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
                 Ok(Some(reads::views_list(&views, json, &Theme::for_stdout())))
             }
             ViewCommand::Show { name, json } => {
+                let lookup = strip_view_schema(&name);
                 let views = Client::connect(&peer_dir)
                     .await
                     .map_err(client_error)?
@@ -936,8 +965,8 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
                     .map_err(client_error)?;
                 let view = views
                     .iter()
-                    .find(|view| view.name == name)
-                    .ok_or_else(|| format!("view '{name}' not found"))?;
+                    .find(|view| view.name == lookup)
+                    .ok_or_else(|| format!("view '{lookup}' not found"))?;
                 Ok(Some(reads::view_detail(view, json, &Theme::for_stdout())))
             }
             ViewCommand::Save {
@@ -947,6 +976,7 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
                 description,
                 description_file,
                 columns,
+                replace,
                 dry_run,
                 json,
             } => {
@@ -972,25 +1002,36 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
                         description,
                         column_descriptions,
                         dry_run,
+                        create_only: !replace,
                     })
                     .await
                     .map_err(client_error)?;
-                let theme = Theme::for_stdout();
-                let detail = reads::view_detail(&view, json, &theme);
-                Ok(Some(if !json && dry_run {
-                    format!(
-                        "{}\n\n{detail}",
-                        theme.ok("Dry run passed — view not saved.")
-                    )
+                if json && dry_run {
+                    let mut value =
+                        serde_json::to_value(&view).map_err(|error| error.to_string())?;
+                    if let Some(obj) = value.as_object_mut() {
+                        obj.insert("dry_run".to_owned(), serde_json::Value::Bool(true));
+                    }
+                    Ok(Some(value.to_string()))
                 } else {
-                    detail
-                }))
+                    let theme = Theme::for_stdout();
+                    let detail = reads::view_detail(&view, json, &theme);
+                    Ok(Some(if !json && dry_run {
+                        format!(
+                            "{}\n\n{detail}",
+                            theme.ok("Dry run passed — view not saved.")
+                        )
+                    } else {
+                        detail
+                    }))
+                }
             }
             ViewCommand::Delete {
                 name,
                 cascade,
                 json,
             } => {
+                let name = strip_view_schema(&name).to_owned();
                 let deleted = Client::connect(&peer_dir)
                     .await
                     .map_err(client_error)?

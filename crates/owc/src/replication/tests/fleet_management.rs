@@ -388,6 +388,7 @@ fn save_view_request(name: &str, sql: &str) -> owc_control::SaveViewRequest {
         description: String::new(),
         column_descriptions: BTreeMap::new(),
         dry_run: false,
+        create_only: false,
     }
 }
 
@@ -736,5 +737,168 @@ async fn offline_delete_of_base_view_flags_dependent_view_without_blocking_healt
         assert_eq!(cap_rows, vec![vec![owc_query::Value::Integer(0)]]);
         captures_run.finish(&Ok(()));
     }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn concurrent_local_save_and_delete_serialise_cleanly_and_advance_timestamps() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let peer = Peer::new(&net, &lookup).await;
+
+    for i in 0..8 {
+        let base_name = format!("base_{i}");
+        let dep_name = format!("dep_{i}");
+        peer.service
+            .save_view(save_view_request(&base_name, "SELECT url FROM captures"))
+            .await?;
+
+        let (save_res, del_res) = tokio::join!(
+            peer.service.save_view(save_view_request(
+                &dep_name,
+                &format!("SELECT url FROM views.{base_name}"),
+            )),
+            peer.service.delete_view(owc_control::DeleteViewRequest {
+                name: base_name.clone(),
+                cascade: false,
+            })
+        );
+
+        assert!(
+            !(save_res.is_ok() && del_res.is_ok()),
+            "concurrent save of dependent and delete of base must not both succeed"
+        );
+        let views = peer.service.list_views().await?;
+        for view in &views {
+            assert_eq!(
+                view.error, None,
+                "concurrent local mutations left broken view: {view:?}"
+            );
+        }
+    }
+
+    let first = peer
+        .service
+        .save_view(save_view_request("rapid", "SELECT 1 AS n"))
+        .await?;
+    let second = peer
+        .service
+        .save_view(save_view_request("rapid", "SELECT 2 AS n"))
+        .await?;
+    assert!(
+        second.updated_at > first.updated_at,
+        "second={} first={}",
+        second.updated_at,
+        first.updated_at
+    );
+    let current = peer
+        .service
+        .list_views()
+        .await?
+        .into_iter()
+        .find(|v| v.name == "rapid")
+        .unwrap();
+    assert_eq!(current.sql, "SELECT 2 AS n");
+    assert_eq!(current.updated_at, second.updated_at);
+    Ok(())
+}
+
+#[tokio::test]
+async fn out_of_range_view_timestamps_are_rejected_and_ceiling_blocks_updates() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let peer = Peer::new(&net, &lookup).await;
+    let fleet_id = peer.service.fleets.own.binding.fleet_id.to_string();
+
+    for bad_ts in [fleet_views::MAX_UPDATED_AT + 1, u64::MAX] {
+        let entry = fleet_views::StoredView {
+            fleet_id: fleet_id.clone(),
+            name: "too_far".into(),
+            updated_at: bad_ts,
+            author: peer.id().to_string(),
+            deleted: false,
+            sql: "SELECT 1 AS n".into(),
+            description: String::new(),
+            column_descriptions: BTreeMap::new(),
+        };
+        assert!(
+            peer.service
+                .merge_views(peer.id(), vec![entry])
+                .await
+                .is_err()
+        );
+    }
+
+    let ceiling = fleet_views::StoredView {
+        fleet_id: fleet_id.clone(),
+        name: "at_ceiling".into(),
+        updated_at: fleet_views::MAX_UPDATED_AT,
+        author: peer.id().to_string(),
+        deleted: false,
+        sql: "SELECT 1 AS n".into(),
+        description: String::new(),
+        column_descriptions: BTreeMap::new(),
+    };
+    peer.service.merge_views(peer.id(), vec![ceiling]).await?;
+
+    let err = peer
+        .service
+        .save_view(save_view_request("at_ceiling", "SELECT 2 AS n"))
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("maximum"), "{err}");
+
+    let del_err = peer
+        .service
+        .delete_view(owc_control::DeleteViewRequest {
+            name: "at_ceiling".into(),
+            cascade: false,
+        })
+        .await
+        .unwrap_err();
+    assert!(del_err.to_string().contains("maximum"), "{del_err}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn learning_a_fleet_member_via_membership_update_wakes_idle_view_sync() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let b = a.in_fleet(&net, &lookup).await?;
+    a.service
+        .save_view(save_view_request(
+            "membership_wake",
+            "SELECT url FROM captures",
+        ))
+        .await?;
+    a.service.fleets.admit(b.id(), b.service.fleets.own)?;
+
+    let sync_task = tokio::spawn({
+        let service = b.service.clone();
+        async move { service.share_views().await }
+    });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(b.service.list_views().await?.is_empty());
+
+    b.service.fleets.admit(a.id(), a.service.fleets.own)?;
+
+    timeout(Duration::from_secs(5), async {
+        loop {
+            if b.service
+                .list_views()
+                .await
+                .unwrap()
+                .iter()
+                .any(|v| v.name == "membership_wake")
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await?;
+
+    sync_task.abort();
     Ok(())
 }

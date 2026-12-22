@@ -14,7 +14,8 @@ pub use harness::{
 };
 pub use instructions::{
     SCHEMA_MD, SCHEMA_RESOURCE_URI, ai_instructions, ai_instructions_with_views,
-    format_fleet_views_markdown, mcp_instructions, schema_tables,
+    format_fleet_views_for_instructions, format_fleet_views_markdown, mcp_instructions,
+    schema_tables,
 };
 pub use session::{
     AgentSession, SessionConfig, SessionEvent, ToolKindDecision, ToolPolicy, classify_tool,

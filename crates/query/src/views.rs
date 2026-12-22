@@ -1,8 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
+use std::time::Duration;
 
 use datafusion::catalog::MemorySchemaProvider;
 use datafusion::common::TableReference;
+use datafusion::common::tree_node::TreeNodeRecursion;
+use datafusion::logical_expr::LogicalPlan;
 use datafusion::prelude::SessionContext;
 use datafusion::sql::parser::{DFParser, Statement as DFStatement};
 use datafusion::sql::planner::object_name_to_table_reference;
@@ -12,10 +15,15 @@ use serde::{Deserialize, Serialize};
 
 pub const VIEW_SCHEMA: &str = "views";
 pub const MAX_VIEW_NAME_LEN: usize = 64;
+pub const MAX_COLUMN_NAME_LEN: usize = 128;
 pub const MAX_VIEW_SQL_BYTES: usize = 32 * 1024;
 pub const MAX_VIEW_DESCRIPTION_BYTES: usize = 8 * 1024;
 pub const MAX_COLUMN_DESCRIPTIONS: usize = 128;
 pub const MAX_COLUMN_DESCRIPTION_BYTES: usize = 256;
+pub const MAX_VIEW_DEPTH: usize = 16;
+const MAX_VIEW_PLAN_NODES: usize = 2_048;
+const VALIDATION_MEMORY_BYTES: usize = 64 << 20;
+const VALIDATION_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FleetView {
@@ -93,9 +101,9 @@ pub fn validate_fields(view: &FleetView) -> Result<(), String> {
         ));
     }
     for (column, description) in &view.column_descriptions {
-        if column.is_empty() || column.len() > MAX_VIEW_NAME_LEN {
+        if column.is_empty() || column.len() > MAX_COLUMN_NAME_LEN {
             return Err(format!(
-                "column description name must be between 1 and {MAX_VIEW_NAME_LEN} bytes"
+                "column description name must be between 1 and {MAX_COLUMN_NAME_LEN} bytes"
             ));
         }
         if column.chars().any(char::is_control) {
@@ -119,7 +127,12 @@ fn view_name_from_ref(table_ref: &TableReference) -> Option<String> {
     if table_ref.catalog().is_none_or(|c| c == "datafusion")
         && table_ref.schema() == Some(VIEW_SCHEMA)
     {
-        Some(table_ref.table().to_ascii_lowercase())
+        let name = table_ref.table();
+        if validate_name(name).is_ok() {
+            Some(name.to_owned())
+        } else {
+            None
+        }
     } else {
         None
     }
@@ -149,24 +162,74 @@ fn parse_view_uses(sql: &str) -> Result<Vec<String>, String> {
     Ok(uses.into_iter().collect())
 }
 
+fn needs_all_views(sql: &str) -> bool {
+    let Ok(statements) = DFParser::parse_sql(sql) else {
+        return true;
+    };
+    for statement in &statements {
+        match statement {
+            DFStatement::Statement(inner) => match inner.as_ref() {
+                Statement::ShowTables { .. }
+                | Statement::ShowColumns { .. }
+                | Statement::ShowFunctions { .. }
+                | Statement::ShowVariable { .. }
+                | Statement::ExplainTable { .. } => return true,
+                _ => {}
+            },
+            _ => return true,
+        }
+        if let Ok((refs, _)) = resolve_table_references(statement, true)
+            && refs.iter().any(|r| {
+                r.schema()
+                    .is_some_and(|s| s.eq_ignore_ascii_case("information_schema"))
+            })
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn collect_statement_view_refs(statement: &DFStatement, found: &mut BTreeSet<String>) {
+    if let Ok((refs, _)) = resolve_table_references(statement, true) {
+        found.extend(refs.iter().filter_map(view_name_from_ref));
+    }
+    if let DFStatement::Statement(inner) = statement {
+        match inner.as_ref() {
+            Statement::ExplainTable { table_name, .. } => {
+                if let Ok(table_ref) = object_name_to_table_reference(table_name.clone(), true)
+                    && let Some(name) = view_name_from_ref(&table_ref)
+                {
+                    found.insert(name);
+                }
+            }
+            Statement::Explain { statement, .. } => {
+                let nested = DFStatement::Statement(statement.clone());
+                collect_statement_view_refs(&nested, found);
+            }
+            _ => {}
+        }
+    }
+}
+
 fn referenced_views_in_query(sql: &str) -> Vec<String> {
     let Ok(statements) = DFParser::parse_sql(sql) else {
         return Vec::new();
     };
     let mut found = BTreeSet::new();
     for statement in &statements {
-        if let Ok((refs, _)) = resolve_table_references(statement, true) {
-            found.extend(refs.iter().filter_map(view_name_from_ref));
-        }
-        if let DFStatement::Statement(inner) = statement
-            && let Statement::ExplainTable { table_name, .. } = inner.as_ref()
-            && let Ok(table_ref) = object_name_to_table_reference(table_name.clone(), true)
-            && let Some(name) = view_name_from_ref(&table_ref)
-        {
-            found.insert(name);
-        }
+        collect_statement_view_refs(statement, &mut found);
     }
     found.into_iter().collect()
+}
+
+fn count_plan_nodes(plan: &LogicalPlan) -> usize {
+    let mut count = 0usize;
+    let _ = plan.apply_with_subqueries(|_| {
+        count += 1;
+        Ok(TreeNodeRecursion::Continue)
+    });
+    count
 }
 
 pub(crate) fn broken_view_error(sql: &str, resolved: &[ResolvedView], fallback: String) -> String {
@@ -233,6 +296,7 @@ fn find_cycle(start: &str, uses: &BTreeMap<&str, Vec<String>>) -> Option<Vec<Str
 pub(crate) async fn register_fleet_views(
     context: &SessionContext,
     views: &[FleetView],
+    query_sql: Option<&str>,
 ) -> Result<Vec<ResolvedView>, String> {
     let schema = Arc::new(MemorySchemaProvider::new());
     context
@@ -241,10 +305,46 @@ pub(crate) async fn register_fleet_views(
         .register_schema(VIEW_SCHEMA, schema)
         .map_err(|error| error.to_string())?;
 
-    let mut by_name: BTreeMap<&str, &FleetView> = BTreeMap::new();
+    let mut all_by_name: BTreeMap<&str, &FleetView> = BTreeMap::new();
     for view in views {
-        by_name.insert(view.name.as_str(), view);
+        all_by_name.insert(view.name.as_str(), view);
     }
+
+    let selected: BTreeSet<&str> = match query_sql {
+        Some(sql) if !needs_all_views(sql) => {
+            let roots = referenced_views_in_query(sql);
+            if roots.is_empty() {
+                return Ok(Vec::new());
+            }
+            let mut visited = BTreeSet::new();
+            let mut queue = VecDeque::new();
+            for root in roots {
+                if let Some((&key, _)) = all_by_name.get_key_value(root.as_str())
+                    && visited.insert(key)
+                {
+                    queue.push_back(key);
+                }
+            }
+            while let Some(name) = queue.pop_front() {
+                if let Ok(uses) = parse_view_uses(&all_by_name[name].sql) {
+                    for dep in uses {
+                        if let Some((&key, _)) = all_by_name.get_key_value(dep.as_str())
+                            && visited.insert(key)
+                        {
+                            queue.push_back(key);
+                        }
+                    }
+                }
+            }
+            visited
+        }
+        _ => all_by_name.keys().copied().collect(),
+    };
+
+    let by_name: BTreeMap<&str, &FleetView> = all_by_name
+        .into_iter()
+        .filter(|(name, _)| selected.contains(name))
+        .collect();
 
     let mut uses_map: BTreeMap<&str, Vec<String>> = BTreeMap::new();
     let mut used_by_map: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
@@ -331,6 +431,7 @@ pub(crate) async fn register_fleet_views(
     }
 
     let mut columns_map: BTreeMap<&str, Vec<ResolvedColumn>> = BTreeMap::new();
+    let mut depth_map: BTreeMap<&str, usize> = BTreeMap::new();
     for name in order {
         let view = by_name[name];
         let broken_dep = uses_map[name].iter().find_map(|dep| {
@@ -345,12 +446,43 @@ pub(crate) async fn register_fleet_views(
             );
             continue;
         }
+        let depth = 1 + uses_map[name]
+            .iter()
+            .filter_map(|dep| depth_map.get(dep.as_str()).copied())
+            .max()
+            .unwrap_or(0);
+        if depth > MAX_VIEW_DEPTH {
+            errors.insert(
+                name,
+                format!("view nesting depth exceeds the limit of {MAX_VIEW_DEPTH}"),
+            );
+            continue;
+        }
         match context
             .sql_with_options(&view.sql, crate::only_questions())
             .await
         {
             Ok(frame) => {
+                if count_plan_nodes(frame.logical_plan()) > MAX_VIEW_PLAN_NODES {
+                    errors.insert(
+                        name,
+                        format!("view query plan exceeds the limit of {MAX_VIEW_PLAN_NODES} nodes"),
+                    );
+                    continue;
+                }
                 let schema = frame.schema().as_arrow().clone();
+                let mut seen_cols = BTreeSet::new();
+                let mut duplicate = None;
+                for field in schema.fields() {
+                    if !seen_cols.insert(field.name().as_str()) {
+                        duplicate = Some(field.name().clone());
+                        break;
+                    }
+                }
+                if let Some(col) = duplicate {
+                    errors.insert(name, format!("view has duplicate output column '{col}'"));
+                    continue;
+                }
                 let columns = schema
                     .fields()
                     .iter()
@@ -368,13 +500,17 @@ pub(crate) async fn register_fleet_views(
                         }
                     })
                     .collect();
-                let table = frame.into_view();
+                let table = Arc::new(datafusion::datasource::ViewTable::new(
+                    frame.into_unoptimized_plan(),
+                    Some(view.sql.clone()),
+                ));
                 if let Err(error) = context.register_table(
                     TableReference::partial(VIEW_SCHEMA, view.name.as_str()),
                     table,
                 ) {
                     errors.insert(name, error.to_string());
                 } else {
+                    depth_map.insert(name, depth);
                     columns_map.insert(name, columns);
                 }
             }
@@ -402,9 +538,24 @@ pub(crate) async fn register_fleet_views(
     Ok(resolved)
 }
 
+fn validation_limits() -> crate::QueryLimits {
+    crate::QueryLimits {
+        memory: VALIDATION_MEMORY_BYTES,
+        scratch: 0,
+        time: VALIDATION_TIMEOUT,
+        output: 1 << 20,
+    }
+}
+
 pub async fn resolve_views(views: &[FleetView]) -> Result<Vec<ResolvedView>, String> {
-    let (_, resolved) =
-        crate::context_over(SessionContext::new(), crate::empty_tables(), views).await?;
+    let limits = validation_limits();
+    let ctx = crate::session(limits)?;
+    let (_, resolved) = tokio::time::timeout(
+        limits.time,
+        crate::context_over(ctx, crate::empty_tables(), views, None),
+    )
+    .await
+    .map_err(|_| "view validation timed out".to_owned())??;
     Ok(resolved)
 }
 
@@ -445,6 +596,20 @@ pub async fn validate_save(
             resolved_candidate = Some(view.clone());
         }
     }
+    let resolved_candidate = resolved_candidate
+        .ok_or_else(|| format!("view {VIEW_SCHEMA}.{} was not resolved", candidate.name))?;
+    let output_columns: BTreeSet<&str> = resolved_candidate
+        .columns
+        .iter()
+        .map(|column| column.name.as_str())
+        .collect();
+    for key in candidate.column_descriptions.keys() {
+        if !output_columns.contains(key.as_str()) {
+            return Err(format!(
+                "column description refers to unknown column '{key}'"
+            ));
+        }
+    }
     for view in &after {
         if view.name != candidate.name
             && previously_healthy.contains(&view.name)
@@ -456,8 +621,7 @@ pub async fn validate_save(
             ));
         }
     }
-    resolved_candidate
-        .ok_or_else(|| format!("view {VIEW_SCHEMA}.{} was not resolved", candidate.name))
+    Ok(resolved_candidate)
 }
 
 pub fn plan_delete(
@@ -875,5 +1039,216 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(q5.site_targets().await, None);
+    }
+
+    #[tokio::test]
+    async fn distributed_fragments_strip_private_view_names_and_bind_cleanly() {
+        let limits = QueryLimits::of_this_machine().unwrap();
+        let views = vec![
+            view(
+                "secret_price_tracker",
+                "SELECT p.site, p.url, p.capture_id, CAST(j.raw AS DOUBLE) AS price FROM json j JOIN pages p USING (capture_id) WHERE j.path = '[\"offers\",\"price\"]'",
+            ),
+            view(
+                "secret_expensive_tracker",
+                "SELECT site, url, capture_id, price FROM views.secret_price_tracker WHERE price >= 100",
+            ),
+        ];
+
+        let queries = [
+            "SELECT url, price FROM views.secret_price_tracker WHERE site = 'shop.test'",
+            "SELECT url, price + 1 FROM views.secret_price_tracker WHERE site = 'shop.test' ORDER BY price + 1 LIMIT 5",
+            "SELECT url, price FROM views.secret_expensive_tracker WHERE site = 'shop.test'",
+            "SELECT site, count(*) AS n, sum(price) AS total FROM views.secret_expensive_tracker WHERE site = 'shop.test' GROUP BY site",
+            "SELECT t.url, d.text FROM views.secret_expensive_tracker t JOIN dom d ON d.capture_id = t.capture_id WHERE t.site = 'shop.test'",
+        ];
+
+        let (holder_ctx, _) = crate::context_over(
+            crate::session(limits).unwrap(),
+            crate::empty_tables(),
+            &[],
+            None,
+        )
+        .await
+        .unwrap();
+
+        for sql in queries {
+            let distributed = distributed::question_with_views(sql, limits, &views)
+                .await
+                .unwrap()
+                .distribute()
+                .unwrap();
+            assert!(!distributed.fragments.is_empty(), "{sql}");
+            for fragment in &distributed.fragments {
+                let bytes = fragment.plan_bytes();
+                let text = String::from_utf8_lossy(bytes);
+                assert!(
+                    !text.contains("secret_price_tracker"),
+                    "leaked view name in fragment for {sql}: {text}"
+                );
+                assert!(
+                    !text.contains("secret_expensive_tracker"),
+                    "leaked nested view name in fragment for {sql}: {text}"
+                );
+                let bound = fragment.bind_for_test(&holder_ctx).await.unwrap();
+                let physical = holder_ctx
+                    .state()
+                    .create_physical_plan(&bound)
+                    .await
+                    .unwrap();
+                let batches = datafusion::physical_plan::collect(physical, holder_ctx.task_ctx())
+                    .await
+                    .unwrap();
+                assert!(batches.is_empty());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn validate_save_enforces_unique_columns_known_descriptions_and_depth_limit() {
+        let dup = view(
+            "dup_cols",
+            "SELECT a.url, b.url FROM captures a JOIN captures b USING (capture_id)",
+        );
+        let err = validate_save(&[], &dup).await.unwrap_err();
+        assert!(err.contains("duplicate output column"), "{err}");
+
+        let mut unknown_desc = view("ok_cols", "SELECT url, site FROM captures");
+        unknown_desc
+            .column_descriptions
+            .insert("nonexistent".to_owned(), "Does not exist".to_owned());
+        let err = validate_save(&[], &unknown_desc).await.unwrap_err();
+        assert!(err.contains("unknown column 'nonexistent'"), "{err}");
+
+        let long_col = "c".repeat(80);
+        let mut long_col_view = view(
+            "long_col",
+            &format!("SELECT url AS {long_col} FROM captures"),
+        );
+        long_col_view.column_descriptions.insert(
+            long_col.clone(),
+            "Long column name within 128 bytes".to_owned(),
+        );
+        let saved = validate_save(&[], &long_col_view).await.unwrap();
+        assert_eq!(saved.columns[0].name, long_col);
+        assert_eq!(
+            saved.columns[0].description.as_deref(),
+            Some("Long column name within 128 bytes")
+        );
+
+        let mut chain = vec![view("level_1", "SELECT url FROM captures")];
+        for i in 2..=MAX_VIEW_DEPTH {
+            chain.push(view(
+                &format!("level_{i}"),
+                &format!("SELECT url FROM views.level_{}", i - 1),
+            ));
+        }
+        let at_limit = chain.pop().unwrap();
+        assert!(validate_save(&chain, &at_limit).await.is_ok());
+        chain.push(at_limit);
+
+        let too_deep = view(
+            "level_too_deep",
+            &format!("SELECT url FROM views.level_{MAX_VIEW_DEPTH}"),
+        );
+        let err = validate_save(&chain, &too_deep).await.unwrap_err();
+        assert!(err.contains("nesting depth"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn non_view_queries_skip_planning_fleet_views_and_metadata_queries_register_all() {
+        let views = vec![
+            view("base_a", "SELECT url, site FROM captures"),
+            view("derived_b", "SELECT site FROM views.base_a"),
+            view("unrelated_c", "SELECT url FROM captures"),
+        ];
+
+        let (ctx_plain, resolved_plain) = crate::context_over(
+            SessionContext::new(),
+            crate::empty_tables(),
+            &views,
+            Some("SELECT count(*) FROM captures"),
+        )
+        .await
+        .unwrap();
+        assert!(resolved_plain.is_empty());
+        assert!(
+            ctx_plain
+                .catalog("datafusion")
+                .unwrap()
+                .schema(VIEW_SCHEMA)
+                .unwrap()
+                .table_names()
+                .is_empty()
+        );
+
+        let (ctx_quoted_upper, resolved_upper) = crate::context_over(
+            SessionContext::new(),
+            crate::empty_tables(),
+            &views,
+            Some("SELECT * FROM views.\"Base_A\""),
+        )
+        .await
+        .unwrap();
+        assert!(resolved_upper.is_empty());
+        assert!(
+            ctx_quoted_upper
+                .catalog("datafusion")
+                .unwrap()
+                .schema(VIEW_SCHEMA)
+                .unwrap()
+                .table_names()
+                .is_empty()
+        );
+
+        let (ctx_subset, resolved_subset) = crate::context_over(
+            SessionContext::new(),
+            crate::empty_tables(),
+            &views,
+            Some("SELECT site FROM views.derived_b"),
+        )
+        .await
+        .unwrap();
+        let registered: BTreeSet<String> = ctx_subset
+            .catalog("datafusion")
+            .unwrap()
+            .schema(VIEW_SCHEMA)
+            .unwrap()
+            .table_names()
+            .into_iter()
+            .collect();
+        assert_eq!(
+            registered,
+            BTreeSet::from(["base_a".to_owned(), "derived_b".to_owned()])
+        );
+        assert_eq!(resolved_subset.len(), 2);
+
+        for meta_sql in ["SHOW TABLES", "SELECT * FROM information_schema.views"] {
+            let (ctx_meta, _) = crate::context_over(
+                SessionContext::new(),
+                crate::empty_tables(),
+                &views,
+                Some(meta_sql),
+            )
+            .await
+            .unwrap();
+            let all: BTreeSet<String> = ctx_meta
+                .catalog("datafusion")
+                .unwrap()
+                .schema(VIEW_SCHEMA)
+                .unwrap()
+                .table_names()
+                .into_iter()
+                .collect();
+            assert_eq!(
+                all,
+                BTreeSet::from([
+                    "base_a".to_owned(),
+                    "derived_b".to_owned(),
+                    "unrelated_c".to_owned(),
+                ]),
+                "{meta_sql}"
+            );
+        }
     }
 }

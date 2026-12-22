@@ -917,7 +917,7 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
         COMMAND_LIST_VIEWS => {
             let response = match discovery.replication.list_views().await {
                 Ok(views) => Response::views(views),
-                Err(e) => Response::error(ErrorCode::Internal, e.to_string()),
+                Err(e) => Response::error(e.error_code(), e.to_string()),
             };
             let _ = write_bounded(&mut stream, &response, write_timeout).await;
         }
@@ -925,7 +925,7 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
             let response = match request.save_view {
                 Some(save) => match discovery.replication.save_view(save).await {
                     Ok(view) => Response::view(view),
-                    Err(e) => Response::error(ErrorCode::InvalidRequest, e.to_string()),
+                    Err(e) => Response::error(e.error_code(), e.to_string()),
                 },
                 None => Response::error(ErrorCode::InvalidRequest, "missing view payload"),
             };
@@ -935,7 +935,7 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
             let response = match request.delete_view {
                 Some(delete) => match discovery.replication.delete_view(delete).await {
                     Ok(deleted) => Response::views_deleted(deleted),
-                    Err(e) => Response::error(ErrorCode::InvalidRequest, e.to_string()),
+                    Err(e) => Response::error(e.error_code(), e.to_string()),
                 },
                 None => Response::error(ErrorCode::InvalidRequest, "missing view payload"),
             };

@@ -133,7 +133,7 @@ pub async fn run(options: RunOptions) -> Result<(), String> {
         .map_err(|error| format_client_error(error, options.data_flag.as_deref()))?;
     let instructions = match client.list_views().await {
         Ok(views) => {
-            owc_ai::ai_instructions_with_views(&owc_ai::format_fleet_views_markdown(&views))
+            owc_ai::ai_instructions_with_views(&owc_ai::format_fleet_views_for_instructions(&views))
         }
         Err(_) => owc_ai::ai_instructions(),
     };
@@ -145,8 +145,11 @@ pub async fn run(options: RunOptions) -> Result<(), String> {
         data_dir.display().to_string(),
         "mcp".to_owned(),
     ];
-    if !options.allow_crawl && !options.allow_views {
-        mcp_args.push("--read-only".to_owned());
+    match (options.allow_crawl, options.allow_views) {
+        (false, false) => mcp_args.push("--read-only".to_owned()),
+        (false, true) => mcp_args.push("--no-crawl".to_owned()),
+        (true, false) => mcp_args.push("--no-views".to_owned()),
+        (true, true) => {}
     }
 
     let config = SessionConfig {

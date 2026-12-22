@@ -4,12 +4,12 @@ use super::{
 };
 use anyhow::{Result, ensure};
 use iroh::EndpointId;
-use owc_control::{DeleteViewRequest, SaveViewRequest, ViewColumn, ViewInfo};
+use owc_control::{DeleteViewRequest, ErrorCode, SaveViewRequest, ViewColumn, ViewInfo};
 use owc_query::views::{FleetView, ResolvedView};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, btree_map::Entry},
-    fs,
+    fmt, fs,
     path::Path,
     sync::{
         Arc, Mutex,
@@ -20,6 +20,33 @@ use tokio::sync::Notify;
 
 const FILE: &str = "fleet-views.json";
 const MAX_VIEWS: usize = 256;
+pub(super) const MAX_UPDATED_AT: u64 = 8_640_000_000_000_000;
+const MAX_COMMIT_RETRIES: usize = 8;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ViewError {
+    Invalid(String),
+    Internal(String),
+}
+
+impl ViewError {
+    pub(crate) fn error_code(&self) -> ErrorCode {
+        match self {
+            Self::Invalid(_) => ErrorCode::InvalidRequest,
+            Self::Internal(_) => ErrorCode::Internal,
+        }
+    }
+}
+
+impl fmt::Display for ViewError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Invalid(msg) | Self::Internal(msg) => f.write_str(msg),
+        }
+    }
+}
+
+impl std::error::Error for ViewError {}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct StoredView {
@@ -47,7 +74,15 @@ impl StoredView {
 pub(super) struct FleetViews {
     entries: Mutex<Vec<StoredView>>,
     size: AtomicU64,
+    mutate_lock: tokio::sync::Mutex<()>,
     pub(super) changed: Notify,
+}
+
+enum LocalCommit {
+    Committed,
+    Retry,
+    Rejected(String),
+    StorageFailed(String),
 }
 
 fn now_ms() -> u64 {
@@ -59,10 +94,29 @@ fn now_ms() -> u64 {
         .unwrap_or(u64::MAX)
 }
 
+fn next_updated_at(now: u64, prev: u64) -> Result<u64, ViewError> {
+    if prev >= MAX_UPDATED_AT {
+        return Err(ViewError::Invalid(
+            "view version timestamp has reached its maximum".into(),
+        ));
+    }
+    let next = now.max(prev + 1);
+    if next > MAX_UPDATED_AT {
+        return Err(ViewError::Invalid(
+            "view version timestamp has reached its maximum".into(),
+        ));
+    }
+    Ok(next)
+}
+
 fn validate(entries: &[StoredView], fleet: &str) -> Result<()> {
     ensure!(entries.len() <= MAX_VIEWS, "fleet view list is full");
     for entry in entries {
         ensure!(entry.fleet_id == fleet, "view belongs to another fleet");
+        ensure!(
+            entry.updated_at <= MAX_UPDATED_AT,
+            "view version timestamp out of range"
+        );
         ensure!(
             entry.author.parse::<EndpointId>().is_ok(),
             "invalid view author ID"
@@ -120,6 +174,7 @@ impl FleetViews {
             Arc::new(Self {
                 entries: Mutex::new(entries),
                 size: AtomicU64::new(size),
+                mutate_lock: tokio::sync::Mutex::new(()),
                 changed: Notify::new(),
             }),
             size,
@@ -212,11 +267,83 @@ impl Replication {
         .map_err(anyhow::Error::msg)
     }
 
-    pub(crate) async fn list_views(&self) -> Result<Vec<ViewInfo>> {
-        ensure!(
-            self.fleets.in_my_fleet(self.endpoint.id()),
-            "Not in this fleet."
-        );
+    async fn commit_local_views(
+        &self,
+        expected_snapshot: Vec<StoredView>,
+        incoming: Vec<StoredView>,
+    ) -> Result<LocalCommit, ViewError> {
+        let self_id = self.endpoint.id();
+        let fleets = self.fleets.clone();
+        if !fleets.in_my_fleet(self_id) {
+            return Err(ViewError::Internal("Not in this fleet.".into()));
+        }
+        validate(&incoming, &fleets.own.binding.fleet_id.to_string())
+            .map_err(|e| ViewError::Invalid(e.to_string()))?;
+        let fleet_views = self.fleet_views.clone();
+        let used = self.used.clone();
+        let settings = self.settings.clone();
+        let outcome = blocking(move || {
+            fleets.while_member(self_id, || {
+                let current_entries = fleet_views.entries.lock().unwrap().clone();
+                if current_entries != expected_snapshot {
+                    return Ok(LocalCommit::Retry);
+                }
+                let mut by_name: BTreeMap<String, StoredView> = current_entries
+                    .into_iter()
+                    .map(|entry| (entry.name.clone(), entry))
+                    .collect();
+                for entry in incoming {
+                    match by_name.entry(entry.name.clone()) {
+                        Entry::Vacant(slot) => {
+                            slot.insert(entry);
+                        }
+                        Entry::Occupied(mut slot) => {
+                            let current = slot.get();
+                            if (entry.updated_at, &entry.author)
+                                <= (current.updated_at, &current.author)
+                            {
+                                return Ok(LocalCommit::Rejected(
+                                    "view update was superseded by a newer version".into(),
+                                ));
+                            }
+                            slot.insert(entry);
+                        }
+                    }
+                }
+                let merged: Vec<StoredView> = by_name.into_values().collect();
+                let bytes = match serde_json::to_vec(&merged) {
+                    Ok(buf) => buf.len(),
+                    Err(e) => return Ok(LocalCommit::StorageFailed(e.to_string())),
+                };
+                if merged.len() > MAX_VIEWS || bytes > MAX_METADATA {
+                    return Ok(LocalCommit::Rejected("fleet view list is full".into()));
+                }
+                let path = settings.dir.join(FILE);
+                let reservation = match Reservation::new(&used, &settings, bytes as u64) {
+                    Ok(reservation) => reservation,
+                    Err(e) => return Ok(LocalCommit::StorageFailed(e.to_string())),
+                };
+                if let Err(e) = disk::save(&path, &merged) {
+                    return Ok(LocalCommit::StorageFailed(e.to_string()));
+                }
+                reservation.commit(bytes as u64);
+                let old = fleet_views.size.swap(bytes as u64, Ordering::Relaxed);
+                used.fetch_sub(old, Ordering::Relaxed);
+                *fleet_views.entries.lock().unwrap() = merged;
+                fleet_views.changed.notify_one();
+                Ok(LocalCommit::Committed)
+            })
+        })
+        .await
+        .map_err(|e| ViewError::Internal(e.to_string()))?
+        .map_err(ViewError::Internal)?;
+        Ok(outcome)
+    }
+
+    pub(crate) async fn list_views(&self) -> Result<Vec<ViewInfo>, ViewError> {
+        if !self.fleets.in_my_fleet(self.endpoint.id()) {
+            return Err(ViewError::Internal("Not in this fleet.".into()));
+        }
         let (meta, active) = {
             let entries = self.fleet_views.entries.lock().unwrap();
             let mut meta: BTreeMap<String, (u64, String)> = BTreeMap::new();
@@ -229,7 +356,7 @@ impl Replication {
         };
         let resolved = owc_query::views::resolve_views(&active)
             .await
-            .map_err(anyhow::Error::msg)?;
+            .map_err(ViewError::Internal)?;
         Ok(resolved
             .into_iter()
             .map(|view| {
@@ -239,65 +366,115 @@ impl Replication {
             .collect())
     }
 
-    pub(crate) async fn save_view(&self, request: SaveViewRequest) -> Result<ViewInfo> {
-        ensure!(
-            self.fleets.in_my_fleet(self.endpoint.id()),
-            "Not in this fleet."
-        );
-        let (active, prev_updated_at) = {
-            let entries = self.fleet_views.entries.lock().unwrap();
-            let prev_updated_at = entries
-                .iter()
-                .filter(|entry| entry.name == request.name)
-                .map(|entry| entry.updated_at)
-                .max()
-                .unwrap_or(0);
-            let mut active: Vec<FleetView> = entries
-                .iter()
-                .filter(|entry| !entry.deleted)
-                .map(StoredView::to_fleet_view)
-                .collect();
-            active.sort_by(|a, b| a.name.cmp(&b.name));
-            (active, prev_updated_at)
-        };
+    pub(crate) async fn save_view(&self, request: SaveViewRequest) -> Result<ViewInfo, ViewError> {
+        if !self.fleets.in_my_fleet(self.endpoint.id()) {
+            return Err(ViewError::Internal("Not in this fleet.".into()));
+        }
+        let author = self.endpoint.id().to_string();
+        let fleet_id = self.fleets.own.binding.fleet_id.to_string();
         let candidate = FleetView {
             name: request.name,
             sql: request.sql,
             description: request.description,
             column_descriptions: request.column_descriptions,
         };
-        let resolved = owc_query::views::validate_save(&active, &candidate)
-            .await
-            .map_err(anyhow::Error::msg)?;
-        let updated_at = now_ms().max(prev_updated_at.saturating_add(1));
-        let author = self.endpoint.id().to_string();
         if request.dry_run {
+            let snapshot = self.fleet_views.entries.lock().unwrap().clone();
+            if request.create_only
+                && snapshot
+                    .iter()
+                    .any(|entry| !entry.deleted && entry.name == candidate.name)
+            {
+                return Err(ViewError::Invalid(format!(
+                    "view 'views.{}' already exists; pass replace to overwrite it",
+                    candidate.name
+                )));
+            }
+            let prev_updated_at = snapshot
+                .iter()
+                .filter(|entry| entry.name == candidate.name)
+                .map(|entry| entry.updated_at)
+                .max()
+                .unwrap_or(0);
+            let mut active: Vec<FleetView> = snapshot
+                .iter()
+                .filter(|entry| !entry.deleted)
+                .map(StoredView::to_fleet_view)
+                .collect();
+            active.sort_by(|a, b| a.name.cmp(&b.name));
+            let resolved = owc_query::views::validate_save(&active, &candidate)
+                .await
+                .map_err(ViewError::Invalid)?;
+            let updated_at = next_updated_at(now_ms(), prev_updated_at)?;
             return Ok(to_view_info(resolved, updated_at, author));
         }
-        let stored = StoredView {
-            fleet_id: self.fleets.own.binding.fleet_id.to_string(),
-            name: candidate.name,
-            updated_at,
-            author: author.clone(),
-            deleted: false,
-            sql: candidate.sql,
-            description: candidate.description,
-            column_descriptions: candidate.column_descriptions,
-        };
-        self.merge_views(self.endpoint.id(), vec![stored]).await?;
-        Ok(to_view_info(resolved, updated_at, author))
+
+        let _mutate_guard = self.fleet_views.mutate_lock.lock().await;
+        for _ in 0..MAX_COMMIT_RETRIES {
+            let snapshot = self.fleet_views.entries.lock().unwrap().clone();
+            if request.create_only
+                && snapshot
+                    .iter()
+                    .any(|entry| !entry.deleted && entry.name == candidate.name)
+            {
+                return Err(ViewError::Invalid(format!(
+                    "view 'views.{}' already exists; pass replace to overwrite it",
+                    candidate.name
+                )));
+            }
+            let prev_updated_at = snapshot
+                .iter()
+                .filter(|entry| entry.name == candidate.name)
+                .map(|entry| entry.updated_at)
+                .max()
+                .unwrap_or(0);
+            let mut active: Vec<FleetView> = snapshot
+                .iter()
+                .filter(|entry| !entry.deleted)
+                .map(StoredView::to_fleet_view)
+                .collect();
+            active.sort_by(|a, b| a.name.cmp(&b.name));
+            let resolved = owc_query::views::validate_save(&active, &candidate)
+                .await
+                .map_err(ViewError::Invalid)?;
+            let updated_at = next_updated_at(now_ms(), prev_updated_at)?;
+            let stored = StoredView {
+                fleet_id: fleet_id.clone(),
+                name: candidate.name.clone(),
+                updated_at,
+                author: author.clone(),
+                deleted: false,
+                sql: candidate.sql.clone(),
+                description: candidate.description.clone(),
+                column_descriptions: candidate.column_descriptions.clone(),
+            };
+            match self.commit_local_views(snapshot, vec![stored]).await? {
+                LocalCommit::Committed => return Ok(to_view_info(resolved, updated_at, author)),
+                LocalCommit::Retry => continue,
+                LocalCommit::Rejected(msg) => return Err(ViewError::Invalid(msg)),
+                LocalCommit::StorageFailed(msg) => return Err(ViewError::Internal(msg)),
+            }
+        }
+        Err(ViewError::Internal(
+            "view catalogue changed concurrently; try again".into(),
+        ))
     }
 
-    pub(crate) async fn delete_view(&self, request: DeleteViewRequest) -> Result<Vec<String>> {
-        ensure!(
-            self.fleets.in_my_fleet(self.endpoint.id()),
-            "Not in this fleet."
-        );
-        let (active, prev_updated) = {
-            let entries = self.fleet_views.entries.lock().unwrap();
+    pub(crate) async fn delete_view(
+        &self,
+        request: DeleteViewRequest,
+    ) -> Result<Vec<String>, ViewError> {
+        if !self.fleets.in_my_fleet(self.endpoint.id()) {
+            return Err(ViewError::Internal("Not in this fleet.".into()));
+        }
+        let fleet_id = self.fleets.own.binding.fleet_id.to_string();
+        let author = self.endpoint.id().to_string();
+        let _mutate_guard = self.fleet_views.mutate_lock.lock().await;
+        for _ in 0..MAX_COMMIT_RETRIES {
+            let snapshot = self.fleet_views.entries.lock().unwrap().clone();
             let mut prev_updated: BTreeMap<String, u64> = BTreeMap::new();
             let mut active = Vec::new();
-            for entry in entries.iter() {
+            for entry in &snapshot {
                 prev_updated
                     .entry(entry.name.clone())
                     .and_modify(|prev| *prev = (*prev).max(entry.updated_at))
@@ -307,35 +484,40 @@ impl Replication {
                 }
             }
             active.sort_by(|a, b| a.name.cmp(&b.name));
-            (active, prev_updated)
-        };
-        let targets = owc_query::views::plan_delete(&active, &request.name, request.cascade)
-            .map_err(anyhow::Error::msg)?;
-        let fleet_id = self.fleets.own.binding.fleet_id.to_string();
-        let author = self.endpoint.id().to_string();
-        let now = now_ms();
-        let tombstones: Vec<StoredView> = targets
-            .iter()
-            .map(|name| {
+            let targets = owc_query::views::plan_delete(&active, &request.name, request.cascade)
+                .map_err(ViewError::Invalid)?;
+            let now = now_ms();
+            let mut tombstones = Vec::with_capacity(targets.len());
+            for name in &targets {
                 let prev = prev_updated.get(name).copied().unwrap_or(0);
-                StoredView {
+                let updated_at = next_updated_at(now, prev)?;
+                tombstones.push(StoredView {
                     fleet_id: fleet_id.clone(),
                     name: name.clone(),
-                    updated_at: now.max(prev.saturating_add(1)),
+                    updated_at,
                     author: author.clone(),
                     deleted: true,
                     sql: String::new(),
                     description: String::new(),
                     column_descriptions: BTreeMap::new(),
-                }
-            })
-            .collect();
-        self.merge_views(self.endpoint.id(), tombstones).await?;
-        Ok(targets)
+                });
+            }
+            match self.commit_local_views(snapshot, tombstones).await? {
+                LocalCommit::Committed => return Ok(targets),
+                LocalCommit::Retry => continue,
+                LocalCommit::Rejected(msg) => return Err(ViewError::Invalid(msg)),
+                LocalCommit::StorageFailed(msg) => return Err(ViewError::Internal(msg)),
+            }
+        }
+        Err(ViewError::Internal(
+            "view catalogue changed concurrently; try again".into(),
+        ))
     }
 
     pub(super) async fn share_views(&self) {
-        self.sync_fleet_state(&self.fleet_views.changed, |peer| self.sync_views(peer))
-            .await;
+        self.sync_fleet_state("fleet_views", &self.fleet_views.changed, |peer| {
+            self.sync_views(peer)
+        })
+        .await;
     }
 }
