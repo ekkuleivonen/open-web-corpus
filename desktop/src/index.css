@@ -246,6 +246,36 @@
     font-feature-settings: "tnum" 1, "zero" 1;
 }
 
+.sql-tok-keyword {
+    color: var(--foreground);
+    font-weight: 600;
+}
+
+.sql-tok-string {
+    color: var(--success-foreground);
+}
+
+.sql-tok-number {
+    color: var(--warning-foreground);
+}
+
+.sql-tok-comment {
+    color: var(--muted-foreground);
+    font-style: italic;
+}
+
+.sql-tok-type {
+    color: var(--info-foreground);
+}
+
+.sql-tok-operator {
+    color: var(--muted-foreground);
+}
+
+.sql-tok-name {
+    color: var(--foreground);
+}
+
 @layer base {
     * {
         @apply border-border outline-ring;

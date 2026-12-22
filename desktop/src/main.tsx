@@ -23,7 +23,12 @@ if (import.meta.env.PROD) {
 
 const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } },
-  mutationCache: new MutationCache({ onError: reportActionError }),
+  mutationCache: new MutationCache({
+    onError: (error, _variables, _context, mutation) => {
+      if (mutation.meta?.inlineError) return;
+      reportActionError(error);
+    },
+  }),
 });
 
 createRoot(document.getElementById("root") as HTMLElement).render(

@@ -155,6 +155,7 @@ async function mountWorkspace(t, control, { activeCrawls = 0 } = {}) {
       capturesArchived: 0,
       elapsedMs: 4,
     }),
+    listViews: async () => [],
     ...control,
   };
 

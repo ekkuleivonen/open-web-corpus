@@ -104,7 +104,12 @@ export type TabsContextValue = {
   editQueuedPrompt: (tabId: string, queueId: string) => void;
   dismissAgentBannerError: (tabId: string) => void;
   cancelAgentTurn: (tabId: string) => Promise<void>;
-  respondAgentPermission: (tabId: string, requestId: string, allow: boolean) => Promise<void>;
+  respondAgentPermission: (
+    tabId: string,
+    requestId: string,
+    allow: boolean,
+    expectedSessionId?: string | null,
+  ) => Promise<void>;
   updateAgentVisualSummary: (tabId: string, itemId: string, summary: VisualResolvedSummary) => void;
   toggleAgentCrawlWatch: (tabId: string, itemId: string) => void;
   focusOmnibox: () => void;
@@ -282,7 +287,6 @@ export function TabsProvider({
             }
             if (isViewMutation) {
               void queryClient.invalidateQueries({ queryKey: ["views"] });
-              void queryClient.invalidateQueries({ queryKey: ["tables"] });
             }
           }
         }
@@ -873,30 +877,56 @@ export function TabsProvider({
     }
   }
 
-  async function respondAgentPermission(tabId: string, requestId: string, allow: boolean): Promise<void> {
+  async function respondAgentPermission(
+    tabId: string,
+    requestId: string,
+    allow: boolean,
+    expectedSessionId?: string | null,
+  ): Promise<void> {
     const found = stateRef.current.tabs.find((tab) => tab.id === tabId);
-    const sessionId =
-      (found?.kind === "agent" ? found.sessionId : null) ?? agentSessionsRef.current.get(tabId) ?? null;
+    if (!found || found.kind !== "agent") return;
+    const sessionId = found.sessionId ?? agentSessionsRef.current.get(tabId) ?? null;
     if (!sessionId) return;
+    if (expectedSessionId !== undefined && expectedSessionId !== null && expectedSessionId !== sessionId) return;
+    const matching = found.items.find(
+      (item): item is Extract<typeof item, { kind: "crawl-approval" | "view-approval" }> =>
+        (item.kind === "crawl-approval" || item.kind === "view-approval") &&
+        item.requestId === requestId &&
+        item.decision === "pending" &&
+        (item.sessionId == null || item.sessionId === sessionId),
+    );
+    if (!matching) return;
+    const matchSessionId = matching.sessionId ?? null;
     dispatch({
       type: "agent-permission-state",
       id: tabId,
       requestId,
+      sessionId: matchSessionId,
       decision: allow ? "approving" : "declining",
     });
     try {
       await agentBridge.respondPermission(sessionId, requestId, allow);
+      const latest = stateRef.current.tabs.find((tab) => tab.id === tabId);
+      const latestSessionId =
+        (latest?.kind === "agent" ? latest.sessionId : null) ?? agentSessionsRef.current.get(tabId) ?? null;
+      if (latestSessionId !== sessionId) return;
       dispatch({
         type: "agent-permission-state",
         id: tabId,
         requestId,
+        sessionId: matchSessionId,
         decision: allow ? "approved" : "declined",
       });
     } catch (error: unknown) {
+      const latest = stateRef.current.tabs.find((tab) => tab.id === tabId);
+      const latestSessionId =
+        (latest?.kind === "agent" ? latest.sessionId : null) ?? agentSessionsRef.current.get(tabId) ?? null;
+      if (latestSessionId !== sessionId) return;
       dispatch({
         type: "agent-permission-state",
         id: tabId,
         requestId,
+        sessionId: matchSessionId,
         decision: "pending",
         error: error instanceof Error ? error.message : String(error),
       });

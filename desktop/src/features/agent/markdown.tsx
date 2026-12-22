@@ -2,6 +2,7 @@ import { ArrowUpRight, Check, Copy } from "lucide-react";
 import { marked, type Token, type Tokens } from "marked";
 import { Fragment, memo, type ReactNode, useEffect, useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { SqlCode } from "@/features/query/sql-code";
 import { copyText } from "@/lib/native";
 
 function isSafeHttpUrl(href: string): boolean {
@@ -93,7 +94,8 @@ function CodeBlock({
   }, [copied]);
 
   const normalizedLang = lang.trim().toLowerCase();
-  const showSqlAction = Boolean(onOpenSql) && isSqlLanguage(normalizedLang);
+  const isSql = isSqlLanguage(normalizedLang);
+  const showSqlAction = Boolean(onOpenSql) && isSql;
   const headerLabel = normalizedLang === "sql" ? "SQL" : normalizedLang || "text";
 
   return (
@@ -128,9 +130,13 @@ function CodeBlock({
           </Button>
         </div>
       </div>
-      <pre className="overflow-x-auto px-3 py-2.5 font-mono text-xs leading-relaxed text-foreground select-text">
-        <code>{code}</code>
-      </pre>
+      {isSql ? (
+        <SqlCode sql={code} className="px-3 py-2.5" />
+      ) : (
+        <pre className="overflow-x-auto px-3 py-2.5 font-mono text-xs leading-relaxed text-foreground select-text">
+          <code>{code}</code>
+        </pre>
+      )}
     </div>
   );
 }
@@ -441,18 +447,26 @@ const MarkdownTokenGroup = memo(function MarkdownTokenGroup({
 export function AssistantMarkdown({
   text,
   streaming = false,
+  compact = false,
   onOpenUrl,
   onOpenSql,
 }: {
   text: string;
   streaming?: boolean;
+  compact?: boolean;
   onOpenUrl: (url: string) => void;
   onOpenSql?: (sql: string) => void;
 }) {
   const { settled, tail } = useMemo(() => splitStreamingMarkdown(text, streaming), [text, streaming]);
 
   return (
-    <div className="space-y-2.5 text-[14px] leading-relaxed text-foreground select-text">
+    <div
+      className={
+        compact
+          ? "space-y-2 text-[13px] leading-relaxed text-foreground select-text"
+          : "space-y-2.5 text-[14px] leading-relaxed text-foreground select-text"
+      }
+    >
       {settled && (
         <MarkdownTokenGroup source={settled} prefix="s" onOpenUrl={onOpenUrl} onOpenSql={onOpenSql} />
       )}

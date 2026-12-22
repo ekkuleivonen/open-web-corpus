@@ -105,6 +105,7 @@ export type SaveViewRequest = {
   description: string;
   column_descriptions: Record<string, string>;
   dry_run: boolean;
+  create_only?: boolean;
 };
 
 export type DeleteViewRequest = {

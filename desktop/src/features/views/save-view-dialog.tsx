@@ -1,7 +1,6 @@
 import {
   Dialog,
   DialogContent,
-  DialogDescription,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
@@ -21,17 +20,15 @@ export function SaveViewDialog({ open, scope, initialSql, onClose, onSaved }: Sa
 
   return (
     <Dialog open={open} onOpenChange={(next) => { if (!next) onClose(); }}>
-      <DialogContent className="sm:max-w-2xl">
-        <DialogHeader>
+      <DialogContent className="flex max-h-[calc(100dvh-2rem)] flex-col gap-0 overflow-hidden p-0 sm:max-w-2xl">
+        <DialogHeader className="shrink-0 border-b px-5 py-3.5">
           <DialogTitle>Save as view</DialogTitle>
-          <DialogDescription>
-            Plain SQL view — runs live over the corpus, stores no extra rows.
-          </DialogDescription>
         </DialogHeader>
         <ViewForm
           scope={scope}
           mode="create"
           initialSql={initialSql}
+          stickyFooter
           onSaved={(saved) => {
             onSaved?.(saved);
             onClose();

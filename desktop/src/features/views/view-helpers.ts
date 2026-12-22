@@ -32,14 +32,22 @@ export function summaryLine(markdown: string): string {
   return "";
 }
 
-export function extractDependentViews(errorMessage: string): string[] {
-  const match = /depended on by\s+(.+)$/i.exec(errorMessage.trim());
-  if (!match) return [];
+export function parseRestrictDeleteError(viewName: string, errorMessage: string): string[] | null {
+  const cleanName = stripViewSchema(viewName);
+  const escaped = cleanName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const match = new RegExp(`cannot delete views\\.${escaped}: depended on by\\s+(.+)$`, "i").exec(
+    errorMessage.trim(),
+  );
+  if (!match) return null;
   const names = match[1]
     .split(",")
     .map((part) => stripViewSchema(part.replace(/[.]+$/, "")))
     .filter((part) => part.length > 0);
   return [...new Set(names)];
+}
+
+export function isAlreadyExistsViewError(errorMessage: string): boolean {
+  return /\balready exists\b/i.test(errorMessage);
 }
 
 export function viewPreviewSql(name: string): string {

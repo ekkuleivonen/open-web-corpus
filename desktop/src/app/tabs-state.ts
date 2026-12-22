@@ -15,6 +15,7 @@ import {
   editQueuedPrompt,
   enqueueAgentCrawlWakeup,
   enqueueAgentPrompt,
+  expireAgentPendingApprovals,
   isBlankAgentStartPage,
   isLatestTurnCrawlWakeup,
   removeAgentContext,
@@ -197,6 +198,7 @@ export type WorkspaceTabsAction =
       type: "agent-permission-state";
       id: string;
       requestId: string;
+      sessionId?: string | null;
       decision: CrawlApprovalDecision;
       error?: string | null;
     }
@@ -748,10 +750,11 @@ export function tabsReducer(state: WorkspaceTabsState, action: WorkspaceTabsActi
     case "agent-session-started": {
       return updateTab(state, action.id, (tab) => {
         if (tab.kind !== "agent") return tab;
+        const cleaned = tab.sessionId !== action.sessionId ? expireAgentPendingApprovals(tab) : tab;
         return {
-          ...tab,
+          ...cleaned,
           sessionId: action.sessionId,
-          sessionStatus: tab.sessionStatus === "starting" ? "streaming" : tab.sessionStatus,
+          sessionStatus: cleaned.sessionStatus === "starting" ? "streaming" : cleaned.sessionStatus,
         };
       });
     }
@@ -785,7 +788,7 @@ export function tabsReducer(state: WorkspaceTabsState, action: WorkspaceTabsActi
     case "agent-permission-state": {
       return updateTab(state, action.id, (tab) => {
         if (tab.kind !== "agent") return tab;
-        return updateAgentPermissionState(tab, action.requestId, action.decision, action.error);
+        return updateAgentPermissionState(tab, action.requestId, action.decision, action.error, action.sessionId);
       });
     }
     case "agent-visual-resolved": {

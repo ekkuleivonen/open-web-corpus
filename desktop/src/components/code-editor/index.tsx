@@ -3,7 +3,7 @@ import { Compartment, EditorState, type Extension, Prec, Transaction } from "@co
 import { EditorView, drawSelection, highlightActiveLine, keymap, placeholder as placeholderText } from "@codemirror/view";
 import { type Ref, useEffect, useEffectEvent, useImperativeHandle, useRef, useState } from "react";
 import { cn } from "cn";
-import { editorTheme } from "./theme";
+import { editorTheme } from "@/components/code-editor/theme";
 
 export type CodeEditorHandle = {
   insert: (text: string) => void;
@@ -11,6 +11,7 @@ export type CodeEditorHandle = {
 };
 
 type CodeEditorProps = {
+  id?: string;
   ref?: Ref<CodeEditorHandle>;
   value: string;
   onChange: (value: string) => void;
@@ -25,11 +26,19 @@ type CodeEditorProps = {
 
 const NO_EXTENSIONS: Extension = [];
 
-function attributes(label: string): Extension {
-  return EditorView.contentAttributes.of({ "aria-label": label, spellcheck: "false", autocorrect: "off", autocapitalize: "off" });
+function attributes(label: string, id?: string): Extension {
+  const attrs: Record<string, string> = {
+    "aria-label": label,
+    spellcheck: "false",
+    autocorrect: "off",
+    autocapitalize: "off",
+  };
+  if (id) attrs.id = id;
+  return EditorView.contentAttributes.of(attrs);
 }
 
 export function CodeEditor({
+  id,
   ref,
   value,
   onChange,
@@ -82,7 +91,7 @@ export function CodeEditor({
           history(),
           slots.extra.of(extensions),
           slots.readOnly.of(EditorState.readOnly.of(readOnly)),
-          slots.label.of(attributes(label)),
+          slots.label.of(attributes(label, id)),
           slots.placeholder.of(placeholder ? placeholderText(placeholder) : []),
           Prec.highest(keymap.of([{ key: "Mod-Enter", run: () => submit() }])),
           keymap.of([...defaultKeymap, ...historyKeymap, indentWithTab]),
@@ -114,8 +123,8 @@ export function CodeEditor({
   }, [readOnly, slots]);
 
   useEffect(() => {
-    view.current?.dispatch({ effects: slots.label.reconfigure(attributes(label)) });
-  }, [label, slots]);
+    view.current?.dispatch({ effects: slots.label.reconfigure(attributes(label, id)) });
+  }, [id, label, slots]);
 
   useEffect(() => {
     view.current?.dispatch({ effects: slots.placeholder.reconfigure(placeholder ? placeholderText(placeholder) : []) });

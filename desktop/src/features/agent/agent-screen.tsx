@@ -557,8 +557,8 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
     restoreComposerFocus();
   }
 
-  function handlePermissionDecision(requestId: string, allow: boolean) {
-    void respondAgentPermission(tab.id, requestId, allow);
+  function handlePermissionDecision(requestId: string, allow: boolean, sessionId?: string | null) {
+    void respondAgentPermission(tab.id, requestId, allow, sessionId);
     restoreComposerFocus();
   }
 
@@ -943,7 +943,7 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
                     <CrawlApprovalCard
                       key={item.id}
                       item={item}
-                      onDecision={(allow) => handlePermissionDecision(item.requestId, allow)}
+                      onDecision={(allow) => handlePermissionDecision(item.requestId, allow, item.sessionId)}
                     />
                   );
                 }
@@ -953,7 +953,7 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
                     <ViewApprovalCard
                       key={item.id}
                       item={item}
-                      onDecision={(allow) => handlePermissionDecision(item.requestId, allow)}
+                      onDecision={(allow) => handlePermissionDecision(item.requestId, allow, item.sessionId)}
                     />
                   );
                 }

@@ -285,7 +285,7 @@ async function mountAgentWorkspace(
   const scope = { generation: 1, networkId: "net-1" };
 
   const modules = loadAgentWorkspaceModules({
-    "@/lib/control": { control: controlImpl },
+    "@/lib/control": { control: { listViews: async () => [], ...controlImpl } },
     "@/lib/native": {
       isMac: false,
       shortcut: (key) => (key === "↩" ? "Ctrl+Enter" : `Ctrl+${key}`),
@@ -1114,10 +1114,6 @@ test("Agent streams text, renders SQL card, handles Crawl approval and live prog
   });
   await flush();
 
-  assert.ok(ui.findButton("Stop") !== null);
-  await ui.click("Stop");
-  assert.deepEqual(ui.mockAgent.calls.cancelTurn, [sessionId]);
-
   assert.match(ui.text(), /SQL #1/);
   assert.match(ui.text(), /Acme documentation pages/);
   assert.match(ui.text(), /acme\.example\/docs\/\*/);
@@ -1145,6 +1141,10 @@ test("Agent streams text, renders SQL card, handles Crawl approval and live prog
     { sessionId, requestId: "req-approve", allow: true },
     { sessionId, requestId: "req-decline", allow: false },
   ]);
+
+  assert.ok(ui.findButton("Stop") !== null);
+  await ui.click("Stop");
+  assert.deepEqual(ui.mockAgent.calls.cancelTurn, [sessionId]);
 
   await act(async () => {
     ui.mockAgent.emit({
@@ -2505,7 +2505,7 @@ test("agent state handles save_view and delete_view permission requests, approva
   );
 });
 
-test("ViewApprovalCard renders save and cascade delete requests, submits decisions, and completion invalidates views and tables caches", async (t) => {
+test("ViewApprovalCard renders save, replace and cascade delete with highlighted SQL, invalidates only views cache, and expires stale approvals across sessions", async (t) => {
   const ui = await mountAgentWorkspace(t);
 
   const invalidatedKeys = [];
@@ -2536,7 +2536,7 @@ test("ViewApprovalCard renders save and cascade delete requests, submits decisio
       tabId: agentTabId,
       event: {
         type: "permissionRequest",
-        requestId: "perm-view-save",
+        requestId: "perm-1",
         toolName: "mcp__owc__save_view",
         rawInput: {
           name: "ok_pages",
@@ -2554,17 +2554,18 @@ test("ViewApprovalCard renders save and cascade delete requests, submits decisio
 
   const saveCard = document.querySelector('section[aria-label="Save view approval for views.ok_pages"]');
   assert.ok(saveCard !== null);
-  assert.match(saveCard.textContent, /Approve fleet view save/);
-  assert.match(saveCard.textContent, /Save view/);
-  assert.match(saveCard.textContent, /views\.ok_pages/);
+  assert.match(saveCard.textContent, /Save views\.ok_pages/);
+  assert.doesNotMatch(saveCard.textContent, /Fleet views are saved as plain read-only SQL/);
   assert.match(saveCard.textContent, /SELECT site, url FROM pages WHERE status = 200/);
+  assert.ok(saveCard.querySelector(".sql-tok-keyword") !== null);
+  assert.ok(saveCard.querySelector(".sql-tok-number") !== null);
   assert.match(saveCard.textContent, /Latest HTTP 200 pages across the fleet\./);
   assert.match(saveCard.textContent, /Registrable site name/);
   assert.match(ui.text(), /Waiting for view approval/);
 
   await ui.click("Approve & save");
   assert.deepEqual(ui.mockAgent.calls.respondPermission, [
-    { sessionId, requestId: "perm-view-save", allow: true },
+    { sessionId, requestId: "perm-1", allow: true },
   ]);
   assert.match(saveCard.textContent, /Approved/);
 
@@ -2594,7 +2595,7 @@ test("ViewApprovalCard renders save and cascade delete requests, submits decisio
   await flush();
 
   assert.ok(invalidatedKeys.some((key) => Array.isArray(key) && key[0] === "views"));
-  assert.ok(invalidatedKeys.some((key) => Array.isArray(key) && key[0] === "tables"));
+  assert.equal(invalidatedKeys.some((key) => Array.isArray(key) && key[0] === "tables"), false);
 
   await act(async () => {
     ui.mockAgent.emit({
@@ -2615,9 +2616,8 @@ test("ViewApprovalCard renders save and cascade delete requests, submits decisio
 
   const deleteCard = document.querySelector('section[aria-label="Delete view approval for views.ok_pages"]');
   assert.ok(deleteCard !== null);
-  assert.match(deleteCard.textContent, /Approve fleet view deletion/);
-  assert.match(deleteCard.textContent, /Cascade delete/);
-  assert.match(deleteCard.textContent, /every fleet view that depends on it/);
+  assert.match(deleteCard.textContent, /Delete views\.ok_pages & dependents/);
+  assert.match(deleteCard.textContent, /Removes views\.ok_pages and any dependent views across your fleet\./);
 
   await ui.click("Decline");
   assert.deepEqual(ui.mockAgent.calls.respondPermission[1], {
@@ -2626,4 +2626,101 @@ test("ViewApprovalCard renders save and cascade delete requests, submits decisio
     allow: false,
   });
   assert.match(deleteCard.textContent, /Declined/);
+
+  await act(async () => {
+    ui.mockAgent.emit({
+      sessionId,
+      tabId: agentTabId,
+      event: {
+        type: "permissionRequest",
+        requestId: "perm-cancel",
+        toolName: "mcp__owc__save_view",
+        rawInput: {
+          name: "stale_view",
+          sql: "SELECT site FROM pages",
+          replace: true,
+        },
+      },
+    });
+  });
+  await flush();
+
+  const staleCard = document.querySelector('section[aria-label="Save view approval for views.stale_view"]');
+  assert.ok(staleCard !== null);
+  assert.match(staleCard.textContent, /Update views\.stale_view/);
+  assert.match(staleCard.textContent, /Approve & update/);
+
+  await ui.click("Stop");
+  assert.match(staleCard.textContent, /Expired/);
+  assert.equal(
+    [...staleCard.querySelectorAll("button")].some((btn) => btn.textContent.includes("Approve")),
+    false,
+  );
+
+  await act(async () => {
+    ui.mockAgent.emit({
+      sessionId,
+      tabId: agentTabId,
+      event: {
+        type: "permissionRequest",
+        requestId: "perm-close",
+        toolName: "mcp__owc__delete_view",
+        rawInput: { name: "ok_pages", cascade: false },
+      },
+    });
+    ui.mockAgent.emit({
+      sessionId,
+      tabId: agentTabId,
+      event: { type: "closed" },
+    });
+  });
+  await flush();
+
+  await act(async () => {
+    await ui.getTabs().respondAgentPermission(agentTabId, "perm-close", true, sessionId);
+  });
+  assert.equal(ui.mockAgent.calls.respondPermission.length, 2);
+
+  await act(async () => {
+    ui.setInputValue(document.querySelector('textarea[aria-label="Ask Agent"]'), "Start fresh session");
+  });
+  await ui.click("Send");
+  const session2Id = ui.mockAgent.calls.startSession[1].sessionId;
+  assert.notEqual(session2Id, sessionId);
+
+  await act(async () => {
+    ui.mockAgent.emit({
+      sessionId: session2Id,
+      tabId: agentTabId,
+      event: {
+        type: "permissionRequest",
+        requestId: "perm-1",
+        toolName: "mcp__owc__save_view",
+        rawInput: {
+          name: "second_session_view",
+          sql: "SELECT url FROM pages LIMIT 5",
+        },
+      },
+    });
+  });
+  await flush();
+
+  const secondSessionCard = document.querySelector(
+    'section[aria-label="Save view approval for views.second_session_view"]',
+  );
+  assert.ok(secondSessionCard !== null);
+  assert.match(secondSessionCard.textContent, /Save views\.second_session_view/);
+
+  await act(async () => {
+    await ui.getTabs().respondAgentPermission(agentTabId, "perm-1", true, sessionId);
+  });
+  assert.equal(ui.mockAgent.calls.respondPermission.length, 2);
+
+  await ui.click("Approve & save");
+  assert.deepEqual(ui.mockAgent.calls.respondPermission[2], {
+    sessionId: session2Id,
+    requestId: "perm-1",
+    allow: true,
+  });
+  assert.match(secondSessionCard.textContent, /Approved/);
 });
