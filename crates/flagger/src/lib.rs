@@ -1,5 +1,3 @@
-use owc_store::CaptureRecord;
-
 pub const FLAGGER_VERSION: u32 = 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,42 +44,58 @@ pub const RULES: &[Rule] = &[
 ];
 
 impl Rule {
-    pub fn holds(&self, record: &CaptureRecord) -> bool {
+    pub fn holds<K: AsRef<[u8]>, V: AsRef<[u8]>>(
+        &self,
+        http_status: Option<u16>,
+        response_headers: &[(K, V)],
+    ) -> bool {
         let status_holds = self.statuses.is_empty()
-            || record
-                .http_status
-                .is_some_and(|status| self.statuses.contains(&status));
+            || http_status.is_some_and(|status| self.statuses.contains(&status));
         status_holds
             && self
                 .headers
                 .iter()
-                .all(|(name, value)| has_header(record, name, value))
+                .all(|(name, value)| has_header(response_headers, name, value))
     }
 }
 
-fn has_header(record: &CaptureRecord, name: &str, value: &str) -> bool {
-    record.response_headers.iter().any(|(header, given)| {
-        header.eq_ignore_ascii_case(name.as_bytes())
-            && given.trim_ascii().eq_ignore_ascii_case(value.as_bytes())
+fn has_header<K: AsRef<[u8]>, V: AsRef<[u8]>>(
+    response_headers: &[(K, V)],
+    name: &str,
+    value: &str,
+) -> bool {
+    response_headers.iter().any(|(header, given)| {
+        header.as_ref().eq_ignore_ascii_case(name.as_bytes())
+            && given
+                .as_ref()
+                .trim_ascii()
+                .eq_ignore_ascii_case(value.as_bytes())
     })
 }
 
-pub fn flagger_flags(record: &CaptureRecord) -> Vec<Flag> {
+pub fn flagger_flags<K: AsRef<[u8]>, V: AsRef<[u8]>>(
+    http_status: Option<u16>,
+    response_headers: &[(K, V)],
+) -> Vec<Flag> {
     let mut flags = Vec::new();
     for rule in RULES {
-        if !flags.contains(&rule.flag) && rule.holds(record) {
+        if !flags.contains(&rule.flag) && rule.holds(http_status, response_headers) {
             flags.push(rule.flag);
         }
     }
     flags
 }
 
-pub fn flags(record: &CaptureRecord) -> Vec<String> {
+pub fn flags<K: AsRef<[u8]>, V: AsRef<[u8]>>(
+    http_status: Option<u16>,
+    response_headers: &[(K, V)],
+    flag: Option<&str>,
+) -> Vec<String> {
     let mut result = Vec::new();
-    if let Some(flag) = &record.flag {
-        result.push(flag.clone());
+    if let Some(flag) = flag {
+        result.push(flag.to_owned());
     }
-    for flag in flagger_flags(record) {
+    for flag in flagger_flags(http_status, response_headers) {
         let name = flag.as_str();
         if !result.iter().any(|existing| existing == name) {
             result.push(name.to_owned());
@@ -93,44 +107,29 @@ pub fn flags(record: &CaptureRecord) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use owc_store::header;
-
-    fn answered(status: Option<u16>, headers: &[(&str, &str)]) -> CaptureRecord {
-        let mut record = CaptureRecord::new("https://example.com/", 0, "crawl");
-        record.http_status = status;
-        record.response_headers = headers
-            .iter()
-            .map(|(name, value)| header(name.as_bytes(), value.as_bytes()))
-            .collect();
-        record
-    }
 
     #[test]
     fn two_rules_with_the_same_flag_give_it_once() {
-        let record = answered(
-            Some(403),
-            &[
-                ("cf-mitigated", "challenge"),
-                ("x-amzn-waf-action", "challenge"),
-            ],
-        );
-        assert_eq!(flagger_flags(&record), [Flag::Blocked]);
+        let headers = [
+            ("cf-mitigated", "challenge"),
+            ("x-amzn-waf-action", "challenge"),
+        ];
+        assert_eq!(flagger_flags(Some(403), &headers), [Flag::Blocked]);
     }
 
     #[test]
     fn a_rule_on_a_status_never_holds_without_one() {
-        let record = answered(None, &[("x-datadome", "protected")]);
-        assert!(flagger_flags(&record).is_empty());
+        let headers = [("x-datadome", "protected")];
+        assert!(flagger_flags(None, &headers).is_empty());
     }
 
     #[test]
     fn duplicate_blocked_flag_is_deduplicated() {
-        let mut record = answered(Some(403), &[("cf-mitigated", "challenge")]);
-        record.flag = Some("blocked".to_owned());
-        assert_eq!(flags(&record), ["blocked"]);
-
-        let mut other = answered(Some(403), &[("cf-mitigated", "challenge")]);
-        other.flag = Some("http_error".to_owned());
-        assert_eq!(flags(&other), ["http_error", "blocked"]);
+        let headers = [("cf-mitigated", "challenge")];
+        assert_eq!(flags(Some(403), &headers, Some("blocked")), ["blocked"]);
+        assert_eq!(
+            flags(Some(403), &headers, Some("http_error")),
+            ["http_error", "blocked"]
+        );
     }
 }

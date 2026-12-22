@@ -72,7 +72,8 @@ pub struct RowsFile {
     pub table: RowsTable,
     pub format: RowsFormat,
     pub bytes: u64,
-    pub(crate) rows: Option<usize>,
+    pub rows: Option<usize>,
+    pub bounds: Option<Box<(crate::ParsedKey, crate::ParsedKey)>>,
     pub(crate) slice: Option<(usize, usize)>,
 }
 
@@ -93,6 +94,7 @@ pub(crate) fn batch_files(folder: &Path) -> io::Result<Vec<RowsFile>> {
                 table,
                 format: RowsFormat::Parquet,
                 rows: None,
+                bounds: None,
                 slice: None,
             })
         })
@@ -141,6 +143,7 @@ impl TableFile {
             format: self.format,
             bytes: self.bytes,
             rows: Some(self.rows),
+            bounds: None,
             slice: None,
         })
     }

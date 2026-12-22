@@ -25,13 +25,16 @@ pub use archive::{
     Bodies, EndNote, MAX_CAPTURE, Records, SavedCrawl, read_warc, scan_warc, signed_capture,
 };
 pub use chunk::{IndexChunk, hex};
-pub use documents::{DocumentBatches, read_document_batches};
+pub use documents::{DocumentBatches, read_document_batches, read_document_batches_filtered};
+pub use parquet::file::metadata::ParquetMetaData;
+pub use parquet::file::statistics::Statistics as ParquetStatistics;
 pub use parsed::{Key as ParsedKey, ParsedRange, Published, parsed_source};
 pub use readers::{FilePin, Pause, ReaderGuard, Readers};
 pub use record::{CaptureRecord, header};
 pub use rows_folder::{
     Readable, RowsBatches, RowsBuilder, RowsTable, build_missing_rows, build_missing_rows_with,
-    documents_schema, first_header, read_rows_batches, readable,
+    documents_schema, first_header, parquet_metadata, read_rows_batches,
+    read_rows_batches_in_groups, readable,
 };
 pub use segment::Segment;
 pub use snapshot::{

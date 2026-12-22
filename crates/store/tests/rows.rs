@@ -222,6 +222,7 @@ fn write_old_tables(dir: &Path, chunk: &Path, old: &Path) {
         RowsTable::Links,
         RowsTable::Json,
         RowsTable::Csv,
+        RowsTable::Captures,
     ] {
         let out = File::create(old.join(format!("{}.parquet", table.name()))).unwrap();
         let mut writer = ArrowWriter::try_new(out, table.schema(), None).unwrap();

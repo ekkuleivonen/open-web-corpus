@@ -1,4 +1,4 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -48,7 +48,24 @@ impl Iterator for Files {
     }
 }
 
-fn document_errors(batches: Files) -> io::Result<HashMap<String, Option<String>>> {
+fn decode_hex_id(text: &str) -> Option<[u8; 32]> {
+    if text.len() != 64 {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    let (pairs, _) = text.as_bytes().as_chunks::<2>();
+    for (slot, pair) in out.iter_mut().zip(pairs) {
+        let hi = (pair[0] as char).to_digit(16)?;
+        let lo = (pair[1] as char).to_digit(16)?;
+        *slot = ((hi << 4) | lo) as u8;
+    }
+    Some(out)
+}
+
+fn document_errors(
+    batches: Files,
+    wanted: Option<&HashSet<String>>,
+) -> io::Result<HashMap<String, Option<String>>> {
     let mut rows = HashMap::new();
     for batch in batches {
         let batch = batch?;
@@ -62,8 +79,17 @@ fn document_errors(batches: Files) -> io::Result<HashMap<String, Option<String>>
         let ids = column(0)?;
         let errors = column(1)?;
         for at in 0..ids.len() {
+            if ids.is_null(at) {
+                return Err(damage(
+                    "the documents table has missing or repeated ids".to_owned(),
+                ));
+            }
+            let id = ids.value(at);
+            if wanted.is_some_and(|set| !set.contains(id)) {
+                continue;
+            }
             let error = errors.is_valid(at).then(|| errors.value(at).to_owned());
-            if ids.is_null(at) || rows.insert(ids.value(at).to_owned(), error).is_some() {
+            if rows.insert(id.to_owned(), error).is_some() {
                 return Err(damage(
                     "the documents table has missing or repeated ids".to_owned(),
                 ));
@@ -83,6 +109,7 @@ struct TextBatches {
     next_sequence: u64,
     stop_at: u64,
     whole: bool,
+    filtered: bool,
     done: bool,
 }
 
@@ -95,6 +122,15 @@ fn document_format(name: Option<&str>) -> Format {
 
 impl TextBatches {
     fn finish(&mut self) -> io::Result<()> {
+        if self.filtered {
+            if !self.doc_rows.is_empty() {
+                return Err(damage(format!(
+                    "the documents table has more rows than {}",
+                    self.label.display()
+                )));
+            }
+            return Ok(());
+        }
         let reached = self.next_sequence.checked_sub(1) == Some(self.stop_at);
         let ended = !self.whole || self.source.read()?.is_none();
         if !reached || !ended {
@@ -142,6 +178,10 @@ impl TextBatches {
         let mut errors = Vec::new();
         let mut text_bytes = 0usize;
         while texts.len() < self.batch_size && text_bytes < MAX_DOCUMENT_BATCH_BYTES {
+            if self.filtered && self.doc_rows.is_empty() {
+                self.done = true;
+                break;
+            }
             let Some(capture) = self.next_capture()? else {
                 self.done = true;
                 self.finish()?;
@@ -168,6 +208,10 @@ impl TextBatches {
             texts.push(decoded);
             if need_error {
                 errors.push(parse_error);
+            }
+            if self.filtered && self.doc_rows.is_empty() {
+                self.done = true;
+                break;
             }
         }
         if texts.is_empty() {
@@ -228,6 +272,16 @@ pub fn read_document_batches(
     projection: Option<&[usize]>,
     batch_size: usize,
 ) -> io::Result<DocumentBatches> {
+    read_document_batches_filtered(segment, of, projection, batch_size, None)
+}
+
+pub fn read_document_batches_filtered(
+    segment: &Segment,
+    of: &DocumentsOf,
+    projection: Option<&[usize]>,
+    batch_size: usize,
+    wanted_ids: Option<&HashSet<String>>,
+) -> io::Result<DocumentBatches> {
     let batch_size = batch_size.max(1);
     let indices: Vec<usize> = match projection {
         Some(indices) => indices.to_vec(),
@@ -261,7 +315,17 @@ pub fn read_document_batches(
         });
     }
     let archive = &of.archive;
-    let source = Records::open(segment, archive, Bodies::All)?;
+    let doc_rows = document_errors(files(None), wanted_ids)?;
+    if wanted_ids.is_some() && doc_rows.is_empty() {
+        return Ok(DocumentBatches { kind: Kind::Empty });
+    }
+    let source = if wanted_ids.is_some() {
+        let wanted_bytes: HashSet<[u8; 32]> =
+            doc_rows.keys().filter_map(|id| decode_hex_id(id)).collect();
+        Records::open_only(segment, archive, wanted_bytes)?
+    } else {
+        Records::open(segment, archive, Bodies::All)?
+    };
     Ok(DocumentBatches {
         kind: Kind::WithText(Box::new(TextBatches {
             label: archive.path.clone(),
@@ -269,10 +333,11 @@ pub fn read_document_batches(
             projection: indices,
             batch_size,
             source,
-            doc_rows: document_errors(files(None))?,
+            doc_rows,
             next_sequence: archive.name.first,
             stop_at: of.through,
             whole: of.ready(),
+            filtered: wanted_ids.is_some(),
             done: false,
         })),
     })

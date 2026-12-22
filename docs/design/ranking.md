@@ -171,18 +171,17 @@ A short repeat is ruled out. The facts every peer must agree on move slowly, and
  (a120) ── its signed report ──▶ iroh-gossip ──▶ every running peer
                                                  each checks it, and keeps it if it is newer
 
- a link comes up, and every 2 seconds
- (k310) ── "what does your board add up to?" ──▶ (j990)
-        ◀── a short summary ──
- the same:    done
- different:   (k310) lists the peers it holds a report from, with their counters,
-              and (j990) sends back the reports that are newer or missing
+ a link comes up, and every 30 seconds (from the lower peer ID)
+ (k310) ── "here is my board digest; what is yours?" ──▶ (j990)
+        ◀── a short digest ──
+ the same:    both note the match
+ different:   either side that may be behind asks that neighbour for newer or missing reports
 ```
 
 Everyone learns a120’s facts. j990 learns which peers k310 has heard from.
 
 - **Live.** A new report is broadcast to the whole network at once. In the test world it reached the last of 50 peers in about two seconds.
-- **Repair.** Neighbours compare a short summary of their boards when a link comes up and every two seconds. Only if the summaries differ do they exchange anything more. A peer also compares when it learns a new fleet binding and when it wakes.
+- **Repair.** Neighbours compare a short digest of their boards when a link comes up and every 30 seconds. On the periodic check, only the peer with the lower peer ID asks, carrying its own digest so both sides note a match over one connection. If a neighbour is running an earlier build that only handles the older digest request, the peer falls back to it and retries the combined check periodically. Only if the digests differ does either side ask that neighbour for missing reports; if the responder is behind, it opens its own outgoing request to pull them without triggering another comparison, and waits before retrying for the same digest if it made no progress unless the digest or fleet bindings change. A peer also compares when it learns a new fleet binding and when it wakes.
 - **A newcomer** compares with its first neighbours straight away.
 - **Not kept on disk.** A peer that restarts posts its own report again and gets the rest from a neighbour.
 
@@ -208,7 +207,7 @@ Everyone learns a120’s facts. j990 learns which peers k310 has heard from.
 
 ### What running it showed
 
-In the test world, with real admission and five runs at each size. Seconds, median and worst. These runs compared every two seconds.
+In the test world, with real admission and five runs at each size, measured on an earlier build that compared every two seconds. Seconds, median and worst.
 
 | Peers | A change reaches the last peer | A newcomer has the whole board | Back in step after a cut |
 |---:|---:|---:|---:|
@@ -224,8 +223,8 @@ In the test world, with real admission and five runs at each size. Seconds, medi
 ### What this costs
 
 - **A made-up report is passed on, though never kept.** iroh-gossip relays a message before OWC has checked it, so an admitted peer can make others carry junk. This is left open while hostile peers are not yet a concern.
-- **Comparing costs traffic at rest.** Every two seconds it is about 0.8 MB an hour each way for a peer, roughly 600 MB a month. Comparing less often was tried and cost more in all, as set out below.
-- **A peer at rest sends a lot, and little of it is the board.** In the test world a peer sent 7 to 13 MB an hour with the board comparing every two seconds, and 8 to 19 MB an hour in the earlier build. That is several GB a month for an idle peer. Nobody has looked into why yet.
+- **Comparing costs little traffic at rest once connections stay warm.** Keeping request sessions open past the 30-second check (45 seconds on the caller, 60 seconds on the responder, evicting the oldest idle session at the 128-session cap), checking from one side only, shuffling gossip views every five minutes and disabling QUIC MTU discovery cut steady-state idle traffic in a 12-peer test world from 9.2 MB an hour TX (13.3 GB a month total) to 1.3 MB an hour TX (1.9 GB a month total), while offer changes still reached every peer in about 2.5 seconds and crash detection stayed at about 32 seconds. On a mismatch, the higher-ID peer’s outgoing request connection opens on demand to pull missing reports.
+- **Most of the remaining idle traffic is iroh’s five-second heartbeat.** iroh 1.7 clamps per-path QUIC keep-alives to five seconds, which costs about 0.11 MB an hour TX for each open connection. With one gossip connection and one request connection per neighbour, five neighbours have a heartbeat floor near 1.1 MB an hour TX (~1.6 GB a month total). Getting lower needs either carrying board checks on the gossip connection or lifting that clamp upstream.
 - **The board is only as fast as the fleet bindings under it.** A report from a peer whose binding has not arrived yet is refused. On an overloaded machine, two runs left a newcomer short of a few bindings after 90 seconds.
 - **After a quick restart, the other peers keep the peer’s previous report for about half a minute** in small networks, until their old connections to it time out. The peer stays on the board meanwhile.
 - **A peer holds at most 1,024 reports.** A larger network needs that raised.
@@ -237,7 +236,8 @@ In the test world, with real admission and five runs at each size. Seconds, medi
 | What | What running or reading it showed |
 |---|---|
 | Comparing with one neighbour every five minutes | Built and run. It was correct, but a change took 14 minutes to reach four peers and 29 minutes to reach ten. |
-| Comparing every 30 seconds | Built and run. The comparison messages fell from 0.8 MB an hour to 0.06. But all that a peer sent at rest rose, from 13 MB an hour to 29 with 50 peers. Comparing every two seconds had kept the connections between neighbours open. At 30 seconds they close in between, and opening one again costs far more than the message it carries. |
+| Comparing every 30 seconds without raising the pool idle timeout | Built and run. The comparison messages fell from 0.8 MB an hour to 0.06. But all that a peer sent at rest rose, from 13 MB an hour to 29 with 50 peers, because the connection pool closed idle links after five seconds (and the server after ten), forcing a fresh QUIC handshake and MTU probe burst on every check. Raising those idle timeouts to 45 and 60 seconds solved this. |
+| Raising QUIC keep-alive to 15 seconds in iroh 1.7 | Built and run on four peers. Traffic was unchanged (3.04 vs 3.03 MB an hour) because iroh 1.7 ignores per-path keep-alive values above five seconds. |
 | Checking a report before passing it on, without iroh-gossip’s broadcast | Run in a study with 50 peers. It was the fastest, at 0.1 seconds, and passed no made-up report on. It needs more code of OWC’s own and used about four times the traffic for a change. |
 | [iroh-docs](https://github.com/n0-computer/iroh-docs) 0.101.0 | Built and run. It sends a report’s content separately from its signed entry, and the content did not always follow. In a ten-peer run, six peers had an entry and never got its content. It also never expires anything, and needed an unreleased upstream commit to work with the libraries OWC used then. |
 | [iroh-smol-kv](https://github.com/n0-computer/iroh-smol-kv) 0.5.0 | Run. It stamps each write with the system clock and stopped working when the clock was stepped back five minutes. It also re-sends everything it holds on a timer. |

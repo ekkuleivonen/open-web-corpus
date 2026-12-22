@@ -1,14 +1,23 @@
-import { Compass, Globe, Loader2, Search, Sparkles, SquareTerminal, X } from "lucide-react";
-import { useEffect } from "react";
+import { ArrowLeft, ArrowRight, Compass, Globe, Loader2, Search, Sparkles, SquareTerminal, X } from "lucide-react";
+import { type RefObject, useEffect, useRef } from "react";
 import { TabsProvider, useOptionalTabs, useTabs } from "@/app/tabs";
-import { type BrowseTab, isBlankBrowseTab, tabElementId } from "@/app/tabs-state";
+import {
+  type BrowseTab,
+  canBrowseBack,
+  canBrowseForward,
+  canBrowseReload,
+  committedBrowseInput,
+  isBlankBrowseTab,
+  tabElementId,
+} from "@/app/tabs-state";
 import { OwcLogo } from "@/components/brand/owc-logo";
 import { LoadingProgress } from "@/components/loading-progress";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
 import type { Scope } from "@/lib/control";
-import { shortcut } from "@/lib/native";
+import { isMac, shortcut } from "@/lib/native";
 import { detectUrlCandidate, formatCoverage } from "./history";
+import { OmniboxInput } from "./omnibox";
 import { PageView } from "./page-view";
 import { ResultsList } from "./results-list";
 import { UncapturedView } from "./uncaptured-view";
@@ -59,6 +68,77 @@ function ActiveBrowseScreen() {
   return <BrowseTabContent tab={active} active={true} />;
 }
 
+function BrowseToolbar({ tab, inputRef }: { tab: BrowseTab; inputRef: RefObject<HTMLInputElement | null> }) {
+  const {
+    setBrowseDraft,
+    submitBrowse,
+    goBrowseBack,
+    goBrowseForward,
+    reloadBrowse,
+    cancelBrowse,
+  } = useTabs();
+
+  const canBack = canBrowseBack(tab);
+  const canForward = canBrowseForward(tab);
+  const canReload = canBrowseReload(tab);
+  const committedInput = committedBrowseInput(tab);
+  const backTitle = isMac ? "Back (⌘[)" : "Back (Alt+←)";
+  const forwardTitle = isMac ? "Forward (⌘])" : "Forward (Alt+→)";
+
+  function handleOmniboxRevert() {
+    if (!tab.loading && committedInput !== null && tab.draft !== committedInput) {
+      setBrowseDraft(tab.id, committedInput);
+    }
+  }
+
+  return (
+    <div
+      role="toolbar"
+      aria-label="Browse toolbar"
+      className="flex h-10 shrink-0 items-center gap-2 border-b bg-background px-3"
+    >
+      <div className="flex shrink-0 items-center gap-1">
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          aria-label="Back"
+          title={backTitle}
+          disabled={!canBack}
+          onClick={() => goBrowseBack(tab.id)}
+        >
+          <ArrowLeft />
+        </Button>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          aria-label="Forward"
+          title={forwardTitle}
+          disabled={!canForward}
+          onClick={() => goBrowseForward(tab.id)}
+        >
+          <ArrowRight />
+        </Button>
+      </div>
+      <OmniboxInput
+        value={tab.draft}
+        onChange={(value) => setBrowseDraft(tab.id, value)}
+        onSubmit={(value) => submitBrowse(tab.id, value)}
+        onCancel={() => cancelBrowse(tab.id)}
+        onEscape={handleOmniboxRevert}
+        onBlur={handleOmniboxRevert}
+        onReload={canReload ? () => reloadBrowse(tab.id) : undefined}
+        canReload={canReload}
+        loading={tab.loading}
+        placeholder="Enter a URL or search saved pages…"
+        inputRef={inputRef}
+        className="flex-1"
+      />
+    </div>
+  );
+}
+
 function BrowseTabContent({ tab, active }: { tab: BrowseTab; active: boolean }) {
   const {
     scope,
@@ -74,20 +154,29 @@ function BrowseTabContent({ tab, active }: { tab: BrowseTab; active: boolean }) 
     reloadBrowse,
     cancelBrowse,
     fillBrowseStarter,
-    homeInputRef,
+    registerBrowseInput,
   } = useTabs();
 
   const blank = isBlankBrowseTab(tab);
   const looksLikeUrl = detectUrlCandidate(tab.draft) !== null;
+  const startInputRef = useRef<HTMLInputElement | null>(null);
+  const toolbarInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    const input = blank ? startInputRef.current : toolbarInputRef.current;
+    registerBrowseInput(tab.id, input);
+    return () => registerBrowseInput(tab.id, null);
+  }, [tab.id, blank, active, registerBrowseInput]);
 
   useEffect(() => {
     if (active && blank && !keyboardFocusIsOnTab(tab.id)) {
-      homeInputRef.current?.focus();
+      startInputRef.current?.focus();
     }
-  }, [active, blank, tab.id, homeInputRef]);
+  }, [active, blank, tab.id]);
 
   return (
     <div hidden={!active} className="flex min-h-0 flex-1 flex-col">
+      {!blank && <BrowseToolbar tab={tab} inputRef={toolbarInputRef} />}
       <div
         aria-busy={tab.loading}
         className={`flex min-h-0 flex-1 flex-col overflow-hidden transition-opacity ${
@@ -112,7 +201,7 @@ function BrowseTabContent({ tab, active }: { tab: BrowseTab; active: boolean }) 
                       size="xs"
                       variant="segment"
                       aria-pressed={true}
-                      onClick={() => homeInputRef.current?.focus()}
+                      onClick={() => startInputRef.current?.focus()}
                       className="h-7 min-w-24 px-3.5"
                     >
                       <Compass className="size-3.5" />
@@ -172,7 +261,7 @@ function BrowseTabContent({ tab, active }: { tab: BrowseTab; active: boolean }) 
                       )}
                     </span>
                     <input
-                      ref={homeInputRef}
+                      ref={startInputRef}
                       type="text"
                       aria-label="Address or query"
                       placeholder="Enter a URL or search saved pages…"
@@ -193,7 +282,7 @@ function BrowseTabContent({ tab, active }: { tab: BrowseTab; active: boolean }) 
                         onMouseDown={(event) => event.preventDefault()}
                         onClick={() => {
                           setBrowseDraft(tab.id, "");
-                          homeInputRef.current?.focus();
+                          startInputRef.current?.focus();
                         }}
                         className="rounded-full"
                       >

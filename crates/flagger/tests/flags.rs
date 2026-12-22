@@ -6,8 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use owc_flagger::{FLAGGER_VERSION, RULES, flagger_flags};
-use owc_store::{CaptureRecord, header};
-use saved_responses::{Saved, saved_responses};
+use saved_responses::saved_responses;
 
 const WRITE_AGAIN: &str = "OWC_WRITE_FLAGS";
 
@@ -15,22 +14,11 @@ fn kept_file() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("flags.txt")
 }
 
-fn record_of(saved: &Saved) -> CaptureRecord {
-    let mut record = CaptureRecord::new(&saved.url, 0, "saved");
-    record.http_status = saved.status;
-    record.response_headers = saved
-        .response_headers
-        .iter()
-        .map(|(name, value)| header(name.as_bytes(), value.as_bytes()))
-        .collect();
-    record
-}
-
 fn flags_now() -> BTreeMap<String, String> {
     saved_responses()
         .iter()
         .map(|saved| {
-            let flags: Vec<&str> = flagger_flags(&record_of(saved))
+            let flags: Vec<&str> = flagger_flags(saved.status, &saved.response_headers)
                 .into_iter()
                 .map(|flag| flag.as_str())
                 .collect();
@@ -111,10 +99,12 @@ fn the_flags_of_every_saved_response_are_as_kept() {
 
 #[test]
 fn every_rule_flags_a_saved_response() {
-    let records: Vec<CaptureRecord> = saved_responses().iter().map(record_of).collect();
+    let records = saved_responses();
     for (index, rule) in RULES.iter().enumerate() {
         assert!(
-            records.iter().any(|record| rule.holds(record)),
+            records
+                .iter()
+                .any(|saved| rule.holds(saved.status, &saved.response_headers)),
             "rule {index} ({}) flags no saved response",
             rule.flag.as_str()
         );

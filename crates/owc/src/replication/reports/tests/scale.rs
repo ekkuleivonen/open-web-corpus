@@ -1,5 +1,5 @@
 use super::*;
-use crate::replication::protocol::HANDSHAKE;
+use crate::replication::protocol::SESSION_IDLE;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use futures::future::join_all;
@@ -199,7 +199,7 @@ async fn run(n: usize, on: bool) -> Result<()> {
         let start = Instant::now();
         let before = cost(&peers);
         if label == "quiet" {
-            tokio::time::sleep(HANDSHAKE * 2 + Duration::from_secs(1)).await;
+            tokio::time::sleep(SESSION_IDLE + Duration::from_secs(1)).await;
         }
         for tick in 1..=ticks {
             let began = tokio::time::Instant::now();

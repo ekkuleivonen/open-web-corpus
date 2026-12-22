@@ -21,7 +21,20 @@ use crate::discovery::Discovery;
 
 const COUNTER: &str = "peer-report-counter.json";
 const MAX_PERIOD: u64 = 6 * 3600;
+#[cfg(not(test))]
+const COMPARISON: Duration = Duration::from_secs(30);
+#[cfg(test)]
 const COMPARISON: Duration = Duration::from_secs(2);
+#[cfg(not(test))]
+const OLDER_BOARD_RECHECK: Duration = Duration::from_secs(120);
+#[cfg(test)]
+const OLDER_BOARD_RECHECK: Duration = Duration::from_secs(3);
+const NO_PROGRESS_SAME_DIGEST: Duration = Duration::from_secs(COMPARISON.as_secs() / 2);
+const NO_PROGRESS_FLOOR: Duration = Duration::from_millis(250);
+const _: () = assert!(
+    COMPARISON.as_secs() < super::protocol::POOL_IDLE.as_secs()
+        && super::protocol::POOL_IDLE.as_secs() < super::protocol::SESSION_IDLE.as_secs()
+);
 pub(super) const LIMIT: usize = 1024;
 const BATCH: usize = 32;
 const MAX_BATCHES: usize = 4;
@@ -162,10 +175,26 @@ impl Signed {
 pub(super) struct Reports {
     latest: BTreeMap<EndpointId, Signed>,
     last_match: Option<(EndpointId, u64, blake3::Hash)>,
+    repair_from: BTreeMap<EndpointId, blake3::Hash>,
+    board_digest_only: BTreeMap<EndpointId, Instant>,
     revised: bool,
     counter: u64,
     #[cfg(test)]
     time: Option<u64>,
+}
+
+struct Pull {
+    more: bool,
+    progress: bool,
+}
+
+enum Comparison {
+    Full(bool),
+    Pull {
+        remote: blake3::Hash,
+        more: bool,
+        progress: bool,
+    },
 }
 
 impl Reports {
@@ -420,7 +449,7 @@ impl Replication {
         batch: Vec<Signed>,
         more: bool,
         at: u64,
-    ) -> Result<bool> {
+    ) -> Result<Pull> {
         ensure!(batch.len() <= BATCH && self.report_neighbour(peer));
         let network = self.fleets.own.binding.network_id;
         let mut verified = Vec::new();
@@ -486,10 +515,13 @@ impl Replication {
             }
             self.board_changed.notify_one();
         }
-        Ok(more && progress && reports.latest.len() < LIMIT)
+        Ok(Pull {
+            more: more && progress && reports.latest.len() < LIMIT,
+            progress,
+        })
     }
 
-    async fn ask_reports(self: &Arc<Self>, peer: EndpointId) -> Result<bool> {
+    async fn ask_reports(self: &Arc<Self>, peer: EndpointId) -> Result<Pull> {
         ensure!(self.report_neighbour(peer));
         let inventory = self
             .current_reports(self.report_time())
@@ -511,42 +543,119 @@ impl Replication {
         .await?
     }
 
-    pub(super) fn board_digest(&self, peer: EndpointId) -> Result<Reply> {
+    pub(super) fn board_digest(
+        &self,
+        peer: EndpointId,
+        remote: Option<blake3::Hash>,
+    ) -> Result<Reply> {
         ensure!(self.report_neighbour(peer));
-        Ok(Reply::BoardDigest(
-            self.current_reports(self.report_time())
-                .digest()
-                .to_string(),
-        ))
+        let at = self.report_time();
+        let mut reports = self.current_reports(at);
+        let digest = reports.digest();
+        if let Some(remote) = remote {
+            reports.board_digest_only.remove(&peer);
+            if remote == digest {
+                reports.last_match = Some((peer, at, digest));
+                self.board_matched.notify_waiters();
+                self.board_matched.notify_one();
+            } else {
+                reports.repair_from.insert(peer, remote);
+                self.repair_board_now.notify_one();
+            }
+        } else {
+            reports
+                .board_digest_only
+                .entry(peer)
+                .or_insert_with(Instant::now);
+        }
+        Ok(Reply::BoardDigest(digest.to_string()))
     }
 
-    pub(super) async fn compare_board(self: &Arc<Self>, peer: EndpointId) -> Result<bool> {
-        let Reply::BoardDigest(digest) = self
-            .ask_bounded(peer.into(), Request::BoardDigest, &mut 96)
-            .await?
-        else {
-            anyhow::bail!("board digest unavailable");
-        };
-        let digest = blake3::Hash::from_hex(digest)?;
+    async fn pull_board(self: &Arc<Self>, peer: EndpointId, remote: blake3::Hash) -> Result<Pull> {
         let mut more = true;
+        let mut progress = false;
         for round in 0..=MAX_BATCHES {
             ensure!(self.report_neighbour(peer));
             let at = self.report_time();
             {
                 let mut reports = self.current_reports(at);
-                if reports.digest() == digest {
-                    reports.last_match = Some((peer, at, digest));
+                if reports.digest() == remote {
+                    reports.last_match = Some((peer, at, remote));
                     self.board_matched.notify_waiters();
                     self.board_matched.notify_one();
-                    return Ok(false);
+                    return Ok(Pull {
+                        more: false,
+                        progress: true,
+                    });
                 }
             }
             if !more || round == MAX_BATCHES {
                 break;
             }
-            more = self.ask_reports(peer).await?;
+            let step = self.ask_reports(peer).await?;
+            progress |= step.progress;
+            more = step.more;
         }
-        Ok(more)
+        Ok(Pull { more, progress })
+    }
+
+    pub(super) async fn compare_board(self: &Arc<Self>, peer: EndpointId) -> Result<bool> {
+        let (local, older) = {
+            let reports = self.current_reports(self.report_time());
+            (
+                reports.digest(),
+                reports
+                    .board_digest_only
+                    .get(&peer)
+                    .is_some_and(|at| at.elapsed() < OLDER_BOARD_RECHECK),
+            )
+        };
+        let reply = if older {
+            self.ask_bounded(peer.into(), Request::BoardDigest, &mut 96)
+                .await?
+        } else {
+            match self
+                .ask_bounded(
+                    peer.into(),
+                    Request::CompareBoard(*local.as_bytes()),
+                    &mut 96,
+                )
+                .await
+            {
+                Ok(reply) => {
+                    self.peer_reports
+                        .lock()
+                        .unwrap()
+                        .board_digest_only
+                        .remove(&peer);
+                    reply
+                }
+                Err(error)
+                    if matches!(
+                        error.downcast_ref::<iroh::endpoint::ReadToEndError>(),
+                        Some(iroh::endpoint::ReadToEndError::Read(
+                            iroh::endpoint::ReadError::Reset(_)
+                        ))
+                    ) =>
+                {
+                    let reply = self
+                        .ask_bounded(peer.into(), Request::BoardDigest, &mut 96)
+                        .await?;
+                    self.peer_reports
+                        .lock()
+                        .unwrap()
+                        .board_digest_only
+                        .insert(peer, Instant::now());
+                    reply
+                }
+                Err(error) => return Err(error),
+            }
+        };
+        let Reply::BoardDigest(digest) = reply else {
+            anyhow::bail!("board digest unavailable");
+        };
+        let digest = blake3::Hash::from_hex(digest)?;
+        Ok(self.pull_board(peer, digest).await?.more)
     }
 
     async fn confirm_board(&self) {
@@ -560,37 +669,136 @@ impl Replication {
         }
     }
 
+    async fn run_comparison(
+        self: &Arc<Self>,
+        peer: EndpointId,
+        remote: Option<blake3::Hash>,
+    ) -> (EndpointId, Comparison) {
+        match remote {
+            None => (
+                peer,
+                Comparison::Full(self.compare_board(peer).await.unwrap_or(false)),
+            ),
+            Some(remote) => {
+                let pull = self.pull_board(peer, remote).await.unwrap_or(Pull {
+                    more: false,
+                    progress: false,
+                });
+                (
+                    peer,
+                    Comparison::Pull {
+                        remote,
+                        more: pull.more,
+                        progress: pull.progress,
+                    },
+                )
+            }
+        }
+    }
+
     async fn compare_boards(self: &Arc<Self>) {
         let mut interval = tokio::time::interval(COMPARISON);
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut updates = self.fleets.updates.subscribe();
         let mut comparing = BTreeMap::new();
+        let mut last_no_progress: BTreeMap<EndpointId, (blake3::Hash, Instant)> = BTreeMap::new();
         let mut requests = FuturesUnordered::new();
         loop {
-            let repeat = tokio::select! {
-                _ = interval.tick() => None,
-                _ = self.compare_board_now.notified() => None,
-                _ = updates.changed() => None,
-                Some((peer, more)) = requests.next() => {
-                    let pending = comparing.remove(&peer).unwrap_or(false);
-                    if !(pending || more) {
-                        continue;
-                    }
-                    Some(peer)
+            enum Event {
+                All { periodic: bool },
+                Repair,
+                Done(EndpointId, Comparison),
+            }
+            let event = tokio::select! {
+                _ = interval.tick() => Event::All { periodic: true },
+                _ = self.compare_board_now.notified() => Event::All { periodic: false },
+                _ = updates.changed() => {
+                    last_no_progress.clear();
+                    Event::All { periodic: false }
                 }
+                _ = self.repair_board_now.notified() => Event::Repair,
+                Some((peer, outcome)) = requests.next() => Event::Done(peer, outcome),
             };
             self.expire_reports();
-            for peer in self.neighbours.lock().unwrap().direct_ids() {
-                if repeat.is_some_and(|id| id != peer) {
-                    continue;
+            match event {
+                Event::Repair => {
+                    let repairs: Vec<_> = {
+                        let mut reports = self.peer_reports.lock().unwrap();
+                        std::mem::take(&mut reports.repair_from)
+                            .into_iter()
+                            .collect()
+                    };
+                    for (peer, remote) in repairs {
+                        if !self.report_neighbour(peer) || comparing.contains_key(&peer) {
+                            continue;
+                        }
+                        if last_no_progress.get(&peer).is_some_and(|(digest, at)| {
+                            (*digest == remote && at.elapsed() < NO_PROGRESS_SAME_DIGEST)
+                                || at.elapsed() < NO_PROGRESS_FLOOR
+                        }) {
+                            continue;
+                        }
+                        comparing.insert(peer, false);
+                        requests.push(self.run_comparison(peer, Some(remote)));
+                    }
                 }
-                if let Some(pending) = comparing.get_mut(&peer) {
-                    *pending = true;
-                } else {
-                    comparing.insert(peer, false);
-                    requests.push(async move {
-                        (peer, self.compare_board(peer).await.unwrap_or(false))
-                    });
+                Event::Done(peer, outcome) => {
+                    let pending = comparing.remove(&peer).unwrap_or(false);
+                    match outcome {
+                        Comparison::Full(more) => {
+                            if (pending || more) && self.report_neighbour(peer) {
+                                comparing.insert(peer, false);
+                                requests.push(self.run_comparison(peer, None));
+                            }
+                        }
+                        Comparison::Pull {
+                            remote,
+                            more,
+                            progress,
+                        } => {
+                            if progress {
+                                last_no_progress.remove(&peer);
+                            } else {
+                                last_no_progress.insert(peer, (remote, Instant::now()));
+                            }
+                            if !self.report_neighbour(peer) {
+                                continue;
+                            }
+                            if pending {
+                                comparing.insert(peer, false);
+                                requests.push(self.run_comparison(peer, None));
+                            } else if more {
+                                comparing.insert(peer, false);
+                                requests.push(self.run_comparison(peer, Some(remote)));
+                            }
+                        }
+                    }
+                }
+                Event::All { periodic } => {
+                    let older = {
+                        let mut reports = self.peer_reports.lock().unwrap();
+                        if periodic {
+                            reports
+                                .board_digest_only
+                                .retain(|peer, _| self.report_neighbour(*peer));
+                            last_no_progress.retain(|peer, (_, at)| {
+                                self.report_neighbour(*peer)
+                                    && at.elapsed() < NO_PROGRESS_SAME_DIGEST
+                            });
+                        }
+                        reports.board_digest_only.clone()
+                    };
+                    for peer in self.neighbours.lock().unwrap().direct_ids() {
+                        if periodic && self.endpoint.id() > peer && !older.contains_key(&peer) {
+                            continue;
+                        }
+                        if let Some(pending) = comparing.get_mut(&peer) {
+                            *pending = true;
+                        } else {
+                            comparing.insert(peer, false);
+                            requests.push(self.run_comparison(peer, None));
+                        }
+                    }
                 }
             }
         }

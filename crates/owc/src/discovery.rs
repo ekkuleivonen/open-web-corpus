@@ -144,7 +144,13 @@ impl Discovery {
             } else {
                 Endpoint::builder(presets::N0)
             };
-            builder.hooks(admission.clone()).secret_key(key.clone())
+            let transport = iroh::endpoint::QuicTransportConfig::builder()
+                .mtu_discovery_config(None)
+                .build();
+            builder
+                .transport_config(transport)
+                .hooks(admission.clone())
+                .secret_key(key.clone())
         })
         .await?;
         Self::run(dir, network, endpoint, fleets, admission)
@@ -194,7 +200,12 @@ impl Discovery {
         capacity.check(&own)?;
         *replication.own_contribution.lock().unwrap() = own;
         let contacts = Contacts::load(dir, &network, endpoint.id());
-        let gossip = Gossip::builder().alpn(GOSSIP_ALPN).spawn(endpoint.clone());
+        let mut membership = iroh_gossip::MembershipConfig::default();
+        membership.shuffle_interval = Duration::from_secs(300);
+        let gossip = Gossip::builder()
+            .alpn(GOSSIP_ALPN)
+            .membership_config(membership)
+            .spawn(endpoint.clone());
         let router = Router::builder(endpoint)
             .accept(GOSSIP_ALPN, gossip.clone())
             .accept(replication::ALPN, replication.clone())

@@ -659,3 +659,149 @@ async fn browser_captures_expose_method_and_browser_and_keep_rendered_utf8_text(
     .unwrap();
     assert_eq!(headings, vec![vec![Value::Text("Café".to_owned())]]);
 }
+
+#[tokio::test]
+async fn corrupt_parquet_captures_footer_fails_count_instead_of_returning_zero() {
+    let dir = tempfile::tempdir().unwrap();
+    fixture::keys(dir.path());
+    let mut store = Store::open(dir.path()).unwrap();
+    let segment = Segment::from_key("example.com");
+    for i in 0..8 {
+        let mut record = CaptureRecord::new(&format!("https://example.com/p{i}"), i + 1, "c1");
+        record.http_status = Some(200);
+        record.format = Some("html".into());
+        let body = b"<p>hello</p>";
+        store
+            .record_response(&segment, record, Some(body), Some(body))
+            .unwrap();
+    }
+    store.finish_index(&segment).unwrap();
+    let policy = RowsPolicy {
+        stream_bytes: 1,
+        ..Default::default()
+    };
+    owc_store::build_missing_rows_with(dir.path(), policy, &AtomicBool::new(false)).unwrap();
+    let snap = owc_store::snapshot(dir.path()).unwrap();
+    let cap_file = snap[0]
+        .ranges
+        .iter()
+        .flatten()
+        .find(|f| f.table == RowsTable::Captures && f.format == owc_store::RowsFormat::Parquet)
+        .unwrap();
+    let original_len = fs::metadata(&cap_file.path).unwrap().len();
+    fs::write(&cap_file.path, vec![0u8; original_len as usize]).unwrap();
+    let error = whole(dir.path(), "SELECT count(*) FROM captures")
+        .await
+        .unwrap_err();
+    assert!(!error.is_empty());
+}
+
+#[tokio::test]
+async fn range_pruning_row_group_pruning_filtered_documents_and_join_selection_match_unpruned() {
+    let dir = tempfile::tempdir().unwrap();
+    fixture::keys(dir.path());
+    let mut store = Store::open(dir.path()).unwrap();
+    let segment = Segment::from_key("example.com");
+    let mut target_id = String::new();
+    for i in 0..40 {
+        let url = format!("https://example.com/item-{i:02}");
+        let mut record = CaptureRecord::new(&url, 1_780_000_000_000_000_000 + i, "c1");
+        record.http_status = Some(if i % 5 == 0 { 404 } else { 200 });
+        record.format = Some("html".into());
+        let body = format!("<h1>Page {i}</h1><a href='/next/{i}'>link</a>");
+        let stored = store
+            .record_response(
+                &segment,
+                record,
+                Some(body.as_bytes()),
+                Some(body.as_bytes()),
+            )
+            .unwrap();
+        if i == 17 {
+            target_id = owc_store::hex(&stored.capture_id);
+        }
+    }
+    store.finish_index(&segment).unwrap();
+    let policy = RowsPolicy {
+        stream_bytes: 1,
+        split_bytes: 8 << 10,
+        ..Default::default()
+    };
+    owc_store::build_missing_rows_with(dir.path(), policy, &AtomicBool::new(false)).unwrap();
+    let snap = owc_store::snapshot(dir.path()).unwrap();
+    assert!(snap[0].ranges.len() > 2, "expected multiple ranges");
+    let total_cap_files = snap[0]
+        .ranges
+        .iter()
+        .flatten()
+        .filter(|f| f.table == RowsTable::Captures)
+        .count();
+
+    let limits = QueryLimits::of_this_machine().unwrap();
+    let q_url = "SELECT url, http_status FROM captures WHERE url = 'https://example.com/item-17'";
+    let ans_url = ask(dir.path(), q_url, limits, &Readers::new())
+        .await
+        .unwrap();
+    let plan_url = ans_url.cost.display();
+    let scanned: usize = plan_url
+        .split("files=")
+        .nth(1)
+        .and_then(|r| r.split(',').next())
+        .and_then(|n| n.parse().ok())
+        .expect("RowsExec displays file count");
+    assert!(
+        scanned < total_cap_files,
+        "expected range pruning ({scanned} of {total_cap_files}):\n{plan_url}"
+    );
+    let (_, rows_url) = whole(dir.path(), q_url).await.unwrap();
+    assert_eq!(
+        rows_url,
+        vec![vec![
+            Value::Text("https://example.com/item-17".into()),
+            Value::Integer(200),
+        ]]
+    );
+
+    let (_, rows_404) = whole(
+        dir.path(),
+        "SELECT count(*) FROM captures WHERE http_status = 404",
+    )
+    .await
+    .unwrap();
+    assert_eq!(rows_404, vec![vec![Value::Integer(8)]]);
+
+    let (_, rows_doc) = whole(
+        dir.path(),
+        &format!("SELECT text FROM documents WHERE capture_id = '{target_id}'"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        rows_doc,
+        vec![vec![Value::Text(
+            "<h1>Page 17</h1><a href='/next/17'>link</a>".into()
+        )]]
+    );
+
+    let join_sql = "SELECT c.url, count(*) FROM captures c JOIN dom d USING (capture_id) WHERE c.url = 'https://example.com/item-17' GROUP BY c.url";
+    let fast_join = ask(dir.path(), join_sql, limits, &Readers::new())
+        .await
+        .unwrap();
+    assert!(
+        fast_join.cost.display().contains("HashJoinExec"),
+        "{}",
+        fast_join.cost.display()
+    );
+    let tiny = QueryLimits {
+        memory: 1,
+        ..limits
+    };
+    let spill_join = ask(dir.path(), join_sql, tiny, &Readers::new())
+        .await
+        .unwrap();
+    assert!(
+        spill_join.cost.display().contains("SortMergeJoinExec"),
+        "{}",
+        spill_join.cost.display()
+    );
+}

@@ -24,6 +24,14 @@ use super::{Replication, fleet::Fleets, routes};
 pub(crate) const ALPN: &[u8] = b"owc/archive/3";
 pub(super) const MAX_METADATA: usize = 512 << 10;
 pub(super) const HANDSHAKE: Duration = Duration::from_secs(5);
+#[cfg(not(test))]
+pub(super) const POOL_IDLE: Duration = Duration::from_secs(45);
+#[cfg(test)]
+pub(super) const POOL_IDLE: Duration = Duration::from_secs(5);
+#[cfg(not(test))]
+pub(super) const SESSION_IDLE: Duration = Duration::from_secs(60);
+#[cfg(test)]
+pub(super) const SESSION_IDLE: Duration = Duration::from_secs(10);
 pub(super) const TRANSFER: Duration = Duration::from_secs(3600);
 
 #[derive(Serialize, Deserialize)]
@@ -55,6 +63,7 @@ pub(super) enum Request {
     AdmitGossip,
     ConfirmGossip([u8; 16], [u8; 32]),
     BoardDigest,
+    CompareBoard([u8; 32]),
     PeerReports(Vec<(EndpointId, u64)>),
     CheckFleetUpdates(Vec<(EndpointId, EndpointId, bool)>),
     FleetUpdates(Vec<super::fleet::FleetUpdate>),
@@ -115,9 +124,59 @@ pub(super) enum Place {
     Offer,
 }
 
+type IdleSession = (u64, Arc<Mutex<Option<OwnedSemaphorePermit>>>, Connection);
+
+#[derive(Default)]
+struct IdleSessions {
+    next: u64,
+    queue: VecDeque<IdleSession>,
+}
+
+struct SessionLease<'a> {
+    requests: &'a Requests,
+    idle: Option<u64>,
+    permit: Arc<Mutex<Option<OwnedSemaphorePermit>>>,
+}
+
+impl<'a> SessionLease<'a> {
+    fn new(requests: &'a Requests, permit: OwnedSemaphorePermit) -> Self {
+        Self {
+            requests,
+            idle: None,
+            permit: Arc::new(Mutex::new(Some(permit))),
+        }
+    }
+
+    fn mark_idle(&mut self, conn: &Connection) {
+        if self.idle.is_none() && self.alive() {
+            self.idle = Some(self.requests.register_idle(&self.permit, conn));
+        }
+    }
+
+    fn mark_busy(&mut self) {
+        if let Some(id) = self.idle.take() {
+            self.requests.unregister_idle(id);
+        }
+    }
+
+    fn alive(&self) -> bool {
+        self.permit.lock().unwrap().is_some()
+    }
+}
+
+impl Drop for SessionLease<'_> {
+    fn drop(&mut self) {
+        if let Some(id) = self.idle.take() {
+            self.requests.unregister_idle(id);
+        }
+    }
+}
+
 pub(super) struct Requests {
     #[cfg(test)]
     pub(super) other_version: std::sync::atomic::AtomicBool,
+    #[cfg(test)]
+    pub(super) board_digest_only: std::sync::atomic::AtomicBool,
     places: Mutex<BTreeMap<(EndpointId, Place), Weak<Semaphore>>>,
     pub(super) openings: Semaphore,
     pub(super) pool: ConnectionPool,
@@ -127,7 +186,8 @@ pub(super) struct Requests {
     pub(super) fleet_attempts: std::sync::atomic::AtomicU64,
     hints: MemoryLookup,
     recent: Mutex<VecDeque<EndpointId>>,
-    pub(super) sessions: Semaphore,
+    pub(super) sessions: Arc<Semaphore>,
+    idle_sessions: Mutex<IdleSessions>,
     pub(super) streams: Arc<Semaphore>,
 }
 
@@ -164,12 +224,15 @@ impl Requests {
             }
         });
         options.connect_timeout = HANDSHAKE;
+        options.idle_timeout = POOL_IDLE;
         options.max_connections = routes::MAX_ROOTS;
         options.max_pending_connections = routes::CONTACTS;
         Ok(Self {
             places: Mutex::default(),
             #[cfg(test)]
             other_version: Default::default(),
+            #[cfg(test)]
+            board_digest_only: Default::default(),
             openings: Semaphore::new(routes::FANOUT),
             pool: ConnectionPool::new(endpoint.clone(), ALPN, options),
             #[cfg(test)]
@@ -178,7 +241,8 @@ impl Requests {
             fleet_attempts: Default::default(),
             hints,
             recent: Mutex::default(),
-            sessions: Semaphore::new(routes::MAX_ROOTS),
+            sessions: Arc::new(Semaphore::new(routes::MAX_ROOTS)),
+            idle_sessions: Mutex::default(),
             streams: Arc::new(Semaphore::new(routes::CONTACTS * routes::FANOUT)),
         })
     }
@@ -208,6 +272,51 @@ impl Requests {
     ) -> (OwnedSemaphorePermit, tokio::sync::SemaphorePermit<'_>) {
         let peer = self.place(id, Place::Opening).await;
         (peer, self.openings.acquire().await.unwrap())
+    }
+
+    fn acquire_session(&self) -> Result<OwnedSemaphorePermit> {
+        if let Ok(permit) = self.sessions.clone().try_acquire_owned() {
+            return Ok(permit);
+        }
+        let evicted = {
+            let mut idle = self.idle_sessions.lock().unwrap();
+            loop {
+                let Some((_, slot, conn)) = idle.queue.pop_front() else {
+                    break None;
+                };
+                if let Some(permit) = slot.lock().unwrap().take() {
+                    break Some((permit, conn));
+                }
+            }
+        };
+        if let Some((permit, conn)) = evicted {
+            conn.close(0u8.into(), b"idle");
+            return Ok(permit);
+        }
+        Ok(self.sessions.clone().try_acquire_owned()?)
+    }
+
+    fn register_idle(
+        &self,
+        slot: &Arc<Mutex<Option<OwnedSemaphorePermit>>>,
+        conn: &Connection,
+    ) -> u64 {
+        let mut idle = self.idle_sessions.lock().unwrap();
+        idle.next = idle.next.wrapping_add(1);
+        let id = idle.next;
+        idle.queue.push_back((id, slot.clone(), conn.clone()));
+        id
+    }
+
+    #[cfg(test)]
+    pub(super) fn idle_session_count(&self) -> usize {
+        self.idle_sessions.lock().unwrap().queue.len()
+    }
+
+    fn unregister_idle(&self, id: u64) {
+        if let Ok(mut idle) = self.idle_sessions.lock() {
+            idle.queue.retain(|entry| entry.0 != id);
+        }
     }
 
     fn hint(&self, peer: EndpointAddr) -> bool {
@@ -381,6 +490,7 @@ impl Replication {
                     | Request::AdmitGossip
                     | Request::ConfirmGossip(..)
                     | Request::BoardDigest
+                    | Request::CompareBoard(..)
                     | Request::PeerReports(..)
             );
         ensure!(
@@ -398,7 +508,10 @@ impl Replication {
         let mut rx = timeout_at(deadline, async {
             let (mut tx, rx) = conn.open_bi().await?;
             ensure!(!self.fleets.removed(id), "removed peer ID");
-            if matches!(request, Request::BoardDigest | Request::PeerReports(..)) {
+            if matches!(
+                request,
+                Request::BoardDigest | Request::CompareBoard(..) | Request::PeerReports(..)
+            ) {
                 ensure!(self.report_neighbour(id));
             }
             self.requests.send_request(&mut tx, &request).await?;
@@ -416,7 +529,10 @@ impl Replication {
         .unwrap()
         .push((id, serde_json::to_vec(&request)?.len() + bytes.len()));
         #[cfg(test)]
-        if matches!(request, Request::BoardDigest | Request::PeerReports(..)) {
+        if matches!(
+            request,
+            Request::BoardDigest | Request::CompareBoard(..) | Request::PeerReports(..)
+        ) {
             self.requests.report_bytes.fetch_add(
                 (serde_json::to_vec(&request)?.len() + bytes.len()) as u64,
                 super::Ordering::Relaxed,
@@ -549,7 +665,7 @@ impl Replication {
     }
 
     async fn serve_requests(&self, conn: Connection, mut tx: SendStream) -> Result<()> {
-        let session = self.requests.sessions.try_acquire()?;
+        let mut lease = SessionLease::new(&self.requests, self.requests.acquire_session()?);
         timeout(HANDSHAKE, send(&mut tx, &Reply::Ready)).await??;
         drop(tx);
         let mut active = FuturesUnordered::new();
@@ -557,6 +673,13 @@ impl Replication {
         let mut loans = FuturesUnordered::new();
         let mut following = FuturesUnordered::new();
         loop {
+            let idle =
+                active.is_empty() && crawls.is_empty() && loans.is_empty() && following.is_empty();
+            if idle {
+                lease.mark_idle(&conn);
+            } else {
+                lease.mark_busy();
+            }
             tokio::select! {
                 _ = conn.closed() => break,
                 Some(result) = active.next() => match result {
@@ -580,6 +703,10 @@ impl Replication {
                 Some(_) = following.next() => (),
                 incoming = conn.accept_bi(), if active.len() <= routes::CONTACTS => {
                     let Ok((tx, rx)) = incoming else { break };
+                    lease.mark_busy();
+                    if !lease.alive() {
+                        break;
+                    }
                     let slot = if active.len() == routes::CONTACTS {
                         None
                     } else {
@@ -587,13 +714,13 @@ impl Replication {
                     };
                     active.push(self.serve_request(&conn, tx, rx, slot));
                 }
-                _ = tokio::time::sleep(HANDSHAKE * 2), if active.is_empty() && crawls.is_empty() && loans.is_empty() && following.is_empty() => return Ok(()),
+                _ = tokio::time::sleep(SESSION_IDLE), if idle => return Ok(()),
             }
         }
         drop(active);
         drop(crawls);
         drop(loans);
-        drop(session);
+        drop(lease);
         while following.next().await.is_some() {}
         Ok(())
     }
@@ -680,7 +807,17 @@ impl Replication {
             }
             Request::Dispatch(msg) => self.receive_dispatch(*msg).await?,
             Request::Frontier(_) => Reply::Refused,
-            Request::BoardDigest => self.board_digest(peer)?,
+            Request::BoardDigest => self.board_digest(peer, None)?,
+            Request::CompareBoard(remote) => {
+                #[cfg(test)]
+                ensure!(
+                    !self
+                        .requests
+                        .board_digest_only
+                        .load(super::Ordering::Relaxed)
+                );
+                self.board_digest(peer, Some(blake3::Hash::from(remote)))?
+            }
             Request::CanAnswer(sites) => self.can_answer(sites),
             Request::EmptySegment(key) => self.empty_segment(&key).await,
             Request::PeerReports(entries) => self.report_reply(peer, entries)?,

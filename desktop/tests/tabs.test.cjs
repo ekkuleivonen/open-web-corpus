@@ -104,9 +104,6 @@ function loadWorkspaceModules(imports = {}) {
     map[`./${name}`] = mod;
     map[`@/features/browse/${name}`] = mod;
   }
-  const browserBar = load("@/app/browser-bar");
-  map["./browser-bar"] = browserBar;
-  map["@/app/browser-bar"] = browserBar;
   const statusBar = load("@/app/status-bar");
   map["./status-bar"] = statusBar;
   map["@/app/status-bar"] = statusBar;
@@ -198,7 +195,7 @@ async function mountWorkspace(t, control, { activeCrawls = 0 } = {}) {
   });
 
   const { TabsProvider, useTabs } = modules["@/app/tabs"];
-  const { BrowserBar } = modules["@/app/browser-bar"];
+  const { TabStrip } = modules["@/app/tab-strip"];
   const { BrowseScreen } = modules["@/features/browse/browse-screen"];
   const { MenuCommands } = modules["@/app/menu-commands"];
   const { StatusBar } = modules["@/app/status-bar"];
@@ -210,7 +207,7 @@ async function mountWorkspace(t, control, { activeCrawls = 0 } = {}) {
     return createElement(
       "div",
       null,
-      createElement(BrowserBar),
+      createElement(TabStrip),
       tabs.map((tab) => {
         const active = tab.id === activeId;
         if (tab.kind === "browse") {
@@ -261,10 +258,11 @@ async function mountWorkspace(t, control, { activeCrawls = 0 } = {}) {
     );
   });
 
+  const visible = (el) => !el.closest("[hidden]");
   const button = (label) => {
-    const match = [...document.querySelectorAll("button")].find(
-      (b) => b.getAttribute("aria-label") === label || b.textContent.trim() === label,
-    );
+    const match = [...document.querySelectorAll("button")]
+      .filter(visible)
+      .find((b) => b.getAttribute("aria-label") === label || b.textContent.trim() === label);
     assert.ok(match, `Missing button "${label}" in: ${document.body.textContent}`);
     return match;
   };
@@ -281,8 +279,11 @@ async function mountWorkspace(t, control, { activeCrawls = 0 } = {}) {
   const tabStrip = () => document.querySelector('[role="tablist"][aria-label="Workspace tabs"]');
   const headerInput = () =>
     document.querySelector("header")?.querySelector('input[aria-label="Address or query"]') ?? null;
+  const browseToolbar = () =>
+    [...document.querySelectorAll('[role="toolbar"][aria-label="Browse toolbar"]')].find(visible) ?? null;
+  const activeInputs = () => [...document.querySelectorAll('input[aria-label="Address or query"]')].filter(visible);
   const activeInput = () => {
-    const all = [...document.querySelectorAll('input[aria-label="Address or query"]')];
+    const all = activeInputs();
     assert.equal(all.length, 1, `Expected 1 visible omnibox input, got ${all.length}`);
     return all[0];
   };
@@ -293,8 +294,8 @@ async function mountWorkspace(t, control, { activeCrawls = 0 } = {}) {
       target.dispatchEvent(new window.Event("input", { bubbles: true }));
     });
     await act(async () => {
-      document
-        .querySelector('form[role="search"]')
+      [...document.querySelectorAll('form[role="search"]')]
+        .find(visible)
         .dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
     });
   };
@@ -310,6 +311,8 @@ async function mountWorkspace(t, control, { activeCrawls = 0 } = {}) {
     tabElements,
     tabStrip,
     headerInput,
+    browseToolbar,
+    activeInputs,
     activeInput,
     submitOmnibox,
     menu: (id) => act(async () => menuListener(id)),
@@ -409,11 +412,14 @@ test("tabs-state reducer manages creation, conversion, singleton utilities, last
   assert.equal(tabsState.tabTitle(state.tabs[0]), "New tab");
 });
 
-test("single tab hides tab strip and top omnibox on Start Page, and SQL switcher converts tab in place", async (t) => {
+test("single tab keeps top tab strip visible with no Browse toolbar on Start Page or SQL, and SQL switcher converts tab in place", async (t) => {
   const ui = await mountWorkspace(t, {});
 
-  assert.equal(ui.tabStrip(), null);
+  assert.ok(ui.tabStrip());
+  assert.equal(ui.tabElements().length, 1);
+  assert.equal(ui.tabElements()[0].textContent.trim(), "New tab");
   assert.equal(ui.headerInput(), null);
+  assert.equal(ui.browseToolbar(), null);
   assert.ok(ui.activeInput());
   const modeGroup = document.querySelector('[role="group"][aria-label="New tab mode"]');
   assert.ok(modeGroup);
@@ -422,14 +428,18 @@ test("single tab hides tab strip and top omnibox on Start Page, and SQL switcher
 
   await ui.click("SQL");
 
-  assert.equal(ui.tabStrip(), null);
+  assert.equal(ui.tabElements().length, 1);
+  assert.equal(ui.tabElements()[0].textContent.trim(), "SQL · hosts");
   assert.ok(document.querySelector('[data-sql-tab="tab-1"]'));
-  assert.ok(ui.headerInput());
-  assert.equal(ui.headerInput().placeholder, "Open a URL or search in a new tab…");
+  assert.equal(ui.headerInput(), null);
+  assert.equal(ui.browseToolbar(), null);
+  assert.equal(ui.activeInputs().length, 0);
 
   await ui.click("Switch to Browse");
-  assert.equal(ui.tabStrip(), null);
+  assert.equal(ui.tabElements().length, 1);
+  assert.equal(ui.tabElements()[0].textContent.trim(), "New tab");
   assert.equal(ui.headerInput(), null);
+  assert.equal(ui.browseToolbar(), null);
   assert.ok(document.querySelector('[role="group"][aria-label="New tab mode"]'));
 });
 
@@ -497,7 +507,7 @@ test("right-clicking + opens New Tab kind menu, reveals tab strip, and operation
   assert.equal(ui.tabElements()[2].getAttribute("aria-selected"), "true");
 });
 
-test("submitting from omnibox on SQL tab opens a new Browse tab without destroying the SQL tab", async (t) => {
+test("Ctrl+L on SQL tab opens a new Browse Start Page without destroying the SQL tab", async (t) => {
   const queries = [];
   const ui = await mountWorkspace(t, {
     query: async (input) => {
@@ -530,7 +540,15 @@ test("submitting from omnibox on SQL tab opens a new Browse tab without destroyi
 
   await ui.click("SQL");
   assert.ok(document.querySelector('[data-sql-tab="tab-1"]'));
-  assert.equal(ui.headerInput().value, "");
+  assert.equal(ui.activeInputs().length, 0);
+
+  await act(async () => {
+    window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "l", ctrlKey: true, bubbles: true, cancelable: true }));
+  });
+  assert.equal(ui.tabElements().length, 2);
+  assert.equal(ui.tabElements()[1].textContent.trim(), "New tab");
+  assert.equal(ui.tabElements()[1].getAttribute("aria-selected"), "true");
+  assert.ok(document.activeElement === ui.activeInput());
 
   await ui.submitOmnibox("books");
 
@@ -539,10 +557,12 @@ test("submitting from omnibox on SQL tab opens a new Browse tab without destroyi
   assert.equal(ui.tabElements()[0].textContent.trim(), "SQL · hosts");
   assert.equal(ui.tabElements()[1].textContent.trim(), "books");
   assert.equal(ui.tabElements()[1].getAttribute("aria-selected"), "true");
+  assert.ok(ui.browseToolbar());
   assert.match(ui.text(), /Books to Scrape/);
 
   await act(async () => ui.tabElements()[0].click());
   assert.equal(document.querySelector('[data-sql-tab="tab-1"]').hidden, false);
+  assert.equal(ui.browseToolbar(), null);
   assert.match(document.querySelector('[data-sql-preview="tab-1"]').textContent, /FROM hosts/);
 });
 
@@ -661,7 +681,7 @@ test("keyboard shortcuts open, close and focus tabs cleanly including last-tab r
   await act(async () => {
     window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "w", ctrlKey: true, bubbles: true, cancelable: true }));
   });
-  assert.equal(ui.tabStrip(), null);
+  assert.equal(ui.tabElements().length, 1);
 
   await ui.click("SQL");
   assert.ok(document.querySelector('[data-sql-tab="tab-1"]'));
@@ -669,8 +689,10 @@ test("keyboard shortcuts open, close and focus tabs cleanly including last-tab r
   await act(async () => {
     window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "w", ctrlKey: true, bubbles: true, cancelable: true }));
   });
-  assert.equal(ui.tabStrip(), null);
+  assert.equal(ui.tabElements().length, 1);
+  assert.equal(ui.tabElements()[0].textContent.trim(), "New tab");
   assert.equal(ui.headerInput(), null);
+  assert.equal(ui.browseToolbar(), null);
   assert.ok(document.querySelector('[role="group"][aria-label="New tab mode"]'));
 
   await ui.click("New tab");
@@ -679,14 +701,14 @@ test("keyboard shortcuts open, close and focus tabs cleanly including last-tab r
   assert.equal(closeButtons.length, 2);
   assert.equal(closeButtons[0].tabIndex, -1);
   await act(async () => closeButtons[1].click());
-  assert.equal(ui.tabStrip(), null);
+  assert.equal(ui.tabElements().length, 1);
 
   await ui.click("New tab");
   assert.equal(ui.tabElements().length, 2);
   await act(async () => {
     ui.tabElements()[1].dispatchEvent(new window.MouseEvent("auxclick", { button: 1, bubbles: true, cancelable: true }));
   });
-  assert.equal(ui.tabStrip(), null);
+  assert.equal(ui.tabElements().length, 1);
 });
 
 test("tablist supports ArrowLeft, ArrowRight, Home, End, Ctrl+Tab, Ctrl+Shift+Tab and restores focus on close", async (t) => {

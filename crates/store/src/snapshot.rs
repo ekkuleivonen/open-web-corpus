@@ -176,9 +176,41 @@ fn files(
     let mut ranges = Vec::new();
     let mut parsed_bytes = 0;
     for range in &index.ranges {
+        let mut range_bounds: Option<Box<(crate::ParsedKey, crate::ParsedKey)>> = None;
+        let mut complete_bounds = true;
+        for summary in range
+            .batches
+            .iter()
+            .map(|b| b.summary.as_ref())
+            .chain(range.streams.iter().map(|s| s.summary.as_ref()))
+        {
+            let Some(summary) = summary else {
+                complete_bounds = false;
+                break;
+            };
+            match &mut range_bounds {
+                None => {
+                    range_bounds = Some(Box::new((summary.first.clone(), summary.last.clone())))
+                }
+                Some(bounds) => {
+                    if summary.first < bounds.0 {
+                        bounds.0 = summary.first.clone();
+                    }
+                    if summary.last > bounds.1 {
+                        bounds.1 = summary.last.clone();
+                    }
+                }
+            }
+        }
+        if !complete_bounds {
+            range_bounds = None;
+        }
         let mut files = Vec::new();
         for batch in &range.batches {
-            let sources = batch.files(&index.root)?;
+            let mut sources = batch.files(&index.root)?;
+            for source in &mut sources {
+                source.bounds = range_bounds.clone();
+            }
             parsed_bytes += batch.bytes;
             by_archive.entry(batch.archive).or_default().extend(
                 sources
@@ -191,7 +223,8 @@ fn files(
         if let Some(streams) = &range.streams {
             let folder = streams.folder(&index.root);
             for file in &streams.files {
-                let source = file.snapshot(&folder)?;
+                let mut source = file.snapshot(&folder)?;
+                source.bounds = range_bounds.clone();
                 parsed_bytes += source.bytes;
                 let mut offset = 0;
                 for &(archive, count) in &file.documents {

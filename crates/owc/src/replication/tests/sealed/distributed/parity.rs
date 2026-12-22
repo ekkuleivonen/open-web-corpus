@@ -43,6 +43,10 @@ async fn saved_questions_match_local_answers_with_site_holders() -> Result<()> {
         "SELECT sum(n) FROM (SELECT count(*) AS n FROM captures) counts",
         "WITH history AS (SELECT url AS capture_id, observed_at FROM captures) SELECT a.observed_at, b.observed_at FROM history a JOIN history b USING (capture_id)",
         "SELECT count(*) FROM captures WHERE byte_length > (SELECT avg(byte_length) FROM captures)",
+        "SELECT site, host, count(*), sum(byte_length), min(http_status), max(http_status), avg(byte_length) FROM captures GROUP BY ROLLUP(site, host) ORDER BY site, host",
+        "SELECT http_status, count(*) FILTER (WHERE has_body) AS with_body, min(observed_at), max(observed_at), avg(byte_length) FROM captures GROUP BY http_status ORDER BY http_status",
+        "SELECT count(*), sum(byte_length), min(http_status), max(http_status), avg(byte_length) FROM captures WHERE http_status = 999",
+        "SELECT http_status, count(*) FROM captures WHERE http_status = 999 GROUP BY http_status",
     ];
     let saved = QUESTIONS.iter().chain(&extra).copied();
     let reads = browse.trim().split_terminator(';').map(str::trim);

@@ -12,7 +12,6 @@ capture_id | url | host | site | path | query | requested_url | redirect_url | o
 "17c384db86362ee777a718f3982c99b1ebbf3c79e52e7d2b2e2d6e7c884d13b3" | "https://example.com/links" | "example.com" | "example.com" | "/links" | NULL | "https://example.com/links" | NULL | "2026-05-28T20:26:53Z" | 53 | 200 | false | "[]" | true | "text/html" | "html" | 111 | "ae558025abf3e7ba9a12c4f04abc65fb847ae4bf5a5f66864cd37a7862c729b6" | "http" | NULL | "crawl-1" | "fd1724385aa0c75b64fb78cd602fa1d991fdebf76b13c58ed702eac835e9f618" | "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c"
 "08b44c2af695ab4da21e3c23d6e092a884fc1450248270754880fe763e28fd60" | "https://example.com/moved" | "example.com" | "example.com" | "/moved" | NULL | "https://example.com/moved" | NULL | "2026-05-28T20:26:46Z" | 46 | 200 | false | "[]" | true | "text/html" | "html" | 19 | "2b982146554b654299f8afd35c61391a3f27450925ba98d5dba4aeec3f48b5d2" | "http" | NULL | "crawl-1" | "fd1724385aa0c75b64fb78cd602fa1d991fdebf76b13c58ed702eac835e9f618" | "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c"
 "c08f5c33c33596393485a8d062c8026dc85f684abd2d077137f305c45471e75c" | "https://example.com/moved" | "example.com" | "example.com" | "/moved" | NULL | "https://example.com/moved" | "https://example.com/" | "2026-05-28T20:26:49Z" | 49 | 301 | false | "[]" | false | NULL | NULL | NULL | NULL | "http" | NULL | "crawl-1" | "fd1724385aa0c75b64fb78cd602fa1d991fdebf76b13c58ed702eac835e9f618" | "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c"
-"935e801f41d7eab1f6e0585a8a8faf50c42067e621a28aac301fa1aa06723f24" | "https://example.com/not-sealed-yet" | "example.com" | "example.com" | "/not-sealed-yet" | NULL | "https://example.com/not-sealed-yet" | NULL | "2026-05-28T20:28:20Z" | 140 | 200 | false | "[]" | true | "text/html" | "html" | 22 | "c45f2c13466cd1875ed239850297ca360a48dcaedd08d929004524c3998b2a7b" | "http" | NULL | "crawl-1" | "fd1724385aa0c75b64fb78cd602fa1d991fdebf76b13c58ed702eac835e9f618" | "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c"
 "c84a0837d703a1c1d8b917ee5ef38acda251cea93ae66c2f91fb4b282543b407" | "https://example.com/old" | "example.com" | "example.com" | "/old" | NULL | "https://example.com/old" | "https://example.com/" | "2026-05-28T20:26:42Z" | 42 | 301 | false | "[]" | false | NULL | NULL | NULL | NULL | "http" | NULL | "crawl-1" | "fd1724385aa0c75b64fb78cd602fa1d991fdebf76b13c58ed702eac835e9f618" | "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c"
 "c1432072f1153c0090ae2d56693eaf55da46268c1f943def2958125a3b3f9b85" | "https://example.com/outward" | "example.com" | "example.com" | "/outward" | NULL | "https://example.com/outward" | NULL | "2026-05-28T20:26:55Z" | 55 | 200 | false | "[]" | true | "text/html" | "html" | 106 | "f6681322fb10213afb1a62ecadafa94fd029aecf3fc280fa64fc1ea0bea1a4a1" | "http" | NULL | "crawl-1" | "fd1724385aa0c75b64fb78cd602fa1d991fdebf76b13c58ed702eac835e9f618" | "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c"
 "f5949a7bf097322698665b75dba90beae7aef3de67445303516469598b98b56b" | "https://example.com/outward" | "example.com" | "example.com" | "/outward" | NULL | "https://example.com/outward" | NULL | "2026-05-28T20:26:56Z" | 56 | 200 | false | "[]" | true | "text/html" | "html" | 135 | "293965c5012756aa2403219aebd95b8824fd7d9aec1dfea07a51cae1cc93ff68" | "http" | NULL | "crawl-1" | "fd1724385aa0c75b64fb78cd602fa1d991fdebf76b13c58ed702eac835e9f618" | "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c"
@@ -45,7 +44,7 @@ url | http_status | flags
 > SELECT site, host, count(*) AS captures, sum(byte_length) AS bytes FROM captures GROUP BY site, host ORDER BY host
 site | host | captures | bytes
 "93.184.215.14" | "93.184.215.14" | 1 | 85
-"example.com" | "example.com" | 24 | 763
+"example.com" | "example.com" | 23 | 741
 "example.org" | "example.org" | 2 | 46
 "example.org" | "old.example.org" | 1 | NULL
 "example.com" | "shop.example.com" | 3 | 31
@@ -66,7 +65,6 @@ url | host | site | capture_id | observed_at | fetch_method | fetch_browser | la
 "https://example.com/broken.xml" | "example.com" | "example.com" | "2227bf194358ef7a3527b0db43aecfcb950feaea6e082ccac1ca6910b9ab22b3" | "2026-05-28T20:27:04Z" | "http" | NULL | "2026-05-28T20:27:04Z" | 200
 "https://example.com/flaky" | "example.com" | "example.com" | "72042083325a1658f610397098647b3620b0a884a0e55b889d390c483a00b746" | "2026-05-28T20:26:51Z" | "http" | NULL | "2026-05-28T20:26:52Z" | 500
 "https://example.com/links" | "example.com" | "example.com" | "17c384db86362ee777a718f3982c99b1ebbf3c79e52e7d2b2e2d6e7c884d13b3" | "2026-05-28T20:26:53Z" | "http" | NULL | "2026-05-28T20:26:53Z" | 200
-"https://example.com/not-sealed-yet" | "example.com" | "example.com" | "935e801f41d7eab1f6e0585a8a8faf50c42067e621a28aac301fa1aa06723f24" | "2026-05-28T20:28:20Z" | "http" | NULL | "2026-05-28T20:28:20Z" | 200
 "https://example.com/outward" | "example.com" | "example.com" | "f5949a7bf097322698665b75dba90beae7aef3de67445303516469598b98b56b" | "2026-05-28T20:26:56Z" | "http" | NULL | "2026-05-28T20:26:56Z" | 200
 "https://example.com/plain.txt" | "example.com" | "example.com" | "f18a34c3bca2faa6c1264c7e408462cddf3fad99dddc2d90ba338d0b18d65bd7" | "2026-05-28T20:27:03Z" | "http" | NULL | "2026-05-28T20:27:03Z" | 200
 "https://example.com/product" | "example.com" | "example.com" | "e521e34610ab573d654645e6e093b7ce40f8eb65799834fd6c5e76a737662f54" | "2026-05-28T20:27:00Z" | "http" | NULL | "2026-05-28T20:27:05Z" | 202
@@ -143,7 +141,7 @@ url | row_index | first_cell | second_cell
 > SELECT * FROM hosts ORDER BY host
 host | site | suffix | pages | captures | first_observed_at | last_observed_at | links_to
 "93.184.215.14" | "93.184.215.14" | NULL | 1 | 1 | "2026-05-28T20:26:58Z" | "2026-05-28T20:26:58Z" | "{\"example.com\":1}"
-"example.com" | "example.com" | "com" | 14 | 24 | "2026-05-28T20:26:40Z" | "2026-05-28T20:28:20Z" | "{\"2606:4700::1\":1,\"example.org\":2}"
+"example.com" | "example.com" | "com" | 13 | 23 | "2026-05-28T20:26:40Z" | "2026-05-28T20:27:05Z" | "{\"2606:4700::1\":1,\"example.org\":2}"
 "example.org" | "example.org" | "org" | 2 | 2 | "2026-05-28T20:26:45Z" | "2026-05-28T20:26:59Z" | "{}"
 "old.example.org" | "example.org" | "org" | 0 | 1 | "2026-05-28T20:26:57Z" | "2026-05-28T20:26:57Z" | "{}"
 "shop.example.com" | "example.com" | "com" | 0 | 3 | "2026-05-28T20:26:43Z" | "2026-05-28T20:27:06Z" | "{}"
@@ -301,4 +299,4 @@ url | target_url
 
 > SELECT avg(byte_length) AS mean, CAST(max(http_status) AS SMALLINT) AS small, CAST(1 AS BIGINT UNSIGNED) AS unsigned, CAST(18446744073709551615 AS BIGINT UNSIGNED) AS huge FROM captures
 mean | small | unsigned | huge
-42.04545454545455 | 503 | 1 | "18446744073709551615"
+43.0 | 503 | 1 | "18446744073709551615"
