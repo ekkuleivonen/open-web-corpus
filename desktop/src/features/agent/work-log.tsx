@@ -139,17 +139,33 @@ export function SqlWorkRow({
   onOpenSql: (sql: string) => void;
 }) {
   const [expanded, setExpanded] = useState(item.status === "error");
+  const elapsedRef = useRef<HTMLSpanElement | null>(null);
+  const fallbackStartRef = useRef<number | null>(null);
+  if (item.status === "running" && fallbackStartRef.current === null) {
+    fallbackStartRef.current = item.startedAt ?? Date.now();
+  }
+  const runningStartedAt = item.startedAt ?? fallbackStartRef.current;
+
+  useEffect(() => {
+    if (item.status !== "running" || runningStartedAt === null) return;
+    const sync = () => {
+      if (elapsedRef.current) {
+        elapsedRef.current.textContent = formatLiveElapsed(Date.now() - runningStartedAt);
+      }
+    };
+    sync();
+    const interval = window.setInterval(sync, 1000);
+    return () => window.clearInterval(interval);
+  }, [item.status, runningStartedAt]);
 
   const statusText =
-    item.status === "running"
-      ? "Running…"
-      : item.status === "error"
-        ? "Failed"
-        : item.status === "cancelled"
-          ? "Cancelled"
-          : item.totalRows !== null && item.totalRows !== undefined
-            ? count(item.totalRows, "row")
-            : "Done";
+    item.status === "error"
+      ? "Failed"
+      : item.status === "cancelled"
+        ? "Cancelled"
+        : item.totalRows !== null && item.totalRows !== undefined
+          ? count(item.totalRows, "row")
+          : "Done";
 
   const preview = item.query.replace(/\s+/g, " ").trim();
 
@@ -170,8 +186,18 @@ export function SqlWorkRow({
           ) : (
             <SquareTerminal className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
           )}
-          <span className="shrink-0 font-mono text-[11px] font-medium text-foreground">SQL #{item.sqlNumber}</span>
-          <span className="shrink-0 text-[11px] text-muted-foreground tabular-nums">· {statusText}</span>
+          <span className="shrink-0 text-[11px] font-medium text-foreground tabular-nums">SQL #{item.sqlNumber}</span>
+          <span aria-hidden="true" className="shrink-0 text-[11px] text-muted-foreground">·</span>
+          {item.status === "running" ? (
+            <span className="live-tool-shine shrink-0 text-[11px] tabular-nums">
+              Running ·{" "}
+              <span ref={elapsedRef}>
+                {runningStartedAt !== null ? formatLiveElapsed(Date.now() - runningStartedAt) : "0s"}
+              </span>
+            </span>
+          ) : (
+            <span className="shrink-0 text-[11px] text-muted-foreground tabular-nums">{statusText}</span>
+          )}
           {item.indexingUncertain && (
             <span className="inline-flex shrink-0 items-center gap-0.5 text-[11px] text-warning-foreground">
               <AlertTriangle className="size-3" aria-hidden="true" />
@@ -268,7 +294,7 @@ export function WorkLogFoldRow({
     group.sqlCount > 0 ? `${group.sqlCount} SQL` : count(group.items.length, "step");
 
   return (
-    <div data-work-fold={group.id} className="border-b border-border/60 py-1 text-xs">
+    <div data-work-fold={group.id} className="py-1 text-xs">
       <button
         type="button"
         aria-expanded={expanded}
@@ -319,6 +345,14 @@ export function LiveActivityRow({
 }) {
   const elapsedRef = useRef<HTMLSpanElement | null>(null);
 
+  const latestItem = items.length > 0 ? items[items.length - 1] : null;
+  const suppressedByVisibleRow =
+    !paused &&
+    !statusMessage &&
+    latestItem !== null &&
+    (latestItem.kind === "sql" || latestItem.kind === "tool") &&
+    latestItem.status === "running";
+
   let runningSql: AgentSqlItem | null = null;
   let runningTool: AgentToolItem | null = null;
   for (let index = items.length - 1; index >= 0; index -= 1) {
@@ -332,7 +366,7 @@ export function LiveActivityRow({
   }
 
   let prefix: string;
-  let showTimer = true;
+  let showTimer = !suppressedByVisibleRow;
 
   if (paused) {
     prefix = "Waiting for crawl approval";
@@ -358,6 +392,10 @@ export function LiveActivityRow({
     const interval = window.setInterval(sync, 1000);
     return () => window.clearInterval(interval);
   }, [showTimer, startedAt]);
+
+  if (suppressedByVisibleRow) {
+    return null;
+  }
 
   return (
     <div role="status" data-live-activity="true" className="flex min-h-6 items-center py-0.5 text-xs">

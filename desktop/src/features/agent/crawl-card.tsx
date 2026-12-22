@@ -20,12 +20,12 @@ export function CrawlApprovalCard({
     <section
       id={item.id}
       aria-label={isCrawl ? "Crawl approval" : `Permission request for ${item.toolName}`}
-      className="rounded-lg border border-border/60 bg-card p-3.5 text-xs shadow-xs"
+      className="rounded-lg border bg-card p-3 text-xs shadow-xs"
     >
       <div className="flex items-start justify-between gap-2">
         <div className="flex items-center gap-2">
           <ShieldAlert className="size-4 shrink-0 text-warning-foreground" aria-hidden="true" />
-          <h3 className="font-semibold text-foreground">
+          <h3 className="text-[13px] font-semibold text-foreground">
             {isCrawl ? "Approve crawl request" : `Approve tool: ${item.toolName}`}
           </h3>
         </div>
@@ -79,7 +79,7 @@ export function CrawlApprovalCard({
       {item.decision === "pending" && (
         <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
           <Button type="button" size="xs" variant="outline" onClick={() => onDecision(false)}>
-            Skip / Decline
+            Decline
           </Button>
           <Button type="button" size="xs" onClick={() => onDecision(true)}>
             Approve &amp; start

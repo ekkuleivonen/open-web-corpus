@@ -330,6 +330,16 @@ function themeConfig(dark: boolean): Record<string, unknown> {
       titleFontSize: 11,
       titleFontWeight: 500,
     },
+    axisX: {
+      labelAngle: 0,
+      labelLimit: 120,
+    },
+    bar: {
+      cornerRadiusEnd: 2,
+    },
+    scale: {
+      bandPaddingInner: 0.3,
+    },
     legend: {
       labelColor: muted,
       titleColor: foreground,

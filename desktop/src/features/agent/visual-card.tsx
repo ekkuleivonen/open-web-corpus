@@ -242,6 +242,7 @@ export function VisualCard({
                 variant="segment"
                 aria-pressed={view === visual.kind}
                 onClick={() => setView(visual.kind)}
+                className="h-5"
               >
                 {primaryLabel}
               </Button>
@@ -251,6 +252,7 @@ export function VisualCard({
                 variant="segment"
                 aria-pressed={view === "table"}
                 onClick={() => setView("table")}
+                className="h-5"
               >
                 Table
               </Button>
@@ -259,7 +261,7 @@ export function VisualCard({
           <Button
             type="button"
             size="icon-xs"
-            variant="outline"
+            variant="ghost"
             disabled={query.isFetching}
             onClick={() => void query.refetch()}
             aria-label="Refresh visualisation"
@@ -270,7 +272,7 @@ export function VisualCard({
           <Button
             type="button"
             size="icon-xs"
-            variant="outline"
+            variant="ghost"
             aria-pressed={expanded}
             onClick={() => setExpanded((current) => !current)}
             aria-label={expanded ? "Collapse visualisation" : "Expand visualisation"}
@@ -322,7 +324,7 @@ export function VisualCard({
             </p>
           </div>
         ) : view === "chart" && visual.kind === "chart" ? (
-          <div className="p-3">
+          <div className="px-3 py-2.5">
             {chartSpecResult.error || !chartSpecResult.spec ? (
               <ChartFallback
                 message={chartSpecResult.error ?? "Invalid chart specification."}
@@ -358,6 +360,7 @@ export function VisualCard({
                   onSelect={(code) => setSelectedCountry((current) => (current === code ? null : code))}
                   formatValue={(value) => formatMapMetric(value, visual.spec.unit)}
                   formatLabel={(code) => mapData.labels.get(code) ?? regionName(code)}
+                  legendNoDataLabel="Grey: no reading · Map: Natural Earth"
                   ariaLabel={`${visual.title} world map`}
                   className={expanded ? "h-96" : "h-60"}
                 />
@@ -383,7 +386,6 @@ export function VisualCard({
                     {count(mapData.unmappedRows, "row")} with unmapped or unknown country codes not shown on the map.
                   </p>
                 )}
-                <p className="text-[11px] text-muted-foreground">Map: Natural Earth</p>
               </>
             )}
           </div>
@@ -409,13 +411,15 @@ export function VisualCard({
         (result.indexingUncertain ? (
           <footer
             role="status"
-            className="flex flex-wrap items-center justify-between gap-2 border-t bg-warning/10 px-3 py-1.5 text-[11px] text-warning-foreground"
+            className="flex flex-wrap items-center justify-between gap-2 border-t bg-warning/10 px-3 py-1.5 text-[11px]"
           >
-            <span className="flex items-center gap-1.5 font-medium">
-              <AlertTriangle className="size-3.5 shrink-0" aria-hidden />
-              Partial coverage: {result.coverage}
+            <span className="flex items-center gap-1.5">
+              <AlertTriangle className="size-3.5 shrink-0 text-warning-foreground" aria-hidden />
+              <span className="text-foreground">
+                <span className="font-medium text-warning-foreground">Partial coverage:</span> {result.coverage}
+              </span>
             </span>
-            <span className="tabular-nums">
+            <span className="text-muted-foreground tabular-nums">
               {sqlTag} · {count(result.rows.length, "row")}
             </span>
           </footer>
@@ -470,11 +474,13 @@ function VegaChart({
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [renderError, setRenderError] = useState<string | null>(null);
+  const [rendered, setRendered] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
     let finalize: (() => void) | null = null;
     setRenderError(null);
+    setRendered(false);
 
     const mount = async () => {
       const target = containerRef.current;
@@ -489,6 +495,7 @@ function VegaChart({
           return;
         }
         finalize = embedded.finalize;
+        setRendered(true);
       } catch (error: unknown) {
         if (!cancelled) {
           setRenderError(error instanceof Error ? error.message : String(error));
@@ -508,7 +515,7 @@ function VegaChart({
     return <ChartFallback message={renderError} onSwitchToTable={onSwitchToTable} onOpenSql={onOpenSql} />;
   }
 
-  return <div ref={containerRef} className="min-h-[240px] w-full overflow-x-auto" />;
+  return <div ref={containerRef} className={rendered ? "w-full overflow-x-auto" : "min-h-[240px] w-full overflow-x-auto"} />;
 }
 
 function VisualTable({
@@ -561,7 +568,8 @@ function VisualTable({
           key: `${columnIndex}:${name}`,
           header: name,
           align: isNumeric && !isUrl ? "right" : undefined,
-          className: isUrl ? "max-w-[26ch]" : "font-mono max-w-[32ch]",
+          fill: isUrl ? true : undefined,
+          className: isUrl ? "font-mono" : isNumeric ? "font-mono max-w-[32ch]" : "max-w-[32ch]",
           sort: {
             direction: sort?.column === columnIndex ? sort.direction : undefined,
             toggle: () =>
@@ -578,27 +586,18 @@ function VisualTable({
             const value = row.values[columnIndex] ?? null;
             if (isUrl && isHttpUrl(value)) {
               const url = value.trim();
+              const displayUrl = url.replace(/^https?:\/\//i, "");
               return (
-                <span className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    className="min-w-0 truncate text-left font-mono text-info-foreground hover:underline"
-                    title={url}
-                    onClick={() => onOpenUrl(url)}
-                  >
-                    {url}
-                  </button>
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="ghost"
-                    className="h-5 shrink-0 gap-1 px-1 text-[11px]"
-                    onClick={() => onOpenUrl(url)}
-                  >
-                    Browse
-                    <ArrowUpRight />
-                  </Button>
-                </span>
+                <button
+                  type="button"
+                  className="inline-flex max-w-full items-center gap-1 text-left font-mono text-info-foreground hover:underline"
+                  title={url}
+                  aria-label={`Browse ${url}`}
+                  onClick={() => onOpenUrl(url)}
+                >
+                  <span className="min-w-0 truncate">{displayUrl}</span>
+                  <ArrowUpRight className="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
+                </button>
               );
             }
             if (value === null) return <span className="text-muted-foreground">null</span>;
@@ -622,7 +621,13 @@ function VisualTable({
           </Button>
         </div>
       )}
-      <div className={expanded ? "flex max-h-[32rem] flex-col" : "flex max-h-72 flex-col"}>
+      <div
+        className={
+          expanded
+            ? "flex max-h-[32rem] flex-col [&_tbody_tr:last-child_td]:border-b-0"
+            : "flex max-h-72 flex-col [&_tbody_tr:last-child_td]:border-b-0"
+        }
+      >
         <DataTable
           label={`${visual.title} table`}
           rows={visibleRows}

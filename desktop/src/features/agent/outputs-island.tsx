@@ -17,9 +17,9 @@ function visualKindLabel(kind: "chart" | "map" | "table"): string {
 }
 
 function VisualKindIcon({ kind }: { kind: "chart" | "map" | "table" }) {
-  if (kind === "map") return <Globe className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />;
-  if (kind === "table") return <Table2 className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />;
-  return <BarChart3 className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />;
+  if (kind === "map") return <Globe className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />;
+  if (kind === "table") return <Table2 className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />;
+  return <BarChart3 className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />;
 }
 
 export function OutputsIsland({ outputs, onJumpTo, onOpenSql }: OutputsIslandProps) {
@@ -101,11 +101,11 @@ export function OutputsIsland({ outputs, onJumpTo, onOpenSql }: OutputsIslandPro
                           onJumpTo(entry.itemId);
                           setOpen(false);
                         }}
-                        className="flex min-w-0 flex-1 items-center gap-2 px-2 py-1.5 text-left text-xs"
+                        className="flex min-w-0 flex-1 items-start gap-2 px-2 py-1.5 text-left text-xs"
                       >
                         <VisualKindIcon kind={entry.kind} />
                         <span className="min-w-0 flex-1">
-                          <span className="block truncate font-medium text-foreground">{entry.title}</span>
+                          <span className="line-clamp-2 font-medium text-foreground">{entry.title}</span>
                           <span className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
                             <span>{visualKindLabel(entry.kind)}</span>
                             <span aria-hidden="true">·</span>
@@ -132,7 +132,7 @@ export function OutputsIsland({ outputs, onJumpTo, onOpenSql }: OutputsIslandPro
                           onOpenSql(entry.sql);
                           setOpen(false);
                         }}
-                        className="mr-1 shrink-0"
+                        className="mr-1 shrink-0 text-muted-foreground hover:text-foreground"
                       >
                         <ArrowUpRight />
                       </Button>
@@ -159,9 +159,10 @@ export function OutputsIsland({ outputs, onJumpTo, onOpenSql }: OutputsIslandPro
                         <SquareTerminal className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
                         <span className="min-w-0 flex-1">
                           <span className="flex items-center gap-1.5">
-                            <span className="shrink-0 font-mono text-[11px] font-semibold text-foreground">
-                              #{entry.sqlNumber}
+                            <span className="shrink-0 text-[11px] font-medium text-foreground tabular-nums">
+                              SQL #{entry.sqlNumber}
                             </span>
+                            <span aria-hidden="true" className="shrink-0 text-[11px] text-muted-foreground">·</span>
                             <span className="truncate font-mono text-[11px] text-muted-foreground">
                               {entry.preview}
                             </span>
@@ -201,7 +202,7 @@ export function OutputsIsland({ outputs, onJumpTo, onOpenSql }: OutputsIslandPro
                             onOpenSql(entry.query);
                             setOpen(false);
                           }}
-                          className="mr-1 shrink-0"
+                          className="mr-1 shrink-0 text-muted-foreground hover:text-foreground"
                         >
                           <ArrowUpRight />
                         </Button>

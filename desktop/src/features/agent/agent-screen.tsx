@@ -65,10 +65,20 @@ import {
 import { count } from "@/lib/text";
 
 const STARTER_PROMPTS = [
-  "Summarise what sites and pages are in the corpus",
+  "Summarise the corpus",
   "Chart captured pages by site",
   "Check crawl status and indexing progress",
 ] as const;
+
+function bannerErrorDetails(error: { message: string; raw?: string } | null): string | null {
+  if (!error?.raw) return null;
+  const lines = error.raw.split(/\r?\n/);
+  if (lines.length > 1 && lines[0].trim() === error.message.trim()) {
+    const rest = lines.slice(1).join("\n").trim();
+    return rest.length > 0 ? rest : null;
+  }
+  return error.raw;
+}
 
 const COMPOSER_MIN_HEIGHT_PX = 44;
 const COMPOSER_MAX_HEIGHT_PX = 208;
@@ -616,18 +626,20 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
 
   const clampedMentionIndex =
     mentionChoices.length > 0 ? Math.min(mentionActiveIndex, mentionChoices.length - 1) : 0;
+  const showJumpToLatest = timelineFollow.showJumpToLatest && !(pendingApproval && offscreenApprovalId === null);
+  const errorDetails = bannerErrorDetails(tab.bannerError);
 
   return (
     <div hidden={!active} className="flex min-h-0 flex-1 flex-col overflow-hidden">
       {blankStartPage ? (
         active ? (
-          <div className="flex flex-1 flex-col items-center justify-center overflow-y-auto px-6 pb-16">
+          <div className="flex flex-1 flex-col items-center justify-start overflow-y-auto px-6 pt-[24vh] pb-16">
             <div className="flex w-full max-w-2xl flex-col items-center text-center">
               <OwcLogo className="mb-6 h-7 w-auto text-foreground" />
               <div
                 role="group"
                 aria-label="New tab mode"
-                className="mb-4 inline-flex rounded-lg border bg-accent p-0.5"
+                className="mb-3 inline-flex rounded-lg border bg-accent p-0.5"
               >
                 <Button
                   type="button"
@@ -680,7 +692,7 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
               ) : (
                 <>
                   <form
-                    className="mb-5 w-full rounded-2xl border border-input bg-background p-3 text-left shadow-xs transition-colors focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/25"
+                    className="mb-5 w-full rounded-2xl border border-input bg-background p-3 text-left shadow-xs transition-colors focus-within:border-ring/50 focus-within:ring-2 focus-within:ring-ring/25"
                     onSubmit={(event) => {
                       event.preventDefault();
                       handleSubmit();
@@ -694,7 +706,7 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
                       value={tab.draft}
                       onChange={(event) => setAgentDraft(tab.id, event.target.value)}
                       onKeyDown={handleStartTextareaKeyDown}
-                      className="max-h-52 w-full resize-none bg-transparent text-sm leading-relaxed text-foreground outline-none placeholder:text-muted-foreground"
+                      className="max-h-52 w-full resize-none bg-transparent text-[14px] leading-relaxed text-foreground outline-none placeholder:text-muted-foreground"
                     />
                     <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t pt-2">
                       <div className="flex items-center gap-2">
@@ -708,6 +720,8 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
                             <HarnessPicker
                               harnesses={availableHarnesses}
                               selected={selectedHarness}
+                              size="sm"
+                              menuSide="top"
                               onSelect={(id) => setAgentHarness(tab.id, id)}
                             />
                           )
@@ -758,7 +772,7 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
             data-following={timelineFollow.following ? "true" : "false"}
             className="min-h-0 flex-1 overflow-y-auto"
           >
-            <div ref={contentRef} className="mx-auto flex w-full max-w-3xl flex-col gap-3 px-6 pt-5 pb-8">
+            <div ref={contentRef} className="mx-auto flex w-full max-w-3xl flex-col gap-3 px-6 pt-5 pb-10">
               {tab.items.length === 0 && (
                 <div className="flex flex-col items-center py-10 text-center">
                   {noHarnessAvailable ? (
@@ -826,8 +840,8 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
                 const { item } = entry;
                 if (item.kind === "user") {
                   return (
-                    <div key={item.id} id={item.id} className="flex justify-end">
-                      <div className="max-w-[80%] space-y-1.5 rounded-2xl bg-accent/70 px-3.5 py-2.5 text-[14px] text-foreground">
+                    <div key={item.id} id={item.id} className="flex justify-end not-first:mt-4">
+                      <div className="max-w-[80%] space-y-1.5 rounded-2xl bg-accent px-3.5 py-2.5 text-[14px] text-foreground dark:bg-selected">
                         {item.contexts.length > 0 && (
                           <div className="flex flex-wrap gap-1">
                             {item.contexts.map((chip) => (
@@ -923,26 +937,26 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
           </div>
 
           <div className="relative shrink-0 border-t bg-background px-4 py-3">
-            {!mentionMatch && (offscreenApprovalId !== null || timelineFollow.showJumpToLatest) && (
+            {!mentionMatch && (offscreenApprovalId !== null || showJumpToLatest) && (
               <div className="pointer-events-none absolute -top-11 right-0 left-0 z-20 flex justify-center gap-2 px-4">
                 {offscreenApprovalId !== null && (
                   <button
                     type="button"
                     onPointerDown={(event) => event.preventDefault()}
                     onClick={() => handleJumpTo(offscreenApprovalId)}
-                    className="pointer-events-auto inline-flex items-center gap-1.5 rounded-full border border-border bg-popover/95 px-3 py-1 text-xs font-medium text-foreground shadow-sm backdrop-blur-xs transition-colors hover:bg-accent"
+                    className="pointer-events-auto inline-flex items-center gap-1.5 rounded-full border border-border bg-popover px-3 py-1 text-xs font-medium text-foreground shadow-sm transition-colors hover:bg-accent"
                   >
                     <ShieldAlert className="size-3.5 text-warning-foreground" aria-hidden="true" />
                     <span>Review crawl request</span>
                     <ArrowUp className="size-3 text-muted-foreground" aria-hidden="true" />
                   </button>
                 )}
-                {timelineFollow.showJumpToLatest && (
+                {showJumpToLatest && (
                   <button
                     type="button"
                     onPointerDown={(event) => event.preventDefault()}
                     onClick={() => timelineFollow.jumpToLatest("smooth")}
-                    className="pointer-events-auto inline-flex items-center gap-1.5 rounded-full border border-border bg-popover/95 px-3 py-1 text-xs font-medium text-foreground shadow-sm backdrop-blur-xs transition-colors hover:bg-accent"
+                    className="pointer-events-auto inline-flex items-center gap-1.5 rounded-full border border-border bg-popover px-3 py-1 text-xs font-medium text-foreground shadow-sm transition-colors hover:bg-accent"
                   >
                     <ArrowDown className="size-3 text-muted-foreground" aria-hidden="true" />
                     <span>Jump to latest</span>
@@ -968,7 +982,7 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
                     </span>
                   </div>
                   <div className="flex shrink-0 items-center gap-1">
-                    {tab.bannerError.raw && (
+                    {errorDetails && (
                       <Button
                         type="button"
                         size="xs"
@@ -996,9 +1010,9 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
                     </Button>
                   </div>
                 </div>
-                {errorDetailsOpen && tab.bannerError.raw && (
+                {errorDetailsOpen && errorDetails && (
                   <pre className="mt-2 max-h-40 overflow-auto rounded border border-border/60 bg-panel px-2.5 py-2 font-mono text-[11px] text-muted-foreground whitespace-pre-wrap wrap-anywhere select-text">
-                    {tab.bannerError.raw}
+                    {errorDetails}
                   </pre>
                 )}
               </div>
@@ -1054,7 +1068,7 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
             )}
 
             <form
-              className="relative mx-auto w-full max-w-3xl rounded-xl border border-input bg-card p-2.5 shadow-xs transition-colors focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/25"
+              className="relative mx-auto w-full max-w-3xl rounded-xl border border-input bg-card p-2.5 shadow-xs transition-colors focus-within:border-ring/50 focus-within:ring-2 focus-within:ring-ring/25"
               onSubmit={(event) => {
                 event.preventDefault();
                 handleSubmit();
@@ -1133,7 +1147,7 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
                   setMentionCursor(target.selectionStart ?? target.value.length);
                 }}
                 onKeyDown={handleComposerKeyDown}
-                className="min-h-[44px] max-h-52 w-full resize-none bg-transparent text-[13px] leading-relaxed text-foreground outline-none placeholder:text-muted-foreground"
+                className="min-h-[44px] max-h-52 w-full resize-none bg-transparent text-[14px] leading-relaxed text-foreground outline-none placeholder:text-muted-foreground"
               />
 
               <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t pt-2">
@@ -1168,7 +1182,10 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
                     <HarnessPicker
                       harnesses={availableHarnesses}
                       selected={selectedHarness}
-                      disabled={tab.sessionId !== null || busy}
+                      size="xs"
+                      locked={tab.sessionId !== null}
+                      disabled={busy}
+                      menuSide="top"
                       onSelect={(id) => setAgentHarness(tab.id, id)}
                     />
                   ) : (

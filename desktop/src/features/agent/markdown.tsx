@@ -94,11 +94,12 @@ function CodeBlock({
 
   const normalizedLang = lang.trim().toLowerCase();
   const showSqlAction = Boolean(onOpenSql) && isSqlLanguage(normalizedLang);
+  const headerLabel = normalizedLang === "sql" ? "SQL" : normalizedLang || "text";
 
   return (
     <div className="agent-stream-block overflow-hidden rounded-lg border border-border/70 bg-panel">
       <div className="flex items-center justify-between gap-2 border-b border-border/60 px-3 py-1.5">
-        <span className="font-mono text-[11px] text-muted-foreground">{normalizedLang || "text"}</span>
+        <span className="font-mono text-[11px] text-muted-foreground">{headerLabel}</span>
         <div className="flex items-center gap-1">
           {showSqlAction && onOpenSql && (
             <Button
@@ -106,7 +107,7 @@ function CodeBlock({
               size="xs"
               variant="ghost"
               onClick={() => onOpenSql(code)}
-              className="h-5 gap-1 px-1.5 text-[11px] text-muted-foreground hover:text-foreground"
+              className="h-5 gap-1.5 px-1.5 text-[11px] text-muted-foreground hover:text-foreground"
             >
               Open in SQL
               <ArrowUpRight className="size-3" />
@@ -120,7 +121,7 @@ function CodeBlock({
               copyText(code);
               setCopied(true);
             }}
-            className="h-5 gap-1 px-1.5 text-[11px] text-muted-foreground hover:text-foreground"
+            className="h-5 gap-1.5 px-1.5 text-[11px] text-muted-foreground hover:text-foreground"
           >
             {copied ? <Check className="size-3" /> : <Copy className="size-3" />}
             {copied ? "Copied" : "Copy"}
@@ -180,7 +181,7 @@ function renderInlineTokens(
       case "codespan": {
         const codeToken = token as Tokens.Codespan;
         return (
-          <code key={key} className="rounded bg-muted px-1 py-0.5 font-mono text-[12px]">
+          <code key={key} className="rounded bg-accent px-[3px] py-px font-mono text-[12px] dark:bg-white/8">
             {codeToken.text}
           </code>
         );
@@ -301,10 +302,12 @@ function renderBlockToken(
       const content = renderInlineTokens(heading.tokens, onOpenUrl, key);
       const cls =
         heading.depth === 1
-          ? `${animClass} text-base font-semibold text-foreground`
+          ? `${animClass} not-first:mt-2 text-[17px] font-semibold text-foreground`
           : heading.depth === 2
-            ? `${animClass} text-[15px] font-semibold text-foreground`
-            : `${animClass} text-[14px] font-semibold text-foreground`;
+            ? `${animClass} not-first:mt-2 text-[16px] font-semibold text-foreground`
+            : heading.depth === 3
+              ? `${animClass} not-first:mt-2 text-[15px] font-semibold text-foreground`
+              : `${animClass} not-first:mt-2 text-[14px] font-semibold text-foreground`;
       if (heading.depth === 1) return <h1 key={key} className={cls}>{content}</h1>;
       if (heading.depth === 2) return <h2 key={key} className={cls}>{content}</h2>;
       if (heading.depth === 3) return <h3 key={key} className={cls}>{content}</h3>;

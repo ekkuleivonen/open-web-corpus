@@ -55,6 +55,7 @@ export type AgentSqlItem = {
   sqlNumber: number;
   query: string;
   status: AgentToolStatus;
+  startedAt?: number;
   totalRows?: number | null;
   returnedRows?: number | null;
   coverage?: string | null;
@@ -196,21 +197,19 @@ export type AgentOutputs = {
   sqls: OutputSqlEntry[];
 };
 
-function truncate(text: string, maxChars: number): string {
-  const compact = text.replace(/\s+/g, " ").trim();
-  if (compact.length <= maxChars) return compact;
-  return `${compact.slice(0, maxChars - 1).trimEnd()}…`;
+function compactText(text: string): string {
+  return text.replace(/\s+/g, " ").trim();
 }
 
 function shortUrlLabel(url: string, title?: string | null): string {
   const trimmedTitle = title?.trim();
-  if (trimmedTitle) return truncate(trimmedTitle, 32);
+  if (trimmedTitle) return compactText(trimmedTitle);
   try {
     const parsed = new URL(url);
     const path = parsed.pathname === "/" ? "" : parsed.pathname;
-    return truncate(`${parsed.host}${path}`, 32);
+    return compactText(`${parsed.host}${path}`);
   } catch {
-    return truncate(url, 32);
+    return compactText(url);
   }
 }
 
@@ -383,10 +382,10 @@ export function agentTabTitle(tab: AgentTab): string {
   }
   const firstUser = tab.items.find((item): item is AgentUserItem => item.kind === "user");
   if (firstUser && firstUser.text.trim().length > 0) {
-    return `Agent · ${truncate(firstUser.text, 32)}`;
+    return `Agent · ${compactText(firstUser.text)}`;
   }
   if (tab.contexts.length > 0) {
-    return `Agent · ${truncate(tab.contexts[0].label, 32)}`;
+    return `Agent · ${compactText(tab.contexts[0].label)}`;
   }
   return "Agent";
 }
@@ -851,6 +850,7 @@ export function applyAgentEvent(tab: AgentTab, event: AgentEvent, now = Date.now
           sqlNumber,
           query,
           status: "running",
+          startedAt: now,
         });
         return {
           ...tab,
@@ -953,6 +953,7 @@ export function applyAgentEvent(tab: AgentTab, event: AgentEvent, now = Date.now
           sqlNumber,
           query: queryFromInput ?? "",
           status,
+          startedAt: status === "running" ? now : undefined,
           totalRows: parsed && typeof parsed.total_rows === "number" ? parsed.total_rows : null,
           returnedRows: parsed && typeof parsed.returned_rows === "number" ? parsed.returned_rows : null,
           elapsedMs: parsed && typeof parsed.elapsed_ms === "number" ? parsed.elapsed_ms : null,
@@ -1224,7 +1225,7 @@ export function collectOutputs(items: readonly AgentTimelineItem[]): AgentOutput
         itemId: item.id,
         sqlNumber: item.sqlNumber,
         query: item.query,
-        preview: truncate(item.query || "SQL query", 64),
+        preview: compactText(item.query || "SQL query"),
         status: item.status,
         totalRows: item.totalRows,
         uncertain: Boolean(item.indexingUncertain),

@@ -523,8 +523,16 @@ test("agent state reducer handles titles, context formatting, streaming, SQL num
   assert.match(formatted, /Result: 2 rows · 1\/1 indexers answered/);
   assert.match(formatted, /Compare prices$/);
 
-  let tab = startAgentTurn(handoff, "Summarise books.example prices", [pageChip], true);
-  assert.equal(agentTabTitle(tab), "Agent · Summarise books.example prices");
+  let tab = startAgentTurn(
+    handoff,
+    "Summarise books.example prices across all captured catalogues without premature truncation",
+    [pageChip],
+    true,
+  );
+  assert.equal(
+    agentTabTitle(tab),
+    "Agent · Summarise books.example prices across all captured catalogues without premature truncation",
+  );
   assert.equal(tab.sessionStatus, "starting");
 
   tab = applyAgentEvent(tab, { type: "ready", displayName: "Claude Code" });
@@ -1106,7 +1114,7 @@ test("Agent streams text, renders SQL card, handles Crawl approval and live prog
     btn.textContent.includes("Approve & start"),
   );
   const declineBtn = [...approvalSections[1].querySelectorAll("button")].find((btn) =>
-    btn.textContent.includes("Skip / Decline"),
+    btn.textContent.trim() === "Decline",
   );
   assert.ok(approveBtn !== null);
   assert.ok(declineBtn !== null);
@@ -1496,7 +1504,10 @@ test("mid-run follow-ups queue with edit/remove and auto-send on turnDone; faile
     detailsBtn.click();
   });
   await flush();
-  assert.match(banner.textContent, /Stack line 1/);
+  const detailsPre = banner.querySelector("pre");
+  assert.ok(detailsPre !== null);
+  assert.match(detailsPre.textContent, /Stack line 1/);
+  assert.doesNotMatch(detailsPre.textContent, /Harness failed to respond/);
 
   const dismissBtn = ui.findButton("Dismiss");
   assert.ok(dismissBtn !== null);
@@ -1746,6 +1757,7 @@ test("AssistantMarkdown renders GFM tables, nested lists, clickable Browse links
 
   const copyBtn = [...article.querySelectorAll("button")].find((btn) => btn.textContent.trim() === "Copy");
   assert.ok(copyBtn !== null);
+  assert.match(article.textContent, /SQL/);
   await act(async () => {
     copyBtn.click();
   });
@@ -1829,6 +1841,22 @@ test("off-screen pending crawl approval shows Review crawl request pill that jum
   const approvalEl = document.getElementById(observedIds[0]);
   assert.ok(approvalEl !== null);
 
+  const timeline = document.querySelector('[data-agent-timeline="true"]');
+  assert.ok(timeline !== null);
+  Object.defineProperty(timeline, "scrollHeight", { value: 2000, configurable: true });
+  Object.defineProperty(timeline, "clientHeight", { value: 500, configurable: true });
+  timeline.scrollTop = 1500;
+  await act(async () => {
+    const wheelEvent = new window.Event("wheel", { bubbles: true });
+    Object.defineProperty(wheelEvent, "deltaY", { value: -120 });
+    timeline.dispatchEvent(wheelEvent);
+  });
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 180));
+  });
+  await flush();
+  assert.ok(ui.findButton("Jump to latest") === null);
+
   await act(async () => {
     ioCallback([{ target: approvalEl, isIntersecting: false }]);
   });
@@ -1836,12 +1864,63 @@ test("off-screen pending crawl approval shows Review crawl request pill that jum
 
   const reviewBtn = ui.findButton("Review crawl request");
   assert.ok(reviewBtn !== null);
+  assert.ok(ui.findButton("Jump to latest") !== null);
   await act(async () => {
     reviewBtn.click();
   });
   await flush();
 
   assert.equal(global.__lastScrolledId, observedIds[0]);
+});
+
+test("HarnessPicker renders locked label once session starts and LiveActivityRow suppresses duplicate running SQL row", async (t) => {
+  const harnesses = [
+    { id: "claude", displayName: "Claude Code", available: true, needsDownload: false, isClaude: true, detail: "Ready" },
+    { id: "codex", displayName: "Codex", available: true, needsDownload: false, isClaude: false, detail: "Ready" },
+  ];
+  const ui = await mountAgentWorkspace(t, { mockAgent: createMockAgentBridge(harnesses) });
+
+  await act(async () => {
+    ui.getTabs().openAgentTab();
+  });
+  await flush();
+
+  const agentTabId = ui.getTabs().active.id;
+  assert.ok(document.querySelector('button[aria-label="AI harness"]') !== null);
+  assert.ok(document.querySelector('[data-harness-locked="true"]') === null);
+
+  const textarea = document.querySelector('textarea[aria-label="Ask Agent"]');
+  await act(async () => {
+    ui.setInputValue(textarea, "Count rows");
+  });
+  await ui.click("Send");
+  const sessionId = ui.mockAgent.calls.startSession[0].sessionId;
+
+  assert.ok(document.querySelector('button[aria-label="AI harness"]') === null);
+  const lockedLabel = document.querySelector('[data-harness-locked="true"]');
+  assert.ok(lockedLabel !== null);
+  assert.match(lockedLabel.textContent, /Claude Code/);
+
+  await act(async () => {
+    ui.mockAgent.emit({ sessionId, tabId: agentTabId, event: { type: "ready", displayName: "Claude Code" } });
+    ui.mockAgent.emit({
+      sessionId,
+      tabId: agentTabId,
+      event: {
+        type: "toolCall",
+        id: "sql-live-1",
+        name: "mcp__owc__sql",
+        rawInput: { query: "SELECT COUNT(*) FROM pages" },
+      },
+    });
+  });
+  await flush();
+
+  const sqlRow = document.querySelector('[data-work-row="sql"]');
+  assert.ok(sqlRow !== null);
+  assert.match(sqlRow.textContent, /SQL #1/);
+  assert.match(sqlRow.textContent, /Running · \d+s/);
+  assert.ok(document.querySelector('[data-live-activity="true"]') === null);
 });
 
 test("HarnessPicker identifies and renders Claude, Codex, Antigravity and fallback icons", async (t) => {

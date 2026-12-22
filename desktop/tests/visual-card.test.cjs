@@ -181,12 +181,22 @@ test("buildVegaLiteSpec rejects url keys, strips inline data, injects SQL rows, 
   assert.equal(light.height, 240);
   assert.equal(light.background, "transparent");
   assert.equal(light.config.axis.labelColor, "#59595f");
+  assert.equal(light.config.axisX.labelAngle, 0);
+  assert.equal(light.config.axisX.labelLimit, 120);
+  assert.equal(light.config.bar.cornerRadiusEnd, 2);
+  assert.equal(light.config.scale.bandPaddingInner, 0.3);
   assert.equal(rawSpec.data.values[0].site, "spoofed.test");
 
-  const darkTall = buildVegaLiteSpec({ mark: "line", height: 320 }, rows, true);
+  const darkTall = buildVegaLiteSpec(
+    { mark: "line", height: 320, config: { axisX: { labelAngle: -30 } } },
+    rows,
+    true,
+  );
   assert.equal(darkTall.height, 320);
   assert.equal(darkTall.config.axis.labelColor, "#afafaf");
   assert.equal(darkTall.config.axis.titleColor, "#f5f5f5");
+  assert.equal(darkTall.config.axisX.labelAngle, -30);
+  assert.equal(darkTall.config.axisX.labelLimit, 120);
 
   assert.equal(detectUrlColumn(["title", "page_url", "count"], [["Hi", "https://example.com/a", 3]]), 1);
   assert.equal(detectUrlColumn(["title", "target"], [["Hi", "https://example.com/b"]], "target"), 1);
@@ -372,6 +382,7 @@ test("VisualCard maps countries, filters selected country rows in table, and not
   );
 
   assert.match(document.body.textContent, /1 row with unmapped or unknown country codes not shown on the map/);
+  assert.match(document.body.textContent, /Grey: no reading · Map: Natural Earth/);
 
   const dePath = document.querySelector("path[data-country='DE']");
   assert.ok(dePath !== null);
@@ -389,8 +400,9 @@ test("VisualCard maps countries, filters selected country rows in table, and not
   assert.match(tableText, /munich\.example\/b/);
   assert.doesNotMatch(tableText, /helsinki\.example\/c/);
 
-  const browseBtn = [...document.querySelectorAll("button")].find((b) => b.textContent.trim() === "Browse");
+  const browseBtn = document.querySelector('button[aria-label="Browse https://berlin.example/a"]');
   assert.ok(browseBtn !== null);
+  assert.equal(browseBtn.textContent.trim(), "berlin.example/a");
   await act(async () => browseBtn.click());
   assert.deepEqual(openedUrls, ["https://berlin.example/a"]);
 
@@ -447,8 +459,10 @@ test("VisualCard renders evidence table with clickable Browse actions and handle
     }),
   );
 
-  const urlButton = [...document.querySelectorAll("button")].find((b) => b.textContent === "https://beta.test/page");
+  const urlButton = [...document.querySelectorAll("button")].find((b) => b.textContent.trim() === "beta.test/page");
   assert.ok(urlButton !== null);
+  assert.equal(urlButton.getAttribute("title"), "https://beta.test/page");
+  assert.equal(urlButton.getAttribute("aria-label"), "Browse https://beta.test/page");
   await act(async () => urlButton.click());
   assert.deepEqual(openedUrls, ["https://beta.test/page"]);
 
@@ -521,7 +535,7 @@ test("VisualCard disables external Vega loaders and falls back cleanly on unsafe
   assert.match(document.querySelector("table[role='grid']")?.textContent ?? "", /a.*1/);
 });
 
-test("VisualCard reserves chart loading height and keeps URL cells compact", async (t) => {
+test("VisualCard reserves chart loading height, expands URL cells, and restricts monospace to numeric and URL columns", async (t) => {
   const { render } = setupDom(t);
   let resolveSql;
   const control = {
@@ -559,8 +573,8 @@ test("VisualCard reserves chart loading height and keeps URL cells compact", asy
     resolveSql({
       indexingUncertain: false,
       coverage: "1 of 1 expected replies answered.",
-      columns: ["url", "c1", "c2", "c3", "c4"],
-      rows: [["https://very-long-site.example/path/to/evidence/page", 1, 2, 3, 4]],
+      columns: ["company", "url", "pages"],
+      rows: [["Acme Corp", "https://very-long-site.example/path/to/evidence/page", 42]],
       elapsedMs: 5,
     });
   });
@@ -569,7 +583,10 @@ test("VisualCard reserves chart loading height and keeps URL cells compact", asy
   assert.ok(tableBtn !== null);
   await act(async () => tableBtn.click());
 
-  const urlCell = document.querySelector("table[role='grid'] tbody td");
-  assert.ok(urlCell !== null);
-  assert.match(urlCell.getAttribute("class") ?? "", /max-w-\[26ch\]/);
+  const cells = [...document.querySelectorAll("table[role='grid'] tbody td")];
+  assert.equal(cells.length, 3);
+  assert.doesNotMatch(cells[0].getAttribute("class") ?? "", /font-mono/);
+  assert.match(cells[1].getAttribute("class") ?? "", /font-mono/);
+  assert.match(cells[1].getAttribute("class") ?? "", /w-full/);
+  assert.match(cells[2].getAttribute("class") ?? "", /font-mono/);
 });

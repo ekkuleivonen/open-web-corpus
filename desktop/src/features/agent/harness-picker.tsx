@@ -46,16 +46,15 @@ export function HarnessIcon({
         viewBox="0 0 24 24"
         fill="none"
         stroke="currentColor"
-        strokeWidth="1.8"
+        strokeWidth="2"
         strokeLinecap="round"
         strokeLinejoin="round"
         aria-hidden="true"
         data-harness-icon="codex"
         className={className}
       >
-        <path d="M12 3.2a4.4 4.4 0 0 1 3.8 2.2l2.9 5a4.4 4.4 0 0 1 0 4.4l-2.9 5a4.4 4.4 0 0 1-7.6 0l-2.9-5a4.4 4.4 0 0 1 0-4.4l2.9-5A4.4 4.4 0 0 1 12 3.2Z" />
-        <path d="M9.4 9.5 12 8l2.6 1.5v3L12 14l-2.6-1.5v-3Z" />
-        <path d="M12 3.2V8m4.8 2.8-2.2 1.2m0 3 2.2 1.2M12 14v6.8m-4.8-4.6 2.2-1.2m0-3-2.2-1.2" />
+        <path d="M10.4 3.9 Q12 3 13.6 3.9 L18.2 6.6 Q19.8 7.5 19.8 9.3 L19.8 14.7 Q19.8 16.5 18.2 17.4 L13.6 20.1 Q12 21 10.4 20.1 L5.8 17.4 Q4.2 16.5 4.2 14.7 L4.2 9.3 Q4.2 7.5 5.8 6.6 Z" />
+        <path d="M12 8.2 15.3 10.1v3.8L12 15.8l-3.3-1.9v-3.8Z" />
       </svg>
     );
   }
@@ -65,16 +64,16 @@ export function HarnessIcon({
         viewBox="0 0 24 24"
         fill="none"
         stroke="currentColor"
-        strokeWidth="1.9"
+        strokeWidth="2"
         strokeLinecap="round"
         strokeLinejoin="round"
         aria-hidden="true"
         data-harness-icon="antigravity"
         className={className}
       >
-        <path d="M5.5 18.5 12 5.5l6.5 13" />
-        <path d="M8.5 14.2c2.2-1.6 4.8-1.6 7 0" />
-        <circle cx="12" cy="18" r="1.4" fill="currentColor" stroke="none" />
+        <path d="M4.2 19.8 12 3.8l7.8 16" />
+        <path d="M7.6 15.2c2.6-1.9 6.2-1.9 8.8 0" />
+        <circle cx="12" cy="19.2" r="1.6" fill="currentColor" stroke="none" />
       </svg>
     );
   }
@@ -85,23 +84,42 @@ export function HarnessPicker({
   harnesses,
   selected,
   disabled,
+  locked = false,
+  size = "xs",
+  menuSide,
   onSelect,
 }: {
   harnesses: readonly HarnessInfo[];
   selected: HarnessInfo;
   disabled?: boolean;
+  locked?: boolean;
+  size?: "xs" | "sm";
+  menuSide?: "top" | "bottom";
   onSelect: (id: string) => void;
 }) {
+  if (locked) {
+    return (
+      <span
+        data-harness-locked="true"
+        aria-label={`AI harness: ${selected.displayName}`}
+        className="inline-flex h-6 items-center gap-1.5 px-1.5 text-xs text-muted-foreground"
+      >
+        <HarnessIcon harness={selected} className="size-3.5 shrink-0 text-muted-foreground" />
+        <span className="max-w-44 truncate">{selected.displayName}</span>
+      </span>
+    );
+  }
+
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <Button
           type="button"
-          size="xs"
+          size={size}
           variant="outline"
           disabled={disabled}
           aria-label="AI harness"
-          className="h-7 gap-1.5 px-2 text-xs font-normal"
+          className="gap-1.5 px-2 text-xs font-normal"
         >
           <HarnessIcon harness={selected} className="size-3.5 shrink-0 text-muted-foreground" />
           <span className="max-w-44 truncate">
@@ -110,7 +128,7 @@ export function HarnessPicker({
           <ChevronDown className="size-3 text-muted-foreground" aria-hidden="true" />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="min-w-48">
+      <DropdownMenuContent align="start" side={menuSide} className="min-w-48">
         {harnesses.map((harness) => {
           const active = harness.id === selected.id;
           return (
@@ -119,7 +137,7 @@ export function HarnessPicker({
               onSelect={() => onSelect(harness.id)}
               className="flex items-center gap-2"
             >
-              <HarnessIcon harness={harness} className="size-3.5 shrink-0 text-muted-foreground" />
+              <HarnessIcon harness={harness} className="size-4 shrink-0 text-muted-foreground" />
               <span className="min-w-0 flex-1 truncate">
                 {harness.needsDownload ? `${harness.displayName} (one-time download)` : harness.displayName}
               </span>
