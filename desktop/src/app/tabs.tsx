@@ -9,6 +9,12 @@ import {
   useRef,
   useState,
 } from "react";
+import { agentBridge } from "@/features/agent/bridge";
+import {
+  type AgentContextChip,
+  type VisualResolvedSummary,
+  formatPromptWithContexts,
+} from "@/features/agent/state";
 import {
   type PageTab,
   currentEntry,
@@ -41,11 +47,21 @@ export type TabsContextValue = {
   closeTab: (id: string) => void;
   openBrowseTab: (initialInput?: string) => string;
   openSqlTab: (initialSql?: string) => string;
+  openAgentTab: (options?: {
+    contexts?: AgentContextChip[];
+    fromStartPage?: boolean;
+    draft?: string;
+  }) => string;
   convertBlankTabToSql: (tabId: string, initialSql?: string) => void;
+  convertBlankTabToAgent: (tabId: string) => void;
   convertSqlTabToBrowse: (tabId: string) => void;
+  convertSqlTabToAgent: (tabId: string) => void;
+  convertAgentTabToBrowse: (tabId: string) => void;
+  convertAgentTabToSql: (tabId: string) => void;
   openUtilityTab: (view: UtilityView) => void;
   focusOrOpenBrowseTab: () => void;
   focusOrOpenSqlTab: () => void;
+  focusOrOpenAgentTab: () => void;
   setBrowseDraft: (tabId: string, draft: string) => void;
   submitBrowse: (tabId: string, input: string) => void;
   openBrowseUrl: (tabId: string, url: string) => void;
@@ -61,6 +77,18 @@ export type TabsContextValue = {
   cancelSql: (tabId: string) => void;
   clearSql: (tabId: string) => void;
   toggleSqlInspector: (tabId: string) => void;
+  setAgentDraft: (tabId: string, draft: string) => void;
+  setAgentHarness: (tabId: string, harnessId: string | null) => void;
+  addAgentContext: (tabId: string, context: AgentContextChip) => void;
+  removeAgentContext: (tabId: string, contextId: string) => void;
+  sendAgentPrompt: (tabId: string, promptText?: string, harnessOverride?: string | null) => Promise<void>;
+  enqueueAgentPrompt: (tabId: string, promptText?: string, contextsOverride?: AgentContextChip[]) => void;
+  removeQueuedPrompt: (tabId: string, queueId: string) => void;
+  editQueuedPrompt: (tabId: string, queueId: string) => void;
+  dismissAgentBannerError: (tabId: string) => void;
+  cancelAgentTurn: (tabId: string) => Promise<void>;
+  respondAgentPermission: (tabId: string, requestId: string, allow: boolean) => Promise<void>;
+  updateAgentVisualSummary: (tabId: string, itemId: string, summary: VisualResolvedSummary) => void;
   focusOmnibox: () => void;
   omniboxInputRef: RefObject<HTMLInputElement | null>;
   homeInputRef: RefObject<HTMLInputElement | null>;
@@ -91,8 +119,26 @@ export function TabsProvider({ scope, children }: { scope: Scope; children: Reac
   const browseRequestIdsRef = useRef<Map<string, number>>(new Map());
   const sqlControllersRef = useRef<Map<string, AbortController>>(new Map());
   const sqlRequestIdsRef = useRef<Map<string, number>>(new Map());
+  const agentSessionsRef = useRef<Map<string, string>>(new Map());
+  const closedTabsRef = useRef<Set<string>>(new Set());
   const omniboxInputRef = useRef<HTMLInputElement | null>(null);
   const homeInputRef = useRef<HTMLInputElement | null>(null);
+
+  function closeAgentSessionForTab(tabId: string) {
+    const sessionId = agentSessionsRef.current.get(tabId);
+    agentSessionsRef.current.delete(tabId);
+    if (sessionId) {
+      void agentBridge.closeSession(sessionId).catch(() => {});
+    }
+  }
+
+  function closeAllAgentSessions() {
+    const ids = [...agentSessionsRef.current.values()];
+    agentSessionsRef.current.clear();
+    for (const sessionId of ids) {
+      void agentBridge.closeSession(sessionId).catch(() => {});
+    }
+  }
 
   function abortBrowse(tabId: string) {
     browseControllersRef.current.get(tabId)?.abort();
@@ -106,12 +152,51 @@ export function TabsProvider({ scope, children }: { scope: Scope; children: Reac
     sqlRequestIdsRef.current.set(tabId, (sqlRequestIdsRef.current.get(tabId) ?? 0) + 1);
   }
 
+  useEffect(() => {
+    let active = true;
+    let stop: (() => void) | null = null;
+    void agentBridge
+      .listen((envelope) => {
+        if (!active) return;
+        if (envelope.event.type === "closed") {
+          if (agentSessionsRef.current.get(envelope.tabId) === envelope.sessionId) {
+            agentSessionsRef.current.delete(envelope.tabId);
+          }
+        }
+        dispatch({
+          type: "agent-event",
+          id: envelope.tabId,
+          sessionId: envelope.sessionId,
+          event: envelope.event,
+        });
+      })
+      .then((unlisten) => {
+        if (active) {
+          stop = unlisten;
+        } else {
+          unlisten();
+        }
+      });
+    return () => {
+      active = false;
+      stop?.();
+    };
+  }, []);
+
+  useEffect(
+    () => () => {
+      closeAllAgentSessions();
+    },
+    [scope.generation, scope.networkId],
+  );
+
   useEffect(
     () => () => {
       for (const controller of browseControllersRef.current.values()) controller.abort();
       for (const controller of sqlControllersRef.current.values()) controller.abort();
       browseControllersRef.current.clear();
       sqlControllersRef.current.clear();
+      closeAllAgentSessions();
     },
     [],
   );
@@ -191,8 +276,10 @@ export function TabsProvider({ scope, children }: { scope: Scope; children: Reac
   }
 
   function closeTab(id: string) {
+    closedTabsRef.current.add(id);
     abortBrowse(id);
     abortSql(id);
+    closeAgentSessionForTab(id);
     browseRequestIdsRef.current.delete(id);
     sqlRequestIdsRef.current.delete(id);
     dispatch({ type: "close", id, replacementId: nextId() });
@@ -214,14 +301,50 @@ export function TabsProvider({ scope, children }: { scope: Scope; children: Reac
     return id;
   }
 
+  function openAgentTab(options?: {
+    contexts?: AgentContextChip[];
+    fromStartPage?: boolean;
+    draft?: string;
+  }): string {
+    const id = nextId();
+    dispatch({
+      type: "open-agent",
+      id,
+      contexts: options?.contexts,
+      fromStartPage: options?.fromStartPage,
+      draft: options?.draft,
+    });
+    return id;
+  }
+
   function convertBlankTabToSql(tabId: string, initialSql?: string) {
     abortBrowse(tabId);
     dispatch({ type: "convert-blank-to-sql", id: tabId, sql: initialSql });
   }
 
+  function convertBlankTabToAgent(tabId: string) {
+    abortBrowse(tabId);
+    dispatch({ type: "convert-blank-to-agent", id: tabId });
+  }
+
   function convertSqlTabToBrowse(tabId: string) {
     abortSql(tabId);
     dispatch({ type: "convert-sql-to-blank-browse", id: tabId });
+  }
+
+  function convertSqlTabToAgent(tabId: string) {
+    abortSql(tabId);
+    dispatch({ type: "convert-sql-to-agent", id: tabId });
+  }
+
+  function convertAgentTabToBrowse(tabId: string) {
+    closeAgentSessionForTab(tabId);
+    dispatch({ type: "convert-agent-to-blank-browse", id: tabId });
+  }
+
+  function convertAgentTabToSql(tabId: string) {
+    closeAgentSessionForTab(tabId);
+    dispatch({ type: "convert-agent-to-sql", id: tabId });
   }
 
   function openUtilityTab(view: UtilityView) {
@@ -234,6 +357,10 @@ export function TabsProvider({ scope, children }: { scope: Scope; children: Reac
 
   function focusOrOpenSqlTab() {
     dispatch({ type: "focus-or-open-sql", id: nextId() });
+  }
+
+  function focusOrOpenAgentTab() {
+    dispatch({ type: "focus-or-open-agent", id: nextId() });
   }
 
   function setBrowseDraft(tabId: string, draft: string) {
@@ -365,6 +492,202 @@ export function TabsProvider({ scope, children }: { scope: Scope; children: Reac
     dispatch({ type: "sql-toggle-inspector", id: tabId });
   }
 
+  function setAgentDraft(tabId: string, draft: string) {
+    dispatch({ type: "agent-set-draft", id: tabId, draft });
+  }
+
+  function setAgentHarness(tabId: string, harnessId: string | null) {
+    dispatch({ type: "agent-set-harness", id: tabId, harnessId });
+  }
+
+  function addAgentContext(tabId: string, context: AgentContextChip) {
+    dispatch({ type: "agent-add-context", id: tabId, context });
+  }
+
+  function removeAgentContext(tabId: string, contextId: string) {
+    dispatch({ type: "agent-remove-context", id: tabId, contextId });
+  }
+
+  function enqueueAgentPrompt(tabId: string, promptText?: string, contextsOverride?: AgentContextChip[]) {
+    const found = stateRef.current.tabs.find((tab) => tab.id === tabId);
+    if (!found || found.kind !== "agent") return;
+    const text = (promptText ?? found.draft).trim();
+    if (!text) return;
+    dispatch({
+      type: "agent-enqueue-prompt",
+      id: tabId,
+      text,
+      contexts: contextsOverride ? [...contextsOverride] : [...found.contexts],
+    });
+  }
+
+  function removeQueuedPrompt(tabId: string, queueId: string) {
+    dispatch({ type: "agent-remove-queued-prompt", id: tabId, queueId });
+  }
+
+  function editQueuedPrompt(tabId: string, queueId: string) {
+    dispatch({ type: "agent-edit-queued-prompt", id: tabId, queueId });
+  }
+
+  function dismissAgentBannerError(tabId: string) {
+    dispatch({ type: "agent-dismiss-error", id: tabId });
+  }
+
+  async function deliverAgentPrompt(
+    tabId: string,
+    text: string,
+    attached: AgentContextChip[],
+    existingSessionId: string | null,
+    harnessOverride: string | null,
+  ): Promise<void> {
+    let sessionId = existingSessionId;
+    if (!sessionId) {
+      try {
+        const started = await agentBridge.startSession({
+          tabId,
+          generation: scope.generation,
+          networkId: scope.networkId,
+          harnessOverride,
+        });
+        if (closedTabsRef.current.has(tabId)) {
+          void agentBridge.closeSession(started).catch(() => {});
+          return;
+        }
+        sessionId = started;
+        agentSessionsRef.current.set(tabId, started);
+        dispatch({ type: "agent-session-started", id: tabId, sessionId: started });
+      } catch (error: unknown) {
+        if (closedTabsRef.current.has(tabId)) return;
+        dispatch({
+          type: "agent-session-error",
+          id: tabId,
+          message: error instanceof Error ? error.message : String(error),
+        });
+        return;
+      }
+    }
+
+    const fullPrompt = formatPromptWithContexts(text, attached);
+    try {
+      await agentBridge.prompt(sessionId, fullPrompt);
+    } catch (error: unknown) {
+      if (closedTabsRef.current.has(tabId)) return;
+      dispatch({
+        type: "agent-session-error",
+        id: tabId,
+        message: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
+  async function sendAgentPrompt(
+    tabId: string,
+    promptText?: string,
+    harnessOverride?: string | null,
+  ): Promise<void> {
+    const found = stateRef.current.tabs.find((tab) => tab.id === tabId);
+    if (!found || found.kind !== "agent") return;
+    if (found.sessionStatus === "starting" || found.sessionStatus === "streaming") return;
+
+    const text = (promptText ?? found.draft).trim();
+    if (!text) return;
+
+    const attached = [...found.contexts];
+    const existingSessionId = found.sessionId ?? agentSessionsRef.current.get(tabId) ?? null;
+    const needsSession = existingSessionId === null;
+
+    dispatch({
+      type: "agent-start-turn",
+      id: tabId,
+      text,
+      contexts: attached,
+      startingSession: needsSession,
+    });
+
+    await deliverAgentPrompt(tabId, text, attached, existingSessionId, harnessOverride ?? found.harnessId ?? null);
+  }
+
+  const dispatchNextQueuedPrompt = useEffectEvent((tabId: string) => {
+    const found = stateRef.current.tabs.find((tab) => tab.id === tabId);
+    if (!found || found.kind !== "agent") return;
+    if (found.sessionStatus !== "ready" || found.lastTurnOutcome !== "completed") return;
+    const next = found.queuedPrompts[0];
+    if (!next) return;
+    const existingSessionId = found.sessionId ?? agentSessionsRef.current.get(tabId) ?? null;
+    const needsSession = existingSessionId === null;
+    dispatch({
+      type: "agent-start-queued-turn",
+      id: tabId,
+      queueId: next.id,
+      startingSession: needsSession,
+    });
+    void deliverAgentPrompt(tabId, next.text, [...next.contexts], existingSessionId, found.harnessId ?? null);
+  });
+
+  useEffect(() => {
+    for (const tab of state.tabs) {
+      if (
+        tab.kind === "agent" &&
+        tab.sessionStatus === "ready" &&
+        tab.lastTurnOutcome === "completed" &&
+        tab.queuedPrompts.length > 0
+      ) {
+        dispatchNextQueuedPrompt(tab.id);
+      }
+    }
+  }, [state.tabs]);
+
+  async function cancelAgentTurn(tabId: string): Promise<void> {
+    const found = stateRef.current.tabs.find((tab) => tab.id === tabId);
+    const sessionId =
+      (found?.kind === "agent" ? found.sessionId : null) ?? agentSessionsRef.current.get(tabId) ?? null;
+    dispatch({ type: "agent-cancel-turn", id: tabId });
+    if (!sessionId) return;
+    try {
+      await agentBridge.cancelTurn(sessionId);
+    } catch (error: unknown) {
+      dispatch({
+        type: "agent-session-error",
+        id: tabId,
+        message: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
+  async function respondAgentPermission(tabId: string, requestId: string, allow: boolean): Promise<void> {
+    const found = stateRef.current.tabs.find((tab) => tab.id === tabId);
+    const sessionId =
+      (found?.kind === "agent" ? found.sessionId : null) ?? agentSessionsRef.current.get(tabId) ?? null;
+    if (!sessionId) return;
+    dispatch({
+      type: "agent-permission-state",
+      id: tabId,
+      requestId,
+      decision: allow ? "approving" : "declining",
+    });
+    try {
+      await agentBridge.respondPermission(sessionId, requestId, allow);
+      dispatch({
+        type: "agent-permission-state",
+        id: tabId,
+        requestId,
+        decision: allow ? "approved" : "declined",
+      });
+    } catch (error: unknown) {
+      dispatch({
+        type: "agent-permission-state",
+        id: tabId,
+        requestId,
+        decision: "pending",
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
+  function updateAgentVisualSummary(tabId: string, itemId: string, summary: VisualResolvedSummary) {
+    dispatch({ type: "agent-visual-resolved", id: tabId, itemId, summary });
+  }
+
   function focusOmnibox() {
     const current = activeTab(stateRef.current);
     const target = isBlankBrowseTab(current)
@@ -438,6 +761,17 @@ export function TabsProvider({ scope, children }: { scope: Scope; children: Reac
     if (current.kind === "sql" && event.key === "Escape" && current.run.status === "running") {
       event.preventDefault();
       cancelSql(current.id);
+      return;
+    }
+
+    if (
+      !event.defaultPrevented &&
+      current.kind === "agent" &&
+      event.key === "Escape" &&
+      (current.sessionStatus === "starting" || current.sessionStatus === "streaming")
+    ) {
+      event.preventDefault();
+      void cancelAgentTurn(current.id);
     }
   });
 
@@ -459,11 +793,17 @@ export function TabsProvider({ scope, children }: { scope: Scope; children: Reac
     closeTab,
     openBrowseTab,
     openSqlTab,
+    openAgentTab,
     convertBlankTabToSql,
+    convertBlankTabToAgent,
     convertSqlTabToBrowse,
+    convertSqlTabToAgent,
+    convertAgentTabToBrowse,
+    convertAgentTabToSql,
     openUtilityTab,
     focusOrOpenBrowseTab,
     focusOrOpenSqlTab,
+    focusOrOpenAgentTab,
     setBrowseDraft,
     submitBrowse,
     openBrowseUrl,
@@ -479,6 +819,18 @@ export function TabsProvider({ scope, children }: { scope: Scope; children: Reac
     cancelSql,
     clearSql,
     toggleSqlInspector,
+    setAgentDraft,
+    setAgentHarness,
+    addAgentContext,
+    removeAgentContext,
+    sendAgentPrompt,
+    enqueueAgentPrompt,
+    removeQueuedPrompt,
+    editQueuedPrompt,
+    dismissAgentBannerError,
+    cancelAgentTurn,
+    respondAgentPermission,
+    updateAgentVisualSummary,
     focusOmnibox,
     omniboxInputRef,
     homeInputRef,

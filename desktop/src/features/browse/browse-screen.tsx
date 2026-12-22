@@ -1,4 +1,4 @@
-import { Compass, Globe, Loader2, Search, SquareTerminal, X } from "lucide-react";
+import { Compass, Globe, Loader2, Search, Sparkles, SquareTerminal, X } from "lucide-react";
 import { useEffect } from "react";
 import { TabsProvider, useOptionalTabs, useTabs } from "@/app/tabs";
 import { type BrowseTab, isBlankBrowseTab, tabElementId } from "@/app/tabs-state";
@@ -62,7 +62,9 @@ function BrowseTabContent({ tab, active }: { tab: BrowseTab; active: boolean }) 
   const {
     scope,
     openSqlTab,
+    openAgentTab,
     convertBlankTabToSql,
+    convertBlankTabToAgent,
     setBrowseDraft,
     submitBrowse,
     openBrowseUrl,
@@ -93,7 +95,7 @@ function BrowseTabContent({ tab, active }: { tab: BrowseTab; active: boolean }) 
         {tab.view.kind === "landing" ? (
           blank ? (
             active ? (
-              <div className="flex flex-1 flex-col items-center justify-center px-6 pb-16">
+              <div className="flex flex-1 flex-col items-center justify-start overflow-y-auto px-6 pt-[24vh] pb-16">
                 <div className="flex w-full max-w-2xl flex-col items-center text-center">
                   <OwcLogo className="mb-6 h-7 w-auto text-foreground" />
                   <div
@@ -129,11 +131,28 @@ function BrowseTabContent({ tab, active }: { tab: BrowseTab; active: boolean }) 
                       <SquareTerminal className="size-3.5" />
                       SQL
                     </Button>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="segment"
+                      aria-pressed={false}
+                      onClick={() => {
+                        if (tab.draft.trim().length > 0) {
+                          openAgentTab({ draft: tab.draft.trim() });
+                        } else {
+                          convertBlankTabToAgent(tab.id);
+                        }
+                      }}
+                      className="h-7 min-w-24 px-3.5"
+                    >
+                      <Sparkles className="size-3.5" />
+                      Agent
+                    </Button>
                   </div>
 
                   <form
                     role="search"
-                    className="mb-5 flex h-12 w-full max-w-2xl items-center gap-2.5 rounded-full border border-input bg-background pl-5 pr-2.5 transition-colors focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/25"
+                    className="mb-5 flex h-12 w-full max-w-2xl items-center gap-2.5 rounded-full border border-input bg-background pl-5 pr-2.5 transition-colors focus-within:border-ring/50 focus-within:ring-2 focus-within:ring-ring/25"
                     onSubmit={(event) => {
                       event.preventDefault();
                       submitBrowse(tab.id, tab.draft);

@@ -7,6 +7,7 @@ import {
   Plus,
   ScrollText,
   Server,
+  Sparkles,
   SquareTerminal,
   Waypoints,
   Workflow,
@@ -22,7 +23,7 @@ import {
   canBrowseForward,
   canBrowseReload,
   committedBrowseInput,
-  isBlankBrowseTab,
+  isStartPageTab,
 } from "@/app/tabs-state";
 import { Button } from "@/components/ui/button";
 import {
@@ -47,6 +48,7 @@ export function BrowserBar() {
     setQuickDraft,
     openBrowseTab,
     openSqlTab,
+    openAgentTab,
     openUtilityTab,
     setBrowseDraft,
     submitBrowse,
@@ -60,7 +62,7 @@ export function BrowserBar() {
   const activeCrawls = status.data?.peer?.activeCrawls ?? 0;
   const [newTabMenuOpen, setNewTabMenuOpen] = useState(false);
 
-  const blankBrowse = isBlankBrowseTab(active);
+  const blankStartPage = isStartPageTab(active);
   const activeBrowse = active.kind === "browse" ? active : null;
   const activeUtility: UtilityView | null = active.kind === "utility" ? active.view : null;
   const canBack = canBrowseBack(active);
@@ -137,7 +139,7 @@ export function BrowserBar() {
         </div>
 
         <div data-tauri-drag-region className="flex min-w-0 justify-center">
-          {!blankBrowse && (
+          {!blankStartPage && (
             <OmniboxInput
               value={omniboxValue}
               onChange={handleOmniboxChange}
@@ -215,6 +217,15 @@ export function BrowserBar() {
                 <SquareTerminal />
                 New SQL tab
               </DropdownMenuItem>
+              <DropdownMenuItem
+                onSelect={() => {
+                  setNewTabMenuOpen(false);
+                  openAgentTab();
+                }}
+              >
+                <Sparkles />
+                New Agent tab
+              </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
 
@@ -251,7 +262,7 @@ export function BrowserBar() {
                   </span>
                 )}
                 {activeUtility === "crawls" && <Check className="size-3.5 text-foreground" aria-hidden="true" />}
-                <DropdownMenuShortcut>{shortcut("3")}</DropdownMenuShortcut>
+                <DropdownMenuShortcut>{shortcut("4")}</DropdownMenuShortcut>
               </DropdownMenuItem>
               <DropdownMenuItem
                 onSelect={() => openUtilityTab("peer")}
@@ -261,7 +272,7 @@ export function BrowserBar() {
                 <Server />
                 My fleet
                 {activeUtility === "peer" && <Check className="size-3.5 text-foreground" aria-hidden="true" />}
-                <DropdownMenuShortcut>{shortcut("4")}</DropdownMenuShortcut>
+                <DropdownMenuShortcut>{shortcut("5")}</DropdownMenuShortcut>
               </DropdownMenuItem>
               <DropdownMenuItem
                 onSelect={() => openUtilityTab("logs")}
@@ -271,7 +282,7 @@ export function BrowserBar() {
                 <ScrollText />
                 Logs
                 {activeUtility === "logs" && <Check className="size-3.5 text-foreground" aria-hidden="true" />}
-                <DropdownMenuShortcut>{shortcut("5")}</DropdownMenuShortcut>
+                <DropdownMenuShortcut>{shortcut("6")}</DropdownMenuShortcut>
               </DropdownMenuItem>
               <DropdownMenuItem
                 onSelect={() => openUtilityTab("network")}
@@ -281,7 +292,7 @@ export function BrowserBar() {
                 <Waypoints />
                 Network
                 {activeUtility === "network" && <Check className="size-3.5 text-foreground" aria-hidden="true" />}
-                <DropdownMenuShortcut>{shortcut("6")}</DropdownMenuShortcut>
+                <DropdownMenuShortcut>{shortcut("7")}</DropdownMenuShortcut>
               </DropdownMenuItem>
               <DropdownMenuSeparator />
               <DropdownMenuItem onSelect={() => openNewCrawl(scope)}>

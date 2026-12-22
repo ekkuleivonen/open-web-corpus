@@ -146,8 +146,8 @@ test("only the default route redirects to Browse; explicit destinations keep the
   })("@/app/router").router;
   assert.throws(routes.find((r) => r.path === "/").beforeLoad, /\/browse/);
   const { destinationFor, destinations } = loader({})("@/app/navigation");
-  assert.deepEqual(destinations.map((item) => item.label), ["Browse", "SQL", "Crawls", "My fleet", "Logs", "Network"]);
-  for (const [index, name] of ["browse", "sql", "crawls", "peer", "logs", "network"].entries()) {
+  assert.deepEqual(destinations.map((item) => item.label), ["Browse", "SQL", "Agent", "Crawls", "My fleet", "Logs", "Network"]);
+  for (const [index, name] of ["browse", "sql", "agent", "crawls", "peer", "logs", "network"].entries()) {
     const destination = destinationFor(`go-${name}`);
     assert.equal(destination.key, String(index + 1));
     const route = routes.find((r) => r.path === destination.to);

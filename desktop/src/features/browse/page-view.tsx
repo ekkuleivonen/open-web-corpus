@@ -1,8 +1,10 @@
-import { AlertTriangle, Loader2 } from "lucide-react";
+import { AlertTriangle, Loader2, Sparkles } from "lucide-react";
 import { type KeyboardEvent, type ReactNode, useId, useRef, useState } from "react";
+import { useOptionalTabs } from "@/app/tabs";
 import { StateDot, type Tone } from "@/components/state-dot";
 import { Timestamp } from "@/components/timestamp";
 import { Button } from "@/components/ui/button";
+import { buildBrowseContextChip } from "@/features/agent/state";
 import type { OmniboxHit, Scope } from "@/lib/control";
 import { count } from "@/lib/text";
 import { CaptureMenu } from "./capture-menu";
@@ -72,6 +74,7 @@ export function PageView({
   renderTimeline,
   renderTab,
 }: PageViewProps) {
+  const tabs = useOptionalTabs();
   const idPrefix = useId();
   const [refreshTick, setRefreshTick] = useState(0);
   const targetKey = `${scope.generation}:${scope.networkId}:${hit.site}:${hit.url}`;
@@ -162,13 +165,38 @@ export function PageView({
             >
               {heading}
             </h1>
-            <CaptureMenu
-              scope={scope}
-              site={hit.site}
-              url={hit.url}
-              capture={selectedCapture}
-              refreshTick={refreshTick}
-            />
+            <div className="flex shrink-0 items-center gap-1.5">
+              {tabs && (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  onClick={() =>
+                    tabs.openAgentTab({
+                      contexts: [
+                        buildBrowseContextChip({
+                          url: hit.url,
+                          site: hit.site,
+                          title: hit.title,
+                          captureId: selectedCapture?.id ?? null,
+                          observedAt: selectedCapture?.observedAt ?? hit.observedAt,
+                        }),
+                      ],
+                    })
+                  }
+                >
+                  <Sparkles />
+                  Ask Agent
+                </Button>
+              )}
+              <CaptureMenu
+                scope={scope}
+                site={hit.site}
+                url={hit.url}
+                capture={selectedCapture}
+                refreshTick={refreshTick}
+              />
+            </div>
           </div>
 
           <p className="mt-1 flex flex-wrap items-center gap-x-1.5 text-[11px] text-muted-foreground">

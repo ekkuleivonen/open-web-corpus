@@ -98,10 +98,16 @@ For example, you manage the peers on your laptop and home server. Alice manages 
 
 **Connected peer** — The peer the desktop app, `owc mcp` or `owc ai` uses for queries, SQL, status and new crawls. Selecting a peer in **My fleet** does not change this connection. **This computer** means the computer running the desktop.
 
-**AI harness** — A local AI assistant program installed on your computer (such as Claude Code) that `owc ai` connects to OWC over ACP and MCP using your own account or API key.
+**AI harness** — A local AI assistant program installed on your computer (such as Claude Code) that `owc ai` and the desktop **Agent** tab connect to OWC over ACP and MCP using your own account or API key.
 
 **Query** — Looking up captured pages in the network through the desktop omnibox or `owc query`, using a scheme-optional URL, `site:`, `page:` or `pattern:` filters, or plain text. Distinct from **SQL**.
 
-**SQL** — Running read-only SQL directly over the corpus tables through `owc sql` or the desktop **SQL** view.
+**SQL** — Running read-only SQL directly over the corpus tables through `owc sql` or a desktop **SQL** tab.
 
 **Browse** — The desktop web data browser for navigating captured URLs and running omnibox queries. For each URL it shows the capture timeline alongside **Content** (readable offline HTML, JSON, CSV or plain text), **Links** (incoming and outgoing sites and URLs) and **Rows** (indexed `dom`, `json` and `csv` rows), plus **Fetch now** to capture a fresh version through the ranking.
+
+**Agent** — A desktop workspace tab where you investigate the corpus with a local **AI harness** over ACP and MCP, using read-only SQL, inline SQL-backed visualisations (charts, maps and evidence tables) and explicitly approved crawl requests against the **connected peer**.
+
+**Tab** — An independent workspace in the desktop app: **Browse**, **SQL**, **Agent**, or a singleton operational view (**Crawls**, **My fleet**, **Logs**, **Network**).
+
+**Start Page** — The blank new-tab screen in the desktop app where you choose between **Browse**, **SQL** and **Agent**.

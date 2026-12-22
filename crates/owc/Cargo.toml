@@ -20,11 +20,9 @@ rpassword = "7.5.5"
 textwrap = { version = "0.16", features = ["terminal_size"] }
 rusqlite = { version = "0.44.0", default-features = false, features = ["bundled", "fallible_uint"] }
 tempfile = "3.27.0"
-agent-client-protocol = { version = "5.9.0", features = ["process"] }
 anyhow = "1"
 blake3 = "1"
 bytes = "1.12.2"
-flate2 = "1.1.11"
 futures = "0.3"
 hyper-util = { version = "0.1", features = ["tokio"] }
 hyper = { version = "1", features = ["server", "http2"] }
@@ -42,17 +40,15 @@ iroh-tickets = "1.0.0"
 isocountry = "0.3.2"
 maxminddb = "0.33.0"
 rand = "0.10"
-reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "http2"] }
 rmcp = { version = "3.16.0", default-features = false, features = ["macros", "server", "transport-io"] }
 schemars = "1"
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1.0.157"
-sha2 = "0.11.3"
 sysinfo = { version = "0.40.5", default-features = false, features = ["system"] }
-tar = "0.4.47"
 clap = { version = "4.6.10", features = ["derive"] }
 minicbor = { version = "2", features = ["alloc"] }
 owc-address = { path = "../address" }
+owc-ai = { path = "../ai" }
 owc-browser = { path = "../browser" }
 owc-control = { path = "../control" }
 owc-crawl = { path = "../crawl" }
@@ -66,9 +62,13 @@ owc-store = { path = "../store" }
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "fs", "io-util", "net", "signal", "sync", "time"] }
 url = "2.5.9"
 zeroize = "1"
-zip = { version = "9.10.0", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
+flate2 = "1.1.11"
 iroh = { version = "1.7.0", default-features = false, features = ["metrics"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "http2"] }
 rmcp = { version = "3.16.0", default-features = false, features = ["client", "transport-child-process"] }
+sha2 = "0.11.3"
+tar = "0.4.47"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "process", "fs", "io-util", "signal", "sync", "time", "test-util"] }
+zip = { version = "9.10.0", default-features = false, features = ["deflate"] }

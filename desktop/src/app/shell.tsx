@@ -2,6 +2,7 @@ import { useEffect, useEffectEvent, useState } from "react";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { RunPeerAction, type PeerAction } from "@/features/peer/peer-action";
 import { Button } from "@/components/ui/button";
+import { AgentScreen } from "@/features/agent/agent-screen";
 import { BrowseScreen } from "@/features/browse/browse-screen";
 import { CrawlsScreen, CrawlView } from "@/features/crawls/crawls-screen";
 import { NewCrawlDialog } from "@/features/crawls/new-crawl-dialog";
@@ -103,6 +104,7 @@ function TabPanels() {
     tabs,
     activeId,
     convertSqlTabToBrowse,
+    convertSqlTabToAgent,
     setSqlText,
     runSql,
     cancelSql,
@@ -128,9 +130,13 @@ function TabPanels() {
                 onClear={() => clearSql(tab.id)}
                 onToggleInspector={() => toggleSqlInspector(tab.id)}
                 onSwitchToBrowse={() => convertSqlTabToBrowse(tab.id)}
+                onSwitchToAgent={() => convertSqlTabToAgent(tab.id)}
               />
             </div>
           );
+        }
+        if (tab.kind === "agent") {
+          return <AgentScreen key={tab.id} tab={tab} active={active} />;
         }
         return (
           <div key={tab.id} hidden={!active} className="flex min-h-0 flex-1 flex-col">
@@ -153,7 +159,7 @@ function TabPanels() {
 function RouteTabBridge() {
   const pathname = useRouterState({ select: (state) => state.location.pathname });
   const navigate = useNavigate();
-  const { openUtilityTab, focusOrOpenSqlTab } = useTabs();
+  const { openUtilityTab, focusOrOpenSqlTab, focusOrOpenAgentTab } = useTabs();
 
   const syncRoute = useEffectEvent((path: string) => {
     if (path === "/crawls" || path === "/peer" || path === "/logs" || path === "/network") {
@@ -161,6 +167,9 @@ function RouteTabBridge() {
       void navigate({ to: "/browse", replace: true });
     } else if (path === "/sql") {
       focusOrOpenSqlTab();
+      void navigate({ to: "/browse", replace: true });
+    } else if (path === "/agent") {
+      focusOrOpenAgentTab();
       void navigate({ to: "/browse", replace: true });
     }
   });

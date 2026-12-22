@@ -18,6 +18,7 @@ const routeTree = rootRoute.addChildren([
   }),
   createRoute({ getParentRoute: () => rootRoute, path: "/browse" }),
   createRoute({ getParentRoute: () => rootRoute, path: "/sql", component: QueryScreen }),
+  createRoute({ getParentRoute: () => rootRoute, path: "/agent" }),
   createRoute({ getParentRoute: () => rootRoute, path: "/crawls", component: CrawlsScreen }),
   createRoute({ getParentRoute: () => rootRoute, path: "/peer", component: PeerScreen }),
   createRoute({ getParentRoute: () => rootRoute, path: "/logs", component: LogsScreen }),

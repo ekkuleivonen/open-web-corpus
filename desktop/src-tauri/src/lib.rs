@@ -1,3 +1,4 @@
+mod agent;
 mod clipboard;
 mod connection;
 mod crawls;
@@ -443,13 +444,14 @@ const MENU_EVENT: &str = "menu";
 const NEW_CRAWL: &str = "new-crawl";
 const REFRESH: &str = "refresh";
 
-const GO_ITEMS: [(&str, &str, &str); 6] = [
+const GO_ITEMS: [(&str, &str, &str); 7] = [
     ("go-browse", "Browse", "CmdOrCtrl+1"),
     ("go-sql", "SQL", "CmdOrCtrl+2"),
-    ("go-crawls", "Crawls", "CmdOrCtrl+3"),
-    ("go-peer", "My fleet", "CmdOrCtrl+4"),
-    ("go-logs", "Logs", "CmdOrCtrl+5"),
-    ("go-network", "Network", "CmdOrCtrl+6"),
+    ("go-agent", "Agent", "CmdOrCtrl+3"),
+    ("go-crawls", "Crawls", "CmdOrCtrl+4"),
+    ("go-peer", "My fleet", "CmdOrCtrl+5"),
+    ("go-logs", "Logs", "CmdOrCtrl+6"),
+    ("go-network", "Network", "CmdOrCtrl+7"),
 ];
 
 fn is_app_command(id: &str) -> bool {
@@ -587,9 +589,16 @@ pub fn run() {
         })
         .plugin(tauri_plugin_dialog::init())
         .manage(RunningQueries::default())
+        .manage(agent::AgentSessions::default())
         .invoke_handler(tauri::generate_handler![
             #[cfg(target_os = "macos")]
             menu_bar::update_menu_bar,
+            agent::agent_harnesses,
+            agent::agent_start_session,
+            agent::agent_prompt,
+            agent::agent_respond_permission,
+            agent::agent_cancel_turn,
+            agent::agent_close_session,
             connection::saved_connections,
             connection::select_connection,
             connection::confirm_connection,
@@ -654,6 +663,7 @@ pub fn run() {
             }
             if matches!(event, tauri::RunEvent::Exit) {
                 app.state::<clipboard::PrivateClipboard>().clear_on_exit();
+                app.state::<agent::AgentSessions>().shutdown();
                 app.state::<Connections>().shutdown();
             }
         });

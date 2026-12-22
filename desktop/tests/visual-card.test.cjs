@@ -1,0 +1,592 @@
+const assert = require("node:assert/strict");
+const { test } = require("node:test");
+const { JSDOM } = require("jsdom");
+const { act, createElement } = require("react");
+const loader = require("./loader.cjs");
+
+function loadVisualModules(overrides = {}) {
+  const map = { "@/lib/control": { control: {} }, ...overrides };
+  const load = loader(map);
+  const resizable = load("@/components/layout/resizable");
+  map["./column-widths"] = load("@/components/column-widths");
+  map["./resizable"] = resizable;
+  map["./layout/resizable"] = resizable;
+  map["@/components/layout/resizable"] = resizable;
+  map["@/components/data-table"] = load("@/components/data-table");
+  map["@/components/world-map"] = load("@/components/world-map");
+  const visualSpec = load("@/features/agent/visual-spec");
+  map["./visual-spec"] = visualSpec;
+  map["@/features/agent/visual-spec"] = visualSpec;
+  const visualCard = load("@/features/agent/visual-card");
+  return {
+    visualSpec,
+    worldMap: map["@/components/world-map"],
+    visualCard,
+  };
+}
+
+function setupDom(t) {
+  const { window } = new JSDOM("<main></main>");
+  global.window = window;
+  global.document = window.document;
+  global.MutationObserver = window.MutationObserver;
+  global.IS_REACT_ACT_ENVIRONMENT = true;
+  const { createRoot } = require("react-dom/client");
+  const { notifyManager, QueryClient, QueryClientProvider } = require("@tanstack/react-query");
+  notifyManager.setScheduler(queueMicrotask);
+  const client = new QueryClient();
+  const root = createRoot(document.querySelector("main"));
+  t.after(async () => {
+    await act(async () => root.unmount());
+    client.clear();
+    window.close();
+    delete global.window;
+    delete global.document;
+    delete global.MutationObserver;
+    delete global.IS_REACT_ACT_ENVIRONMENT;
+  });
+  return {
+    window,
+    client,
+    render: (element) => act(async () => root.render(createElement(QueryClientProvider, { client }, element))),
+  };
+}
+
+test("parseVisualizeOutput parses chart, map, and table payloads and rejects invalid inputs", () => {
+  const { visualSpec } = loadVisualModules();
+  const { parseVisualizeOutput } = visualSpec;
+
+  const chartPayload = {
+    title: "Pages by site",
+    kind: "chart",
+    sql: "SELECT site, COUNT(*) AS pages FROM pages GROUP BY site",
+    spec: { mark: "bar", encoding: { x: { field: "site" }, y: { field: "pages", type: "quantitative" } } },
+    columns: ["site", "pages"],
+    total_rows: 2,
+    sample_rows: [["example.com", 12]],
+    elapsed_ms: 42,
+    coverage: {
+      kind: "collection",
+      summary: "2 of 2 expected replies answered. 12 ready of 12 archived captures.",
+      answered: 2,
+      expected: 2,
+      missing_sites: [],
+      ready_captures: 12,
+      archived_captures: 12,
+      awaiting_indexing: 0,
+    },
+  };
+  const parsedChart = parseVisualizeOutput(JSON.stringify(chartPayload));
+  assert.ok(parsedChart !== null);
+  assert.equal(parsedChart.kind, "chart");
+  assert.equal(parsedChart.title, "Pages by site");
+  assert.equal(parsedChart.total_rows, 2);
+  assert.deepEqual(parsedChart.columns, ["site", "pages"]);
+
+  const parsedMap = parseVisualizeOutput({
+    title: "Sites by country",
+    kind: "map",
+    sql: "SELECT country, COUNT(*) AS n FROM sites GROUP BY country",
+    spec: { country_column: "country", value_column: "n", label_column: "name", unit: "sites" },
+    columns: ["country", "n", "name"],
+    total_rows: 3,
+    sample_rows: [["DE", 10, "Germany"]],
+    elapsed_ms: 15,
+    coverage: { kind: "local", summary: "No collection data read." },
+  });
+  assert.ok(parsedMap !== null);
+  assert.equal(parsedMap.kind, "map");
+  assert.equal(parsedMap.spec.country_column, "country");
+  assert.equal(parsedMap.spec.value_column, "n");
+  assert.equal(parsedMap.spec.unit, "sites");
+
+  const parsedTable = parseVisualizeOutput({
+    title: "Captured evidence",
+    kind: "table",
+    sql: "SELECT url, title FROM pages LIMIT 10",
+    spec: { url_column: "url" },
+    columns: ["url", "title"],
+    total_rows: 1,
+    sample_rows: [["https://example.com/", "Example"]],
+    elapsed_ms: 7,
+  });
+  assert.ok(parsedTable !== null);
+  assert.equal(parsedTable.kind, "table");
+  assert.equal(parsedTable.spec.url_column, "url");
+
+  const parsedBareTable = parseVisualizeOutput({
+    title: "Minimal table",
+    kind: "table",
+    sql: "SELECT 1 AS n",
+  });
+  assert.ok(parsedBareTable !== null);
+  assert.deepEqual(parsedBareTable.spec, {});
+
+  assert.equal(parseVisualizeOutput("not json"), null);
+  assert.equal(parseVisualizeOutput(null), null);
+  assert.equal(parseVisualizeOutput({ title: "", kind: "table", sql: "SELECT 1" }), null);
+  assert.equal(parseVisualizeOutput({ title: "Bad kind", kind: "pie", sql: "SELECT 1", spec: {} }), null);
+  assert.equal(parseVisualizeOutput({ title: "No mark", kind: "chart", sql: "SELECT 1", spec: { encoding: {} } }), null);
+  assert.equal(parseVisualizeOutput({ title: "Bad map", kind: "map", sql: "SELECT 1", spec: { country_column: "c" } }), null);
+  assert.equal(parseVisualizeOutput({ title: "Bad table spec", kind: "table", sql: "SELECT 1", spec: "bad" }), null);
+});
+
+test("buildVegaLiteSpec rejects url keys, strips inline data, injects SQL rows, and themes light and dark modes", () => {
+  const { visualSpec } = loadVisualModules();
+  const { buildVegaLiteSpec, rowsToObjects, detectUrlColumn } = visualSpec;
+
+  const rows = rowsToObjects({
+    columns: ["site", "pages"],
+    rows: [
+      ["example.com", 42],
+      ["news.test", 19],
+    ],
+  });
+  assert.deepEqual(rows, [
+    { site: "example.com", pages: 42 },
+    { site: "news.test", pages: 19 },
+  ]);
+
+  assert.throws(
+    () => buildVegaLiteSpec({ mark: "bar", data: { url: "https://evil.test/data.json" } }, rows, false),
+    /url/i,
+  );
+  assert.throws(
+    () => buildVegaLiteSpec({ layer: [{ mark: "line", data: { URL: "https://evil.test/x.csv" } }] }, rows, false),
+    /url/i,
+  );
+  assert.throws(
+    () =>
+      buildVegaLiteSpec(
+        {
+          mark: "bar",
+          transform: [{ lookup: "id", from: { data: { url: "https://evil.test/lookup.json" }, key: "id" } }],
+        },
+        rows,
+        false,
+      ),
+    /url/i,
+  );
+
+  const rawSpec = {
+    mark: "bar",
+    data: { values: [{ site: "spoofed.test", pages: 999 }] },
+    datasets: { extra: [{ site: "spoofed.test", pages: 999 }] },
+    encoding: { x: { field: "site" }, y: { field: "pages", type: "quantitative" } },
+  };
+  const light = buildVegaLiteSpec(rawSpec, rows, false);
+  assert.deepEqual(light.data, { values: rows });
+  assert.equal("datasets" in light, false);
+  assert.equal(light.width, "container");
+  assert.equal(light.height, 240);
+  assert.equal(light.background, "transparent");
+  assert.equal(light.config.axis.labelColor, "#59595f");
+  assert.equal(light.config.axisX.labelAngle, 0);
+  assert.equal(light.config.axisX.labelLimit, 120);
+  assert.equal(light.config.bar.cornerRadiusEnd, 2);
+  assert.equal(light.config.scale.bandPaddingInner, 0.3);
+  assert.equal(rawSpec.data.values[0].site, "spoofed.test");
+
+  const darkTall = buildVegaLiteSpec(
+    { mark: "line", height: 320, config: { axisX: { labelAngle: -30 } } },
+    rows,
+    true,
+  );
+  assert.equal(darkTall.height, 320);
+  assert.equal(darkTall.config.axis.labelColor, "#afafaf");
+  assert.equal(darkTall.config.axis.titleColor, "#f5f5f5");
+  assert.equal(darkTall.config.axisX.labelAngle, -30);
+  assert.equal(darkTall.config.axisX.labelLimit, 120);
+
+  assert.equal(detectUrlColumn(["title", "page_url", "count"], [["Hi", "https://example.com/a", 3]]), 1);
+  assert.equal(detectUrlColumn(["title", "target"], [["Hi", "https://example.com/b"]], "target"), 1);
+  assert.equal(detectUrlColumn(["title", "target"], [["Hi", "javascript:alert(1)"]]), null);
+});
+
+test("WorldMap renders Natural Earth countries and fires onSelect for populated regions", async (t) => {
+  const { render } = setupDom(t);
+  const { worldMap } = loadVisualModules();
+  const { WorldMap } = worldMap;
+
+  const selected = [];
+  await render(
+    createElement(WorldMap, {
+      values: new Map([
+        ["DE", 42],
+        ["FI", 7],
+      ]),
+      selected: "DE",
+      onSelect: (code) => selected.push(code),
+      ariaLabel: "Sample world map",
+    }),
+  );
+
+  const svg = document.querySelector("svg[role='img']");
+  assert.ok(svg !== null);
+  assert.equal(svg.getAttribute("aria-label"), "Sample world map");
+  assert.equal(document.querySelectorAll("svg[role='img'] path").length > 200, true);
+
+  const dePath = document.querySelector("path[data-country='DE']");
+  const frPath = document.querySelector("path[data-country='FR']");
+  assert.ok(dePath !== null);
+  assert.ok(frPath !== null);
+  assert.equal(dePath.getAttribute("stroke-width"), "4");
+  assert.match(dePath.textContent, /Germany · 42/);
+  assert.match(frPath.textContent, /France · No data/);
+
+  await act(async () => {
+    dePath.dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
+    frPath.dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
+  });
+  assert.deepEqual(selected, ["DE"]);
+  assert.match(document.body.textContent, /Grey: no reading.*0.*42/);
+});
+
+test("VisualCard renders charts, toggles Chart and Table, refreshes, opens SQL, and reports partial coverage", async (t) => {
+  const { render } = setupDom(t);
+  const sqlCalls = [];
+  let responseIndex = 0;
+  const responses = [
+    {
+      indexingUncertain: false,
+      coverage: "2 of 2 expected replies answered. 10 ready of 10 archived captures.",
+      columns: ["site", "pages"],
+      rows: [
+        ["example.com", 10],
+        ["news.test", 4],
+      ],
+      elapsedMs: 18,
+    },
+    {
+      indexingUncertain: true,
+      coverage: "1 of 2 expected replies answered. Missing sites: news.test. 8 ready of 10 archived captures.",
+      columns: ["site", "pages"],
+      rows: [["example.com", 12]],
+      elapsedMs: 25,
+    },
+  ];
+  const control = {
+    sql: async (query, _signal, scope) => {
+      sqlCalls.push({ query, scope });
+      return responses[Math.min(responseIndex++, responses.length - 1)];
+    },
+  };
+  const { visualCard } = loadVisualModules({ "@/lib/control": { control } });
+  const { VisualCard } = visualCard;
+
+  const openedSql = [];
+  const resolved = [];
+  const renderedCharts = [];
+  const scope = { generation: 1, networkId: "net-1" };
+  const visual = {
+    title: "Pages per site",
+    kind: "chart",
+    sql: "SELECT site, COUNT(*) AS pages FROM pages GROUP BY site",
+    spec: { mark: "bar", encoding: { x: { field: "site" }, y: { field: "pages", type: "quantitative" } } },
+    columns: ["site", "pages"],
+    total_rows: 2,
+    sample_rows: [],
+    elapsed_ms: 10,
+  };
+
+  await render(
+    createElement(VisualCard, {
+      visual,
+      scope,
+      sqlNumber: 3,
+      onOpenSql: (sql) => openedSql.push(sql),
+      onOpenUrl: () => {},
+      onResolved: (summary) => resolved.push(summary),
+      chartRenderer: ({ spec, rows }) => {
+        renderedCharts.push({ spec, rows });
+        return createElement("div", { "data-testid": "mock-chart" }, `Chart:${rows.length}:${spec.height}`);
+      },
+    }),
+  );
+
+  assert.equal(sqlCalls.length, 1);
+  assert.deepEqual(sqlCalls[0], { query: visual.sql, scope });
+  assert.equal(document.querySelector("[data-testid='mock-chart']")?.textContent, "Chart:2:240");
+  assert.match(document.body.textContent, /SQL #3 · 2 rows · 2 of 2 expected replies answered/);
+  assert.equal(resolved.length, 1);
+  assert.deepEqual(resolved[0], {
+    rows: 2,
+    coverage: "2 of 2 expected replies answered. 10 ready of 10 archived captures.",
+    uncertain: false,
+  });
+
+  const expandBtn = document.querySelector("button[aria-label='Expand visualisation']");
+  assert.ok(expandBtn !== null);
+  await act(async () => expandBtn.click());
+  assert.equal(document.querySelector("[data-testid='mock-chart']")?.textContent, "Chart:2:420");
+
+  const tableBtn = [...document.querySelectorAll("button")].find((b) => b.textContent === "Table");
+  assert.ok(tableBtn !== null);
+  await act(async () => tableBtn.click());
+  assert.ok(document.querySelector("[data-testid='mock-chart']") === null);
+  assert.match(document.querySelector("table[role='grid']")?.textContent ?? "", /example\.com.*10.*news\.test.*4/);
+
+  const chartBtn = [...document.querySelectorAll("button")].find((b) => b.textContent === "Chart");
+  await act(async () => chartBtn.click());
+  assert.equal(document.querySelector("[data-testid='mock-chart']")?.textContent, "Chart:2:420");
+
+  const refreshBtn = document.querySelector("button[aria-label='Refresh visualisation']");
+  assert.ok(refreshBtn !== null);
+  await act(async () => refreshBtn.click());
+  assert.equal(sqlCalls.length, 2);
+  assert.match(document.body.textContent, /Partial coverage: 1 of 2 expected replies answered/);
+  assert.equal(resolved.at(-1)?.uncertain, true);
+
+  const sqlBtn = [...document.querySelectorAll("button")].find((b) => b.textContent.trim() === "SQL");
+  assert.ok(sqlBtn !== null);
+  await act(async () => sqlBtn.click());
+  assert.deepEqual(openedSql, [visual.sql]);
+});
+
+test("VisualCard maps countries, filters selected country rows in table, and notes unmapped codes", async (t) => {
+  const { render } = setupDom(t);
+  const control = {
+    sql: async () => ({
+      indexingUncertain: false,
+      coverage: "1 of 1 expected replies answered. 4 ready of 4 archived captures.",
+      columns: ["country", "captures", "url"],
+      rows: [
+        ["de", 30, "https://berlin.example/a"],
+        ["DE", 12, "https://munich.example/b"],
+        ["FI", 5, "https://helsinki.example/c"],
+        ["ZZ", 2, "https://unknown.example/d"],
+      ],
+      elapsedMs: 11,
+    }),
+  };
+  const { visualCard } = loadVisualModules({ "@/lib/control": { control } });
+  const { VisualCard } = visualCard;
+
+  const openedUrls = [];
+  await render(
+    createElement(VisualCard, {
+      visual: {
+        title: "Captures by country",
+        kind: "map",
+        sql: "SELECT country, captures, url FROM country_stats",
+        spec: { country_column: "country", value_column: "captures", unit: "captures" },
+        columns: ["country", "captures", "url"],
+        total_rows: 4,
+        sample_rows: [],
+        elapsed_ms: 11,
+      },
+      scope: { generation: 1, networkId: "net-1" },
+      onOpenSql: () => {},
+      onOpenUrl: (url) => openedUrls.push(url),
+    }),
+  );
+
+  assert.match(document.body.textContent, /1 row with unmapped or unknown country codes not shown on the map/);
+  assert.match(document.body.textContent, /Grey: no reading · Map: Natural Earth/);
+
+  const dePath = document.querySelector("path[data-country='DE']");
+  assert.ok(dePath !== null);
+  await act(async () => {
+    dePath.dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
+  });
+  assert.match(document.body.textContent, /Selected: Germany · 42 captures/);
+
+  const showRowsBtn = [...document.querySelectorAll("button")].find((b) => b.textContent === "Show rows in table");
+  assert.ok(showRowsBtn !== null);
+  await act(async () => showRowsBtn.click());
+
+  const tableText = document.querySelector("table[role='grid']")?.textContent ?? "";
+  assert.match(tableText, /berlin\.example\/a/);
+  assert.match(tableText, /munich\.example\/b/);
+  assert.doesNotMatch(tableText, /helsinki\.example\/c/);
+
+  const browseBtn = document.querySelector('button[aria-label="Browse https://berlin.example/a"]');
+  assert.ok(browseBtn !== null);
+  assert.equal(browseBtn.textContent.trim(), "berlin.example/a");
+  await act(async () => browseBtn.click());
+  assert.deepEqual(openedUrls, ["https://berlin.example/a"]);
+
+  const clearFilterBtn = [...document.querySelectorAll("button")].find((b) => b.textContent === "Clear filter");
+  assert.ok(clearFilterBtn !== null);
+  await act(async () => clearFilterBtn.click());
+  assert.match(document.querySelector("table[role='grid']")?.textContent ?? "", /helsinki\.example\/c/);
+});
+
+test("VisualCard renders evidence table with clickable Browse actions and handles uncertain empty results", async (t) => {
+  const { render } = setupDom(t);
+  let emptyUncertain = false;
+  const control = {
+    sql: async () =>
+      emptyUncertain
+        ? {
+            indexingUncertain: true,
+            coverage: "1 of 2 expected replies answered. 3 ready of 10 archived captures.",
+            columns: ["url", "title"],
+            rows: [],
+            elapsedMs: 9,
+          }
+        : {
+            indexingUncertain: false,
+            coverage: "2 of 2 expected replies answered. 2 ready of 2 archived captures.",
+            columns: ["evidence_url", "title"],
+            rows: [
+              ["https://alpha.test/page", "Alpha"],
+              ["https://beta.test/page", "Beta"],
+            ],
+            elapsedMs: 9,
+          },
+  };
+  const { visualCard } = loadVisualModules({ "@/lib/control": { control } });
+  const { VisualCard } = visualCard;
+
+  const openedUrls = [];
+  await render(
+    createElement(VisualCard, {
+      visual: {
+        title: "Evidence pages",
+        kind: "table",
+        sql: "SELECT evidence_url, title FROM pages",
+        spec: { url_column: "evidence_url" },
+        columns: ["evidence_url", "title"],
+        total_rows: 2,
+        sample_rows: [],
+        elapsed_ms: 9,
+      },
+      scope: { generation: 1, networkId: "net-1" },
+      sqlNumber: 1,
+      onOpenSql: () => {},
+      onOpenUrl: (url) => openedUrls.push(url),
+    }),
+  );
+
+  const urlButton = [...document.querySelectorAll("button")].find((b) => b.textContent.trim() === "beta.test/page");
+  assert.ok(urlButton !== null);
+  assert.equal(urlButton.getAttribute("title"), "https://beta.test/page");
+  assert.equal(urlButton.getAttribute("aria-label"), "Browse https://beta.test/page");
+  await act(async () => urlButton.click());
+  assert.deepEqual(openedUrls, ["https://beta.test/page"]);
+
+  emptyUncertain = true;
+  const refreshBtn = document.querySelector("button[aria-label='Refresh visualisation']");
+  await act(async () => refreshBtn.click());
+  assert.match(document.body.textContent, /Indexing is still catching up/);
+  assert.match(document.body.textContent, /Partial coverage: 1 of 2 expected replies answered/);
+});
+
+test("VisualCard disables external Vega loaders and falls back cleanly on unsafe chart specs and SQL errors", async (t) => {
+  const { render } = setupDom(t);
+  let failSql = true;
+  const control = {
+    sql: async () => {
+      if (failSql) throw new Error("Peer temporarily unreachable");
+      return {
+        indexingUncertain: false,
+        coverage: "1 of 1 expected replies answered.",
+        columns: ["x", "y"],
+        rows: [["a", 1]],
+        elapsedMs: 5,
+      };
+    },
+  };
+  const { visualCard } = loadVisualModules({ "@/lib/control": { control } });
+  const { VisualCard, VEGA_EMBED_OPTIONS } = visualCard;
+
+  assert.equal(VEGA_EMBED_OPTIONS.mode, "vega-lite");
+  assert.equal(VEGA_EMBED_OPTIONS.actions, false);
+  assert.equal(VEGA_EMBED_OPTIONS.renderer, "svg");
+  await assert.rejects(() => VEGA_EMBED_OPTIONS.loader.load("https://evil.test/x"), /External loading is disabled/);
+  await assert.rejects(() => VEGA_EMBED_OPTIONS.loader.http("https://evil.test/x", {}), /External loading is disabled/);
+  await assert.rejects(() => VEGA_EMBED_OPTIONS.loader.file("/etc/passwd"), /External loading is disabled/);
+  await assert.rejects(
+    () => VEGA_EMBED_OPTIONS.loader.sanitize("https://evil.test/x", { context: "data" }),
+    /External loading is disabled/,
+  );
+
+  await render(
+    createElement(VisualCard, {
+      visual: {
+        title: "Unsafe chart",
+        kind: "chart",
+        sql: "SELECT x, y FROM t",
+        spec: { mark: "bar", data: { url: "https://evil.test/data.json" } },
+        columns: ["x", "y"],
+        total_rows: 1,
+        sample_rows: [],
+        elapsed_ms: 5,
+      },
+      scope: { generation: 1, networkId: "net-1" },
+      onOpenSql: () => {},
+      onOpenUrl: () => {},
+    }),
+  );
+
+  assert.match(document.querySelector("[role='alert']")?.textContent ?? "", /Peer temporarily unreachable/);
+
+  failSql = false;
+  const retryBtn = [...document.querySelectorAll("button")].find((b) => b.textContent === "Retry");
+  assert.ok(retryBtn !== null);
+  await act(async () => retryBtn.click());
+
+  assert.match(document.querySelector("[role='alert']")?.textContent ?? "", /Could not render chart.*url/i);
+
+  const viewTableBtn = [...document.querySelectorAll("button")].find((b) => b.textContent === "View table");
+  assert.ok(viewTableBtn !== null);
+  await act(async () => viewTableBtn.click());
+  assert.match(document.querySelector("table[role='grid']")?.textContent ?? "", /a.*1/);
+});
+
+test("VisualCard reserves chart loading height, expands URL cells, and restricts monospace to numeric and URL columns", async (t) => {
+  const { render } = setupDom(t);
+  let resolveSql;
+  const control = {
+    sql: () =>
+      new Promise((resolve) => {
+        resolveSql = resolve;
+      }),
+  };
+  const { visualCard } = loadVisualModules({ "@/lib/control": { control } });
+  const { VisualCard } = visualCard;
+
+  await render(
+    createElement(VisualCard, {
+      visual: {
+        title: "Pending chart",
+        kind: "chart",
+        sql: "SELECT site, pages FROM stats",
+        spec: { mark: "bar" },
+        columns: ["site", "pages"],
+        total_rows: 1,
+        sample_rows: [],
+        elapsed_ms: 5,
+      },
+      scope: { generation: 1, networkId: "net-1" },
+      onOpenSql: () => {},
+      onOpenUrl: () => {},
+    }),
+  );
+
+  const loadingStatus = document.querySelector('[role="status"]');
+  assert.ok(loadingStatus !== null);
+  assert.match(loadingStatus.getAttribute("class") ?? "", /min-h-\[260px\]/);
+
+  await act(async () => {
+    resolveSql({
+      indexingUncertain: false,
+      coverage: "1 of 1 expected replies answered.",
+      columns: ["company", "url", "pages"],
+      rows: [["Acme Corp", "https://very-long-site.example/path/to/evidence/page", 42]],
+      elapsedMs: 5,
+    });
+  });
+
+  const tableBtn = [...document.querySelectorAll("button")].find((b) => b.textContent === "Table");
+  assert.ok(tableBtn !== null);
+  await act(async () => tableBtn.click());
+
+  const cells = [...document.querySelectorAll("table[role='grid'] tbody td")];
+  assert.equal(cells.length, 3);
+  assert.doesNotMatch(cells[0].getAttribute("class") ?? "", /font-mono/);
+  assert.match(cells[1].getAttribute("class") ?? "", /font-mono/);
+  assert.match(cells[1].getAttribute("class") ?? "", /w-full/);
+  assert.match(cells[2].getAttribute("class") ?? "", /font-mono/);
+});

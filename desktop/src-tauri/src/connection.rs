@@ -13,7 +13,7 @@ use std::{
 use tauri::State;
 use tokio::{net::UnixStream, sync::watch, time::timeout};
 
-const CHANGED: &str = "The connection changed.";
+pub(crate) const CHANGED: &str = "The connection changed.";
 const UNKNOWN: &str = "The connection closed. The outcome of the change is unknown. Check the peer before trying again.";
 const STOPPED: &str = "The connected peer is stopped. Start it, then try again.";
 const MISMATCH: &str = "The peer id changed. Confirm the new connection before continuing.";
@@ -124,6 +124,83 @@ impl Session {
 
     pub fn generation(&self) -> u64 {
         self.0.generation
+    }
+
+    pub fn closed_watcher(&self) -> watch::Receiver<bool> {
+        self.0.closed.subscribe()
+    }
+
+    pub fn local_data_dir(&self) -> PathBuf {
+        self.0.local_data.clone()
+    }
+
+    pub async fn verify_network(&self, network: &str) -> Result<(), String> {
+        self.until_closed(
+            async {
+                let (_, info, _) = self
+                    .inspect(true)
+                    .await?
+                    .ok_or_else(|| STOPPED.to_owned())?;
+                if info.network_id != network {
+                    return Err(CHANGED.into());
+                }
+                Ok(())
+            },
+            CHANGED,
+        )
+        .await
+    }
+
+    pub async fn connect_stream(&self, network: Option<&str>) -> Result<UnixStream, String> {
+        self.until_closed(
+            async {
+                let (_, info, _) = self
+                    .inspect(true)
+                    .await?
+                    .ok_or_else(|| STOPPED.to_owned())?;
+                if network.is_some_and(|id| id != info.network_id) {
+                    return Err(CHANGED.into());
+                }
+                let socket = if self.target().ssh.is_some() {
+                    let tunnel = self.0.tunnel.lock().await;
+                    let path = tunnel
+                        .as_ref()
+                        .map(Tunnel::socket)
+                        .ok_or_else(|| CHANGED.to_owned())?;
+                    Some(path)
+                } else {
+                    None
+                };
+                let wait = Duration::from_secs(if socket.is_some() { 10 } else { 2 });
+                timeout(wait, async {
+                    match &socket {
+                        Some(path) => UnixStream::connect(path).await,
+                        None => {
+                            let folder = self.local_folder().map_err(std::io::Error::other)?;
+                            owc_control::transport::connect(&folder).await
+                        }
+                    }
+                })
+                .await
+                .map_err(|_| "The peer did not answer. Reconnect and try again.".to_owned())?
+                .map_err(|error| {
+                    if socket.is_some() {
+                        format!(
+                            "Could not reach the peer through SSH: {error}. Check socket forwarding and reconnect."
+                        )
+                    } else if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+                    ) {
+                        STOPPED.to_owned()
+                    } else {
+                        error.to_string()
+                    }
+                })
+            },
+            CHANGED,
+        )
+        .await
     }
 
     pub async fn until_closed<T>(
@@ -313,6 +390,10 @@ impl Connections {
         }
     }
 
+    pub fn local_data_dir(&self) -> PathBuf {
+        self.local_data.clone()
+    }
+
     pub fn active(&self) -> Result<Session, String> {
         self.inner
             .lock()
@@ -332,7 +413,7 @@ impl Connections {
         })
     }
 
-    fn select(&self, generation: u64, target: Option<Target>) -> Result<(), String> {
+    pub(crate) fn select(&self, generation: u64, target: Option<Target>) -> Result<(), String> {
         self.replace(target, None, None, Some(generation), true)
     }
 
@@ -432,7 +513,11 @@ impl Connections {
         self.replace(selected, None, Some(old), Some(generation), true)
     }
 
-    async fn confirm(&self, generation: u64, connection: Connection) -> Result<(), String> {
+    pub(crate) async fn confirm(
+        &self,
+        generation: u64,
+        connection: Connection,
+    ) -> Result<(), String> {
         let session = self.session(generation)?;
         if session.status().await?.confirm.as_ref() != Some(&connection) {
             return Err(MISMATCH.into());

@@ -175,10 +175,20 @@ enum Command {
         #[arg(required = true, num_args = 1.., help = "Question to ask")]
         prompt: Vec<String>,
     },
-    #[command(about = "Run a stdio MCP server (sql, crawl, status) for the connected peer")]
+    #[command(
+        about = "Run a stdio MCP server (sql, crawl, status, visualize) for the connected peer"
+    )]
     Mcp {
-        #[arg(long, help = "Disable the crawl tool so only sql and status can run")]
+        #[arg(
+            long,
+            help = "Disable the crawl tool so only sql, status and visualize can run"
+        )]
         read_only: bool,
+        #[arg(
+            long,
+            help = "Connect directly to a control Unix socket instead of a local data directory"
+        )]
+        socket: Option<PathBuf>,
     },
     #[command(about = "Start a new network or invite another person")]
     Network {
@@ -462,6 +472,14 @@ fn recent_log(path: &Path, offset: u64) -> String {
 }
 
 async fn run_command(cli: Owc) -> Result<ExitCode, String> {
+    if let Command::Mcp {
+        read_only,
+        socket: Some(socket),
+    } = cli.command
+    {
+        owc::mcp::serve_stdio(owc::mcp::PeerTarget::Socket(socket), cli.data, read_only).await?;
+        return Ok(ExitCode::SUCCESS);
+    }
     let data_flag = cli.data.clone();
     let data = resolve_data_dir(cli.data)?;
     let peer_dir = peer_dir(&data);
@@ -746,8 +764,9 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
             .await?;
             Ok(None)
         }
-        Command::Mcp { read_only } => {
-            owc::mcp::serve_stdio(peer_dir, data_flag, read_only).await?;
+        Command::Mcp { read_only, .. } => {
+            owc::mcp::serve_stdio(owc::mcp::PeerTarget::Dir(peer_dir), data_flag, read_only)
+                .await?;
             Ok(None)
         }
         Command::Network { command } => match command {

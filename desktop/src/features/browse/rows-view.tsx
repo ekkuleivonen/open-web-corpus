@@ -1,9 +1,11 @@
 import { queryOptions, useQuery } from "@tanstack/react-query";
-import { AlertTriangle, Loader2, SquareTerminal, X } from "lucide-react";
+import { AlertTriangle, Loader2, Sparkles, SquareTerminal, X } from "lucide-react";
 import { useMemo, useState } from "react";
 import { useOpenQuery } from "@/app/session";
+import { useOptionalTabs } from "@/app/tabs";
 import { type Column, DataTable } from "@/components/data-table";
 import { Button } from "@/components/ui/button";
+import { buildRowContextChip } from "@/features/agent/state";
 import { control, type OmniboxHit, type Scope, type Value } from "@/lib/control";
 import { count, formatNumber } from "@/lib/text";
 import { documentContentQueryOptions } from "./content-view";
@@ -128,6 +130,7 @@ export type RowsViewProps = {
 };
 
 export function RowsView({ scope, hit, capture, refreshTick = 0 }: RowsViewProps) {
+  const tabs = useOptionalTabs();
   const openQuery = useOpenQuery("/browse", scope);
   const baseTable = rowsTableForFormat(capture.format);
   const supportsEmbeddedJson = capture.format === "html" || capture.format === "xml";
@@ -448,25 +451,52 @@ export function RowsView({ scope, hit, capture, refreshTick = 0 }: RowsViewProps
               aria-label="Selected row"
               className="relative max-h-48 shrink-0 overflow-auto border-t bg-panel px-4 py-3"
             >
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-xs"
-                onClick={() =>
-                  setViewState({
-                    key: targetKey,
-                    table: activeTable,
-                    offset,
-                    selectedIndex: null,
-                  })
-                }
-                className="absolute top-2 right-2"
-                aria-label="Close"
-                title="Close"
-              >
-                <X />
-              </Button>
-              <dl className="grid grid-cols-[max-content_1fr] gap-x-6 gap-y-1.5 pr-8 text-xs">
+              <div className="absolute top-2 right-2 flex items-center gap-1">
+                {tabs && (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    onClick={() =>
+                      tabs.openAgentTab({
+                        contexts: [
+                          buildRowContextChip({
+                            url: hit.url,
+                            site: hit.site,
+                            title: hit.title,
+                            captureId: capture.id,
+                            observedAt: capture.observedAt,
+                            table: activeTable,
+                            columns: columnSpecs.map((spec) => spec.name),
+                            values: selectedRow.values,
+                          }),
+                        ],
+                      })
+                    }
+                  >
+                    <Sparkles />
+                    Ask Agent
+                  </Button>
+                )}
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-xs"
+                  onClick={() =>
+                    setViewState({
+                      key: targetKey,
+                      table: activeTable,
+                      offset,
+                      selectedIndex: null,
+                    })
+                  }
+                  aria-label="Close"
+                  title="Close"
+                >
+                  <X />
+                </Button>
+              </div>
+              <dl className={`grid grid-cols-[max-content_1fr] gap-x-6 gap-y-1.5 text-xs ${tabs ? "pr-32" : "pr-8"}`}>
                 {columnSpecs.map((spec, colIndex) => (
                   <div key={spec.name} className="contents">
                     <dt className="font-mono text-muted-foreground">{spec.name}</dt>

@@ -146,6 +146,59 @@
     }
 }
 
+@keyframes owc-live-shine {
+    0% {
+        background-position: 100% 0;
+    }
+    100% {
+        background-position: -100% 0;
+    }
+}
+
+.live-tool-shine {
+    background-image: linear-gradient(
+        90deg,
+        var(--muted-foreground) 0%,
+        var(--muted-foreground) 38%,
+        var(--foreground) 50%,
+        var(--muted-foreground) 62%,
+        var(--muted-foreground) 100%
+    );
+    background-size: 220% 100%;
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    animation: owc-live-shine 2.2s linear infinite;
+}
+
+.agent-stream-block {
+    transition: opacity 160ms ease-out;
+}
+
+@starting-style {
+    .agent-stream-block {
+        opacity: 0;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .live-tool-shine {
+        animation: none;
+        background-image: none;
+        color: var(--muted-foreground);
+    }
+
+    .agent-stream-block {
+        transition: none;
+    }
+
+    @starting-style {
+        .agent-stream-block {
+            opacity: 1;
+        }
+    }
+}
+
 @layer base {
     * {
         @apply border-border outline-ring;

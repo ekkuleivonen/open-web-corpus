@@ -1,3 +1,27 @@
+import type { AgentEvent } from "@/features/agent/bridge";
+import {
+  type AgentContextChip,
+  type AgentTab,
+  type CrawlApprovalDecision,
+  type VisualResolvedSummary,
+  addAgentContext,
+  agentTabTitle,
+  applyAgentError,
+  applyAgentEvent,
+  canConvertAgentFromStartPage,
+  cancelAgentTurnState,
+  createAgentTab,
+  dismissAgentBannerError,
+  editQueuedPrompt,
+  enqueueAgentPrompt,
+  isBlankAgentStartPage,
+  removeAgentContext,
+  removeQueuedPrompt,
+  startAgentTurn,
+  startQueuedAgentTurn,
+  updateAgentPermissionState,
+  updateAgentVisualSummary,
+} from "@/features/agent/state";
 import {
   EMPTY_HISTORY,
   type HistoryState,
@@ -65,7 +89,10 @@ export type UtilityTab = {
   view: UtilityView;
 };
 
-export type WorkspaceTab = BrowseTab | SqlTab | UtilityTab;
+export type { AgentContextChip, AgentTab };
+export { createAgentTab, isBlankAgentStartPage };
+
+export type WorkspaceTab = BrowseTab | SqlTab | AgentTab | UtilityTab;
 
 export type WorkspaceTabsState = {
   tabs: WorkspaceTab[];
@@ -76,11 +103,23 @@ export type WorkspaceTabsAction =
   | { type: "select"; id: string }
   | { type: "open-browse"; id: string; initialInput?: string }
   | { type: "open-sql"; id: string; sql?: string }
+  | {
+      type: "open-agent";
+      id: string;
+      contexts?: AgentContextChip[];
+      fromStartPage?: boolean;
+      draft?: string;
+    }
   | { type: "convert-blank-to-sql"; id: string; sql?: string }
+  | { type: "convert-blank-to-agent"; id: string }
   | { type: "convert-sql-to-blank-browse"; id: string }
+  | { type: "convert-sql-to-agent"; id: string }
+  | { type: "convert-agent-to-blank-browse"; id: string }
+  | { type: "convert-agent-to-sql"; id: string }
   | { type: "open-utility"; id: string; view: UtilityView }
   | { type: "focus-or-open-browse"; id: string }
   | { type: "focus-or-open-sql"; id: string }
+  | { type: "focus-or-open-agent"; id: string }
   | { type: "close"; id: string; replacementId: string }
   | { type: "browse-set-draft"; id: string; draft: string }
   | { type: "browse-start-submit"; id: string; input: string }
@@ -93,7 +132,45 @@ export type WorkspaceTabsAction =
   | { type: "browse-go-home"; id: string }
   | { type: "sql-set-text"; id: string; sql: string }
   | { type: "sql-set-run"; id: string; run: SqlTabRun }
-  | { type: "sql-toggle-inspector"; id: string };
+  | { type: "sql-toggle-inspector"; id: string }
+  | { type: "agent-set-draft"; id: string; draft: string }
+  | { type: "agent-set-harness"; id: string; harnessId: string | null }
+  | { type: "agent-add-context"; id: string; context: AgentContextChip }
+  | { type: "agent-remove-context"; id: string; contextId: string }
+  | {
+      type: "agent-start-turn";
+      id: string;
+      text: string;
+      contexts: AgentContextChip[];
+      startingSession: boolean;
+    }
+  | {
+      type: "agent-enqueue-prompt";
+      id: string;
+      text: string;
+      contexts: AgentContextChip[];
+    }
+  | { type: "agent-remove-queued-prompt"; id: string; queueId: string }
+  | { type: "agent-edit-queued-prompt"; id: string; queueId: string }
+  | {
+      type: "agent-start-queued-turn";
+      id: string;
+      queueId: string;
+      startingSession: boolean;
+    }
+  | { type: "agent-cancel-turn"; id: string }
+  | { type: "agent-dismiss-error"; id: string }
+  | { type: "agent-session-started"; id: string; sessionId: string }
+  | { type: "agent-session-error"; id: string; message: string }
+  | { type: "agent-event"; id: string; sessionId: string; event: AgentEvent }
+  | {
+      type: "agent-permission-state";
+      id: string;
+      requestId: string;
+      decision: CrawlApprovalDecision;
+      error?: string | null;
+    }
+  | { type: "agent-visual-resolved"; id: string; itemId: string; summary: VisualResolvedSummary };
 
 export const UTILITY_LABELS: Record<UtilityView, string> = {
   crawls: "Crawls",
@@ -174,6 +251,10 @@ export function isBlankBrowseTab(tab: WorkspaceTab): boolean {
   return tab.kind === "browse" && currentEntry(tab.history) === null && !tab.loading && tab.view.kind === "landing";
 }
 
+export function isStartPageTab(tab: WorkspaceTab): boolean {
+  return isBlankBrowseTab(tab) || (tab.kind === "agent" && isBlankAgentStartPage(tab));
+}
+
 export function canBrowseBack(tab: WorkspaceTab): boolean {
   return tab.kind === "browse" && canBack(tab.history);
 }
@@ -217,6 +298,9 @@ export function tabTitle(tab: WorkspaceTab): string {
   if (tab.kind === "sql") {
     const table = extractSqlTable(tab.sql);
     return table ? `SQL · ${table}` : "SQL";
+  }
+  if (tab.kind === "agent") {
+    return agentTabTitle(tab);
   }
   if (isBlankBrowseTab(tab)) {
     return "New tab";
@@ -274,16 +358,48 @@ export function tabsReducer(state: WorkspaceTabsState, action: WorkspaceTabsActi
       const next = createSqlTab(action.id, action.sql);
       return { tabs: [...state.tabs, next], activeId: next.id };
     }
+    case "open-agent": {
+      const next = createAgentTab(action.id, {
+        contexts: action.contexts,
+        fromStartPage: action.fromStartPage,
+        draft: action.draft,
+      });
+      return { tabs: [...state.tabs, next], activeId: next.id };
+    }
     case "convert-blank-to-sql": {
       return updateTab(state, action.id, (tab) => {
         if (!isBlankBrowseTab(tab)) return tab;
         return createSqlTab(tab.id, action.sql, { fromStartPage: true });
       });
     }
+    case "convert-blank-to-agent": {
+      return updateTab(state, action.id, (tab) => {
+        if (!isBlankBrowseTab(tab)) return tab;
+        return createAgentTab(tab.id, { fromStartPage: true });
+      });
+    }
     case "convert-sql-to-blank-browse": {
       return updateTab(state, action.id, (tab) => {
         if (tab.kind !== "sql" || !tab.fromStartPage || tab.run.status !== "idle") return tab;
         return createBrowseTab(tab.id);
+      });
+    }
+    case "convert-sql-to-agent": {
+      return updateTab(state, action.id, (tab) => {
+        if (tab.kind !== "sql" || !tab.fromStartPage || tab.run.status !== "idle") return tab;
+        return createAgentTab(tab.id, { fromStartPage: true });
+      });
+    }
+    case "convert-agent-to-blank-browse": {
+      return updateTab(state, action.id, (tab) => {
+        if (tab.kind !== "agent" || !canConvertAgentFromStartPage(tab)) return tab;
+        return createBrowseTab(tab.id);
+      });
+    }
+    case "convert-agent-to-sql": {
+      return updateTab(state, action.id, (tab) => {
+        if (tab.kind !== "agent" || !canConvertAgentFromStartPage(tab)) return tab;
+        return createSqlTab(tab.id, undefined, { fromStartPage: true });
       });
     }
     case "open-utility": {
@@ -308,6 +424,14 @@ export function tabsReducer(state: WorkspaceTabsState, action: WorkspaceTabsActi
       const latest = findLatestByKind(state.tabs, "sql");
       if (latest) return { ...state, activeId: latest.id };
       const next = createSqlTab(action.id);
+      return { tabs: [...state.tabs, next], activeId: next.id };
+    }
+    case "focus-or-open-agent": {
+      const current = activeTab(state);
+      if (current.kind === "agent") return state;
+      const latest = findLatestByKind(state.tabs, "agent");
+      if (latest) return { ...state, activeId: latest.id };
+      const next = createAgentTab(action.id);
       return { tabs: [...state.tabs, next], activeId: next.id };
     }
     case "close": {
@@ -446,6 +570,112 @@ export function tabsReducer(state: WorkspaceTabsState, action: WorkspaceTabsActi
       return updateTab(state, action.id, (tab) => {
         if (tab.kind !== "sql") return tab;
         return { ...tab, inspectorOpen: !tab.inspectorOpen };
+      });
+    }
+    case "agent-set-draft": {
+      return updateTab(state, action.id, (tab) => {
+        if (tab.kind !== "agent" || tab.draft === action.draft) return tab;
+        return { ...tab, draft: action.draft };
+      });
+    }
+    case "agent-set-harness": {
+      return updateTab(state, action.id, (tab) => {
+        if (tab.kind !== "agent" || tab.harnessId === action.harnessId) return tab;
+        return { ...tab, harnessId: action.harnessId };
+      });
+    }
+    case "agent-add-context": {
+      return updateTab(state, action.id, (tab) => {
+        if (tab.kind !== "agent") return tab;
+        return addAgentContext(tab, action.context);
+      });
+    }
+    case "agent-remove-context": {
+      return updateTab(state, action.id, (tab) => {
+        if (tab.kind !== "agent") return tab;
+        return removeAgentContext(tab, action.contextId);
+      });
+    }
+    case "agent-start-turn": {
+      return updateTab(state, action.id, (tab) => {
+        if (tab.kind !== "agent") return tab;
+        return startAgentTurn(tab, action.text, action.contexts, action.startingSession);
+      });
+    }
+    case "agent-enqueue-prompt": {
+      return updateTab(state, action.id, (tab) => {
+        if (tab.kind !== "agent") return tab;
+        return enqueueAgentPrompt(tab, action.text, action.contexts);
+      });
+    }
+    case "agent-remove-queued-prompt": {
+      return updateTab(state, action.id, (tab) => {
+        if (tab.kind !== "agent") return tab;
+        return removeQueuedPrompt(tab, action.queueId);
+      });
+    }
+    case "agent-edit-queued-prompt": {
+      return updateTab(state, action.id, (tab) => {
+        if (tab.kind !== "agent") return tab;
+        return editQueuedPrompt(tab, action.queueId);
+      });
+    }
+    case "agent-start-queued-turn": {
+      return updateTab(state, action.id, (tab) => {
+        if (tab.kind !== "agent") return tab;
+        return startQueuedAgentTurn(tab, action.queueId, action.startingSession);
+      });
+    }
+    case "agent-cancel-turn": {
+      return updateTab(state, action.id, (tab) => {
+        if (tab.kind !== "agent") return tab;
+        return cancelAgentTurnState(tab);
+      });
+    }
+    case "agent-dismiss-error": {
+      return updateTab(state, action.id, (tab) => {
+        if (tab.kind !== "agent") return tab;
+        return dismissAgentBannerError(tab);
+      });
+    }
+    case "agent-session-started": {
+      return updateTab(state, action.id, (tab) => {
+        if (tab.kind !== "agent") return tab;
+        return {
+          ...tab,
+          sessionId: action.sessionId,
+          sessionStatus: tab.sessionStatus === "starting" ? "streaming" : tab.sessionStatus,
+        };
+      });
+    }
+    case "agent-session-error": {
+      return updateTab(state, action.id, (tab) => {
+        if (tab.kind !== "agent") return tab;
+        return applyAgentError(tab, action.message);
+      });
+    }
+    case "agent-event": {
+      return updateTab(state, action.id, (tab) => {
+        if (tab.kind !== "agent") return tab;
+        if (tab.sessionId !== null && tab.sessionId !== action.sessionId) return tab;
+        if (tab.sessionId === null && tab.sessionStatus !== "starting") return tab;
+        const withSession =
+          tab.sessionId === null && action.event.type !== "closed"
+            ? { ...tab, sessionId: action.sessionId }
+            : tab;
+        return applyAgentEvent(withSession, action.event);
+      });
+    }
+    case "agent-permission-state": {
+      return updateTab(state, action.id, (tab) => {
+        if (tab.kind !== "agent") return tab;
+        return updateAgentPermissionState(tab, action.requestId, action.decision, action.error);
+      });
+    }
+    case "agent-visual-resolved": {
+      return updateTab(state, action.id, (tab) => {
+        if (tab.kind !== "agent") return tab;
+        return updateAgentVisualSummary(tab, action.itemId, action.summary);
       });
     }
   }
