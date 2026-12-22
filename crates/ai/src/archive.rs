@@ -8,9 +8,10 @@ use flate2::read::GzDecoder;
 use sha2::{Digest, Sha256};
 
 pub const CLAUDE_ACP_VERSION: &str = "0.118.1";
+pub const ANTIGRAVITY_ACP_VERSION: &str = "1.5.32";
 const DOWNLOAD_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(300);
-const MAX_DOWNLOAD_BYTES: u64 = 300 * 1024 * 1024;
+const MAX_DOWNLOAD_BYTES: u64 = 500 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ArchiveKind {
@@ -57,6 +58,36 @@ pub fn claude_acp_spec() -> Option<ArchiveSpec> {
         sha256: sha256.to_owned(),
         binary_name: "claude-agent-acp".to_owned(),
         kind,
+    })
+}
+
+pub fn antigravity_acp_spec() -> Option<ArchiveSpec> {
+    let (path, sha256) = match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("linux", "x86_64") => (
+            "linux-x64/cli_linux_x64.tar.gz",
+            "e27ebe5049e0dd31d5d7340ac02375e15cacc892e879050343ad2446ffb35a5b",
+        ),
+        ("linux", "aarch64") => (
+            "linux-arm/cli_linux_arm64.tar.gz",
+            "81645d3773b58e47a172b714110cc86ac98ff3533d60bd6169b736234817fa32",
+        ),
+        ("macos", "aarch64") => (
+            "darwin-arm/cli_mac_arm64.tar.gz",
+            "635d63a0ef40890a9f5ed2079278925e3de568ae543e777309ead23b33699c82",
+        ),
+        ("macos", "x86_64") => (
+            "darwin-x64/cli_mac_x64.tar.gz",
+            "788ffe1d0044d2b927a3764d51abbc60d2a03cb45882489d4f149dfd473db992",
+        ),
+        _ => return None,
+    };
+    Some(ArchiveSpec {
+        url: format!(
+            "https://storage.googleapis.com/antigravity-public/antigravity-cli/{ANTIGRAVITY_ACP_VERSION}-6473668667244544/{path}"
+        ),
+        sha256: sha256.to_owned(),
+        binary_name: "antigravity".to_owned(),
+        kind: ArchiveKind::TarGz,
     })
 }
 

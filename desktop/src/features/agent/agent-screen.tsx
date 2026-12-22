@@ -209,8 +209,8 @@ function NoHarnessCard({
         <div className="space-y-1">
           <h2 className="text-sm font-semibold text-foreground">No AI harness found</h2>
           <p className="leading-relaxed text-muted-foreground">
-            The Agent tab connects to a local AI harness on this computer (such as Claude Code) using your own account
-            or API key.
+            The Agent tab connects to a local AI harness on this computer (Claude Code, Codex or Antigravity) using
+            your own account or API key.
           </p>
         </div>
         <Button type="button" size="xs" variant="outline" disabled={busy} onClick={onRescan}>
@@ -239,7 +239,7 @@ function NoHarnessCard({
         </ul>
       ) : (
         <p className="mt-3 rounded-md border bg-panel p-3 text-muted-foreground">
-          Install Claude Code (<code className="font-mono">claude</code>) and sign in, or set{" "}
+          Install Claude Code (<code className="font-mono">claude</code>), Codex (<code className="font-mono">codex</code>) or Antigravity (<code className="font-mono">agy</code>) and sign in, or set{" "}
           <code className="font-mono">OWC_AI_AGENT</code>, then click Rescan.
         </p>
       )}

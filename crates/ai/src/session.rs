@@ -100,7 +100,7 @@ enum PermissionReply {
 struct ActiveHandle {
     connection: ConnectionTo<Agent>,
     session_id: SessionId,
-    is_claude: bool,
+    harness_id: String,
 }
 
 type PendingPermissions = Arc<Mutex<HashMap<String, oneshot::Sender<PermissionReply>>>>;
@@ -113,8 +113,69 @@ pub struct AgentSession {
     driver_task: Option<JoinHandle<()>>,
 }
 
+pub fn normalize_owc_tool_name(name: &str) -> String {
+    let trimmed = name.trim();
+    if let Some(tool) = trimmed
+        .strip_prefix("mcp__owc__")
+        .or_else(|| trimmed.strip_prefix("mcp_owc_"))
+        .or_else(|| trimmed.strip_prefix("mcp:owc:"))
+        .or_else(|| trimmed.strip_prefix("mcp/owc/"))
+        .or_else(|| trimmed.strip_prefix("owc__"))
+        .or_else(|| trimmed.strip_prefix("owc/"))
+        .or_else(|| trimmed.strip_prefix("owc:"))
+        .or_else(|| trimmed.strip_prefix("owc."))
+        && matches!(tool, "sql" | "status" | "visualize" | "crawl")
+    {
+        return format!("mcp__owc__{tool}");
+    }
+    trimmed.to_owned()
+}
+
+fn meta_is_owc_server(meta: &serde_json::Map<String, serde_json::Value>) -> bool {
+    let direct = meta
+        .get("mcpServer")
+        .or_else(|| meta.get("mcp_server"))
+        .or_else(|| meta.get("server"))
+        .or_else(|| meta.get("serverName"))
+        .or_else(|| meta.get("server_name"))
+        .and_then(serde_json::Value::as_str);
+    if direct == Some("owc") {
+        return true;
+    }
+    meta.get("mcp")
+        .and_then(|mcp| {
+            mcp.get("server")
+                .or_else(|| mcp.get("serverName"))
+                .or_else(|| mcp.get("server_name"))
+        })
+        .and_then(serde_json::Value::as_str)
+        == Some("owc")
+}
+
+fn resolve_tool_name(
+    name: Option<&str>,
+    meta: Option<&serde_json::Map<String, serde_json::Value>>,
+) -> Option<String> {
+    if let Some(raw) = name.map(str::trim).filter(|n| !n.is_empty()) {
+        if matches!(raw, "sql" | "status" | "visualize" | "crawl")
+            && meta.is_some_and(meta_is_owc_server)
+        {
+            return Some(format!("mcp__owc__{raw}"));
+        }
+        return Some(normalize_owc_tool_name(raw));
+    }
+    let cc_name = meta
+        .and_then(|m| m.get("claudeCode"))
+        .and_then(|cc| cc.get("toolName"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|n| !n.is_empty())?;
+    Some(normalize_owc_tool_name(cc_name))
+}
+
 pub fn classify_tool(name: &str) -> ToolKindDecision {
-    match name {
+    let normalized = normalize_owc_tool_name(name);
+    match normalized.as_str() {
         "mcp__owc__sql" | "mcp__owc__status" | "mcp__owc__visualize" => {
             ToolKindDecision::ReadOnlyOwc
         }
@@ -123,21 +184,104 @@ pub fn classify_tool(name: &str) -> ToolKindDecision {
     }
 }
 
-pub fn extract_output_text(
-    raw_output: Option<&serde_json::Value>,
-    content: Option<&[ToolCallContent]>,
-) -> Option<String> {
-    if let Some(raw) = raw_output {
-        if let Some(text) = raw.as_str() {
+#[derive(Default)]
+struct KnownToolCall {
+    name: Option<String>,
+    raw_input: Option<serde_json::Value>,
+}
+
+type KnownTools = Arc<Mutex<HashMap<String, KnownToolCall>>>;
+
+fn meta_is_mcp_tool_call(meta: &serde_json::Map<String, serde_json::Value>) -> bool {
+    meta.get("is_mcp_tool_call")
+        .and_then(serde_json::Value::as_bool)
+        == Some(true)
+}
+
+fn unwrap_mcp_input(
+    meta: Option<&serde_json::Map<String, serde_json::Value>>,
+    raw_input: Option<&serde_json::Value>,
+) -> Option<(String, Option<serde_json::Value>)> {
+    if !meta.is_some_and(meta_is_mcp_tool_call) {
+        return None;
+    }
+    let obj = raw_input?.as_object()?;
+    let server = obj.get("server")?.as_str()?.trim();
+    let tool = obj.get("tool")?.as_str()?.trim();
+    if server.is_empty() || tool.is_empty() {
+        return None;
+    }
+    let name = if server == "owc" {
+        normalize_owc_tool_name(&format!("owc/{tool}"))
+    } else {
+        format!("mcp__{server}__{tool}")
+    };
+    let unwrapped = obj.get("arguments").cloned();
+    Some((name, unwrapped))
+}
+
+fn resolve_tool_call(
+    name: Option<&str>,
+    meta: Option<&serde_json::Map<String, serde_json::Value>>,
+    raw_input: Option<serde_json::Value>,
+) -> (Option<String>, Option<serde_json::Value>) {
+    if let Some((mcp_name, unwrapped)) = unwrap_mcp_input(meta, raw_input.as_ref()) {
+        let resolved_name = resolve_tool_name(name, meta).unwrap_or(mcp_name);
+        return (Some(resolved_name), unwrapped.or(raw_input));
+    }
+    (resolve_tool_name(name, meta), raw_input)
+}
+
+fn extract_json_text(value: &serde_json::Value) -> Option<String> {
+    if let Some(text) = value.as_str() {
+        return Some(text.to_owned());
+    }
+    if let Some(items) = value.as_array() {
+        for item in items {
+            if let Some(text) = item.get("text").and_then(serde_json::Value::as_str) {
+                return Some(text.to_owned());
+            }
+        }
+    }
+    if let Some(obj) = value.as_object() {
+        if let Some(text) = obj.get("text").and_then(serde_json::Value::as_str) {
             return Some(text.to_owned());
         }
-        if let Some(items) = raw.as_array() {
+        if let Some(items) = obj.get("content").and_then(serde_json::Value::as_array) {
             for item in items {
                 if let Some(text) = item.get("text").and_then(serde_json::Value::as_str) {
                     return Some(text.to_owned());
                 }
             }
         }
+        if let Some(result) = obj.get("result")
+            && !result.is_null()
+            && let Some(text) = extract_json_text(result)
+        {
+            return Some(text);
+        }
+        if let Some(error) = obj.get("error")
+            && !error.is_null()
+        {
+            if let Some(text) = error.as_str() {
+                return Some(text.to_owned());
+            }
+            if let Some(text) = error.get("message").and_then(serde_json::Value::as_str) {
+                return Some(text.to_owned());
+            }
+        }
+    }
+    None
+}
+
+pub fn extract_output_text(
+    raw_output: Option<&serde_json::Value>,
+    content: Option<&[ToolCallContent]>,
+) -> Option<String> {
+    if let Some(raw) = raw_output
+        && let Some(text) = extract_json_text(raw)
+    {
+        return Some(text);
     }
     if let Some(blocks) = content {
         for block in blocks {
@@ -151,21 +295,50 @@ pub fn extract_output_text(
     None
 }
 
-fn request_tool_name(request: &RequestPermissionRequest) -> Option<String> {
-    if let Some(name) = &request.tool_call.fields.name
-        && !name.is_empty()
-    {
-        return Some(name.clone());
+fn remember_tool_call(
+    known_tools: &KnownTools,
+    id: &str,
+    name: Option<&String>,
+    raw_input: Option<&serde_json::Value>,
+) {
+    if let Ok(mut guard) = known_tools.lock() {
+        let entry = guard.entry(id.to_owned()).or_default();
+        if let Some(name) = name {
+            entry.name = Some(name.clone());
+        }
+        if let Some(raw_input) = raw_input {
+            entry.raw_input = Some(raw_input.clone());
+        }
     }
-    request
-        .tool_call
-        .meta
-        .as_ref()
-        .and_then(|meta| meta.get("claudeCode"))
-        .and_then(|cc| cc.get("toolName"))
-        .and_then(serde_json::Value::as_str)
-        .filter(|name| !name.is_empty())
-        .map(str::to_owned)
+}
+
+fn lookup_tool_call(
+    known_tools: &KnownTools,
+    id: &str,
+) -> (Option<String>, Option<serde_json::Value>) {
+    if let Ok(guard) = known_tools.lock()
+        && let Some(entry) = guard.get(id)
+    {
+        return (entry.name.clone(), entry.raw_input.clone());
+    }
+    (None, None)
+}
+
+fn request_tool_details(
+    request: &RequestPermissionRequest,
+    known_tools: &KnownTools,
+) -> (Option<String>, Option<serde_json::Value>) {
+    let (name, raw_input) = resolve_tool_call(
+        request.tool_call.fields.name.as_deref(),
+        request.tool_call.meta.as_ref(),
+        request.tool_call.fields.raw_input.clone(),
+    );
+    if name.is_some() && raw_input.is_some() {
+        return (name, raw_input);
+    }
+    let (known_name, known_input) =
+        lookup_tool_call(known_tools, request.tool_call.tool_call_id.0.as_ref());
+    (name.or(known_name), raw_input.or(known_input))
 }
 
 fn pick_permission_option(
@@ -222,6 +395,7 @@ impl AgentSession {
         ensure_private_dir(&workspace_dir)?;
 
         let launch_plan = plan_agent(&data_dir, config.agent_override.as_deref())?;
+        let harness_id = launch_plan.harness_id().to_owned();
         let display_name = launch_plan.display_name().to_owned();
         let is_claude = launch_plan.is_claude();
 
@@ -263,6 +437,11 @@ impl AgentSession {
             let events_tx_conn = events_tx.clone();
             let active_conn = Arc::clone(&active_driver);
 
+            let harness_id_conn = harness_id.clone();
+            let known_tools: KnownTools = Arc::new(Mutex::new(HashMap::new()));
+            let known_tools_notif = Arc::clone(&known_tools);
+            let known_tools_perm = Arc::clone(&known_tools);
+
             let result = agent_client_protocol::Client
                 .v1()
                 .on_receive_notification(
@@ -275,22 +454,47 @@ impl AgentSession {
                                 }
                             }
                             SessionUpdate::ToolCall(tc) => {
+                                let id = tc.tool_call_id.0.to_string();
+                                let (name, raw_input) = resolve_tool_call(
+                                    tc.name.as_deref(),
+                                    tc.meta.as_ref(),
+                                    tc.raw_input,
+                                );
+                                remember_tool_call(
+                                    &known_tools_notif,
+                                    &id,
+                                    name.as_ref(),
+                                    raw_input.as_ref(),
+                                );
                                 let _ = events_tx_notif.send(SessionEvent::ToolCall {
-                                    id: tc.tool_call_id.0.to_string(),
-                                    name: tc.name,
-                                    raw_input: tc.raw_input,
+                                    id,
+                                    name,
+                                    raw_input,
                                 });
                             }
                             SessionUpdate::ToolCallUpdate(tcu) => {
+                                let id = tcu.tool_call_id.0.to_string();
+                                let (name, raw_input) = resolve_tool_call(
+                                    tcu.fields.name.as_deref(),
+                                    tcu.meta.as_ref(),
+                                    tcu.fields.raw_input,
+                                );
+                                remember_tool_call(
+                                    &known_tools_notif,
+                                    &id,
+                                    name.as_ref(),
+                                    raw_input.as_ref(),
+                                );
+                                let (known_name, _) = lookup_tool_call(&known_tools_notif, &id);
                                 let output_text = extract_output_text(
                                     tcu.fields.raw_output.as_ref(),
                                     tcu.fields.content.as_deref(),
                                 );
                                 let _ = events_tx_notif.send(SessionEvent::ToolCallUpdate {
-                                    id: tcu.tool_call_id.0.to_string(),
-                                    name: tcu.fields.name,
+                                    id,
+                                    name: name.or(known_name),
                                     status: tcu.fields.status,
-                                    raw_input: tcu.fields.raw_input,
+                                    raw_input,
                                     raw_output: tcu.fields.raw_output,
                                     output_text,
                                 });
@@ -303,7 +507,8 @@ impl AgentSession {
                 )
                 .on_receive_request(
                     async move |request: RequestPermissionRequest, responder, connection| {
-                        let tool_name = request_tool_name(&request);
+                        let (tool_name, raw_input) =
+                            request_tool_details(&request, &known_tools_perm);
                         let decision = tool_name
                             .as_deref()
                             .map(classify_tool)
@@ -333,7 +538,7 @@ impl AgentSession {
                                     request_id: id.clone(),
                                     tool_name: tool_name
                                         .unwrap_or_else(|| "mcp__owc__crawl".to_owned()),
-                                    raw_input: request.tool_call.fields.raw_input.clone(),
+                                    raw_input,
                                 });
                                 let pending_cleanup = Arc::clone(&pending_perm_handler);
                                 connection.spawn(async move {
@@ -394,19 +599,26 @@ impl AgentSession {
                         }
 
                         let session = connection.send_request(session_req).block_task().await?;
-                        if session.modes.as_ref().is_some_and(|modes| {
-                            modes
-                                .available_modes
-                                .iter()
-                                .any(|m| m.id == SessionModeId::new("default"))
-                        }) {
-                            connection
-                                .send_request(SetSessionModeRequest::new(
-                                    session.session_id.clone(),
-                                    SessionModeId::new("default"),
-                                ))
-                                .block_task()
-                                .await?;
+                        if let Some(modes) = session.modes.as_ref() {
+                            let desired = ["default", "read-only"].into_iter().find_map(|id| {
+                                let candidate = SessionModeId::new(id);
+                                modes
+                                    .available_modes
+                                    .iter()
+                                    .any(|m| m.id == candidate)
+                                    .then_some(candidate)
+                            });
+                            if let Some(target) = desired
+                                && modes.current_mode_id != target
+                            {
+                                connection
+                                    .send_request(SetSessionModeRequest::new(
+                                        session.session_id.clone(),
+                                        target,
+                                    ))
+                                    .block_task()
+                                    .await?;
+                            }
                         }
 
                         let session_id = session.session_id;
@@ -414,7 +626,7 @@ impl AgentSession {
                             *guard = Some(ActiveHandle {
                                 connection: connection.clone(),
                                 session_id: session_id.clone(),
-                                is_claude,
+                                harness_id: harness_id_conn.clone(),
                             });
                         }
                         let _ = events_tx_conn.send(SessionEvent::Ready { display_name });
@@ -463,7 +675,7 @@ impl AgentSession {
                                                         return Err(error);
                                                     }
                                                     let _ = events_tx_conn.send(SessionEvent::TurnError {
-                                                        message: format_acp_error(&error, is_claude),
+                                                        message: format_acp_error(&error, &harness_id_conn),
                                                     });
                                                 }
                                             }
@@ -484,7 +696,7 @@ impl AgentSession {
             cancel_all_pending(&pending_driver);
             if let Err(error) = result {
                 let _ = events_tx.send(SessionEvent::TurnError {
-                    message: format_acp_error(&error, is_claude),
+                    message: format_acp_error(&error, &harness_id),
                 });
             }
             let _ = events_tx.send(SessionEvent::Closed);
@@ -540,7 +752,7 @@ impl AgentSession {
             handle
                 .connection
                 .send_notification(CancelNotification::new(handle.session_id.clone()))
-                .map_err(|error| format_acp_error(&error, handle.is_claude))?;
+                .map_err(|error| format_acp_error(&error, &handle.harness_id))?;
             return Ok(());
         }
         if self.cmd_tx.as_ref().is_none_or(|tx| tx.is_closed()) {
