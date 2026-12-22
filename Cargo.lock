@@ -4837,7 +4837,6 @@ name = "owc-flagger"
 version = "0.1.20"
 dependencies = [
  "owc-parse",
- "owc-store",
  "serde_json",
  "url",
 ]
@@ -4886,7 +4885,6 @@ dependencies = [
  "futures",
  "owc-address",
  "owc-crawl",
- "owc-flagger",
  "owc-keys",
  "owc-parse",
  "owc-store",
@@ -4929,6 +4927,7 @@ dependencies = [
  "minicbor",
  "owc-address",
  "owc-body",
+ "owc-flagger",
  "owc-keys",
  "owc-parse",
  "owc-ranking",

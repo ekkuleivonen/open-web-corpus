@@ -1,9 +1,47 @@
 use super::{Expr, LogicalPlan, Operator, ScalarValue, Url, fragment};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-type Sites = BTreeSet<String>;
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SiteScope {
+    All,
+    Urls(BTreeSet<String>),
+}
 
-fn named(column: &Expr, value: &Expr) -> Option<String> {
+pub type SiteTargets = BTreeMap<String, SiteScope>;
+
+fn union_targets(mut left: SiteTargets, right: SiteTargets) -> SiteTargets {
+    for (site, scope) in right {
+        left.entry(site)
+            .and_modify(|existing| match (&mut *existing, &scope) {
+                (SiteScope::All, _) => {}
+                (_, SiteScope::All) => *existing = SiteScope::All,
+                (SiteScope::Urls(a), SiteScope::Urls(b)) => a.extend(b.iter().cloned()),
+            })
+            .or_insert(scope);
+    }
+    left
+}
+
+fn intersect_targets(left: SiteTargets, right: SiteTargets) -> SiteTargets {
+    let mut out = SiteTargets::new();
+    for (site, lscope) in left {
+        let Some(rscope) = right.get(&site) else {
+            continue;
+        };
+        let merged = match (lscope, rscope) {
+            (SiteScope::All, other) => other.clone(),
+            (other, SiteScope::All) => other,
+            (SiteScope::Urls(a), SiteScope::Urls(b)) => {
+                let common: BTreeSet<String> = a.intersection(b).cloned().collect();
+                SiteScope::Urls(common)
+            }
+        };
+        out.insert(site, merged);
+    }
+    out
+}
+
+fn named(column: &Expr, value: &Expr) -> Option<(String, SiteScope)> {
     let Expr::Column(column) = column else {
         return None;
     };
@@ -13,42 +51,59 @@ fn named(column: &Expr, value: &Expr) -> Option<String> {
         return None;
     };
     match column.name.as_str() {
-        "site" => Some(value.clone()),
-        "host" => owc_address::site(value),
-        "url" => owc_address::site(Url::parse(value).ok()?.host_str()?),
+        "site" => Some((value.clone(), SiteScope::All)),
+        "host" => Some((owc_address::site(value)?, SiteScope::All)),
+        "url" => Some((
+            owc_address::site(Url::parse(value).ok()?.host_str()?)?,
+            SiteScope::Urls(BTreeSet::from([value.clone()])),
+        )),
         _ => None,
     }
 }
 
-fn condition(expr: &Expr) -> Option<Sites> {
+fn condition(expr: &Expr) -> Option<SiteTargets> {
     match expr {
         Expr::BinaryExpr(b) => match b.op {
             Operator::Eq => named(&b.left, &b.right)
                 .or_else(|| named(&b.right, &b.left))
-                .map(|site| Sites::from([site])),
-            Operator::And => condition(&b.left).or_else(|| condition(&b.right)),
+                .map(|(site, scope)| SiteTargets::from([(site, scope)])),
+            Operator::And => match (condition(&b.left), condition(&b.right)) {
+                (Some(left), Some(right)) => Some(intersect_targets(left, right)),
+                (Some(left), None) => Some(left),
+                (None, Some(right)) => Some(right),
+                (None, None) => None,
+            },
             Operator::Or => {
-                let mut sites = condition(&b.left)?;
-                sites.extend(condition(&b.right)?);
-                Some(sites)
+                let left = condition(&b.left)?;
+                let right = condition(&b.right)?;
+                Some(union_targets(left, right))
             }
             _ => None,
         },
-        Expr::InList(list) if !list.negated => list
-            .list
-            .iter()
-            .map(|value| named(&list.expr, value))
-            .collect(),
+        Expr::InList(list) if !list.negated => {
+            let mut out = SiteTargets::new();
+            for value in &list.list {
+                let (site, scope) = named(&list.expr, value)?;
+                out = union_targets(out, SiteTargets::from([(site, scope)]));
+            }
+            Some(out)
+        }
         _ => None,
     }
 }
 
 impl super::Question {
-    pub async fn sites(&self) -> Option<Sites> {
+    pub async fn sites(&self) -> Option<BTreeSet<String>> {
+        self.site_targets()
+            .await
+            .map(|targets| targets.into_keys().collect())
+    }
+
+    pub async fn site_targets(&self) -> Option<SiteTargets> {
         if super::has_subquery(&self.original) {
             return None;
         }
-        if let Some(names) = sites(&self.original, &[]) {
+        if let Some(names) = targets(&self.original, &[]) {
             return Some(names);
         }
         let mut views = Vec::new();
@@ -58,28 +113,31 @@ impl super::Question {
                 views.push(view.into_owned());
             }
         }
-        sites(&self.original, &views).or_else(|| sites(&self.plan, &[]))
+        targets(&self.original, &views).or_else(|| targets(&self.plan, &[]))
     }
 }
 
-fn sites(plan: &LogicalPlan, views: &[LogicalPlan]) -> Option<Sites> {
+fn targets(plan: &LogicalPlan, views: &[LogicalPlan]) -> Option<SiteTargets> {
     if let LogicalPlan::Filter(f) = plan
         && (fragment::same_site(&f.input)
             || matches!(&*f.input, LogicalPlan::SubqueryAlias(a) if views.contains(&a.input)))
-        && let Some(sites) = condition(&f.predicate)
+        && let Some(found) = condition(&f.predicate)
     {
-        return Some(sites);
+        return Some(found);
     }
     let inputs = plan.inputs();
     if inputs.is_empty() {
         return None;
     }
     if matches!(plan, LogicalPlan::Join(_)) && fragment::same_site(plan) {
-        return inputs.into_iter().find_map(|input| sites(input, views));
+        return inputs
+            .into_iter()
+            .filter_map(|input| targets(input, views))
+            .reduce(intersect_targets);
     }
-    let mut all = Sites::new();
+    let mut all = SiteTargets::new();
     for input in inputs {
-        all.extend(sites(input, views)?);
+        all = union_targets(all, targets(input, views)?);
     }
     Some(all)
 }
@@ -128,8 +186,24 @@ async fn names_the_sites_needed_by_every_input_or_declines_the_question() {
             .unwrap();
         assert_eq!(
             q.sites().await.unwrap_or_default(),
-            expected.into_iter().map(String::from).collect::<Sites>(),
+            expected
+                .into_iter()
+                .map(String::from)
+                .collect::<BTreeSet<_>>(),
             "{sql}"
         );
     }
+    let q = super::question(
+        "SELECT * FROM captures WHERE site='example.com' AND url='https://example.com/terms'",
+        super::QueryLimits::of_this_machine().unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        q.site_targets().await,
+        Some(SiteTargets::from([(
+            "example.com".to_owned(),
+            SiteScope::Urls(BTreeSet::from(["https://example.com/terms".to_owned()]))
+        )]))
+    );
 }

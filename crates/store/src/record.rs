@@ -102,6 +102,15 @@ impl CaptureRecord {
     pub fn decode(bytes: &[u8]) -> Option<CaptureRecord> {
         minicbor::decode(bytes).ok()
     }
+
+    pub fn flags(&self) -> Vec<String> {
+        let headers: Vec<(&[u8], &[u8])> = self
+            .response_headers
+            .iter()
+            .map(|(k, v)| (k.as_slice(), v.as_slice()))
+            .collect();
+        owc_flagger::flags(self.http_status, &headers, self.flag.as_deref())
+    }
 }
 
 pub fn header(name: &[u8], value: &[u8]) -> Header {

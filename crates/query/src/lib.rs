@@ -1,8 +1,8 @@
-mod captures;
-mod column;
 pub mod distributed;
 mod dom;
 mod hosts;
+mod join_policy;
+mod pruning;
 pub mod resources;
 mod rows;
 
@@ -12,32 +12,26 @@ use std::time::Duration;
 
 use datafusion::arrow::array::{Array, ArrayRef, AsArray, RecordBatch};
 use datafusion::arrow::compute::cast;
-use datafusion::arrow::datatypes::{
-    DataType, Float64Type, Int64Type, Schema, SchemaRef, UInt64Type,
-};
+use datafusion::arrow::datatypes::{DataType, Float64Type, Int64Type, UInt64Type};
 use datafusion::arrow::error::ArrowError;
 use datafusion::arrow::util::display::{ArrayFormatter, FormatOptions};
 use datafusion::catalog::TableProvider;
 use datafusion::catalog::empty::EmptyTable;
-use datafusion::catalog::streaming::StreamingTable;
 use datafusion::common::config::SpillCompression;
 use datafusion::error::DataFusionError;
+use datafusion::execution::SendableRecordBatchStream;
+use datafusion::execution::SessionStateBuilder;
 use datafusion::execution::disk_manager::{DiskManagerBuilder, DiskManagerMode};
 use datafusion::execution::memory_pool::{FairSpillPool, PeakRecordingPool};
 use datafusion::execution::runtime_env::RuntimeEnvBuilder;
-use datafusion::execution::{SendableRecordBatchStream, TaskContext};
-use datafusion::physical_plan::stream::RecordBatchStreamAdapter;
-use datafusion::physical_plan::streaming::PartitionStream;
+use datafusion::physical_optimizer::optimizer::PhysicalOptimizer;
 use datafusion::prelude::{SQLOptions, SessionConfig, SessionContext};
 use futures::StreamExt;
 use owc_store::{
-    Bodies, DocumentsOf, IndexChunk, ReaderGuard, Readers, Records, RowsTable, Segment, Stored,
-    documents_schema, snapshot,
+    DocumentsOf, ReaderGuard, Readers, RowsTable, Segment, documents_schema, snapshot,
 };
 use tokio::time::{Instant, timeout_at};
 
-use crate::captures::{CAPTURES, Capture};
-use crate::column::Column;
 use crate::dom::DomTable;
 use crate::rows::{documents_table, rows_table};
 
@@ -138,7 +132,12 @@ impl Answer {
     }
 }
 
-const ROWS_TABLES: [RowsTable; 3] = [RowsTable::Links, RowsTable::Json, RowsTable::Csv];
+const ROWS_TABLES: [RowsTable; 4] = [
+    RowsTable::Captures,
+    RowsTable::Links,
+    RowsTable::Json,
+    RowsTable::Csv,
+];
 const VIEWS: &[(&str, &str)] = &[
     ("pages", include_str!("pages.sql")),
     ("hosts", include_str!("hosts.sql")),
@@ -146,7 +145,6 @@ const VIEWS: &[(&str, &str)] = &[
 
 fn empty_tables() -> Vec<(&'static str, Arc<dyn TableProvider>)> {
     let mut base: Vec<(&str, Arc<dyn TableProvider>)> = vec![
-        ("captures", Arc::new(EmptyTable::new(schema_of(CAPTURES)))),
         ("documents", Arc::new(EmptyTable::new(documents_schema()))),
         ("dom", Arc::new(EmptyTable::new(dom::schema()))),
     ];
@@ -160,9 +158,8 @@ pub async fn tables() -> Result<Vec<(String, Vec<(String, String)>)>, String> {
     let base = empty_tables();
     let context = context_over(SessionContext::new(), base).await?;
     let mut tables = Vec::new();
-    for name in ["captures", "documents", "dom"]
+    for name in ["captures", "documents", "dom", "links", "json", "csv"]
         .into_iter()
-        .chain(ROWS_TABLES.iter().map(|table| table.name()))
         .chain(VIEWS.iter().map(|(name, _)| *name))
     {
         let schema = context
@@ -203,121 +200,6 @@ fn type_name(data_type: &DataType) -> String {
     }
 }
 
-fn schema_of<Row>(columns: &[Column<Row>]) -> SchemaRef {
-    Arc::new(Schema::new(
-        columns.iter().map(Column::field).collect::<Vec<_>>(),
-    ))
-}
-
-const CAPTURES_BATCH: usize = 1024;
-const CAPTURES_AT_ONCE: usize = 4;
-
-#[derive(Clone, Debug)]
-struct CapturesOf(Segment, IndexChunk);
-
-#[derive(Debug)]
-struct CapturesPartition {
-    items: Vec<CapturesOf>,
-    schema: SchemaRef,
-    guard: Arc<ReaderGuard>,
-}
-
-fn captures_batch(
-    segment: &Segment,
-    stored: Vec<Stored>,
-    schema: &SchemaRef,
-) -> Result<RecordBatch, DataFusionError> {
-    let rows: Vec<Capture> = stored
-        .into_iter()
-        .map(|stored| Capture::new(segment.clone(), stored))
-        .collect();
-    let arrays = CAPTURES.iter().map(|column| column.array(&rows)).collect();
-    Ok(RecordBatch::try_new(Arc::clone(schema), arrays)?)
-}
-
-fn send_captures(
-    item: &CapturesOf,
-    schema: &SchemaRef,
-    sender: &tokio::sync::mpsc::Sender<Result<RecordBatch, DataFusionError>>,
-) -> std::io::Result<bool> {
-    let send = |segment: &Segment, stored: Vec<Stored>| {
-        let batch = captures_batch(segment, stored, schema);
-        sender.blocking_send(batch).is_ok()
-    };
-    let CapturesOf(segment, archive) = item;
-    let mut records = Records::open(segment, archive, Bodies::None)?;
-    let mut stored = Vec::new();
-    while let Some(record) = records.read()? {
-        stored.push(record);
-        if stored.len() >= CAPTURES_BATCH && !send(segment, std::mem::take(&mut stored)) {
-            return Ok(false);
-        }
-    }
-    Ok(stored.is_empty() || send(segment, stored))
-}
-
-impl PartitionStream for CapturesPartition {
-    fn schema(&self) -> &SchemaRef {
-        &self.schema
-    }
-
-    fn execute(&self, _context: Arc<TaskContext>) -> SendableRecordBatchStream {
-        let items = self.items.clone();
-        let schema = Arc::clone(&self.schema);
-        let guard = Arc::clone(&self.guard);
-        let (sender, receiver) = tokio::sync::mpsc::channel(2);
-        tokio::task::spawn_blocking(move || {
-            for item in &items {
-                guard.readers().wait_while_paused();
-                match send_captures(item, &schema, &sender) {
-                    Ok(true) => {}
-                    Ok(false) => return,
-                    Err(error) => {
-                        let _ =
-                            sender.blocking_send(Err(DataFusionError::External(Box::new(error))));
-                        return;
-                    }
-                }
-            }
-        });
-        let stream = futures::stream::unfold(receiver, |mut receiver| async move {
-            receiver.recv().await.map(|item| (item, receiver))
-        });
-        Box::pin(RecordBatchStreamAdapter::new(
-            Arc::clone(&self.schema),
-            stream,
-        ))
-    }
-}
-
-fn captures_table(
-    items: Vec<CapturesOf>,
-    guard: &Arc<ReaderGuard>,
-) -> Result<Arc<dyn TableProvider>, String> {
-    let schema = schema_of(CAPTURES);
-    if items.is_empty() {
-        return Ok(Arc::new(EmptyTable::new(schema)));
-    }
-    let count = items.len().min(CAPTURES_AT_ONCE);
-    let mut shares = vec![Vec::new(); count];
-    for (index, item) in items.into_iter().enumerate() {
-        shares[index % count].push(item);
-    }
-    let partitions = shares
-        .into_iter()
-        .map(|items| {
-            Arc::new(CapturesPartition {
-                items,
-                schema: Arc::clone(&schema),
-                guard: Arc::clone(guard),
-            }) as Arc<dyn PartitionStream>
-        })
-        .collect();
-    Ok(Arc::new(
-        StreamingTable::try_new(schema, partitions).map_err(|error| error.to_string())?,
-    ))
-}
-
 async fn over_segments(
     segments: Vec<owc_store::SegmentFiles>,
     limits: QueryLimits,
@@ -331,14 +213,11 @@ async fn over_segments(
     if pending {
         guard.readers().check_rows()?;
     }
-    let parsed_bytes: u64 = segments.iter().map(|p| p.parsed_bytes).sum();
-    let mut captures = Vec::new();
     let mut rows = Vec::new();
     let mut documents: Vec<(Segment, DocumentsOf)> = Vec::new();
     for files in segments {
         rows.extend(files.ranges.into_iter().flatten());
         for of in files.archives {
-            captures.push(CapturesOf(files.segment.clone(), of.archive.clone()));
             if !of.files.is_empty() {
                 documents.push((files.segment.clone(), of));
             }
@@ -351,7 +230,6 @@ async fn over_segments(
             .collect()
     };
     let mut base: Vec<(&str, Arc<dyn TableProvider>)> = vec![
-        ("captures", captures_table(captures, guard)?),
         ("documents", documents_table(documents, guard)),
         (
             "dom",
@@ -362,15 +240,35 @@ async fn over_segments(
         base.push((table.name(), rows_table(table, files_for(table), guard)));
     }
     let context = match shared {
-        Some(ctx) => {
-            SessionContext::new_with_config_rt(config(limits, parsed_bytes), ctx.runtime_env())
-        }
-        None => session(limits, parsed_bytes)?,
+        Some(ctx) => session_with_runtime(limits, ctx.runtime_env()),
+        None => session(limits)?,
     };
     Ok((context_over(context, base).await?, pending))
 }
 
-fn session(limits: QueryLimits, parsed_bytes: u64) -> Result<SessionContext, String> {
+fn session_with_runtime(
+    limits: QueryLimits,
+    runtime: Arc<datafusion::execution::runtime_env::RuntimeEnv>,
+) -> SessionContext {
+    let mut rules = PhysicalOptimizer::new().rules;
+    let at = rules
+        .iter()
+        .position(|r| r.name() == "join_selection")
+        .map_or(rules.len(), |i| i + 1);
+    rules.insert(
+        at,
+        Arc::new(join_policy::SpillLargeHashJoins::new(limits.memory / 8)),
+    );
+    let state = SessionStateBuilder::new()
+        .with_config(config(limits))
+        .with_runtime_env(runtime)
+        .with_default_features()
+        .with_physical_optimizer_rules(rules)
+        .build();
+    SessionContext::new_with_state(state)
+}
+
+fn session(limits: QueryLimits) -> Result<SessionContext, String> {
     let mut disk = DiskManagerBuilder::default()
         .with_max_temp_directory_size(limits.scratch)
         .with_max_spill_merge_fan_in(8);
@@ -384,13 +282,10 @@ fn session(limits: QueryLimits, parsed_bytes: u64) -> Result<SessionContext, Str
         .with_disk_manager_builder(disk)
         .build_arc()
         .map_err(|error| error.to_string())?;
-    Ok(SessionContext::new_with_config_rt(
-        config(limits, parsed_bytes),
-        runtime,
-    ))
+    Ok(session_with_runtime(limits, runtime))
 }
 
-fn config(limits: QueryLimits, parsed_bytes: u64) -> SessionConfig {
+fn config(limits: QueryLimits) -> SessionConfig {
     let mut config = SessionConfig::new();
     let partitions = config
         .target_partitions()
@@ -400,8 +295,6 @@ fn config(limits: QueryLimits, parsed_bytes: u64) -> SessionConfig {
         .with_target_partitions(partitions)
         .with_batch_size(1024)
         .with_sort_spill_reservation_bytes(1 << 20);
-    config.options_mut().optimizer.prefer_hash_join =
-        parsed_bytes > 0 && parsed_bytes <= limits.memory as u64 / 10;
     config.options_mut().execution.spill_compression = SpillCompression::Lz4Frame;
     config
 }

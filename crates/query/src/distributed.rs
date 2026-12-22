@@ -4,12 +4,15 @@ mod task;
 
 use std::sync::Arc;
 
+use datafusion::arrow::datatypes::DataType;
 use datafusion::common::tree_node::{Transformed, TreeNode, TreeNodeRecursion};
-use datafusion::common::{Result, ScalarValue, plan_err};
+use datafusion::common::{Column, Result, ScalarValue, plan_err};
 use datafusion::datasource::provider_as_source;
 use datafusion::functions::core::expr_fn::coalesce;
-use datafusion::functions_aggregate::expr_fn::sum;
-use datafusion::logical_expr::{Expr, LogicalPlan, LogicalPlanBuilder, Operator, TableScan};
+use datafusion::functions_aggregate::expr_fn::{count, max, min, sum};
+use datafusion::logical_expr::{
+    Aggregate, Distinct, Expr, LogicalPlan, LogicalPlanBuilder, Operator, TableScan, cast, when,
+};
 use datafusion::physical_plan::{ExecutionPlan, execute_stream};
 use datafusion::physical_planner::{DefaultPhysicalPlanner, PhysicalPlanner};
 use datafusion::prelude::{SessionContext, col, lit};
@@ -23,7 +26,8 @@ use super::{
 };
 pub use datafusion_distributed::{Worker, grpc::BoxCloneSyncChannel};
 pub use fragment::Fragment;
-use fragment::{aligned, can_ship};
+use fragment::{Kind, aligned, can_ship_rows};
+pub use sites::{SiteScope, SiteTargets};
 use task::{Bound, Channels, Codec, Holders, SnapshotExec};
 pub use task::{Cost, MAX_MESSAGE, task_bytes};
 
@@ -37,7 +41,7 @@ pub struct Question {
 }
 
 pub async fn question(sql: &str, limits: QueryLimits) -> Result<Question, String> {
-    let context = context_over(session(limits, 0)?, empty_tables()).await?;
+    let context = context_over(session(limits)?, empty_tables()).await?;
     let frame = context
         .sql_with_options(sql, only_questions())
         .await
@@ -89,21 +93,283 @@ fn restriction(plan: &LogicalPlan) -> Option<String> {
     }
 }
 
-fn counts_rows(plan: &LogicalPlan) -> bool {
-    let LogicalPlan::Aggregate(a) = plan else {
-        return false;
+enum PartialKind {
+    Count,
+    Sum,
+    Min,
+    Max,
+    Avg,
+}
+
+type PartialSplit = (LogicalPlan, Vec<(usize, PartialKind)>);
+
+fn split_aggregate(agg: &Aggregate) -> Result<Option<PartialSplit>> {
+    if !aligned(&agg.input) {
+        return Ok(None);
+    }
+    let mut partial_aggs = Vec::new();
+    let mut mapping = Vec::new();
+    for (idx, expr) in agg.aggr_expr.iter().enumerate() {
+        let Expr::AggregateFunction(f) = expr.clone().unalias() else {
+            return Ok(None);
+        };
+        if f.params.distinct || !f.params.order_by.is_empty() || f.params.null_treatment.is_some() {
+            return Ok(None);
+        }
+        let pos = partial_aggs.len();
+        match f.func.name() {
+            "count" => {
+                partial_aggs.push(expr.clone().unalias().alias(format!("__owc_p_{idx}")));
+                mapping.push((pos, PartialKind::Count));
+            }
+            "sum" => {
+                partial_aggs.push(expr.clone().unalias().alias(format!("__owc_p_{idx}")));
+                mapping.push((pos, PartialKind::Sum));
+            }
+            "min" => {
+                partial_aggs.push(expr.clone().unalias().alias(format!("__owc_p_{idx}")));
+                mapping.push((pos, PartialKind::Min));
+            }
+            "max" => {
+                partial_aggs.push(expr.clone().unalias().alias(format!("__owc_p_{idx}")));
+                mapping.push((pos, PartialKind::Max));
+            }
+            "avg" => {
+                let [arg] = f.params.args.as_slice() else {
+                    return Ok(None);
+                };
+                let mut sum_expr = sum(cast(arg.clone(), DataType::Float64));
+                let mut cnt_expr = count(arg.clone());
+                if let Some(filter) = &f.params.filter {
+                    if let Expr::AggregateFunction(ref mut sf) = sum_expr {
+                        sf.params.filter = Some(filter.clone());
+                    }
+                    if let Expr::AggregateFunction(ref mut cf) = cnt_expr {
+                        cf.params.filter = Some(filter.clone());
+                    }
+                }
+                partial_aggs.push(sum_expr.alias(format!("__owc_s_{idx}")));
+                partial_aggs.push(cnt_expr.alias(format!("__owc_c_{idx}")));
+                mapping.push((pos, PartialKind::Avg));
+            }
+            _ => return Ok(None),
+        }
+    }
+    let group_expr: Vec<Expr> = agg
+        .group_expr
+        .iter()
+        .enumerate()
+        .map(|(i, e)| e.clone().unalias().alias(format!("__owc_g_{i}")))
+        .collect();
+    let partial = LogicalPlanBuilder::from((*agg.input).clone())
+        .aggregate(group_expr, partial_aggs)?
+        .build()?;
+    Ok(Some((partial, mapping)))
+}
+
+fn combine_aggregate(
+    agg: &Aggregate,
+    scan: LogicalPlan,
+    mapping: &[(usize, PartialKind)],
+) -> Result<LogicalPlan> {
+    let scan_schema = scan.schema();
+    let group_len = agg.group_expr.len();
+    let group_cols: Vec<Expr> = (0..group_len)
+        .map(|i| Expr::Column(Column::from(scan_schema.qualified_field(i))))
+        .collect();
+    let mut final_aggs = Vec::new();
+    let mut final_proj = Vec::with_capacity(agg.schema.fields().len());
+    for i in 0..group_len {
+        let (orig_q, orig_f) = agg.schema.qualified_field(i);
+        let col_expr = Expr::Column(Column::from(scan_schema.qualified_field(i)));
+        final_proj.push(col_expr.alias_qualified(orig_q.cloned(), orig_f.name()));
+    }
+    for (i, (pos, kind)) in mapping.iter().enumerate() {
+        let (orig_q, orig_f) = agg.schema.qualified_field(group_len + i);
+        let target_type = orig_f.data_type().clone();
+        match kind {
+            PartialKind::Count => {
+                let c = Expr::Column(Column::from(scan_schema.qualified_field(group_len + pos)));
+                let name = format!("__owc_f_{i}");
+                final_aggs.push(sum(c).alias(&name));
+                let expr = if group_len == 0 {
+                    cast(coalesce(vec![col(&name), lit(0i64)]), target_type)
+                } else {
+                    cast(col(&name), target_type)
+                };
+                final_proj.push(expr.alias_qualified(orig_q.cloned(), orig_f.name()));
+            }
+            PartialKind::Sum => {
+                let c = Expr::Column(Column::from(scan_schema.qualified_field(group_len + pos)));
+                let name = format!("__owc_f_{i}");
+                final_aggs.push(sum(c).alias(&name));
+                final_proj.push(
+                    cast(col(&name), target_type).alias_qualified(orig_q.cloned(), orig_f.name()),
+                );
+            }
+            PartialKind::Min => {
+                let c = Expr::Column(Column::from(scan_schema.qualified_field(group_len + pos)));
+                let name = format!("__owc_f_{i}");
+                final_aggs.push(min(c).alias(&name));
+                final_proj.push(
+                    cast(col(&name), target_type).alias_qualified(orig_q.cloned(), orig_f.name()),
+                );
+            }
+            PartialKind::Max => {
+                let c = Expr::Column(Column::from(scan_schema.qualified_field(group_len + pos)));
+                let name = format!("__owc_f_{i}");
+                final_aggs.push(max(c).alias(&name));
+                final_proj.push(
+                    cast(col(&name), target_type).alias_qualified(orig_q.cloned(), orig_f.name()),
+                );
+            }
+            PartialKind::Avg => {
+                let s = Expr::Column(Column::from(scan_schema.qualified_field(group_len + pos)));
+                let c = Expr::Column(Column::from(
+                    scan_schema.qualified_field(group_len + pos + 1),
+                ));
+                let s_name = format!("__owc_fs_{i}");
+                let c_name = format!("__owc_fc_{i}");
+                final_aggs.push(sum(s).alias(&s_name));
+                final_aggs.push(sum(c).alias(&c_name));
+                let expr = when(
+                    coalesce(vec![col(&c_name), lit(0i64)]).eq(lit(0i64)),
+                    lit(ScalarValue::Float64(None)),
+                )
+                .otherwise(
+                    cast(col(&s_name), DataType::Float64) / cast(col(&c_name), DataType::Float64),
+                )?;
+                final_proj
+                    .push(cast(expr, target_type).alias_qualified(orig_q.cloned(), orig_f.name()));
+            }
+        }
+    }
+    LogicalPlanBuilder::from(scan)
+        .aggregate(group_cols, final_aggs)?
+        .project(final_proj)?
+        .build()
+}
+
+fn is_one_literal(expr: &Expr) -> bool {
+    match expr {
+        Expr::Literal(
+            ScalarValue::UInt64(Some(1))
+            | ScalarValue::Int64(Some(1))
+            | ScalarValue::UInt32(Some(1))
+            | ScalarValue::Int32(Some(1)),
+            _,
+        ) => true,
+        Expr::Cast(c) => is_one_literal(&c.expr),
+        _ => false,
+    }
+}
+
+fn column_name_of(expr: &Expr) -> Option<&str> {
+    match expr {
+        Expr::Column(c) => Some(&c.name),
+        Expr::Cast(c) => column_name_of(&c.expr),
+        _ => None,
+    }
+}
+
+fn find_top_one_url_window(
+    node: &LogicalPlan,
+) -> Result<Option<(LogicalPlan, datafusion::logical_expr::Window)>> {
+    let LogicalPlan::Filter(filter) = node else {
+        return Ok(None);
     };
-    let [expr] = a.aggr_expr.as_slice() else {
-        return false;
-    };
-    let Expr::AggregateFunction(f) = expr.clone().unalias() else {
-        return false;
-    };
-    a.group_expr.is_empty()
-        && f.func.name() == "count"
-        && !f.params.distinct
-        && f.params.filter.is_none()
-        && matches!(f.params.args.as_slice(), [Expr::Literal(v,_)] if !v.is_null())
+    let mut cur: &LogicalPlan = &filter.input;
+    let mut alias_chain: Vec<&datafusion::logical_expr::Projection> = Vec::new();
+    loop {
+        match cur {
+            LogicalPlan::SubqueryAlias(a) => cur = &a.input,
+            LogicalPlan::Projection(p) => {
+                alias_chain.push(p);
+                cur = &p.input;
+            }
+            LogicalPlan::Window(w) => {
+                let [Expr::WindowFunction(wf)] = w.window_expr.as_slice() else {
+                    return Ok(None);
+                };
+                if wf.fun.name() != "row_number" || !aligned(&w.input) {
+                    return Ok(None);
+                }
+                let [Expr::Column(part)] = wf.params.partition_by.as_slice() else {
+                    return Ok(None);
+                };
+                if part.name != "url" {
+                    return Ok(None);
+                }
+                let wf_field = w.schema.qualified_field(w.input.schema().fields().len());
+                let mut rn_name = wf_field.1.name().clone();
+                for proj in alias_chain.iter().rev() {
+                    let next = proj.expr.iter().find_map(|e| match e {
+                        Expr::Column(c) if c.name == rn_name => Some(c.name.clone()),
+                        Expr::Alias(a)
+                            if matches!(&*a.expr, Expr::Column(c) if c.name == rn_name) =>
+                        {
+                            Some(a.name.clone())
+                        }
+                        _ => None,
+                    });
+                    let Some(next) = next else {
+                        return Ok(None);
+                    };
+                    rn_name = next;
+                }
+                let has_rn_one =
+                    datafusion::logical_expr::utils::split_conjunction(&filter.predicate)
+                        .into_iter()
+                        .any(|term| {
+                            matches!(
+                                term,
+                                Expr::BinaryExpr(b)
+                                    if b.op == Operator::Eq
+                                        && ((column_name_of(&b.left) == Some(rn_name.as_str())
+                                            && is_one_literal(&b.right))
+                                            || (column_name_of(&b.right) == Some(rn_name.as_str())
+                                                && is_one_literal(&b.left)))
+                            )
+                        });
+                if !has_rn_one {
+                    return Ok(None);
+                }
+                let input_cols: Vec<Expr> = (0..w.input.schema().fields().len())
+                    .map(|i| Expr::Column(Column::from(w.schema.qualified_field(i))))
+                    .collect();
+                let rn_col = Expr::Column(Column::from(wf_field));
+                let one = lit(ScalarValue::UInt64(Some(1)));
+                let partial = LogicalPlanBuilder::from(LogicalPlan::Window(w.clone()))
+                    .filter(rn_col.eq(one))?
+                    .project(input_cols)?
+                    .build()?;
+                return Ok(Some((partial, w.clone())));
+            }
+            _ => return Ok(None),
+        }
+    }
+}
+
+fn replace_window_input(node: LogicalPlan, scan: LogicalPlan) -> LogicalPlan {
+    match node {
+        LogicalPlan::Filter(mut f) => {
+            f.input = Arc::new(replace_window_input(Arc::unwrap_or_clone(f.input), scan));
+            LogicalPlan::Filter(f)
+        }
+        LogicalPlan::SubqueryAlias(mut a) => {
+            a.input = Arc::new(replace_window_input(Arc::unwrap_or_clone(a.input), scan));
+            LogicalPlan::SubqueryAlias(a)
+        }
+        LogicalPlan::Projection(mut p) => {
+            p.input = Arc::new(replace_window_input(Arc::unwrap_or_clone(p.input), scan));
+            LogicalPlan::Projection(p)
+        }
+        LogicalPlan::Window(mut w) => {
+            w.input = Arc::new(scan);
+            LogicalPlan::Window(w)
+        }
+        other => other,
+    }
 }
 
 fn scans_collection(plan: &LogicalPlan) -> bool {
@@ -132,7 +398,9 @@ fn observe(plan: &LogicalPlan, holder: bool, totals: &mut Operations) -> Result<
         let operation = match (holder, node) {
             (true, LogicalPlan::TableScan(_)) => "holder_scan",
             (true, LogicalPlan::Join(_)) => "holder_capture_join",
-            (true, LogicalPlan::Aggregate(_)) => "holder_count",
+            (true, LogicalPlan::Aggregate(_)) => "holder_aggregate",
+            (true, LogicalPlan::Distinct(_)) => "holder_distinct",
+            (true, LogicalPlan::Window(_)) => "holder_window",
             (true, LogicalPlan::Sort(_)) => "holder_top_k",
             (true, LogicalPlan::Filter(f))
                 if f.predicate.exists(|e| Ok(matches!(e, Expr::Like(_))))? =>
@@ -154,48 +422,80 @@ fn observe(plan: &LogicalPlan, holder: bool, totals: &mut Operations) -> Result<
     Ok(())
 }
 
+fn push_fragment(
+    partial: &LogicalPlan,
+    kind: Kind,
+    fragments: &mut Vec<Fragment>,
+    operations: &mut Operations,
+) -> Result<Option<LogicalPlan>> {
+    let fragment = match Fragment::new(partial, kind) {
+        Ok(fragment) => fragment,
+        Err(error) if matches!(partial, LogicalPlan::TableScan(_)) => return Err(error),
+        Err(_) => return Ok(None),
+    };
+    if fragments.len() >= MAX_INPUTS {
+        return plan_err!("SQL input stream limit exceeded");
+    }
+    observe(partial, true, operations)?;
+    let schema = partial.schema().clone();
+    let slot = fragments.len();
+    let input = SnapshotExec::new(Arc::new(schema.as_arrow().clone()), slot);
+    fragments.push(fragment);
+    Ok(Some(LogicalPlan::TableScan(TableScan {
+        table_name: format!("assigned_{slot}").into(),
+        source: provider_as_source(Arc::new(input)),
+        projection: None,
+        projected_schema: schema,
+        filters: vec![],
+        fetch: None,
+        skip: None,
+        statistics_requests: Default::default(),
+    })))
+}
+
 fn assign(
     node: LogicalPlan,
     fragments: &mut Vec<Fragment>,
     operations: &mut Operations,
 ) -> Result<Transformed<LogicalPlan>> {
-    let count = counts_rows(&node) && aligned(node.inputs()[0]);
-    let input = if count { node.inputs()[0] } else { &node };
-    if !can_ship(input) {
+    if let LogicalPlan::Aggregate(ref agg) = node
+        && let Some((partial, mapping)) = split_aggregate(agg)?
+        && let Some(scan) = push_fragment(&partial, Kind::Aggregate, fragments, operations)?
+    {
+        let combined = combine_aggregate(agg, scan, &mapping)?;
+        return Ok(Transformed::new(combined, true, TreeNodeRecursion::Jump));
+    }
+    if let LogicalPlan::Distinct(Distinct::All(ref inner)) = node
+        && aligned(inner)
+        && let Some(scan) = push_fragment(&node, Kind::Aggregate, fragments, operations)?
+    {
+        return Ok(Transformed::new(
+            LogicalPlan::Distinct(Distinct::All(Arc::new(scan))),
+            true,
+            TreeNodeRecursion::Jump,
+        ));
+    }
+    if let Some((partial, _)) = find_top_one_url_window(&node)?
+        && let Some(scan) = push_fragment(&partial, Kind::Window, fragments, operations)?
+    {
+        return Ok(Transformed::new(
+            replace_window_input(node, scan),
+            true,
+            TreeNodeRecursion::Jump,
+        ));
+    }
+    if !can_ship_rows(&node) {
         return Ok(Transformed::no(node));
     }
-    let fragment = match Fragment::new(input, count) {
-        Ok(fragment) => fragment,
-        Err(error) if matches!(node, LogicalPlan::TableScan(_)) => return Err(error),
-        Err(_) => return Ok(Transformed::no(node)),
+    let kind = if matches!(node, LogicalPlan::Sort(_)) {
+        Kind::TopK
+    } else {
+        Kind::Rows
     };
-    if fragments.len() >= MAX_INPUTS {
-        return plan_err!("SQL input stream limit exceeded");
-    }
-    observe(&node, true, operations)?;
-    let schema = node.schema().clone();
-    let slot = fragments.len();
-    let input = SnapshotExec::new(Arc::new(schema.as_arrow().clone()), slot);
-    fragments.push(fragment);
-    let scan = LogicalPlan::TableScan(TableScan {
-        table_name: format!("assigned_{slot}").into(),
-        source: provider_as_source(Arc::new(input)),
-        projection: None,
-        projected_schema: schema.clone(),
-        filters: vec![],
-        fetch: None,
-        skip: None,
-        statistics_requests: Default::default(),
-    });
-    let result = if count {
-        let (qualifier, field) = schema.qualified_field(0);
-        let partial = Expr::Column((qualifier, field).into());
-        LogicalPlanBuilder::from(scan)
-            .aggregate(Vec::<Expr>::new(), [sum(partial).alias("total")])?
-            .project([coalesce(vec![col("total"), lit(0i64)])
-                .alias_qualified(qualifier.cloned(), field.name())])?
-            .build()?
-    } else if let LogicalPlan::Sort(mut s) = node {
+    let Some(scan) = push_fragment(&node, kind, fragments, operations)? else {
+        return Ok(Transformed::no(node));
+    };
+    let result = if let LogicalPlan::Sort(mut s) = node {
         s.input = Arc::new(scan);
         LogicalPlan::Sort(s)
     } else {
@@ -431,4 +731,66 @@ impl Distributed {
             .await?;
         Ok((upper, ctx))
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn pushes_timestamps_aggregates_subtree_joins_projections_and_pages_windows_to_holders() {
+    let limits = QueryLimits::of_this_machine().unwrap();
+    let agg = question(
+        "SELECT http_status, count(*), avg(byte_length) FROM captures WHERE site = 'example.com' AND observed_at >= '2026-01-01' GROUP BY http_status",
+        limits,
+    )
+    .await
+    .unwrap()
+    .distribute()
+    .unwrap();
+    assert!(
+        agg.operations.contains_key("holder_aggregate"),
+        "{:?}",
+        agg.operations
+    );
+    assert!(
+        agg.operations.contains_key("holder_filter"),
+        "{:?}",
+        agg.operations
+    );
+    assert!(
+        !agg.operations.contains_key("coordinator_filter"),
+        "{:?}",
+        agg.operations
+    );
+
+    let subtree = question(
+        "SELECT d.capture_id, l.target_url FROM dom d JOIN links l ON d.capture_id = l.capture_id AND l.node_index BETWEEN d.node_index AND d.subtree_end_index WHERE d.name = 'nav' LIMIT 50",
+        limits,
+    )
+    .await
+    .unwrap()
+    .distribute()
+    .unwrap();
+    assert!(
+        subtree.operations.contains_key("holder_capture_join"),
+        "{:?}",
+        subtree.operations
+    );
+    assert!(
+        !subtree.operations.contains_key("coordinator_join"),
+        "{:?}",
+        subtree.operations
+    );
+
+    let pages = question(
+        "SELECT url, capture_id FROM pages WHERE site = 'example.com'",
+        limits,
+    )
+    .await
+    .unwrap()
+    .distribute()
+    .unwrap();
+    assert!(
+        pages.operations.contains_key("holder_window"),
+        "{:?}",
+        pages.operations
+    );
 }

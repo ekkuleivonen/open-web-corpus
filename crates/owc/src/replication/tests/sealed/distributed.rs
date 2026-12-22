@@ -766,6 +766,20 @@ async fn split_site_queries_and_status_count_each_segment_once_after_index_failu
         assert_eq!(status.holders.len(), 6 - rank);
         assert!(status.holders.iter().all(|h| h.ready + h.archived == 4));
     }
+    let seg2_url = (0..)
+        .map(|i| format!("https://example.com/{i}"))
+        .find(|url| owc_ranking::segment_of_address(url, 4) == 2)
+        .unwrap();
+    let single_sql = format!(
+        "SELECT url, http_status FROM captures WHERE site = 'example.com' AND url = '{seg2_url}'"
+    );
+    let run = start(reader, &single_sql).await?;
+    let QueryStatus::Holders { holders, .. } = &run.status else {
+        panic!()
+    };
+    assert_eq!(holders.len(), 1, "{holders:?}");
+    assert!(holders.contains_key(&key), "{holders:?}");
+    assert_eq!(collect(run).await?.0.len(), 1);
     Ok(())
 }
 

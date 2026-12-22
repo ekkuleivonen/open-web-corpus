@@ -208,14 +208,14 @@ fn the_first_write_sets_each_deadline_even_across_restart_and_split() {
     let first = start(u64::MAX);
     wait_until("the first two tables", || first.is_waiting());
     let before = files(dir);
-    assert_eq!(before.len(), 2);
+    assert_eq!(before.len(), 3);
     drop(first);
     minute.store(14, Ordering::SeqCst);
     keep(&mut store, "/b", Some(&page("/b")));
     let next = start(u64::MAX);
     wait_until("the second capture", || next.is_waiting());
     let after = files(dir);
-    assert_eq!(after.len(), 3);
+    assert_eq!(after.len(), 4);
     for file in &before {
         assert!(after.iter().any(|f| f.path == file.path
             && f.bytes > file.bytes
@@ -228,7 +228,7 @@ fn the_first_write_sets_each_deadline_even_across_restart_and_split() {
             .iter()
             .filter(|f| f.format == RowsFormat::Arrow)
             .count()
-            == 2
+            == 3
     });
     let links = files(dir)
         .into_iter()

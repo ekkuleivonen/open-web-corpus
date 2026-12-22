@@ -6,7 +6,7 @@ Every `site` column, including `captures.site`, gives the root site name. Even w
 
 ## Coverage and remote work
 
-`SHOW TABLES`, `DESCRIBE` and other questions that read no collection data run locally. To ask one indexer per segment, limit every input to named sites, directly or through a join on `capture_id`. Examples include `WHERE c.site IN ('example.org', 'example.com')` and equality on `host` or `url`. For each segment of each named site the asker tries one holder at a time in Index ranking order until one answers. A holder with none of the segment’s files cannot answer.
+`SHOW TABLES`, `DESCRIBE` and other questions that read no collection data run locally. To ask one indexer per needed segment, limit every input to named sites, directly or through a join on `capture_id`. Examples include `WHERE c.site IN ('example.org', 'example.com')` and equality on `host` or `url`. Equality or `IN` on `url` routes only to the specific segment or segments that hash to those addresses. For each needed segment the asker tries one holder at a time in Index ranking order until one answers. A holder with none of the segment’s files cannot answer.
 
 Otherwise the asking peer checks which peers with positive Index weight on its board are available. This applies to partial site names, unrestricted inputs and subqueries it cannot narrow to named sites. Only the first peer in each segment’s Index ranking among those answering counts that segment.
 
@@ -18,11 +18,11 @@ If the board names no holder or no holder answers, the question fails. The askin
 
 Use the same read-only SQL over OWC tables and views whether the captures are here or on another peer.
 
-Holders can select columns, filter, join different tables on `capture_id`, count rows and send candidates for `ORDER BY … LIMIT`. For example, a holder can test `d.text LIKE '%silver lighthouse%'` in a join and send only the matching IDs and URLs. These operations have limits: a literal `LIKE` or `ILIKE` pattern can use up to 4,096 bytes on a holder, and an ordered selection up to 16 column keys and 100,000 candidates.
+Holders can select and compute columns, filter (including timestamps, `IN` lists up to 1,024 items, and pure expressions), join tables on `capture_id` (including extra join conditions such as DOM subtree ranges), compute partial `GROUP BY` / `DISTINCT` / `COUNT` / `SUM` / `MIN` / `MAX` / `AVG` summaries, narrow `row_number() OVER (PARTITION BY url …) = 1` candidates (used by `pages`), and send candidates for `ORDER BY … LIMIT`. For example, a holder can test `d.text LIKE '%silver lighthouse%'` in a join and send only the matching IDs and URLs. These operations have limits: a literal `LIKE` or `ILIKE` pattern can use up to 4,096 bytes on a holder, an `IN` list up to 1,024 items, and an ordered selection up to 16 sort keys and 100,000 candidates.
 
-If a holder can’t do an operation, it streams the necessary columns in batches for DataFusion on the requesting peer to finish the question. That can cost much more than the answer: a more complex text condition can transfer whole documents, even those that don’t match. No archive chunks are downloaded for SQL. [Check who can see your conditions](running-a-peer.md#what-others-learn).
+If a holder can’t do an operation, it streams the necessary columns in batches for DataFusion on the requesting peer to finish the question. That can cost much more than the answer: a non-pushable condition can transfer whole columns, even for rows that don’t match. No archive chunks are downloaded for SQL. [Check who can see your conditions](running-a-peer.md#what-others-learn).
 
-The requester combines captures across holders for joins on URL, `pages`, `hosts`, windows, distinct counts, ordering, offsets and limits. The latest capture of a URL can be on a different holder from an earlier capture. For predictable ordering, include a tie-breaker such as `capture_id`.
+The requester merges partial aggregates across holders and combines captures for cross-holder joins on URL, `pages`, `hosts`, windows, distinct counts, ordering, offsets and limits. The latest capture of a URL can temporarily be on a different holder from an earlier capture during a split, so the requester still completes the final `pages` selection. For predictable ordering, include a tie-breaker such as `capture_id`.
 
 `EXPLAIN` shows the query plan, not a directory of peers or their holdings. `EXPLAIN ANALYZE` also runs the question.
 

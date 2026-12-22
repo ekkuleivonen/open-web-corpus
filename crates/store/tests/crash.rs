@@ -210,10 +210,12 @@ fn restart_between_tables() {
         .status()
         .unwrap();
     assert_eq!(status.code(), Some(42));
-    assert_eq!(before[0].len(), 2);
+    assert_eq!(before[0].len(), 3);
     for file in &before[0] {
         let size = file.path.metadata().unwrap().len();
-        assert!(size > file.bytes);
+        if file.table != RowsTable::Captures {
+            assert!(size > file.bytes);
+        }
         if file.table == RowsTable::Dom {
             std::fs::File::options()
                 .write(true)

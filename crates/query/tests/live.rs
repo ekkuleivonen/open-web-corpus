@@ -241,6 +241,7 @@ async fn every_scan_of_one_query_reads_the_store_as_it_was_when_the_query_began(
     for (at, page) in PAGES.iter().enumerate() {
         keep(&mut store, at, *page);
     }
+    build_missing_rows(dir.path(), &AtomicBool::new(false)).unwrap();
     let paused = readers.pause();
     let mut answer = ask(
         dir.path(),
@@ -263,6 +264,7 @@ async fn every_scan_of_one_query_reads_the_store_as_it_was_when_the_query_began(
         );
     }
     store.finish_index(&segment()).unwrap();
+    build_missing_rows(dir.path(), &AtomicBool::new(false)).unwrap();
     drop(paused);
     let counted = PAGES.len() as i64;
     assert_eq!(
@@ -286,6 +288,7 @@ async fn a_sealed_chunk_and_its_open_successor_are_each_read_once() {
     for (at, page) in newer.iter().enumerate() {
         keep(&mut store, sealed.len() + at, *page);
     }
+    build_missing_rows(dir.path(), &AtomicBool::new(false)).unwrap();
     assert_eq!(files_named(dir.path(), ".offsets").len(), 2);
     let count = |question: &'static str| {
         let readers = Arc::clone(&readers);
@@ -299,7 +302,7 @@ async fn a_sealed_chunk_and_its_open_successor_are_each_read_once() {
             Value::Integer(PAGES.len() as i64)
         ]]
     );
-    let documented = sealed
+    let documented = PAGES
         .iter()
         .filter(|(_, _, document)| document.is_some())
         .count() as i64;
@@ -976,6 +979,7 @@ async fn a_join_keeps_its_stream_ends_through_append_compaction_and_split() {
     assert!(
         snapshot(dir).unwrap()[0].ranges[0]
             .iter()
+            .filter(|f| f.table != RowsTable::Captures)
             .all(|f| f.format == RowsFormat::Arrow)
     );
     store.tell_when_changed(running.waker());

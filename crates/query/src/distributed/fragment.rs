@@ -1,86 +1,61 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use datafusion::common::tree_node::{Transformed, TreeNode};
-use datafusion::common::{Result, TableReference, plan_err};
+use datafusion::common::tree_node::{Transformed, TreeNode, TreeNodeRecursion};
+use datafusion::common::{Result, ScalarValue, TableReference, plan_err};
 use datafusion::datasource::provider_as_source;
-use datafusion::functions_aggregate::expr_fn::count;
-use datafusion::logical_expr::{Expr, JoinType, LogicalPlan, LogicalPlanBuilder};
-use datafusion::prelude::{SessionContext, lit};
+use datafusion::logical_expr::{Distinct, Expr, JoinType, LogicalPlan, Operator};
+use datafusion::prelude::SessionContext;
 use datafusion_proto::logical_plan::{AsLogicalPlan, DefaultLogicalExtensionCodec};
 use datafusion_proto::protobuf::{
     LogicalExprNode, LogicalPlanNode, logical_expr_node::ExprType,
     logical_plan_node::LogicalPlanType,
 };
-use datafusion_proto_common::protobuf_common::scalar_value::Value;
 use prost::Message;
 use serde::{Deserialize, Serialize};
 
 use crate::empty_tables;
 
+const MAX_FRAGMENT_BYTES: usize = 64 << 10;
+const MAX_PLAN_DEPTH: usize = 16;
+const MAX_SCANS: usize = 8;
+const MAX_EXPRS: usize = 512;
+const MAX_LIKE_BYTES: usize = 4096;
+const MAX_IN_LIST: usize = 1024;
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+pub(super) enum Kind {
+    Rows,
+    Aggregate,
+    TopK,
+    Window,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Fragment {
     plan: Vec<u8>,
-    count: bool,
-}
-
-fn like(value: Option<&LogicalExprNode>, pattern: Option<&LogicalExprNode>, escape: &str) -> bool {
-    let Some(ExprType::Column(_)) = value.and_then(|v| v.expr_type.as_ref()) else {
-        return false;
-    };
-    let Some(ExprType::Literal(literal)) = pattern.and_then(|p| p.expr_type.as_ref()) else {
-        return false;
-    };
-    matches!(&literal.value,
-        Some(Value::Utf8Value(s) | Value::Utf8ViewValue(s) | Value::LargeUtf8Value(s)) if s.len() <= 4096)
-        && escape.chars().count() <= 1
-}
-
-fn expression(node: &LogicalExprNode, depth: usize) -> bool {
-    if depth > 8 {
-        return false;
-    }
-    let child = |e| expression(e, depth + 1);
-    match &node.expr_type {
-        Some(ExprType::Column(_)) => true,
-        Some(ExprType::Literal(v)) => matches!(
-            v.value,
-            Some(
-                Value::Utf8Value(_)
-                    | Value::Utf8ViewValue(_)
-                    | Value::LargeUtf8Value(_)
-                    | Value::BoolValue(_)
-                    | Value::Int64Value(_)
-                    | Value::Int32Value(_)
-            )
-        ),
-        Some(ExprType::BinaryExpr(b)) => {
-            (2..=8).contains(&b.operands.len())
-                && matches!(
-                    b.op.as_str(),
-                    "Eq" | "NotEq" | "Lt" | "Gt" | "LtEq" | "GtEq" | "And" | "Or"
-                )
-                && b.operands.iter().all(child)
-        }
-        Some(ExprType::Like(e)) => like(e.expr.as_deref(), e.pattern.as_deref(), &e.escape_char),
-        Some(ExprType::Ilike(e)) => like(e.expr.as_deref(), e.pattern.as_deref(), &e.escape_char),
-        Some(ExprType::IsNullExpr(e)) => e.expr.as_deref().is_some_and(child),
-        Some(ExprType::IsNotNullExpr(e)) => e.expr.as_deref().is_some_and(child),
-        Some(ExprType::NotExpr(e)) => e.expr.as_deref().is_some_and(child),
-        _ => false,
-    }
+    kind: Kind,
 }
 
 fn capture_key(keys: &[LogicalExprNode]) -> bool {
     matches!(keys, [key] if matches!(&key.expr_type, Some(ExprType::Column(c)) if c.name == "capture_id"))
 }
 
-fn check(node: &LogicalPlanNode, depth: usize, tables: &mut BTreeSet<String>) -> Result<()> {
+fn check_proto(
+    node: &LogicalPlanNode,
+    depth: usize,
+    tables: &mut BTreeSet<String>,
+    scans: &mut usize,
+) -> Result<()> {
     use LogicalPlanType::*;
-    if depth > 14 {
+    if depth > MAX_PLAN_DEPTH {
         return plan_err!("remote SQL fragment too deep");
     }
     let input = match &node.logical_plan_type {
         Some(EmptyTableScan(s)) if s.filters.is_empty() => {
+            *scans += 1;
+            if *scans > MAX_SCANS {
+                return plan_err!("too many remote SQL scans");
+            }
             if let Some(name) = &s.table_name
                 && let Ok(name) = TableReference::try_from(name.clone())
                 && name.catalog().is_none_or(|c| c == "datafusion")
@@ -91,34 +66,23 @@ fn check(node: &LogicalPlanNode, depth: usize, tables: &mut BTreeSet<String>) ->
                 && s.projection
                     .as_ref()
                     .is_none_or(|p| p.columns.len() <= table.schema().fields().len())
-                && tables.insert(name.table().to_owned())
             {
+                tables.insert(name.table().to_owned());
                 return Ok(());
             }
-            return plan_err!("unrecognised or repeated remote SQL table");
+            return plan_err!("unrecognised remote SQL table");
         }
-        Some(Projection(p))
-            if p.expr.len() <= 64
-                && p.expr
-                    .iter()
-                    .all(|e| matches!(e.expr_type, Some(ExprType::Column(_)))) =>
-        {
-            &p.input
-        }
-        Some(Selection(s)) if s.expr.as_deref().is_some_and(|e| expression(e, 0)) => &s.input,
+        Some(Projection(p)) if p.expr.len() <= 64 => &p.input,
+        Some(Selection(s)) if s.expr.is_some() => &s.input,
         Some(SubqueryAlias(a)) => &a.input,
-        Some(Sort(s))
-            if depth == 0
-                && (1..=100_000).contains(&s.fetch)
-                && s.expr.len() <= 16
-                && s.expr.iter().all(|e| {
-                    e.expr
-                        .as_ref()
-                        .is_some_and(|x| matches!(x.expr_type, Some(ExprType::Column(_))))
-                }) =>
-        {
+        Some(Sort(s)) if depth == 0 && (1..=100_000).contains(&s.fetch) && s.expr.len() <= 16 => {
             &s.input
         }
+        Some(Aggregate(a)) if depth == 0 && a.group_expr.len() <= 32 && a.aggr_expr.len() <= 64 => {
+            &a.input
+        }
+        Some(Distinct(d)) if depth == 0 => &d.input,
+        Some(Window(w)) if depth <= 2 && w.window_expr.len() == 1 => &w.input,
         Some(Join(j))
             if matches!(
                 j.join_type(),
@@ -127,13 +91,12 @@ fn check(node: &LogicalPlanNode, depth: usize, tables: &mut BTreeSet<String>) ->
                     | datafusion_proto_common::protobuf_common::JoinType::Rightsemi
             ) && capture_key(&j.left_join_key)
                 && capture_key(&j.right_join_key)
-                && j.filter.is_none()
                 && !j.null_aware =>
         {
             let Some(left) = &j.left else {
                 return plan_err!("missing join input");
             };
-            check(left, depth + 1, tables)?;
+            check_proto(left, depth + 1, tables, scans)?;
             &j.right
         }
         _ => {
@@ -143,122 +106,282 @@ fn check(node: &LogicalPlanNode, depth: usize, tables: &mut BTreeSet<String>) ->
     let Some(child) = input else {
         return plan_err!("missing SQL input");
     };
-    check(child, depth + 1, tables)
+    check_proto(child, depth + 1, tables, scans)
+}
+
+fn check_expr(expr: &Expr, total: &mut usize) -> Result<()> {
+    let mut bad: Option<&'static str> = None;
+    expr.apply(|node| {
+        *total += 1;
+        if *total > MAX_EXPRS {
+            bad = Some("remote SQL expression too complex");
+            return Ok(TreeNodeRecursion::Stop);
+        }
+        if node.is_volatile() {
+            bad = Some("volatile function not allowed in remote SQL");
+            return Ok(TreeNodeRecursion::Stop);
+        }
+        match node {
+            Expr::ScalarSubquery(_)
+            | Expr::InSubquery(_)
+            | Expr::Exists(_)
+            | Expr::OuterReferenceColumn(..) => {
+                bad = Some("subquery not allowed in remote SQL");
+                return Ok(TreeNodeRecursion::Stop);
+            }
+            Expr::Like(like) => {
+                let ok_pattern = match &*like.pattern {
+                    Expr::Literal(
+                        ScalarValue::Utf8(Some(s))
+                        | ScalarValue::Utf8View(Some(s))
+                        | ScalarValue::LargeUtf8(Some(s)),
+                        _,
+                    ) => s.len() <= MAX_LIKE_BYTES,
+                    _ => false,
+                };
+                if !ok_pattern {
+                    bad = Some("unsupported LIKE pattern in remote SQL");
+                    return Ok(TreeNodeRecursion::Stop);
+                }
+            }
+            Expr::InList(list) if list.list.len() > MAX_IN_LIST => {
+                bad = Some("IN list too large in remote SQL");
+                return Ok(TreeNodeRecursion::Stop);
+            }
+            _ => {}
+        }
+        Ok(TreeNodeRecursion::Continue)
+    })?;
+    if let Some(reason) = bad {
+        return plan_err!("{reason}");
+    }
+    Ok(())
+}
+
+pub(super) fn verify_expressions(plan: &LogicalPlan) -> Result<()> {
+    let mut total = 0usize;
+    let mut error: Option<datafusion::common::DataFusionError> = None;
+    plan.apply(|node| {
+        for expr in node.expressions() {
+            if let Err(err) = check_expr(&expr, &mut total) {
+                error = Some(err);
+                return Ok(TreeNodeRecursion::Stop);
+            }
+        }
+        Ok(TreeNodeRecursion::Continue)
+    })?;
+    if let Some(err) = error {
+        return Err(err);
+    }
+    Ok(())
 }
 
 impl Fragment {
-    pub(super) fn new(plan: &LogicalPlan, count: bool) -> Result<Self> {
+    pub(super) fn new(plan: &LogicalPlan, kind: Kind) -> Result<Self> {
+        verify_expressions(plan)?;
         let proto = LogicalPlanNode::try_from_logical_plan(plan, &DefaultLogicalExtensionCodec {})?;
-        check(&proto, 0, &mut BTreeSet::new())?;
-        Ok(Self {
-            plan: proto.encode_to_vec(),
-            count,
-        })
+        let mut tables = BTreeSet::new();
+        let mut scans = 0;
+        check_proto(&proto, 0, &mut tables, &mut scans)?;
+        let bytes = proto.encode_to_vec();
+        if bytes.len() > MAX_FRAGMENT_BYTES {
+            return plan_err!("remote SQL fragment too large");
+        }
+        Ok(Self { plan: bytes, kind })
     }
 
     pub fn pattern(&self) -> &'static str {
-        if self.count { "count" } else { "rows" }
+        match self.kind {
+            Kind::Rows => "rows",
+            Kind::Aggregate => "aggregate",
+            Kind::TopK => "top_k",
+            Kind::Window => "window",
+        }
     }
 
     pub(super) async fn bind(&self, context: &SessionContext) -> Result<LogicalPlan> {
+        if self.plan.len() > MAX_FRAGMENT_BYTES {
+            return plan_err!("remote SQL fragment too large");
+        }
         let proto = LogicalPlanNode::try_decode(&self.plan)?;
         let mut tables = BTreeSet::new();
-        check(&proto, 0, &mut tables)?;
+        let mut scans = 0;
+        check_proto(&proto, 0, &mut tables, &mut scans)?;
         let plan =
             proto.try_into_logical_plan(&context.task_ctx(), &DefaultLogicalExtensionCodec {})?;
         let mut sources = BTreeMap::new();
-        for table in tables {
+        for table in &tables {
             let provider = context.table_provider(table.as_str()).await?;
-            sources.insert(table, provider_as_source(provider));
+            sources.insert(table.clone(), provider_as_source(provider));
         }
+        let mut used = BTreeSet::new();
         let plan = plan
             .transform_up(|node| {
                 if let LogicalPlan::TableScan(mut scan) = node {
-                    let Some(source) = sources.remove(scan.table_name.table()) else {
+                    let name = scan.table_name.table().to_owned();
+                    let Some(source) = sources.get(&name) else {
                         return plan_err!("unassigned SQL table");
                     };
-                    scan.source = source;
+                    used.insert(name);
+                    scan.source = source.clone();
                     Ok(Transformed::yes(LogicalPlan::TableScan(scan)))
                 } else {
                     Ok(Transformed::no(node))
                 }
             })?
             .data;
-        if !sources.is_empty() || !can_ship(&plan) {
+        if used != tables {
+            return plan_err!("unassigned SQL table");
+        }
+        verify_expressions(&plan)?;
+        if !can_verify_bound(&plan) {
             return plan_err!("unverified SQL alignment");
         }
-        if self.count {
-            LogicalPlanBuilder::from(plan)
-                .aggregate(
-                    Vec::<Expr>::new(),
-                    [count(lit(1i64)).alias("partial_count")],
-                )?
-                .build()
-        } else {
-            Ok(plan)
-        }
+        Ok(plan)
     }
 }
 
-#[derive(PartialEq)]
-enum Key {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Alignment {
     Capture,
-    Site,
+    Row,
 }
 
-fn locality(plan: &LogicalPlan) -> Option<Key> {
+fn preserves_column(expr: &Expr, name: &str) -> bool {
+    match expr {
+        Expr::Alias(a) => a.name != name || matches!(&*a.expr, Expr::Column(c) if c.name == name),
+        _ => true,
+    }
+}
+
+fn alignment(plan: &LogicalPlan) -> Option<Alignment> {
     match plan {
         LogicalPlan::TableScan(s) if s.skip.unwrap_or_default() == 0 && s.filters.is_empty() => {
             let name = s.table_name.table();
             empty_tables()
                 .iter()
                 .any(|(n, _)| *n == name)
-                .then_some(Key::Capture)
+                .then_some(Alignment::Capture)
         }
         LogicalPlan::Join(j)
             if matches!(
                 j.join_type,
                 JoinType::Inner | JoinType::LeftSemi | JoinType::RightSemi
-            ) && j.filter.is_none() =>
+            ) =>
         {
             let [(Expr::Column(a), Expr::Column(b))] = j.on.as_slice() else {
                 return None;
             };
-            if a.name != b.name {
+            if a.name != "capture_id" || b.name != "capture_id" {
                 return None;
             }
-            let left = locality(&j.left)?;
-            let right = locality(&j.right)?;
-            match a.name.as_str() {
-                "capture_id" if left == Key::Capture && right == Key::Capture => Some(Key::Capture),
-                "capture_id" => Some(Key::Site),
-                _ => None,
-            }
+            let left = alignment(&j.left)?;
+            let right = alignment(&j.right)?;
+            (left == Alignment::Capture && right == Alignment::Capture)
+                .then_some(Alignment::Capture)
         }
-        LogicalPlan::Filter(f) => locality(&f.input),
-        LogicalPlan::SubqueryAlias(a) => locality(&a.input),
-        LogicalPlan::Projection(p) if p.expr.iter().all(|e| matches!(e, Expr::Column(_))) => {
-            locality(&p.input)
+        LogicalPlan::Filter(f) => alignment(&f.input),
+        LogicalPlan::SubqueryAlias(a) => alignment(&a.input),
+        LogicalPlan::Projection(p) => {
+            let inner = alignment(&p.input)?;
+            let keeps_capture = inner == Alignment::Capture
+                && p.expr.iter().all(|e| preserves_column(e, "capture_id"));
+            Some(if keeps_capture {
+                Alignment::Capture
+            } else {
+                Alignment::Row
+            })
         }
         _ => None,
     }
 }
 
 pub(super) fn aligned(plan: &LogicalPlan) -> bool {
-    locality(plan) == Some(Key::Capture)
+    alignment(plan).is_some()
 }
 
 pub(super) fn same_site(plan: &LogicalPlan) -> bool {
-    locality(plan).is_some()
+    match plan {
+        LogicalPlan::TableScan(s) if s.skip.unwrap_or_default() == 0 && s.filters.is_empty() => {
+            let name = s.table_name.table();
+            empty_tables().iter().any(|(n, _)| *n == name)
+        }
+        LogicalPlan::Join(j)
+            if matches!(
+                j.join_type,
+                JoinType::Inner | JoinType::LeftSemi | JoinType::RightSemi
+            ) =>
+        {
+            let [(Expr::Column(a), Expr::Column(b))] = j.on.as_slice() else {
+                return false;
+            };
+            a.name == "capture_id"
+                && b.name == "capture_id"
+                && same_site(&j.left)
+                && same_site(&j.right)
+        }
+        LogicalPlan::Filter(f) => same_site(&f.input),
+        LogicalPlan::SubqueryAlias(a) => same_site(&a.input),
+        LogicalPlan::Projection(p) => {
+            same_site(&p.input)
+                && p.expr.iter().all(|e| {
+                    preserves_column(e, "site")
+                        && preserves_column(e, "host")
+                        && preserves_column(e, "url")
+                        && preserves_column(e, "capture_id")
+                })
+        }
+        _ => false,
+    }
 }
 
-pub(super) fn can_ship(plan: &LogicalPlan) -> bool {
-    if let LogicalPlan::Sort(s) = plan {
-        s.fetch.is_some()
-            && s.expr.iter().all(|e| matches!(e.expr, Expr::Column(_)))
-            && aligned(&s.input)
-    } else {
-        aligned(plan)
+pub(super) fn is_top_one_url_window(plan: &LogicalPlan) -> bool {
+    let filter = match plan {
+        LogicalPlan::Projection(p) => match &*p.input {
+            LogicalPlan::Filter(f) => f,
+            _ => return false,
+        },
+        LogicalPlan::Filter(f) => f,
+        _ => return false,
+    };
+    let LogicalPlan::Window(w) = &*filter.input else {
+        return false;
+    };
+    let [Expr::WindowFunction(wf)] = w.window_expr.as_slice() else {
+        return false;
+    };
+    if wf.fun.name() != "row_number" {
+        return false;
+    }
+    let [Expr::Column(part)] = wf.params.partition_by.as_slice() else {
+        return false;
+    };
+    if part.name != "url" {
+        return false;
+    }
+    let wf_col = w.schema.field(w.input.schema().fields().len()).name();
+    let is_one = matches!(
+        &filter.predicate,
+        Expr::BinaryExpr(b)
+            if b.op == Operator::Eq
+                && (matches!((&*b.left, &*b.right), (Expr::Column(c), Expr::Literal(ScalarValue::UInt64(Some(1)) | ScalarValue::Int64(Some(1)), _)) if c.name == *wf_col)
+                    || matches!((&*b.right, &*b.left), (Expr::Column(c), Expr::Literal(ScalarValue::UInt64(Some(1)) | ScalarValue::Int64(Some(1)), _)) if c.name == *wf_col))
+    );
+    is_one && aligned(&w.input)
+}
+
+pub(super) fn can_ship_rows(plan: &LogicalPlan) -> bool {
+    match plan {
+        LogicalPlan::Sort(s) => s.fetch.is_some() && aligned(&s.input),
+        other => aligned(other),
+    }
+}
+
+pub(super) fn can_verify_bound(plan: &LogicalPlan) -> bool {
+    match plan {
+        LogicalPlan::Aggregate(a) => aligned(&a.input),
+        LogicalPlan::Distinct(Distinct::All(input)) => aligned(input),
+        other => can_ship_rows(other) || is_top_one_url_window(other),
     }
 }
 
@@ -286,7 +409,7 @@ mod tests {
         };
         let fragment = Fragment {
             plan: plan.encode_to_vec(),
-            count: false,
+            kind: Kind::Rows,
         };
         let error = fragment.bind(&SessionContext::new()).await.unwrap_err();
         assert!(
@@ -294,5 +417,68 @@ mod tests {
                 .to_string()
                 .contains("unsupported remote SQL operation")
         );
+    }
+
+    #[tokio::test]
+    async fn volatile_functions_are_refused_in_remote_fragments() {
+        let ctx = crate::context_over(SessionContext::new(), empty_tables())
+            .await
+            .unwrap();
+        let plan = ctx
+            .sql("SELECT url FROM captures WHERE random() > 0.5")
+            .await
+            .unwrap()
+            .into_optimized_plan()
+            .unwrap();
+        let error = Fragment::new(&plan, Kind::Rows).err().unwrap();
+        assert!(error.to_string().contains("volatile"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn unaligned_joins_oversized_in_lists_and_deep_plans_are_refused() {
+        let ctx = crate::context_over(SessionContext::new(), empty_tables())
+            .await
+            .unwrap();
+        let unaligned = ctx
+            .sql("SELECT a.url FROM captures a JOIN captures b ON a.url = b.url")
+            .await
+            .unwrap()
+            .into_optimized_plan()
+            .unwrap();
+        assert!(!can_verify_bound(&unaligned));
+        assert!(Fragment::new(&unaligned, Kind::Rows).is_err());
+
+        let items = (0..1025)
+            .map(|i| i.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        let big_in = ctx
+            .sql(&format!(
+                "SELECT url FROM captures WHERE http_status IN ({items})"
+            ))
+            .await
+            .unwrap()
+            .into_optimized_plan()
+            .unwrap();
+        let error = Fragment::new(&big_in, Kind::Rows).err().unwrap();
+        assert!(error.to_string().contains("IN list too large"), "{error}");
+
+        let mut node = LogicalPlanNode {
+            logical_plan_type: Some(LogicalPlanType::EmptyTableScan(Default::default())),
+        };
+        for _ in 0..20 {
+            node = LogicalPlanNode {
+                logical_plan_type: Some(LogicalPlanType::Projection(Box::new(ProjectionNode {
+                    input: Some(Box::new(node)),
+                    ..Default::default()
+                }))),
+            };
+        }
+        let deep = Fragment {
+            plan: node.encode_to_vec(),
+            kind: Kind::Rows,
+        };
+        let error = deep.bind(&ctx).await.unwrap_err();
+        assert!(error.to_string().contains("too deep"), "{error}");
     }
 }

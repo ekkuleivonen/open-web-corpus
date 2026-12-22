@@ -10,9 +10,12 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use arrow_array::builder::{Int64Builder, ListBuilder, MapBuilder, StringBuilder};
-use arrow_array::{Array, ArrayRef, Int64Array, RecordBatch, RecordBatchReader, StringArray};
+use arrow_array::{
+    Array, ArrayRef, BooleanArray, Int64Array, RecordBatch, RecordBatchReader, StringArray,
+    TimestampNanosecondArray,
+};
 use arrow_ipc::reader::StreamReader;
-use arrow_schema::{DataType, Field, Fields, Schema, SchemaRef};
+use arrow_schema::{DataType, Field, Fields, Schema, SchemaRef, TimeUnit};
 use arrow_select::concat::concat_batches;
 use minicbor::{Decode, Encode};
 use owc_parse::{
@@ -20,6 +23,7 @@ use owc_parse::{
 };
 use parquet::arrow::ProjectionMask;
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+use parquet::file::metadata::ParquetMetaData;
 use url::Url;
 
 use crate::archive::{Bodies, Cursor, Records};
@@ -79,6 +83,8 @@ pub enum RowsTable {
     Json,
     #[n(4)]
     Csv,
+    #[n(5)]
+    Captures,
 }
 
 impl RowsTable {
@@ -89,6 +95,7 @@ impl RowsTable {
             RowsTable::Links => "links",
             RowsTable::Json => "json",
             RowsTable::Csv => "csv",
+            RowsTable::Captures => "captures",
         }
     }
 
@@ -99,6 +106,7 @@ impl RowsTable {
             RowsTable::Links => Arc::clone(&LINKS),
             RowsTable::Json => Arc::clone(&JSON),
             RowsTable::Csv => Arc::clone(&CSV),
+            RowsTable::Captures => Arc::clone(&CAPTURES),
         }
     }
 }
@@ -193,6 +201,36 @@ static CSV: LazyLock<SchemaRef> = LazyLock::new(|| {
         Field::new("row_index", DataType::Int64, false),
         Field::new("cells", list_of(DataType::Utf8), false),
         Field::new("raw", DataType::Utf8, false),
+    ]))
+});
+
+static CAPTURES: LazyLock<SchemaRef> = LazyLock::new(|| {
+    Arc::new(Schema::new(vec![
+        capture_id_field(),
+        Field::new("url", DataType::Utf8, true),
+        Field::new("host", DataType::Utf8, true),
+        Field::new("site", DataType::Utf8, true),
+        Field::new("path", DataType::Utf8, true),
+        Field::new("query", DataType::Utf8, true),
+        Field::new("requested_url", DataType::Utf8, true),
+        Field::new("redirect_url", DataType::Utf8, true),
+        Field::new(
+            "observed_at",
+            DataType::Timestamp(TimeUnit::Nanosecond, Some("UTC".into())),
+            true,
+        ),
+        Field::new("response_time", DataType::Int64, true),
+        Field::new("http_status", DataType::Int64, true),
+        Field::new("flagged", DataType::Boolean, true),
+        Field::new("flags", list_of(DataType::Utf8), true),
+        Field::new("has_body", DataType::Boolean, true),
+        Field::new("media_type", DataType::Utf8, true),
+        Field::new("format", DataType::Utf8, true),
+        Field::new("byte_length", DataType::Int64, true),
+        Field::new("content_sha256", DataType::Utf8, true),
+        Field::new("crawl", DataType::Utf8, true),
+        Field::new("fleet_id", DataType::Utf8, true),
+        Field::new("peer", DataType::Utf8, true),
     ]))
 });
 
@@ -481,12 +519,105 @@ pub(crate) fn stopped() -> io::Error {
     io::Error::new(io::ErrorKind::Interrupted, "the peer is stopping")
 }
 
-pub(crate) const ALL_TABLES: [RowsTable; 5] = [
+pub(crate) fn captures_batch(segment: &Segment, rows: &[&Stored]) -> io::Result<RecordBatch> {
+    let site = segment.site.split('/').next();
+    let urls: Vec<Option<Url>> = rows
+        .iter()
+        .map(|s| Url::parse(&s.record.url).ok())
+        .collect();
+    let all_flags: Vec<Vec<String>> = rows.iter().map(|s| s.record.flags()).collect();
+    let mut flags_list = ListBuilder::new(StringBuilder::new());
+    for flags in &all_flags {
+        for flag in flags {
+            flags_list.values().append_value(flag);
+        }
+        flags_list.append(true);
+    }
+    let observed_at: TimestampNanosecondArray = rows
+        .iter()
+        .map(|s| Some(s.record.observed_at))
+        .collect::<TimestampNanosecondArray>()
+        .with_timezone("UTC");
+    batch(
+        &CAPTURES,
+        vec![
+            Arc::new(
+                rows.iter()
+                    .map(|s| Some(crate::hex(&s.capture_id)))
+                    .collect::<StringArray>(),
+            ),
+            texts(rows.iter().map(|s| Some(s.record.url.as_str()))),
+            texts(urls.iter().map(|u| u.as_ref().and_then(Url::host_str))),
+            texts(rows.iter().map(|_| site)),
+            texts(urls.iter().map(|u| u.as_ref().map(Url::path))),
+            texts(urls.iter().map(|u| u.as_ref().and_then(Url::query))),
+            texts(rows.iter().map(|s| Some(s.record.requested_url.as_str()))),
+            texts(rows.iter().map(|s| s.record.redirect_url.as_deref())),
+            Arc::new(observed_at),
+            Arc::new(
+                rows.iter()
+                    .map(|s| {
+                        s.record
+                            .response_time
+                            .and_then(|millis| i64::try_from(millis).ok())
+                    })
+                    .collect::<Int64Array>(),
+            ),
+            Arc::new(
+                rows.iter()
+                    .map(|s| s.record.http_status.map(i64::from))
+                    .collect::<Int64Array>(),
+            ),
+            Arc::new(
+                all_flags
+                    .iter()
+                    .map(|f| Some(!f.is_empty()))
+                    .collect::<BooleanArray>(),
+            ),
+            Arc::new(flags_list.finish()),
+            Arc::new(
+                rows.iter()
+                    .map(|s| Some(s.record.fingerprint.is_some()))
+                    .collect::<BooleanArray>(),
+            ),
+            texts(rows.iter().map(|s| s.record.media_type.as_deref())),
+            texts(rows.iter().map(|s| s.record.format.as_deref())),
+            Arc::new(
+                rows.iter()
+                    .map(|s| {
+                        s.record
+                            .byte_length
+                            .and_then(|length| i64::try_from(length).ok())
+                    })
+                    .collect::<Int64Array>(),
+            ),
+            Arc::new(
+                rows.iter()
+                    .map(|s| s.record.fingerprint.as_ref().map(|fp| crate::hex(&fp[..])))
+                    .collect::<StringArray>(),
+            ),
+            texts(rows.iter().map(|s| Some(s.record.crawl.as_str()))),
+            Arc::new(
+                rows.iter()
+                    .map(|s| Some(crate::hex(&s.record.fleet_id[..])))
+                    .collect::<StringArray>(),
+            ),
+            Arc::new(
+                rows.iter()
+                    .map(|s| Some(crate::hex(&s.record.peer[..])))
+                    .collect::<StringArray>(),
+            ),
+        ],
+    )
+}
+
+pub(crate) const ALL_TABLES: [RowsTable; 6] = [
     RowsTable::Documents,
     RowsTable::Dom,
     RowsTable::Links,
     RowsTable::Json,
     RowsTable::Csv,
+    RowsTable::Captures,
 ];
 
 pub(crate) fn ids_of(batch: &RecordBatch) -> io::Result<&StringArray> {
@@ -987,13 +1118,39 @@ impl Iterator for RowsBatches {
     }
 }
 
+pub fn parquet_metadata(source: &RowsFile) -> io::Result<Option<Arc<ParquetMetaData>>> {
+    if source.format != RowsFormat::Parquet {
+        return Ok(None);
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let file = File::open(&source.path)?;
+        let builder = ParquetRecordBatchReaderBuilder::try_new(file).map_err(io::Error::other)?;
+        Ok(Some(Arc::clone(builder.metadata())))
+    }))
+    .unwrap_or_else(|_| {
+        Err(damage(format!(
+            "{} is too damaged to read",
+            source.path.display()
+        )))
+    })
+}
+
 pub fn read_rows_batches(
     source: &RowsFile,
     projection: Option<&[usize]>,
     batch_size: usize,
 ) -> io::Result<RowsBatches> {
+    read_rows_batches_in_groups(source, projection, None, batch_size)
+}
+
+pub fn read_rows_batches_in_groups(
+    source: &RowsFile,
+    projection: Option<&[usize]>,
+    row_groups: Option<Vec<usize>>,
+    batch_size: usize,
+) -> io::Result<RowsBatches> {
     catch_unwind(AssertUnwindSafe(|| {
-        open_rows_batches(source, projection, batch_size.max(1))
+        open_rows_batches(source, projection, row_groups, batch_size.max(1))
     }))
     .unwrap_or_else(|_| {
         Err(damage(format!(
@@ -1006,13 +1163,14 @@ pub fn read_rows_batches(
 fn open_rows_batches(
     source: &RowsFile,
     projection: Option<&[usize]>,
+    row_groups: Option<Vec<usize>>,
     batch_size: usize,
 ) -> io::Result<RowsBatches> {
     let file = File::open(&source.path)?;
     let expected = source.table.schema();
     let mut order: Option<Vec<usize>> = None;
     let mut skip = source.slice.map_or(0, |(offset, _)| offset);
-    let remaining = source.slice.map(|(_, n)| n).or(source.rows);
+    let mut remaining = source.slice.map(|(_, n)| n).or(source.rows);
     let reader: Box<dyn RecordBatchReader + Send> = match source.format {
         RowsFormat::Parquet => {
             let mut builder =
@@ -1031,6 +1189,17 @@ fn open_rows_batches(
                 }
                 let mask = ProjectionMask::roots(builder.parquet_schema(), sorted);
                 builder = builder.with_projection(mask);
+            }
+            if let Some(groups) = row_groups
+                && source.slice.is_none()
+            {
+                let total: usize = groups
+                    .iter()
+                    .filter_map(|&g| builder.metadata().row_groups().get(g))
+                    .map(|rg| rg.num_rows() as usize)
+                    .sum();
+                remaining = Some(total);
+                builder = builder.with_row_groups(groups);
             }
             if let Some((offset, count)) = source.slice {
                 builder = builder.with_offset(offset).with_limit(count);
