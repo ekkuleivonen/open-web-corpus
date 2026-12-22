@@ -1,4 +1,5 @@
 use crate::writer::{Input, Location, resolve};
+use std::collections::HashSet;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -575,10 +576,28 @@ pub struct Records {
     end: u64,
     pub(crate) cursor: Cursor,
     bodies: Bodies,
+    wanted: Option<HashSet<[u8; 32]>>,
 }
 
 impl Records {
     pub fn open(segment: &Segment, archive: &IndexChunk, bodies: Bodies) -> io::Result<Self> {
+        Self::open_with(segment, archive, bodies, None)
+    }
+
+    pub(crate) fn open_only(
+        segment: &Segment,
+        archive: &IndexChunk,
+        wanted: HashSet<[u8; 32]>,
+    ) -> io::Result<Self> {
+        Self::open_with(segment, archive, Bodies::None, Some(wanted))
+    }
+
+    fn open_with(
+        segment: &Segment,
+        archive: &IndexChunk,
+        bodies: Bodies,
+        wanted: Option<HashSet<[u8; 32]>>,
+    ) -> io::Result<Self> {
         let file = archive.file()?;
         let size = file.metadata()?.len();
         let end = archive.length.unwrap_or(size);
@@ -600,7 +619,15 @@ impl Records {
                 hash: Sha256::new(),
             },
             bodies,
+            wanted,
         })
+    }
+
+    fn wants_body(&self, id: [u8; 32]) -> bool {
+        match &self.wanted {
+            Some(set) => set.contains(&id),
+            None => self.bodies.includes(id),
+        }
     }
 
     pub(crate) fn resume(&mut self, cursor: &Cursor) -> io::Result<()> {
@@ -689,7 +716,7 @@ impl Records {
         }
         let document = if let Some(hash) = record
             .fingerprint
-            .filter(|_| self.bodies.includes(meta.capture_id))
+            .filter(|_| self.wants_body(meta.capture_id))
         {
             let text = limited(
                 ZlibDecoder::new((&mut self.reader).take(meta.following)),
@@ -739,18 +766,26 @@ impl Records {
         } else {
             (&self.segment, Some(sequence))
         };
-        let mut stored = read_entry(source, Some(expected), self.bodies, limit)
-            .and_then(|entry| match entry {
-                Entry::Capture(row) => Ok(*row),
-                Entry::Crawl => Err(corrupt("expected a capture".into())),
-            })
-            .map_err(|error| {
-                corrupt(format!(
-                    "{} at byte {}: {error}",
-                    path.display(),
-                    position.start
-                ))
-            })?;
+        let mut stored = read_entry_with(
+            source,
+            Some(expected),
+            |id| match &self.wanted {
+                Some(set) => set.contains(&id),
+                None => self.bodies.includes(id),
+            },
+            limit,
+        )
+        .and_then(|entry| match entry {
+            Entry::Capture(row) => Ok(*row),
+            Entry::Crawl => Err(corrupt("expected a capture".into())),
+        })
+        .map_err(|error| {
+            corrupt(format!(
+                "{} at byte {}: {error}",
+                path.display(),
+                position.start
+            ))
+        })?;
         if source.stream_position()? != position.end {
             return Err(corrupt("wrong compressed capture length".into()));
         }
@@ -810,6 +845,15 @@ pub(crate) fn read_entry(
     bodies: Bodies,
     limit: u64,
 ) -> io::Result<Entry> {
+    read_entry_with(reader, expected, |id| bodies.includes(id), limit)
+}
+
+fn read_entry_with(
+    reader: &mut (impl BufRead + Seek),
+    expected: Option<(&Segment, Option<u64>)>,
+    wants_body: impl FnOnce([u8; 32]) -> bool,
+    limit: u64,
+) -> io::Result<Entry> {
     let member = Member::read(reader, "metadata")?;
     if member
         .header
@@ -826,7 +870,7 @@ pub(crate) fn read_entry(
         return Ok(Entry::Crawl);
     }
     let (meta, record, end) = metadata(member, reader, expected, limit)?;
-    let document = if bodies.includes(meta.capture_id) {
+    let document = if wants_body(meta.capture_id) {
         let bytes = document(reader, &meta, &record)?;
         if reader.stream_position()? != end {
             return Err(corrupt("wrong compressed capture length".into()));

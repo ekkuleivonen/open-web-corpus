@@ -195,10 +195,10 @@ impl Replication {
             return Ok((answer, vec![], QueryStatus::Local));
         }
         let own = self.endpoint.id();
-        let (mut assigned, missing, expected) = match question.sites().await {
-            Some(sites) if !sites.is_empty() => {
+        let (mut assigned, missing, expected) = match question.site_targets().await {
+            Some(targets) if !targets.is_empty() => {
                 ensure!(self.keep.has_holders(), "the board names no holder");
-                let (assigned, missing) = self.named_sites(sites, report).await?;
+                let (assigned, missing) = self.named_sites(targets, report).await?;
                 let expected = assigned.len() + missing.len();
                 (assigned, missing, expected)
             }
@@ -304,21 +304,34 @@ impl Replication {
 
     async fn named_sites(
         &self,
-        sites: BTreeSet<String>,
+        targets: distributed::SiteTargets,
         report: &mut Report,
     ) -> Result<(BTreeMap<EndpointId, Work>, Vec<String>)> {
-        let mut counts = futures::stream::iter(sites)
-            .map(|site| async move { self.segment_count(&site).await.map(|count| (site, count)) })
+        let mut counts = futures::stream::iter(targets)
+            .map(|(site, scope)| async move {
+                self.segment_count(&site)
+                    .await
+                    .map(|count| (site, scope, count))
+            })
             .buffer_unordered(CONTACTS);
         let mut remaining = BTreeMap::new();
         let mut split = BTreeSet::new();
         let mut bytes = 0;
         while let Some(result) = counts.next().await {
-            let (site, count) = result?;
+            let (site, scope, count) = result?;
             if count > 1 {
                 split.insert(site.clone());
             }
-            for p in 0..count {
+            let segments: Vec<u32> = match scope {
+                distributed::SiteScope::Urls(urls) if !urls.is_empty() => urls
+                    .iter()
+                    .map(|url| owc_ranking::segment_of_address(url, count))
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .collect(),
+                _ => (0..count).collect(),
+            };
+            for p in segments {
                 let key = owc_ranking::segment_key(&site, p);
                 bytes += key.len() + 3;
                 ensure!(bytes <= MAX_METADATA, "SQL request limit exceeded");

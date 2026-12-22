@@ -14,7 +14,9 @@ use url::Url;
 use crate::disk::{make_dirs, sync_dir};
 use crate::fingerprint::{self, Evidence};
 use crate::record::sha256;
-use crate::rows_folder::{ALL_TABLES, MAX_BATCH_OUTPUT_BYTES, ids_of, parse_batch, stopped};
+use crate::rows_folder::{
+    ALL_TABLES, MAX_BATCH_OUTPUT_BYTES, captures_batch, ids_of, parse_batch, stopped,
+};
 use crate::store::corrupt;
 use crate::streams::{CAPTURE_FILE, Streams, batch_files, resume};
 use crate::{RowsFile, RowsFormat, RowsPolicy, RowsTable, Segment, Stored, hex, read_rows_batches};
@@ -48,6 +50,18 @@ impl Key {
             url: address.into(),
             capture: capture.map(|(at, id)| (at, id.into())),
         })
+    }
+
+    pub fn host(&self) -> &[String] {
+        &self.host
+    }
+
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
+    pub fn query(&self) -> Option<&str> {
+        self.query.as_deref()
     }
 }
 
@@ -113,9 +127,9 @@ fn boundary(captures: &mut [&Capture]) -> io::Result<Key> {
 #[derive(Encode, Decode)]
 pub(crate) struct Summary {
     #[n(0)]
-    first: Key,
+    pub first: Key,
     #[n(1)]
-    last: Key,
+    pub last: Key,
     #[n(2)]
     sites: BTreeSet<String>,
     #[n(3)]
@@ -175,7 +189,7 @@ pub(crate) struct Batch {
     #[n(4)]
     pub bytes: u64,
     #[n(5)]
-    summary: Option<Summary>,
+    pub summary: Option<Summary>,
 }
 
 impl Batch {
@@ -617,7 +631,8 @@ impl Index {
         let leftover = rows.split_off(built.len());
         struct Group {
             captures: Vec<(Capture, u64)>,
-            tables: [Vec<RecordBatch>; 5],
+            rows: Vec<Stored>,
+            tables: [Vec<RecordBatch>; ALL_TABLES.len()],
         }
         let mut groups: BTreeMap<usize, Group> = BTreeMap::new();
         let mut through = 0;
@@ -628,19 +643,23 @@ impl Index {
             let at = self.route(&capture.key);
             let group = groups.entry(at).or_insert_with(|| Group {
                 captures: Vec::new(),
+                rows: Vec::new(),
                 tables: Default::default(),
             });
-            let mut weight = 0u64;
+            let mut weight = 256u64;
             if let Some(built) = built {
-                weight = built.weight;
+                weight = weight.saturating_add(built.weight);
                 for (table, batch) in built.batches {
                     group.tables[table as usize].push(batch);
                 }
             }
             group.captures.push((capture, weight));
+            group.rows.push(row);
         }
         let root = self.root.clone();
         for (at, mut group) in groups {
+            let refs: Vec<&Stored> = group.rows.iter().collect();
+            group.tables[RowsTable::Captures as usize].push(captures_batch(segment, &refs)?);
             let streams = self.streams(at)?;
             let folder = streams.folder(&root);
             let mut added = 0u64;
@@ -708,10 +727,19 @@ impl Index {
         for (&at, group) in &mut groups {
             self.streams(at)?;
             for (archive, capture) in group {
-                if capture.document
-                    && wanted
-                        .insert(capture.id()?, (at, *archive, &mut capture.bytes, false))
-                        .is_some()
+                if wanted
+                    .insert(
+                        capture.id()?,
+                        (
+                            at,
+                            *archive,
+                            &mut capture.bytes,
+                            capture.document,
+                            false,
+                            false,
+                        ),
+                    )
+                    .is_some()
                 {
                     return Err(corrupt("duplicate capture in parsed index".into()));
                 }
@@ -731,20 +759,31 @@ impl Index {
                     while end < ids.len() && ids.value(end) == id {
                         end += 1;
                     }
-                    let Some((at, archive, bytes, seen)) = wanted.get_mut(id) else {
+                    let Some((at, archive, bytes, has_doc, seen_capture, seen_doc)) =
+                        wanted.get_mut(id)
+                    else {
                         return Err(corrupt(format!(
                             "unexpected capture in {}",
                             file.path.display()
                         )));
                     };
+                    if file.table == RowsTable::Captures {
+                        if *seen_capture || end != first + 1 {
+                            return Err(corrupt(format!(
+                                "duplicate capture in {}",
+                                file.path.display()
+                            )));
+                        }
+                        *seen_capture = true;
+                    }
                     if file.table == RowsTable::Documents {
-                        if *seen || end != first + 1 {
+                        if !*has_doc || *seen_doc || end != first + 1 {
                             return Err(corrupt(format!(
                                 "duplicate document in {}",
                                 file.path.display()
                             )));
                         }
-                        *seen = true;
+                        *seen_doc = true;
                     }
                     let streams = self.streams(*at)?;
                     **bytes += streams.append(
@@ -758,8 +797,15 @@ impl Index {
                 }
             }
         }
-        if wanted.values().any(|(_, _, _, seen)| !seen) {
-            return Err(corrupt("missing documents in parsed index".into()));
+        if wanted
+            .values()
+            .any(|(_, _, _, has_doc, seen_capture, seen_doc)| {
+                !seen_capture || (*has_doc && !seen_doc)
+            })
+        {
+            return Err(corrupt(
+                "missing captures or documents in parsed index".into(),
+            ));
         }
         for (at, captures) in groups {
             let streams = self.streams(at)?;

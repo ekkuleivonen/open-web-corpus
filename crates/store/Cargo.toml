@@ -26,6 +26,7 @@ iroh-base = { version = "1.7.0", features = ["key"] }
 minicbor = { version = "2", features = ["alloc", "derive"] }
 owc-address = { path = "../address" }
 owc-body = { path = "../body" }
+owc-flagger = { path = "../flagger" }
 owc-keys = { path = "../keys" }
 owc-parse = { path = "../parse" }
 owc-ranking = { path = "../ranking" }

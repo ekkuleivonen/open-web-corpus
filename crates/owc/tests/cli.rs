@@ -886,7 +886,7 @@ async fn the_network_age_seals_idle_tables_without_an_open_chunk() {
         Duration::from_secs(15),
         wait::until("the network's one-second deadline", || async {
             let files = &owc_store::snapshot(&dir).unwrap()[0].ranges[0];
-            (files.len() == 2
+            (files.len() == 3
                 && files
                     .iter()
                     .all(|f| f.format == owc_store::RowsFormat::Arrow))

@@ -8,7 +8,6 @@ use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use owc_address::{site as site_of_host, suffix as suffix_of_host};
-use owc_flagger::flags as flags_of_record;
 use owc_parse::{Format, characters, parse};
 use owc_query::{QueryLimits, Value, ask};
 use owc_store::{
@@ -818,7 +817,7 @@ const QUERIES: &[QueryCase] = &[
         "SELECT (SELECT COUNT(*) FROM captures) AS captures, (SELECT COUNT(*) FROM pages) AS pages, (SELECT COUNT(*) FROM hosts) AS hosts, (SELECT COUNT(*) FROM documents) AS documents, (SELECT COUNT(*) FROM links) AS links, (SELECT COUNT(*) FROM dom) AS dom, (SELECT COUNT(*) FROM json) AS json, (SELECT COUNT(*) FROM csv) AS csv",
     ),
     ordered(
-        "SELECT capture_id FROM captures WHERE has_body EXCEPT SELECT capture_id FROM documents ORDER BY capture_id",
+        "SELECT capture_id FROM captures EXCEPT SELECT capture_id FROM documents ORDER BY capture_id",
     ),
     ordered(
         "SELECT capture_id FROM pages INTERSECT SELECT capture_id FROM csv ORDER BY capture_id",
@@ -1164,8 +1163,11 @@ fn populate_reference_db(captures: &[StoredCapture], peer: &str) -> Connection {
     let mut links_by_capture: HashMap<String, Vec<String>> = HashMap::new();
 
     for stored in captures {
+        if !stored.rows_built {
+            continue;
+        }
         let parsed_url = Url::parse(&stored.record.url).ok();
-        let flags = flags_of_record(&stored.record);
+        let flags = stored.record.flags();
         let flagged = !flags.is_empty();
         let flags_json = serde_json::to_string(&flags).unwrap();
         let has_body = stored.document.is_some();

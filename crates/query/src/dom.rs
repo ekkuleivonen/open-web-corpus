@@ -10,7 +10,7 @@ use datafusion::arrow::compute::{filter_record_batch, take_record_batch};
 use datafusion::arrow::datatypes::{Int64Type, SchemaRef};
 use datafusion::catalog::{Session, TableProvider};
 use datafusion::common::tree_node::{Transformed, TreeNode, TreeNodeRecursion};
-use datafusion::common::{Column, DFSchema};
+use datafusion::common::{Column, DFSchema, Statistics};
 use datafusion::error::{DataFusionError, Result};
 use datafusion::execution::{SendableRecordBatchStream, TaskContext};
 use datafusion::logical_expr::{Expr, TableProviderFilterPushDown, TableType};
@@ -23,8 +23,10 @@ use datafusion::physical_plan::{
 };
 use futures::StreamExt;
 use futures::stream::BoxStream;
-use owc_store::{ReaderGuard, RowsFile, RowsTable, read_rows_batches};
+use owc_store::{ReaderGuard, RowsFile, RowsTable, read_rows_batches_in_groups};
 use tokio::sync::mpsc::Sender;
+
+use crate::pruning::{build_pruning_predicate, plan_file_groups, statistics_of};
 
 const MAX_OPEN_CHUNKS: usize = 4;
 const BATCHES_WAITING: usize = 2;
@@ -131,7 +133,7 @@ impl TableProvider for DomTable {
         let read_schema = Arc::new(self.schema.project(&read)?);
         let known = DFSchema::try_from(Arc::clone(&read_schema))?;
         let predicates = filters
-            .into_iter()
+            .iter()
             .map(|filter| state.create_physical_expr(unqualified(filter)?, &known))
             .collect::<Result<_>>()?;
         let positions = output
@@ -142,9 +144,41 @@ impl TableProvider for DomTable {
                 })
             })
             .collect::<Result<Vec<_>>>()?;
+        let pruning_filters: Vec<Expr> = filters
+            .iter()
+            .filter(|filter| {
+                !slices
+                    || filter
+                        .column_refs()
+                        .iter()
+                        .all(|column| column.name == "capture_id")
+            })
+            .filter_map(|filter| unqualified(filter).ok())
+            .collect();
+        let pruning_predicate = build_pruning_predicate(&self.schema, &pruning_filters, state);
+        let mut planned = Vec::new();
+        let mut total_rows = 0usize;
+        let mut total_bytes = 0usize;
+        let mut exact_rows = filters.is_empty();
+        for file in &self.files {
+            if let Some(info) = plan_file_groups(file, &self.schema, pruning_predicate.as_ref()) {
+                if !info.exact_rows {
+                    exact_rows = false;
+                }
+                total_rows = total_rows.saturating_add(info.rows);
+                total_bytes = total_bytes.saturating_add(info.bytes);
+                planned.push((file.clone(), info.row_groups));
+            }
+        }
+        let part_count = planned.len().clamp(1, MAX_OPEN_CHUNKS);
+        let mut partitions = vec![Vec::new(); part_count];
+        for (index, item) in planned.into_iter().enumerate() {
+            partitions[index % part_count].push(item);
+        }
         let output = Arc::new(self.schema.project(&output)?);
+        let stats = Arc::new(statistics_of(&output, total_rows, total_bytes, exact_rows));
         let scan = Scan {
-            files: self.files.clone(),
+            partitions,
             guard: Arc::clone(&self.guard),
             text_at: read_schema.index_of("text").ok(),
             stored: read,
@@ -156,20 +190,21 @@ impl TableProvider for DomTable {
         };
         let properties = PlanProperties::new(
             EquivalenceProperties::new(output),
-            Partitioning::UnknownPartitioning(1),
+            Partitioning::UnknownPartitioning(part_count),
             EmissionType::Incremental,
             Boundedness::Bounded,
         );
         Ok(Arc::new(DomExec {
             scan: Arc::new(scan),
             properties: Arc::new(properties),
+            stats,
         }))
     }
 }
 
 #[derive(Debug)]
 struct Scan {
-    files: Vec<RowsFile>,
+    partitions: Vec<Vec<(RowsFile, Option<Vec<usize>>)>>,
     guard: Arc<ReaderGuard>,
     stored: Vec<usize>,
     read: SchemaRef,
@@ -184,11 +219,18 @@ struct Scan {
 struct DomExec {
     scan: Arc<Scan>,
     properties: Arc<PlanProperties>,
+    stats: Arc<Statistics>,
 }
 
 impl DisplayAs for DomExec {
     fn fmt_as(&self, _format: DisplayFormatType, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "DomExec: chunks={}", self.scan.files.len())
+        let chunks: usize = self.scan.partitions.iter().map(Vec::len).sum();
+        write!(
+            f,
+            "DomExec: chunks={}, partitions={}",
+            chunks,
+            self.scan.partitions.len()
+        )
     }
 }
 
@@ -199,6 +241,13 @@ impl ExecutionPlan for DomExec {
 
     fn properties(&self) -> &Arc<PlanProperties> {
         &self.properties
+    }
+
+    fn partition_statistics(&self, partition: Option<usize>) -> Result<Arc<Statistics>> {
+        if partition.is_none() {
+            return Ok(Arc::clone(&self.stats));
+        }
+        Ok(Arc::new(Statistics::new_unknown(&self.scan.output)))
     }
 
     fn children(&self) -> Vec<&Arc<dyn ExecutionPlan>> {
@@ -229,14 +278,19 @@ impl ExecutionPlan for DomExec {
 
     fn execute(
         &self,
-        _partition: usize,
+        partition: usize,
         context: Arc<TaskContext>,
     ) -> Result<SendableRecordBatchStream> {
+        let Some(files) = self.scan.partitions.get(partition).cloned() else {
+            return Err(DataFusionError::Internal(format!(
+                "DomExec partition {partition} out of range"
+            )));
+        };
         let batch_size = context.session_config().batch_size().max(1);
         let scan = Arc::clone(&self.scan);
-        let batches = futures::stream::iter(scan.files.clone())
-            .map(move |file| chunk(Arc::clone(&scan), file, batch_size))
-            .flatten_unordered(MAX_OPEN_CHUNKS);
+        let batches = futures::stream::iter(files)
+            .map(move |(file, row_groups)| chunk(Arc::clone(&scan), file, row_groups, batch_size))
+            .flatten();
         Ok(Box::pin(RecordBatchStreamAdapter::new(
             Arc::clone(&self.scan.output),
             batches,
@@ -247,6 +301,7 @@ impl ExecutionPlan for DomExec {
 fn chunk(
     scan: Arc<Scan>,
     file: RowsFile,
+    row_groups: Option<Vec<usize>>,
     batch_size: usize,
 ) -> BoxStream<'static, Result<RecordBatch>> {
     let (sender, receiver) = tokio::sync::mpsc::channel(BATCHES_WAITING);
@@ -255,6 +310,7 @@ fn chunk(
         let mut reading = Reading {
             scan: &scan,
             file: &file,
+            row_groups,
             sender: &sender,
             batch_size,
             page: None,
@@ -315,6 +371,7 @@ impl Page {
 struct Reading<'a> {
     scan: &'a Scan,
     file: &'a RowsFile,
+    row_groups: Option<Vec<usize>>,
     sender: &'a Sender<Result<RecordBatch>>,
     batch_size: usize,
     page: Option<Page>,
@@ -330,8 +387,13 @@ impl Reading<'_> {
     }
 
     fn all(&mut self) -> Result<()> {
-        let mut batches = read_rows_batches(self.file, Some(&self.scan.stored), self.batch_size)
-            .map_err(|error| DataFusionError::External(Box::new(error)))?;
+        let mut batches = read_rows_batches_in_groups(
+            self.file,
+            Some(&self.scan.stored),
+            self.row_groups.clone(),
+            self.batch_size,
+        )
+        .map_err(|error| DataFusionError::External(Box::new(error)))?;
         loop {
             if self.sender.is_closed() {
                 break;

@@ -161,7 +161,7 @@ A capture’s parsed rows become visible together. You don’t need to wait for 
 
 The peer converts large streams to Parquet. Small sealed streams stay in Arrow until there’s enough to combine for that table. On a slow crawl, the peer also combines the four smallest files when eight small sealed streams accumulate for one table.
 
-At 256 MiB of Arrow and Parquet across the five parsed tables, the peer aims to split that part into two of about 128 MiB each. It keeps nearby addresses together, splitting a long history by observation time and then capture ID only when necessary. A single capture stays intact even if it exceeds the target.
+At 256 MiB of Arrow and Parquet across the six parsed tables, the peer aims to split that part into two of about 128 MiB each. It keeps nearby addresses together, splitting a long history by observation time and then capture ID only when necessary. A single capture stays intact even if it exceeds the target.
 
 Leave room for the replacement files alongside the old ones until earlier queries finish. A split writes Arrow before converting large tables back to Parquet. Allow several times the size of the part in free space: in one Wikipedia replay the DOM table was about 3.5 times as large in Arrow as in Parquet. This ratio depends on the pages. While the peer splits a part, new captures wait for their tables. Running queries keep their original view through appends, conversion and splitting.
 
