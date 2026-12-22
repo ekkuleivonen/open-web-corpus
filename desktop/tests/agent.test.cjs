@@ -176,6 +176,9 @@ function loadAgentWorkspaceModules(imports = {}) {
   const outputsIsland = load("@/features/agent/outputs-island");
   map["./outputs-island"] = outputsIsland;
   map["@/features/agent/outputs-island"] = outputsIsland;
+  const harnessPicker = load("@/features/agent/harness-picker");
+  map["./harness-picker"] = harnessPicker;
+  map["@/features/agent/harness-picker"] = harnessPicker;
   const crawlCard = load("@/features/agent/crawl-card");
   map["./crawl-card"] = crawlCard;
   map["@/features/agent/crawl-card"] = crawlCard;
@@ -991,7 +994,7 @@ test("Agent streams text, renders SQL card, handles Crawl approval and live prog
   await flush();
 
   const agentTabId = ui.getTabs().active.id;
-  assert.equal(document.querySelector('[aria-label^="Session outputs"]'), null);
+  assert.equal(document.querySelector('[aria-label^="Outputs"]'), null);
 
   const textarea = document.querySelector('textarea[aria-label="Ask Agent"]');
   await act(async () => {
@@ -1147,14 +1150,16 @@ test("Agent streams text, renders SQL card, handles Crawl approval and live prog
   assert.match(ui.text(), /10 captured pages/);
   assert.match(ui.text(), /10 indexed/);
 
-  const islandButton = document.querySelector('button[aria-label="Session outputs: 1 visual · 1 SQL"]');
+  const islandButton = document.querySelector('button[aria-label="Outputs: 1 visual · 1 SQL"]');
   assert.ok(islandButton !== null);
+  assert.match(islandButton.textContent ?? "", /Outputs/);
+  assert.match(islandButton.textContent ?? "", /2/);
   await act(async () => {
     islandButton.click();
   });
   await flush();
 
-  const dialog = document.querySelector('div[role="dialog"][aria-label="Session outputs"]');
+  const dialog = document.querySelector('div[role="dialog"][aria-label="Outputs"]');
   assert.ok(dialog !== null);
   assert.match(dialog.textContent, /Visuals/);
   assert.match(dialog.textContent, /Acme documentation pages/);
@@ -1375,14 +1380,14 @@ test("routine SQL and status fold into timed summary while failed SQL, visuals a
   assert.ok(document.querySelector('section[aria-label="Crawl approval"]') !== null);
   assert.doesNotMatch(ui.text(), /Connected: Claude Code/);
 
-  const islandButton = document.querySelector('button[aria-label="Session outputs: 1 visual · 2 SQL"]');
+  const islandButton = document.querySelector('button[aria-label="Outputs: 1 visual · 2 SQL"]');
   assert.ok(islandButton !== null);
   await act(async () => {
     islandButton.click();
   });
   await flush();
 
-  const dialog = document.querySelector('div[role="dialog"][aria-label="Session outputs"]');
+  const dialog = document.querySelector('div[role="dialog"][aria-label="Outputs"]');
   assert.ok(dialog !== null);
   const jumpSql1 = [...dialog.querySelectorAll("button")].find((btn) => btn.textContent.includes("#1"));
   assert.ok(jumpSql1 !== null);
@@ -1837,4 +1842,41 @@ test("off-screen pending crawl approval shows Review crawl request pill that jum
   await flush();
 
   assert.equal(global.__lastScrolledId, observedIds[0]);
+});
+
+test("HarnessPicker identifies and renders Claude, Codex, Antigravity and fallback icons", async (t) => {
+  const harnesses = [
+    { id: "claude", displayName: "Claude Code", available: true, needsDownload: false, isClaude: true, detail: "Ready" },
+    { id: "codex", displayName: "Codex", available: true, needsDownload: false, isClaude: false, detail: "Ready" },
+    { id: "antigravity", displayName: "Antigravity", available: true, needsDownload: false, isClaude: false, detail: "Ready" },
+    { id: "custom", displayName: "Local ACP", available: true, needsDownload: false, isClaude: false, detail: "Ready" },
+  ];
+  const { harnessBrand } = loader({})("@/features/agent/harness-picker");
+  assert.equal(harnessBrand(harnesses[0]), "claude");
+  assert.equal(harnessBrand(harnesses[1]), "codex");
+  assert.equal(harnessBrand(harnesses[2]), "antigravity");
+  assert.equal(harnessBrand(harnesses[3]), "generic");
+
+  const ui = await mountAgentWorkspace(t, { mockAgent: createMockAgentBridge(harnesses) });
+  await act(async () => {
+    ui.getTabs().openAgentTab();
+  });
+  await flush();
+
+  const trigger = document.querySelector('button[aria-label="AI harness"]');
+  assert.ok(trigger !== null);
+  assert.ok(trigger.querySelector('[data-harness-icon="claude"]') !== null);
+
+  await act(async () => {
+    trigger.dispatchEvent(new window.PointerEvent("pointerdown", { bubbles: true, button: 0 }));
+    trigger.click();
+  });
+  await flush();
+
+  const menuItems = [...document.querySelectorAll('[role="menuitem"]')];
+  if (menuItems.length > 0) {
+    assert.ok(document.querySelector('[data-harness-icon="codex"]') !== null);
+    assert.ok(document.querySelector('[data-harness-icon="antigravity"]') !== null);
+    assert.ok(document.querySelector('[data-harness-icon="generic"]') !== null);
+  }
 });

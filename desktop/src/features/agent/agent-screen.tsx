@@ -37,9 +37,9 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { Select } from "@/components/ui/select";
 import { agentBridge, type HarnessInfo } from "@/features/agent/bridge";
 import { CrawlApprovalCard, CrawlStatusCard } from "@/features/agent/crawl-card";
+import { HarnessIcon, HarnessPicker } from "@/features/agent/harness-picker";
 import { AssistantMarkdown } from "@/features/agent/markdown";
 import { OutputsIsland } from "@/features/agent/outputs-island";
 import {
@@ -218,8 +218,11 @@ function NoHarnessCard({
       {harnesses.length > 0 ? (
         <ul className="mt-3 space-y-1.5 rounded-md border bg-panel p-3">
           {harnesses.map((harness) => (
-            <li key={harness.id} className="flex flex-wrap items-baseline justify-between gap-2">
-              <span className="font-medium text-foreground">{harness.displayName}</span>
+            <li key={harness.id} className="flex flex-wrap items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
+                <HarnessIcon harness={harness} className="size-3.5 shrink-0 text-muted-foreground" />
+                <span>{harness.displayName}</span>
+              </span>
               <span className="text-muted-foreground">{harness.detail}</span>
             </li>
           ))}
@@ -702,19 +705,11 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
                           </span>
                         ) : (
                           selectedHarness && (
-                            <Select
-                              aria-label="AI harness"
-                              value={selectedHarness.id}
-                              onChange={(event) => setAgentHarness(tab.id, event.target.value)}
-                            >
-                              {availableHarnesses.map((harness) => (
-                                <option key={harness.id} value={harness.id}>
-                                  {harness.needsDownload
-                                    ? `${harness.displayName} (one-time download)`
-                                    : harness.displayName}
-                                </option>
-                              ))}
-                            </Select>
+                            <HarnessPicker
+                              harnesses={availableHarnesses}
+                              selected={selectedHarness}
+                              onSelect={(id) => setAgentHarness(tab.id, id)}
+                            />
                           )
                         )}
                       </div>
@@ -1170,20 +1165,12 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
                       Checking harnesses…
                     </span>
                   ) : selectedHarness ? (
-                    <Select
-                      aria-label="AI harness"
+                    <HarnessPicker
+                      harnesses={availableHarnesses}
+                      selected={selectedHarness}
                       disabled={tab.sessionId !== null || busy}
-                      value={selectedHarness.id}
-                      onChange={(event) => setAgentHarness(tab.id, event.target.value)}
-                    >
-                      {availableHarnesses.map((harness) => (
-                        <option key={harness.id} value={harness.id}>
-                          {harness.needsDownload
-                            ? `${harness.displayName} (one-time download)`
-                            : harness.displayName}
-                        </option>
-                      ))}
-                    </Select>
+                      onSelect={(id) => setAgentHarness(tab.id, id)}
+                    />
                   ) : (
                     <Button
                       type="button"

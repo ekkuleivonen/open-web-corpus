@@ -1,4 +1,4 @@
-import { AlertTriangle, ArrowUpRight, BarChart3, ChevronDown, Globe, SquareTerminal, Table2 } from "lucide-react";
+import { AlertTriangle, ArrowUpRight, BarChart3, ChevronDown, Globe, Layers, SquareTerminal, Table2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import type { AgentOutputs } from "@/features/agent/state";
@@ -57,7 +57,7 @@ export function OutputsIsland({ outputs, onJumpTo, onOpenSql }: OutputsIslandPro
   if (outputs.sqls.length > 0) {
     summaryParts.push(`${outputs.sqls.length} SQL`);
   }
-  const summaryLabel = summaryParts.join(" · ");
+  const summaryDetail = summaryParts.join(" · ");
 
   return (
     <div ref={rootRef} className="pointer-events-auto relative">
@@ -67,12 +67,15 @@ export function OutputsIsland({ outputs, onJumpTo, onOpenSql }: OutputsIslandPro
         variant="outline"
         aria-expanded={open}
         aria-haspopup="dialog"
-        aria-label={`Session outputs: ${summaryLabel}`}
+        aria-label={`Outputs: ${summaryDetail}`}
         onClick={() => setOpen((current) => !current)}
         className="h-7 rounded-full border-border bg-popover/95 px-2.5 text-xs shadow-sm backdrop-blur-xs"
       >
-        <BarChart3 className="size-3.5 text-muted-foreground" aria-hidden="true" />
-        <span className="tabular-nums">{summaryLabel}</span>
+        <Layers className="size-3.5 text-muted-foreground" aria-hidden="true" />
+        <span>Outputs</span>
+        <span className="rounded-full bg-accent px-1.5 py-0 text-[11px] font-medium text-muted-foreground tabular-nums">
+          {totalCount}
+        </span>
         <ChevronDown
           className={`size-3.5 text-muted-foreground transition-transform ${open ? "rotate-180" : ""}`}
           aria-hidden="true"
@@ -82,7 +85,7 @@ export function OutputsIsland({ outputs, onJumpTo, onOpenSql }: OutputsIslandPro
       {open && (
         <div
           role="dialog"
-          aria-label="Session outputs"
+          aria-label="Outputs"
           className="absolute top-9 right-0 z-30 flex max-h-[min(28rem,70vh)] w-80 flex-col overflow-hidden rounded-lg border bg-popover text-popover-foreground shadow-lg"
         >
           <div className="overflow-y-auto p-2">
