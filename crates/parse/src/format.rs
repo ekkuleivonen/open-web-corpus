@@ -1,21 +1,14 @@
 use url::Url;
 
 use crate::is_json;
-use minicbor::{Decode, Encode};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Format {
-    #[n(0)]
     Html,
-    #[n(1)]
     Xml,
-    #[n(2)]
     Json,
-    #[n(3)]
     Csv,
-    #[n(4)]
     Tsv,
-    #[n(5)]
     Unparsed,
 }
 

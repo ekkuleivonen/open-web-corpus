@@ -17,7 +17,6 @@ use owc_control::{
     prepare_run_dir, read_frame, socket_path, write_frame,
 };
 use owc_fetcher::{Fetcher, Limits, Pace};
-use owc_parse::{ParseLimits, ParseProgram};
 use owc_store::{Segment, Store, snapshot};
 use test_server::{OnlyThis, TestLookup, TestServer};
 use tokio::net::UnixStream;
@@ -27,7 +26,6 @@ use tokio::task::JoinHandle;
 async fn serve<L, C, F>(
     data: std::path::PathBuf,
     fetcher: Fetcher<L, C>,
-    program: ParseProgram,
     shutdown: F,
 ) -> Result<(), String>
 where
@@ -35,7 +33,7 @@ where
     C: owc_fetcher::AddressCheck + Send + Sync + 'static,
     F: std::future::Future<Output = ()>,
 {
-    serve_with_options(data, fetcher, program, checked(), shutdown).await
+    serve_with_options(data, fetcher, checked(), shutdown).await
 }
 
 fn checked() -> DaemonOptions {
@@ -43,10 +41,6 @@ fn checked() -> DaemonOptions {
         browsers: Some(check_page::browsers()),
         ..DaemonOptions::default()
     }
-}
-
-fn parse_program() -> ParseProgram {
-    ParseProgram::new(env!("CARGO_BIN_EXE_owc"), ParseLimits::default())
 }
 
 fn short_dir() -> tempfile::TempDir {
@@ -98,7 +92,7 @@ async fn one_request_crawls_every_pattern_at_once_and_status_stays_responsive() 
     let data = dir.path().to_path_buf();
     let fetcher = paced_fetcher(&server, Duration::from_millis(40));
     let daemon = tokio::spawn(async move {
-        serve(data, fetcher, parse_program(), async {
+        serve(data, fetcher, async {
             let _ = shutdown_rx.await;
         })
         .await
@@ -207,7 +201,7 @@ async fn client_disconnect_leaves_crawl_running_to_completion() {
     let data = dir.path().to_path_buf();
     let fetcher = paced_fetcher(&server, Duration::from_millis(20));
     let daemon = tokio::spawn(async move {
-        serve(data, fetcher, parse_program(), async {
+        serve(data, fetcher, async {
             let _ = shutdown_rx.await;
         })
         .await
@@ -261,7 +255,6 @@ async fn interrupting_the_crawl_request_stops_watching_without_stopping_the_peer
     let peer = tokio::spawn(serve(
         dir.path().to_owned(),
         paced_fetcher(&server, Duration::from_secs(1)),
-        parse_program(),
         std::future::pending(),
     ));
     wait::peer_answers(dir.path(), &peer).await;
@@ -306,7 +299,7 @@ async fn stop_cancels_active_crawl_without_faking_done() {
     let data = dir.path().to_path_buf();
     let fetcher = paced_fetcher(&server, Duration::from_millis(60));
     let daemon = tokio::spawn(async move {
-        serve(data, fetcher, parse_program(), async {
+        serve(data, fetcher, async {
             let _ = shutdown_rx.await;
         })
         .await
@@ -368,7 +361,7 @@ async fn protocol_errors_fail_cleanly_without_stopping_daemon() {
     let data = dir.path().to_path_buf();
     let fetcher = server.fetcher();
     let daemon = tokio::spawn(async move {
-        serve(data, fetcher, parse_program(), async {
+        serve(data, fetcher, async {
             let _ = shutdown_rx.await;
         })
         .await
@@ -493,7 +486,7 @@ async fn storage_failure_reports_error_and_exits_daemon_nonzero() {
     let data = dir.path().to_path_buf();
     let fetcher = server.fetcher();
     let daemon = tokio::spawn(async move {
-        serve(data, fetcher, parse_program(), async {
+        serve(data, fetcher, async {
             let _ = shutdown_rx.await;
         })
         .await
@@ -535,11 +528,10 @@ async fn stalled_socket_subscriber_receives_the_end() {
         serve_with_options(
             data,
             fetcher,
-            parse_program(),
             DaemonOptions {
                 progress_capacity: 1,
                 write_timeout: DEFAULT_WRITE_TIMEOUT,
-                browsers: Some(check_page::browsers()),
+                ..checked()
             },
             async {
                 let _ = shutdown_rx.await;
@@ -610,7 +602,6 @@ async fn a_reader_that_pauses_mid_answer_still_gets_all_of_it() {
         serve_with_options(
             data,
             fetcher,
-            parse_program(),
             DaemonOptions {
                 write_timeout: Duration::from_millis(50),
                 ..checked()
@@ -663,28 +654,6 @@ async fn links_counted(data: &Path) -> (i64, Option<bool>) {
     }
 }
 
-fn hanging_parse_program(dir: &Path, started: &Path) -> ParseProgram {
-    let hang = wait::LONGEST_WAIT.saturating_mul(4);
-    let path = dir.join("hanging-parser");
-    fs::write(
-        &path,
-        format!(
-            "#!/bin/sh\ntouch '{}'\nexec sleep {}\n",
-            started.display(),
-            hang.as_secs()
-        ),
-    )
-    .unwrap();
-    fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    ParseProgram::new(
-        path,
-        ParseLimits {
-            time: hang,
-            ..ParseLimits::default()
-        },
-    )
-}
-
 fn rows_built(data: &Path) -> bool {
     snapshot(data)
         .unwrap()
@@ -704,7 +673,6 @@ async fn stop(data: &Path, peer: JoinHandle<Result<(), String>>) {
 #[tokio::test]
 async fn a_peer_answers_while_it_builds_rows_and_links_answer_once_they_are_built() {
     let dir = short_dir();
-    let programs = tempfile::tempdir().unwrap();
     let mut store = Store::open(dir.path()).unwrap();
     let segment = Segment::from_key("example.com");
     let mut record = owc_store::CaptureRecord::new("https://example.com/", 1, "r1");
@@ -715,15 +683,22 @@ async fn a_peer_answers_while_it_builds_rows_and_links_answer_once_they_are_buil
     store.finish_index(&segment).unwrap();
     drop(store);
 
-    let started = programs.path().join("started");
     let data = dir.path().to_path_buf();
-    let program = hanging_parse_program(programs.path(), &started);
-    let daemon =
-        tokio::spawn(
-            async move { serve(data, Fetcher::new(), program, std::future::pending()).await },
-        );
-    wait::until("the parse program to start", || async {
-        started.exists().then_some(())
+    let paused = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let options = DaemonOptions {
+        pause_indexing: Some(paused),
+        ..checked()
+    };
+    let daemon = tokio::spawn(async move {
+        serve_with_options(data, Fetcher::new(), options, std::future::pending()).await
+    });
+    let head = dir
+        .path()
+        .join("parts")
+        .join(segment.dir())
+        .join(format!("parsed-v{}", owc_parse::PARSER_VERSION));
+    wait::until("the builder to start", || async {
+        head.is_file().then_some(())
     })
     .await;
     wait::until("the peer to answer while it builds rows", || async {
@@ -741,20 +716,13 @@ async fn a_peer_answers_while_it_builds_rows_and_links_answer_once_they_are_buil
     );
     assert!(
         !rows_built(dir.path()),
-        "the peer did not answer while it built rows: the parse program had ended"
+        "the peer did not answer while it built rows: the rows were already built"
     );
     stop(dir.path(), daemon).await;
 
     let data = dir.path().to_path_buf();
-    let daemon = tokio::spawn(async move {
-        serve(
-            data,
-            Fetcher::new(),
-            parse_program(),
-            std::future::pending(),
-        )
-        .await
-    });
+    let daemon =
+        tokio::spawn(async move { serve(data, Fetcher::new(), std::future::pending()).await });
     wait::peer_answers(dir.path(), &daemon).await;
     wait::until("the links to be counted", || async {
         (links_counted(dir.path()).await == (1, Some(false))).then_some(())
@@ -769,10 +737,7 @@ async fn a_peer_writes_its_logs_and_no_query_reaches_it() {
     let dir = short_dir();
     let data = dir.path().to_path_buf();
     let fetcher = server.fetcher();
-    let daemon =
-        tokio::spawn(
-            async move { serve(data, fetcher, parse_program(), std::future::pending()).await },
-        );
+    let daemon = tokio::spawn(async move { serve(data, fetcher, std::future::pending()).await });
     wait::peer_answers(dir.path(), &daemon).await;
 
     let mut reports = Vec::new();
@@ -881,7 +846,6 @@ async fn a_peer_that_fails_to_start_says_why_in_its_logs() {
     let error = serve(
         dir.path().to_path_buf(),
         server.fetcher(),
-        parse_program(),
         std::future::pending(),
     )
     .await
@@ -913,7 +877,6 @@ async fn network_reads_the_connected_peer_without_a_desktop_or_neighbours() {
     let daemon = tokio::spawn(serve(
         data,
         paced_fetcher(&server, Duration::ZERO),
-        parse_program(),
         async move {
             finished.await.unwrap();
         },
@@ -946,9 +909,7 @@ async fn cli_lists_started_and_watched_crawls_after_restart() {
     let start = || {
         let data = data.clone();
         let fetcher = server.fetcher();
-        tokio::spawn(
-            async move { serve(data, fetcher, parse_program(), std::future::pending()).await },
-        )
+        tokio::spawn(async move { serve(data, fetcher, std::future::pending()).await })
     };
     let cli_output = async |args: &[&str]| {
         let out = tokio::process::Command::new(env!("CARGO_BIN_EXE_owc"))
@@ -1041,14 +1002,7 @@ async fn a_peer_that_has_not_rendered_a_page_holds_but_refuses_sql_and_crawls_un
     let fetcher = server.fetcher();
     let peer_data = data.clone();
     let daemon = tokio::spawn(async move {
-        serve_with_options(
-            peer_data,
-            fetcher,
-            parse_program(),
-            options,
-            std::future::pending(),
-        )
-        .await
+        serve_with_options(peer_data, fetcher, options, std::future::pending()).await
     });
     wait::peer_answers(&data, &daemon).await;
     let refused = |error: ClientError| match error {
@@ -1165,9 +1119,8 @@ async fn omnibox_query_handles_navigation_search_filters_cli_and_errors() {
 
     let peer_data = data.clone();
     let fetcher = server.fetcher();
-    let daemon = tokio::spawn(async move {
-        serve(peer_data, fetcher, parse_program(), std::future::pending()).await
-    });
+    let daemon =
+        tokio::spawn(async move { serve(peer_data, fetcher, std::future::pending()).await });
     wait::peer_answers(&data, &daemon).await;
     wait::complete(&data).await;
     wait::until("captures to be indexed", || async {

@@ -1,19 +1,15 @@
 use std::fmt::Write;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use minicbor::{Decode, Encode};
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
+use crate::{ParseError, ParseLimits};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum JsonKind {
-    #[n(0)]
     Object,
-    #[n(1)]
     Array,
-    #[n(2)]
     String,
-    #[n(3)]
     Number,
-    #[n(4)]
     Boolean,
-    #[n(5)]
     Null,
 }
 
@@ -30,38 +26,84 @@ impl JsonKind {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JsonRow {
-    #[n(0)]
     pub node_index: Option<usize>,
-    #[n(1)]
     pub value_index: usize,
-    #[n(2)]
     pub parent_index: Option<usize>,
-    #[n(3)]
     pub path: String,
-    #[n(4)]
     pub array_indices: Vec<usize>,
-    #[n(5)]
     pub kind: JsonKind,
-    #[n(6)]
     pub raw: Option<String>,
-    #[n(7)]
     pub string_value: Option<String>,
 }
 
 pub fn is_json(text: &str) -> bool {
-    read(text, &mut ()).is_some()
+    read(text, &mut ()).is_ok()
 }
 
-pub fn json_rows(text: &str, first_value_index: usize) -> Option<Vec<JsonRow>> {
+#[cfg(test)]
+pub(crate) fn json_rows(text: &str, first_value_index: usize) -> Option<Vec<JsonRow>> {
+    json_rows_with_limits(text, first_value_index, &ParseLimits::UNLIMITED, None)
+        .expect("parse without stop flag cannot be stopped")
+        .ok()
+}
+
+pub(crate) struct JsonBudget {
+    pub values: usize,
+    pub path_bytes: usize,
+    pub max_values: usize,
+    pub max_depth: usize,
+    pub max_path_bytes: usize,
+}
+
+impl JsonBudget {
+    pub(crate) fn new(limits: &ParseLimits) -> JsonBudget {
+        JsonBudget {
+            values: 0,
+            path_bytes: 0,
+            max_values: limits.json_values,
+            max_depth: limits.json_depth,
+            max_path_bytes: limits.json_path_bytes,
+        }
+    }
+}
+
+pub(crate) fn json_rows_with_limits(
+    text: &str,
+    first_value_index: usize,
+    limits: &ParseLimits,
+    stop: Option<&AtomicBool>,
+) -> Option<Result<Vec<JsonRow>, ParseError>> {
+    let mut budget = JsonBudget::new(limits);
+    json_rows_with_budget(text, first_value_index, &mut budget, stop)
+}
+
+pub(crate) fn json_rows_with_budget(
+    text: &str,
+    first_value_index: usize,
+    budget: &mut JsonBudget,
+    stop: Option<&AtomicBool>,
+) -> Option<Result<Vec<JsonRow>, ParseError>> {
     let mut builder = Builder {
         rows: Vec::new(),
         first_value_index,
         open: Vec::new(),
+        budget,
+        stop,
     };
-    read(text, &mut builder)?;
-    Some(builder.rows)
+    match read(text, &mut builder) {
+        Ok(()) => Some(Ok(builder.rows)),
+        Err(ReadError::Malformed) => Some(Err(ParseError::Malformed)),
+        Err(ReadError::LimitExceeded) => Some(Err(ParseError::LimitExceeded)),
+        Err(ReadError::Stopped) => None,
+    }
+}
+
+enum ReadError {
+    Malformed,
+    LimitExceeded,
+    Stopped,
 }
 
 #[derive(Clone, Copy)]
@@ -72,12 +114,15 @@ enum Step<'t> {
 }
 
 trait Values {
-    fn value(&mut self, step: Step<'_>, kind: JsonKind, raw: Option<&str>);
+    fn value(&mut self, step: Step<'_>, kind: JsonKind, raw: Option<&str>)
+    -> Result<(), ReadError>;
     fn close(&mut self);
 }
 
 impl Values for () {
-    fn value(&mut self, _: Step<'_>, _: JsonKind, _: Option<&str>) {}
+    fn value(&mut self, _: Step<'_>, _: JsonKind, _: Option<&str>) -> Result<(), ReadError> {
+        Ok(())
+    }
 
     fn close(&mut self) {}
 }
@@ -89,14 +134,28 @@ struct Open {
     items: usize,
 }
 
-struct Builder {
+struct Builder<'b> {
     rows: Vec<JsonRow>,
     first_value_index: usize,
     open: Vec<Open>,
+    budget: &'b mut JsonBudget,
+    stop: Option<&'b AtomicBool>,
 }
 
-impl Values for Builder {
-    fn value(&mut self, step: Step<'_>, kind: JsonKind, raw: Option<&str>) {
+impl Values for Builder<'_> {
+    fn value(
+        &mut self,
+        step: Step<'_>,
+        kind: JsonKind,
+        raw: Option<&str>,
+    ) -> Result<(), ReadError> {
+        if self.rows.len() & 1023 == 0 && self.stop.is_some_and(|flag| flag.load(Ordering::Relaxed))
+        {
+            return Err(ReadError::Stopped);
+        }
+        if self.budget.values >= self.budget.max_values {
+            return Err(ReadError::LimitExceeded);
+        }
         let value_index = self.first_value_index + self.rows.len();
         let parent = self.open.last_mut();
         let parent_index = parent.as_ref().map(|parent| parent.value_index);
@@ -104,20 +163,40 @@ impl Values for Builder {
             (Step::Name(name), Some(parent)) => {
                 let mut written = String::new();
                 write_name(name, &mut written);
+                let next_path_len = parent.path.len() + written.len() + 1;
+                let extra_bytes =
+                    next_path_len + parent.array_indices.len() * std::mem::size_of::<usize>();
+                if self.budget.path_bytes.saturating_add(extra_bytes) > self.budget.max_path_bytes {
+                    return Err(ReadError::LimitExceeded);
+                }
                 (
                     child_path(&parent.path, &written),
                     parent.array_indices.clone(),
                 )
             }
             (Step::Item, Some(parent)) => {
+                let next_path_len = parent.path.len() + 5;
+                let extra_bytes =
+                    next_path_len + (parent.array_indices.len() + 1) * std::mem::size_of::<usize>();
+                if self.budget.path_bytes.saturating_add(extra_bytes) > self.budget.max_path_bytes {
+                    return Err(ReadError::LimitExceeded);
+                }
                 let mut indices = parent.array_indices.clone();
                 indices.push(parent.items);
                 parent.items += 1;
                 (child_path(&parent.path, "null"), indices)
             }
-            _ => (String::from("[]"), Vec::new()),
+            _ => {
+                if self.budget.path_bytes.saturating_add(2) > self.budget.max_path_bytes {
+                    return Err(ReadError::LimitExceeded);
+                }
+                (String::from("[]"), Vec::new())
+            }
         };
         if raw.is_none() {
+            if self.open.len() >= self.budget.max_depth {
+                return Err(ReadError::LimitExceeded);
+            }
             self.open.push(Open {
                 value_index,
                 path: path.clone(),
@@ -125,6 +204,8 @@ impl Values for Builder {
                 items: 0,
             });
         }
+        self.budget.values += 1;
+        self.budget.path_bytes += path.len() + array_indices.len() * std::mem::size_of::<usize>();
         self.rows.push(JsonRow {
             node_index: None,
             value_index,
@@ -137,6 +218,7 @@ impl Values for Builder {
                 .filter(|_| kind == JsonKind::String)
                 .and_then(string_value),
         });
+        Ok(())
     }
 
     fn close(&mut self) {
@@ -247,7 +329,7 @@ fn write_name(raw: &str, into: &mut impl Write) {
     let _ = into.write_char('"');
 }
 
-fn read(text: &str, values: &mut impl Values) -> Option<()> {
+fn read(text: &str, values: &mut impl Values) -> Result<(), ReadError> {
     let mut reader = Reader {
         text,
         bytes: text.as_bytes(),
@@ -255,7 +337,7 @@ fn read(text: &str, values: &mut impl Values) -> Option<()> {
     };
     reader.skip_whitespace();
     if !matches!(reader.peek(), Some(b'{' | b'[')) {
-        return None;
+        return Err(ReadError::Malformed);
     }
     let mut ends: Vec<u8> = Vec::new();
     let mut step = Step::Top;
@@ -264,7 +346,7 @@ fn read(text: &str, values: &mut impl Values) -> Option<()> {
             reader.skip_whitespace();
             if !reader.eat(end) {
                 ends.push(end);
-                step = reader.member(end)?;
+                step = reader.member(end).ok_or(ReadError::Malformed)?;
                 continue;
             }
             values.close();
@@ -272,7 +354,9 @@ fn read(text: &str, values: &mut impl Values) -> Option<()> {
         loop {
             let Some(&end) = ends.last() else {
                 reader.skip_whitespace();
-                return (reader.at == reader.bytes.len()).then_some(());
+                return (reader.at == reader.bytes.len())
+                    .then_some(())
+                    .ok_or(ReadError::Malformed);
             };
             reader.skip_whitespace();
             if reader.eat(end) {
@@ -281,10 +365,10 @@ fn read(text: &str, values: &mut impl Values) -> Option<()> {
                 continue;
             }
             if !reader.eat(b',') {
-                return None;
+                return Err(ReadError::Malformed);
             }
             reader.skip_whitespace();
-            step = reader.member(end)?;
+            step = reader.member(end).ok_or(ReadError::Malformed)?;
             break;
         }
     }
@@ -315,33 +399,39 @@ impl<'t> Reader<'t> {
         eaten
     }
 
-    fn value(&mut self, step: Step<'_>, values: &mut impl Values) -> Option<Option<u8>> {
+    fn value(&mut self, step: Step<'_>, values: &mut impl Values) -> Result<Option<u8>, ReadError> {
         let start = self.at;
-        let kind = match self.peek()? {
+        let kind = match self.peek().ok_or(ReadError::Malformed)? {
             b'{' => {
-                values.value(step, JsonKind::Object, None);
+                values.value(step, JsonKind::Object, None)?;
                 self.at += 1;
-                return Some(Some(b'}'));
+                return Ok(Some(b'}'));
             }
             b'[' => {
-                values.value(step, JsonKind::Array, None);
+                values.value(step, JsonKind::Array, None)?;
                 self.at += 1;
-                return Some(Some(b']'));
+                return Ok(Some(b']'));
             }
             b'"' => {
-                self.string()?;
+                self.string().ok_or(ReadError::Malformed)?;
                 JsonKind::String
             }
-            b't' => self.word("true", JsonKind::Boolean)?,
-            b'f' => self.word("false", JsonKind::Boolean)?,
-            b'n' => self.word("null", JsonKind::Null)?,
+            b't' => self
+                .word("true", JsonKind::Boolean)
+                .ok_or(ReadError::Malformed)?,
+            b'f' => self
+                .word("false", JsonKind::Boolean)
+                .ok_or(ReadError::Malformed)?,
+            b'n' => self
+                .word("null", JsonKind::Null)
+                .ok_or(ReadError::Malformed)?,
             _ => {
-                self.number()?;
+                self.number().ok_or(ReadError::Malformed)?;
                 JsonKind::Number
             }
         };
-        values.value(step, kind, Some(&self.text[start..self.at]));
-        Some(None)
+        values.value(step, kind, Some(&self.text[start..self.at]))?;
+        Ok(None)
     }
 
     fn member(&mut self, end: u8) -> Option<Step<'t>> {

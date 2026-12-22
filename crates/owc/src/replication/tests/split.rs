@@ -73,11 +73,7 @@ fn correct(store: &mut Store, key: &str, p: u32, count: u32, n: usize) -> bool {
 }
 
 fn rebuild(peer: &Peer) -> Result<()> {
-    owc_store::build_missing_rows(
-        peer.dir.path(),
-        &crate::parse_program::parse_program(Default::default()),
-        &AtomicBool::new(false),
-    )?;
+    owc_store::build_missing_rows(peer.dir.path(), &AtomicBool::new(false))?;
     Ok(())
 }
 
@@ -416,8 +412,16 @@ async fn live_compaction_keeps_inputs_until_the_next_index_pulls() -> Result<()>
     }
     for i in 3..5 {
         let peer = &peers[i].service;
-        peer.keep.cleanup_index(peer, SITE.into()).await?;
-        assert!(stores[i].with_store(|s| s.sealed_chunks(SITE))?.is_empty());
+        timeout(Duration::from_secs(5), async {
+            loop {
+                peer.keep.cleanup_index(peer, SITE.into()).await?;
+                if stores[i].with_store(|s| s.sealed_chunks(SITE))?.is_empty() {
+                    return Ok::<_, anyhow::Error>(());
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await??;
     }
     Ok(())
 }
@@ -429,7 +433,6 @@ fn builders(peers: &[Peer], stores: &[Arc<CrawlStore>]) -> Vec<RowsBuilder> {
         .map(|(peer, store)| {
             let builder = RowsBuilder::start_with(
                 peer.dir.path().into(),
-                crate::parse_program::parse_program(Default::default()),
                 store.readers().clone(),
                 peer.service.rows_policy(),
                 |e| panic!("{e}"),

@@ -1,5 +1,4 @@
 use super::*;
-use crate::parse_program;
 use owc_query::{Answer, QueryLimits, Value};
 use owc_store::{CaptureRecord, RowsBuilder, RowsPolicy, Segment};
 
@@ -34,7 +33,6 @@ fn add_capture(store: &CrawlStore, n: usize) -> Result<()> {
 async fn build(peer: &Peer, store: &CrawlStore, policy: RowsPolicy) -> Result<()> {
     let builder = RowsBuilder::start_with(
         peer.dir.path().into(),
-        parse_program::parse_program(Default::default()),
         store.readers().clone(),
         policy,
         |e| panic!("{e}"),

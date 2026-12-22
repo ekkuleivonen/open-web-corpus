@@ -1,33 +1,27 @@
 #[path = "../../test_peer.rs"]
 mod test_peer;
 
-#[path = "../../parse_program.rs"]
-mod parse_program;
-
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
+use arrow_array::Array;
 use arrow_cast::display::{ArrayFormatter, FormatOptions};
-use owc_parse::{PARSER_VERSION, ParseLimits, ParseProgram};
+use owc_parse::PARSER_VERSION;
 use owc_store::{
     CaptureRecord, Readers, RowsBuilder, RowsFile, RowsTable, Segment, Store, build_missing_rows,
     read_document_batches, read_rows_batches, snapshot,
 };
 use parquet::arrow::ArrowWriter;
 
-fn program() -> ParseProgram {
-    parse_program::parse_program(ParseLimits::default())
-}
-
 fn segment() -> Segment {
     Segment::from_key("example.com")
 }
 
 fn segment_dir(dir: &Path) -> PathBuf {
-    dir.join("parts/-example.com/-")
+    dir.join("parts").join(segment().dir())
 }
 
 fn keep(store: &mut Store, path: &str, format: &str, document: Option<&str>) {
@@ -44,8 +38,8 @@ fn seal(dir: &Path, store: &mut Store) -> PathBuf {
     segment_dir(dir).join(store.finish_index(&segment()).unwrap().unwrap())
 }
 
-fn build(dir: &Path, program: &ParseProgram) -> std::io::Result<u64> {
-    build_missing_rows(dir, program, &AtomicBool::new(false))
+fn build(dir: &Path) -> std::io::Result<u64> {
+    build_missing_rows(dir, &AtomicBool::new(false))
 }
 
 fn file_for(dir: &Path, chunk: &Path, table: RowsTable) -> Option<RowsFile> {
@@ -123,7 +117,7 @@ fn each_table_keeps_the_rows_of_a_capture_in_index_order() {
         .into_iter()
         .map(|stored| (hex(&stored.capture_id), stored.sequence))
         .collect();
-    assert_eq!(build(dir.path(), &program()).unwrap(), 6);
+    assert_eq!(build(dir.path()).unwrap(), 6);
     let tables: Vec<_> = [
         RowsTable::Documents,
         RowsTable::Dom,
@@ -183,7 +177,7 @@ csv
 fn finishing_an_index_while_the_archive_is_open_builds_its_rows() {
     let dir = test_peer::folder().unwrap();
     let mut store = Store::open(dir.path()).unwrap();
-    let builder = RowsBuilder::start(dir.path().to_owned(), program(), Readers::new(), |error| {
+    let builder = RowsBuilder::start(dir.path().to_owned(), Readers::new(), |error| {
         panic!("{error}")
     });
     store.tell_when_changed(builder.waker());
@@ -217,22 +211,6 @@ fn finishing_an_index_while_the_archive_is_open_builds_its_rows() {
     assert_eq!(
         link_count(&file_for(dir.path(), &chunk, RowsTable::Links).unwrap()),
         10
-    );
-}
-
-#[test]
-fn a_parse_program_that_cannot_start_publishes_nothing_and_a_later_pass_retries() {
-    let dir = test_peer::folder().unwrap();
-    let mut store = Store::open(dir.path()).unwrap();
-    keep(&mut store, "/a", "html", Some("<a href=/b>b</a>"));
-    let chunk = seal(dir.path(), &mut store);
-    let missing = ParseProgram::new(dir.path().join("missing"), ParseLimits::default());
-    assert!(build(dir.path(), &missing).is_err());
-    assert_eq!(file_for(dir.path(), &chunk, RowsTable::Links), None);
-    assert_eq!(build(dir.path(), &program()).unwrap(), 1);
-    assert_eq!(
-        link_count(&file_for(dir.path(), &chunk, RowsTable::Links).unwrap()),
-        1
     );
 }
 
@@ -270,16 +248,16 @@ fn committed_streams_cannot_advance_coverage_until_the_parsed_head_is_published(
             .unwrap()
     };
     keep(&mut store, "/a", "html", Some("<h1>One</h1>"));
-    assert_eq!(build(dir, &program()).unwrap(), 1);
+    assert_eq!(build(dir).unwrap(), 1);
     let previous = fs::read(&head).unwrap();
     let first = inputs().1;
     keep(&mut store, "/b", "html", Some("<h1>Two</h1>"));
-    assert_eq!(build(dir, &program()).unwrap(), 1);
+    assert_eq!(build(dir).unwrap(), 1);
     let both = inputs().1;
     assert_eq!(both.count, 2);
     fs::write(&head, previous).unwrap();
     assert_eq!(inputs(), (both.clone(), first));
-    assert_eq!(build(dir, &program()).unwrap(), 1);
+    assert_eq!(build(dir).unwrap(), 1);
     assert_eq!(inputs(), (both.clone(), both));
 }
 
@@ -291,7 +269,7 @@ fn existing_parquet_batches_and_new_streams_share_one_segment_without_a_reparse(
     let mut store = Store::open(dir).unwrap();
     keep(&mut store, "/a", "html", Some("<a href=/b>b</a>"));
     let chunk = seal(dir, &mut store);
-    build(dir, &program()).unwrap();
+    build(dir).unwrap();
     let current = file_for(dir, &chunk, RowsTable::Links).unwrap();
     let folder = current.path.parent().unwrap();
     let old = folder.with_file_name("1");
@@ -312,8 +290,7 @@ fn existing_parquet_batches_and_new_streams_share_one_segment_without_a_reparse(
         head,
     )
     .unwrap();
-    let missing = ParseProgram::new(dir.join("missing"), ParseLimits::default());
-    assert_eq!(build(dir, &missing).unwrap(), 0);
+    assert_eq!(build(dir).unwrap(), 0);
     assert_eq!(
         link_count(&file_for(dir, &chunk, RowsTable::Links).unwrap()),
         1
@@ -329,8 +306,8 @@ fn existing_parquet_batches_and_new_streams_share_one_segment_without_a_reparse(
     assert_eq!(after.ranges[0].version, before.ranges[0].version);
     assert_eq!(after.ranges[0].first.capture, Some((1, id.into())));
     keep(&mut store, "/b", "html", Some("<a href=/a>a</a>"));
-    assert_eq!(build(dir, &program()).unwrap(), 1);
-    assert_eq!(build(dir, &missing).unwrap(), 0);
+    assert_eq!(build(dir).unwrap(), 1);
+    assert_eq!(build(dir).unwrap(), 0);
     let files = snapshot(dir).unwrap().remove(0).ranges.remove(0);
     assert_eq!(
         files
@@ -350,7 +327,7 @@ fn restart_reclaims_only_superseded_parsed_versions() {
     let mut store = Store::open(dir).unwrap();
     keep(&mut store, "/a", "html", Some("<a href=/b>b</a>"));
     let chunk = seal(dir, &mut store);
-    build(dir, &program()).unwrap();
+    build(dir).unwrap();
     let current = file_for(dir, &chunk, RowsTable::Links).unwrap();
     let versions = current
         .path
@@ -368,7 +345,7 @@ fn restart_reclaims_only_superseded_parsed_versions() {
     for path in [&obsolete, &keep] {
         fs::create_dir(path).unwrap();
     }
-    assert_eq!(build(dir, &program()).unwrap(), 0);
+    assert_eq!(build(dir).unwrap(), 0);
     for path in [&obsolete, &head] {
         assert!(!path.exists(), "{} was left behind", path.display());
     }
@@ -386,7 +363,7 @@ fn a_damaged_chunk_does_not_keep_the_later_ones_from_their_rows() {
     keep(&mut store, "/b", "html", Some("<a href=/a>a</a>"));
     let healthy = seal(dir.path(), &mut store);
     fs::write(&damaged, b"not a chunk").unwrap();
-    assert!(build(dir.path(), &program()).is_err());
+    assert!(build(dir.path()).is_err());
     assert_eq!(file_for(dir.path(), &damaged, RowsTable::Links), None);
     assert_eq!(
         link_count(&file_for(dir.path(), &healthy, RowsTable::Links).unwrap()),
@@ -400,7 +377,7 @@ fn a_stop_is_heard_between_captures_that_need_no_parse() {
     let mut store = Store::open(dir.path()).unwrap();
     keep(&mut store, "/plain", "unparsed", Some("plain"));
     let chunk = seal(dir.path(), &mut store);
-    assert!(build_missing_rows(dir.path(), &program(), &AtomicBool::new(true)).is_err());
+    assert!(build_missing_rows(dir.path(), &AtomicBool::new(true)).is_err());
     assert_eq!(file_for(dir.path(), &chunk, RowsTable::Links), None);
 }
 
@@ -415,13 +392,12 @@ fn read_rows_batches_preserves_unsorted_and_repeated_projections() {
         Some("<a href='https://other.org/p'>go</a>"),
     );
     let chunk = seal(dir.path(), &mut store);
-    assert_eq!(build(dir.path(), &program()).unwrap(), 1);
+    assert_eq!(build(dir.path()).unwrap(), 1);
     let file = file_for(dir.path(), &chunk, RowsTable::Links).unwrap();
     assert!(matches!(file.format, owc_store::RowsFormat::Open(_)));
     check_projection(&file);
     let builder = RowsBuilder::start_with(
         dir.path().to_owned(),
-        program(),
         Readers::new(),
         owc_store::RowsPolicy {
             stream_bytes: 1,
@@ -482,7 +458,7 @@ fn read_document_batches_splits_large_documents_by_byte_budget() {
         keep(&mut store, &format!("/{n}.txt"), "unparsed", Some(&body));
     }
     seal(dir.path(), &mut store);
-    assert_eq!(build(dir.path(), &program()).unwrap(), 3);
+    assert_eq!(build(dir.path()).unwrap(), 3);
     let batches: Vec<_> = read_document_batches(
         &segment(),
         &snapshot(dir.path()).unwrap()[0].archives[0],
@@ -499,4 +475,94 @@ fn read_document_batches_splits_large_documents_by_byte_budget() {
     );
     let rows: usize = batches.iter().map(|batch| batch.num_rows()).sum();
     assert_eq!(rows, 3);
+}
+
+#[test]
+fn a_multi_capture_batch_records_limit_errors_keeps_order_and_routes_across_ranges() {
+    let dir = test_peer::folder().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    for index in 0..24 {
+        let body = if index % 6 == 3 {
+            "<div>".repeat(12)
+        } else {
+            format!("<a href='/target/{index}'>link {index}</a>")
+        };
+        keep(
+            &mut store,
+            &format!("/page-{index:02}"),
+            "html",
+            Some(&body),
+        );
+    }
+    seal(dir.path(), &mut store);
+    let policy = owc_store::RowsPolicy {
+        stream_bytes: 2_048,
+        split_bytes: 4_096,
+        parse_limits: owc_parse::ParseLimits {
+            dom_depth: 8,
+            ..owc_parse::ParseLimits::default()
+        },
+        ..Default::default()
+    };
+    let built =
+        owc_store::build_missing_rows_with(dir.path(), policy, &AtomicBool::new(false)).unwrap();
+    assert_eq!(built, 24);
+    let segment_files = snapshot(dir.path()).unwrap().remove(0);
+    assert!(
+        segment_files.ranges.len() > 1,
+        "expected range split, got {}",
+        segment_files.ranges.len()
+    );
+    let mut errors = 0usize;
+    let mut links = 0usize;
+    for file in segment_files.ranges.iter().flatten() {
+        if file.table == RowsTable::Documents {
+            for batch in read_rows_batches(file, None, 1024).unwrap() {
+                let batch = batch.unwrap();
+                let col = batch
+                    .column_by_name("parse_error")
+                    .unwrap()
+                    .as_any()
+                    .downcast_ref::<arrow_array::StringArray>()
+                    .unwrap();
+                for row in 0..batch.num_rows() {
+                    if !col.is_null(row) {
+                        assert_eq!(col.value(row), "parse_limit_exceeded");
+                        errors += 1;
+                    }
+                }
+            }
+        } else if file.table == RowsTable::Links {
+            links += link_count(file);
+        }
+    }
+    assert_eq!(errors, 4);
+    assert_eq!(links, 20);
+    assert_eq!(store.verify().unwrap(), 24);
+}
+
+#[test]
+fn a_truncated_multi_capture_chunk_fails_cleanly_without_corrupting_prior_chunks() {
+    let dir = test_peer::folder().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    keep(&mut store, "/ok", "html", Some("<a href='/next'>ok</a>"));
+    let healthy = seal(dir.path(), &mut store);
+    for index in 0..8 {
+        keep(
+            &mut store,
+            &format!("/good-{index}"),
+            "html",
+            Some(&format!("<p>{index}</p>")),
+        );
+    }
+    let broken = seal(dir.path(), &mut store);
+    let len = fs::metadata(&broken).unwrap().len();
+    let file = fs::OpenOptions::new().write(true).open(&broken).unwrap();
+    file.set_len(len / 2).unwrap();
+    assert!(build(dir.path()).is_err());
+    assert_eq!(
+        link_count(&file_for(dir.path(), &healthy, RowsTable::Links).unwrap()),
+        1
+    );
+    assert_eq!(file_for(dir.path(), &broken, RowsTable::Documents), None);
 }

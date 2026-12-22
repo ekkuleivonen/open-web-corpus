@@ -21,7 +21,6 @@ use owc::daemon::serve;
 use owc::network::{Network, Protection};
 use owc_control::peer_dir;
 use owc_fetcher::{Fetcher, Limits, Pace};
-use owc_parse::{ParseLimits, ParseProgram};
 use sha2::{Digest, Sha256};
 use test_server::{OnlyThis, TestLookup, TestServer};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -31,10 +30,6 @@ use tokio::sync::oneshot;
 
 fn owc_bin() -> &'static str {
     env!("CARGO_BIN_EXE_owc")
-}
-
-fn parse_program() -> ParseProgram {
-    ParseProgram::new(owc_bin(), ParseLimits::default())
 }
 
 fn temp_data_dir() -> tempfile::TempDir {
@@ -182,7 +177,7 @@ async fn ai_fails_cleanly_when_no_harness_is_installed() {
     let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
     let daemon_dir = peer_path.clone();
     let daemon = tokio::spawn(async move {
-        serve(daemon_dir, paced_fetcher(&server), parse_program(), async {
+        serve(daemon_dir, paced_fetcher(&server), async {
             let _ = shutdown_rx.await;
         })
         .await
@@ -510,7 +505,7 @@ async fn ai_wires_mcp_gates_permissions_checks_stop_reason_and_isolates_cwd() {
     let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
     let daemon_dir = peer_path.clone();
     let daemon = tokio::spawn(async move {
-        serve(daemon_dir, paced_fetcher(&server), parse_program(), async {
+        serve(daemon_dir, paced_fetcher(&server), async {
             let _ = shutdown_rx.await;
         })
         .await

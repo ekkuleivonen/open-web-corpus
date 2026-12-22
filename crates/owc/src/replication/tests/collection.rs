@@ -1,5 +1,5 @@
 use super::{Peer as Node, *};
-use crate::{parse_program::parse_program, test_server::TestServer};
+use crate::test_server::TestServer;
 use owc_crawl::{CEILING, CrawlRequest, Ending, Pattern, Report};
 use owc_logs::Logs;
 use owc_store::{Segment, Store, Stored};
@@ -79,7 +79,6 @@ impl Peer {
             .enable_crawling(Arc::new(server.fetcher()), logs.clone());
         let store = Arc::new(CrawlStore::new(
             Store::open(node.dir.path()).unwrap(),
-            parse_program(Default::default()),
             owc_store::Readers::new(),
         ));
         node.service.writer.set(Arc::downgrade(&store)).unwrap();

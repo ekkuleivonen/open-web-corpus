@@ -1,12 +1,10 @@
 mod fixture;
-#[path = "../../parse_program.rs"]
-mod parse_program;
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
-use owc_parse::{Format, ParseLimits, parse};
+use owc_parse::{Format, parse};
 use owc_query::{QueryLimits, Value, ask};
 use owc_store::{
     CaptureRecord, Readers, RowsBuilder, RowsFile, RowsPolicy, RowsTable, Segment, Store,
@@ -31,8 +29,7 @@ fn store_with_one_open_capture(dir: &Path) {
     for segment in &segments {
         store.finish_index(segment).unwrap();
     }
-    let program = parse_program::parse_program(ParseLimits::default());
-    build_missing_rows(dir, &program, &AtomicBool::new(false)).unwrap();
+    build_missing_rows(dir, &AtomicBool::new(false)).unwrap();
     record(&mut store, &UNSEALED);
 }
 
@@ -165,7 +162,7 @@ async fn a_chunk_in_another_sites_segment_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     store_with_one_open_capture(dir.path());
     let segments = dir.path().join("parts");
-    let chunk = fs::read_dir(segments.join("-example.org/-"))
+    let chunk = fs::read_dir(segments.join(Segment::from_key("example.org").dir()))
         .unwrap()
         .map(|entry| entry.unwrap().path())
         .find(|path| {
@@ -176,7 +173,7 @@ async fn a_chunk_in_another_sites_segment_is_refused() {
     fs::rename(
         &chunk,
         segments
-            .join("-example.com/-")
+            .join(Segment::from_key("example.com").dir())
             .join(chunk.file_name().unwrap()),
     )
     .unwrap();
@@ -234,7 +231,6 @@ async fn out_of_order_and_repeated_projections_keep_columns_in_requested_order()
 fn separate_files(dir: &Path, table: RowsTable) -> Vec<RowsFile> {
     let builder = RowsBuilder::start_with(
         dir.to_owned(),
-        parse_program::parse_program(ParseLimits::default()),
         Readers::new(),
         RowsPolicy {
             stream_bytes: 1,
@@ -330,8 +326,7 @@ async fn documents_decodes_charset_and_skips_chunk_when_text_is_not_selected() {
         .record_response(&segment, broken, Some(b"<a><b>"), Some(b"<a><b>"))
         .unwrap();
     let chunk_name = store.finish_index(&segment).unwrap().unwrap();
-    let program = parse_program::parse_program(ParseLimits::default());
-    build_missing_rows(dir.path(), &program, &AtomicBool::new(false)).unwrap();
+    build_missing_rows(dir.path(), &AtomicBool::new(false)).unwrap();
 
     let (_, rows) = whole(
         dir.path(),
@@ -355,7 +350,11 @@ async fn documents_decodes_charset_and_skips_chunk_when_text_is_not_selected() {
         ]
     );
 
-    let chunk = dir.path().join("parts/-example.com/-").join(chunk_name);
+    let chunk = dir
+        .path()
+        .join("parts")
+        .join(Segment::from_key("example.com").dir())
+        .join(chunk_name);
     fs::write(&chunk, b"damaged").unwrap();
 
     let (_, counted) = whole(dir.path(), "SELECT count(*) FROM documents")
@@ -404,8 +403,7 @@ fn store_with_pages(dir: &Path, pages: &[String]) {
             .unwrap();
     }
     store.finish_index(&segment).unwrap();
-    let program = parse_program::parse_program(ParseLimits::default());
-    build_missing_rows(dir, &program, &AtomicBool::new(false)).unwrap();
+    build_missing_rows(dir, &AtomicBool::new(false)).unwrap();
 }
 
 fn parsed_texts(number: usize, page: &str) -> Vec<(Option<String>, String)> {
@@ -519,10 +517,14 @@ async fn documents_stops_before_reading_later_chunks_under_limit() {
             )
             .unwrap();
         let name = store.finish_index(&segment).unwrap().unwrap();
-        chunks.push(dir.path().join("parts/-example.com/-").join(name));
+        chunks.push(
+            dir.path()
+                .join("parts")
+                .join(Segment::from_key("example.com").dir())
+                .join(name),
+        );
     }
-    let program = parse_program::parse_program(ParseLimits::default());
-    build_missing_rows(dir.path(), &program, &AtomicBool::new(false)).unwrap();
+    build_missing_rows(dir.path(), &AtomicBool::new(false)).unwrap();
     fs::write(&chunks[4], b"damaged").unwrap();
     fs::write(&chunks[5], b"damaged").unwrap();
     let (_, limited) = whole(dir.path(), "SELECT text FROM documents LIMIT 1")

@@ -6,8 +6,9 @@ use std::sync::OnceLock;
 
 use html5ever::tendril::TendrilSink;
 use markup5ever_rcdom::{Handle, NodeData, RcDom};
-use owc_parse::{Characters, Dom, Format, NodeKind, characters, dom};
+use owc_parse::{Characters, Dom, Format, NodeKind, characters, parse};
 use saved_responses::saved_responses;
+use url::Url;
 
 const XML_NAMESPACE: &str = "http://www.w3.org/XML/1998/namespace";
 
@@ -27,9 +28,13 @@ fn pages() -> &'static [Page] {
             .filter_map(|saved| {
                 let format = saved.format();
                 let characters = characters(&saved.body, format, saved.content_type.as_deref());
+                let page = Url::parse("http://example.com/").unwrap();
                 let dom = match format {
-                    Format::Html => Some(dom::html(&characters)),
-                    Format::Xml => dom::xml(&characters),
+                    Format::Html | Format::Xml => {
+                        parse(&saved.body, format, saved.content_type.as_deref(), &page)
+                            .ok()
+                            .and_then(|rows| rows.dom)
+                    }
                     _ => return None,
                 };
                 Some(Page {

@@ -5,15 +5,16 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use arrow_array::Array;
+use arrow_array::{Array, RecordBatch};
+use arrow_select::concat::concat_batches;
 use minicbor::{Decode, Encode, bytes::ByteArray};
-use owc_parse::{PARSER_VERSION, ParseProgram};
+use owc_parse::PARSER_VERSION;
 use url::Url;
 
 use crate::disk::{make_dirs, sync_dir};
 use crate::fingerprint::{self, Evidence};
 use crate::record::sha256;
-use crate::rows_folder::{ids_of, parse_capture, stopped};
+use crate::rows_folder::{ALL_TABLES, MAX_BATCH_OUTPUT_BYTES, ids_of, parse_batch, stopped};
 use crate::store::corrupt;
 use crate::streams::{CAPTURE_FILE, Streams, batch_files, resume};
 use crate::{RowsFile, RowsFormat, RowsPolicy, RowsTable, Segment, Stored, hex, read_rows_batches};
@@ -282,6 +283,46 @@ fn damaged(path: &Path) -> io::Error {
     corrupt(format!("{} is a damaged parsed index", path.display()))
 }
 
+const MAX_CONCAT_BYTES: usize = 256 << 20;
+
+fn append_table(
+    streams: &mut Streams,
+    folder: &Path,
+    table: RowsTable,
+    batches: Vec<RecordBatch>,
+    archive: u64,
+    format: RowsFormat,
+) -> io::Result<u64> {
+    let mut added = 0u64;
+    let mut pending = Vec::new();
+    let mut pending_bytes = 0usize;
+    let flush = |streams: &mut Streams, pending: &mut Vec<RecordBatch>| -> io::Result<u64> {
+        if pending.is_empty() {
+            return Ok(0);
+        }
+        let combined = if pending.len() == 1 {
+            pending.pop().unwrap()
+        } else {
+            let combined =
+                concat_batches(&table.schema(), pending.iter()).map_err(io::Error::other)?;
+            pending.clear();
+            combined
+        };
+        streams.append(folder, table, &combined, archive, format)
+    };
+    for batch in batches {
+        let size = batch.get_array_memory_size();
+        if !pending.is_empty() && pending_bytes.saturating_add(size) > MAX_CONCAT_BYTES {
+            added += flush(streams, &mut pending)?;
+            pending_bytes = 0;
+        }
+        pending_bytes = pending_bytes.saturating_add(size);
+        pending.push(batch);
+    }
+    added += flush(streams, &mut pending)?;
+    Ok(added)
+}
+
 pub(crate) fn checked(path: &Path) -> io::Result<Vec<u8>> {
     let mut data = fs::read(path).map_err(|e| corrupt(format!("{}: {e}", path.display())))?;
     let end = data.len().saturating_sub(32);
@@ -546,38 +587,106 @@ impl Index {
         Ok(inputs)
     }
 
-    pub fn append(
+    pub fn append_batch(
         &mut self,
         segment: &Segment,
         archive: u64,
-        row: Stored,
-        program: &ParseProgram,
+        mut rows: Vec<Stored>,
         policy: &RowsPolicy,
         stop: &AtomicBool,
-    ) -> io::Result<()> {
+    ) -> io::Result<Vec<Stored>> {
+        if rows.is_empty() {
+            return Ok(Vec::new());
+        }
         self.prepare()?;
-        let through = row.sequence;
+        if let Some(pause) = &policy.pause_indexing {
+            while pause.load(Ordering::Relaxed) {
+                if stop.load(Ordering::Relaxed) {
+                    return Err(stopped());
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
         let mut inputs = self.ready(segment, stop)?;
-        inputs.record(segment, &row.record, row.capture_id);
-        let mut capture = Capture::new(&row)?;
-        let at = self.route(&capture.key);
+        let max_output_bytes = MAX_BATCH_OUTPUT_BYTES.min(
+            usize::try_from(policy.stream_bytes.min(policy.split_bytes))
+                .unwrap_or(MAX_BATCH_OUTPUT_BYTES)
+                .max(1),
+        );
+        let built = parse_batch(&rows, policy.parse_limits, max_output_bytes, stop)?;
+        let leftover = rows.split_off(built.len());
+        struct Group {
+            captures: Vec<(Capture, u64)>,
+            tables: [Vec<RecordBatch>; 5],
+        }
+        let mut groups: BTreeMap<usize, Group> = BTreeMap::new();
+        let mut through = 0;
+        for (row, built) in rows.into_iter().zip(built) {
+            through = row.sequence;
+            inputs.record(segment, &row.record, row.capture_id);
+            let capture = Capture::new(&row)?;
+            let at = self.route(&capture.key);
+            let group = groups.entry(at).or_insert_with(|| Group {
+                captures: Vec::new(),
+                tables: Default::default(),
+            });
+            let mut weight = 0u64;
+            if let Some(built) = built {
+                weight = built.weight;
+                for (table, batch) in built.batches {
+                    group.tables[table as usize].push(batch);
+                }
+            }
+            group.captures.push((capture, weight));
+        }
         let root = self.root.clone();
-        let streams = self.streams(at)?;
-        let folder = streams.folder(&root);
-        parse_capture(row, program, stop, |table, batch| {
-            capture.bytes += streams.append(
-                &folder,
-                table,
-                &batch,
-                archive,
-                RowsFormat::Open(policy.time()),
-            )?;
-            Ok(())
-        })?;
-        streams.commit(&folder, &[(archive, capture)])?;
+        for (at, mut group) in groups {
+            let streams = self.streams(at)?;
+            let folder = streams.folder(&root);
+            let mut added = 0u64;
+            for table in ALL_TABLES {
+                let batches = std::mem::take(&mut group.tables[table as usize]);
+                if batches.is_empty() {
+                    continue;
+                }
+                added += append_table(
+                    streams,
+                    &folder,
+                    table,
+                    batches,
+                    archive,
+                    RowsFormat::Open(policy.time()),
+                )?;
+            }
+            let total_weight: u64 = group.captures.iter().map(|(_, w)| *w).sum();
+            let mut remaining = added;
+            let last_weighted = group.captures.iter().rposition(|(_, w)| *w > 0);
+            let committed: Vec<(u64, Capture)> = group
+                .captures
+                .into_iter()
+                .enumerate()
+                .map(|(index, (mut capture, weight))| {
+                    if weight > 0 {
+                        let share = if Some(index) == last_weighted {
+                            remaining
+                        } else {
+                            let part = ((u128::from(added) * u128::from(weight))
+                                / u128::from(total_weight))
+                                as u64;
+                            part.min(remaining)
+                        };
+                        remaining -= share;
+                        capture.bytes = share;
+                    }
+                    (archive, capture)
+                })
+                .collect();
+            streams.commit(&folder, &committed)?;
+        }
         self.inputs = Some(inputs.finish());
         self.through.insert(archive, through);
-        self.publish()
+        self.publish()?;
+        Ok(leftover)
     }
 
     fn distribute(

@@ -662,7 +662,6 @@ mod tests {
     use owc_store::{CaptureRecord, Readers, Segment, Store, build_missing_rows};
 
     use super::*;
-    use crate::parse_program::parse_program;
 
     #[test]
     fn navigation_detection_handles_schemes_bare_domains_ports_ips_and_file_extensions() {
@@ -941,12 +940,7 @@ mod tests {
         );
         drop(store);
 
-        build_missing_rows(
-            dir.path(),
-            &parse_program(Default::default()),
-            &AtomicBool::new(false),
-        )
-        .unwrap();
+        build_missing_rows(dir.path(), &AtomicBool::new(false)).unwrap();
 
         let readers = Readers::new();
         let limits = QueryLimits::of_this_machine().unwrap();

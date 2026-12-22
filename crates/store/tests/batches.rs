@@ -1,31 +1,24 @@
 #[path = "../../test_peer.rs"]
 mod test_peer;
 
-#[path = "../../parse_program.rs"]
-mod parse_program;
-
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use owc_parse::{PARSER_VERSION, ParseLimits, ParseProgram};
+use owc_parse::PARSER_VERSION;
 use owc_store::{
     CaptureRecord, Readers, RowsBuilder, RowsFile, RowsTable, Segment, Store, build_missing_rows,
     read_rows_batches, snapshot,
 };
-
-fn program() -> ParseProgram {
-    parse_program::parse_program(ParseLimits::default())
-}
 
 fn segment() -> Segment {
     Segment::from_key("example.com")
 }
 
 fn segment_dir(dir: &Path) -> PathBuf {
-    dir.join("parts/-example.com/-")
+    dir.join("parts").join(segment().dir())
 }
 
 fn keep(store: &mut Store, path: &str, document: Option<&str>) {
@@ -44,7 +37,7 @@ fn page(path: &str) -> String {
 
 fn start(dir: &Path, reports: &Arc<AtomicUsize>) -> RowsBuilder {
     let reports = Arc::clone(reports);
-    RowsBuilder::start(dir.to_owned(), program(), Readers::new(), move |_| {
+    RowsBuilder::start(dir.to_owned(), Readers::new(), move |_| {
         reports.fetch_add(1, Ordering::SeqCst);
     })
 }
@@ -89,7 +82,7 @@ fn a_published_batch_cannot_silently_disappear_at_restart() {
     let dir = test_peer::folder().unwrap();
     let mut store = Store::open(dir.path()).unwrap();
     keep(&mut store, "/a", Some(&page("/a")));
-    build_missing_rows(dir.path(), &program(), &AtomicBool::new(false)).unwrap();
+    build_missing_rows(dir.path(), &AtomicBool::new(false)).unwrap();
     drop(store);
     let links = files(dir.path())
         .into_iter()
@@ -117,7 +110,7 @@ fn a_published_batch_cannot_silently_disappear_at_restart() {
     )
     .unwrap();
     let store = Store::open(dir.path()).unwrap();
-    build_missing_rows(dir.path(), &program(), &AtomicBool::new(false)).unwrap();
+    build_missing_rows(dir.path(), &AtomicBool::new(false)).unwrap();
     assert_eq!(links_in(&files(dir.path())), 1);
     assert_eq!(store.verify().unwrap(), 1);
 }
@@ -134,14 +127,9 @@ fn a_damaged_chunk_does_not_hold_up_a_healthy_one_when_nothing_new_arrives() {
     fs::write(&damaged, b"not a chunk").unwrap();
     let readers = Readers::new();
     let reported = Arc::clone(&reports);
-    let builder = RowsBuilder::start(
-        dir.path().to_owned(),
-        program(),
-        Arc::clone(&readers),
-        move |_| {
-            reported.fetch_add(1, Ordering::SeqCst);
-        },
-    );
+    let builder = RowsBuilder::start(dir.path().to_owned(), Arc::clone(&readers), move |_| {
+        reported.fetch_add(1, Ordering::SeqCst);
+    });
     wait_until("the builder waits", || builder.is_waiting());
     assert!(
         snapshot(dir.path()).unwrap()[0]
@@ -176,55 +164,6 @@ fn a_growing_open_file_with_a_documentless_tail_leaves_the_builder_waiting() {
 }
 
 #[test]
-fn a_parse_failure_keeps_completed_captures_and_retries_only_the_missing_one() {
-    let dir = test_peer::folder().unwrap();
-    let reports = Arc::new(AtomicUsize::new(0));
-    let mut store = Store::open(dir.path()).unwrap();
-    for path in ["/one", "/two"] {
-        let mut record = CaptureRecord::new(&format!("https://example.com{path}"), 1, "r1");
-        record.format = Some("unparsed".to_owned());
-        record.http_status = Some(200);
-        store
-            .record_response(&segment(), record, Some(b"plain"), Some(b"plain"))
-            .unwrap();
-    }
-    keep(&mut store, "/three", Some(&page("/three")));
-    let programs =
-        tempfile::tempdir_in(parse_program::parse_program_path().parent().unwrap()).unwrap();
-    let late = programs
-        .path()
-        .join(format!("owc-parse{}", std::env::consts::EXE_SUFFIX));
-    let reported = Arc::clone(&reports);
-    let builder = RowsBuilder::start(
-        dir.path().to_owned(),
-        ParseProgram::new(&late, ParseLimits::default()),
-        Readers::new(),
-        move |_| {
-            reported.fetch_add(1, Ordering::SeqCst);
-        },
-    );
-    wait_until("the failure is reported", || {
-        reports.load(Ordering::SeqCst) == 1 && builder.is_waiting()
-    });
-    assert_eq!(indexed_through(dir.path()), 2);
-    fs::hard_link(parse_program::parse_program_path(), &late).unwrap();
-    builder.waker().send(()).unwrap();
-    wait_until("the batch is written", || indexed_through(dir.path()) == 3);
-    drop(builder);
-    let batch = files(dir.path());
-    let file = batch
-        .iter()
-        .find(|file| file.table == RowsTable::Documents)
-        .unwrap();
-    let documents: usize = read_rows_batches(file, Some(&[]), 1024)
-        .unwrap()
-        .map(|batch| batch.unwrap().num_rows())
-        .sum();
-    assert_eq!(documents, 3);
-    assert_eq!(links_in(&batch), 1);
-}
-
-#[test]
 fn restarting_only_the_builder_does_not_duplicate_an_open_captures_rows() {
     let dir = test_peer::folder().unwrap();
     let reports = Arc::new(AtomicUsize::new(0));
@@ -254,7 +193,6 @@ fn the_first_write_sets_each_deadline_even_across_restart_and_split() {
         let time = minute.clone();
         RowsBuilder::start_with(
             dir.to_owned(),
-            program(),
             Readers::new(),
             RowsPolicy {
                 split_bytes,
@@ -332,7 +270,6 @@ fn catching_up_one_sealed_chunk_preserves_idle_segments_and_groups_small_reads()
     let dir = dir.path();
     let mut store = Store::open(dir).unwrap();
     let stop = AtomicBool::new(false);
-    let program = program();
     for n in 0..40 {
         let host = format!("idle{n}.test");
         let segment = Segment::from_key(&host);
@@ -340,7 +277,7 @@ fn catching_up_one_sealed_chunk_preserves_idle_segments_and_groups_small_reads()
         store.record_response(&segment, record, None, None).unwrap();
         store.finish_index(&segment).unwrap();
     }
-    assert_eq!(build_missing_rows(dir, &program, &stop).unwrap(), 40);
+    assert_eq!(build_missing_rows(dir, &stop).unwrap(), 40);
     for n in 0..256 {
         let mut record = CaptureRecord::new("https://example.com/plain", n, "r1");
         record.http_status = Some(200);
@@ -351,18 +288,18 @@ fn catching_up_one_sealed_chunk_preserves_idle_segments_and_groups_small_reads()
     }
     store.finish_index(&segment()).unwrap();
     let started = Instant::now();
-    assert_eq!(build_missing_rows(dir, &program, &stop).unwrap(), 256);
+    assert_eq!(build_missing_rows(dir, &stop).unwrap(), 256);
     println!("256 captures, 40 idle segments: {:?}", started.elapsed());
     let segments = snapshot(dir).unwrap();
     assert_eq!(segments.len(), 41);
     assert!(segments.iter().flat_map(|p| &p.archives).all(|a| a.ready()));
     let target = segments.iter().find(|p| p.segment == segment()).unwrap();
     let documents = &target.ranges[0][0];
-    let sizes: Vec<_> = read_rows_batches(documents, Some(&[0]), 100)
+    let sizes: Vec<_> = read_rows_batches(documents, Some(&[0]), 200)
         .unwrap()
         .map(|b| b.unwrap().num_rows())
         .collect();
-    assert_eq!(sizes, [100, 100, 56]);
+    assert_eq!(sizes, [200, 56]);
 }
 
 #[test]
@@ -379,7 +316,6 @@ fn hourly_captures_do_not_leave_a_file_per_table_per_hour() {
         }
         let builder = RowsBuilder::start_with(
             dir.to_owned(),
-            program(),
             readers.clone(),
             RowsPolicy {
                 now: Box::new(move || UNIX_EPOCH + Duration::from_secs(hour * 3600)),
@@ -437,7 +373,7 @@ fn splitting_keeps_signed_bodies_and_new_arrivals_and_replaces_published_rows()
             .archive(&Segment::from_key("other.net/1"), &captures[1])
             .is_err()
     );
-    build_missing_rows(dir.path(), &program(), &AtomicBool::new(false))?;
+    build_missing_rows(dir.path(), &AtomicBool::new(false))?;
     assert_eq!(links_in(&files(dir.path())), 4);
     let split = store.prepare_split(site, 2, scratch.path())?;
     assert_eq!(store.records(&segment())?.len(), 4);
@@ -460,7 +396,7 @@ fn splitting_keeps_signed_bodies_and_new_arrivals_and_replaces_published_rows()
     assert!(store.receive_sealed(site, original, &pre_split).is_err());
     assert_eq!(store.records(&segment())?.len(), 3);
     assert!(!store.indexed(site));
-    build_missing_rows(dir.path(), &program(), &AtomicBool::new(false))?;
+    build_missing_rows(dir.path(), &AtomicBool::new(false))?;
     assert_eq!(links_in(&files(dir.path())), 2);
     for source in [site, &one.site] {
         let split = store.prepare_split(source, 4, scratch.path())?;

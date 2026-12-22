@@ -18,7 +18,7 @@ This makes `/tmp/batch-001/`.
 
 `crates/parse/fingerprints.txt` keeps a fingerprint of the rows the parsers make from every text response in the batches. Each line names a response by its batch and its id, such as `batch-001/r042`, because ids are unique only within a batch. A new batch, or a response taken out, changes that file without changing any rows, so after either, run `make fingerprints` to write it again.
 
-The fingerprints are taken under the limits a peer ships with. So if a change made a saved response cost more memory or time than those limits allow, its rows would become `parse_memory_exceeded` or `parse_timed_out`, and the test would fail. The largest documents, in [batch 002](#batch-002), are there to keep that check near the limits. The parser version is raised only when the rows of a response already there change.
+The fingerprints are taken under the limits a peer ships with. So if a change made a saved response exceed those limits, its rows would become `parse_limit_exceeded`, and the test would fail. The largest documents, in [batch 002](#batch-002), are there to keep that check near the limits. The parser version is raised only when the rows of a response already there or the parser libraries change.
 
 ## The flagger's flags
 

@@ -5,11 +5,8 @@ mod saved_responses;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::OnceLock;
 
-use owc_parse::{
-    CsvRow, Dom, Format, JsonRow, LinkRow, PARSER_VERSION, ParseLimits, ParseProgram, characters,
-};
+use owc_parse::{CsvRow, Dom, Format, JsonRow, LinkRow, PARSER_VERSION, characters, parse};
 use saved_responses::{Saved, saved_responses};
 use sha2::{Digest, Sha256};
 use url::Url;
@@ -136,12 +133,6 @@ fn of_csv(rows: &[CsvRow]) -> Option<String> {
     })
 }
 
-fn program() -> &'static ParseProgram {
-    static PROGRAM: OnceLock<ParseProgram> = OnceLock::new();
-    PROGRAM
-        .get_or_init(|| ParseProgram::new(env!("CARGO_BIN_EXE_owc-parse"), ParseLimits::default()))
-}
-
 fn tables_of(saved: &Saved) -> Vec<(&'static str, String)> {
     let format = saved.format();
     let content_type = saved.content_type.as_deref();
@@ -150,10 +141,7 @@ fn tables_of(saved: &Saved) -> Vec<(&'static str, String)> {
     let mut tables = vec![("documents", Some(document.finish()))];
     if format != Format::Unparsed {
         let page = Url::parse(&saved.url).unwrap();
-        match program()
-            .parse(&saved.body, format, content_type, &page)
-            .expect("the parse program runs")
-        {
+        match parse(&saved.body, format, content_type, &page) {
             Ok(rows) => {
                 tables.push(("dom", rows.dom.as_ref().and_then(of_dom)));
                 tables.push(("links", of_links(&rows.links)));

@@ -197,7 +197,7 @@ function Usage({ reports }: { reports: Report[] }) {
   const { cpu, memory, stored } = usage(reports);
   return <section className="space-y-2 border-b pb-4">
     <h3 className={heading}>OWC usage</h3>
-    <p className={note}>CPU and memory cover the peer process, not separate parser processes. Each peer reports up to about 3 hours of readings with matching contributions.</p>
+    <p className={note}>CPU and memory cover the peer process only. Each peer reports up to about 3 hours of readings with matching contributions.</p>
     {([ ["cpu_millicores", cpu], ["memory_bytes", memory] ] as const).map(([field, values]) => (
       <div key={field} className="flex flex-wrap items-baseline justify-between gap-x-3">
         <p><strong>{names[field]}</strong> · {amount(field, values.used)} used on average · {amount(field, values.contributed)} contributed

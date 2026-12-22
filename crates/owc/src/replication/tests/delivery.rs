@@ -9,7 +9,7 @@ mod pace;
 mod resume;
 mod versions;
 use crate::discovery::Discovery;
-use crate::{parse_program, test_server};
+use crate::test_server;
 use owc_crawl::{CrawlRequest, Pattern};
 use owc_logs::Logs;
 use owc_query::{QueryLimits, Value, ask};
@@ -33,13 +33,10 @@ fn writer_with_policy(
     policy: owc_store::ArchivePolicy,
 ) -> Result<(Arc<CrawlStore>, RowsBuilder)> {
     let mut store = Store::open_with(&peer.dir, policy)?;
-    let program = parse_program::parse_program(Default::default());
     let readers = Readers::new();
-    let builder = RowsBuilder::start(peer.dir.clone(), program.clone(), readers.clone(), |e| {
-        panic!("{e}")
-    });
+    let builder = RowsBuilder::start(peer.dir.clone(), readers.clone(), |e| panic!("{e}"));
     store.tell_when_changed(builder.waker());
-    let mut store = CrawlStore::new(store, program, readers);
+    let mut store = CrawlStore::new(store, readers);
     if let Some(network) = network {
         store = store.with_network(network);
     }
@@ -540,7 +537,15 @@ async fn frontier_hands_a_redirect_to_the_other_dispatcher_then_falls_back_local
                 .len(),
             2
         );
-        let landing = sb.with_store(|s| s.captures(&Segment::from_key("other.test")))?;
+        let landing = timeout(Duration::from_secs(5), async {
+            loop {
+                if sb.with_store(|s| s.has_site("other.test")) {
+                    return sb.with_store(|s| s.captures(&Segment::from_key("other.test")));
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await??;
         assert_eq!(landing.len(), 1);
         assert_eq!(next_page(&mut rx).status, Some(302));
         let parent = next_page(&mut rx).id.unwrap();

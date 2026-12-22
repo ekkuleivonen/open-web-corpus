@@ -9,22 +9,21 @@ struct Frame {
     children: usize,
 }
 
-fn frame(tree: &Tree, node: usize, row: usize) -> Frame {
-    let fragment = match tree.nodes[node].data {
-        Data::Element { contents, .. } => contents,
-        _ => None,
-    };
-    Frame {
-        row,
+pub(super) fn rows(mut tree: Tree, character_set: &'static Encoding) -> Dom {
+    let (root, fragment) = row(
+        std::mem::replace(&mut tree.nodes[DOCUMENT].data, Data::Document),
+        None,
+        0,
+        0,
+    );
+    let mut nodes = Vec::with_capacity(tree.nodes.len());
+    nodes.push(root);
+    let mut frames = vec![Frame {
+        row: 0,
         fragment,
-        next: tree.nodes[node].first_child,
+        next: tree.nodes[DOCUMENT].first_child,
         children: 0,
-    }
-}
-
-pub(super) fn rows(tree: &Tree, character_set: &'static Encoding) -> Dom {
-    let mut nodes = vec![row(&tree.nodes[DOCUMENT].data, None, 0, 0)];
-    let mut frames = vec![frame(tree, DOCUMENT, 0)];
+    }];
     while let Some(top) = frames.last_mut() {
         let child = match (top.fragment.take(), top.next) {
             (Some(fragment), _) => fragment,
@@ -42,7 +41,8 @@ pub(super) fn rows(tree: &Tree, character_set: &'static Encoding) -> Dom {
         let sibling_index = top.children;
         top.children += 1;
         let depth = nodes[parent].depth + 1;
-        let node = row(&tree.nodes[child].data, Some(parent), sibling_index, depth);
+        let data = std::mem::replace(&mut tree.nodes[child].data, Data::Document);
+        let (node, fragment) = row(data, Some(parent), sibling_index, depth);
         let index = nodes.len();
         let has_children = node.kind.has_children();
         nodes.push(Node {
@@ -51,59 +51,74 @@ pub(super) fn rows(tree: &Tree, character_set: &'static Encoding) -> Dom {
             ..node
         });
         if has_children {
-            frames.push(frame(tree, child, index));
+            frames.push(Frame {
+                row: index,
+                fragment,
+                next: tree.nodes[child].first_child,
+                children: 0,
+            });
         }
     }
+    drop(tree);
     text(nodes, character_set)
 }
 
-fn row(data: &Data, parent_index: Option<usize>, sibling_index: usize, depth: usize) -> Node {
-    let (kind, name, namespace, value, attributes) = match data {
-        Data::Document => (NodeKind::Document, None, None, None, None),
-        Data::Doctype(name) => (NodeKind::Doctype, Some(name.clone()), None, None, None),
+fn row(
+    data: Data,
+    parent_index: Option<usize>,
+    sibling_index: usize,
+    depth: usize,
+) -> (Node, Option<usize>) {
+    let (kind, name, namespace, value, attributes, contents) = match data {
+        Data::Document => (NodeKind::Document, None, None, None, None, None),
+        Data::Doctype(name) => (NodeKind::Doctype, Some(name), None, None, None, None),
         Data::Element {
             name,
             namespace,
-            attributes,
-            ..
+            mut attributes,
+            contents,
         } => {
-            let mut attributes = attributes.clone();
             attributes.sort();
             (
                 NodeKind::Element,
-                Some(name.clone()),
-                namespace.clone(),
+                Some(name),
+                namespace,
                 None,
                 Some(attributes),
+                contents,
             )
         }
-        Data::Text(value) => (NodeKind::Text, None, None, Some(value.clone()), None),
-        Data::Cdata(value) => (NodeKind::Cdata, None, None, Some(value.clone()), None),
-        Data::Comment(value) => (NodeKind::Comment, None, None, Some(value.clone()), None),
+        Data::Text(value) => (NodeKind::Text, None, None, Some(value), None, None),
+        Data::Cdata(value) => (NodeKind::Cdata, None, None, Some(value), None, None),
+        Data::Comment(value) => (NodeKind::Comment, None, None, Some(value), None, None),
         Data::ProcessingInstruction { target, data } => (
             NodeKind::ProcessingInstruction,
-            Some(target.clone()),
+            Some(target),
             None,
-            Some(data.clone()),
+            Some(data),
+            None,
             None,
         ),
-        Data::DocumentFragment => (NodeKind::DocumentFragment, None, None, None, None),
+        Data::DocumentFragment => (NodeKind::DocumentFragment, None, None, None, None, None),
     };
-    Node {
-        node_index: 0,
-        parent_index,
-        subtree_end_index: 0,
-        sibling_index,
-        depth,
-        kind,
-        name,
-        namespace,
-        value,
-        attributes,
-        text_direct: None,
-        text_start: 0,
-        text_end: 0,
-    }
+    (
+        Node {
+            node_index: 0,
+            parent_index,
+            subtree_end_index: 0,
+            sibling_index,
+            depth,
+            kind,
+            name,
+            namespace,
+            value,
+            attributes,
+            text_direct: None,
+            text_start: 0,
+            text_end: 0,
+        },
+        contents,
+    )
 }
 
 fn is_piece(node: &Node) -> bool {

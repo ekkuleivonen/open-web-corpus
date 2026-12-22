@@ -1,6 +1,4 @@
 mod fixture;
-#[path = "../../parse_program.rs"]
-mod parse_program;
 #[allow(dead_code)]
 #[path = "../../saved_responses.rs"]
 mod saved_responses;
@@ -11,11 +9,11 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
-use owc_parse::{ParseLimits, ParseProgram};
+use owc_parse::{PARSER_VERSION, ParseLimits};
 use owc_query::{Answer, QueryLimits, Value, ask};
 use owc_store::{
     CaptureRecord, Readers, RowsBuilder, RowsFile, RowsFormat, RowsPolicy, RowsTable, Segment,
-    Store, build_missing_rows, published_segment, snapshot,
+    Store, build_missing_rows, build_missing_rows_with, published_segment, snapshot,
 };
 
 const EIGHT_TABLES: &[&str] = &[
@@ -44,8 +42,18 @@ const PAGES: &[(&str, &str, Option<&str>)] = &[
     ("/last", "html", Some("<a href='/page'>back</a>")),
 ];
 
-fn program() -> ParseProgram {
-    parse_program::parse_program(ParseLimits::default())
+fn zero_limits() -> ParseLimits {
+    ParseLimits {
+        dom_nodes: 0,
+        dom_depth: 0,
+        dom_bytes: 0,
+        element_attributes: 0,
+        total_attributes: 0,
+        json_values: 0,
+        json_depth: 0,
+        json_path_bytes: 0,
+        csv_cells: 0,
+    }
 }
 
 fn segment() -> Segment {
@@ -90,7 +98,7 @@ fn indexed_through(dir: &Path) -> u64 {
 }
 
 fn builder(dir: &Path, readers: &Arc<Readers>) -> RowsBuilder {
-    RowsBuilder::start(dir.to_owned(), program(), Arc::clone(readers), |error| {
+    RowsBuilder::start(dir.to_owned(), Arc::clone(readers), |error| {
         panic!("{error}")
     })
 }
@@ -126,19 +134,15 @@ async fn sealed_and_parsed(pages: &[(&str, &str, Option<&str>)]) -> String {
         keep(&mut store, at, *page);
     }
     store.finish_index(&segment()).unwrap();
-    build_missing_rows(dir.path(), &program(), &AtomicBool::new(false)).unwrap();
+    build_missing_rows(dir.path(), &AtomicBool::new(false)).unwrap();
     answers(dir.path(), &Readers::new()).await
 }
 
-fn missing_program(dir: &Path) -> ParseProgram {
-    ParseProgram::new(dir.join("no-such-program"), ParseLimits::default())
-}
-
-fn files_named(dir: &Path, segment: &str) -> Vec<PathBuf> {
-    fs::read_dir(dir.join("parts/-example.com/-"))
+fn files_named(dir: &Path, suffix: &str) -> Vec<PathBuf> {
+    fs::read_dir(dir.join("parts").join(segment().dir()))
         .unwrap()
         .map(|entry| entry.unwrap().path())
-        .filter(|path| path.to_string_lossy().contains(segment))
+        .filter(|path| path.to_string_lossy().contains(suffix))
         .collect()
 }
 
@@ -161,9 +165,12 @@ async fn sealing_reuses_live_rows_without_a_second_parse() {
     assert_eq!(answers(dir.path(), &readers).await, expected);
     store.finish_index(&segment()).unwrap();
     assert_eq!(
-        build_missing_rows(
+        build_missing_rows_with(
             dir.path(),
-            &missing_program(dir.path()),
+            RowsPolicy {
+                parse_limits: zero_limits(),
+                ..Default::default()
+            },
             &AtomicBool::new(false)
         )
         .unwrap(),
@@ -172,7 +179,6 @@ async fn sealing_reuses_live_rows_without_a_second_parse() {
     assert_eq!(answers(dir.path(), &readers).await, expected);
 }
 
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_seal_while_the_builder_is_behind_keeps_the_indexed_rows_and_parses_only_the_rest() {
     let dir = tempfile::tempdir().unwrap();
@@ -202,18 +208,25 @@ async fn a_seal_while_the_builder_is_behind_keeps_the_indexed_rows_and_parses_on
         .filter(|(_, _, document)| document.is_some())
         .count();
     assert_eq!(before.len(), indexed_documents);
-    let crashing = ParseProgram::new("/usr/bin/false", ParseLimits::default());
-    build_missing_rows(dir.path(), &crashing, &AtomicBool::new(false)).unwrap();
+    build_missing_rows_with(
+        dir.path(),
+        RowsPolicy {
+            parse_limits: zero_limits(),
+            ..Default::default()
+        },
+        &AtomicBool::new(false),
+    )
+    .unwrap();
     let after = rows_of(ask(dir.path(), question, limits(), &readers).await.unwrap()).await;
-    let crashed: Vec<&Vec<Value>> = after
+    let limited: Vec<&Vec<Value>> = after
         .iter()
-        .filter(|row| row[2] == Value::Text("parse_crashed".to_owned()))
+        .filter(|row| row[2] == Value::Text("parse_limit_exceeded".to_owned()))
         .collect();
     let rest_documented = rest
         .iter()
         .filter(|(_, format, document)| document.is_some() && *format != "unparsed")
         .count();
-    assert_eq!(crashed.len(), rest_documented);
+    assert_eq!(limited.len(), rest_documented);
     for row in &before {
         assert!(after.contains(row));
         assert!(expected.contains(&format!("{row:?}")));
@@ -269,7 +282,7 @@ async fn a_sealed_chunk_and_its_open_successor_are_each_read_once() {
     }
     store.seal().unwrap();
     store.finish_index(&segment()).unwrap();
-    build_missing_rows(dir.path(), &program(), &AtomicBool::new(false)).unwrap();
+    build_missing_rows(dir.path(), &AtomicBool::new(false)).unwrap();
     for (at, page) in newer.iter().enumerate() {
         keep(&mut store, sealed.len() + at, *page);
     }
@@ -305,12 +318,11 @@ async fn split_while_reading(
     for (at, page) in PAGES.iter().enumerate() {
         keep(&mut store, at, *page);
     }
-    build_missing_rows(dir, &program(), &AtomicBool::new(false)).unwrap();
+    build_missing_rows(dir, &AtomicBool::new(false)).unwrap();
     let old = snapshot(dir).unwrap()[0].ranges[0][0].path.clone();
     before_split().await;
     let running = RowsBuilder::start_with(
         dir.to_owned(),
-        missing_program(dir),
         Arc::clone(readers),
         RowsPolicy {
             split_bytes: 1,
@@ -446,7 +458,7 @@ async fn terms_heading(local: bool) {
     check().await;
     drop(store);
     let store = Store::open(dir.path()).unwrap();
-    build_missing_rows(dir.path(), &program(), &AtomicBool::new(false)).unwrap();
+    build_missing_rows(dir.path(), &AtomicBool::new(false)).unwrap();
     assert_eq!(store.captures(&segment()).unwrap(), original);
     check().await;
 }
@@ -505,7 +517,7 @@ async fn a_heavy_wiki_page_sets_the_cut_and_late_captures_do_not_move_its_neighb
         keep(&mut store, 10, (path, "html", Some("<h2>Repeated</h2>")));
     }
     keep(&mut store, 12, ("/wiki/A", "html", Some(text)));
-    build_missing_rows(dir, &program(), &AtomicBool::new(false)).unwrap();
+    build_missing_rows(dir, &AtomicBool::new(false)).unwrap();
     let before = snapshot(dir).unwrap().remove(0);
     assert_eq!(before.ranges.len(), 1);
     let folder = dom(&before.ranges[0]);
@@ -523,7 +535,6 @@ async fn a_heavy_wiki_page_sets_the_cut_and_late_captures_do_not_move_its_neighb
     let original = fs::read(&warc).unwrap();
     let builder = RowsBuilder::start_with(
         dir.to_owned(),
-        program(),
         Arc::clone(&readers),
         RowsPolicy {
             split_bytes: threshold,
@@ -587,10 +598,7 @@ async fn a_heavy_wiki_page_sets_the_cut_and_late_captures_do_not_move_its_neighb
     drop(store);
     let store = Store::open(dir).unwrap();
     assert_eq!(store.verify().unwrap(), 8);
-    assert_eq!(
-        build_missing_rows(dir, &missing_program(dir), &AtomicBool::new(false)).unwrap(),
-        0
-    );
+    assert_eq!(build_missing_rows(dir, &AtomicBool::new(false)).unwrap(), 0);
     assert_eq!(headings(dir, &readers).await, complete);
 }
 
@@ -605,13 +613,12 @@ async fn one_history_splits_by_time_then_id_and_never_splits_a_single_capture() 
             format!("<h2>{text}</h2><h2>{text}</h2><a href='/'>home</a><script>[1]</script>");
         keep(&mut store, at, ("/wiki/A", "html", Some(&body)));
     }
-    build_missing_rows(dir, &program(), &AtomicBool::new(false)).unwrap();
+    build_missing_rows(dir, &AtomicBool::new(false)).unwrap();
     let expected = headings(dir, &readers).await;
     assert_eq!(expected.len(), 12);
     let all = answers(dir, &readers).await;
     let builder = RowsBuilder::start_with(
         dir.to_owned(),
-        missing_program(dir),
         Arc::clone(&readers),
         RowsPolicy {
             split_bytes: 1,
@@ -654,19 +661,18 @@ async fn failed_publication_keeps_the_previous_view_and_restart_only_retries_the
     for path in ["/wiki/A", "/wiki/B"] {
         keep(&mut store, 1, (path, "html", Some("<h2>Same</h2>")));
     }
-    build_missing_rows(dir, &program(), &AtomicBool::new(false)).unwrap();
+    build_missing_rows(dir, &AtomicBool::new(false)).unwrap();
     let before = snapshot(dir).unwrap().remove(0).ranges;
     let expected = headings(dir, &readers).await;
-    let blocked = dir.join(format!(
-        "parts/-example.com/-/parsed-v{}.tmp",
-        owc_parse::PARSER_VERSION
-    ));
+    let blocked = dir
+        .join("parts")
+        .join(segment().dir())
+        .join(format!("parsed-v{}.tmp", owc_parse::PARSER_VERSION));
     fs::create_dir(&blocked).unwrap();
     let (errors, reported) = std::sync::mpsc::channel();
     let start = || {
         RowsBuilder::start_with(
             dir.to_owned(),
-            missing_program(dir),
             Arc::clone(&readers),
             RowsPolicy {
                 split_bytes: 1,
@@ -716,7 +722,7 @@ async fn a_failed_split_cannot_hide_later_captures_behind_a_successful_answer() 
     for path in ["/wiki/A", "/wiki/B"] {
         keep(&mut store, 1, (path, "html", Some("<h2>Same</h2>")));
     }
-    build_missing_rows(dir, &program(), &AtomicBool::new(false)).unwrap();
+    build_missing_rows(dir, &AtomicBool::new(false)).unwrap();
     let captures = snapshot(dir).unwrap()[0].ranges[0][0]
         .path
         .with_file_name("visits");
@@ -727,7 +733,6 @@ async fn a_failed_split_cannot_hide_later_captures_behind_a_successful_answer() 
     let (errors, reported) = std::sync::mpsc::channel();
     let running = RowsBuilder::start_with(
         dir.to_owned(),
-        program(),
         readers.clone(),
         RowsPolicy {
             stream_bytes: 1,
@@ -768,16 +773,17 @@ async fn a_failed_build_is_not_a_successful_empty_answer() {
     let readers = Readers::new();
     let mut store = open_store(dir);
     keep(&mut store, 1, ("/one", "html", Some("<h2>One</h2>")));
-    let failed = RowsBuilder::start(
-        dir.to_owned(),
-        missing_program(dir),
-        readers.clone(),
-        |_| {},
-    );
-    wait_until("the parser failed to start", || failed.is_waiting()).await;
+    let blocked = dir
+        .join("parts")
+        .join(segment().dir())
+        .join(format!("parsed-v{PARSER_VERSION}.tmp"));
+    fs::create_dir(&blocked).unwrap();
+    let failed = RowsBuilder::start(dir.to_owned(), readers.clone(), |_| {});
+    wait_until("the build failed", || failed.is_waiting()).await;
     let error = ask(dir, HEADINGS, limits(), &readers).await.err().unwrap();
     assert!(error.contains("could not build parsed rows"), "{error}");
     drop(failed);
+    fs::remove_dir(&blocked).unwrap();
     let running = builder(dir, &readers);
     wait_until("the rows are ready", || running.is_waiting()).await;
     assert_eq!(headings(dir, &readers).await.len(), 1);
@@ -806,7 +812,6 @@ async fn routes_by_reversed_host_then_path_and_query_without_combining_distinct_
     }
     let builder = RowsBuilder::start_with(
         dir.path().to_owned(),
-        program(),
         Readers::new(),
         RowsPolicy {
             split_bytes: 1,
@@ -930,22 +935,22 @@ async fn a_join_keeps_its_stream_ends_through_append_compaction_and_split() {
         ("/c", "html", Some("<h2>C</h2>")),
     ];
     let expected = sealed_and_parsed(&pages).await;
-    let start = |second, stream_bytes, split_bytes, parser| {
+    let start = |second, stream_bytes, split_bytes, parse_limits| {
         RowsBuilder::start_with(
             dir.to_owned(),
-            parser,
             readers.clone(),
             RowsPolicy {
                 now: Box::new(move || UNIX_EPOCH + Duration::from_secs(second)),
                 max_age: Duration::from_secs(60),
                 stream_bytes,
                 split_bytes,
+                parse_limits,
                 ..Default::default()
             },
             |error| panic!("{error}"),
         )
     };
-    let running = start(0, u64::MAX, u64::MAX, program());
+    let running = start(0, u64::MAX, u64::MAX, ParseLimits::default());
     store.tell_when_changed(running.waker());
     keep(&mut store, 0, pages[0]);
     wait_until("first capture", || indexed_through(dir) == 1).await;
@@ -966,7 +971,7 @@ async fn a_join_keeps_its_stream_ends_through_append_compaction_and_split() {
     let second = snapshot(dir).unwrap().remove(0);
     assert_eq!(dom(&second.ranges[0]), first);
     let threshold = fs::metadata(first).unwrap().len() + 1;
-    let running = start(60, threshold, u64::MAX, program());
+    let running = start(60, threshold, u64::MAX, ParseLimits::default());
     wait_until("small files sealed", || running.is_waiting()).await;
     assert!(
         snapshot(dir).unwrap()[0].ranges[0]
@@ -977,7 +982,7 @@ async fn a_join_keeps_its_stream_ends_through_append_compaction_and_split() {
     keep(&mut store, 2, pages[2]);
     wait_until("third capture", || indexed_through(dir) == 3).await;
     drop(running);
-    let compact = start(120, threshold, u64::MAX, missing_program(dir));
+    let compact = start(120, threshold, u64::MAX, zero_limits());
     wait_until("two small streams combined", || compact.is_waiting()).await;
     drop(compact);
     let mixed = snapshot(dir).unwrap().remove(0);
@@ -1000,7 +1005,7 @@ async fn a_join_keeps_its_stream_ends_through_append_compaction_and_split() {
         mixed.parsed_bytes,
         files.iter().map(|f| f.bytes).sum::<u64>()
     );
-    let split = start(120, threshold, mixed.parsed_bytes, missing_program(dir));
+    let split = start(120, threshold, mixed.parsed_bytes, zero_limits());
     wait_until("the mixed segment splits", || split.is_waiting()).await;
     assert!(snapshot(dir).unwrap()[0].ranges.len() > 1);
     assert!(first.exists());
@@ -1023,32 +1028,26 @@ async fn failed_append_publication_withholds_all_tables_and_retries_once() {
     let mut store = open_store(dir);
     let readers = Readers::new();
     keep(&mut store, 0, ("/one", "html", Some("<h2>One</h2>")));
-    build_missing_rows(dir, &program(), &AtomicBool::new(false)).unwrap();
+    build_missing_rows(dir, &AtomicBool::new(false)).unwrap();
     let before = headings(dir, &readers).await;
     let files = snapshot(dir).unwrap().remove(0).ranges;
-    let blocked = dir.join(format!(
-        "parts/-example.com/-/parsed-v{}.tmp",
-        owc_parse::PARSER_VERSION
-    ));
+    let blocked = dir
+        .join("parts")
+        .join(segment().dir())
+        .join(format!("parsed-v{}.tmp", owc_parse::PARSER_VERSION));
     fs::create_dir(&blocked).unwrap();
     keep(
         &mut store,
         1,
         ("/two", "html", Some("<h2>Two</h2><a href='/'>home</a>")),
     );
-    assert!(build_missing_rows(dir, &program(), &AtomicBool::new(false)).is_err());
+    assert!(build_missing_rows(dir, &AtomicBool::new(false)).is_err());
     assert_eq!(indexed_through(dir), 1);
     assert_eq!(headings(dir, &readers).await, before);
     assert_eq!(snapshot(dir).unwrap()[0].ranges, files);
     fs::remove_dir(blocked).unwrap();
-    assert_eq!(
-        build_missing_rows(dir, &program(), &AtomicBool::new(false)).unwrap(),
-        1
-    );
-    assert_eq!(
-        build_missing_rows(dir, &missing_program(dir), &AtomicBool::new(false)).unwrap(),
-        0
-    );
+    assert_eq!(build_missing_rows(dir, &AtomicBool::new(false)).unwrap(), 1);
+    assert_eq!(build_missing_rows(dir, &AtomicBool::new(false)).unwrap(), 0);
     let after = headings(dir, &readers).await;
     assert_eq!(after.len(), 2);
     assert_eq!(after[0], before[0]);
@@ -1104,7 +1103,7 @@ async fn a_redirect_target_answers_the_same_site_question_on_writer_and_holder()
         (&mut holder, &segment, b.path()),
     ] {
         store.finish_index(segment).unwrap();
-        build_missing_rows(dir, &program(), &AtomicBool::new(false)).unwrap();
+        build_missing_rows(dir, &AtomicBool::new(false)).unwrap();
         let sql = "SELECT url, capture_id FROM captures WHERE site = 'second.test'";
         answers.push(rows_of(ask(dir, sql, limits(), &Readers::new()).await.unwrap()).await);
     }
@@ -1135,7 +1134,7 @@ async fn a_site_collected_again_has_the_same_rows_in_either_arrival_order() -> s
                 path.file_name().unwrap().to_owned(),
                 fs::read(path)?,
             ));
-            build_missing_rows(dir.path(), &program(), &AtomicBool::new(false))?;
+            build_missing_rows(dir.path(), &AtomicBool::new(false))?;
             assert!(writer.let_go("example.com", &[files[n].0])? > 0);
             assert!(snapshot(dir.path())?.is_empty());
             assert_eq!(writer.verify()?, 0);
@@ -1155,7 +1154,7 @@ async fn a_site_collected_again_has_the_same_rows_in_either_arrival_order() -> s
             }
             let holder = Store::open(dir.path())?;
             assert_eq!(holder.verify()?, 2);
-            build_missing_rows(dir.path(), &program(), &AtomicBool::new(false))?;
+            build_missing_rows(dir.path(), &AtomicBool::new(false))?;
             results.push(answers(dir.path(), &Readers::new()).await);
         }
         assert_eq!(results[0], results[1]);

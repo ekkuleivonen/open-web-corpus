@@ -56,7 +56,7 @@ This keeps the same dependency features as `make test`. Selecting just `-p owc-q
 | Documentation | Check examples and links. No Rust build for prose alone. |
 | Rust | `make test` and `make lint`. |
 | Parsing or flags | `make fingerprint-test` and the [saved responses](testdata/README.md). For intentional changes, raise the relevant version, run `make fingerprints` or `make flags` and review the differences. Every flagging rule must flag a saved response. |
-| Query columns or expected answers | Check the saved answers without rewriting them: `cargo build -p owc-parse && cargo test --workspace --test answers`. Only run `make query-answers` for intentional changes, then review the differences. |
+| Query columns or expected answers | Check the saved answers without rewriting them: `cargo test --workspace --test answers`. Only run `make query-answers` for intentional changes, then review the differences. |
 | [Test server](testserver/README.md) | `python3 -m unittest discover -s testserver/tests -t .` before and after changes. |
 | Ranking | `make simulate` before and after. Compare how many copies move when a peer joins, leaves or grows. `make simulate PEERS="10 1000" SITES=2000` sets the sizes. A change to any ranking moves captures on every peer, so raise the version. |
 | Time, recovery or scale | Supply times and events where possible. Wait for an observable result under a deadline, not a fixed sleep. `make slow-test` for slow cases. |

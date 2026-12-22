@@ -27,7 +27,6 @@ impl Node {
         let store = peer.attach()?;
         let rows = RowsBuilder::start_with(
             peer.dir.path().into(),
-            parse_program::parse_program(Default::default()),
             store.readers().clone(),
             service.rows_policy(),
             |e| panic!("{e}"),
