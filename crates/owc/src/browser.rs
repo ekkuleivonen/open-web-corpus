@@ -4,6 +4,7 @@ use std::time::{Duration, SystemTime};
 use owc_browser::{Browsers, DidNotStart, SandboxUnavailable, pin};
 use owc_control::BrowserCheck;
 use owc_logs::{Line, Logs};
+use tokio::sync::Notify;
 
 use crate::replication::Replication;
 
@@ -11,7 +12,15 @@ const FIRST_WAIT: Duration = Duration::from_secs(5);
 const SANDBOX_LONGEST_WAIT: Duration = Duration::from_secs(15);
 const LONGEST_WAIT: Duration = Duration::from_secs(10 * 60);
 
-pub(crate) async fn keep_checking(browsers: Browsers, replication: Arc<Replication>, logs: Logs) {
+pub(crate) async fn keep_checking(
+    browsers: Browsers,
+    replication: Arc<Replication>,
+    logs: Logs,
+    recheck: Arc<Notify>,
+) {
+    let mut initial = replication.browser_check();
+    initial.allow_no_sandbox = browsers.allows_no_sandbox();
+    replication.set_browser_check(initial);
     let mut wait = FIRST_WAIT;
     let mut reinstalled = false;
     let mut held = None;
@@ -61,6 +70,8 @@ pub(crate) async fn keep_checking(browsers: Browsers, replication: Arc<Replicati
                 );
                 check.page = Some(proof.page);
                 check.browser = Some(proof.browser);
+                check.sandbox_blocked = false;
+                check.allow_no_sandbox = browsers.allows_no_sandbox();
                 replication.set_browser_check(check);
                 match browsers.remove_unused().await {
                     Ok(removed) => {
@@ -72,7 +83,8 @@ pub(crate) async fn keep_checking(browsers: Browsers, replication: Arc<Replicati
                         Line::new("browser_cleanup_failed").text("error", format!("{error:#}")),
                     ),
                 }
-                std::future::pending::<()>().await;
+                wait = FIRST_WAIT;
+                recheck.notified().await;
             }
             Err(error) => {
                 let is_sandbox = error.is::<SandboxUnavailable>();
@@ -95,9 +107,17 @@ pub(crate) async fn keep_checking(browsers: Browsers, replication: Arc<Replicati
                         .number("retry_in_seconds", delay.as_secs()),
                 );
                 check.problem = Some(problem);
+                check.sandbox_blocked = is_sandbox;
+                check.allow_no_sandbox = browsers.allows_no_sandbox();
                 replication.set_browser_check(check);
-                tokio::time::sleep(delay).await;
-                wait = (delay * 2).min(cap);
+                tokio::select! {
+                    _ = recheck.notified() => {
+                        wait = FIRST_WAIT;
+                    }
+                    _ = tokio::time::sleep(delay) => {
+                        wait = (delay * 2).min(cap);
+                    }
+                }
             }
         }
     }

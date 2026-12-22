@@ -17,14 +17,14 @@ pub use frame::{
     write_frame,
 };
 pub use protocol::{
-    BrowserCheck, COMMAND_CRAWL, COMMAND_DOCTOR, COMMAND_INVITE, COMMAND_LOGS, COMMAND_QUERY,
-    COMMAND_SQL, COMMAND_STATUS, COMMAND_STOP, CaptureCoverage, CaptureEvent, Contribution,
-    ControlError, CrawlArgs, CrawlReport, CrawlState, CrawlStatus, DoctorReport, ErrorCode,
-    FleetCrawl, HolderJob, HolderReadiness, LogEntry, MAX_LOG_ENTRIES, PROTOCOL_VERSION, Problem,
-    QueryAnswer, QueryHit, QueryMode, QueryReply, QueryStatus, RESPONSE_ANSWER,
-    RESPONSE_ANSWER_DONE, RESPONSE_CAPTURE, RESPONSE_CRAWL_DONE, RESPONSE_ERROR, RESPONSE_QUERY,
-    RESPONSE_STATUS, RESPONSE_STOPPED, RecentLogs, Request, Response, SealedFile, StatusInfo,
-    Value,
+    BrowserCheck, COMMAND_BROWSER_SANDBOX, COMMAND_CRAWL, COMMAND_DOCTOR, COMMAND_INVITE,
+    COMMAND_LOGS, COMMAND_QUERY, COMMAND_SQL, COMMAND_STATUS, COMMAND_STOP, CaptureCoverage,
+    CaptureEvent, Contribution, ControlError, CrawlArgs, CrawlReport, CrawlState, CrawlStatus,
+    DoctorReport, ErrorCode, FleetCrawl, HolderJob, HolderReadiness, LogEntry, MAX_LOG_ENTRIES,
+    PROTOCOL_VERSION, Problem, QueryAnswer, QueryHit, QueryMode, QueryReply, QueryStatus,
+    RESPONSE_ANSWER, RESPONSE_ANSWER_DONE, RESPONSE_BROWSER_SANDBOX, RESPONSE_CAPTURE,
+    RESPONSE_CRAWL_DONE, RESPONSE_ERROR, RESPONSE_QUERY, RESPONSE_STATUS, RESPONSE_STOPPED,
+    RecentLogs, Request, Response, SealedFile, StatusInfo, Value,
 };
 
 #[cfg(unix)]

@@ -7,10 +7,11 @@ use tokio::net::UnixStream;
 
 use crate::frame::{FrameError, read_frame, write_frame};
 use crate::protocol::{
-    CaptureEvent, ControlError, CrawlArgs, CrawlReport, DoctorReport, PROTOCOL_VERSION,
-    QueryAnswer, QueryReply, RESPONSE_ANSWER, RESPONSE_ANSWER_DONE, RESPONSE_CAPTURE,
-    RESPONSE_CRAWL_DONE, RESPONSE_DOCTOR, RESPONSE_ERROR, RESPONSE_INVITATION, RESPONSE_LOGS,
-    RESPONSE_QUERY, RESPONSE_STATUS, RESPONSE_STOPPED, RecentLogs, Request, Response, StatusInfo,
+    BrowserCheck, CaptureEvent, ControlError, CrawlArgs, CrawlReport, DoctorReport,
+    PROTOCOL_VERSION, QueryAnswer, QueryReply, RESPONSE_ANSWER, RESPONSE_ANSWER_DONE,
+    RESPONSE_BROWSER_SANDBOX, RESPONSE_CAPTURE, RESPONSE_CRAWL_DONE, RESPONSE_DOCTOR,
+    RESPONSE_ERROR, RESPONSE_INVITATION, RESPONSE_LOGS, RESPONSE_QUERY, RESPONSE_STATUS,
+    RESPONSE_STOPPED, RecentLogs, Request, Response, StatusInfo,
 };
 use crate::transport::{connect, socket_path};
 
@@ -306,6 +307,27 @@ impl Client {
             RESPONSE_ERROR => Err(remote_error(response)),
             other => Err(ClientError::Protocol(format!(
                 "unexpected response kind {other} for query"
+            ))),
+        }
+    }
+
+    pub async fn set_browser_sandbox(
+        mut self,
+        allow_no_sandbox: bool,
+    ) -> Result<BrowserCheck, ClientError> {
+        write_frame(
+            &mut self.stream,
+            &Request::browser_sandbox(allow_no_sandbox),
+        )
+        .await?;
+        let response = Self::read_response(&mut self.stream).await?;
+        match response.kind {
+            RESPONSE_BROWSER_SANDBOX => response
+                .browser
+                .ok_or_else(|| ClientError::Protocol("missing browser check".into())),
+            RESPONSE_ERROR => Err(remote_error(response)),
+            other => Err(ClientError::Protocol(format!(
+                "unexpected response kind {other} for browser sandbox"
             ))),
         }
     }

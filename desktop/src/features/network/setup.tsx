@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { ContributionReview, confirmedLimits } from "@/features/network/contribution";
 import { InviteSomeone, Invitations } from "@/features/network/invitations";
+import { BrowserSandboxBanner } from "@/features/peer/browser-sandbox";
 import { useChangeConnection } from "@/features/network/queries";
 import { control, type Limits, type NetworkStatus, type Replaces, type SetupInput, type SetupReview } from "@/lib/control";
 import { amount, count } from "@/lib/text";
@@ -339,6 +340,7 @@ export function Finish({
       <p className="text-muted-foreground">
         This computer is set up. {waiting && "OWC will keep looking. You don’t need to join again."}
       </p>
+      <BrowserSandboxBanner browser={status.peer?.browser} generation={status.generation} variant="card" />
       <InviteSomeone />
       <Invitations status={status} newFleet={action === "network" || action === "create"} />
       <Button

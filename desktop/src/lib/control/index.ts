@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
+  BrowserCheck,
   FirstPeer,
   Member,
   Operation,
@@ -150,6 +151,10 @@ export const control = {
   },
   logs: (generation: number) => invoke<LogEntry[]>("logs", { generation }),
   status,
+  setBrowserSandbox: (allowNoSandbox: boolean, expected: number) => {
+    if (generation !== expected) throw new Error("The connection changed.");
+    return workspace<BrowserCheck>("set_browser_sandbox", { allowNoSandbox });
+  },
   reports: (scope: Scope) => {
     if (scope.generation !== generation) throw new Error("The connection changed.");
     return workspace<NetworkView>("peer_reports", { networkId: scope.networkId });

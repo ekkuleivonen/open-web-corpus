@@ -585,3 +585,44 @@ async fn only_unreachable_members_allow_recovery_and_a_lost_edit_never_changes_t
             .is_err()
     );
 }
+
+#[tokio::test]
+async fn browser_sandbox_setting_and_status_use_the_verified_control_connection() {
+    let fixture = Fixture::confirmed().await;
+    let session = fixture.state.active().unwrap();
+    let blocked = owc_control::BrowserCheck {
+        version: "145.0.0.0".into(),
+        page: None,
+        browser: None,
+        problem: Some("sandbox blocked".into()),
+        checked_at: Some(1_700_000_000),
+        sandbox_blocked: true,
+        allow_no_sandbox: false,
+    };
+    let mut with_browser = status("peer");
+    with_browser.status.as_mut().unwrap().browser = Some(blocked.clone());
+    let (seen, _) = tokio::join!(session.status(), fixture.reply(with_browser));
+    assert_eq!(seen.unwrap().peer.unwrap().browser, Some(blocked.clone()));
+
+    let updated = owc_control::BrowserCheck {
+        allow_no_sandbox: true,
+        ..blocked
+    };
+    let (result, ()) = tokio::join!(crate::update_browser_sandbox(&session, true), async {
+        let mut stream = fixture.reply(status("peer")).await;
+        assert_eq!(
+            read_frame::<_, Request>(&mut stream).await.unwrap(),
+            Some(Request::browser_sandbox(true))
+        );
+        write_frame(&mut stream, &Response::browser_sandbox(updated.clone()))
+            .await
+            .unwrap();
+    });
+    assert_eq!(result.unwrap(), updated);
+
+    let (rejected, ()) = tokio::join!(
+        crate::update_browser_sandbox(&session, false),
+        fixture.expect_no_command(status("other"))
+    );
+    assert_eq!(rejected.unwrap_err(), MISMATCH);
+}

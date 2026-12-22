@@ -1,13 +1,15 @@
 import { useIsMutating, useMutation, useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import { Copy } from "lucide-react";
-import { useContext, useState } from "react";
+import { type ReactNode, useContext, useState } from "react";
 import { EmptyState, InspectorSection, PropertyList, Screen } from "@/components/layout/screen";
 import { StateLabel } from "@/components/state-dot";
 import { Button } from "@/components/ui/button";
 import { Timestamp } from "@/components/timestamp";
 import { Invitations } from "@/features/network/invitations";
+import { useBrowserSandbox } from "@/features/peer/browser-sandbox";
 import {
   control,
+  type BrowserCheck,
   type Member,
   type NetworkStatus,
   type Operation,
@@ -97,6 +99,7 @@ function Fleet({
           network={status.network}
           connected={peerId === peer.peerId}
           local={peerId === here}
+          browser={peerId === peer.peerId ? peer.browser : null}
         />
       </div>
     </Screen>
@@ -110,9 +113,10 @@ type Props = {
   network: string;
   connected: boolean;
   local: boolean;
+  browser: BrowserCheck | null | undefined;
 };
 
-function Selected({ member, query, now, network, connected, local }: Props) {
+function Selected({ member, query, now, network, connected, local, browser }: Props) {
   const client = useQueryClient();
   const [afterSSH, record] = useState<AfterSSH | null>(null);
   const mutationKey = fleetKey(member);
@@ -204,6 +208,7 @@ function Selected({ member, query, now, network, connected, local }: Props) {
           )
         )}
       </InspectorSection>
+      {connected && browser && <BrowserStatusSection browser={browser} generation={member.generation} />}
       {info && <Details network={network} info={info} save={ready ? edit.mutate : undefined} />}
     </aside>
   );
@@ -238,5 +243,56 @@ function LocalControls() {
         </>
       )}
     </div>
+  );
+}
+
+export function BrowserStatusSection({
+  browser,
+  generation,
+}: {
+  browser: BrowserCheck;
+  generation: number;
+}) {
+  const { pending, error, setAllowed } = useBrowserSandbox(generation);
+
+  const statusLabel = browser.page ? (
+    <StateLabel tone="success">{browser.allowNoSandbox ? "Complete (without sandbox)" : "Complete"}</StateLabel>
+  ) : browser.sandboxBlocked && browser.allowNoSandbox ? (
+    <StateLabel tone="info">Checking without sandbox…</StateLabel>
+  ) : browser.sandboxBlocked ? (
+    <StateLabel tone="warning">Sandbox blocked</StateLabel>
+  ) : browser.problem ? (
+    <StateLabel tone="warning">{browser.problem}</StateLabel>
+  ) : (
+    <StateLabel tone="info">Checking…</StateLabel>
+  );
+
+  const rows: [string, ReactNode][] = [["Status", <span className="font-sans">{statusLabel}</span>]];
+  const label = browser.browser ?? browser.version;
+  if (label) rows.push(["Browser", label]);
+  if (!browser.page && browser.sandboxBlocked && browser.problem) {
+    rows.push(["Problem", <span className="font-sans">{browser.problem}</span>]);
+  }
+
+  return (
+    <InspectorSection title="Browser">
+      <PropertyList rows={rows} />
+      {browser.allowNoSandbox ? (
+        <Button size="sm" variant="outline" disabled={pending} onClick={() => void setAllowed(false)}>
+          {pending ? "Updating…" : "Require sandbox"}
+        </Button>
+      ) : (
+        browser.sandboxBlocked && (
+          <Button size="sm" variant="outline" disabled={pending} onClick={() => void setAllowed(true)}>
+            {pending ? "Enabling…" : "Allow running without sandbox"}
+          </Button>
+        )
+      )}
+      {error && (
+        <p role="alert" className="text-xs text-destructive-foreground select-text">
+          {error}
+        </p>
+      )}
+    </InspectorSection>
   );
 }

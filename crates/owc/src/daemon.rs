@@ -1,15 +1,17 @@
 use crate::replication::management::ActiveCrawls;
 use std::future::Future;
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
 use owc_control::{
-    COMMAND_CRAWL, COMMAND_DOCTOR, COMMAND_INVITE, COMMAND_LOGS, COMMAND_QUERY, COMMAND_SQL,
-    COMMAND_STATUS, COMMAND_STOP, ControlError, ControlListener, CrawlReport, ErrorCode, LogEntry,
-    MAX_FRAME_BYTES, MAX_LOG_ENTRIES, MAX_REQUEST_FRAME_BYTES, PROTOCOL_VERSION, QueryAnswer,
-    RecentLogs, Request, Response, Value, read_frame_with_limit, write_frame,
+    COMMAND_BROWSER_SANDBOX, COMMAND_CRAWL, COMMAND_DOCTOR, COMMAND_INVITE, COMMAND_LOGS,
+    COMMAND_QUERY, COMMAND_SQL, COMMAND_STATUS, COMMAND_STOP, ControlError, ControlListener,
+    CrawlReport, ErrorCode, LogEntry, MAX_FRAME_BYTES, MAX_LOG_ENTRIES, MAX_REQUEST_FRAME_BYTES,
+    PROTOCOL_VERSION, QueryAnswer, RecentLogs, Request, Response, Value, read_frame_with_limit,
+    write_frame,
 };
 use owc_crawl::{CrawlOutcome, CrawlRequest, CrawlStore, Ending, crawl_shared};
 use owc_fetcher::{AddressCheck, Fetcher, Lookup};
@@ -49,6 +51,8 @@ impl Default for DaemonOptions {
     }
 }
 
+type ShutdownBrowser = Arc<dyn Fn() -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
+
 #[derive(Clone)]
 struct ConnectionContext {
     discovery: Arc<Discovery>,
@@ -62,6 +66,9 @@ struct ConnectionContext {
     peer_id: Arc<str>,
     doctor: Arc<tokio::sync::Mutex<()>>,
     folder: Arc<PathBuf>,
+    browsers: owc_browser::Browsers,
+    browser_recheck: Arc<tokio::sync::Notify>,
+    shutdown_browser: ShutdownBrowser,
 }
 
 struct CrawlSubmission {
@@ -174,11 +181,20 @@ where
     discovery
         .replication
         .enable_crawling(fetcher.clone(), logs.clone());
+    let browser_recheck = Arc::new(tokio::sync::Notify::new());
     let browser_check = tokio::spawn(crate::browser::keep_checking(
-        browsers,
+        browsers.clone(),
         Arc::clone(&discovery.replication),
         logs.clone(),
+        Arc::clone(&browser_recheck),
     ));
+    let shutdown_fetcher = Arc::clone(&fetcher);
+    let shutdown_browser: ShutdownBrowser = Arc::new(move || {
+        let fetcher = Arc::clone(&shutdown_fetcher);
+        Box::pin(async move {
+            fetcher.shutdown_browser().await;
+        })
+    });
     let data = Arc::new(data);
     let active_crawls = discovery.replication.active_crawls.clone();
 
@@ -204,6 +220,9 @@ where
         peer_id: peer_id.as_str().into(),
         doctor: Arc::default(),
         folder: Arc::clone(&data),
+        browsers,
+        browser_recheck,
+        shutdown_browser,
     };
 
     let exchange = discovery.exchange(&data);
@@ -515,6 +534,9 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
         peer_id,
         doctor,
         folder,
+        browsers,
+        browser_recheck,
+        shutdown_browser,
     } = ctx;
     let mut checked = false;
     let request = loop {
@@ -578,6 +600,37 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
         }
     }
     match request.command {
+        COMMAND_BROWSER_SANDBOX => {
+            let response = match request.allow_no_sandbox {
+                Some(allow) => {
+                    let updated = {
+                        let browsers = browsers.clone();
+                        tokio::task::spawn_blocking(move || browsers.set_allow_no_sandbox(allow))
+                            .await
+                    };
+                    match updated {
+                        Ok(Ok(())) => {
+                            if !allow {
+                                let _ = timeout(Duration::from_secs(7), (shutdown_browser)()).await;
+                            }
+                            let mut check = discovery.replication.browser_check();
+                            check.allow_no_sandbox = allow;
+                            discovery.replication.set_browser_check(check.clone());
+                            browser_recheck.notify_one();
+                            Response::browser_sandbox(check)
+                        }
+                        Ok(Err(error)) => {
+                            Response::error(ErrorCode::StorageFailed, format!("{error:#}"))
+                        }
+                        Err(error) => Response::error(ErrorCode::Internal, error.to_string()),
+                    }
+                }
+                None => {
+                    Response::error(ErrorCode::InvalidRequest, "missing browser sandbox setting")
+                }
+            };
+            let _ = write_bounded(&mut stream, &response, write_timeout).await;
+        }
         owc_control::protocol::COMMAND_REPORTS => {
             let response = Response::reports(discovery.replication.network_view());
             let _ = write_bounded(&mut stream, &response, write_timeout).await;

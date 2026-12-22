@@ -9,13 +9,14 @@ import { NewCrawlDialog } from "@/features/crawls/new-crawl-dialog";
 import { LogsScreen } from "@/features/logs/logs-screen";
 import { NetworkScreen } from "@/features/network/network-screen";
 import { PeerScreen } from "@/features/peer/peer-screen";
+import { BrowserSandboxBanner } from "@/features/peer/browser-sandbox";
 import { useStatus } from "@/features/peer/queries";
 import { QueryScreen } from "@/features/query/query-screen";
 import { Finish, type Completion } from "@/features/network/setup";
 import { StartPage } from "@/features/network/start-page";
 import { connectionState } from "@/features/network/connection-state";
 import { useChoices, useChangeConnection } from "@/features/network/queries";
-import { control, type Scope } from "@/lib/control";
+import { control, type BrowserCheck, type Scope } from "@/lib/control";
 import { BrowserBar } from "./browser-bar";
 import { MenuBar } from "./menu-bar";
 import { MenuCommands } from "./menu-commands";
@@ -72,7 +73,11 @@ export function Shell() {
         completion?.generation === status.data.generation ? (
           <Finish status={status.data} action={completion.action} done={() => finish(null)} />
         ) : (
-          <Workspace scope={{ generation: status.data.generation, networkId: status.data.peer.networkId }} key={`${status.data.generation}/${status.data.peer.networkId}`} />
+          <Workspace
+            scope={{ generation: status.data.generation, networkId: status.data.peer.networkId }}
+            browser={status.data.peer.browser}
+            key={`${status.data.generation}/${status.data.peer.networkId}`}
+          />
         )
       ) : (
         <StartPage finish={finish} choices={choices} status={status} state={state} />
@@ -81,12 +86,13 @@ export function Shell() {
   );
 }
 
-function Workspace({ scope }: { scope: Scope }) {
+function Workspace({ scope, browser }: { scope: Scope; browser: BrowserCheck | null | undefined }) {
   return (
     <TabsProvider scope={scope}>
       <div className="flex h-screen flex-col overflow-hidden bg-background text-foreground">
         <BrowserBar />
         <main className="flex min-h-0 flex-1 flex-col">
+          <BrowserSandboxBanner browser={browser} generation={scope.generation} />
           <CrawlView>
             <TabPanels />
           </CrawlView>

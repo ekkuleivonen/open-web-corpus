@@ -22,7 +22,7 @@ fn short_dir() -> tempfile::TempDir {
 
 #[tokio::test]
 async fn wire_fixtures_decode_as_specified() {
-    let status_request_cbor: &[u8] = &[0xa2, 0x00, 0x18, 0x1a, 0x01, 0x01];
+    let status_request_cbor: &[u8] = &[0xa2, 0x00, 0x18, 0x1b, 0x01, 0x01];
     let mut framed = (status_request_cbor.len() as u32).to_be_bytes().to_vec();
     framed.extend_from_slice(status_request_cbor);
     let mut reader = Cursor::new(framed);
@@ -446,4 +446,46 @@ async fn query_request_and_reply_round_trip_over_the_wire() {
         .unwrap();
     handle.await.unwrap();
     assert_eq!(received, reply);
+}
+
+#[tokio::test]
+async fn browser_sandbox_request_and_reply_round_trip_over_the_wire() {
+    use owc_control::BrowserCheck;
+    let check = BrowserCheck {
+        version: "145.0.7632.117".into(),
+        page: None,
+        browser: None,
+        problem: Some("the browser sandbox is unavailable".into()),
+        checked_at: Some(1_800_000_000),
+        sandbox_blocked: true,
+        allow_no_sandbox: true,
+    };
+    let encoded_json = serde_json::to_string(&check).unwrap();
+    assert!(encoded_json.contains("\"sandboxBlocked\":true"));
+    assert!(encoded_json.contains("\"allowNoSandbox\":true"));
+    let decoded_json: BrowserCheck = serde_json::from_str(&encoded_json).unwrap();
+    assert_eq!(decoded_json, check);
+    let legacy_json: BrowserCheck = serde_json::from_str(r#"{"version":"145.0"}"#).unwrap();
+    assert!(!legacy_json.sandbox_blocked);
+    assert!(!legacy_json.allow_no_sandbox);
+
+    for allow in [true, false] {
+        let mut expected = check.clone();
+        expected.allow_no_sandbox = allow;
+        let (client, mut server) = UnixStream::pair().unwrap();
+        let reply = expected.clone();
+        let handle = tokio::spawn(async move {
+            let req: Request = read_frame(&mut server).await.unwrap().unwrap();
+            assert_eq!(req, Request::browser_sandbox(allow));
+            write_frame(&mut server, &Response::browser_sandbox(reply))
+                .await
+                .unwrap();
+        });
+        let received = Client::from_stream(client)
+            .set_browser_sandbox(allow)
+            .await
+            .unwrap();
+        handle.await.unwrap();
+        assert_eq!(received, expected);
+    }
 }
