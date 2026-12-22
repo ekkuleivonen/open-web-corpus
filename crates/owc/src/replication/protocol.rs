@@ -189,10 +189,10 @@ impl Requests {
             places.retain(|_, q| q.strong_count() > 0);
             let entry = places.entry((id, kind)).or_default();
             entry.upgrade().unwrap_or_else(|| {
-                let count = if kind == Place::Opening {
-                    1
-                } else {
-                    routes::FANOUT
+                let count = match kind {
+                    Place::Opening => 1,
+                    Place::Borrow => routes::CONTACTS,
+                    Place::Crawl | Place::Link | Place::Offer => routes::FANOUT,
                 };
                 let queue = Arc::new(Semaphore::new(count));
                 *entry = Arc::downgrade(&queue);

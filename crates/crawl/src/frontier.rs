@@ -417,6 +417,7 @@ mod tests {
             archive: Archive::NotKept,
             count: 0,
             truncated: false,
+            render: None,
         }
     }
 

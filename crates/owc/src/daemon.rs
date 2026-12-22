@@ -163,12 +163,19 @@ where
         .writer
         .set(Arc::downgrade(&crawl_store))
         .unwrap();
+    let browsers =
+        browsers.unwrap_or_else(|| owc_browser::Browsers::new(data.parent().unwrap_or(&data)));
+    let fetcher = if fetcher.has_browser() {
+        fetcher
+    } else {
+        fetcher.with_browsers(browsers.clone())
+    };
     let fetcher = Arc::new(fetcher);
     discovery
         .replication
         .enable_crawling(fetcher.clone(), logs.clone());
     let browser_check = tokio::spawn(crate::browser::keep_checking(
-        browsers.unwrap_or_else(|| owc_browser::Browsers::new(data.parent().unwrap_or(&data))),
+        browsers,
         Arc::clone(&discovery.replication),
         logs.clone(),
     ));
@@ -287,6 +294,7 @@ where
 
     discovery.shutdown().await;
     while crawl_tasks.join_next().await.is_some() {}
+    let _ = timeout(Duration::from_secs(5), fetcher.shutdown_browser()).await;
 
     if fatal_error.is_none()
         && let Ok(error) = fatal_rx.try_recv()

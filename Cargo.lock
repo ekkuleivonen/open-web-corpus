@@ -4823,9 +4823,11 @@ name = "owc-fetcher"
 version = "0.1.19"
 dependencies = [
  "bytes",
+ "html5ever",
  "httpdate",
  "owc-address",
  "owc-body",
+ "owc-browser",
  "owc-parse",
  "reqwest",
  "rustls",

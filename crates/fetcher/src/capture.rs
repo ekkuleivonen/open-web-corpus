@@ -2,6 +2,7 @@ use std::time::{Duration, SystemTime};
 
 use bytes::Bytes;
 use reqwest::header::HeaderMap;
+use serde::{Deserialize, Serialize};
 use url::Url;
 
 use owc_parse::Format;
@@ -13,6 +14,10 @@ pub enum Flag {
     DocumentTooLarge,
     NotText,
     HttpError,
+    Blocked,
+    LoginWall,
+    Paywall,
+    EmptyShell,
 }
 
 impl Flag {
@@ -23,14 +28,34 @@ impl Flag {
             Flag::DocumentTooLarge => "document_too_large",
             Flag::NotText => "not_text",
             Flag::HttpError => "http_error",
+            Flag::Blocked => "blocked",
+            Flag::LoginWall => "login_wall",
+            Flag::Paywall => "paywall",
+            Flag::EmptyShell => "empty_shell",
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RenderHint {
+    MustRender,
+    SkipIfUsual { typical_bytes: u64, canary: bool },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RenderObservation {
+    pub rendered: bool,
+    pub http_sufficient: bool,
+    pub http_bytes: u64,
+    pub exact_only: bool,
 }
 
 #[derive(Clone, Debug)]
 pub struct Capture {
     pub url: Url,
     pub observed_at: SystemTime,
+    pub fetch_method: String,
+    pub fetch_browser: Option<String>,
     pub request_headers: HeaderMap,
     pub http_status: Option<u16>,
     pub response_headers: HeaderMap,
@@ -50,6 +75,8 @@ impl Capture {
         Capture {
             url: url.clone(),
             observed_at,
+            fetch_method: "http".to_owned(),
+            fetch_browser: None,
             request_headers,
             http_status: None,
             response_headers: HeaderMap::new(),

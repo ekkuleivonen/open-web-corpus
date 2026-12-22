@@ -608,6 +608,7 @@ impl Replication {
             },
             attempt: 1,
             crawl: String::new(),
+            render_hint: None,
         };
         self.visit(job, keep).await.map(|v| v.0)
     }
@@ -645,18 +646,67 @@ impl Replication {
         let pace = self.keep.pace(&name, self.policy.site_requests_per_second);
         let mut slot = None;
         let mut last = anyhow::anyhow!("no fetcher available");
-        for id in self.keep.fetch_ranking(job.address.as_str().as_bytes()) {
+        let ranking = self.keep.fetch_ranking(job.address.as_str().as_bytes());
+        let mut candidates = Vec::with_capacity(ranking.len() + 1);
+        for (idx, id) in ranking.iter().copied().enumerate() {
+            candidates.push((id, idx + 1 < ranking.len()));
+        }
+        let mut deferred_local = false;
+        let mut i = 0;
+        while i < candidates.len() {
+            let (id, has_more) = candidates[i];
+            i += 1;
             ensure!(
                 self.keep.dispatchers(&name).contains(&self.endpoint.id()),
                 "dispatcher changed for {name}"
             );
             let reply = if id == self.endpoint.id() {
+                if !self.renders_pages() {
+                    continue;
+                }
+                let limit = super::crawl::fetch_concurrency(&self.capacity()?);
+                if limit == 0 {
+                    continue;
+                }
+                let permit = if has_more {
+                    match self.fetching.try_acquire(limit) {
+                        Some(permit) => permit,
+                        None => {
+                            if !deferred_local {
+                                deferred_local = true;
+                                candidates.push((id, false));
+                            }
+                            continue;
+                        }
+                    }
+                } else {
+                    let Some(permit) = self.fetching.acquire(limit).await else {
+                        continue;
+                    };
+                    ensure!(
+                        self.keep.dispatchers(&name).contains(&self.endpoint.id()),
+                        "dispatcher changed for {name}"
+                    );
+                    permit
+                };
                 if slot.is_none() {
                     slot = Some(pace.start().await);
                 }
-                self.fetch(job.clone(), CaptureClock::Dispatcher(clock.clone()), keep)
+                if job.render_hint.is_none() {
+                    job.render_hint = Some(
+                        self.keep
+                            .method_cache(&name)
+                            .lock()
+                            .unwrap()
+                            .hint(&job.address),
+                    );
+                }
+                let result = self
+                    .fetch(job.clone(), CaptureClock::Dispatcher(clock.clone()), keep)
                     .await
-                    .map(Some)
+                    .map(Some);
+                drop(permit);
+                result
             } else {
                 let opened = timeout(HANDSHAKE.min(helper.fetch_timeout()), async {
                     let place = self.requests.place(id, Place::Borrow).await;
@@ -669,6 +719,15 @@ impl Replication {
                 };
                 if slot.is_none() {
                     slot = Some(pace.start().await);
+                }
+                if job.render_hint.is_none() {
+                    job.render_hint = Some(
+                        self.keep
+                            .method_cache(&name)
+                            .lock()
+                            .unwrap()
+                            .hint(&job.address),
+                    );
                 }
                 let until = Instant::now() + helper.fetch_timeout();
                 slot.as_mut().unwrap().lent(until);
@@ -721,6 +780,13 @@ impl Replication {
             };
             match reply {
                 Ok(Some(visit)) => {
+                    if let Some(obs) = visit.0.capture.render {
+                        self.keep
+                            .method_cache(&name)
+                            .lock()
+                            .unwrap()
+                            .record(&job.address, obs);
+                    }
                     slot.unwrap().finish(visit.1);
                     return Ok(visit);
                 }
@@ -774,13 +840,16 @@ impl Replication {
         let helper = self.helper.get().context("fetcher not running")?;
         #[cfg(test)]
         self.keep.loans.fetch_add(1, Ordering::Relaxed);
-        let permit = self.fetching.try_lock();
-        if permit.is_err()
-            || !self.renders_pages()
-            || !helper.ready(&name)
-            || !keep.dispatchers(&name).contains(&conn.remote_id())
-            || !super::crawl::willing(&self.capacity()?)
+        let permit = if self.renders_pages()
+            && helper.ready(&name)
+            && keep.dispatchers(&name).contains(&conn.remote_id())
         {
+            let limit = super::crawl::fetch_concurrency(&self.capacity()?);
+            self.fetching.try_acquire(limit)
+        } else {
+            None
+        };
+        if permit.is_none() {
             tx.write_all(&[0; 4]).await?;
         } else {
             let fetch = async {

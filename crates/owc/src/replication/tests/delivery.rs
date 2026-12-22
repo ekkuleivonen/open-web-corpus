@@ -441,6 +441,7 @@ async fn frontier_shares_a_site_between_crawls_and_ignores_unranked_neighbours()
             crawl: String::new(),
             follows: None,
             attempt: 1,
+            render_hint: None,
         }),
         1,
         true,
@@ -1198,6 +1199,7 @@ async fn a_clock_step_backwards_keeps_both_captures_inside_the_crawl() -> Result
         crawl: String::new(),
         follows: None,
         attempt: 1,
+        render_hint: None,
     };
     let mut state = a
         .service

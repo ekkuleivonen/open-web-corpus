@@ -77,7 +77,7 @@ pub(crate) struct Replication {
     helper: OnceLock<Box<dyn crawl::Helper>>,
     #[cfg(test)]
     capacity: OnceLock<Capacity>,
-    fetching: tokio::sync::Mutex<()>,
+    fetching: crawl::FetchSlots,
     dials: Arc<Semaphore>,
     pub writer: OnceLock<Weak<CrawlStore>>,
     pub(crate) own_contribution: Mutex<owc_control::Contribution>,
@@ -184,7 +184,7 @@ impl Replication {
             helper: OnceLock::new(),
             #[cfg(test)]
             capacity: OnceLock::new(),
-            fetching: tokio::sync::Mutex::new(()),
+            fetching: crawl::FetchSlots::default(),
             dials: Arc::new(Semaphore::new(routes::FANOUT)),
             writer: OnceLock::new(),
             own_contribution: Mutex::default(),

@@ -192,7 +192,7 @@ pub const BODY_TEXT: &str = r#"(() => {
     if (!node) return;
     if (node.nodeType === 3) {
       const text = (node.nodeValue || '').replace(/\s+/g, ' ');
-      if (text.trim()) chunks.push(text);
+      if (text) chunks.push(text);
       return;
     }
     if (node.nodeType === 1) {
@@ -321,7 +321,7 @@ pub const CLUTTER_STRIPPED_TEXT: &str = r#"(() => {
     if (!node) return;
     if (node.nodeType === 3) {
       const text = (node.nodeValue || '').replace(/\s+/g, ' ');
-      if (text.trim()) chunks.push(text);
+      if (text) chunks.push(text);
       return;
     }
     if (node.nodeType === 1) {

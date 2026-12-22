@@ -6,7 +6,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use crate::work::{Archive, CaptureReport, Job, ResultPage};
 use anyhow::{Context, Result, ensure};
 use minicbor::bytes::ByteArray;
-use owc_fetcher::{AddressCheck, Capture, Fetcher, Format, Lookup, site};
+use owc_fetcher::{AddressCheck, Capture, Fetcher, Format, Lookup, RenderHint, site};
 use owc_logs::{Line, Logs};
 use owc_store::{
     CaptureRecord, Readable, Readers, SignedCapture, Store, first_header, header, readable,
@@ -69,6 +69,8 @@ fn record_of(capture: &Capture, item: &Job) -> CaptureRecord {
         &item.crawl,
     );
     record.requested_url = item.linked.to_string();
+    record.fetch_method = capture.fetch_method.clone();
+    record.fetch_browser = capture.fetch_browser.clone();
     record.http_status = capture.http_status;
     record.flag = capture.flag.map(|flag| flag.as_str().to_owned());
     record.request_headers = capture
@@ -279,7 +281,12 @@ fn fetch_line(crawl: &str, site: &str, capture: &Capture) -> Line {
     let line = Line::new("fetch")
         .text("crawl", crawl)
         .text("site", site)
-        .text("address", &capture.url);
+        .text("address", &capture.url)
+        .text("method", &capture.fetch_method);
+    let line = match capture.fetch_browser.as_deref() {
+        Some(browser) => line.text("browser", browser),
+        None => line,
+    };
     let line = match capture.http_status {
         Some(status) => line.number("status", u64::from(status)),
         None => line,
@@ -310,7 +317,8 @@ impl CrawlStore {
     ) -> Result<(ResultPage, SignedCapture, owc_fetcher::rate::Outcome)> {
         ensure!(normal_form(&job.linked) == job.address);
         let site = site(&job.address).context("no site")?;
-        let (fetched, feedback) = fetcher.lent(&job.address, clock).await;
+        let hint = job.render_hint.unwrap_or(RenderHint::MustRender);
+        let (fetched, feedback, render) = fetcher.lent_with_hint(&job.address, clock, hint).await;
         let mut record = record_of(&fetched, &job);
         let parse_started = Instant::now();
         let (rows, parse_error) = match parse_page(
@@ -345,6 +353,7 @@ impl CrawlStore {
             archive: Archive::NotKept,
             count: 0,
             truncated: false,
+            render,
         };
         let mut page = ResultPage::filtered(capture, None, links.candidates())?;
         record.fetch_country = self.network.as_ref().and_then(|network| network.country());

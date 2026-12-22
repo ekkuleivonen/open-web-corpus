@@ -395,10 +395,13 @@ async fn archivers_receive_captures_and_the_first_free_fetcher_signs() -> Result
                 .unwrap();
             let first = &world.peer(fetch[0]).service;
             let before = first.keep.loans.load(std::sync::atomic::Ordering::Relaxed);
-            let _guard = if refuse {
-                Some(first.fetching.lock().await)
+            let _guards: Vec<_> = if refuse {
+                let limit = crawl::fetch_concurrency(&first.capacity()?);
+                (0..limit)
+                    .map(|_| first.fetching.try_acquire(limit).unwrap())
+                    .collect()
             } else {
-                None
+                Vec::new()
             };
             let request = CrawlRequest {
                 pattern: Pattern::parse(url.as_str())?,

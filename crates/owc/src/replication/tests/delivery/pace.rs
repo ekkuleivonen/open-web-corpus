@@ -115,6 +115,7 @@ async fn the_dispatcher_dates_loans_and_rejects_dates_outside_them() -> Result<(
         crawl: String::new(),
         follows: None,
         attempt: 1,
+        render_hint: None,
     };
     let _store = dispatcher.attach()?;
     for (sent, earliest) in [
@@ -169,6 +170,7 @@ async fn a_fetcher_that_has_not_rendered_a_page_declines_a_loan() -> Result<()> 
         crawl: String::new(),
         follows: None,
         attempt: 1,
+        render_hint: None,
     };
     let complete = fetcher.service.browser_check();
     fetcher
@@ -195,4 +197,180 @@ async fn a_fetcher_that_has_not_rendered_a_page_declines_a_loan() -> Result<()> 
     fetcher.service.set_browser_check(complete);
     assert!(borrow().await?.is_some());
     Ok(())
+}
+
+#[tokio::test]
+async fn concurrent_loans_fill_fetcher_slots_and_overflow_to_next_ranked_fetcher() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let server = TestServer::start().await;
+
+    let dispatcher = Peer::new(&net, &lookup).await;
+    let first = Peer::new(&net, &lookup).await;
+    let second = Peer::new(&net, &lookup).await;
+    let ids = [dispatcher.id(), first.id(), second.id()];
+
+    let dispatcher = with_board(dispatcher, &ids, &net, &lookup).await?;
+    let first = with_board(first, &ids, &net, &lookup).await?;
+    let second = with_board(second, &ids, &net, &lookup).await?;
+
+    let mut board = offers(&ids);
+    board[0].storage = 1 << 55;
+    for peer in [&dispatcher, &first, &second] {
+        peer.service.keep.refresh(board.clone());
+    }
+
+    let (store, _rows) = writer(&dispatcher.service, None)?;
+    let _first_store = first.attach()?;
+    let _second_store = second.attach()?;
+
+    for peer in [&dispatcher, &first, &second] {
+        assert!(
+            peer.service
+                .capacity
+                .set(Capacity::controlled(4000, 6 << 30))
+                .is_ok()
+        );
+        assert_eq!(crawl::fetch_concurrency(&peer.service.capacity()?), 2);
+        peer.service
+            .enable_crawling(Arc::new(server.fetcher()), Default::default());
+    }
+
+    let check = async {
+        let gate = first.service.reply_gate.lock().await;
+        let borrow_from_first = |path: String| {
+            let dispatcher = &dispatcher.service;
+            let target = first.id();
+            let url = server.url(&path);
+            async move {
+                let job = owc_crawl::work::Job {
+                    address: url.clone(),
+                    linked: url,
+                    crawl: String::new(),
+                    follows: None,
+                    attempt: 1,
+                    render_hint: None,
+                };
+                let sent = std::time::SystemTime::UNIX_EPOCH
+                    .elapsed()
+                    .unwrap()
+                    .as_nanos() as i64;
+                let started = Instant::now();
+                let request = protocol::FrontierRequest::Borrow(Box::new(job), sent, false);
+                let (_conn, mut rx) = dispatcher.frontier_request(target.into(), request).await?;
+                Replication::loan_reply(&mut rx, sent, started).await
+            }
+        };
+
+        let mut loan_one = std::pin::pin!(borrow_from_first("status.test/slot-1".into()));
+        let mut loan_two = std::pin::pin!(borrow_from_first("status.test/slot-2".into()));
+        tokio::select! {
+            _ = &mut loan_one => panic!("first loan finished before gate opened"),
+            ready = timeout(Duration::from_secs(5), first.service.reached_gate.notified()) => ready?,
+        }
+        tokio::select! {
+            _ = &mut loan_two => panic!("second loan finished before gate opened"),
+            ready = timeout(Duration::from_secs(5), first.service.reached_gate.notified()) => ready?,
+        }
+
+        let third = borrow_from_first("status.test/slot-3".into()).await?;
+        assert!(third.is_none());
+
+        drop(gate);
+        assert!(loan_one.await?.is_some());
+        assert!(loan_two.await?.is_some());
+
+        let remote_url = (0..)
+            .map(|i| server.url(&format!("other.test/overflow-{i}")))
+            .find(|u| {
+                let rank = dispatcher.service.keep.fetch_ranking(u.as_str().as_bytes());
+                rank.len() >= 2 && rank[0] == first.id() && rank[1] == second.id()
+            })
+            .unwrap();
+        let held_first = [
+            first.service.fetching.try_acquire(2).unwrap(),
+            first.service.fetching.try_acquire(2).unwrap(),
+        ];
+        let before_loans = first
+            .service
+            .keep
+            .loans
+            .load(std::sync::atomic::Ordering::Relaxed);
+        let job = owc_crawl::work::Job {
+            address: remote_url.clone(),
+            linked: remote_url.clone(),
+            crawl: String::new(),
+            follows: None,
+            attempt: 1,
+            render_hint: None,
+        };
+        let (page, _) = dispatcher.service.visit(job, true).await?;
+        assert_eq!(
+            first
+                .service
+                .keep
+                .loans
+                .load(std::sync::atomic::Ordering::Relaxed),
+            before_loans + 1
+        );
+        let captures = store.with_store(|s| s.captures(&Segment::from_key("other.test")))?;
+        let saved = captures
+            .iter()
+            .find(|c| c.capture_id == page.capture.id.unwrap())
+            .unwrap();
+        assert_eq!(*saved.record.peer, *second.id().as_bytes());
+        drop(held_first);
+
+        let local_first_url = (0..)
+            .map(|i| server.url(&format!("other.test/local-overflow-{i}")))
+            .find(|u| {
+                let rank = dispatcher.service.keep.fetch_ranking(u.as_str().as_bytes());
+                rank.len() >= 2 && rank[0] == dispatcher.id() && rank[1] == second.id()
+            })
+            .unwrap();
+        let held_local = [
+            dispatcher.service.fetching.try_acquire(2).unwrap(),
+            dispatcher.service.fetching.try_acquire(2).unwrap(),
+        ];
+        let job = owc_crawl::work::Job {
+            address: local_first_url.clone(),
+            linked: local_first_url,
+            crawl: String::new(),
+            follows: None,
+            attempt: 1,
+            render_hint: None,
+        };
+        let (page, _) = dispatcher.service.visit(job, true).await?;
+        let captures = store.with_store(|s| s.captures(&Segment::from_key("other.test")))?;
+        let saved = captures
+            .iter()
+            .find(|c| c.capture_id == page.capture.id.unwrap())
+            .unwrap();
+        assert_eq!(*saved.record.peer, *second.id().as_bytes());
+        drop(held_local);
+
+        dispatcher.service.keep.refresh(offers(&[dispatcher.id()]));
+        let lone_results = futures::future::try_join_all((0..4).map(|i| {
+            let url = server.url(&format!("other.test/lone-{i}"));
+            let job = owc_crawl::work::Job {
+                address: url.clone(),
+                linked: url,
+                crawl: String::new(),
+                follows: None,
+                attempt: 1,
+                render_hint: None,
+            };
+            dispatcher.service.visit(job, true)
+        }))
+        .await?;
+        assert_eq!(lone_results.len(), 4);
+
+        Ok::<_, anyhow::Error>(())
+    };
+    tokio::select! {
+        _ = dispatcher.service.run() => unreachable!(),
+        _ = first.service.run() => unreachable!(),
+        _ = second.service.run() => unreachable!(),
+        result = timeout(Duration::from_secs(20), check) => result?,
+    }
 }

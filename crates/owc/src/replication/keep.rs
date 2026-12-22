@@ -168,6 +168,7 @@ pub(super) struct Keep {
     view: watch::Sender<View>,
     pub(super) dispatch_changed: tokio::sync::Notify,
     segments: Mutex<BTreeMap<String, SegmentState>>,
+    method_caches: Mutex<BTreeMap<String, Arc<Mutex<owc_crawl::MethodCache>>>>,
     pub(super) submit: mpsc::Sender<super::dispatcher::Submission>,
     submissions: Mutex<Option<mpsc::Receiver<super::dispatcher::Submission>>>,
     announcements: Arc<Announcements>,
@@ -230,6 +231,7 @@ impl Keep {
             view: watch::Sender::default(),
             dispatch_changed: Default::default(),
             segments: Mutex::default(),
+            method_caches: Mutex::default(),
             delivery_counts: Mutex::default(),
             submit,
             submissions: Mutex::new(Some(submissions)),
@@ -348,6 +350,15 @@ impl Keep {
             .entry(site.into())
             .or_default()
             .clock
+            .clone()
+    }
+
+    pub(super) fn method_cache(&self, site: &str) -> Arc<Mutex<owc_crawl::MethodCache>> {
+        self.method_caches
+            .lock()
+            .unwrap()
+            .entry(site.into())
+            .or_default()
             .clone()
     }
 

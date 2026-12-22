@@ -6,14 +6,18 @@ use std::time::{Duration, SystemTime};
 
 use bytes::Bytes;
 use owc_body::{Gzip, MAX_BODY, is_gzip};
-use owc_parse::{format, media_type_essence};
-use reqwest::header::{self, HeaderMap, HeaderValue};
+use owc_browser::{BrowserRunner, RenderedPage};
+use owc_parse::{Format, format, media_type_essence};
+use reqwest::header::{self, HeaderMap, HeaderName, HeaderValue};
 use reqwest::redirect;
 use tokio::time::{Instant, timeout};
 use url::{Host, Url};
 
 use crate::address::{AddressCheck, PublicOnly, refuse_url};
-use crate::capture::{Capture, Flag};
+use crate::assess;
+use crate::capture::{Capture, Flag, RenderHint, RenderObservation};
+use crate::compare;
+use crate::html;
 use crate::lookup::{Lookup, SystemLookup};
 use crate::rate::{Outcome, Pace, Sites, retry_after};
 use crate::site::site;
@@ -43,11 +47,25 @@ impl Default for Limits {
 }
 
 pub struct Fetcher<L = SystemLookup, C = PublicOnly> {
-    lookup: L,
-    check: C,
+    lookup: Arc<L>,
+    check: Arc<C>,
     limits: Limits,
     sites: Sites,
     tls: Option<rustls::ClientConfig>,
+    browser: Option<BrowserRunner>,
+}
+
+struct FetcherProxyLookup<L>(Arc<L>);
+
+impl<L: Lookup> owc_browser::ProxyLookup for FetcherProxyLookup<L> {
+    fn lookup<'a>(&'a self, host: &'a str, port: u16) -> owc_browser::LookupFuture<'a> {
+        Box::pin(async move {
+            if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+                return Ok(vec![SocketAddr::new(ip, port)]);
+            }
+            self.0.lookup(host, port).await
+        })
+    }
 }
 
 impl Fetcher {
@@ -99,16 +117,49 @@ enum Unreachable {
 impl<L: Lookup, C: AddressCheck> Fetcher<L, C> {
     pub fn with(lookup: L, check: C, limits: Limits, pace: Pace) -> Fetcher<L, C> {
         Fetcher {
-            lookup,
-            check,
+            lookup: Arc::new(lookup),
+            check: Arc::new(check),
             limits,
             sites: Sites::new(pace),
             tls: trusted_tls(),
+            browser: None,
+        }
+    }
+
+    pub fn has_browser(&self) -> bool {
+        self.browser.is_some()
+    }
+
+    pub fn with_browser(mut self, browser: BrowserRunner) -> Self {
+        self.browser = Some(browser);
+        self
+    }
+
+    pub fn with_browsers(self, browsers: owc_browser::Browsers) -> Self {
+        let check = Arc::clone(&self.check);
+        let lookup = Arc::new(FetcherProxyLookup(Arc::clone(&self.lookup)));
+        let policy = owc_browser::RenderPolicy {
+            user_agent: USER_AGENT.to_owned(),
+            address_policy: owc_browser::AddressPolicy::custom(move |addr| check.allows(addr)),
+            lookup,
+            ..owc_browser::RenderPolicy::default()
+        };
+        self.with_browser(BrowserRunner::new(browsers, policy))
+    }
+
+    pub async fn shutdown_browser(&self) {
+        if let Some(browser) = &self.browser {
+            browser.shutdown().await;
         }
     }
 
     pub fn fetch_timeout(&self) -> Duration {
-        self.limits.connect + self.limits.response
+        let base = self.limits.connect + self.limits.response;
+        if self.browser.is_some() {
+            base + Duration::from_secs(45)
+        } else {
+            base
+        }
     }
 
     pub fn ready(&self, site: &str) -> bool {
@@ -123,19 +174,51 @@ impl<L: Lookup, C: AddressCheck> Fetcher<L, C> {
         self.measured(url).await.0
     }
 
+    pub async fn fetch_with_hint(
+        &self,
+        url: &Url,
+        hint: RenderHint,
+    ) -> (Capture, Option<RenderObservation>) {
+        let (capture, _, observation) = self.request(url, false, CaptureClock::Local, hint).await;
+        (capture, observation)
+    }
+
     pub async fn measured(&self, url: &Url) -> (Capture, Outcome) {
-        self.request(url, false, CaptureClock::Local).await
+        let (capture, result, _) = self
+            .request(url, false, CaptureClock::Local, RenderHint::MustRender)
+            .await;
+        (capture, result)
     }
 
     pub async fn lent(&self, url: &Url, clock: CaptureClock) -> (Capture, Outcome) {
-        self.request(url, true, clock).await
+        let (capture, result, _) = self.request(url, true, clock, RenderHint::MustRender).await;
+        (capture, result)
     }
 
-    async fn request(&self, url: &Url, lent: bool, clock: CaptureClock) -> (Capture, Outcome) {
+    pub async fn lent_with_hint(
+        &self,
+        url: &Url,
+        clock: CaptureClock,
+        hint: RenderHint,
+    ) -> (Capture, Outcome, Option<RenderObservation>) {
+        self.request(url, true, clock, hint).await
+    }
+
+    async fn request(
+        &self,
+        url: &Url,
+        lent: bool,
+        clock: CaptureClock,
+        hint: RenderHint,
+    ) -> (Capture, Outcome, Option<RenderObservation>) {
         let asked = Instant::now();
         let mut capture = Capture::new(url, request_headers(), clock.now());
         let Some(site) = site(url).filter(|_| refuse_url(url).is_none()) else {
-            return (capture.flagged(Flag::Refused), Outcome::Strained(None));
+            return (
+                capture.flagged(Flag::Refused),
+                Outcome::Strained(None),
+                None,
+            );
         };
         let slot = if lent {
             None
@@ -149,21 +232,176 @@ impl<L: Lookup, C: AddressCheck> Fetcher<L, C> {
                 if let Some(slot) = slot {
                     slot.unused();
                 }
-                return (capture.flagged(Flag::Refused), Outcome::Strained(None));
+                return (
+                    capture.flagged(Flag::Refused),
+                    Outcome::Strained(None),
+                    None,
+                );
             }
             Err(Unreachable::NotFound) => {
                 if let Some(slot) = slot {
                     slot.finish(Outcome::Strained(None));
                 }
-                return (capture.flagged(Flag::NetworkError), Outcome::Strained(None));
+                return (
+                    capture.flagged(Flag::NetworkError),
+                    Outcome::Strained(None),
+                    None,
+                );
             }
         };
         let (capture, answered_after) = self.exchange(capture, &addresses, clock).await;
+        let (capture, observation) = match &self.browser {
+            Some(runner) => self.maybe_render(runner, capture, hint).await,
+            None => (capture, None),
+        };
         let result = outcome(&capture, answered_after);
         if let Some(slot) = slot {
             slot.finish(result);
         }
-        (capture, result)
+        (capture, result, observation)
+    }
+
+    async fn maybe_render(
+        &self,
+        runner: &BrowserRunner,
+        mut capture: Capture,
+        hint: RenderHint,
+    ) -> (Capture, Option<RenderObservation>) {
+        if capture.flag == Some(Flag::HttpError)
+            && capture.format == Some(Format::Html)
+            && let Some(doc_bytes) = capture.document.as_deref()
+        {
+            let content_type = header_text(&capture.response_headers, header::CONTENT_TYPE);
+            let analysis = html::analyze(doc_bytes, content_type.as_deref(), &capture.url);
+            if assess::assess_http(
+                &capture.url,
+                capture.http_status,
+                &capture.response_headers,
+                &analysis,
+                &analysis.decoded_text,
+            ) == Some(Flag::Blocked)
+            {
+                capture.flag = Some(Flag::Blocked);
+            }
+            return (capture, None);
+        }
+
+        if capture.flag.is_some()
+            || !capture
+                .http_status
+                .is_some_and(|status| (200..300).contains(&status))
+            || capture.format != Some(Format::Html)
+        {
+            return (capture, None);
+        }
+
+        let Some(doc_bytes) = capture.document.as_deref() else {
+            return (capture, None);
+        };
+        let http_bytes = doc_bytes.len() as u64;
+        let content_type = header_text(&capture.response_headers, header::CONTENT_TYPE);
+        let analysis = html::analyze(doc_bytes, content_type.as_deref(), &capture.url);
+
+        if let Some(flag) = assess::assess_http(
+            &capture.url,
+            capture.http_status,
+            &capture.response_headers,
+            &analysis,
+            &analysis.decoded_text,
+        ) {
+            return (capture.flagged(flag), None);
+        }
+
+        if !analysis.can_run_code && !html::has_refresh_header(&capture.response_headers) {
+            return (capture, None);
+        }
+
+        if matches!(
+            hint,
+            RenderHint::SkipIfUsual {
+                typical_bytes,
+                canary: false,
+            } if usual_bytes(http_bytes, typical_bytes)
+        ) {
+            return (capture, None);
+        }
+
+        let already_http_safe = matches!(
+            hint,
+            RenderHint::SkipIfUsual {
+                typical_bytes,
+                canary: true,
+            } if usual_bytes(http_bytes, typical_bytes)
+        );
+
+        let render_started = Instant::now();
+        let rendered = match runner.render(capture.url.as_str()).await {
+            Ok(rendered) => rendered,
+            Err(_) => {
+                if already_http_safe {
+                    return (capture, None);
+                }
+                clear_payload(&mut capture);
+                capture.http_status = None;
+                capture.took += render_started.elapsed();
+                return (capture.flagged(Flag::NetworkError), None);
+            }
+        };
+        let render_elapsed = render_started.elapsed();
+
+        if let Some(flag) =
+            assess::assess_rendered(&capture.url, &rendered, self.limits.max_document_bytes)
+        {
+            if already_http_safe && matches!(flag, Flag::NetworkError | Flag::Blocked) {
+                return (capture, None);
+            }
+            if !matches!(
+                flag,
+                Flag::NetworkError | Flag::Refused | Flag::DocumentTooLarge
+            ) && !rendered.html.is_empty()
+                && valid_browser_name(&rendered.browser)
+            {
+                apply_rendered(&mut capture, rendered, render_elapsed);
+                return (capture.flagged(flag), None);
+            }
+            clear_payload(&mut capture);
+            if matches!(flag, Flag::NetworkError | Flag::Refused) {
+                capture.http_status = None;
+            }
+            capture.took += render_elapsed;
+            return (capture.flagged(flag), None);
+        }
+
+        let http_set = compare::http_shingles(&analysis.visible_spaced, &analysis.visible_glued);
+        let share = compare::coverage(&http_set, &rendered.clutter_stripped_text);
+        let text_sufficient = share >= compare::SUFFICIENT_COVERAGE;
+        let injected_iframes = rendered
+            .content_iframes
+            .iter()
+            .any(|src| !analysis.plain_iframe_srcs.contains(src));
+        let sufficient = text_sufficient && rendered.iframes_inspected && !injected_iframes;
+
+        if sufficient {
+            return (
+                capture,
+                Some(RenderObservation {
+                    rendered: true,
+                    http_sufficient: true,
+                    http_bytes,
+                    exact_only: false,
+                }),
+            );
+        }
+
+        let iframes_inspected = rendered.iframes_inspected;
+        apply_rendered(&mut capture, rendered, render_elapsed);
+        let observation = iframes_inspected.then_some(RenderObservation {
+            rendered: true,
+            http_sufficient: false,
+            http_bytes,
+            exact_only: text_sufficient && injected_iframes,
+        });
+        (capture, observation)
     }
 
     async fn addresses(&self, url: &Url) -> Result<Vec<SocketAddr>, Unreachable> {
@@ -342,6 +580,57 @@ fn header_text(headers: &HeaderMap, name: header::HeaderName) -> Option<String> 
 
 fn redirect_target(url: &Url, headers: &HeaderMap) -> Option<Url> {
     url.join(&header_text(headers, header::LOCATION)?).ok()
+}
+
+fn usual_bytes(http_bytes: u64, typical_bytes: u64) -> bool {
+    typical_bytes == 0
+        || (http_bytes.saturating_mul(2) >= typical_bytes
+            && http_bytes <= typical_bytes.saturating_mul(2))
+}
+
+fn valid_browser_name(name: &str) -> bool {
+    !name.trim().is_empty() && !name.chars().any(char::is_control)
+}
+
+fn clear_payload(capture: &mut Capture) {
+    capture.fetch_method = "http".to_owned();
+    capture.fetch_browser = None;
+    capture.body = None;
+    capture.document = None;
+    capture.byte_length = None;
+    capture.format = None;
+    capture.media_type = None;
+}
+
+fn convert_headers(pairs: &[(String, String)]) -> HeaderMap {
+    let mut map = HeaderMap::new();
+    for (name, value) in pairs {
+        if let (Ok(header_name), Ok(header_value)) = (
+            HeaderName::from_bytes(name.as_bytes()),
+            HeaderValue::from_bytes(value.as_bytes()),
+        ) {
+            map.append(header_name, header_value);
+        }
+    }
+    map
+}
+
+fn apply_rendered(capture: &mut Capture, rendered: RenderedPage, render_elapsed: Duration) {
+    capture.fetch_method = "browser".to_owned();
+    capture.fetch_browser = Some(rendered.browser);
+    let bytes = Bytes::from(rendered.html.into_bytes());
+    capture.byte_length = Some(bytes.len() as u64);
+    capture.body = Some(bytes.clone());
+    capture.document = Some(bytes);
+    capture.format = Some(Format::Html);
+    capture.media_type = Some("text/html".to_owned());
+    if let Some(status) = rendered.http_status
+        && reqwest::StatusCode::from_u16(status).is_ok()
+    {
+        capture.http_status = Some(status);
+        capture.response_headers = convert_headers(&rendered.response_headers);
+    }
+    capture.took += render_elapsed;
 }
 
 fn gzip_encoded(headers: &HeaderMap) -> bool {
