@@ -997,6 +997,11 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
                       key={item.id}
                       item={item}
                       onDecision={(allow) => handlePermissionDecision(item.requestId, allow, item.sessionId)}
+                      onQuickReply={(draftText) => {
+                        handlePermissionDecision(item.requestId, false, item.sessionId);
+                        setAgentDraft(tab.id, draftText);
+                        restoreComposerFocus();
+                      }}
                     />
                   );
                 }
@@ -1098,7 +1103,11 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
                     <span>
                       {offscreenApprovalItem?.kind === "view-approval"
                         ? "Review view request"
-                        : "Review crawl request"}
+                        : offscreenApprovalItem?.kind === "crawl-approval" &&
+                            offscreenApprovalItem.toolName !== "mcp__owc__crawl" &&
+                            offscreenApprovalItem.toolName !== "crawl"
+                          ? "Review tool request"
+                          : "Review crawl request"}
                     </span>
                     <ArrowUp className="size-3 text-muted-foreground" aria-hidden="true" />
                   </button>

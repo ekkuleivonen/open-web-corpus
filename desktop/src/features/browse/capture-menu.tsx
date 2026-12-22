@@ -72,14 +72,10 @@ function SourceDialog({
   const doc = query.isSuccess ? parseDocumentContent(query.data.rows) : null;
   const coverage = query.isSuccess ? formatSqlCoverage([query.data]) : null;
 
-  async function handleCopy() {
+  function handleCopy() {
     if (!doc) return;
-    try {
-      await navigator.clipboard.writeText(doc.text);
-      setCopyState("copied");
-    } catch {
-      setCopyState("failed");
-    }
+    copyText(doc.text);
+    setCopyState("copied");
   }
 
   return (

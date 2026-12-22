@@ -27,7 +27,7 @@ export function SqlEditor({ ref, value, onChange, onRun, tables, views = NO_VIEW
     <div style={{ height }} className="relative max-h-[65%] shrink-0 border-b">
       <CodeEditor
         ref={ref}
-        label="SQL query"
+        label="SQL"
         value={value}
         onChange={onChange}
         onSubmit={onRun}

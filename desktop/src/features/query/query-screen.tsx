@@ -64,7 +64,7 @@ export function QueryScreen({
   const sql = tab ? tab.sql : (draft?.sql ?? DEFAULT_SQL);
   const run = tab ? tab.run : sharedRun;
   const open = tab ? tab.inspectorOpen : localOpen;
-  const isPrefilled = Boolean(tab?.prefilled) || sql !== DEFAULT_SQL;
+  const isPrefilled = sql.trim() !== "" && (Boolean(tab?.prefilled) || sql !== DEFAULT_SQL);
 
   const switchToBrowse =
     tab?.fromStartPage && run.status === "idle"
@@ -270,18 +270,18 @@ export function QueryScreen({
             <QueryProgress startedAt={run.startedAt} onCancel={cancel} />
           ) : run.status === "failed" ? (
             <div role="alert" className="overflow-auto border-b bg-panel px-4 py-3 text-xs">
-              <p className="font-medium text-destructive-foreground">Query failed</p>
+              <p className="font-medium text-destructive-foreground">SQL failed</p>
               <p className="my-2 font-mono wrap-anywhere whitespace-pre-wrap select-text">{run.message}</p>
               <div className="flex flex-wrap gap-2">
-                <Button size="xs" variant="outline" onClick={() => editor.current?.focus()}>
-                  Edit SQL
-                </Button>
                 {tabs && (
-                  <Button size="xs" variant="outline" onClick={askAgent}>
+                  <Button size="xs" onClick={askAgent}>
                     <AgentIcon />
                     Ask Agent to fix
                   </Button>
                 )}
+                <Button size="xs" variant="outline" onClick={() => editor.current?.focus()}>
+                  Edit SQL
+                </Button>
               </div>
             </div>
           ) : run.status === "done" ? (
@@ -289,11 +289,11 @@ export function QueryScreen({
           ) : isPrefilled ? (
             <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-auto p-4">
               <p className="text-xs text-muted-foreground">
-                Press <Kbd>{shortcut("↩")}</Kbd> or click Run to execute this query.
+                Press <Kbd>{shortcut("↩")}</Kbd> or click Run to execute this SQL.
               </p>
             </div>
           ) : (
-            <Starters scope={viewScope} onPick={(next) => pickStarter(next)} />
+            <Starters scope={viewScope} onPick={(next) => pickStarter(next, true)} />
           )}
         </div>
 
@@ -362,7 +362,7 @@ function StarterList({
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-auto p-4">
       <p className="text-xs text-muted-foreground">
-        Press {shortcut("↩")} to run the query, or start from one of these
+        Press {shortcut("↩")} to run, or pick one to see results
       </p>
       <ul className="grid w-full grid-cols-[repeat(auto-fit,minmax(min(100%,16rem),1fr))] gap-2">
         {starters.map((starter) => (

@@ -152,7 +152,9 @@ export function RowsView({ scope, hit, capture, refreshTick = 0 }: RowsViewProps
     offset: 0,
     selectedIndex: null,
   });
-  const [filterText, setFilterText] = useState("");
+  const [filterState, setFilterState] = useState<{ key: string; text: string }>({ key: targetKey, text: "" });
+  const filterKey = `${targetKey}:${viewState.key === targetKey ? viewState.table : (baseTable ?? "dom")}`;
+  const filterText = filterState.key === filterKey ? filterState.text : "";
 
   const activeTable: RowsTable =
     baseTable === null
@@ -382,10 +384,10 @@ export function RowsView({ scope, hit, capture, refreshTick = 0 }: RowsViewProps
         <div className="flex flex-wrap items-center gap-2">
           <Input
             type="search"
-            aria-label="Filter visible rows"
-            placeholder="Filter page rows…"
+            aria-label="Filter these rows"
+            placeholder="Filter these rows…"
             value={filterText}
-            onChange={(event) => setFilterText(event.target.value)}
+            onChange={(event) => setFilterState({ key: filterKey, text: event.target.value })}
             className="h-7 w-44 text-xs"
           />
           {rows.length > 0 && (
@@ -404,7 +406,7 @@ export function RowsView({ scope, hit, capture, refreshTick = 0 }: RowsViewProps
               }
             >
               <Download />
-              Export CSV
+              {filterText.trim() ? "Export matches" : "Export CSV"}
             </Button>
           )}
           <Button
@@ -553,7 +555,9 @@ export function RowsView({ scope, hit, capture, refreshTick = 0 }: RowsViewProps
 
           <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t px-4 py-1.5 text-xs text-muted-foreground">
             <span>
-              Rows {formatNumber(offset + 1)}–{formatNumber(offset + rows.length)}
+              {filterText.trim()
+                ? `${count(rows.length, "match")} in rows ${formatNumber(offset + 1)}–${formatNumber(offset + pageRows.length)}`
+                : `Rows ${formatNumber(offset + 1)}–${formatNumber(offset + pageRows.length)}`}
               {activeCount !== null ? ` of ${formatNumber(activeCount)}` : ""}
               <span className="ml-2 text-[11px] text-muted-foreground/80">· Select a row to inspect</span>
             </span>

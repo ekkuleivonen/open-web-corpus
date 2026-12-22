@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { ArrowUpRight, Download, Maximize2, Minimize2, RefreshCw } from "lucide-react";
+import { ArrowUpRight, Copy, Download, Maximize2, Minimize2, RefreshCw } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import type { Loader } from "vega";
 import type { VisualizationSpec } from "vega-embed";
@@ -10,7 +10,7 @@ import { Button } from "@/components/ui/button";
 import { WorldMap, isKnownCountryCode, regionName } from "@/components/world-map";
 import { control, type QueryResult, type Scope, type Value } from "@/lib/control";
 import { toCsv } from "@/lib/csv";
-import { exportCsv } from "@/lib/native";
+import { copyText, exportCsv } from "@/lib/native";
 import { count, formatNumber } from "@/lib/text";
 import {
   buildVegaLiteSpec,
@@ -31,7 +31,7 @@ export type VisualCardProps = {
   chartRenderer?: (props: { spec: Record<string, unknown>; rows: Record<string, Value>[] }) => ReactNode;
 };
 
-type ViewMode = "chart" | "map" | "table";
+type ViewMode = "chart" | "map" | "table" | "spec";
 type SortState = { column: number; direction: "ascending" | "descending" } | null;
 type IndexedRow = { index: number; values: Value[] };
 
@@ -265,6 +265,18 @@ export function VisualCard({
               >
                 Table
               </Button>
+              {visual.kind === "chart" && (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="segment"
+                  aria-pressed={view === "spec"}
+                  onClick={() => setView("spec")}
+                  className="h-5"
+                >
+                  Spec
+                </Button>
+              )}
             </div>
           )}
           <Button
@@ -420,6 +432,24 @@ export function VisualCard({
               </>
             )}
           </div>
+        ) : view === "spec" && visual.kind === "chart" ? (
+          <div className="space-y-2 p-3">
+            <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+              <span>Vega-Lite specification</span>
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                onClick={() => copyText(JSON.stringify(visual.spec, null, 2))}
+              >
+                <Copy />
+                Copy spec
+              </Button>
+            </div>
+            <pre className="max-h-72 overflow-auto rounded-md border bg-panel p-3 font-mono text-[11px] leading-relaxed whitespace-pre-wrap select-text">
+              {JSON.stringify(visual.spec, null, 2)}
+            </pre>
+          </div>
         ) : (
           <VisualTable
             result={result}
@@ -449,6 +479,18 @@ export function VisualCard({
             <span className="type-tag text-foreground">{sqlTag}</span>
             <span aria-hidden="true">·</span>
             <span>{count(result.rows.length, "row")}</span>
+            {query.dataUpdatedAt > 0 && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span>
+                  ran{" "}
+                  {new Date(query.dataUpdatedAt).toLocaleTimeString([], {
+                    hour: "2-digit",
+                    minute: "2-digit",
+                  })}
+                </span>
+              </>
+            )}
           </span>
           <CoverageStamp metrics={coverageMetrics} />
         </footer>

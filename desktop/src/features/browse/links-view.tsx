@@ -2,6 +2,7 @@ import { queryOptions, useQuery } from "@tanstack/react-query";
 import { AlertTriangle, ArrowDownLeft, ArrowUpRight, Download, SquareTerminal, X } from "lucide-react";
 import { useMemo, useState } from "react";
 import { useOpenQuery } from "@/app/session";
+import { useOptionalTabs } from "@/app/tabs";
 import { LoadingTiles } from "@/components/loading-progress";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -94,6 +95,7 @@ function captureStatusBadge(group: SiteLinkGroup, checking: boolean) {
 }
 
 export function LinksView({ scope, hit, capture, onOpenUrl, refreshTick = 0 }: LinksViewProps) {
+  const tabs = useOptionalTabs();
   const openQuery = useOpenQuery("/browse", scope);
   const targetKey = `${scope.generation}:${scope.networkId}:${hit.site}:${hit.url}:${capture.id}`;
   const [selection, setSelection] = useState<{ key: string; groupId: string | null }>({
@@ -101,7 +103,16 @@ export function LinksView({ scope, hit, capture, onOpenUrl, refreshTick = 0 }: L
     groupId: null,
   });
   const [viewMode, setViewMode] = useState<"graph" | "table">("graph");
-  const [tableFilter, setTableFilter] = useState("");
+  const [filterState, setFilterState] = useState<{ key: string; text: string }>({ key: targetKey, text: "" });
+  const tableFilter = filterState.key === targetKey ? filterState.text : "";
+
+  function openLink(url: string, event?: { metaKey?: boolean; ctrlKey?: boolean }) {
+    if (tabs && (event?.metaKey || event?.ctrlKey)) {
+      tabs.openBrowseTab(url);
+      return;
+    }
+    onOpenUrl(url);
+  }
 
   const outgoingQuery = useQuery({
     ...outgoingLinksQueryOptions(scope, hit.site, capture.id, refreshTick),
@@ -270,17 +281,15 @@ export function LinksView({ scope, hit, capture, onOpenUrl, refreshTick = 0 }: L
               Export CSV
             </Button>
           )}
-          {capture.hasBody && (
-            <Button
-              type="button"
-              size="xs"
-              variant="outline"
-              onClick={() => openQuery(outgoingLinksSql(hit.site, capture.id))}
-            >
-              <SquareTerminal />
-              Open in SQL
-            </Button>
-          )}
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            onClick={() => openQuery(capture.hasBody ? outgoingLinksSql(hit.site, capture.id) : incomingLinksSql(hit.url))}
+          >
+            <SquareTerminal />
+            Open in SQL
+          </Button>
         </div>
       </div>
 
@@ -364,7 +373,7 @@ export function LinksView({ scope, hit, capture, onOpenUrl, refreshTick = 0 }: L
               aria-label="Filter links"
               placeholder="Filter by site, URL or anchor text…"
               value={tableFilter}
-              onChange={(event) => setTableFilter(event.target.value)}
+              onChange={(event) => setFilterState({ key: targetKey, text: event.target.value })}
               className="h-7 max-w-sm text-xs"
             />
             <span className="text-[11px] text-muted-foreground tabular-nums">
@@ -390,7 +399,7 @@ export function LinksView({ scope, hit, capture, onOpenUrl, refreshTick = 0 }: L
                     <td className="px-3 py-1.5">
                       <button
                         type="button"
-                        onClick={() => onOpenUrl(item.url)}
+                        onClick={(event) => openLink(item.url, event)}
                         className="text-left font-mono text-foreground wrap-anywhere hover:text-primary hover:underline"
                       >
                         {item.url}
@@ -463,7 +472,7 @@ export function LinksView({ scope, hit, capture, onOpenUrl, refreshTick = 0 }: L
                     <li key={`${entry.url}\0${entry.anchorText ?? ""}`}>
                       <button
                         type="button"
-                        onClick={() => onOpenUrl(entry.url)}
+                        onClick={(event) => openLink(entry.url, event)}
                         className="flex w-full items-baseline justify-between gap-3 px-4 py-2 text-left text-xs transition-colors hover:bg-accent/60 focus-visible:bg-accent/60"
                       >
                         <span className="min-w-0 flex-1 space-y-0.5">

@@ -705,8 +705,8 @@ test("ContentView handles redirect, flagged with kept body, parse_error notice, 
   await act(async () => blockedBtn.click());
 
   assert.match(ui.text(), /429 Too Many Requests/);
-  assert.match(ui.text(), /blocked/);
-  assert.match(ui.text(), /http_error/);
+  assert.match(ui.text(), /Blocked/);
+  assert.match(ui.text(), /HTTP error/);
   assert.match(ui.text(), /320 ms/);
   assert.doesNotMatch(ui.text(), /Slow down please/);
 

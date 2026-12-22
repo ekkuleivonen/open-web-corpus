@@ -1,12 +1,15 @@
 import { useQuery } from "@tanstack/react-query";
-import { Compass, SquareTerminal } from "lucide-react";
+import { Compass, Download, SquareTerminal } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import { useOpenQuery } from "@/app/session";
 import { useOptionalTabs } from "@/app/tabs";
 import { InspectorSection } from "@/components/layout/screen";
 import { Button, RefreshButton } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { parseFlags } from "@/features/browse/sql";
 import type { Scope } from "@/lib/control";
+import { toCsv } from "@/lib/csv";
+import { exportCsv } from "@/lib/native";
 import { formatNumber } from "@/lib/text";
 import { CrawlActivity } from "./activity";
 import { Timestamp } from "@/components/timestamp";
@@ -24,9 +27,25 @@ const outcomeLabels: Record<Outcome, string> = {
   Other: "Other",
 };
 
+const flagLabels: Record<string, string> = {
+  blocked: "Blocked",
+  captcha: "Captcha",
+  challenge: "Challenge",
+  rate_limited: "Rate limited",
+  login_wall: "Sign-in wall",
+  paywall: "Paywall",
+  empty_shell: "Empty shell",
+  refused: "Refused",
+  timeout: "Timed out",
+  truncated: "Truncated",
+  document_too_large: "Too large",
+  not_text: "Non-text",
+  network_error: "Network error",
+  http_error: "HTTP error",
+};
+
 export function CaptureDetails({ scope, crawl, fleet, children }: { scope: Scope; crawl: Crawl; fleet: string; children: ReactNode }) {
-  const [filters, setFilters] = useState<CaptureFilters>({ outcome: "", flagged: false });
-  const [urlFilter, setUrlFilter] = useState("");
+  const [filters, setFilters] = useState<CaptureFilters>({ outcome: "", flagged: false, url: "" });
   const tabs = useOptionalTabs();
   const groups = useQuery(activityQuery(scope, crawl));
   const preview = useQuery(previewQuery(scope, crawl, filters));
@@ -35,12 +54,7 @@ export function CaptureDetails({ scope, crawl, fleet, children }: { scope: Scope
     && groups.data.uncertain === preview.data.uncertain;
   const openQuery = useOpenQuery("/crawls", scope);
   const sql = capturesSql(crawl, filters);
-  const queryFilter = urlFilter.trim().toLowerCase();
-  const filteredPreview = preview.data?.value
-    ? queryFilter
-      ? preview.data.value.filter(([, url]) => String(url).toLowerCase().includes(queryFilter))
-      : preview.data.value
-    : [];
+  const rows = preview.data?.value ?? [];
   if (!sql) return <>{children}<InspectorSection title="Captures">
     <p className="text-xs">A saved pattern and start time are needed to look up captures.</p>
   </InspectorSection></>;
@@ -86,7 +100,7 @@ export function CaptureDetails({ scope, crawl, fleet, children }: { scope: Scope
           <input type="checkbox" checked={filters.flagged} onChange={(event) => setFilters({ ...filters, flagged: event.target.checked })} />
           Flagged only{data && ` · ${formatNumber(data.flagged)} across all outcomes`}
         </label>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           {tabs && crawl.pattern && (
             <Button
               className="flex-1"
@@ -99,17 +113,30 @@ export function CaptureDetails({ scope, crawl, fleet, children }: { scope: Scope
             </Button>
           )}
           <Button className="flex-1" size="sm" variant="outline" onClick={() => openQuery(sql)}><SquareTerminal />Open in SQL</Button>
+          {rows.length > 0 && (
+            <Button
+              size="sm"
+              variant="ghost"
+              title="Export visible captures as CSV"
+              onClick={() =>
+                void exportCsv(
+                  `owc-crawl-${crawl.site}.csv`,
+                  toCsv(["observed_at", "url", "http_status", "flags"], rows),
+                )
+              }
+            >
+              <Download />
+            </Button>
+          )}
         </div>
-        {preview.data && preview.data.value.length > 0 && (
-          <Input
-            type="search"
-            aria-label="Filter previewed URLs"
-            placeholder="Filter previewed URLs…"
-            value={urlFilter}
-            onChange={(event) => setUrlFilter(event.target.value)}
-            className="h-7 text-xs"
-          />
-        )}
+        <Input
+          type="search"
+          aria-label="Filter URLs"
+          placeholder="Filter URLs…"
+          value={filters.url ?? ""}
+          onChange={(event) => setFilters({ ...filters, url: event.target.value })}
+          className="h-7 text-xs"
+        />
         <p className={`text-[11px] ${preview.data?.uncertain ? "text-warning-foreground" : "text-muted-foreground"}`}>
           Latest {previewSize} matching captures. {!sameCoverage && preview.data?.coverage}
         </p>
@@ -117,35 +144,50 @@ export function CaptureDetails({ scope, crawl, fleet, children }: { scope: Scope
         {preview.isError && <p role="alert" className="text-xs text-destructive-foreground wrap-anywhere select-text">
           Preview unavailable: {String(preview.error)}{preview.data && " Showing the last result."}
         </p>}
-        {preview.data && filteredPreview.length === 0 && (
+        {preview.data && rows.length === 0 && (
           <p className="text-xs">
-            {queryFilter
-              ? "No previewed URLs match this filter."
+            {filters.url?.trim()
+              ? "No captures match this URL filter."
               : preview.data.uncertain
                 ? "Check indexing before ruling out matching captures."
                 : "No matching captures in this result."}
           </p>
         )}
-        {filteredPreview.map(([time, url, status, flags], i) => (
-          <div key={i} className="space-y-1 border-t pt-2 text-xs select-text">
-            <div className="flex flex-wrap items-baseline justify-between gap-1">
-              <span className="font-mono font-medium">{status ?? "No response"}</span>
-              <span className="text-[11px] text-muted-foreground"><Timestamp value={String(time)} /></span>
+        {rows.map(([time, url, status, flags], i) => {
+          const parsedFlags = parseFlags(flags);
+          return (
+            <div key={i} className="space-y-1 border-t pt-2 text-xs select-text">
+              <div className="flex flex-wrap items-baseline justify-between gap-1">
+                <span className="font-mono font-medium">{status ?? "No response"}</span>
+                <span className="text-[11px] text-muted-foreground"><Timestamp value={String(time)} /></span>
+              </div>
+              {tabs ? (
+                <button
+                  type="button"
+                  onClick={() => tabs.openBrowseTab(String(url), { autoFetch: false })}
+                  className="block w-full text-left font-mono wrap-anywhere text-foreground hover:text-primary hover:underline"
+                >
+                  {url}
+                </button>
+              ) : (
+                <p className="font-mono wrap-anywhere">{url}</p>
+              )}
+              {parsedFlags.length > 0 && (
+                <div className="flex flex-wrap gap-1">
+                  {parsedFlags.map((flag) => (
+                    <span
+                      key={flag}
+                      title={flag}
+                      className="rounded border border-warning/35 bg-warning/10 px-1.5 py-0.5 text-[10.5px] font-medium text-warning-foreground"
+                    >
+                      {flagLabels[flag] ?? flag}
+                    </span>
+                  ))}
+                </div>
+              )}
             </div>
-            {tabs ? (
-              <button
-                type="button"
-                onClick={() => tabs.openBrowseTab(String(url), { autoFetch: false })}
-                className="block w-full text-left font-mono wrap-anywhere text-foreground hover:text-primary hover:underline"
-              >
-                {url}
-              </button>
-            ) : (
-              <p className="font-mono wrap-anywhere">{url}</p>
-            )}
-            {flags !== "[]" && <p className="text-warning-foreground">{String(flags)}</p>}
-          </div>
-        ))}
+          );
+        })}
       </InspectorSection>
     </>
   );

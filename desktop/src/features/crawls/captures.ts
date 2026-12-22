@@ -13,7 +13,7 @@ const conditions = {
 };
 export type Outcome = keyof typeof conditions;
 export const outcomes = Object.keys(conditions) as Outcome[];
-export type CaptureFilters = { outcome: Outcome | ""; flagged: boolean };
+export type CaptureFilters = { outcome: Outcome | ""; flagged: boolean; url?: string };
 export const previewSize = 15;
 
 type Window = Pick<Crawl, "site" | "pattern" | "began" | "ended">;
@@ -36,12 +36,17 @@ function captureWhere({ site, pattern, began, ended }: Window) {
   return where.join(" AND ");
 }
 
-export function capturesSql(crawl: Window, { outcome, flagged }: CaptureFilters, preview = false) {
+export function capturesSql(crawl: Window, { outcome, flagged, url }: CaptureFilters, preview = false) {
   const match = captureWhere(crawl);
   if (!match) return null;
   const where = [match];
   if (outcome) where.push(conditions[outcome]);
   if (flagged) where.push("flagged");
+  const trimmedUrl = url?.trim().toLowerCase();
+  if (trimmedUrl) {
+    const escaped = trimmedUrl.replace(/[\\%_]/g, "\\$&");
+    where.push(`lower(url) LIKE ${quote(`%${escaped}%`)} ESCAPE '\\'`);
+  }
   return `SELECT observed_at, url, http_status, flags${preview ? "" : ", peer, fleet_id, capture_id"}
 FROM captures
 WHERE ${where.join(" AND ")}

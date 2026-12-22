@@ -504,7 +504,7 @@ struct CrawlParams {
 #[derive(Deserialize, schemars::JsonSchema)]
 struct StatusParams {
     #[schemars(
-        description = "Optional saved crawl key in 'site/name' form to inspect one specific crawl in detail."
+        description = "Optional saved crawl key in 'site/<id>' form to inspect one specific crawl in detail."
     )]
     crawl: Option<String>,
     #[schemars(
@@ -811,7 +811,7 @@ impl OwcMcp {
 
     #[tool(
         name = "status",
-        description = "Inspect network health, ongoing and saved crawls (with durability and indexing counts), and recent problem summaries. Pass crawl ('site/name') to inspect one specific saved crawl.",
+        description = "Inspect network health, ongoing and saved crawls (with durability and indexing counts), and recent problem summaries. Pass crawl ('site/<id>') to inspect one specific saved crawl.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,

@@ -129,17 +129,23 @@ export function CrawlForm({ initial, submit, cancel, pending, error }: Props) {
                 type="button"
                 size="xs"
                 variant={limit === String(preset) ? "secondary" : "ghost"}
+                aria-pressed={limit === String(preset)}
                 className="h-5 px-2 font-mono text-[11px]"
                 onClick={() => setLimit(String(preset))}
               >
                 {preset.toLocaleString()}
               </Button>
             ))}
-            {limit !== "" && (
-              <Button type="button" size="xs" variant="ghost" className="h-5 px-2 text-[11px] text-muted-foreground" onClick={() => setLimit("")}>
-                Max
-              </Button>
-            )}
+            <Button
+              type="button"
+              size="xs"
+              variant={limit === "" ? "secondary" : "ghost"}
+              aria-pressed={limit === ""}
+              className="h-5 px-2 text-[11px]"
+              onClick={() => setLimit("")}
+            >
+              Max
+            </Button>
           </div>
           {limitInvalid && (
             <p role="alert" className="text-xs text-destructive-foreground">

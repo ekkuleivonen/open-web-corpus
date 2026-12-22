@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
+import { Copy } from "lucide-react";
 import { Select } from "@/components/ui/select";
 import { useState } from "react";
 import { Screen, EmptyState } from "@/components/layout/screen";
@@ -9,6 +10,7 @@ import { WorldMap } from "@/components/world-map";
 import { InviteSomeone } from "@/features/network/invitations";
 import { useStatus } from "@/features/peer/queries";
 import { control, type PeerReport as Report, type NetworkView, type Scope } from "@/lib/control";
+import { copyText } from "@/lib/native";
 import { amount, count, formatNumber } from "@/lib/text";
 import {
   byPlace, display, distribution, median, names, placeName, readings, resources, unknown, usage,
@@ -22,10 +24,28 @@ export function NetworkScreen() {
   const status = useStatus();
   if (!status.isSuccess || !status.data.peer) return null;
   const { peer, generation, network } = status.data;
-  return <Network key={`${generation}/${peer.networkId}`} scope={{ generation, networkId: peer.networkId }} name={network} removed={peer.removed} />;
+  return (
+    <Network
+      key={`${generation}/${peer.networkId}`}
+      scope={{ generation, networkId: peer.networkId }}
+      name={network}
+      fleetId={peer.fleetId}
+      removed={peer.removed}
+    />
+  );
 }
 
-function Network({ scope, name, removed }: { scope: Scope; name: string; removed: string[] }) {
+function Network({
+  scope,
+  name,
+  fleetId,
+  removed,
+}: {
+  scope: Scope;
+  name: string;
+  fleetId: string;
+  removed: string[];
+}) {
   const query = useQuery({
     queryKey: ["peer-reports", scope],
     queryFn: () => control.reports(scope),
@@ -37,12 +57,23 @@ function Network({ scope, name, removed }: { scope: Scope; name: string; removed
   const excluded = new Set(removed);
   return (
     <Screen title="Network" subtitle={name} actions={<>
+      <Button
+        type="button"
+        size="xs"
+        variant="ghost"
+        title={`Copy network ID (${scope.networkId})`}
+        onClick={() => copyText(scope.networkId)}
+        className="font-mono text-muted-foreground hover:text-foreground"
+      >
+        {scope.networkId.slice(0, 12)}
+        <Copy className="size-3" />
+      </Button>
       <InviteSomeone />
       <RefreshButton busy={query.isFetching} onClick={() => void query.refetch()} />
     </>}>
       {query.isError ? <EmptyState><p role="alert">Cannot read peer reports from the connected peer. {String(query.error)}</p></EmptyState>
         : !query.data ? <EmptyState>Reading peer reports…</EmptyState>
-        : <Overview view={{ ...query.data, reports: query.data.reports.filter((report) => !excluded.has(report.peer_id)) }} />}
+        : <Overview view={{ ...query.data, reports: query.data.reports.filter((report) => !excluded.has(report.peer_id)) }} fleetId={fleetId} />}
     </Screen>
   );
 }
@@ -51,7 +82,7 @@ function statement(reports: Report[]) {
   return `${count(reports.length, "peer")} from ${count(new Set(reports.map((r) => r.fleet_id)).size, "fleet")}`;
 }
 
-function Overview({ view }: { view: NetworkView }) {
+function Overview({ view, fleetId }: { view: NetworkView; fleetId: string }) {
   const [metric, map] = useState<Metric>("peers");
   const [continents, group] = useState(false);
   const [place, choose] = useState("");
@@ -132,7 +163,7 @@ function Overview({ view }: { view: NetworkView }) {
             <Contributions reports={selected} />
             <Usage reports={selected} />
             <Distribution reports={selected} connected={view.connected_peer} />
-            <BoardPeers reports={selected} connected={view.connected_peer} />
+            <BoardPeers reports={selected} connected={view.connected_peer} fleetId={fleetId} />
           </> : <p className={note}>No recent reports for this selection. Resource amounts are unknown.</p>}
         </section>
       </div>
@@ -242,7 +273,7 @@ function Distribution({ reports, connected }: { reports: Report[]; connected: st
   </section>;
 }
 
-function BoardPeers({ reports, connected }: { reports: Report[]; connected: string }) {
+function BoardPeers({ reports, connected, fleetId }: { reports: Report[]; connected: string; fleetId: string }) {
   const [filter, setFilter] = useState("");
   const query = filter.trim().toLowerCase();
   const visible = query
@@ -286,13 +317,32 @@ function BoardPeers({ reports, connected }: { reports: Report[]; connected: stri
               {visible.map((report) => (
                 <tr key={report.peer_id} className={`border-b ${report.peer_id === connected ? "bg-accent/60" : ""}`}>
                   <td className="pl-0! text-left font-mono" title={report.peer_id}>
-                    {report.peer_id.slice(0, 12)}
+                    <button
+                      type="button"
+                      onClick={() => copyText(report.peer_id)}
+                      title={`Copy peer ID (${report.peer_id})`}
+                      className="inline-flex items-center gap-1 hover:text-primary"
+                    >
+                      <span>{report.peer_id.slice(0, 12)}</span>
+                      <Copy className="size-3 opacity-45" />
+                    </button>
                     {report.peer_id === connected && (
                       <span className="ml-1.5 font-sans text-[11px] font-medium text-info-foreground">Connected</span>
                     )}
                   </td>
                   <td className="text-left font-mono text-muted-foreground" title={report.fleet_id}>
-                    {report.fleet_id.slice(0, 12)}
+                    <button
+                      type="button"
+                      onClick={() => copyText(report.fleet_id)}
+                      title={`Copy fleet ID (${report.fleet_id})`}
+                      className="inline-flex items-center gap-1 hover:text-foreground"
+                    >
+                      <span>{report.fleet_id.slice(0, 12)}</span>
+                      <Copy className="size-3 opacity-45" />
+                    </button>
+                    {report.fleet_id === fleetId && (
+                      <span className="ml-1.5 font-sans text-[11px] font-medium text-foreground">My fleet</span>
+                    )}
                   </td>
                   <td className="text-left">{report.contribution.ip_country ?? "—"}</td>
                   <td className="text-left font-mono text-muted-foreground">{report.software_version ?? "—"}</td>

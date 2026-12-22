@@ -19,6 +19,23 @@ const JSON_PAGE_LIMIT = 100;
 const CSV_PAGE_SIZE = 200;
 const NUMERIC_CELL = /^-?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?%?$/;
 
+const FLAG_DISPLAY: Record<string, string> = {
+  blocked: "Blocked",
+  captcha: "Captcha",
+  challenge: "Challenge",
+  rate_limited: "Rate limited",
+  login_wall: "Sign-in wall",
+  paywall: "Paywall",
+  empty_shell: "Empty shell",
+  refused: "Refused",
+  timeout: "Timed out",
+  truncated: "Truncated",
+  document_too_large: "Too large",
+  not_text: "Non-text",
+  network_error: "Network error",
+  http_error: "HTTP error",
+};
+
 function isNumericCell(value: string): boolean {
   const trimmed = value.trim();
   return trimmed.length > 0 && NUMERIC_CELL.test(trimmed);
@@ -316,7 +333,12 @@ export function DelimitedGrid({ text, format }: { text: string; format: "csv" | 
             type="button"
             size="xs"
             variant="ghost"
-            onClick={() => void exportCsv(`owc-document.${format}`, toCsv(headerLabels, dataRows))}
+            onClick={() =>
+              void exportCsv(
+                `owc-document.${format}`,
+                useHeader ? toCsv(headerLabels, dataRows) : toCsv(rows[0] ?? [], rows.slice(1)),
+              )
+            }
           >
             <Download />
             Export CSV
@@ -601,9 +623,10 @@ export function ContentView({
                   {capture.flags.map((flag) => (
                     <span
                       key={flag}
-                      className="rounded border border-warning/35 bg-background/70 px-1.5 py-0.5 font-mono text-[11px] text-foreground"
+                      title={flag}
+                      className="rounded border border-warning/35 bg-background/70 px-1.5 py-0.5 text-[11px] font-medium text-foreground"
                     >
-                      {flag}
+                      {FLAG_DISPLAY[flag] ?? flag}
                     </span>
                   ))}
                 </div>

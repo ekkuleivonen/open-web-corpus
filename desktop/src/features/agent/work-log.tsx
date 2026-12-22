@@ -8,7 +8,7 @@ import type {
   AgentToolItem,
   AgentUserItem,
 } from "@/features/agent/state";
-import { count } from "@/lib/text";
+import { count, formatNumber } from "@/lib/text";
 
 export type WorkLogFoldGroup = {
   kind: "fold";
@@ -170,7 +170,9 @@ export function SqlWorkRow({
       : item.status === "cancelled"
         ? "Cancelled"
         : item.totalRows !== null && item.totalRows !== undefined
-          ? count(item.totalRows, "row")
+          ? item.returnedRows !== null && item.returnedRows !== undefined && item.returnedRows < item.totalRows
+            ? `truncated · ${formatNumber(item.returnedRows)} of ${count(item.totalRows, "row")}`
+            : count(item.totalRows, "row")
           : "Done";
 
   const preview = item.query.replace(/\s+/g, " ").trim();
@@ -376,8 +378,18 @@ export function LiveActivityRow({
 
   if (paused) {
     const hasPendingView = items.some((item) => item.kind === "view-approval" && item.decision === "pending");
-    const hasPendingCrawl = items.some((item) => item.kind === "crawl-approval" && item.decision === "pending");
-    prefix = hasPendingView && !hasPendingCrawl ? "Waiting for view approval" : "Waiting for crawl approval";
+    const pendingCrawlApproval = items.find(
+      (item) => item.kind === "crawl-approval" && item.decision === "pending",
+    );
+    const isRealCrawl =
+      pendingCrawlApproval?.kind === "crawl-approval" &&
+      (pendingCrawlApproval.toolName === "mcp__owc__crawl" || pendingCrawlApproval.toolName === "crawl");
+    prefix =
+      hasPendingView && !pendingCrawlApproval
+        ? "Waiting for view approval"
+        : pendingCrawlApproval && !isRealCrawl
+          ? "Waiting for tool approval"
+          : "Waiting for crawl approval";
     showTimer = false;
   } else if (statusMessage) {
     prefix = `${statusMessage.replace(/…$/, "")} · `;

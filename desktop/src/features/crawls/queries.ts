@@ -79,7 +79,10 @@ function captureQuery<T>(scope: Scope, crawl: Crawl, sql: string | null, read: (
       return { value: read(answer.rows), coverage: answer.coverage, uncertain: answer.indexingUncertain, revision };
     },
     staleTime: ({ state }) => state.data?.revision === revision ? Infinity : 0,
-    refetchInterval: ({ state }) => state.status === "success" && (state.data?.revision !== revision || state.data?.uncertain) ? 15000 : false,
+    refetchInterval: ({ state }) => {
+      if (crawl.status === "StillCollecting") return 5000;
+      return state.status === "success" && (state.data?.revision !== revision || state.data?.uncertain) ? 15000 : false;
+    },
     gcTime: 120000,
   });
 }

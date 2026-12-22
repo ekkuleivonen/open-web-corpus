@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { FirstRemotePeer } from "@/features/network/first-remote-peer";
 import { control, type ClipboardStatus, type NetworkStatus } from "@/lib/control";
+import { copyText } from "@/lib/native";
 
 export function Invitations({ status, newFleet = false }: { status: NetworkStatus; newFleet?: boolean }) {
   const { ssh } = status;
@@ -167,10 +168,23 @@ export function Invitations({ status, newFleet = false }: { status: NetworkStatu
         </p>
       )}
       {ssh && (
-        <p>
-          For a backup or private invitation, run <code>owc fleet backup my-fleet.key</code> or{" "}
-          <code>owc fleet invite desktop.invitation</code> on {ssh}. Never publish either file.
-        </p>
+        <div className="space-y-1.5 rounded-lg border bg-panel p-2.5 text-xs">
+          <p className="text-muted-foreground">Run on {ssh} (never publish either file):</p>
+          <div className="flex flex-wrap gap-1.5">
+            {["owc fleet backup my-fleet.key", "owc fleet invite desktop.invitation"].map((cmd) => (
+              <button
+                key={cmd}
+                type="button"
+                onClick={() => copyText(cmd)}
+                title={`Copy ${cmd}`}
+                className="inline-flex items-center gap-1.5 rounded border bg-background px-2 py-1 font-mono text-[11px] hover:bg-accent"
+              >
+                <span>{cmd}</span>
+                <Copy className="size-3 text-muted-foreground" />
+              </button>
+            ))}
+          </div>
+        </div>
       )}
       <div className="flex flex-wrap gap-2">
         {!ssh && (
@@ -299,7 +313,7 @@ export function InviteSomeone() {
     setMessage("");
     try {
       await navigator.clipboard.writeText(ticket);
-      setMessage("Invitation copied. They can paste it into Join a network or owc join.");
+      setMessage("Invitation copied. Paste it into Join a network.");
     } catch {
       setError("Could not copy the invitation. Check the peer and clipboard permissions, then try again.");
     }

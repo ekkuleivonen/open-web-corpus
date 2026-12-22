@@ -47,36 +47,61 @@ function RemoteLogs({ member }: { member: Member }) {
 function Coverage({ progress: p, peer }: { progress: CrawlStatus; peer: PeerStatus }) {
   const copies = (count: number, holders: number) =>
     `${count} of ${holders}${count === 1 ? (holders === 1 ? " · This peer only" : " · Not durable yet") : ""}`;
+  const durableSummary = p.partial
+    ? "Partial"
+    : p.archivers <= 1
+      ? "This peer only"
+      : p.archive_copies >= 2 && p.crawl_copies >= 2
+        ? "Durable"
+        : "Not durable yet";
   return (
-    <InspectorSection title="Holder coverage">
-      <PropertyList rows={[
-        ["Crawl copies", copies(p.crawl_copies, p.dispatchers)],
-        ["End note copies", copies(p.end_note_copies, p.dispatchers)],
-        ["Dispatcher replies", `${p.dispatch_answered} of ${p.dispatchers}`],
-        ["Archive copies", p.archive_answered ? copies(p.archive_copies, p.archivers) : "Unknown"],
-        ["Archiver replies", `${p.archive_answered} of ${p.archivers}`],
-        ["Indexer replies", `${p.index_answered} of ${p.indexers}`],
-      ]} />
-      {p.partial && <p className="text-xs text-warning-foreground">Partial coverage. Counts reflect only the replies received for this site.</p>}
-      {!!p.holders.length && <table className="type-telemetry w-full text-right text-[11px]">
-        <thead>
-          <tr className="font-mono text-[10px] tracking-[0.07em] uppercase text-muted-foreground">
-            <th className="pb-1.5 text-left font-medium">Peer</th>
-            <th className="pb-1.5 font-medium">Job</th>
-            <th className="pb-1.5 font-medium">Ready</th>
-            <th className="pb-1.5 font-medium">Archived</th>
-          </tr>
-        </thead>
-        <tbody>{p.holders.map((holder) => (
-          <tr key={holder.peer_id} className="border-t">
-            <td className="py-1.5 text-left"><PeerId peer={holder.peer_id} yours={peer.fleetIds[holder.peer_id] === peer.fleetId} /></td>
-            <td className="text-muted-foreground">{holder.job}</td>
-            <td>{holder.job === "Archiver" ? "—" : formatNumber(holder.ready)}</td>
-            <td>{holder.job === "Indexer" ? "—" : formatNumber(holder.archived)}</td>
-          </tr>
-        ))}</tbody>
-      </table>}
-      <details className="text-xs wrap-anywhere select-text"><summary>Raw status</summary>{p.text}</details>
+    <InspectorSection>
+      <details open={durableSummary !== "Durable"} className="space-y-2.5">
+        <summary className="flex cursor-default items-center justify-between gap-2 text-xs font-medium">
+          <span>Holder coverage</span>
+          <span className="text-[11px] font-normal text-muted-foreground">{durableSummary}</span>
+        </summary>
+        <PropertyList rows={[
+          ["Crawl copies", copies(p.crawl_copies, p.dispatchers)],
+          ["End note copies", copies(p.end_note_copies, p.dispatchers)],
+          ["Dispatcher replies", `${p.dispatch_answered} of ${p.dispatchers}`],
+          ["Archive copies", p.archive_answered ? copies(p.archive_copies, p.archivers) : "Unknown"],
+          ["Archiver replies", `${p.archive_answered} of ${p.archivers}`],
+          ["Indexer replies", `${p.index_answered} of ${p.indexers}`],
+        ]} />
+        {p.partial && <p className="text-xs text-warning-foreground">Partial coverage. Counts reflect only the replies received for this site.</p>}
+        {!!p.holders.length && <table className="type-telemetry w-full text-right text-[11px]">
+          <thead>
+            <tr className="font-mono text-[10px] tracking-[0.07em] uppercase text-muted-foreground">
+              <th className="pb-1.5 text-left font-medium">Peer</th>
+              <th className="pb-1.5 font-medium">Job</th>
+              <th className="pb-1.5 font-medium">Ready</th>
+              <th className="pb-1.5 font-medium">Archived</th>
+            </tr>
+          </thead>
+          <tbody>{p.holders.map((holder) => (
+            <tr key={holder.peer_id} className="border-t">
+              <td className="py-1.5 text-left"><PeerId peer={holder.peer_id} yours={peer.fleetIds[holder.peer_id] === peer.fleetId} /></td>
+              <td className="text-muted-foreground">{holder.job}</td>
+              <td>{holder.job === "Archiver" ? "—" : formatNumber(holder.ready)}</td>
+              <td>{holder.job === "Indexer" ? "—" : formatNumber(holder.archived)}</td>
+            </tr>
+          ))}</tbody>
+        </table>}
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+          <details className="min-w-0 flex-1 text-xs wrap-anywhere select-text"><summary>Raw status</summary>{p.text}</details>
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            onClick={() => copyText(JSON.stringify(p, null, 2))}
+            className="text-muted-foreground hover:text-foreground"
+          >
+            <Copy />
+            Copy JSON
+          </Button>
+        </div>
+      </details>
     </InspectorSection>
   );
 }

@@ -23,6 +23,7 @@ type Props = {
 
 export function RemoteControls({ member, name, mode, finished }: Props) {
   const [choice, choose] = useState<{ action: RemoteAction; recovery: boolean } | null>(null);
+  const [lastTarget, setLastTarget] = useState<Target | null>(null);
   const [remembered, setRemembered] = useState(true);
   const stopped = mode === "stopped";
   const recovery = mode === "recovery";
@@ -65,6 +66,7 @@ export function RemoteControls({ member, name, mode, finished }: Props) {
   const labels = { start: "Start peer", restart: "Restart peer", stop: "Stop peer", update: "Update OWC" };
   const error = check.error ?? change.error;
   const review = (target: Target) => {
+    setLastTarget(target);
     change.reset();
     check.mutate(target, {
       onSuccess: () => setRemembered(rememberSSH(member, target)),
@@ -123,7 +125,7 @@ export function RemoteControls({ member, name, mode, finished }: Props) {
               {action && labels[action]} · {name}
             </DialogTitle>
             <DialogDescription>
-              Only OWC on this computer will change. SSH settings stay on this desktop.
+              Only OWC on {installed?.ssh ?? name} will change. SSH settings stay on this desktop.
             </DialogDescription>
           </DialogHeader>
           {!remembered && <p role="alert">Couldn’t save SSH settings on this desktop.</p>}
@@ -181,13 +183,13 @@ export function RemoteControls({ member, name, mode, finished }: Props) {
               <p>Use a computer whose identity you’ve already checked in Terminal.</p>
               <label className="block">
                 SSH alias or user@computer
-                <Input name="ssh" defaultValue={check.variables?.ssh ?? ""} autoFocus required />
+                <Input name="ssh" defaultValue={check.variables?.ssh ?? lastTarget?.ssh ?? ""} autoFocus required />
               </label>
               <label className="block">
-                Absolute data folder (optional)
+                Data folder on remote computer (optional)
                 <Input
                   name="data"
-                  defaultValue={check.variables?.data ?? ""}
+                  defaultValue={check.variables?.data ?? lastTarget?.data ?? ""}
                   placeholder="/home/alex/.local/share/owc"
                 />
               </label>

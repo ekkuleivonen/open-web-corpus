@@ -343,7 +343,7 @@ function Discover({
             />
           </label>
           <label className="block space-y-1">
-            Remote data folder (optional)
+            Data folder on remote computer (optional)
             <Input
               value={folder}
               onChange={(e) => {

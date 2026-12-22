@@ -1,4 +1,4 @@
-import { Copy, Download, X } from "lucide-react";
+import { Copy, Download, Filter, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useOptionalTabs } from "@/app/tabs";
 import { extractSqlTable } from "@/app/tabs-state";
@@ -30,8 +30,13 @@ function compareValues(a: Value, b: Value): number {
 
 function exportStem(sql?: string): string {
   const table = sql ? extractSqlTable(sql) : null;
-  const safe = table ? table.replace(/[^a-z0-9._-]+/gi, "-") : "query";
+  const safe = table ? table.replace(/[^a-z0-9._-]+/gi, "-") : "sql";
   return `owc-${safe}`;
+}
+
+function formatElapsed(elapsedMs: number): string {
+  if (elapsedMs < 1000) return `${Math.max(1, Math.round(elapsedMs))} ms`;
+  return `${(elapsedMs / 1000).toFixed(1)} s`;
 }
 
 export function ResultsTable({ result, sql }: { result: QueryResult; sql?: string }) {
@@ -130,9 +135,10 @@ export function ResultsTable({ result, sql }: { result: QueryResult; sql?: strin
       <div className="flex h-8 shrink-0 items-center gap-2 border-b pr-2 pl-4 text-[11px] text-muted-foreground">
         <span className="shrink-0 tabular-nums">
           {filterText.trim()
-            ? `${formatNumber(rows.length)} of ${count(result.rows.length, "row")}`
+            ? `${formatNumber(rows.length)} of ${count(result.rows.length, "row")} loaded`
             : count(result.rows.length, "row")}{" "}
-          in {(result.elapsedMs / 1000).toFixed(1)} s
+          in {formatElapsed(result.elapsedMs)}
+          {sort ? " · sorted loaded" : ""}
         </span>
         {result.rows.length > 0 && (
           <Input
@@ -177,7 +183,7 @@ export function ResultsTable({ result, sql }: { result: QueryResult; sql?: strin
         </div>
       ) : (
         <DataTable
-          label="Query results"
+          label="SQL results"
           rows={rows}
           columns={columns}
           rowKey={(row) => String(row.index)}
@@ -191,6 +197,7 @@ export function ResultsTable({ result, sql }: { result: QueryResult; sql?: strin
         <RowDetail
           columns={result.columns}
           values={selectedRow.values}
+          onFilter={(val) => setFilterText(val)}
           onOpenUrl={tabs ? (url) => tabs.openBrowseTab(url, { autoFetch: false }) : undefined}
           onClose={() => setSelected(null)}
         />
@@ -213,11 +220,13 @@ function NoRows({ incomplete }: { incomplete: boolean }) {
 function RowDetail({
   columns,
   values,
+  onFilter,
   onOpenUrl,
   onClose,
 }: {
   columns: string[];
   values: Value[];
+  onFilter: (value: string) => void;
   onOpenUrl?: (url: string) => void;
   onClose: () => void;
 }) {
@@ -232,7 +241,7 @@ function RowDetail({
           return (
             <div key={`${index}:${column}`} className="contents">
               <dt className="font-mono text-muted-foreground">{column}</dt>
-              <dd className="flex min-w-0 items-start gap-2 font-mono [overflow-wrap:anywhere] whitespace-pre-wrap select-text">
+              <dd className="flex min-w-0 items-start gap-1.5 font-mono [overflow-wrap:anywhere] whitespace-pre-wrap select-text">
                 <span className="min-w-0 flex-1">
                   {onOpenUrl && isHttpUrl(val) ? (
                     <button
@@ -249,17 +258,30 @@ function RowDetail({
                   )}
                 </span>
                 {val !== null && (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon-xs"
-                    aria-label={`Copy ${column}`}
-                    title={`Copy ${column}`}
-                    onClick={() => copyText(String(val))}
-                    className="size-5 shrink-0 text-muted-foreground hover:text-foreground"
-                  >
-                    <Copy className="size-3" />
-                  </Button>
+                  <>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-xs"
+                      aria-label={`Filter rows by ${column}`}
+                      title={`Filter loaded rows to ${String(val)}`}
+                      onClick={() => onFilter(String(val))}
+                      className="size-5 shrink-0 text-muted-foreground hover:text-foreground"
+                    >
+                      <Filter className="size-3" />
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-xs"
+                      aria-label={`Copy ${column}`}
+                      title={`Copy ${column}`}
+                      onClick={() => copyText(String(val))}
+                      className="size-5 shrink-0 text-muted-foreground hover:text-foreground"
+                    >
+                      <Copy className="size-3" />
+                    </Button>
+                  </>
                 )}
               </dd>
             </div>
@@ -272,6 +294,5 @@ function RowDetail({
 
 function Cell({ value }: { value: Value }) {
   if (value === null) return <span className="text-muted-foreground">null</span>;
-  if (typeof value === "number") return formatNumber(value);
   return String(value);
 }
