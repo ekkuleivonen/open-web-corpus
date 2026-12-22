@@ -13,6 +13,7 @@ import type { useStatus } from "@/features/peer/queries";
 import { control, type Connection, type Target } from "@/lib/control";
 import { connectionLabel, type connectionState } from "@/features/network/connection-state";
 import { useChangeConnection, type useChoices } from "@/features/network/queries";
+import { UpdatePill } from "@/features/update/update-pill";
 
 type Props = {
   finish: (done: Completion) => void;
@@ -125,6 +126,9 @@ export function StartPage({ choices, status, state, finish }: Props) {
             );
           })}
         </fieldset>
+        <div className="flex items-center justify-between border-t px-4 py-2.5 text-[11px] text-muted-foreground">
+          <UpdatePill />
+        </div>
       </aside>
       <div className="flex min-w-0 flex-1 flex-col">
         <div

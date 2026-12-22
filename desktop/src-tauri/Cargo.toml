@@ -30,6 +30,7 @@ semver = "1"
 owc-ai = { path = "../../crates/ai" }
 owc-control = { path = "../../crates/control" }
 owc-crawl = { path = "../../crates/crawl" }
+owc-update = { path = "../../crates/update" }
 serde = { version = "1", features = ["derive"] }
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"

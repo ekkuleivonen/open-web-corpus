@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
+  AppUpdateStatus,
   BrowserCheck,
   FirstPeer,
   Member,
@@ -190,4 +191,8 @@ export const control = {
   patternStart: (pattern: string) => invoke<string | null>("pattern_start", { pattern }),
   requestCrawl: (scope: Scope, request: NewCrawl) =>
     invoke<void>("crawl", { ...scope, request }),
+  appUpdateStatus: () => invoke<AppUpdateStatus>("app_update_status"),
+  checkAppUpdate: (force: boolean) => invoke<AppUpdateStatus>("check_app_update", { force }),
+  stageFleetUpdate: (targetVersion: string) => invoke<AppUpdateStatus>("stage_fleet_update", { targetVersion }),
+  applyAppUpdate: () => invoke<void>("apply_app_update"),
 };

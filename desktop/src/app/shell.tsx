@@ -11,6 +11,7 @@ import { NetworkScreen } from "@/features/network/network-screen";
 import { PeerScreen } from "@/features/peer/peer-screen";
 import { BrowserSandboxBanner } from "@/features/peer/browser-sandbox";
 import { useStatus } from "@/features/peer/queries";
+import { useFleetUpdateWatcher } from "@/features/update/use-app-update";
 import { QueryScreen } from "@/features/query/query-screen";
 import { Finish, type Completion } from "@/features/network/setup";
 import { StartPage } from "@/features/network/start-page";
@@ -75,6 +76,7 @@ export function Shell() {
         ) : (
           <Workspace
             scope={{ generation: status.data.generation, networkId: status.data.peer.networkId }}
+            peer={status.data.peer}
             browser={status.data.peer.browser}
             key={`${status.data.generation}/${status.data.peer.networkId}`}
           />
@@ -86,7 +88,16 @@ export function Shell() {
   );
 }
 
-function Workspace({ scope, browser }: { scope: Scope; browser: BrowserCheck | null | undefined }) {
+function Workspace({
+  scope,
+  peer,
+  browser,
+}: {
+  scope: Scope;
+  peer: import("@/lib/control").PeerStatus;
+  browser: BrowserCheck | null | undefined;
+}) {
+  useFleetUpdateWatcher(peer, scope);
   return (
     <TabsProvider scope={scope}>
       <div className="flex h-screen flex-col overflow-hidden bg-background text-foreground">

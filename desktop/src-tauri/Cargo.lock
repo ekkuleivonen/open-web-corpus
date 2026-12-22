@@ -3302,6 +3302,7 @@ dependencies = [
  "owc-ai",
  "owc-control",
  "owc-crawl",
+ "owc-update",
  "semver",
  "serde",
  "serde_json",
@@ -3398,6 +3399,24 @@ dependencies = [
  "url",
  "uuid 1.29.3",
  "warc",
+]
+
+[[package]]
+name = "owc-update"
+version = "0.1.20"
+dependencies = [
+ "anyhow",
+ "flate2",
+ "reqwest",
+ "self-replace",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tar",
+ "tempfile",
+ "tokio",
+ "url",
 ]
 
 [[package]]
@@ -4257,6 +4276,17 @@ dependencies = [
  "rustc-hash",
  "servo_arc",
  "smallvec",
+]
+
+[[package]]
+name = "self-replace"
+version = "1.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "609c5606d9d357b26e4ee1a7a01beac396628d0fa01ebbade2a09cefb88e65af"
+dependencies = [
+ "fastrand",
+ "tempfile",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
