@@ -1,4 +1,4 @@
-pub const PARSER_VERSION: u32 = 2;
+pub const PARSER_VERSION: u32 = 3;
 
 pub mod characters;
 pub mod csv;
@@ -8,17 +8,15 @@ pub mod json;
 pub mod links;
 pub mod normal;
 mod parsed;
-pub mod process;
-pub mod script_json;
-mod wire;
+mod script_json;
 
 pub use characters::{Characters, characters};
-pub use csv::{CsvRow, csv_rows, tsv_rows};
+pub use csv::CsvRow;
 pub use dom::{Dom, Node, NodeKind};
 pub use format::{Format, format, media_type_essence};
-pub use json::{JsonKind, JsonRow, is_json, json_rows};
+pub use json::{JsonKind, JsonRow, is_json};
 pub use links::{LinkKind, LinkRow, links, refresh_address, resolve};
 pub use normal::normal_form;
-pub use parsed::{ParseError, Rows, parse};
-pub use process::{ParseLimits, ParseProgram};
-pub use script_json::script_json_rows;
+pub use parsed::{
+    ParseError, ParseLimits, Rows, parse, parse_links, parse_until, parse_with_limits,
+};

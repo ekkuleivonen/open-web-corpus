@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -9,6 +10,7 @@ use arrow_array::RecordBatch;
 use arrow_ipc::CompressionType;
 use arrow_ipc::writer::{IpcWriteOptions, StreamWriter};
 use minicbor::{Decode, Encode};
+use owc_parse::ParseLimits;
 use parquet::arrow::arrow_writer::ArrowWriter;
 use parquet::basic::{Compression, ZstdLevel};
 use parquet::file::properties::WriterProperties;
@@ -29,6 +31,8 @@ pub struct RowsPolicy {
     pub now: Box<dyn Fn() -> SystemTime + Send>,
     pub stream_bytes: u64,
     pub split_bytes: u64,
+    pub parse_limits: ParseLimits,
+    pub pause_indexing: Option<Arc<AtomicBool>>,
 }
 
 impl Default for RowsPolicy {
@@ -40,6 +44,8 @@ impl Default for RowsPolicy {
             now: Box::new(SystemTime::now),
             stream_bytes: 32 << 20,
             split_bytes: 256 << 20,
+            parse_limits: ParseLimits::default(),
+            pause_indexing: None,
         }
     }
 }

@@ -17,7 +17,7 @@ fn segment() -> Segment {
 }
 
 fn segment_dir(dir: &Path) -> PathBuf {
-    dir.join("parts/-example.com/-")
+    dir.join("parts").join(segment().dir())
 }
 
 fn files(dir: &Path, prefix: &str) -> Vec<PathBuf> {

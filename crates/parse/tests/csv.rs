@@ -5,8 +5,25 @@ mod saved_responses;
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use owc_parse::{CsvRow, Format, characters, csv_rows, tsv_rows};
+use owc_parse::{CsvRow, Format, characters, parse};
 use saved_responses::{Saved, saved_responses};
+use url::Url;
+
+fn page() -> Url {
+    Url::parse("http://example.com/").unwrap()
+}
+
+fn csv_rows(text: &str) -> Option<Vec<CsvRow>> {
+    parse(text.as_bytes(), Format::Csv, None, &page())
+        .ok()
+        .map(|rows| rows.csv)
+}
+
+fn tsv_rows(text: &str) -> Option<Vec<CsvRow>> {
+    parse(text.as_bytes(), Format::Tsv, None, &page())
+        .ok()
+        .map(|rows| rows.csv)
+}
 
 const RECORDS_COUNTED_BY_HAND: [(&str, usize); 8] = [
     ("batch-001/r025", 504),

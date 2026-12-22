@@ -1,6 +1,4 @@
-use owc_parse::{
-    Characters, Dom, Format, LinkKind, LinkRow, characters, dom, links, refresh_address,
-};
+use owc_parse::{Dom, Format, LinkKind, LinkRow, parse, refresh_address};
 use url::Url;
 
 const PAGE: &str = "http://example.com/dir/page.html";
@@ -36,17 +34,8 @@ fn row(element: &str, raw_href: &str, anchor_text: Option<&str>, resolved: &str)
 }
 
 fn read(text: &str, format: Format) -> (Dom, Vec<LinkRow>) {
-    let characters = Characters {
-        text: text.to_owned(),
-        replaced: false,
-        character_set: encoding_rs::UTF_8,
-    };
-    let tree = match format {
-        Format::Html => dom::html(&characters),
-        _ => dom::xml(&characters).expect("the document is read"),
-    };
-    let found = links(&tree, &Url::parse(PAGE).unwrap());
-    (tree, found)
+    let parsed = parse(text.as_bytes(), format, None, &Url::parse(PAGE).unwrap()).unwrap();
+    (parsed.dom.unwrap(), parsed.links)
 }
 
 fn rows(text: &str, format: Format) -> Vec<Row> {
@@ -495,15 +484,17 @@ fn in_windows_1252(text: &str, format: Format) -> Vec<String> {
 }
 
 fn resolved(document: &[u8], format: Format, content_type: &str) -> Vec<String> {
-    let characters = characters(document, format, Some(content_type));
-    let tree = match format {
-        Format::Html => dom::html(&characters),
-        _ => dom::xml(&characters).unwrap(),
-    };
-    links(&tree, &Url::parse(PAGE).unwrap())
-        .into_iter()
-        .map(|row| row.resolved.to_string())
-        .collect()
+    parse(
+        document,
+        format,
+        Some(content_type),
+        &Url::parse(PAGE).unwrap(),
+    )
+    .unwrap()
+    .links
+    .into_iter()
+    .map(|row| row.resolved.to_string())
+    .collect()
 }
 
 #[test]

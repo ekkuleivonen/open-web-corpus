@@ -1,6 +1,4 @@
 mod fixture;
-#[path = "../../parse_program.rs"]
-mod parse_program;
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap};
@@ -11,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use owc_address::{site as site_of_host, suffix as suffix_of_host};
 use owc_flagger::flags as flags_of_record;
-use owc_parse::{Format, ParseLimits, ParseProgram, characters, parse};
+use owc_parse::{Format, characters, parse};
 use owc_query::{QueryLimits, Value, ask};
 use owc_store::{
     CaptureRecord, Readers, RowsBuilder, Segment, Store, build_missing_rows, first_header, header,
@@ -936,10 +934,6 @@ fn record_fetch(store: &mut Store, fetch: &Fetch, rows_built: bool) -> StoredCap
     }
 }
 
-fn program() -> ParseProgram {
-    parse_program::parse_program(ParseLimits::default())
-}
-
 fn open_indexed_counts(dir: &Path) -> HashMap<Segment, u64> {
     let mut counts = HashMap::new();
     for files in snapshot(dir).unwrap() {
@@ -998,11 +992,11 @@ async fn build_corpus(dir: &Path, readers: &Arc<Readers>) -> (Vec<StoredCapture>
     for segment in &batch_two_segments {
         store.finish_index(segment).unwrap();
     }
-    build_missing_rows(dir, &program(), &AtomicBool::new(false)).unwrap();
+    build_missing_rows(dir, &AtomicBool::new(false)).unwrap();
 
     let mut expected_open = HashMap::new();
     {
-        let running = RowsBuilder::start(dir.to_owned(), program(), Arc::clone(readers), |error| {
+        let running = RowsBuilder::start(dir.to_owned(), Arc::clone(readers), |error| {
             panic!("{error}")
         });
         store.tell_when_changed(running.waker());

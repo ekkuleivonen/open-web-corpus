@@ -1,7 +1,6 @@
-parser-version 2
+parser-version 3
 toolchain rustc 1.100.1 (20ddd0171 2026-11-25)
 library bitflags 2.13.2
-library cap 0.1.2
 library cfg-if 1.0.5
 library core_detect 1.0.0
 library displaydoc 0.2.7
@@ -24,8 +23,6 @@ library lock_api 0.4.14
 library log 0.4.35
 library markup5ever 0.40.0
 library memchr 2.8.4
-library minicbor 2.3.1
-library minicbor-derive 0.19.5
 library multiversion_no_op 1.0.0
 library new_debug_unreachable 1.0.6
 library parking_lot 0.12.5
@@ -51,7 +48,6 @@ library smallvec 1.16.6
 library stable_deref_trait 1.2.1
 library string_cache 0.11.0
 library string_cache_codegen 0.11.2
-library syn 2.0.119
 library syn 3.0.10
 library synstructure 0.14.0
 library tendril 0.5.1

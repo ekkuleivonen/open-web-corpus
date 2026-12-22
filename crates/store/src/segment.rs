@@ -44,7 +44,7 @@ impl Segment {
         self.prefix.strip_prefix("parsed-v")?.parse().ok()
     }
 
-    pub(crate) fn dir(&self) -> PathBuf {
+    pub fn dir(&self) -> PathBuf {
         PathBuf::from(format!("-{}", escape(&self.site))).join(format!("-{}", escape(&self.prefix)))
     }
 

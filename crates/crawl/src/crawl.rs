@@ -1,4 +1,5 @@
 use std::io;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -10,12 +11,14 @@ use owc_logs::{Line, Logs};
 use owc_store::{
     CaptureRecord, Readable, Readers, SignedCapture, Store, first_header, header, readable,
 };
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{Semaphore, mpsc, watch};
 use url::Url;
 
 use crate::archival::Archival;
 use crate::pattern::Pattern;
-use owc_parse::{LinkKind, ParseProgram, Rows, normal_form, refresh_address, resolve};
+use owc_parse::{
+    LinkKind, LinkRow, ParseLimits, normal_form, parse_links, refresh_address, resolve,
+};
 
 pub const CEILING: u64 = 1_000_000;
 
@@ -95,43 +98,86 @@ fn page_readable<'a>(record: &CaptureRecord, document: Option<&'a [u8]>) -> Opti
 }
 
 enum Parsed {
-    Rows(Option<Rows>),
+    Links(Option<Vec<LinkRow>>),
+    Failed(&'static str),
     Cancelled,
 }
 
+struct StopOnDrop(Arc<AtomicBool>);
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+fn parse_slots() -> Arc<Semaphore> {
+    Arc::new(Semaphore::new(
+        std::thread::available_parallelism()
+            .map(usize::from)
+            .unwrap_or(1)
+            .clamp(1, 4),
+    ))
+}
+
 async fn parse_page(
-    program: &ParseProgram,
+    limits: ParseLimits,
+    slots: &Arc<Semaphore>,
     record: &CaptureRecord,
     document: Option<&[u8]>,
     page: &Url,
     cancel: &mut Option<watch::Receiver<Signal>>,
 ) -> Parsed {
     let Some(readable) = page_readable(record, document) else {
-        return Parsed::Rows(None);
+        return Parsed::Links(None);
     };
-    let (sender, parsed) = oneshot::channel();
-    let _running = program.start(
-        readable.document,
-        readable.format,
-        readable.content_type.as_deref(),
-        page,
-        move |rows| {
-            let _ = sender.send(rows);
+    let permit = tokio::select! {
+        biased;
+        _ = wait_cancelled(cancel) => return Parsed::Cancelled,
+        permit = Arc::clone(slots).acquire_owned() => match permit {
+            Ok(permit) => permit,
+            Err(_) => return Parsed::Failed("parse_crashed"),
         },
-    );
+    };
+    let document = readable.document.to_vec();
+    let format = readable.format;
+    let content_type = readable.content_type;
+    let page = page.clone();
+    let stop = Arc::new(AtomicBool::new(false));
+    let _stop_on_drop = StopOnDrop(Arc::clone(&stop));
+    let stopping = Arc::clone(&stop);
+    let mut handle = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        parse_links(
+            &document,
+            format,
+            content_type.as_deref(),
+            &page,
+            limits,
+            Some(&stopping),
+        )
+    });
     tokio::select! {
         biased;
-        _ = wait_cancelled(cancel) => Parsed::Cancelled,
-        parsed = parsed => Parsed::Rows(parsed.ok().and_then(Result::ok).and_then(Result::ok)),
+        _ = wait_cancelled(cancel) => {
+            stop.store(true, Ordering::Relaxed);
+            Parsed::Cancelled
+        }
+        parsed = &mut handle => match parsed {
+            Ok(Some(Ok(links))) => Parsed::Links(Some(links)),
+            Ok(Some(Err(error))) => Parsed::Failed(error.as_str()),
+            Ok(None) => Parsed::Cancelled,
+            Err(_) => Parsed::Failed("parse_crashed"),
+        },
     }
 }
 
-fn found(record: &CaptureRecord, page: &Url, rows: Option<Rows>) -> Found {
+fn found(record: &CaptureRecord, page: &Url, rows: Option<Vec<LinkRow>>) -> Found {
     let mut found = Found {
         links: Vec::new(),
         jumps: Vec::new(),
     };
-    for row in rows.into_iter().flat_map(|rows| rows.links) {
+    for row in rows.into_iter().flatten() {
         match row.kind {
             LinkKind::Refresh => found.jumps.push(row.resolved),
             LinkKind::Other => found.links.push(row.resolved),
@@ -163,19 +209,26 @@ pub enum CrawlOutcome {
 pub struct CrawlStore {
     network: Option<Arc<dyn Archival>>,
     inner: Mutex<Store>,
-    program: ParseProgram,
+    parse_limits: ParseLimits,
+    parse_slots: Arc<Semaphore>,
     readers: Arc<Readers>,
 }
 
 impl CrawlStore {
-    pub fn new(mut store: Store, program: ParseProgram, readers: Arc<Readers>) -> CrawlStore {
+    pub fn new(mut store: Store, readers: Arc<Readers>) -> CrawlStore {
         store.track_publications(Arc::clone(&readers));
         CrawlStore {
             network: None,
             inner: Mutex::new(store),
-            program,
+            parse_limits: ParseLimits::default(),
+            parse_slots: parse_slots(),
             readers,
         }
+    }
+
+    pub fn with_parse_limits(mut self, parse_limits: ParseLimits) -> Self {
+        self.parse_limits = parse_limits;
+        self
     }
 
     pub fn with_network(mut self, network: Arc<dyn Archival>) -> Self {
@@ -260,21 +313,24 @@ impl CrawlStore {
         let (fetched, feedback) = fetcher.lent(&job.address, clock).await;
         let mut record = record_of(&fetched, &job);
         let parse_started = Instant::now();
-        let Parsed::Rows(rows) = parse_page(
-            &self.program,
+        let (rows, parse_error) = match parse_page(
+            self.parse_limits,
+            &self.parse_slots,
             &record,
             fetched.document.as_deref(),
             &job.address,
             &mut None,
         )
         .await
-        else {
-            unreachable!()
+        {
+            Parsed::Links(rows) => (rows, None),
+            Parsed::Failed(error) => (None, Some(error)),
+            Parsed::Cancelled => unreachable!(),
         };
         let mut line =
             fetch_line(&job.crawl, &site, &fetched).millis("parse_ms", parse_started.elapsed());
-        if rows.is_none() && page_readable(&record, fetched.document.as_deref()).is_some() {
-            line = line.text("parse_error", "no links from document parser");
+        if let Some(error) = parse_error {
+            line = line.text("parse_error", error);
         }
         logs.write(line);
         let links = found(&record, &job.address, rows);
@@ -329,41 +385,43 @@ pub async fn crawl_shared(
 mod tests {
     use owc_parse::ParseLimits;
 
-    use crate::parse_program::parse_program;
-
     use super::*;
 
     #[tokio::test]
     async fn a_page_whose_parse_is_stopped_gives_no_links_but_its_redirect_and_refresh_are_followed()
      {
-        let program = parse_program(ParseLimits {
-            memory: 16 << 20,
+        let limits = ParseLimits {
+            dom_nodes: 1_000,
             ..ParseLimits::default()
-        });
-        let found = |breaks: usize| {
-            let program = program.clone();
-            async move {
-                let mut record = CaptureRecord::new("https://example.com/", 1, "c");
-                record.format = Some(Format::Html.as_str().to_owned());
-                record.redirect_url = Some("https://example.com/moved".to_owned());
-                record.response_headers = vec![header(b"Refresh", b"0; url=/refreshed")];
-                let document = format!("{}<a href='/linked'>x</a>", "<br>".repeat(breaks));
-                let page = Url::parse(&record.url).unwrap();
-                let Parsed::Rows(rows) = parse_page(
-                    &program,
-                    &record,
-                    Some(document.as_bytes()),
-                    &page,
-                    &mut None,
-                )
-                .await
-                else {
-                    panic!("parse was not cancelled");
-                };
-                let found = found(&record, &page, rows);
-                let strings = |urls: Vec<Url>| urls.iter().map(Url::to_string).collect::<Vec<_>>();
-                (strings(found.links), strings(found.jumps))
-            }
+        };
+        let found = |breaks: usize| async move {
+            let mut record = CaptureRecord::new("https://example.com/", 1, "c");
+            record.format = Some(Format::Html.as_str().to_owned());
+            record.redirect_url = Some("https://example.com/moved".to_owned());
+            record.response_headers = vec![header(b"Refresh", b"0; url=/refreshed")];
+            let document = format!("{}<a href='/linked'>x</a>", "<br>".repeat(breaks));
+            let page = Url::parse(&record.url).unwrap();
+            let slots = parse_slots();
+            let result = parse_page(
+                limits,
+                &slots,
+                &record,
+                Some(document.as_bytes()),
+                &page,
+                &mut None,
+            )
+            .await;
+            let rows = match result {
+                Parsed::Links(rows) => rows,
+                Parsed::Failed(error) => {
+                    assert_eq!(error, "parse_limit_exceeded");
+                    None
+                }
+                Parsed::Cancelled => panic!("parse was not cancelled"),
+            };
+            let found = found(&record, &page, rows);
+            let strings = |urls: Vec<Url>| urls.iter().map(Url::to_string).collect::<Vec<_>>();
+            (strings(found.links), strings(found.jumps))
         };
         let jumps = [
             "https://example.com/moved".to_owned(),
@@ -376,6 +434,6 @@ mod tests {
                 jumps.to_vec()
             )
         );
-        assert_eq!(found(300_000).await, (Vec::new(), jumps.to_vec()));
+        assert_eq!(found(2_000).await, (Vec::new(), jumps.to_vec()));
     }
 }

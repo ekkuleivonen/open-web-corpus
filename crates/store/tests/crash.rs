@@ -1,9 +1,6 @@
 #[path = "../../test_peer.rs"]
 mod test_peer;
 
-#[path = "../../parse_program.rs"]
-mod parse_program;
-
 use libtest_mimic::{Arguments, Trial};
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
@@ -157,10 +154,6 @@ fn kill_at_random_moments(dir: &Path) {
     assert!(chunks > 2, "too few seals to mean anything");
 }
 
-fn parse() -> owc_parse::ParseProgram {
-    parse_program::parse_program(owc_parse::ParseLimits::default())
-}
-
 fn interrupt_append(dir: &Path) {
     let dom = snapshot(dir)
         .unwrap()
@@ -178,7 +171,6 @@ fn interrupt_append(dir: &Path) {
     };
     let builder = RowsBuilder::start_with(
         dir.to_owned(),
-        parse(),
         Readers::new(),
         RowsPolicy {
             now: Box::new(clock),
@@ -208,7 +200,7 @@ fn restart_between_tables() {
             .unwrap();
     };
     keep(1, b"<h2>One</h2>");
-    build_missing_rows(dir, &parse(), &stop).unwrap();
+    build_missing_rows(dir, &stop).unwrap();
     let before = snapshot(dir).unwrap().remove(0).ranges;
     keep(2, b"<h2>Two</h2><a href='/'>home</a>");
     drop(store);
@@ -245,8 +237,8 @@ fn restart_between_tables() {
     };
     assert_eq!(count(&before[0], RowsTable::Documents), 1);
     assert_eq!(count(&before[0], RowsTable::Dom), 6);
-    assert_eq!(build_missing_rows(dir, &parse(), &stop).unwrap(), 1);
-    assert_eq!(build_missing_rows(dir, &parse(), &stop).unwrap(), 0);
+    assert_eq!(build_missing_rows(dir, &stop).unwrap(), 1);
+    assert_eq!(build_missing_rows(dir, &stop).unwrap(), 0);
     let after = snapshot(dir).unwrap().remove(0);
     assert_eq!(after.archives[0].through, 2);
     assert_eq!(count(&after.ranges[0], RowsTable::Documents), 2);

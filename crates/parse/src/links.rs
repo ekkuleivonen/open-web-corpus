@@ -1,7 +1,6 @@
 use std::borrow::Cow;
 
 use encoding_rs::{EncoderResult, Encoding, UTF_8};
-use minicbor::{Decode, Encode};
 use url::Url;
 
 use crate::dom::XHTML;
@@ -15,31 +14,21 @@ const RDF: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
 const RSS_1: &str = "http://purl.org/rss/1.0/";
 const ANCHOR_TEXT_LENGTH: usize = 512;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LinkKind {
-    #[n(0)]
     Refresh,
-    #[n(1)]
     Other,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LinkRow {
-    #[n(0)]
     pub node_index: usize,
-    #[n(1)]
     pub raw_href: String,
-    #[n(2)]
     pub anchor_text: Option<String>,
-    #[n(3)]
     pub target_url: String,
-    #[n(4)]
     pub target_host: String,
-    #[n(5)]
     pub fragment: Option<String>,
-    #[n(6)]
     pub kind: LinkKind,
-    #[cbor(n(7), with = "crate::wire::address")]
     pub resolved: Url,
 }
 

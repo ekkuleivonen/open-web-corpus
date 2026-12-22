@@ -228,7 +228,6 @@ async fn a_lone_archive_saves_locally_without_building_tables() -> Result<()> {
     let (tx, rx) = std::sync::mpsc::channel();
     let builder = RowsBuilder::start_with(
         peer.dir.path().into(),
-        parse_program::parse_program(Default::default()),
         Readers::new(),
         owc_store::RowsPolicy {
             index_site: Box::new(move |site| {
@@ -304,7 +303,6 @@ async fn a_group_that_seals_during_commit_is_copied_after_saved() -> Result<()> 
     };
     let source = Arc::new(CrawlStore::new(
         Store::open_with(a.dir.path(), policy)?,
-        owc_parse::ParseProgram::new("unused", Default::default()),
         Readers::new(),
     ));
     a.service.writer.set(Arc::downgrade(&source)).unwrap();

@@ -2,7 +2,7 @@ use crate::replication::management::ActiveCrawls;
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
 use owc_control::{
@@ -14,7 +14,6 @@ use owc_control::{
 use owc_crawl::{CrawlOutcome, CrawlRequest, CrawlStore, Ending, crawl_shared};
 use owc_fetcher::{AddressCheck, Fetcher, Lookup};
 use owc_logs::{Line, Logs};
-use owc_parse::ParseProgram;
 use owc_query::QueryLimits;
 use owc_store::{Readers, RowsBuilder, RowsPolicy};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -36,6 +35,7 @@ pub struct DaemonOptions {
     pub progress_capacity: usize,
     pub write_timeout: Duration,
     pub browsers: Option<owc_browser::Browsers>,
+    pub pause_indexing: Option<Arc<AtomicBool>>,
 }
 
 impl Default for DaemonOptions {
@@ -44,6 +44,7 @@ impl Default for DaemonOptions {
             progress_capacity: DEFAULT_PROGRESS_CAPACITY,
             write_timeout: DEFAULT_WRITE_TIMEOUT,
             browsers: None,
+            pause_indexing: None,
         }
     }
 }
@@ -91,7 +92,6 @@ impl Drop for ActiveCrawl {
 pub async fn serve<L, C, F>(
     data: PathBuf,
     fetcher: Fetcher<L, C>,
-    program: ParseProgram,
     shutdown: F,
 ) -> Result<(), String>
 where
@@ -99,13 +99,12 @@ where
     C: AddressCheck + Send + Sync + 'static,
     F: Future<Output = ()>,
 {
-    serve_with_options(data, fetcher, program, DaemonOptions::default(), shutdown).await
+    serve_with_options(data, fetcher, DaemonOptions::default(), shutdown).await
 }
 
 pub async fn serve_with_options<L, C, F>(
     data: PathBuf,
     fetcher: Fetcher<L, C>,
-    program: ParseProgram,
     options: DaemonOptions,
     shutdown: F,
 ) -> Result<(), String>
@@ -118,6 +117,7 @@ where
         progress_capacity,
         write_timeout,
         browsers,
+        pause_indexing,
     } = options;
     let (saved, key, mut store) = Membership::open_store(&data)?;
     let peer_id = store.peer().to_string();
@@ -136,18 +136,15 @@ where
     };
     let readers = Readers::new();
     let replication = discovery.replication.clone();
-    let rows_builder = RowsBuilder::start_with(
-        data.clone(),
-        program.clone(),
-        Arc::clone(&readers),
-        RowsPolicy {
-            max_age,
-            ..replication.rows_policy()
-        },
-        |error| {
+    let policy = RowsPolicy {
+        max_age,
+        pause_indexing,
+        ..replication.rows_policy()
+    };
+    let rows_builder =
+        RowsBuilder::start_with(data.clone(), Arc::clone(&readers), policy, |error| {
             eprintln!("owc: building rows: {error}");
-        },
-    );
+        });
     store.tell_when_changed(rows_builder.waker());
     let (deadline, mut due) = watch::channel(None);
     let replication = Arc::clone(&discovery.replication);
@@ -159,9 +156,8 @@ where
             replication.archive_sealed(sealed);
         }
     });
-    let crawl_store = Arc::new(
-        CrawlStore::new(store, program, Arc::clone(&readers)).with_network(discovery.clone()),
-    );
+    let crawl_store =
+        Arc::new(CrawlStore::new(store, Arc::clone(&readers)).with_network(discovery.clone()));
     discovery
         .replication
         .writer

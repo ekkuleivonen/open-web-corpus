@@ -3,9 +3,9 @@ use std::fs::{self, File};
 use std::io::{self, Read};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -15,13 +15,15 @@ use arrow_ipc::reader::StreamReader;
 use arrow_schema::{DataType, Field, Fields, Schema, SchemaRef};
 use arrow_select::concat::concat_batches;
 use minicbor::{Decode, Encode};
-use owc_parse::{CsvRow, Dom, Format, JsonRow, LinkRow, ParseError, ParseProgram, Rows};
+use owc_parse::{
+    CsvRow, Dom, Format, JsonRow, LinkRow, ParseError, ParseLimits, Rows, parse_until,
+};
 use parquet::arrow::ProjectionMask;
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use url::Url;
 
 use crate::archive::{Bodies, Cursor, Records};
-use crate::chunk::{IndexChunk, hex, index_chunks_in};
+use crate::chunk::{IndexChunk, index_chunks_in};
 use crate::parsed::Index;
 use crate::readers::Readers;
 use crate::record::CaptureRecord;
@@ -321,86 +323,162 @@ fn csv_batch(capture_id: &str, csv: &[CsvRow]) -> io::Result<RecordBatch> {
     )
 }
 
-pub(crate) fn parse_capture(
-    row: Stored,
-    program: &ParseProgram,
-    stop: &AtomicBool,
-    mut write: impl FnMut(RowsTable, RecordBatch) -> io::Result<()>,
-) -> io::Result<()> {
-    let Some(document) = row.document else {
-        return Ok(());
+type ParsedOutcome = io::Result<Option<Result<Rows, ParseError>>>;
+
+pub(crate) fn parse_stored(row: &Stored, limits: ParseLimits, stop: &AtomicBool) -> ParsedOutcome {
+    let Some(document) = row.document.as_deref() else {
+        return Ok(None);
     };
-    let (rows, parse_error) = match parsed(program, &row.record, &document, stop)? {
+    let Some(readable) = readable(&row.record, Some(document)) else {
+        return Ok(Some(Ok(Rows::default())));
+    };
+    let page = Url::parse(&row.record.url)
+        .map_err(|_| damage(format!("{} is not an address", row.record.url)))?;
+    let parsed = parse_until(
+        readable.document,
+        readable.format,
+        readable.content_type.as_deref(),
+        &page,
+        limits,
+        stop,
+    )
+    .ok_or_else(stopped)?;
+    Ok(Some(parsed))
+}
+
+pub(crate) const MAX_BATCH_OUTPUT_BYTES: usize = 32 << 20;
+
+pub(crate) struct BuiltCapture {
+    pub batches: Vec<(RowsTable, RecordBatch)>,
+    pub weight: u64,
+}
+
+pub(crate) fn build_stored(
+    row: &Stored,
+    limits: ParseLimits,
+    stop: &AtomicBool,
+) -> io::Result<Option<BuiltCapture>> {
+    let Some(parsed) = parse_stored(row, limits, stop)? else {
+        return Ok(None);
+    };
+    let id = crate::hex(&row.capture_id);
+    let batches = parsed_batches(&id, parsed)?;
+    let weight = batches
+        .iter()
+        .map(|(_, batch)| batch.get_array_memory_size() as u64)
+        .sum();
+    Ok(Some(BuiltCapture { batches, weight }))
+}
+
+pub(crate) fn parse_batch(
+    rows: &[Stored],
+    limits: ParseLimits,
+    max_output_bytes: usize,
+    stop: &AtomicBool,
+) -> io::Result<Vec<Option<BuiltCapture>>> {
+    if rows.len() <= 1 {
+        return rows
+            .iter()
+            .map(|row| build_stored(row, limits, stop))
+            .collect();
+    }
+    let workers = rows.len().min(
+        thread::available_parallelism()
+            .map(usize::from)
+            .unwrap_or(1)
+            .clamp(1, 4),
+    );
+    let next = AtomicUsize::new(0);
+    let output_bytes = AtomicUsize::new(0);
+    let failed = AtomicBool::new(false);
+    let mut results: Vec<Mutex<Option<io::Result<Option<BuiltCapture>>>>> =
+        (0..rows.len()).map(|_| Mutex::new(None)).collect();
+    thread::scope(|scope| {
+        for _ in 0..workers {
+            let next = &next;
+            let output_bytes = &output_bytes;
+            let failed = &failed;
+            let results = &results;
+            scope.spawn(move || {
+                loop {
+                    if stop.load(Ordering::Relaxed) || failed.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    let used = output_bytes.load(Ordering::Relaxed);
+                    if used > 0 && used >= max_output_bytes {
+                        return;
+                    }
+                    let index = next.fetch_add(1, Ordering::Relaxed);
+                    if index >= rows.len() {
+                        return;
+                    }
+                    let outcome = build_stored(&rows[index], limits, stop);
+                    match &outcome {
+                        Ok(Some(built)) => {
+                            let added = usize::try_from(built.weight).unwrap_or(usize::MAX);
+                            output_bytes.fetch_add(added, Ordering::Relaxed);
+                        }
+                        Err(_) => failed.store(true, Ordering::Relaxed),
+                        Ok(None) => {}
+                    }
+                    *results[index].lock().unwrap() = Some(outcome);
+                }
+            });
+        }
+    });
+    if stop.load(Ordering::Relaxed) {
+        return Err(stopped());
+    }
+    let taken = next.load(Ordering::Relaxed).min(rows.len());
+    let mut built = Vec::with_capacity(taken);
+    for slot in &mut results[..taken] {
+        let Some(outcome) = slot.get_mut().unwrap().take() else {
+            return Err(stopped());
+        };
+        built.push(outcome?);
+    }
+    Ok(built)
+}
+
+pub(crate) fn parsed_batches(
+    capture_id: &str,
+    parsed: Result<Rows, ParseError>,
+) -> io::Result<Vec<(RowsTable, RecordBatch)>> {
+    let (rows, parse_error) = match parsed {
         Ok(rows) => (rows, None),
         Err(error) => (Rows::default(), Some(error.as_str())),
     };
-    let id = hex(&row.capture_id);
-    write(
+    let mut out = Vec::with_capacity(5);
+    out.push((
         RowsTable::Documents,
         batch(
             &DOCUMENTS,
-            vec![ids(&id, 1), texts(std::iter::once(parse_error))],
+            vec![ids(capture_id, 1), texts(std::iter::once(parse_error))],
         )?,
-    )?;
+    ));
     if let Some(dom) = &rows.dom
         && !dom.nodes.is_empty()
     {
-        write(RowsTable::Dom, dom_batch(&id, dom)?)?;
+        out.push((RowsTable::Dom, dom_batch(capture_id, dom)?));
     }
     if !rows.links.is_empty() {
-        write(RowsTable::Links, links_batch(&id, &rows.links)?)?;
+        out.push((RowsTable::Links, links_batch(capture_id, &rows.links)?));
     }
     if !rows.json.is_empty() {
-        write(RowsTable::Json, json_batch(&id, &rows.json)?)?;
+        out.push((RowsTable::Json, json_batch(capture_id, &rows.json)?));
     }
     if !rows.csv.is_empty() {
-        write(RowsTable::Csv, csv_batch(&id, &rows.csv)?)?;
+        out.push((RowsTable::Csv, csv_batch(capture_id, &rows.csv)?));
     }
-    Ok(())
+    Ok(out)
 }
 
-const STOP_CHECK: Duration = Duration::from_millis(20);
 pub(crate) fn damage(what: String) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, what)
 }
 
 pub(crate) fn stopped() -> io::Error {
     io::Error::new(io::ErrorKind::Interrupted, "the peer is stopping")
-}
-
-fn parsed(
-    program: &ParseProgram,
-    record: &CaptureRecord,
-    document: &[u8],
-    stop: &AtomicBool,
-) -> io::Result<Result<Rows, ParseError>> {
-    let Some(readable) = readable(record, Some(document)) else {
-        return Ok(Ok(Rows::default()));
-    };
-    let page =
-        Url::parse(&record.url).map_err(|_| damage(format!("{} is not an address", record.url)))?;
-    let (sender, ended) = mpsc::channel();
-    let _running = program.start(
-        readable.document,
-        readable.format,
-        readable.content_type.as_deref(),
-        &page,
-        move |parsed| {
-            let _ = sender.send(parsed);
-        },
-    );
-    loop {
-        if stop.load(Ordering::Relaxed) {
-            return Err(stopped());
-        }
-        match ended.recv_timeout(STOP_CHECK) {
-            Ok(parsed) => return parsed,
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => {
-                return Err(io::Error::other("the parse ended without an answer"));
-            }
-        }
-    }
 }
 
 pub(crate) const ALL_TABLES: [RowsTable; 5] = [
@@ -464,17 +542,19 @@ impl crate::SegmentFiles {
     }
 }
 
-pub fn build_missing_rows(
+const MAX_BATCH_CAPTURES: usize = 64;
+const MAX_BATCH_DOCUMENT_BYTES: usize = 4 << 20;
+
+pub fn build_missing_rows(dir: &Path, stop: &AtomicBool) -> io::Result<u64> {
+    build_missing_rows_with(dir, RowsPolicy::default(), stop)
+}
+
+pub fn build_missing_rows_with(
     dir: &Path,
-    program: &ParseProgram,
+    policy: RowsPolicy,
     stop: &AtomicBool,
 ) -> io::Result<u64> {
-    let mut builder = Builder::new(
-        dir.to_owned(),
-        program.clone(),
-        Readers::new(),
-        RowsPolicy::default(),
-    );
+    let mut builder = Builder::new(dir.to_owned(), Readers::new(), policy);
     let mut failed = None;
     while builder.pass(stop, &mut |error| {
         failed.get_or_insert(error);
@@ -484,7 +564,6 @@ pub fn build_missing_rows(
 
 struct Builder {
     dir: PathBuf,
-    program: ParseProgram,
     readers: Arc<Readers>,
     policy: RowsPolicy,
     deadline: Option<Duration>,
@@ -497,10 +576,9 @@ struct Builder {
 }
 
 impl Builder {
-    fn new(dir: PathBuf, program: ParseProgram, readers: Arc<Readers>, policy: RowsPolicy) -> Self {
+    fn new(dir: PathBuf, readers: Arc<Readers>, policy: RowsPolicy) -> Self {
         Self {
             dir,
-            program,
             readers,
             policy,
             deadline: None,
@@ -666,15 +744,38 @@ impl Builder {
             }
         }
         let started = Instant::now();
+        let byte_cap = MAX_BATCH_DOCUMENT_BYTES.min(
+            usize::try_from(self.policy.stream_bytes.min(self.policy.split_bytes) / 4)
+                .unwrap_or(MAX_BATCH_DOCUMENT_BYTES),
+        );
         loop {
             if stop.load(Ordering::Relaxed) {
                 return Err(stopped());
             }
-            let row = records
-                .read()?
-                .ok_or_else(|| damage(format!("missing capture in {}", archive.path.display())))?;
-            index.append(segment, first, row, &self.program, &self.policy, stop)?;
-            self.built += 1;
+            let mut batch = Vec::new();
+            let mut batch_bytes = 0usize;
+            loop {
+                let row = records.read()?.ok_or_else(|| {
+                    damage(format!("missing capture in {}", archive.path.display()))
+                })?;
+                batch_bytes = batch_bytes.saturating_add(row.document.as_ref().map_or(0, Vec::len));
+                batch.push(row);
+                if records.cursor.next > archive.name.last
+                    || batch.len() >= MAX_BATCH_CAPTURES
+                    || batch_bytes >= byte_cap
+                    || stop.load(Ordering::Relaxed)
+                {
+                    break;
+                }
+            }
+            while !batch.is_empty() {
+                let before = batch.len();
+                batch = index.append_batch(segment, first, batch, &self.policy, stop)?;
+                self.built += (before - batch.len()) as u64;
+                if !batch.is_empty() {
+                    self.maintain(index, stop)?;
+                }
+            }
             if records.cursor.next > archive.name.last
                 || started.elapsed() >= Duration::from_millis(100)
             {
@@ -701,16 +802,14 @@ pub struct RowsBuilder {
 impl RowsBuilder {
     pub fn start(
         dir: PathBuf,
-        program: ParseProgram,
         readers: Arc<Readers>,
         report: impl Fn(io::Error) + Send + 'static,
     ) -> RowsBuilder {
-        Self::start_with(dir, program, readers, RowsPolicy::default(), report)
+        Self::start_with(dir, readers, RowsPolicy::default(), report)
     }
 
     pub fn start_with(
         dir: PathBuf,
-        program: ParseProgram,
         readers: Arc<Readers>,
         policy: RowsPolicy,
         mut report: impl FnMut(io::Error) + Send + 'static,
@@ -723,7 +822,7 @@ impl RowsBuilder {
         let idle = Arc::clone(&waiting);
         let building = readers.clone();
         let thread = thread::spawn(move || {
-            let mut builder = Builder::new(dir, program, building, policy);
+            let mut builder = Builder::new(dir, building, policy);
             loop {
                 if stopping.load(Ordering::Relaxed) {
                     return;
@@ -973,4 +1072,70 @@ fn open_rows_batches(
         remaining,
         sliced: source.slice.is_some(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stored(sequence: u64, url: &str, body: &str) -> Stored {
+        let mut record = CaptureRecord::new(url, 1, "r1");
+        record.format = Some("html".to_owned());
+        record.http_status = Some(200);
+        let mut capture_id = [0u8; 32];
+        capture_id[..8].copy_from_slice(&sequence.to_be_bytes());
+        Stored {
+            sequence,
+            capture_id,
+            signature: [0u8; 64],
+            record,
+            document: Some(body.as_bytes().to_vec()),
+            archived: true,
+        }
+    }
+
+    #[test]
+    fn parse_batch_preserves_order_and_propagates_errors_and_output_cap() {
+        let stop = AtomicBool::new(false);
+        let rows: Vec<Stored> = (0..16)
+            .map(|i| {
+                stored(
+                    i + 1,
+                    &format!("https://example.com/{i}"),
+                    &format!("<a href='/target/{i}'>link {i}</a>"),
+                )
+            })
+            .collect();
+        let built =
+            parse_batch(&rows, ParseLimits::default(), MAX_BATCH_OUTPUT_BYTES, &stop).unwrap();
+        assert_eq!(built.len(), rows.len());
+        for (index, item) in built.iter().enumerate() {
+            let built = item.as_ref().unwrap();
+            let (_, docs) = built
+                .batches
+                .iter()
+                .find(|(table, _)| *table == RowsTable::Documents)
+                .unwrap();
+            let ids = ids_of(docs).unwrap();
+            assert_eq!(ids.value(0), crate::hex(&rows[index].capture_id));
+        }
+
+        let capped = parse_batch(&rows, ParseLimits::default(), 1, &stop).unwrap();
+        assert!(!capped.is_empty() && capped.len() < rows.len());
+
+        let with_bad = vec![
+            stored(1, "https://example.com/1", "<p>ok</p>"),
+            stored(2, "not a url", "<p>bad</p>"),
+            stored(3, "https://example.com/3", "<p>ok</p>"),
+        ];
+        let error = parse_batch(
+            &with_bad,
+            ParseLimits::default(),
+            MAX_BATCH_OUTPUT_BYTES,
+            &stop,
+        )
+        .err()
+        .unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    }
 }

@@ -30,8 +30,8 @@ pub use parsed::{Key as ParsedKey, ParsedRange, Published, parsed_source};
 pub use readers::{FilePin, Pause, ReaderGuard, Readers};
 pub use record::{CaptureRecord, header};
 pub use rows_folder::{
-    Readable, RowsBatches, RowsBuilder, RowsTable, build_missing_rows, documents_schema,
-    first_header, read_rows_batches, readable,
+    Readable, RowsBatches, RowsBuilder, RowsTable, build_missing_rows, build_missing_rows_with,
+    documents_schema, first_header, read_rows_batches, readable,
 };
 pub use segment::Segment;
 pub use snapshot::{

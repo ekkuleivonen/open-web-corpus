@@ -103,7 +103,6 @@ impl Peer {
     fn attach(&self) -> Result<Arc<CrawlStore>> {
         let store = Arc::new(CrawlStore::new(
             owc_store::Store::open(self.dir.path())?,
-            owc_parse::ParseProgram::new("unused", Default::default()),
             owc_store::Readers::new(),
         ));
         self.service.writer.set(Arc::downgrade(&store)).unwrap();

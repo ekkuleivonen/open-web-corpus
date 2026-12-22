@@ -40,7 +40,7 @@ simulate:
 	$(PYTHON) -m scripts.simulate $(if $(PEERS),--peers $(PEERS)) $(if $(SITES),--sites $(SITES)) $(if $(FILL),--fill)
 
 fingerprint-test:
-	cargo test -p owc-parse --test fingerprints --test process --test misbehaving
+	cargo test -p owc-parse --test fingerprints --test limits
 
 fingerprints:
 	OWC_WRITE_FINGERPRINTS=1 cargo test -p owc-parse --test fingerprints
@@ -49,7 +49,6 @@ flags:
 	OWC_WRITE_FLAGS=1 cargo test -p owc-flagger --test flags
 
 query-answers:
-	cargo build -p owc-parse
 	OWC_WRITE_ANSWERS=1 cargo test --workspace --test answers
 
 world-compare:

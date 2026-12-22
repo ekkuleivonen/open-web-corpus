@@ -4,9 +4,21 @@ mod saved_responses;
 
 use std::time::{Duration, Instant};
 
-use owc_parse::{Format, JsonKind, JsonRow, characters, is_json, json_rows};
+use owc_parse::{Format, JsonKind, JsonRow, characters, is_json, parse};
 use saved_responses::{Saved, saved_responses};
 use serde_json::Value;
+use url::Url;
+
+fn json_rows(text: &str) -> Option<Vec<JsonRow>> {
+    parse(
+        text.as_bytes(),
+        Format::Json,
+        None,
+        &Url::parse("http://example.com/").unwrap(),
+    )
+    .ok()
+    .map(|rows| rows.json)
+}
 
 fn saved_json() -> Vec<(&'static Saved, String)> {
     saved_responses()
@@ -100,7 +112,7 @@ fn every_saved_json_document_rebuilds_from_its_rows_with_every_value_as_written(
     let saved = saved_json();
     assert_eq!(saved.len(), 24);
     for (response, text) in saved {
-        let Some(rows) = json_rows(&text, 0) else {
+        let Some(rows) = json_rows(&text) else {
             panic!("{}: proven JSON has no rows", response.id);
         };
         let mut rebuilt = Vec::new();
@@ -130,12 +142,7 @@ fn every_saved_response_the_proof_calls_json_has_rows_and_no_other_does() {
                 .strip_prefix(b"\xEF\xBB\xBF")
                 .unwrap_or(&saved.body),
         );
-        assert_eq!(
-            is_json(&text),
-            json_rows(&text, 0).is_some(),
-            "{}",
-            saved.id
-        );
+        assert_eq!(is_json(&text), json_rows(&text).is_some(), "{}", saved.id);
     }
 }
 

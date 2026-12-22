@@ -1,30 +1,65 @@
-use minicbor::{Decode, Encode};
+use std::sync::atomic::{AtomicBool, Ordering};
 
-#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
+use crate::{ParseError, ParseLimits};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CsvRow {
-    #[n(0)]
     pub row_index: usize,
-    #[n(1)]
     pub cells: Vec<String>,
-    #[n(2)]
     pub raw: String,
 }
 
-pub fn csv_rows(text: &str) -> Option<Vec<CsvRow>> {
-    rows(text, csv_record)
+#[cfg(test)]
+pub(crate) fn csv_rows(text: &str) -> Option<Vec<CsvRow>> {
+    csv_rows_with_limits(text, &ParseLimits::UNLIMITED, None)
+        .expect("parse without stop flag cannot be stopped")
+        .ok()
 }
 
-pub fn tsv_rows(text: &str) -> Option<Vec<CsvRow>> {
-    rows(text, tsv_record)
+#[cfg(test)]
+pub(crate) fn tsv_rows(text: &str) -> Option<Vec<CsvRow>> {
+    tsv_rows_with_limits(text, &ParseLimits::UNLIMITED, None)
+        .expect("parse without stop flag cannot be stopped")
+        .ok()
 }
 
-type Record = fn(&str, usize) -> Option<(Vec<String>, usize)>;
+pub(crate) fn csv_rows_with_limits(
+    text: &str,
+    limits: &ParseLimits,
+    stop: Option<&AtomicBool>,
+) -> Option<Result<Vec<CsvRow>, ParseError>> {
+    rows(text, csv_record, limits.csv_cells, stop)
+}
 
-fn rows(text: &str, record: Record) -> Option<Vec<CsvRow>> {
+pub(crate) fn tsv_rows_with_limits(
+    text: &str,
+    limits: &ParseLimits,
+    stop: Option<&AtomicBool>,
+) -> Option<Result<Vec<CsvRow>, ParseError>> {
+    rows(text, tsv_record, limits.csv_cells, stop)
+}
+
+type Record = fn(&str, usize, usize) -> Result<(Vec<String>, usize), ParseError>;
+
+fn rows(
+    text: &str,
+    record: Record,
+    max_cells: usize,
+    stop: Option<&AtomicBool>,
+) -> Option<Result<Vec<CsvRow>, ParseError>> {
     let mut rows = Vec::new();
+    let mut total_cells = 0;
     let mut start = 0;
     while start < text.len() {
-        let (cells, end) = record(text, start)?;
+        if rows.len() & 1023 == 0 && stop.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+            return None;
+        }
+        let remaining = max_cells.saturating_sub(total_cells);
+        let (cells, end) = match record(text, start, remaining) {
+            Ok(parsed) => parsed,
+            Err(error) => return Some(Err(error)),
+        };
+        total_cells += cells.len();
         rows.push(CsvRow {
             row_index: rows.len(),
             cells,
@@ -32,7 +67,7 @@ fn rows(text: &str, record: Record) -> Option<Vec<CsvRow>> {
         });
         start = after_line_ending(text.as_bytes(), end);
     }
-    Some(rows)
+    Some(Ok(rows))
 }
 
 fn after_line_ending(bytes: &[u8], end: usize) -> usize {
@@ -54,26 +89,40 @@ fn scan(text: &str, from: usize, stops: impl Fn(u8) -> bool) -> usize {
         .map_or(text.len(), |at| from + at)
 }
 
-fn tsv_record(text: &str, start: usize) -> Option<(Vec<String>, usize)> {
+fn tsv_record(
+    text: &str,
+    start: usize,
+    remaining: usize,
+) -> Result<(Vec<String>, usize), ParseError> {
     let mut cells = Vec::new();
     let mut at = start;
     loop {
+        if cells.len() >= remaining {
+            return Err(ParseError::LimitExceeded);
+        }
         let end = scan(text, at, |byte| byte == b'\t' || is_line_ending(byte));
         cells.push(text[at..end].to_owned());
         match text.as_bytes().get(end) {
             Some(b'\t') => at = end + 1,
-            _ => return Some((cells, end)),
+            _ => return Ok((cells, end)),
         }
     }
 }
 
-fn csv_record(text: &str, start: usize) -> Option<(Vec<String>, usize)> {
+fn csv_record(
+    text: &str,
+    start: usize,
+    remaining: usize,
+) -> Result<(Vec<String>, usize), ParseError> {
     let bytes = text.as_bytes();
     let mut cells = Vec::new();
     let mut at = start;
     loop {
+        if cells.len() >= remaining {
+            return Err(ParseError::LimitExceeded);
+        }
         let (cell, after) = if bytes.get(at) == Some(&b'"') {
-            quoted_cell(text, at + 1)?
+            quoted_cell(text, at + 1).ok_or(ParseError::Malformed)?
         } else {
             let end = scan(text, at, |byte| {
                 byte == b',' || byte == b'"' || is_line_ending(byte)
@@ -83,9 +132,9 @@ fn csv_record(text: &str, start: usize) -> Option<(Vec<String>, usize)> {
         cells.push(cell);
         match bytes.get(after) {
             Some(b',') => at = after + 1,
-            Some(&byte) if is_line_ending(byte) => return Some((cells, after)),
-            None => return Some((cells, after)),
-            Some(_) => return None,
+            Some(&byte) if is_line_ending(byte) => return Ok((cells, after)),
+            None => return Ok((cells, after)),
+            Some(_) => return Err(ParseError::Malformed),
         }
     }
 }

@@ -1,19 +1,31 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use xmlparser::{ElementEnd, ExternalId, StrSpan, Token, Tokenizer};
 
 use super::Dom;
 use super::rows::rows;
 use super::tree::{DOCUMENT, Data, Tree};
-use crate::Characters;
+use crate::{Characters, ParseError, ParseLimits};
 
 const XML_NAMESPACE: &str = "http://www.w3.org/XML/1998/namespace";
 const XMLNS_NAMESPACE: &str = "http://www.w3.org/2000/xmlns/";
 
-pub fn xml(characters: &Characters) -> Option<Dom> {
+#[cfg(test)]
+pub(crate) fn xml(characters: &Characters) -> Option<Dom> {
+    xml_with_limits(characters, &ParseLimits::UNLIMITED, None)
+        .expect("parse without stop flag cannot be stopped")
+        .ok()
+}
+
+pub(crate) fn xml_with_limits(
+    characters: &Characters,
+    limits: &ParseLimits,
+    stop: Option<&AtomicBool>,
+) -> Option<Result<Dom, ParseError>> {
     if characters.replaced {
-        return None;
+        return Some(Err(ParseError::Malformed));
     }
     let text = match characters.text.contains('\r') {
         true => Cow::Owned(characters.text.replace("\r\n", "\n").replace('\r', "\n")),
@@ -28,14 +40,26 @@ pub fn xml(characters: &Characters) -> Option<Dom> {
         declared: Vec::new(),
         rooted: false,
         subset_from: None,
+        limits: *limits,
+        total_attributes: 0,
+        dom_bytes: 0,
     };
-    for token in Tokenizer::from(text.as_ref()) {
-        reader.read(token.ok()?)?;
+    for (step, token) in Tokenizer::from(text.as_ref()).enumerate() {
+        if step & 1023 == 0 && stop.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+            return None;
+        }
+        let token = match token {
+            Ok(token) => token,
+            Err(_) => return Some(Err(ParseError::Malformed)),
+        };
+        if let Err(error) = reader.read(token) {
+            return Some(Err(error));
+        }
     }
     if !reader.rooted || !reader.open.is_empty() {
-        return None;
+        return Some(Err(ParseError::Malformed));
     }
-    Some(rows(&reader.tree, characters.character_set))
+    Some(Ok(rows(reader.tree, characters.character_set)))
 }
 
 struct Open<'a> {
@@ -60,6 +84,9 @@ struct Reader<'a> {
     declared: Vec<&'a str>,
     rooted: bool,
     subset_from: Option<usize>,
+    limits: ParseLimits,
+    total_attributes: usize,
+    dom_bytes: usize,
 }
 
 fn starts_with_a_colon(span: StrSpan) -> bool {
@@ -115,22 +142,24 @@ fn is_a_legal_external_identifier(identifier: Option<ExternalId>) -> bool {
 }
 
 impl<'a> Reader<'a> {
-    fn read(&mut self, token: Token<'a>) -> Option<()> {
+    fn read(&mut self, token: Token<'a>) -> Result<(), ParseError> {
         if let Some(subset_from) = self.subset_from.take() {
             let Token::DtdEnd { span } = token else {
-                return None;
+                return Err(ParseError::Malformed);
             };
             return self.text[subset_from..span.start()]
                 .trim_matches(is_xml_whitespace)
                 .is_empty()
-                .then_some(());
+                .then_some(())
+                .ok_or(ParseError::Malformed);
         }
         match token {
             Token::Declaration {
                 version, encoding, ..
             } => (is_a_version_number(version.as_str())
                 && encoding.is_none_or(|encoding| is_an_encoding_name(encoding.as_str())))
-            .then_some(()),
+            .then_some(())
+            .ok_or(ParseError::Malformed),
             Token::DtdStart {
                 name,
                 external_id,
@@ -142,28 +171,29 @@ impl<'a> Reader<'a> {
             Token::EmptyDtd {
                 name, external_id, ..
             } => self.doctype(name, external_id),
-            Token::EntityDeclaration { .. } | Token::DtdEnd { .. } => None,
+            Token::EntityDeclaration { .. } | Token::DtdEnd { .. } => Err(ParseError::Malformed),
             Token::ProcessingInstruction {
                 target,
                 content,
                 span,
             } => {
                 if !is_a_legal_instruction(target, span) {
-                    return None;
+                    return Err(ParseError::Malformed);
                 }
+                let data = content.map_or("", |content| content.as_str());
+                self.charge_bytes(target.as_str().len().saturating_add(data.len()))?;
                 self.append(Data::ProcessingInstruction {
                     target: target.as_str().to_owned(),
-                    data: content.map_or("", |content| content.as_str()).to_owned(),
-                });
-                Some(())
+                    data: data.to_owned(),
+                })
             }
             Token::Comment { text, .. } => {
-                self.append(Data::Comment(text.as_str().to_owned()));
-                Some(())
+                self.charge_bytes(text.as_str().len())?;
+                self.append(Data::Comment(text.as_str().to_owned()))
             }
             Token::Cdata { text, .. } => {
-                self.append(Data::Cdata(text.as_str().to_owned()));
-                Some(())
+                self.charge_bytes(text.as_str().len())?;
+                self.append(Data::Cdata(text.as_str().to_owned()))
             }
             Token::Text { text } => self.text(text.as_str()),
             Token::ElementStart {
@@ -172,14 +202,14 @@ impl<'a> Reader<'a> {
                 span,
             } => {
                 if self.rooted && self.open.is_empty() || starts_with_a_colon(span) {
-                    return None;
+                    return Err(ParseError::Malformed);
                 }
                 self.start = Some(Start {
                     prefix: prefix.as_str(),
                     local: local.as_str(),
                     attributes: Vec::new(),
                 });
-                Some(())
+                Ok(())
             }
             Token::Attribute {
                 prefix,
@@ -188,17 +218,22 @@ impl<'a> Reader<'a> {
                 span,
             } => {
                 if starts_with_a_colon(span) {
-                    return None;
+                    return Err(ParseError::Malformed);
                 }
                 if !references_are_legal(value.as_str()) {
-                    return None;
+                    return Err(ParseError::Malformed);
                 }
-                self.start.as_mut()?.attributes.push((
-                    prefix.as_str(),
-                    local.as_str(),
-                    value.as_str(),
-                ));
-                Some(())
+                let start = self.start.as_mut().ok_or(ParseError::Malformed)?;
+                if start.attributes.len() >= self.limits.element_attributes
+                    || self.total_attributes.saturating_add(start.attributes.len())
+                        >= self.limits.total_attributes
+                {
+                    return Err(ParseError::LimitExceeded);
+                }
+                start
+                    .attributes
+                    .push((prefix.as_str(), local.as_str(), value.as_str()));
+                Ok(())
             }
             Token::ElementEnd { end, span } => match end {
                 ElementEnd::Open => self.element(),
@@ -207,12 +242,12 @@ impl<'a> Reader<'a> {
                     self.close()
                 }
                 ElementEnd::Close(prefix, local) => {
-                    let top = self.open.last()?;
+                    let top = self.open.last().ok_or(ParseError::Malformed)?;
                     if starts_with_a_colon(span)
                         || top.prefix != prefix.as_str()
                         || top.local != local.as_str()
                     {
-                        return None;
+                        return Err(ParseError::Malformed);
                     }
                     self.close()
                 }
@@ -224,37 +259,62 @@ impl<'a> Reader<'a> {
         self.open.last().map_or(DOCUMENT, |open| open.node)
     }
 
-    fn append(&mut self, data: Data) {
+    fn charge_bytes(&mut self, bytes: usize) -> Result<(), ParseError> {
+        let next = self.dom_bytes.saturating_add(bytes);
+        if next > self.limits.dom_bytes {
+            return Err(ParseError::LimitExceeded);
+        }
+        self.dom_bytes = next;
+        Ok(())
+    }
+
+    fn append(&mut self, data: Data) -> Result<(), ParseError> {
+        if self.tree.nodes.len() >= self.limits.dom_nodes
+            || self.open.len() >= self.limits.dom_depth
+        {
+            return Err(ParseError::LimitExceeded);
+        }
         let node = self.tree.create(data);
         let parent = self.parent();
         self.tree.append(parent, node);
+        Ok(())
     }
 
-    fn doctype(&mut self, name: StrSpan, external_id: Option<ExternalId>) -> Option<()> {
+    fn doctype(
+        &mut self,
+        name: StrSpan,
+        external_id: Option<ExternalId>,
+    ) -> Result<(), ParseError> {
         if !is_a_legal_external_identifier(external_id) {
-            return None;
+            return Err(ParseError::Malformed);
         }
-        self.append(Data::Doctype(name.as_str().to_owned()));
-        Some(())
+        self.charge_bytes(name.as_str().len())?;
+        self.append(Data::Doctype(name.as_str().to_owned()))
     }
 
-    fn text(&mut self, raw: &str) -> Option<()> {
+    fn text(&mut self, raw: &str) -> Result<(), ParseError> {
         if self.open.is_empty() {
-            return raw.trim_matches(is_xml_whitespace).is_empty().then_some(());
+            return raw
+                .trim_matches(is_xml_whitespace)
+                .is_empty()
+                .then_some(())
+                .ok_or(ParseError::Malformed);
         }
         if !references_are_legal(raw) {
-            return None;
+            return Err(ParseError::Malformed);
         }
         let parent = self.parent();
         let last = self.tree.nodes[parent].last_child;
         if let Some(existing) = self.tree.text_mut(last) {
+            let before = existing.len();
             resolve(raw, false, existing);
-            return Some(());
+            let added = existing.len() - before;
+            return self.charge_bytes(added);
         }
         let mut text = String::new();
         resolve(raw, false, &mut text);
-        self.append(Data::Text(text));
-        Some(())
+        self.charge_bytes(text.len())?;
+        self.append(Data::Text(text))
     }
 
     fn declare(&mut self, prefix: &'a str, namespace: &str) -> Option<()> {
@@ -291,20 +351,20 @@ impl<'a> Reader<'a> {
         }
     }
 
-    fn element(&mut self) -> Option<()> {
-        let start = self.start.take()?;
+    fn element(&mut self) -> Result<(), ParseError> {
+        let start = self.start.take().ok_or(ParseError::Malformed)?;
         let declared_before = self.declared.len();
         let mut written = HashSet::new();
         let mut attributes = Vec::with_capacity(start.attributes.len());
         for (prefix, local, raw) in start.attributes {
             if !written.insert((prefix, local)) {
-                return None;
+                return Err(ParseError::Malformed);
             }
             let mut value = String::new();
             resolve(raw, true, &mut value);
             match (prefix, local) {
-                ("xmlns", _) => self.declare(local, &value)?,
-                ("", "xmlns") => self.declare("", &value)?,
+                ("xmlns", _) => self.declare(local, &value).ok_or(ParseError::Malformed)?,
+                ("", "xmlns") => self.declare("", &value).ok_or(ParseError::Malformed)?,
                 _ => {}
             }
             attributes.push((prefix, local, value));
@@ -315,29 +375,42 @@ impl<'a> Reader<'a> {
                 if prefix.is_empty() || *prefix == "xmlns" {
                     continue;
                 }
-                if !expanded.insert((self.namespace(prefix)??, *local)) {
-                    return None;
+                let ns = self
+                    .namespace(prefix)
+                    .flatten()
+                    .ok_or(ParseError::Malformed)?;
+                if !expanded.insert((ns, *local)) {
+                    return Err(ParseError::Malformed);
                 }
             }
         }
-        let namespace = self.namespace(start.prefix)?.map(str::to_owned);
-        let attributes: Vec<(String, String)> = attributes
-            .into_iter()
-            .map(|(prefix, local, value)| {
-                let name = if prefix.is_empty() {
-                    local.to_owned()
-                } else {
-                    format!("{prefix}:{local}")
-                };
-                (name, value)
-            })
-            .collect();
+        let namespace = self
+            .namespace(start.prefix)
+            .ok_or(ParseError::Malformed)?
+            .map(str::to_owned);
+        self.charge_bytes(
+            start
+                .local
+                .len()
+                .saturating_add(namespace.as_deref().map_or(0, str::len)),
+        )?;
+        let mut built = Vec::with_capacity(attributes.len());
+        for (prefix, local, value) in attributes {
+            let name = if prefix.is_empty() {
+                local.to_owned()
+            } else {
+                format!("{prefix}:{local}")
+            };
+            self.charge_bytes(name.len().saturating_add(value.len()))?;
+            built.push((name, value));
+        }
+        self.total_attributes += built.len();
         self.append(Data::Element {
             name: start.local.to_owned(),
             namespace,
-            attributes,
+            attributes: built,
             contents: None,
-        });
+        })?;
         self.rooted = true;
         self.open.push(Open {
             node: self.tree.nodes.len() - 1,
@@ -345,15 +418,18 @@ impl<'a> Reader<'a> {
             local: start.local,
             declared_before,
         });
-        Some(())
+        Ok(())
     }
 
-    fn close(&mut self) -> Option<()> {
-        let open = self.open.pop()?;
+    fn close(&mut self) -> Result<(), ParseError> {
+        let open = self.open.pop().ok_or(ParseError::Malformed)?;
         for prefix in self.declared.drain(open.declared_before..) {
-            self.bindings.get_mut(prefix)?.pop();
+            self.bindings
+                .get_mut(prefix)
+                .ok_or(ParseError::Malformed)?
+                .pop();
         }
-        Some(())
+        Ok(())
     }
 }
 

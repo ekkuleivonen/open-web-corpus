@@ -18,7 +18,6 @@ use owc_control::{
     write_frame,
 };
 use owc_fetcher::{Fetcher, Limits, Pace};
-use owc_parse::{ParseLimits, ParseProgram};
 use rmcp::ServiceExt;
 use rmcp::model::{CallToolRequestParams, CallToolResult, ReadResourceRequestParams};
 use rmcp::transport::TokioChildProcess;
@@ -29,10 +28,6 @@ use tokio::sync::oneshot;
 
 fn owc_bin() -> &'static str {
     env!("CARGO_BIN_EXE_owc")
-}
-
-fn parse_program() -> ParseProgram {
-    ParseProgram::new(owc_bin(), ParseLimits::default())
 }
 
 fn temp_data_dir() -> tempfile::TempDir {
@@ -114,7 +109,7 @@ async fn mcp_crawl_status_and_sql_end_to_end() {
     let daemon_dir = peer_path.clone();
     let fetcher = paced_fetcher(&server);
     let daemon = tokio::spawn(async move {
-        serve(daemon_dir, fetcher, parse_program(), async {
+        serve(daemon_dir, fetcher, async {
             let _ = shutdown_rx.await;
         })
         .await

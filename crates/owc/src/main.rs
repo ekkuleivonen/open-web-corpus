@@ -23,14 +23,9 @@ use owc_control::{
     resolve_data_dir,
 };
 use owc_fetcher::Fetcher;
-use owc_parse::process::{Memory, PARSE_ARGUMENT, memory, parse_document};
-use owc_parse::{ParseLimits, ParseProgram};
 use setup::Start;
 use tokio::time::{Instant, sleep, timeout};
 use zeroize::Zeroizing;
-
-#[global_allocator]
-static MEMORY: Memory = memory();
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 const START_TIMEOUT: Duration = Duration::from_secs(10);
@@ -672,10 +667,7 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
             PeerCommand::Start => run_peer_start(&data, Peers::Known).await,
             PeerCommand::Run => {
                 ignore_hangup();
-                let owc = std::env::current_exe()
-                    .map_err(|error| format!("finding owc executable: {error}"))?;
-                let program = ParseProgram::new(owc, ParseLimits::default());
-                serve(peer_dir, Fetcher::new(), program, shutdown_signal()).await?;
+                serve(peer_dir, Fetcher::new(), shutdown_signal()).await?;
                 Ok(None)
             }
             PeerCommand::Stop => {
@@ -801,18 +793,8 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn main() -> ExitCode {
-    if std::env::args_os()
-        .nth(1)
-        .is_some_and(|argument| argument == PARSE_ARGUMENT)
-    {
-        return parse_document(&MEMORY);
-    }
-    run()
-}
-
 #[tokio::main]
-async fn run() -> ExitCode {
+async fn main() -> ExitCode {
     let cli = Owc::try_parse().unwrap_or_else(|error| {
         if error.use_stderr() && error.to_string().contains("owc3") {
             eprintln!("owc: do not put invitations on the command line. Use `owc join`.");

@@ -44,7 +44,7 @@ For example, you manage the peers on your laptop and home server. Alice manages 
 
 **Capacity** — Total logical CPU cores, memory or space on the filesystem holding the peer’s data. **Available** is an estimate of how much is free now. A **saved limit** caps the contribution even when more is available.
 
-**OWC usage** — CPU time and resident memory of the peer process over a measured period, and the bytes OWC has stored. CPU and memory exclude separate parser processes.
+**OWC usage** — CPU time and resident memory of the peer process over a measured period, and the bytes OWC has stored.
 
 **IP country** — A country estimated from the peer’s public direct IP addresses, when they agree. It need not be where a person lives or where a capture was made.
 

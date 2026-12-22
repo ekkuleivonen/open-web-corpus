@@ -1,8 +1,6 @@
 #[path = "../../test_peer.rs"]
 mod test_peer;
 
-#[path = "../../parse_program.rs"]
-mod parse_program;
 #[allow(dead_code)]
 #[path = "../../saved_responses.rs"]
 mod saved_responses;
@@ -11,7 +9,6 @@ use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
-use owc_parse::ParseLimits;
 use owc_query::{QueryLimits, Value, ask};
 use owc_store::{CaptureRecord, Readers, Segment, Store, build_missing_rows};
 
@@ -84,8 +81,7 @@ async fn comparing_captures_and_counting_tag_sequences_give_the_same_answers_aft
             store.finish_index(&segment).unwrap();
         }
     }
-    let program = parse_program::parse_program(ParseLimits::default());
-    build_missing_rows(dir.path(), &program, &AtomicBool::new(false)).unwrap();
+    build_missing_rows(dir.path(), &AtomicBool::new(false)).unwrap();
     assert!(owc_store::snapshot(dir.path()).unwrap()[0].ranges.len() > 1);
     for (sql, counts) in [
         (HISTORY, vec![16_337_139, 0]),

@@ -4,36 +4,40 @@ mod saved_responses;
 
 use std::sync::OnceLock;
 
-use owc_parse::{
-    Characters, Dom, Format, JsonKind, JsonRow, NodeKind, characters, dom, json_rows,
-    script_json_rows,
-};
+use owc_parse::{Dom, Format, JsonKind, JsonRow, NodeKind, parse};
 use saved_responses::saved_responses;
+use url::Url;
 
 const XHTML: &str = "http://www.w3.org/1999/xhtml";
+
+fn page_url() -> Url {
+    Url::parse("http://example.com/").unwrap()
+}
 
 struct Page {
     id: String,
     dom: Dom,
+    json: Vec<JsonRow>,
 }
 
 fn pages() -> &'static [Page] {
     static PAGES: OnceLock<Vec<Page>> = OnceLock::new();
     PAGES.get_or_init(|| {
+        let url = page_url();
         saved_responses()
             .iter()
             .filter(|saved| saved.is_text())
             .filter_map(|saved| {
                 let format = saved.format();
-                let characters = characters(&saved.body, format, saved.content_type.as_deref());
-                let dom = match format {
-                    Format::Html => dom::html(&characters),
-                    Format::Xml => dom::xml(&characters)?,
-                    _ => return None,
-                };
+                if !matches!(format, Format::Html | Format::Xml) {
+                    return None;
+                }
+                let parsed =
+                    parse(&saved.body, format, saved.content_type.as_deref(), &url).ok()?;
                 Some(Page {
                     id: saved.id.clone(),
-                    dom,
+                    dom: parsed.dom?,
+                    json: parsed.json,
                 })
             })
             .collect()
@@ -73,22 +77,18 @@ fn scripts(dom: &Dom) -> Vec<(usize, String)> {
         .collect()
 }
 
-fn page_rows(dom: &Dom) -> Vec<JsonRow> {
-    script_json_rows(dom)
-}
-
 #[test]
 fn a_script_in_a_saved_page_gives_the_rows_its_text_gives_as_a_document() {
+    let url = page_url();
     let (mut scripts_seen, mut json_scripts) = (0, 0);
     for page in pages() {
-        let rows = page_rows(&page.dom);
         let mut expected = Vec::new();
         for (script, text) in scripts(&page.dom) {
             scripts_seen += 1;
-            if let Some(found) = json_rows(&text, 0) {
+            if let Ok(found) = parse(text.as_bytes(), Format::Json, None, &url) {
                 json_scripts += 1;
                 let first = expected.len();
-                expected.extend(found.into_iter().map(|row| JsonRow {
+                expected.extend(found.json.into_iter().map(|row| JsonRow {
                     node_index: Some(script),
                     value_index: row.value_index + first,
                     parent_index: row.parent_index.map(|parent| parent + first),
@@ -96,30 +96,39 @@ fn a_script_in_a_saved_page_gives_the_rows_its_text_gives_as_a_document() {
                 }));
             }
         }
-        assert!(rows == expected, "{}", page.id);
+        assert!(page.json == expected, "{}", page.id);
     }
     assert_eq!((json_scripts, scripts_seen), (106, 1_245));
 }
 
-fn characters_of(page: &str) -> Characters {
-    Characters {
-        text: page.to_owned(),
-        replaced: false,
-        character_set: encoding_rs::UTF_8,
+struct ParsedPage {
+    dom: Dom,
+    json: Vec<JsonRow>,
+}
+
+fn html(page: &str) -> ParsedPage {
+    let parsed = parse(page.as_bytes(), Format::Html, None, &page_url()).unwrap();
+    ParsedPage {
+        dom: parsed.dom.unwrap(),
+        json: parsed.json,
     }
 }
 
-fn html(page: &str) -> Dom {
-    dom::html(&characters_of(page))
+fn xml(page: &str) -> ParsedPage {
+    let parsed = parse(page.as_bytes(), Format::Xml, None, &page_url()).unwrap();
+    ParsedPage {
+        dom: parsed.dom.unwrap(),
+        json: parsed.json,
+    }
 }
 
-fn xml(page: &str) -> Dom {
-    dom::xml(&characters_of(page)).unwrap()
+fn page_rows(page: &ParsedPage) -> &[JsonRow] {
+    &page.json
 }
 
-fn script_index(dom: &Dom, nth: usize) -> usize {
-    (0..dom.nodes.len())
-        .filter(|&index| dom.nodes[index].name.as_deref() == Some("script"))
+fn script_index(page: &ParsedPage, nth: usize) -> usize {
+    (0..page.dom.nodes.len())
+        .filter(|&index| page.dom.nodes[index].name.as_deref() == Some("script"))
         .nth(nth)
         .unwrap()
 }
