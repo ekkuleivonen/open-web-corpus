@@ -85,43 +85,43 @@
     --success-foreground: var(--color-emerald-700);
     --warning: var(--color-amber-500);
     --warning-foreground: var(--color-amber-700);
-    --border: #dedee1;
-    --input: #cbcbcf;
-    --ring: var(--color-zinc-600);
+    --border: rgba(18, 18, 20, 0.08);
+    --input: rgba(18, 18, 20, 0.14);
+    --ring: var(--color-zinc-500);
     --panel: var(--color-white);
     --table-header: var(--color-zinc-50);
-    --sidebar: #f8f8f8;
+    --sidebar: #f7f7f8;
     --sidebar-foreground: var(--foreground);
-    --sidebar-muted-foreground: #49494e;
+    --sidebar-muted-foreground: #52525b;
     --sidebar-row-hover: var(--accent);
-    --selected: #e4e4e6;
+    --selected: #e8e8ec;
 
     @variant dark {
         color-scheme: dark;
-        --background: #070707;
-        --foreground: var(--color-neutral-100);
-        --card: color-mix(in srgb, var(--color-neutral-950) 97%, var(--color-white));
-        --popover: color-mix(in srgb, var(--color-neutral-950) 97%, var(--color-white));
-        --primary-foreground: var(--color-neutral-950);
-        --ring: var(--color-neutral-300);
-        --secondary: --alpha(var(--color-white) / 3%);
-        --secondary-foreground: var(--color-neutral-100);
-        --muted: --alpha(var(--color-white) / 3%);
-        --muted-foreground: #afafaf;
-        --accent: --alpha(var(--color-white) / 4%);
+        --background: #0a0a0c;
+        --foreground: #ececef;
+        --card: #131316;
+        --popover: #16161a;
+        --primary-foreground: #0a0a0c;
+        --ring: var(--color-neutral-400);
+        --secondary: --alpha(var(--color-white) / 4%);
+        --secondary-foreground: #ececef;
+        --muted: --alpha(var(--color-white) / 3.5%);
+        --muted-foreground: #96969e;
+        --accent: --alpha(var(--color-white) / 6%);
         --destructive: color-mix(in srgb, var(--color-red-500) 90%, var(--color-white));
         --destructive-foreground: var(--color-red-400);
         --info-foreground: var(--color-blue-400);
         --success-foreground: var(--color-emerald-400);
         --warning-foreground: var(--color-amber-400);
-        --border: --alpha(var(--color-white) / 13%);
-        --input: #414141;
-        --panel: #121212;
-        --table-header: #111111;
-        --sidebar: #0e0e0e;
-        --sidebar-muted-foreground: #bcbcbc;
-        --sidebar-row-hover: --alpha(var(--color-white) / 8%);
-        --selected: #303030;
+        --border: --alpha(var(--color-white) / 7%);
+        --input: --alpha(var(--color-white) / 11%);
+        --panel: #111114;
+        --table-header: #101013;
+        --sidebar: #0d0d10;
+        --sidebar-muted-foreground: #a4a4ac;
+        --sidebar-row-hover: --alpha(var(--color-white) / 5%);
+        --selected: #1e1e23;
     }
 }
 

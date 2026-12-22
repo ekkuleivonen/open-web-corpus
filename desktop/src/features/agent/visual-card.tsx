@@ -4,6 +4,7 @@ import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import type { Loader } from "vega";
 import type { VisualizationSpec } from "vega-embed";
 import { type Column, DataTable } from "@/components/data-table";
+import { LoadingTiles } from "@/components/loading-progress";
 import { Button } from "@/components/ui/button";
 import { WorldMap, isKnownCountryCode, regionName } from "@/components/world-map";
 import { control, type QueryResult, type Scope, type Value } from "@/lib/control";
@@ -230,10 +231,10 @@ export function VisualCard({
     <section
       aria-label={visual.title}
       data-expanded={expanded ? "true" : "false"}
-      className="flex flex-col overflow-hidden rounded-lg border bg-card text-card-foreground shadow-xs"
+      className="flex flex-col overflow-hidden rounded-xl border bg-card text-card-foreground"
     >
-      <header className="flex flex-wrap items-center justify-between gap-2 border-b px-3 py-2">
-        <h3 className="min-w-0 truncate text-[13px] font-semibold">{visual.title}</h3>
+      <header className="flex flex-wrap items-center justify-between gap-2 border-b px-3.5 py-2">
+        <h3 className="min-w-0 truncate text-[13px] font-medium">{visual.title}</h3>
         <div className="flex shrink-0 items-center gap-1.5">
           {primaryLabel && (
             <div role="group" aria-label="Visualisation view" className="flex rounded-md border bg-accent p-0.5">
@@ -281,7 +282,13 @@ export function VisualCard({
           >
             {expanded ? <Minimize2 /> : <Maximize2 />}
           </Button>
-          <Button type="button" size="xs" variant="outline" onClick={() => onOpenSql(visual.sql)}>
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            onClick={() => onOpenSql(visual.sql)}
+            className="text-muted-foreground hover:text-foreground"
+          >
             SQL
             <ArrowUpRight />
           </Button>
@@ -309,11 +316,12 @@ export function VisualCard({
             role="status"
             className={
               visual.kind === "chart" || visual.kind === "map"
-                ? "flex min-h-[260px] items-center justify-center px-4 py-10 text-xs text-muted-foreground"
-                : "flex items-center justify-center px-4 py-10 text-xs text-muted-foreground"
+                ? "flex min-h-[260px] items-center justify-center gap-2 px-4 py-10 text-xs text-muted-foreground"
+                : "flex items-center justify-center gap-2 px-4 py-10 text-xs text-muted-foreground"
             }
           >
-            Running SQL query…
+            <LoadingTiles />
+            <span>Running SQL query…</span>
           </div>
         ) : result.rows.length === 0 ? (
           <div className="space-y-1 px-4 py-8 text-center text-xs">

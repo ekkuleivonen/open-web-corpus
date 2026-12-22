@@ -1,6 +1,7 @@
 import { queryOptions, useQuery } from "@tanstack/react-query";
-import { AlertTriangle, ChevronRight, ExternalLink, Loader2 } from "lucide-react";
+import { AlertTriangle, ChevronRight, ExternalLink } from "lucide-react";
 import { type MouseEvent, useMemo, useState } from "react";
+import { LoadingTiles } from "@/components/loading-progress";
 import { Button } from "@/components/ui/button";
 import { control, type Scope } from "@/lib/control";
 import { count, formatNumber } from "@/lib/text";
@@ -453,7 +454,7 @@ function DocumentBody({
   if (query.isPending) {
     return (
       <div role="status" className="flex items-center gap-2 p-6 text-xs text-muted-foreground">
-        <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+        <LoadingTiles />
         <span>Loading content…</span>
       </div>
     );

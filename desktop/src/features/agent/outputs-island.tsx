@@ -1,43 +1,349 @@
-import { AlertTriangle, ArrowUpRight, BarChart3, ChevronDown, Globe, Layers, SquareTerminal, Table2 } from "lucide-react";
+import { useQuery } from "@tanstack/react-query";
+import {
+  AlertTriangle,
+  ArrowUpRight,
+  BarChart3,
+  ChevronDown,
+  Eye,
+  EyeOff,
+  Globe,
+  Layers,
+  SquareTerminal,
+  Table2,
+  Workflow,
+} from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { LoadingTiles } from "@/components/loading-progress";
+import { StateDot } from "@/components/state-dot";
 import { Button } from "@/components/ui/button";
-import type { AgentOutputs } from "@/features/agent/state";
-import { count } from "@/lib/text";
+import { crawlStatusQueryKey, isCrawlActiveStatus } from "@/features/agent/crawl-watch";
+import type { AgentOutputs, OutputCrawlEntry } from "@/features/agent/state";
+import { control, type Scope } from "@/lib/control";
+import { count, formatNumber } from "@/lib/text";
+
+const VISIBLE_SQL_LIMIT = 2;
 
 export type OutputsIslandProps = {
   outputs: AgentOutputs;
+  scope: Scope;
   onJumpTo: (itemId: string) => void;
   onOpenSql: (sql: string) => void;
+  onOpenCrawls: () => void;
+  onToggleCrawlWatch: (itemId: string) => void;
 };
 
-function visualKindLabel(kind: "chart" | "map" | "table"): string {
-  if (kind === "chart") return "Chart";
-  if (kind === "map") return "Map";
-  return "Table";
-}
-
 function VisualKindIcon({ kind }: { kind: "chart" | "map" | "table" }) {
-  if (kind === "map") return <Globe className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />;
-  if (kind === "table") return <Table2 className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />;
-  return <BarChart3 className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />;
+  if (kind === "map") return <Globe className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />;
+  if (kind === "table") return <Table2 className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />;
+  return <BarChart3 className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />;
 }
 
-export function OutputsIsland({ outputs, onJumpTo, onOpenSql }: OutputsIslandProps) {
-  const [open, setOpen] = useState(false);
-  const rootRef = useRef<HTMLDivElement | null>(null);
+function CrawlOutputRow({
+  entry,
+  scope,
+  onJumpTo,
+  onOpenCrawls,
+  onToggleWatch,
+}: {
+  entry: OutputCrawlEntry;
+  scope: Scope;
+  onJumpTo: () => void;
+  onOpenCrawls: () => void;
+  onToggleWatch: () => void;
+}) {
+  const statusQuery = useQuery({
+    queryKey: crawlStatusQueryKey(scope, entry.crawlKey ?? ""),
+    queryFn: () => control.crawlStatus(scope, entry.crawlKey!),
+    enabled: Boolean(entry.crawlKey && entry.state === "accepted"),
+    networkMode: "always",
+    retry: false,
+    refetchInterval: false,
+  });
 
-  const totalCount = outputs.visuals.length + outputs.sqls.length;
+  const live = statusQuery.data;
+  const isActive =
+    entry.state === "accepted" && (live !== undefined ? isCrawlActiveStatus(live) : true);
+  const label = entry.crawlKey ?? entry.pattern;
+  const canToggleWatch =
+    isActive && Boolean(entry.crawlKey) && (entry.watch === "watching" || entry.watch === "off");
+  const watching = entry.watch === "watching";
+
+  let tone: "info" | "success" | "error" = "info";
+  let metaText: string;
+
+  if (entry.state === "failed") {
+    tone = "error";
+    metaText = "Failed";
+  } else if (live) {
+    if (isCrawlActiveStatus(live)) {
+      tone = "info";
+      const progress =
+        entry.limit !== null
+          ? `${formatNumber(live.captures)} / ${formatNumber(entry.limit)}`
+          : `${formatNumber(live.captures)} captured`;
+      metaText = live.awaiting_indexing > 0 ? `${progress} · ${formatNumber(live.awaiting_indexing)} idx` : progress;
+    } else {
+      tone = "success";
+      metaText = `${formatNumber(live.ready_captures)} indexed`;
+    }
+  } else if (entry.state === "finished") {
+    tone = "success";
+    metaText =
+      entry.captured !== null && entry.captured !== undefined
+        ? `${formatNumber(entry.captured)} captured`
+        : "Finished";
+  } else {
+    tone = "info";
+    metaText = "Collecting";
+  }
+
+  return (
+    <li className="flex items-center gap-1 rounded-lg transition-colors hover:bg-accent/70">
+      <button
+        type="button"
+        onClick={onJumpTo}
+        className="flex min-w-0 flex-1 items-start gap-3 px-2.5 py-2 text-left text-[13px]"
+      >
+        {entry.state === "failed" ? (
+          <AlertTriangle className="mt-0.5 size-4 shrink-0 text-destructive-foreground" aria-hidden="true" />
+        ) : isActive ? (
+          <LoadingTiles className="mt-1" />
+        ) : (
+          <Workflow className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+        )}
+        <span className="min-w-0 flex-1 space-y-0.5">
+          <span className="block truncate font-mono text-[12px] font-medium text-foreground" title={label}>
+            {label}
+          </span>
+          <span className="flex items-center gap-1.5 text-[11px] text-muted-foreground tabular-nums">
+            <StateDot tone={tone} />
+            <span className="truncate">{metaText}</span>
+          </span>
+        </span>
+      </button>
+
+      <div className="mr-1.5 flex shrink-0 items-center gap-1">
+        {canToggleWatch && (
+          <Button
+            type="button"
+            size="icon-xs"
+            variant="ghost"
+            aria-pressed={watching}
+            aria-label={
+              watching
+                ? `Stop watching crawl ${label}`
+                : `Watch crawl ${label} and wake agent when finished`
+            }
+            title={
+              watching
+                ? "Watching — wakes agent when indexed (click to stop)"
+                : "Not watching — click to wake agent when indexed"
+            }
+            onClick={onToggleWatch}
+            className={
+              watching
+                ? "text-info-foreground hover:bg-info/15 hover:text-info-foreground"
+                : "text-muted-foreground/60 hover:text-foreground"
+            }
+          >
+            {watching ? <Eye /> : <EyeOff />}
+          </Button>
+        )}
+        <Button
+          type="button"
+          size="icon-xs"
+          variant="ghost"
+          aria-label={`Open ${label} in Crawls`}
+          title="View in Crawls"
+          onClick={onOpenCrawls}
+          className="text-muted-foreground hover:text-foreground"
+        >
+          <ArrowUpRight />
+        </Button>
+      </div>
+    </li>
+  );
+}
+
+function OutputsSections({
+  outputs,
+  scope,
+  sqlExpanded,
+  onToggleSqlExpanded,
+  onJumpTo,
+  onOpenSql,
+  onOpenCrawls,
+  onToggleCrawlWatch,
+}: {
+  outputs: AgentOutputs;
+  scope: Scope;
+  sqlExpanded: boolean;
+  onToggleSqlExpanded: () => void;
+  onJumpTo: (itemId: string) => void;
+  onOpenSql: (sql: string) => void;
+  onOpenCrawls: () => void;
+  onToggleCrawlWatch: (itemId: string) => void;
+}) {
+  const orderedCrawls = [...outputs.crawls].reverse();
+  const orderedSqls = [...outputs.sqls].reverse();
+  const hiddenSqlCount = Math.max(0, orderedSqls.length - VISIBLE_SQL_LIMIT);
+  const visibleSqls = sqlExpanded ? orderedSqls : orderedSqls.slice(0, VISIBLE_SQL_LIMIT);
+
+  return (
+    <div className="max-h-[min(32rem,70vh)] divide-y divide-border overflow-y-auto">
+      {orderedCrawls.length > 0 && (
+        <div className="p-2.5">
+          <ul className="space-y-1">
+            {orderedCrawls.map((entry) => (
+              <CrawlOutputRow
+                key={entry.itemId}
+                entry={entry}
+                scope={scope}
+                onJumpTo={() => onJumpTo(entry.itemId)}
+                onOpenCrawls={onOpenCrawls}
+                onToggleWatch={() => onToggleCrawlWatch(entry.itemId)}
+              />
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {outputs.visuals.length > 0 && (
+        <div className="p-2.5">
+          <ul className="space-y-1">
+            {outputs.visuals.map((entry) => (
+              <li key={entry.itemId} className="flex items-center gap-1 rounded-lg transition-colors hover:bg-accent/70">
+                <button
+                  type="button"
+                  onClick={() => onJumpTo(entry.itemId)}
+                  className="flex min-w-0 flex-1 items-center gap-3 px-2.5 py-2 text-left text-[13px]"
+                >
+                  <VisualKindIcon kind={entry.kind} />
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate font-medium text-foreground" title={entry.title}>
+                      {entry.title}
+                    </span>
+                  </span>
+                  {entry.uncertain && (
+                    <AlertTriangle
+                      className="size-3.5 shrink-0 text-warning-foreground"
+                      aria-label="Partial coverage"
+                    />
+                  )}
+                </button>
+                <Button
+                  type="button"
+                  size="icon-xs"
+                  variant="ghost"
+                  aria-label={`Open SQL for ${entry.title}`}
+                  title="Open in SQL"
+                  onClick={() => onOpenSql(entry.sql)}
+                  className="mr-1.5 shrink-0 text-muted-foreground hover:text-foreground"
+                >
+                  <ArrowUpRight />
+                </Button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {orderedSqls.length > 0 && (
+        <div className="p-2.5">
+          <ul className="space-y-1">
+            {visibleSqls.map((entry) => (
+              <li key={entry.itemId} className="flex items-center gap-1 rounded-lg transition-colors hover:bg-accent/70">
+                <button
+                  type="button"
+                  onClick={() => onJumpTo(entry.itemId)}
+                  className="flex min-w-0 flex-1 items-center gap-3 px-2.5 py-2 text-left text-[13px]"
+                >
+                  <SquareTerminal className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                  <span className="flex min-w-0 flex-1 items-center gap-1.5">
+                    <span className="shrink-0 text-xs font-medium text-foreground tabular-nums">
+                      SQL #{entry.sqlNumber}
+                    </span>
+                    <span aria-hidden="true" className="shrink-0 text-xs text-muted-foreground">
+                      ·
+                    </span>
+                    <span className="truncate font-mono text-[11.5px] text-muted-foreground">{entry.preview}</span>
+                  </span>
+                  {entry.status === "error" ? (
+                    <AlertTriangle
+                      className="size-3.5 shrink-0 text-destructive-foreground"
+                      aria-label="Query failed"
+                    />
+                  ) : entry.uncertain ? (
+                    <AlertTriangle
+                      className="size-3.5 shrink-0 text-warning-foreground"
+                      aria-label="Partial coverage"
+                    />
+                  ) : null}
+                </button>
+                {entry.query && (
+                  <Button
+                    type="button"
+                    size="icon-xs"
+                    variant="ghost"
+                    aria-label={`Open SQL #${entry.sqlNumber}`}
+                    title="Open in SQL"
+                    onClick={() => onOpenSql(entry.query)}
+                    className="mr-1.5 shrink-0 text-muted-foreground hover:text-foreground"
+                  >
+                    <ArrowUpRight />
+                  </Button>
+                )}
+              </li>
+            ))}
+          </ul>
+
+          {hiddenSqlCount > 0 && (
+            <button
+              type="button"
+              aria-expanded={sqlExpanded}
+              onClick={onToggleSqlExpanded}
+              className="mt-1 flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-xs text-muted-foreground transition-colors hover:bg-accent/70 hover:text-foreground"
+            >
+              <span>{sqlExpanded ? "Show fewer" : `${count(hiddenSqlCount, "more SQL query", "more SQL queries")}`}</span>
+              <ChevronDown
+                className={`size-3.5 transition-transform ${sqlExpanded ? "rotate-180" : ""}`}
+                aria-hidden="true"
+              />
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function OutputsIsland({
+  outputs,
+  scope,
+  onJumpTo,
+  onOpenSql,
+  onOpenCrawls,
+  onToggleCrawlWatch,
+}: OutputsIslandProps) {
+  const [compactOpen, setCompactOpen] = useState(false);
+  const [sqlExpanded, setSqlExpanded] = useState(false);
+  const compactRef = useRef<HTMLDivElement | null>(null);
+
+  const totalCount = outputs.crawls.length + outputs.visuals.length + outputs.sqls.length;
+  const watchingCount = outputs.crawls.filter(
+    (entry) => entry.state === "accepted" && entry.watch === "watching",
+  ).length;
 
   useEffect(() => {
-    if (!open) return;
+    if (!compactOpen) return;
     function onPointerDown(event: MouseEvent) {
-      if (rootRef.current && !rootRef.current.contains(event.target as Node)) {
-        setOpen(false);
+      if (compactRef.current && !compactRef.current.contains(event.target as Node)) {
+        setCompactOpen(false);
       }
     }
     function onKeyDown(event: KeyboardEvent) {
       if (event.key === "Escape") {
-        setOpen(false);
+        setCompactOpen(false);
       }
     }
     document.addEventListener("mousedown", onPointerDown);
@@ -46,11 +352,14 @@ export function OutputsIsland({ outputs, onJumpTo, onOpenSql }: OutputsIslandPro
       document.removeEventListener("mousedown", onPointerDown);
       document.removeEventListener("keydown", onKeyDown);
     };
-  }, [open]);
+  }, [compactOpen]);
 
   if (totalCount === 0) return null;
 
   const summaryParts: string[] = [];
+  if (outputs.crawls.length > 0) {
+    summaryParts.push(count(outputs.crawls.length, "crawl"));
+  }
   if (outputs.visuals.length > 0) {
     summaryParts.push(count(outputs.visuals.length, "visual"));
   }
@@ -60,161 +369,80 @@ export function OutputsIsland({ outputs, onJumpTo, onOpenSql }: OutputsIslandPro
   const summaryDetail = summaryParts.join(" · ");
 
   return (
-    <div ref={rootRef} className="pointer-events-auto relative">
-      <Button
-        type="button"
-        size="xs"
-        variant="outline"
-        aria-expanded={open}
-        aria-haspopup="dialog"
-        aria-label={`Outputs: ${summaryDetail}`}
-        onClick={() => setOpen((current) => !current)}
-        className="h-7 rounded-full border-border bg-popover/95 px-2.5 text-xs shadow-sm backdrop-blur-xs"
+    <div className="pointer-events-auto relative">
+      <aside
+        aria-label="Outputs"
+        data-outputs-island="true"
+        className="hidden w-72 flex-col overflow-hidden rounded-2xl border bg-card/95 text-card-foreground backdrop-blur-xs lg:flex"
       >
-        <Layers className="size-3.5 text-muted-foreground" aria-hidden="true" />
-        <span>Outputs</span>
-        <span className="rounded-full bg-accent px-1.5 py-0 text-[11px] font-medium text-muted-foreground tabular-nums">
-          {totalCount}
-        </span>
-        <ChevronDown
-          className={`size-3.5 text-muted-foreground transition-transform ${open ? "rotate-180" : ""}`}
-          aria-hidden="true"
+        <OutputsSections
+          outputs={outputs}
+          scope={scope}
+          sqlExpanded={sqlExpanded}
+          onToggleSqlExpanded={() => setSqlExpanded((current) => !current)}
+          onJumpTo={onJumpTo}
+          onOpenSql={onOpenSql}
+          onOpenCrawls={onOpenCrawls}
+          onToggleCrawlWatch={onToggleCrawlWatch}
         />
-      </Button>
+      </aside>
 
-      {open && (
-        <div
-          role="dialog"
-          aria-label="Outputs"
-          className="absolute top-9 right-0 z-30 flex max-h-[min(28rem,70vh)] w-80 flex-col overflow-hidden rounded-lg border bg-popover text-popover-foreground shadow-lg"
+      <div ref={compactRef} className="relative lg:hidden">
+        <Button
+          type="button"
+          size="xs"
+          variant="outline"
+          aria-expanded={compactOpen}
+          aria-haspopup="dialog"
+          aria-label={`Outputs: ${summaryDetail}`}
+          onClick={() => setCompactOpen((current) => !current)}
+          className="h-7 rounded-full border-border bg-popover/95 px-2.5 text-xs shadow-sm backdrop-blur-xs"
         >
-          <div className="overflow-y-auto p-2">
-            {outputs.visuals.length > 0 && (
-              <div className="mb-2 last:mb-0">
-                <p className="px-2 py-1 text-[11px] font-medium text-muted-foreground">Visuals</p>
-                <ul className="space-y-0.5">
-                  {outputs.visuals.map((entry) => (
-                    <li key={entry.itemId} className="flex items-center gap-1 rounded-md hover:bg-accent/70">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onJumpTo(entry.itemId);
-                          setOpen(false);
-                        }}
-                        className="flex min-w-0 flex-1 items-start gap-2 px-2 py-1.5 text-left text-xs"
-                      >
-                        <VisualKindIcon kind={entry.kind} />
-                        <span className="min-w-0 flex-1">
-                          <span className="line-clamp-2 font-medium text-foreground">{entry.title}</span>
-                          <span className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-                            <span>{visualKindLabel(entry.kind)}</span>
-                            <span aria-hidden="true">·</span>
-                            <span className="tabular-nums">{count(entry.rows, "row")}</span>
-                            {entry.uncertain && (
-                              <>
-                                <span aria-hidden="true">·</span>
-                                <span className="inline-flex items-center gap-0.5 text-warning-foreground">
-                                  <AlertTriangle className="size-3" aria-hidden="true" />
-                                  Partial
-                                </span>
-                              </>
-                            )}
-                          </span>
-                        </span>
-                      </button>
-                      <Button
-                        type="button"
-                        size="icon-xs"
-                        variant="ghost"
-                        aria-label={`Open SQL for ${entry.title}`}
-                        title="Open in SQL"
-                        onClick={() => {
-                          onOpenSql(entry.sql);
-                          setOpen(false);
-                        }}
-                        className="mr-1 shrink-0 text-muted-foreground hover:text-foreground"
-                      >
-                        <ArrowUpRight />
-                      </Button>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            )}
+          <Layers className="size-3.5 text-muted-foreground" aria-hidden="true" />
+          <span>Outputs</span>
+          <span className="rounded-full bg-accent px-1.5 py-0 text-[11px] font-medium text-muted-foreground tabular-nums">
+            {totalCount}
+          </span>
+          {watchingCount > 0 && (
+            <Eye
+              className="size-3.5 text-info-foreground"
+              aria-label={`Watching ${count(watchingCount, "crawl")}`}
+            />
+          )}
+          <ChevronDown
+            className={`size-3.5 text-muted-foreground transition-transform ${compactOpen ? "rotate-180" : ""}`}
+            aria-hidden="true"
+          />
+        </Button>
 
-            {outputs.sqls.length > 0 && (
-              <div>
-                <p className="px-2 py-1 text-[11px] font-medium text-muted-foreground">SQL queries</p>
-                <ul className="space-y-0.5">
-                  {outputs.sqls.map((entry) => (
-                    <li key={entry.itemId} className="flex items-center gap-1 rounded-md hover:bg-accent/70">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onJumpTo(entry.itemId);
-                          setOpen(false);
-                        }}
-                        className="flex min-w-0 flex-1 items-center gap-2 px-2 py-1.5 text-left text-xs"
-                      >
-                        <SquareTerminal className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-                        <span className="min-w-0 flex-1">
-                          <span className="flex items-center gap-1.5">
-                            <span className="shrink-0 text-[11px] font-medium text-foreground tabular-nums">
-                              SQL #{entry.sqlNumber}
-                            </span>
-                            <span aria-hidden="true" className="shrink-0 text-[11px] text-muted-foreground">·</span>
-                            <span className="truncate font-mono text-[11px] text-muted-foreground">
-                              {entry.preview}
-                            </span>
-                          </span>
-                          <span className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-                            {entry.status === "running" ? (
-                              <span>Running…</span>
-                            ) : entry.status === "error" ? (
-                              <span className="text-destructive-foreground">Failed</span>
-                            ) : entry.status === "cancelled" ? (
-                              <span>Cancelled</span>
-                            ) : entry.totalRows !== null && entry.totalRows !== undefined ? (
-                              <span className="tabular-nums">{count(entry.totalRows, "row")}</span>
-                            ) : (
-                              <span>Completed</span>
-                            )}
-                            {entry.uncertain && (
-                              <>
-                                <span aria-hidden="true">·</span>
-                                <span className="inline-flex items-center gap-0.5 text-warning-foreground">
-                                  <AlertTriangle className="size-3" aria-hidden="true" />
-                                  Partial
-                                </span>
-                              </>
-                            )}
-                          </span>
-                        </span>
-                      </button>
-                      {entry.query && (
-                        <Button
-                          type="button"
-                          size="icon-xs"
-                          variant="ghost"
-                          aria-label={`Open SQL #${entry.sqlNumber}`}
-                          title="Open in SQL"
-                          onClick={() => {
-                            onOpenSql(entry.query);
-                            setOpen(false);
-                          }}
-                          className="mr-1 shrink-0 text-muted-foreground hover:text-foreground"
-                        >
-                          <ArrowUpRight />
-                        </Button>
-                      )}
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            )}
+        {compactOpen && (
+          <div
+            role="dialog"
+            aria-label="Outputs"
+            className="absolute top-9 right-0 z-30 flex w-72 flex-col overflow-hidden rounded-xl border bg-popover text-popover-foreground shadow-lg"
+          >
+            <OutputsSections
+              outputs={outputs}
+              scope={scope}
+              sqlExpanded={sqlExpanded}
+              onToggleSqlExpanded={() => setSqlExpanded((current) => !current)}
+              onJumpTo={(itemId) => {
+                onJumpTo(itemId);
+                setCompactOpen(false);
+              }}
+              onOpenSql={(sql) => {
+                onOpenSql(sql);
+                setCompactOpen(false);
+              }}
+              onOpenCrawls={() => {
+                onOpenCrawls();
+                setCompactOpen(false);
+              }}
+              onToggleCrawlWatch={onToggleCrawlWatch}
+            />
           </div>
-        </div>
-      )}
+        )}
+      </div>
     </div>
   );
 }

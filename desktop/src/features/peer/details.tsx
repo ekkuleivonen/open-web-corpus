@@ -37,7 +37,12 @@ export function Rename({ profile, save }: { profile: Profile; save?: Save }) {
   return (
     <Dialog open={open} onOpenChange={show}>
       {save && (
-        <Button size="xs" variant="link" onClick={() => show(true)}>
+        <Button
+          size="xs"
+          variant="ghost"
+          onClick={() => show(true)}
+          className="text-muted-foreground hover:text-foreground"
+        >
           <Pencil />
           Edit name and icon
         </Button>
@@ -146,7 +151,12 @@ export function Details({ info, save, network }: { info: PeerDetails; save?: Sav
                 .join(" · ") || "Use recommendations"}
             </p>
             {save && (
-              <Button size="xs" variant="link" className="px-0" onClick={() => edit(info)}>
+              <Button
+                size="xs"
+                variant="ghost"
+                className="text-muted-foreground hover:text-foreground"
+                onClick={() => edit(info)}
+              >
                 Edit contribution
               </Button>
             )}

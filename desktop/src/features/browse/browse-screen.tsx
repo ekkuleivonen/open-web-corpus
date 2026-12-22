@@ -1,4 +1,4 @@
-import { ArrowLeft, ArrowRight, Compass, Globe, Loader2, Search, Sparkles, SquareTerminal, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, Compass, Globe, Search, Sparkles, SquareTerminal, X } from "lucide-react";
 import { type RefObject, useEffect, useRef } from "react";
 import { TabsProvider, useOptionalTabs, useTabs } from "@/app/tabs";
 import {
@@ -11,7 +11,7 @@ import {
   tabElementId,
 } from "@/app/tabs-state";
 import { OwcLogo } from "@/components/brand/owc-logo";
-import { LoadingProgress } from "@/components/loading-progress";
+import { LoadingProgress, LoadingTiles } from "@/components/loading-progress";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
 import type { Scope } from "@/lib/control";
@@ -190,11 +190,11 @@ function BrowseTabContent({ tab, active }: { tab: BrowseTab; active: boolean }) 
             active ? (
               <div className="flex flex-1 flex-col items-center justify-start overflow-y-auto px-6 pt-[24vh] pb-16">
                 <div className="flex w-full max-w-2xl flex-col items-center text-center">
-                  <OwcLogo className="mb-6 h-7 w-auto text-foreground" />
+                  <OwcLogo className="mb-8 h-7 w-auto text-foreground" />
                   <div
                     role="group"
                     aria-label="New tab mode"
-                    className="mb-3 inline-flex rounded-lg border bg-accent p-0.5"
+                    className="mb-6 inline-flex rounded-xl border border-border bg-card p-1"
                   >
                     <Button
                       type="button"
@@ -245,7 +245,7 @@ function BrowseTabContent({ tab, active }: { tab: BrowseTab; active: boolean }) 
 
                   <form
                     role="search"
-                    className="mb-5 flex h-12 w-full max-w-2xl items-center gap-2.5 rounded-full border border-input bg-background pl-5 pr-2.5 transition-colors focus-within:border-ring/50 focus-within:ring-2 focus-within:ring-ring/25"
+                    className="mb-7 flex h-13 w-full max-w-2xl items-center gap-3 rounded-full border border-border bg-card pl-5 pr-2.5 transition-colors focus-within:border-input"
                     onSubmit={(event) => {
                       event.preventDefault();
                       submitBrowse(tab.id, tab.draft);
@@ -253,7 +253,7 @@ function BrowseTabContent({ tab, active }: { tab: BrowseTab; active: boolean }) 
                   >
                     <span className="flex shrink-0 items-center text-muted-foreground" aria-hidden="true">
                       {tab.loading ? (
-                        <Loader2 className="size-4.5 animate-spin" />
+                        <LoadingTiles />
                       ) : looksLikeUrl ? (
                         <Globe className="size-4.5" />
                       ) : (
@@ -311,21 +311,21 @@ function BrowseTabContent({ tab, active }: { tab: BrowseTab; active: boolean }) 
                     )}
                   </form>
 
-                  <div className="flex flex-col items-center gap-2.5">
-                    <div className="flex flex-wrap items-center justify-center gap-1.5">
-                      <span className="mr-0.5 text-[11px] text-muted-foreground">Try</span>
+                  <div className="flex flex-col items-center gap-3.5">
+                    <div className="flex flex-wrap items-center justify-center gap-2">
+                      <span className="mr-1 text-xs text-muted-foreground">Try</span>
                       {STARTER_CHIPS.map((chip) => (
                         <button
                           key={chip}
                           type="button"
                           onClick={() => fillBrowseStarter(tab.id, chip)}
-                          className="rounded-[var(--control-radius)] border bg-panel px-2.5 py-1 font-mono text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                          className="rounded-full bg-secondary px-3.5 py-1.5 font-mono text-[11.5px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
                         >
                           {chip}
                         </button>
                       ))}
                     </div>
-                    <p className="text-[11px] text-muted-foreground">
+                    <p className="text-xs text-muted-foreground/80">
                       Press <Kbd>{shortcut("L")}</Kbd> to search saved pages
                     </p>
                   </div>
@@ -334,7 +334,7 @@ function BrowseTabContent({ tab, active }: { tab: BrowseTab; active: boolean }) 
             ) : null
           ) : (
             <div className="flex flex-1 items-center justify-center p-8 text-xs text-muted-foreground">
-              <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+              <LoadingTiles />
             </div>
           )
         ) : tab.view.kind === "fetching" ? (

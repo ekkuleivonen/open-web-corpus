@@ -2,6 +2,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { useOptionalTabs } from "@/app/tabs";
 import { clearQuery } from "@/features/query/run";
 import type { NewCrawl, Scope } from "@/lib/control";
+import { formatSql } from "@/lib/sql";
 import { createStore } from "@/lib/store";
 
 export const newCrawlSheet = createStore<{ scope: Scope; initial: NewCrawl } | null>(null);
@@ -26,7 +27,7 @@ export function useOpenQuery(from: QueryOrigin, scope: Scope) {
       return;
     }
     clearQuery();
-    queryDraft.set({ sql, from, scope });
+    queryDraft.set({ sql: formatSql(sql), from, scope });
     void navigate({ to: "/sql" });
   };
 }

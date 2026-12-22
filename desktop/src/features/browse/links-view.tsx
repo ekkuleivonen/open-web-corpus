@@ -1,6 +1,7 @@
 import { queryOptions, useQuery } from "@tanstack/react-query";
-import { AlertTriangle, ArrowDownLeft, ArrowUpRight, Loader2, X } from "lucide-react";
+import { AlertTriangle, ArrowDownLeft, ArrowUpRight, X } from "lucide-react";
 import { useMemo, useState } from "react";
+import { LoadingTiles } from "@/components/loading-progress";
 import { Button } from "@/components/ui/button";
 import { control, type OmniboxHit, type Scope } from "@/lib/control";
 import { count, formatNumber } from "@/lib/text";
@@ -261,7 +262,7 @@ export function LinksView({ scope, hit, capture, onOpenUrl, refreshTick = 0 }: L
 
       {initialLoading ? (
         <div role="status" className="flex items-center gap-2 p-6 text-xs text-muted-foreground">
-          <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+          <LoadingTiles />
           <span>Loading links…</span>
         </div>
       ) : bothFailed ? null : displayedGroups.length === 0 && !incomingPending && !outgoingPending ? (

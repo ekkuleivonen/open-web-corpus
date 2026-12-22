@@ -1,7 +1,8 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, Loader2, Sparkles } from "lucide-react";
+import { AlertTriangle, Sparkles } from "lucide-react";
 import { type KeyboardEvent, type ReactNode, useId, useRef, useState } from "react";
 import { useOptionalTabs } from "@/app/tabs";
+import { LoadingTiles } from "@/components/loading-progress";
 import { StateDot, type Tone } from "@/components/state-dot";
 import { Timestamp } from "@/components/timestamp";
 import { Button } from "@/components/ui/button";
@@ -285,7 +286,7 @@ export function PageView({
             </div>
           ) : timeline.isLoading && !selectedCapture ? (
             <div role="status" className="flex items-center gap-2 p-6 text-xs text-muted-foreground">
-              <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+              <LoadingTiles />
               <span>Loading capture…</span>
             </div>
           ) : !selectedCapture ? (

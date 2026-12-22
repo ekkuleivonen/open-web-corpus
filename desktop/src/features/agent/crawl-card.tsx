@@ -1,7 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
-import { AlertTriangle, ArrowUpRight, CheckCircle2, Loader2, ShieldAlert, Workflow, XCircle } from "lucide-react";
+import { AlertTriangle, ArrowUpRight, CheckCircle2, ShieldAlert, Workflow, XCircle } from "lucide-react";
+import { LoadingTiles } from "@/components/loading-progress";
 import { StateDot, type Tone } from "@/components/state-dot";
 import { Button } from "@/components/ui/button";
+import { CRAWL_POLL_INTERVAL_MS, crawlStatusQueryKey, isCrawlActiveStatus } from "@/features/agent/crawl-watch";
 import type { AgentCrawlApprovalItem, AgentCrawlStatusItem } from "@/features/agent/state";
 import { control, type CrawlStatus, type Scope } from "@/lib/control";
 import { count, formatNumber } from "@/lib/text";
@@ -20,12 +22,12 @@ export function CrawlApprovalCard({
     <section
       id={item.id}
       aria-label={isCrawl ? "Crawl approval" : `Permission request for ${item.toolName}`}
-      className="rounded-lg border bg-card p-3 text-xs shadow-xs"
+      className="rounded-2xl border bg-card p-4 text-xs"
     >
       <div className="flex items-start justify-between gap-2">
         <div className="flex items-center gap-2">
           <ShieldAlert className="size-4 shrink-0 text-warning-foreground" aria-hidden="true" />
-          <h3 className="text-[13px] font-semibold text-foreground">
+          <h3 className="text-[13px] font-medium text-foreground">
             {isCrawl ? "Approve crawl request" : `Approve tool: ${item.toolName}`}
           </h3>
         </div>
@@ -44,7 +46,7 @@ export function CrawlApprovalCard({
       </div>
 
       {(item.from || item.pattern || item.limit !== null) && (
-        <dl className="mt-2.5 grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1 rounded-md border border-border/60 bg-panel px-3 py-2">
+        <dl className="mt-2.5 grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1 rounded-lg bg-muted px-3 py-2">
           {item.from && (
             <div className="contents">
               <dt className="text-muted-foreground">Start</dt>
@@ -78,7 +80,13 @@ export function CrawlApprovalCard({
 
       {item.decision === "pending" && (
         <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
-          <Button type="button" size="xs" variant="outline" onClick={() => onDecision(false)}>
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            onClick={() => onDecision(false)}
+            className="text-muted-foreground hover:text-foreground"
+          >
             Decline
           </Button>
           <Button type="button" size="xs" onClick={() => onDecision(true)}>
@@ -88,8 +96,8 @@ export function CrawlApprovalCard({
       )}
 
       {busy && (
-        <p role="status" className="mt-3 flex items-center gap-1.5 text-muted-foreground">
-          <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+        <p role="status" className="mt-3 flex items-center gap-2 text-muted-foreground">
+          <LoadingTiles />
           <span>{item.decision === "approving" ? "Approving crawl…" : "Declining crawl…"}</span>
         </p>
       )}
@@ -121,31 +129,35 @@ export function CrawlStatusCard({
 }) {
   const shouldPoll = Boolean(item.crawlKey && item.state === "accepted");
   const statusQuery = useQuery({
-    queryKey: ["agent-crawl-status", scope.generation, scope.networkId, item.crawlKey],
+    queryKey: crawlStatusQueryKey(scope, item.crawlKey ?? ""),
     queryFn: () => control.crawlStatus(scope, item.crawlKey!),
     enabled: shouldPoll,
     networkMode: "always",
     retry: false,
     refetchInterval: (query) => {
       const data = query.state.data;
-      if (!data) return 2000;
-      if (data.state === "StillCollecting" || data.state === "Unknown" || data.awaiting_indexing > 0) {
-        return 2000;
-      }
-      return false;
+      if (!data) return CRAWL_POLL_INTERVAL_MS;
+      return isCrawlActiveStatus(data) ? CRAWL_POLL_INTERVAL_MS : false;
     },
   });
 
   if (item.state === "failed") {
     return (
       <section
+        id={item.id}
         role="alert"
         aria-label="Crawl failed"
-        className="rounded-lg border border-destructive/40 bg-card p-3 text-xs"
+        className="rounded-xl border border-destructive/35 bg-card p-3.5 text-xs"
       >
         <div className="flex items-center justify-between gap-2">
-          <span className="font-semibold text-destructive-foreground">Crawl could not start</span>
-          <Button type="button" size="xs" variant="outline" onClick={onOpenCrawls}>
+          <span className="font-medium text-destructive-foreground">Crawl could not start</span>
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            onClick={onOpenCrawls}
+            className="text-muted-foreground hover:text-foreground"
+          >
             View in Crawls
             <ArrowUpRight />
           </Button>
@@ -162,44 +174,49 @@ export function CrawlStatusCard({
   const live = statusQuery.data;
   const liveBadge = live ? liveCrawlState(live) : null;
   const isActive =
-    live !== undefined
-      ? live.state === "StillCollecting" || live.state === "Unknown" || live.awaiting_indexing > 0
-      : item.state === "accepted";
+    item.state === "accepted" && (live !== undefined ? isCrawlActiveStatus(live) : true);
 
   return (
     <section
+      id={item.id}
       aria-label={item.crawlKey ? `Crawl ${item.crawlKey}` : "Crawl progress"}
-      className="rounded-lg border bg-card p-3 text-xs shadow-xs"
+      className="rounded-2xl border bg-card p-4 text-xs"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2">
           {isActive ? (
-            <Loader2 className="size-3.5 shrink-0 animate-spin text-info-foreground" aria-hidden="true" />
+            <LoadingTiles />
           ) : (
             <Workflow className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
           )}
-          <span className="font-semibold text-foreground">Crawl</span>
-          <span className="truncate font-mono text-[11px] text-muted-foreground">
+          <span className="font-medium text-foreground">Crawl</span>
+          <span className="truncate font-mono text-[11.5px] text-muted-foreground">
             {item.crawlKey ?? item.pattern}
           </span>
           {liveBadge ? (
-            <span className="inline-flex items-center gap-1 rounded-full border bg-panel px-2 py-0.5 text-[11px] font-medium text-foreground">
+            <span className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground">
               <StateDot tone={liveBadge.tone} />
-              {liveBadge.label}
+              <span>{liveBadge.label}</span>
             </span>
           ) : item.state === "finished" ? (
-            <span className="inline-flex items-center gap-1 rounded-full border bg-panel px-2 py-0.5 text-[11px] font-medium text-foreground">
+            <span className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground">
               <StateDot tone="success" />
-              Finished
+              <span>Finished</span>
             </span>
           ) : (
-            <span className="inline-flex items-center gap-1 rounded-full border bg-panel px-2 py-0.5 text-[11px] font-medium text-foreground">
+            <span className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground">
               <StateDot tone="info" />
-              Accepted
+              <span>Accepted</span>
             </span>
           )}
         </div>
-        <Button type="button" size="xs" variant="outline" onClick={onOpenCrawls}>
+        <Button
+          type="button"
+          size="xs"
+          variant="ghost"
+          onClick={onOpenCrawls}
+          className="text-muted-foreground hover:text-foreground"
+        >
           View in Crawls
           <ArrowUpRight />
         </Button>

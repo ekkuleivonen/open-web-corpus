@@ -1,9 +1,10 @@
 import { queryOptions, useQuery } from "@tanstack/react-query";
-import { AlertTriangle, Loader2, Sparkles, SquareTerminal, X } from "lucide-react";
+import { AlertTriangle, Sparkles, SquareTerminal, X } from "lucide-react";
 import { useMemo, useState } from "react";
 import { useOpenQuery } from "@/app/session";
 import { useOptionalTabs } from "@/app/tabs";
 import { type Column, DataTable } from "@/components/data-table";
+import { LoadingTiles } from "@/components/loading-progress";
 import { Button } from "@/components/ui/button";
 import { buildRowContextChip } from "@/features/agent/state";
 import { control, type OmniboxHit, type Scope, type Value } from "@/lib/control";
@@ -243,7 +244,7 @@ export function RowsView({ scope, hit, capture, refreshTick = 0 }: RowsViewProps
   if (docQuery.isPending) {
     return (
       <div role="status" className="flex items-center gap-2 p-6 text-xs text-muted-foreground">
-        <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+        <LoadingTiles />
         <span>Loading rows…</span>
       </div>
     );
@@ -418,7 +419,7 @@ export function RowsView({ scope, hit, capture, refreshTick = 0 }: RowsViewProps
         </div>
       ) : rowsQuery.isPending ? (
         <div role="status" className="flex items-center gap-2 p-6 text-xs text-muted-foreground">
-          <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+          <LoadingTiles />
           <span>Loading {activeTable} rows…</span>
         </div>
       ) : rows.length === 0 ? (

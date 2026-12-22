@@ -5,7 +5,7 @@ import { RefreshCw } from "lucide-react"
 import { Slot } from "radix-ui"
 
 const buttonVariants = cva(
-  "relative inline-flex shrink-0 cursor-default items-center justify-center gap-2 rounded-[var(--control-radius)] border text-[13px] font-medium whitespace-nowrap outline-none transition-[box-shadow,scale] before:pointer-events-none before:absolute before:inset-0 before:rounded-[calc(var(--control-radius)-1px)] active:scale-[0.97] focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset focus-visible:ring-offset-1 focus-visible:ring-offset-background disabled:pointer-events-none disabled:opacity-40 [&_svg]:pointer-events-none [&_svg]:-mx-0.5 [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+  "relative inline-flex shrink-0 cursor-default items-center justify-center gap-2 rounded-[var(--control-radius)] border text-[13px] font-medium whitespace-nowrap outline-none transition-[background-color,border-color,color,scale] active:scale-[0.98] focus-visible:ring-1 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-40 [&_svg]:pointer-events-none [&_svg]:-mx-0.5 [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
   {
     variants: {
       variant: {
@@ -16,7 +16,7 @@ const buttonVariants = cva(
         "destructive-outline":
           "border-destructive/35 bg-transparent text-destructive-foreground hover:border-destructive/60 hover:bg-destructive/12",
         outline:
-          "border-input bg-popover text-foreground shadow-xs/5 not-dark:bg-clip-padding not-disabled:not-active:before:shadow-[0_1px_--theme(--color-black/4%)] hover:bg-accent active:shadow-none",
+          "border-border bg-secondary/70 text-foreground hover:bg-accent active:bg-accent",
         secondary:
           "border-transparent bg-secondary text-secondary-foreground hover:bg-secondary/90 active:bg-secondary/80",
         segment: "border-transparent text-muted-foreground hover:text-foreground aria-pressed:bg-panel dark:aria-pressed:bg-selected aria-pressed:text-foreground aria-pressed:shadow-xs",

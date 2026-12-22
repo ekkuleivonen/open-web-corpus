@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
-import { AlertTriangle, Loader2, Plus, RefreshCw } from "lucide-react";
+import { AlertTriangle, Plus, RefreshCw } from "lucide-react";
 import { useEffect, useState } from "react";
+import { LoadingTiles } from "@/components/loading-progress";
 import { ResizeHandle, useResizableSize } from "@/components/layout/resizable";
 import { Button } from "@/components/ui/button";
 import { control, type QueryResult, type Scope } from "@/lib/control";
@@ -400,7 +401,7 @@ export function TimelineRail({
           </div>
         ) : isLoading ? (
           <div role="status" className="mt-2 flex items-center gap-2 px-2 py-2 text-xs text-muted-foreground">
-            <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+            <LoadingTiles />
             <span>Loading captures…</span>
           </div>
         ) : !hasTimelineEntries ? (

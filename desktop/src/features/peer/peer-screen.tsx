@@ -150,7 +150,13 @@ function Selected({ member, query, now, network, connected, local, browser }: Pr
           {info && <span>OWC {info.version}</span>}
           {connected && <span>Connected peer</span>}
           {local && <span>This computer</span>}
-          <Button size="xs" variant="link" title={member.peerId} onClick={() => copyText(member.peerId)}>
+          <Button
+            size="xs"
+            variant="ghost"
+            title={member.peerId}
+            onClick={() => copyText(member.peerId)}
+            className="text-muted-foreground hover:text-foreground"
+          >
             <Copy />
             Copy peer ID
           </Button>

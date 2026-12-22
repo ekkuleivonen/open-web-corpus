@@ -1,6 +1,7 @@
-import { Globe, Loader2, RotateCw, Search, X } from "lucide-react";
+import { Globe, RotateCw, Search, X } from "lucide-react";
 import { type RefObject, useRef, useState } from "react";
 import { cn } from "cn";
+import { LoadingTiles } from "@/components/loading-progress";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
 import { shortcut } from "@/lib/native";
@@ -44,7 +45,7 @@ export function OmniboxInput({
     <form
       role="search"
       className={cn(
-        "flex h-8 min-w-0 items-center gap-2 rounded-full border border-input bg-background px-3 transition-colors focus-within:border-ring/50 focus-within:ring-2 focus-within:ring-ring/25",
+        "flex h-8 min-w-0 items-center gap-2 rounded-full border border-border bg-card/70 px-3.5 transition-colors focus-within:border-input focus-within:bg-card",
         className,
       )}
       onFocus={() => setFocused(true)}
@@ -61,7 +62,7 @@ export function OmniboxInput({
     >
       <span className="flex shrink-0 items-center text-muted-foreground" aria-hidden="true">
         {loading ? (
-          <Loader2 className="size-3.5 animate-spin" />
+          <LoadingTiles />
         ) : looksLikeUrl ? (
           <Globe className="size-3.5" />
         ) : (
