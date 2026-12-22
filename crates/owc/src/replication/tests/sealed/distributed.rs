@@ -998,3 +998,106 @@ async fn omnibox_queries_route_named_sites_on_two_peers_and_fail_honestly_when_h
     .await;
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn broken_store_is_reported_by_doctor_and_falls_back_in_sql() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    let reader = Peer::new(&net, &lookup).await;
+    let equal_offers: Vec<_> = [a.id(), b.id()]
+        .iter()
+        .map(|id| owc_ranking::Offer {
+            id: id.to_string(),
+            cpu_millicores: 1000,
+            memory_bytes: 2 << 30,
+            renders_pages: true,
+            storage: 1 << 40,
+        })
+        .collect();
+    let a = a.restart(&net, &lookup).await;
+    let b = b.restart(&net, &lookup).await;
+    let reader = reader.restart(&net, &lookup).await;
+    for peer in [&a, &b, &reader] {
+        peer.service.keep.refresh(equal_offers.clone());
+    }
+    let store_a = attach(&a)?;
+    let store_b = attach(&b)?;
+    let _store_reader = attach(&reader)?;
+
+    let site = "mercari.test";
+    let first_is_a = a.service.keep.indexers(site)[0] == a.id();
+    let (index1, store1, index2, store2) = if first_is_a {
+        (&a, &store_a, &b, &store_b)
+    } else {
+        (&b, &store_b, &a, &store_a)
+    };
+    let mut rec = CaptureRecord::new("https://mercari.test/item/1", 1_000, "dist-q");
+    rec.http_status = Some(200);
+    rec.format = Some("html".into());
+    let body = b"<html><body>item</body></html>";
+    store2
+        .with_store(|s| s.record_response(&Segment::from_key(site), rec, Some(body), Some(body)))?;
+    build(index2, store2, RowsPolicy::default()).await?;
+
+    let mut other = CaptureRecord::new("https://books.test/1", 2_000, "dist-q");
+    other.http_status = Some(200);
+    other.format = Some("html".into());
+    store1.with_store(|s| {
+        s.record_response(
+            &Segment::from_key("books.test"),
+            other,
+            Some(body),
+            Some(body),
+        )
+    })?;
+    build(index1, store1, RowsPolicy::default()).await?;
+    let open = store1.with_store(|s| s.open_chunk("books.test")).unwrap();
+    let day = chrono::DateTime::from_timestamp_nanos(open.id as i64).date_naive();
+    let target = index1
+        .dir
+        .path()
+        .join("archive")
+        .join(day.to_string())
+        .join(format!("{}.warc.gz", blake3::Hash::from_bytes(open.hash)));
+    fs::create_dir_all(&target)?;
+    assert!(store1.with_store(|s| s.seal()).is_err());
+    assert!(store1.is_broken());
+
+    let report = index1.doctor().await?;
+    assert!(!report.healthy());
+    assert!(
+        report.problems.iter().any(|p| p.what == "local store"),
+        "{:?}",
+        report.problems
+    );
+
+    let named = start(
+        &reader,
+        "SELECT count(*) FROM captures WHERE site = 'mercari.test'",
+    )
+    .await?;
+    assert_eq!(named.workers(), vec![index2.id()]);
+    assert_eq!(collect(named).await?.0, [vec![Value::Integer(1)]]);
+
+    let all = start(
+        &reader,
+        "SELECT site, count(*) FROM captures GROUP BY site ORDER BY site",
+    )
+    .await?;
+    assert_eq!(all.workers(), vec![index2.id()]);
+    assert!(matches!(
+        &all.status,
+        QueryStatus::Holders {
+            answered: 1,
+            expected: 2,
+            ..
+        }
+    ));
+    assert_eq!(
+        collect(all).await?.0,
+        [vec![Value::Text(site.into()), Value::Integer(1)]]
+    );
+    Ok(())
+}

@@ -42,7 +42,7 @@ impl Replication {
         if self.keep.archivers(key).contains(&self.endpoint.id())
             && self
                 .archive_writer()
-                .is_ok_and(|writer| !writer.with_store(|s| s.has_site(key)))
+                .is_ok_and(|writer| !writer.is_broken() && !writer.with_store(|s| s.has_site(key)))
         {
             Reply::Missing
         } else {
@@ -73,7 +73,10 @@ impl Replication {
         let Ok(writer) = self.archive_writer() else {
             return Reply::Busy;
         };
-        if self.sql.workers.available_permits() == 0 || self.worker_limits().is_err() {
+        if self.sql.workers.available_permits() == 0
+            || self.worker_limits().is_err()
+            || writer.is_broken()
+        {
             return Reply::Busy;
         }
         let own = self.endpoint.id();
@@ -152,6 +155,7 @@ impl Replication {
         let dir = self.dir.clone();
         let writer = self.archive_writer()?;
         blocking(move || {
+            ensure!(!writer.is_broken(), "store write failed");
             let sites = sites.unwrap_or_else(|| {
                 writer
                     .with_store(|s| s.segments())

@@ -22,6 +22,13 @@ pub(crate) async fn examine(
     let (captures, sql_segments, sealed, problems) = tokio::task::spawn_blocking(move || {
         let _one = one;
         let mut problems = Vec::new();
+        if store.is_broken() {
+            problems.push(Problem {
+                what: "local store".into(),
+                detail: "an earlier write failed; the store must be opened again".into(),
+                next: crate::replication::health::KEEP.into(),
+            });
+        }
         files.check_segment_files(&mut problems);
         let captures = captures(&store, &mut problems);
         let sql_segments = {
