@@ -425,16 +425,42 @@ pub(crate) fn network_heading(name: Option<&str>, id: &str) -> String {
     format!("{} · {}", network_label(name), short_id(id))
 }
 
-fn describe_status(info: &StatusInfo, full: bool, theme: &Theme) -> String {
+fn version_line(peer_version: Option<&str>) -> String {
+    let cli = env!("CARGO_PKG_VERSION");
+    match peer_version {
+        Some(peer) if peer != cli => format!("{peer} (CLI {cli})"),
+        Some(peer) => peer.to_owned(),
+        None => cli.to_owned(),
+    }
+}
+
+fn describe_status(
+    info: &StatusInfo,
+    update: Option<&owc_update::ReleaseInfo>,
+    full: bool,
+    theme: &Theme,
+) -> String {
     let heading = theme.heading(format!(
         "{} · {} on the board",
         network_heading(info.name.as_deref(), &info.network_id),
         count(info.board_peers as usize, "peer", "peers"),
     ));
 
-    let peer_section = [
+    let mut peer_lines = vec![
         theme.heading("Peer"),
         format!("  Status:        {}", theme.ok("running")),
+        format!(
+            "  Version:       {}",
+            version_line(info.software_version.as_deref())
+        ),
+    ];
+    if let Some(latest) = update {
+        peer_lines.push(format!(
+            "  Update:        {} (run `owc update`)",
+            theme.warn(format!("{} available", latest.version))
+        ));
+    }
+    peer_lines.extend([
         format!("  Network:       {}", display_id(&info.network_id, full)),
         format!("  Fleet:         {}", display_id(&info.fleet_id, full)),
         format!("  Peer:          {}", display_id(&info.peer_id, full)),
@@ -443,8 +469,8 @@ fn describe_status(info: &StatusInfo, full: bool, theme: &Theme) -> String {
             complete_line(info.browser.as_ref(), theme)
         ),
         format!("  Active crawls: {}", info.active_crawls),
-    ]
-    .join("\n");
+    ]);
+    let peer_section = peer_lines.join("\n");
 
     let mut contribution_lines = vec![
         theme.heading("Contribution"),
@@ -609,16 +635,30 @@ struct OfflinePeer<'a> {
     data: Option<&'a Path>,
 }
 
-fn describe_offline(offline: &OfflinePeer<'_>, full: bool, theme: &Theme) -> String {
+fn describe_offline(
+    offline: &OfflinePeer<'_>,
+    update: Option<&owc_update::ReleaseInfo>,
+    full: bool,
+    theme: &Theme,
+) -> String {
     let heading = theme.heading(network_heading(offline.name, offline.network));
-    let peer_section = [
+    let mut peer_lines = vec![
         theme.heading("Peer"),
         format!("  Status:   {}", theme.warn(offline.state)),
+        format!("  Version:  {}", env!("CARGO_PKG_VERSION")),
+    ];
+    if let Some(latest) = update {
+        peer_lines.push(format!(
+            "  Update:   {} (run `owc update`)",
+            theme.warn(format!("{} available", latest.version))
+        ));
+    }
+    peer_lines.extend([
         format!("  Network:  {}", display_id(offline.network, full)),
         format!("  Fleet:    {}", display_id(offline.fleet, full)),
         format!("  Peer:     {}", display_id(offline.peer, full)),
-    ]
-    .join("\n");
+    ]);
+    let peer_section = peer_lines.join("\n");
     let footer = if offline.state == "stopped" {
         format!("Start it with `{}`.", start_command_hint(offline.data))
     } else {
@@ -640,8 +680,12 @@ pub async fn status(
     stdout_theme: &Theme,
     stderr_theme: &Theme,
 ) -> Result<StatusOutput, String> {
-    let mut result =
-        json!({"version": 1, "controlProtocol": owc_control::PROTOCOL_VERSION, "peer": null});
+    let mut result = json!({
+        "version": 1,
+        "controlProtocol": owc_control::PROTOCOL_VERSION,
+        "softwareVersion": env!("CARGO_PKG_VERSION"),
+        "peer": null,
+    });
     if json && !folder.try_exists().map_err(|e| e.to_string())? {
         result["recommended"] = json!(owc::Limits::recommended(folder));
         return Ok(StatusOutput::Running(result.to_string()));
@@ -666,9 +710,21 @@ pub async fn status(
         _ => ("unresponsive", None),
     };
     if !json {
+        let cached = if owc_update::updates_disabled() {
+            None
+        } else {
+            folder.parent().and_then(|data_dir| {
+                owc_update::cached_update(
+                    data_dir,
+                    env!("CARGO_PKG_VERSION"),
+                    owc_update::now_unix_secs(),
+                )
+            })
+        };
         if let Some(info) = status {
             return Ok(StatusOutput::Running(describe_status(
                 &info,
+                cached.as_ref(),
                 full,
                 stdout_theme,
             )));
@@ -683,6 +739,7 @@ pub async fn status(
                 state,
                 data,
             },
+            cached.as_ref(),
             full,
             stderr_theme,
         )));
@@ -697,6 +754,7 @@ pub async fn status(
     }
     result["peer"] = json!({
         "networkId": network, "name": saved.network.name, "peerId": peer, "state": state,
+        "softwareVersion": status.as_ref().and_then(|s| s.software_version.as_deref()),
         "fleetId": saved.fleet_id.to_string(),
         "fleetIds": status.as_ref().map(|s| &s.fleet_ids),
         "removed": status.as_ref().map(|s| &s.removed),
@@ -895,6 +953,7 @@ mod tests {
             fleet_ids,
             removed: Vec::new(),
             board_peers: peer_count as u32,
+            software_version: Some(env!("CARGO_PKG_VERSION").into()),
             browser: Some(BrowserCheck {
                 version: "145.0".into(),
                 page: Some("https://www.wikipedia.org/".into()),
@@ -957,15 +1016,33 @@ mod tests {
     fn status_scales_cleanly_across_1_2_4_and_120_peers_without_raw_json() {
         let plain = Theme::plain();
 
-        let one = describe_status(&sample_status(1, 0, 0), false, &plain);
+        let one = describe_status(&sample_status(1, 0, 0), None, false, &plain);
         assert!(!one.contains('{'), "{one}");
+        assert!(one.contains(env!("CARGO_PKG_VERSION")), "{one}");
         assert!(one.contains("2 cores"), "{one}");
         assert!(one.contains("3.3 GiB"), "{one}");
         assert!(one.contains("no neighbours yet"), "{one}");
         assert!(!one.contains(&hex_id(3)), "{one}");
         assert!(one.contains(&hex_id(3)[..12]), "{one}");
 
-        let two = describe_status(&sample_status(2, 1, 1), false, &plain);
+        let mut older_peer = sample_status(1, 0, 0);
+        older_peer.software_version = Some("0.0.1".into());
+        let with_update = describe_status(
+            &older_peer,
+            Some(&owc_update::ReleaseInfo {
+                version: "9.9.9".into(),
+                url: "https://example.com/tag/v9.9.9".into(),
+            }),
+            false,
+            &plain,
+        );
+        assert!(
+            with_update.contains(&format!("0.0.1 (CLI {})", env!("CARGO_PKG_VERSION"))),
+            "{with_update}"
+        );
+        assert!(with_update.contains("9.9.9 available"), "{with_update}");
+
+        let two = describe_status(&sample_status(2, 1, 1), None, false, &plain);
         assert!(two.contains("Your fleet (2):"), "{two}");
         assert!(two.contains("(your fleet)"), "{two}");
         assert!(
@@ -973,18 +1050,18 @@ mod tests {
             "{two}"
         );
 
-        let four = describe_status(&sample_status(4, 1, 3), false, &plain);
+        let four = describe_status(&sample_status(4, 1, 3), None, false, &plain);
         assert!(four.contains("(your fleet)"), "{four}");
         assert!(four.contains("(other fleet)"), "{four}");
         assert!(four.contains("0.5 cores"), "{four}");
 
         let many_info = sample_status(120, 1, 3);
-        let many_compact = describe_status(&many_info, false, &plain);
+        let many_compact = describe_status(&many_info, None, false, &plain);
         assert!(many_compact.contains("120 peers"), "{many_compact}");
         assert!(many_compact.lines().count() < 35, "{many_compact}");
         assert!(many_compact.contains("--full"), "{many_compact}");
 
-        let many_full = describe_status(&many_info, true, &plain);
+        let many_full = describe_status(&many_info, None, true, &plain);
         assert!(many_full.contains(&hex_id(100 + 119)), "{many_full}");
         assert!(many_full.contains("Known peers (120):"), "{many_full}");
         assert!(!many_full.contains('{'), "{many_full}");
@@ -998,10 +1075,12 @@ mod tests {
                 state: "stopped",
                 data: None,
             },
+            None,
             false,
             &plain,
         );
         assert!(offline.contains("Status:   stopped"), "{offline}");
+        assert!(offline.contains(env!("CARGO_PKG_VERSION")), "{offline}");
         assert!(offline.contains("owc peer start"), "{offline}");
     }
 

@@ -59,6 +59,7 @@ owc-parse = { path = "../parse" }
 owc-query = { path = "../query" }
 owc-ranking = { path = "../ranking" }
 owc-store = { path = "../store" }
+owc-update = { path = "../update" }
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "fs", "io-util", "net", "signal", "sync", "time"] }
 url = "2.5.9"
 zeroize = "1"

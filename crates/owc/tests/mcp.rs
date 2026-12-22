@@ -529,6 +529,7 @@ async fn mcp_caps_oversized_first_row_discards_after_batch_and_sanitises_logs() 
                             removed: Vec::new(),
                             board_peers: 0,
                             browser: Default::default(),
+                            software_version: None,
                         }),
                     )
                     .await;

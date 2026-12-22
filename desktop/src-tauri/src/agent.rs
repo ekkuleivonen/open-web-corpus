@@ -417,6 +417,7 @@ mod tests {
             removed: Vec::new(),
             board_peers: 0,
             browser: None,
+            software_version: None,
             name: None,
             contribution: Default::default(),
             sql: None,

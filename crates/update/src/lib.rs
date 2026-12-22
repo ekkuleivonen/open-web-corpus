@@ -1,0 +1,893 @@
+use std::fs::{self, File};
+use std::io::{self, Write};
+use std::path::{Component, Path, PathBuf};
+use std::process::Stdio;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use anyhow::{Context, Result, anyhow, bail, ensure};
+use flate2::read::GzDecoder;
+use reqwest::header::LOCATION;
+use reqwest::{Client, StatusCode, redirect};
+use semver::Version;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use tar::Archive;
+use tempfile::{Builder, TempDir};
+use tokio::process::Command;
+use url::Url;
+
+pub const DEFAULT_RELEASES_URL: &str = "https://github.com/ekkuleivonen/open-web-corpus/releases";
+pub const NO_UPDATE_CHECK_ENV: &str = "OWC_NO_UPDATE_CHECK";
+pub const RELEASES_URL_ENV: &str = "OWC_RELEASES_URL";
+pub const NO_BROWSER_ENV: &str = "OWC_NO_BROWSER";
+pub const CACHE_TTL: Duration = Duration::from_secs(6 * 3600);
+
+const CHECK_TIMEOUT: Duration = Duration::from_secs(15);
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(300);
+const MAX_CHECKSUMS_BYTES: usize = 1 << 20;
+const MAX_ARCHIVE_BYTES: u64 = 512 << 20;
+const CACHE_FILE: &str = "update-check.json";
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReleaseInfo {
+    pub version: String,
+    pub url: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CachedCheck {
+    pub checked_at: u64,
+    pub latest: Option<ReleaseInfo>,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CheckOutcome {
+    UpToDate {
+        current: String,
+        latest: String,
+    },
+    UpdateAvailable {
+        current: String,
+        latest: ReleaseInfo,
+    },
+    Ahead {
+        current: String,
+        latest: String,
+    },
+    Disabled,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReleaseSource {
+    base_url: String,
+}
+
+impl ReleaseSource {
+    pub fn from_env() -> Self {
+        let base_url = std::env::var(RELEASES_URL_ENV)
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| DEFAULT_RELEASES_URL.to_owned());
+        Self::new(base_url)
+    }
+
+    pub fn new(base_url: impl Into<String>) -> Self {
+        Self {
+            base_url: base_url.into().trim_end_matches('/').to_owned(),
+        }
+    }
+
+    pub fn latest_url(&self) -> String {
+        format!("{}/latest", self.base_url)
+    }
+
+    pub fn tag_url(&self, version: &str) -> String {
+        format!("{}/tag/v{version}", self.base_url)
+    }
+
+    pub fn asset_url(&self, version: &str, name: &str) -> String {
+        format!("{}/download/v{version}/{name}", self.base_url)
+    }
+}
+
+pub fn cli_archive_name(target: &str) -> String {
+    format!("owc-{target}.tar.gz")
+}
+
+pub fn desktop_archive_name(target: &str) -> String {
+    format!("open-web-corpus-desktop-{target}.tar.gz")
+}
+
+pub fn updates_disabled() -> bool {
+    std::env::var(NO_UPDATE_CHECK_ENV)
+        .ok()
+        .is_some_and(|value| {
+            let trimmed = value.trim();
+            !trimmed.is_empty() && trimmed != "0" && !trimmed.eq_ignore_ascii_case("false")
+        })
+}
+
+pub fn current_target() -> Result<&'static str> {
+    match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("macos", "aarch64") => Ok("aarch64-apple-darwin"),
+        ("macos", "x86_64") => Ok("x86_64-apple-darwin"),
+        ("linux", "x86_64") => Ok("x86_64-unknown-linux-gnu"),
+        ("linux", "aarch64") => Ok("aarch64-unknown-linux-gnu"),
+        (os, arch) => bail!("unsupported platform for self-update: {os}/{arch}"),
+    }
+}
+
+pub fn parse_version(text: &str) -> Result<Version> {
+    let trimmed = text.trim();
+    let stripped = trimmed.strip_prefix('v').unwrap_or(trimmed);
+    Version::parse(stripped).with_context(|| format!("invalid release version: {text}"))
+}
+
+pub fn is_newer(current: &str, candidate: &str) -> Result<bool> {
+    Ok(parse_version(candidate)? > parse_version(current)?)
+}
+
+pub fn now_unix_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+pub fn cache_path(data_dir: &Path) -> PathBuf {
+    data_dir.join(CACHE_FILE)
+}
+
+pub fn read_fresh_cache(data_dir: &Path, now: u64) -> Option<CachedCheck> {
+    let bytes = fs::read(cache_path(data_dir)).ok()?;
+    let cached: CachedCheck = serde_json::from_slice(&bytes).ok()?;
+    let age = now.checked_sub(cached.checked_at)?;
+    (age < CACHE_TTL.as_secs()).then_some(cached)
+}
+
+pub fn write_cache(data_dir: &Path, check: &CachedCheck) -> Result<()> {
+    fs::create_dir_all(data_dir)
+        .with_context(|| format!("cannot create {}", data_dir.display()))?;
+    let bytes = serde_json::to_vec_pretty(check)?;
+    let mut temp = Builder::new()
+        .prefix(".update-check-")
+        .tempfile_in(data_dir)
+        .with_context(|| format!("cannot write update cache in {}", data_dir.display()))?;
+    temp.write_all(&bytes)?;
+    temp.flush()?;
+    let dest = cache_path(data_dir);
+    temp.persist(&dest)
+        .map_err(|error| error.error)
+        .with_context(|| format!("cannot save {}", dest.display()))?;
+    Ok(())
+}
+
+pub fn cached_update(data_dir: &Path, current_version: &str, now: u64) -> Option<ReleaseInfo> {
+    let cached = read_fresh_cache(data_dir, now)?;
+    let latest = cached.latest?;
+    is_newer(current_version, &latest.version)
+        .ok()
+        .filter(|newer| *newer)
+        .map(|_| latest)
+}
+
+fn validate_url(url: &Url) -> Result<()> {
+    match url.scheme() {
+        "https" => Ok(()),
+        "http" => {
+            let loopback = match url.host() {
+                Some(url::Host::Domain(host)) => host.eq_ignore_ascii_case("localhost"),
+                Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+                Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+                None => false,
+            };
+            ensure!(loopback, "refusing insecure update URL: {url}");
+            Ok(())
+        }
+        other => bail!("unsupported update URL scheme: {other}"),
+    }
+}
+
+fn build_client(timeout: Duration, follow_redirects: bool) -> Result<Client> {
+    let mut builder = Client::builder()
+        .timeout(timeout)
+        .user_agent(format!("owc/{}", env!("CARGO_PKG_VERSION")));
+    if !follow_redirects {
+        builder = builder.redirect(redirect::Policy::none());
+    }
+    builder.build().context("cannot build HTTP client")
+}
+
+fn extract_tag_version(url: &Url) -> Result<String> {
+    let segments: Vec<_> = url
+        .path_segments()
+        .ok_or_else(|| anyhow!("release redirect URL has no path: {url}"))?
+        .collect();
+    let tag = segments
+        .windows(2)
+        .rev()
+        .find_map(|pair| (pair[0] == "tag" && !pair[1].is_empty()).then_some(pair[1]))
+        .ok_or_else(|| anyhow!("release redirect did not point to a tag: {url}"))?;
+    let parsed = parse_version(tag)?;
+    Ok(parsed.to_string())
+}
+
+pub async fn fetch_latest(source: &ReleaseSource) -> Result<ReleaseInfo> {
+    let latest_url = Url::parse(&source.latest_url())
+        .with_context(|| format!("invalid releases URL: {}", source.latest_url()))?;
+    validate_url(&latest_url)?;
+    let client = build_client(CHECK_TIMEOUT, false)?;
+    let mut response = client
+        .head(latest_url.clone())
+        .send()
+        .await
+        .with_context(|| format!("could not reach {latest_url}"))?;
+    if response.status() == StatusCode::METHOD_NOT_ALLOWED {
+        response = client
+            .get(latest_url.clone())
+            .send()
+            .await
+            .with_context(|| format!("could not reach {latest_url}"))?;
+    }
+    let status = response.status();
+    ensure!(
+        status.is_redirection(),
+        "unexpected response checking latest release at {latest_url}: HTTP {status}"
+    );
+    let location = response
+        .headers()
+        .get(LOCATION)
+        .ok_or_else(|| anyhow!("release redirect from {latest_url} had no Location header"))?
+        .to_str()
+        .context("release redirect Location header was not valid UTF-8")?;
+    let resolved = latest_url
+        .join(location)
+        .with_context(|| format!("invalid release redirect Location: {location}"))?;
+    validate_url(&resolved)?;
+    let version = extract_tag_version(&resolved)?;
+    Ok(ReleaseInfo {
+        version,
+        url: resolved.to_string(),
+    })
+}
+
+pub async fn check_for_update(
+    source: &ReleaseSource,
+    current_version: &str,
+    data_dir: Option<&Path>,
+) -> Result<CheckOutcome> {
+    if updates_disabled() {
+        return Ok(CheckOutcome::Disabled);
+    }
+    let current = parse_version(current_version)?;
+    let now = now_unix_secs();
+    let result = fetch_latest(source).await;
+    if let Some(dir) = data_dir {
+        let entry = match &result {
+            Ok(info) => CachedCheck {
+                checked_at: now,
+                latest: Some(info.clone()),
+                error: None,
+            },
+            Err(error) => CachedCheck {
+                checked_at: now,
+                latest: None,
+                error: Some(error.to_string()),
+            },
+        };
+        let _ = write_cache(dir, &entry);
+    }
+    let latest = result?;
+    let latest_ver = parse_version(&latest.version)?;
+    if latest_ver > current {
+        Ok(CheckOutcome::UpdateAvailable {
+            current: current.to_string(),
+            latest,
+        })
+    } else if latest_ver == current {
+        Ok(CheckOutcome::UpToDate {
+            current: current.to_string(),
+            latest: latest.version,
+        })
+    } else {
+        Ok(CheckOutcome::Ahead {
+            current: current.to_string(),
+            latest: latest.version,
+        })
+    }
+}
+
+fn hex_lower(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    out
+}
+
+pub fn parse_sha256sums(text: &str, filename: &str) -> Result<String> {
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let mut parts = trimmed.split_whitespace();
+        let Some(sum) = parts.next() else {
+            continue;
+        };
+        let Some(name) = parts.next() else {
+            continue;
+        };
+        let normalized = name.strip_prefix('*').unwrap_or(name);
+        if normalized == filename {
+            ensure!(
+                sum.len() == 64 && sum.bytes().all(|b| b.is_ascii_hexdigit()),
+                "invalid SHA-256 entry for {filename} in SHA256SUMS.txt"
+            );
+            return Ok(sum.to_ascii_lowercase());
+        }
+    }
+    bail!("checksum for {filename} not found in SHA256SUMS.txt")
+}
+
+async fn download_text(client: &Client, url: &Url, max_bytes: usize) -> Result<String> {
+    validate_url(url)?;
+    let mut response = client
+        .get(url.clone())
+        .send()
+        .await
+        .with_context(|| format!("could not download {url}"))?;
+    validate_url(response.url())?;
+    let status = response.status();
+    ensure!(
+        status.is_success(),
+        "download failed for {url}: HTTP {status}"
+    );
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .with_context(|| format!("interrupted while reading {url}"))?
+    {
+        ensure!(
+            bytes.len().saturating_add(chunk.len()) <= max_bytes,
+            "{url} exceeded the maximum allowed size"
+        );
+        bytes.extend_from_slice(&chunk);
+    }
+    String::from_utf8(bytes).with_context(|| format!("{url} was not valid UTF-8"))
+}
+
+pub async fn download_verified_archive(
+    source: &ReleaseSource,
+    version: &str,
+    archive_name: &str,
+    dest_dir: &Path,
+) -> Result<PathBuf> {
+    let client = build_client(DOWNLOAD_TIMEOUT, true)?;
+    let sums_url = Url::parse(&source.asset_url(version, "SHA256SUMS.txt"))?;
+    let sums_text = download_text(&client, &sums_url, MAX_CHECKSUMS_BYTES).await?;
+    let expected = parse_sha256sums(&sums_text, archive_name)?;
+
+    let archive_url = Url::parse(&source.asset_url(version, archive_name))?;
+    validate_url(&archive_url)?;
+    let mut response = client
+        .get(archive_url.clone())
+        .send()
+        .await
+        .with_context(|| format!("could not download {archive_url}"))?;
+    validate_url(response.url())?;
+    let status = response.status();
+    ensure!(
+        status.is_success(),
+        "download failed for {archive_url}: HTTP {status}"
+    );
+
+    let archive_path = dest_dir.join(archive_name);
+    let mut file = File::create(&archive_path)
+        .with_context(|| format!("cannot create {}", archive_path.display()))?;
+    let mut hasher = Sha256::new();
+    let mut total: u64 = 0;
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .with_context(|| format!("interrupted while downloading {archive_url}"))?
+    {
+        total = total.saturating_add(chunk.len() as u64);
+        ensure!(
+            total <= MAX_ARCHIVE_BYTES,
+            "{archive_name} exceeded the maximum allowed size"
+        );
+        hasher.update(&chunk);
+        file.write_all(&chunk)
+            .with_context(|| format!("cannot write {}", archive_path.display()))?;
+    }
+    file.flush()?;
+    drop(file);
+
+    let actual = hex_lower(&hasher.finalize());
+    ensure!(
+        actual == expected,
+        "checksum mismatch for {archive_name} (expected {expected}, got {actual})"
+    );
+    Ok(archive_path)
+}
+
+pub fn unpack_tar_gz(archive_path: &Path, dest_dir: &Path) -> Result<()> {
+    let file = File::open(archive_path)
+        .with_context(|| format!("cannot open {}", archive_path.display()))?;
+    let decoder = GzDecoder::new(file);
+    let mut archive = Archive::new(decoder);
+    for entry in archive.entries()? {
+        let mut entry = entry?;
+        let rel = entry.path()?.into_owned();
+        ensure!(
+            !rel.is_absolute()
+                && rel.components().all(|c| !matches!(
+                    c,
+                    Component::ParentDir | Component::RootDir | Component::Prefix(_)
+                )),
+            "archive contained an unsafe path: {}",
+            rel.display()
+        );
+        ensure!(
+            !entry.header().entry_type().is_symlink()
+                && !entry.header().entry_type().is_hard_link(),
+            "archive contained an unsupported link: {}",
+            rel.display()
+        );
+        let out_path = dest_dir.join(&rel);
+        if let Some(parent) = out_path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        entry.unpack(&out_path)?;
+    }
+    Ok(())
+}
+
+pub fn check_cli_install_target(exe_path: &Path) -> Result<PathBuf> {
+    let resolved = fs::canonicalize(exe_path).unwrap_or_else(|_| exe_path.to_path_buf());
+    let path_str = resolved.to_string_lossy();
+    if path_str.contains("/target/debug/") || path_str.contains("/target/release/") {
+        bail!(
+            "This looks like a development build ({}). Rebuild from source instead of running `owc update`.",
+            resolved.display()
+        );
+    }
+    if path_str.contains(".app/Contents/MacOS/") {
+        bail!(
+            "This owc belongs to the Open Web Corpus desktop app ({}). Update from the desktop app so both stay in sync.",
+            resolved.display()
+        );
+    }
+    let parent = resolved
+        .parent()
+        .ok_or_else(|| anyhow!("cannot determine install folder for {}", resolved.display()))?;
+    if parent.join("owc-desktop").is_file() {
+        bail!(
+            "This owc belongs to the Open Web Corpus desktop app ({}). Update from the desktop app so both stay in sync.",
+            resolved.display()
+        );
+    }
+    for managed in ["/nix/store/", "/Cellar/", "/usr/bin", "/usr/sbin"] {
+        if path_str.starts_with(managed) || path_str.contains(managed) {
+            bail!(
+                "Cannot replace {} because it appears to be managed by a package manager. Update it with your package manager instead.",
+                resolved.display()
+            );
+        }
+    }
+    Builder::new()
+        .prefix(".owc-update-probe-")
+        .tempfile_in(parent)
+        .map_err(|_| {
+            anyhow!(
+                "Cannot replace {} because {} is not writable. Update it manually or with your package manager.",
+                resolved.display(),
+                parent.display()
+            )
+        })?;
+    Ok(resolved)
+}
+
+pub struct StagedCli {
+    _dir: TempDir,
+    pub binary: PathBuf,
+    pub version: String,
+}
+
+#[cfg(unix)]
+fn set_executable(path: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755))
+        .with_context(|| format!("cannot mark {} executable", path.display()))
+}
+
+#[cfg(not(unix))]
+fn set_executable(_path: &Path) -> Result<()> {
+    Ok(())
+}
+
+async fn verify_staged_version(binary: &Path, expected_version: &str) -> Result<()> {
+    let output = Command::new(binary)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .output()
+        .await
+        .with_context(|| format!("downloaded owc could not run at {}", binary.display()))?;
+    ensure!(
+        output.status.success(),
+        "downloaded owc failed `--version` check"
+    );
+    let actual = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    let expected = format!("owc {expected_version}");
+    ensure!(
+        actual == expected,
+        "downloaded owc reported `{actual}`, expected `{expected}`"
+    );
+    Ok(())
+}
+
+async fn run_staged_browser_install(binary: &Path, data_dir: Option<&Path>) -> Result<()> {
+    if std::env::var_os(NO_BROWSER_ENV).is_some() {
+        return Ok(());
+    }
+    let mut cmd = Command::new(binary);
+    if let Some(dir) = data_dir {
+        cmd.arg("--data").arg(dir);
+    }
+    let output = cmd
+        .args(["browser", "install"])
+        .stdin(Stdio::null())
+        .output()
+        .await
+        .with_context(|| format!("could not run browser install from {}", binary.display()))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        if stderr.is_empty() {
+            bail!("could not install the browser for the new release");
+        }
+        bail!("could not install the browser for the new release: {stderr}");
+    }
+    Ok(())
+}
+
+pub async fn stage_cli(
+    source: &ReleaseSource,
+    current_version: &str,
+    target_version: &str,
+    target_triple: &str,
+    data_dir: Option<&Path>,
+    run_browser_install: bool,
+) -> Result<StagedCli> {
+    let current = parse_version(current_version)?;
+    let target = parse_version(target_version)?;
+    ensure!(
+        target > current,
+        "refusing to install {target}: current version is {current}"
+    );
+    let dir = TempDir::new().context("cannot create temporary staging directory")?;
+    let archive_name = cli_archive_name(target_triple);
+    let archive_path =
+        download_verified_archive(source, &target.to_string(), &archive_name, dir.path()).await?;
+    let unpack_dir = dir.path().join("unpacked");
+    fs::create_dir_all(&unpack_dir)?;
+    unpack_tar_gz(&archive_path, &unpack_dir)?;
+    let binary = unpack_dir.join("owc");
+    ensure!(
+        binary.is_file(),
+        "archive {archive_name} did not contain owc"
+    );
+    set_executable(&binary)?;
+    verify_staged_version(&binary, &target.to_string()).await?;
+    if run_browser_install {
+        run_staged_browser_install(&binary, data_dir).await?;
+    }
+    Ok(StagedCli {
+        _dir: dir,
+        binary,
+        version: target.to_string(),
+    })
+}
+
+pub fn replace_executable(staged: &Path, target_path: Option<&Path>) -> Result<()> {
+    match target_path {
+        None => self_replace::self_replace(staged)
+            .context("could not replace the running owc executable"),
+        Some(dest) => {
+            let parent = dest.parent().ok_or_else(|| {
+                anyhow!("cannot determine parent directory for {}", dest.display())
+            })?;
+            let mut temp = Builder::new()
+                .prefix(".owc-replace-")
+                .tempfile_in(parent)
+                .with_context(|| format!("cannot stage replacement in {}", parent.display()))?;
+            let mut src = File::open(staged)
+                .with_context(|| format!("cannot open staged binary {}", staged.display()))?;
+            io::copy(&mut src, &mut temp)?;
+            temp.flush()?;
+            set_executable(temp.path())?;
+            temp.persist(dest)
+                .map_err(|error| error.error)
+                .with_context(|| format!("cannot replace {}", dest.display()))?;
+            Ok(())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    async fn serve_mock(
+        routes: Vec<(String, String, Vec<u8>)>,
+    ) -> (String, tokio::task::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let routes = routes.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let Ok(n) = stream.read(&mut buf).await else {
+                        return;
+                    };
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let path = req
+                        .lines()
+                        .next()
+                        .and_then(|line| line.split_whitespace().nth(1))
+                        .unwrap_or("/");
+                    if let Some((_, header, body)) = routes.iter().find(|(p, _, _)| p == path) {
+                        let _ = stream.write_all(header.as_bytes()).await;
+                        let _ = stream.write_all(body).await;
+                    } else {
+                        let _ = stream
+                            .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n")
+                            .await;
+                    }
+                });
+            }
+        });
+        (format!("http://{addr}/releases"), handle)
+    }
+
+    fn make_tar_gz(name: &str, content: &[u8]) -> Vec<u8> {
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        {
+            let mut builder = tar::Builder::new(&mut gz);
+            let mut header = tar::Header::new_gnu();
+            header.set_size(content.len() as u64);
+            header.set_mode(0o755);
+            header.set_cksum();
+            builder.append_data(&mut header, name, content).unwrap();
+            builder.finish().unwrap();
+        }
+        gz.finish().unwrap()
+    }
+
+    #[tokio::test]
+    async fn check_for_update_resolves_redirect_and_caches() {
+        let (base, server) = serve_mock(vec![(
+            "/releases/latest".into(),
+            "HTTP/1.1 302 Found\r\nLocation: /releases/tag/v0.2.0\r\nContent-Length: 0\r\n\r\n"
+                .into(),
+            Vec::new(),
+        )])
+        .await;
+        let source = ReleaseSource::new(&base);
+        let dir = TempDir::new().unwrap();
+
+        let outcome = check_for_update(&source, "0.1.20", Some(dir.path()))
+            .await
+            .unwrap();
+        assert_eq!(
+            outcome,
+            CheckOutcome::UpdateAvailable {
+                current: "0.1.20".into(),
+                latest: ReleaseInfo {
+                    version: "0.2.0".into(),
+                    url: format!("{base}/tag/v0.2.0"),
+                },
+            }
+        );
+
+        let cached = cached_update(dir.path(), "0.1.20", now_unix_secs()).unwrap();
+        assert_eq!(cached.version, "0.2.0");
+        assert!(cached_update(dir.path(), "0.2.0", now_unix_secs()).is_none());
+
+        let up_to_date = check_for_update(&source, "0.2.0", None).await.unwrap();
+        assert_eq!(
+            up_to_date,
+            CheckOutcome::UpToDate {
+                current: "0.2.0".into(),
+                latest: "0.2.0".into(),
+            }
+        );
+
+        let ahead = check_for_update(&source, "0.3.0", None).await.unwrap();
+        assert_eq!(
+            ahead,
+            CheckOutcome::Ahead {
+                current: "0.3.0".into(),
+                latest: "0.2.0".into(),
+            }
+        );
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn stage_cli_verifies_checksum_version_and_replaces() {
+        let script = b"#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'owc 0.2.0'; exit 0; fi\nexit 0\n";
+        let archive = make_tar_gz("owc", script);
+        let digest = hex_lower(&Sha256::digest(&archive));
+        let target = current_target().unwrap();
+        let archive_name = cli_archive_name(target);
+        let sums = format!("{digest}  {archive_name}\n");
+
+        let (base, server) = serve_mock(vec![
+            (
+                "/releases/download/v0.2.0/SHA256SUMS.txt".into(),
+                format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", sums.len()),
+                sums.into_bytes(),
+            ),
+            (
+                format!("/releases/download/v0.2.0/{archive_name}"),
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
+                    archive.len()
+                ),
+                archive,
+            ),
+        ])
+        .await;
+
+        let source = ReleaseSource::new(&base);
+        let staged = stage_cli(&source, "0.1.20", "0.2.0", target, None, false)
+            .await
+            .unwrap();
+        assert_eq!(staged.version, "0.2.0");
+
+        let install_dir = TempDir::new().unwrap();
+        let installed = install_dir.path().join("owc");
+        fs::write(&installed, b"#!/bin/sh\necho 'owc 0.1.20'\n").unwrap();
+        set_executable(&installed).unwrap();
+
+        replace_executable(&staged.binary, Some(&installed)).unwrap();
+        let out = std::process::Command::new(&installed)
+            .arg("--version")
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "owc 0.2.0");
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn stage_cli_rejects_bad_checksum_downgrade_and_wrong_version() {
+        let wrong_script = b"#!/bin/sh\necho 'owc 0.1.99'\n";
+        let archive = make_tar_gz("owc", wrong_script);
+        let digest = hex_lower(&Sha256::digest(&archive));
+        let target = current_target().unwrap();
+        let archive_name = cli_archive_name(target);
+        let bad_sums = format!("{}  {archive_name}\n", "0".repeat(64));
+        let good_sums = format!("{digest}  {archive_name}\n");
+
+        let (base_bad, server_bad) = serve_mock(vec![
+            (
+                "/releases/download/v0.2.0/SHA256SUMS.txt".into(),
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
+                    bad_sums.len()
+                ),
+                bad_sums.into_bytes(),
+            ),
+            (
+                format!("/releases/download/v0.2.0/{archive_name}"),
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
+                    archive.len()
+                ),
+                archive.clone(),
+            ),
+        ])
+        .await;
+        let err = stage_cli(
+            &ReleaseSource::new(&base_bad),
+            "0.1.20",
+            "0.2.0",
+            target,
+            None,
+            false,
+        )
+        .await
+        .err()
+        .unwrap();
+        assert!(err.to_string().contains("checksum mismatch"), "{err}");
+        server_bad.abort();
+
+        let (base_mismatch, server_mismatch) = serve_mock(vec![
+            (
+                "/releases/download/v0.2.0/SHA256SUMS.txt".into(),
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
+                    good_sums.len()
+                ),
+                good_sums.into_bytes(),
+            ),
+            (
+                format!("/releases/download/v0.2.0/{archive_name}"),
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
+                    archive.len()
+                ),
+                archive,
+            ),
+        ])
+        .await;
+        let err = stage_cli(
+            &ReleaseSource::new(&base_mismatch),
+            "0.1.20",
+            "0.2.0",
+            target,
+            None,
+            false,
+        )
+        .await
+        .err()
+        .unwrap();
+        assert!(err.to_string().contains("reported `owc 0.1.99`"), "{err}");
+
+        let downgrade = stage_cli(
+            &ReleaseSource::new(&base_mismatch),
+            "0.2.0",
+            "0.1.20",
+            target,
+            None,
+            false,
+        )
+        .await
+        .err()
+        .unwrap();
+        assert!(
+            downgrade.to_string().contains("refusing to install"),
+            "{downgrade}"
+        );
+        server_mismatch.abort();
+    }
+
+    #[test]
+    fn install_target_guard_rejects_dev_and_desktop_builds() {
+        let dir = TempDir::new().unwrap();
+        let dev_dir = dir.path().join("target/debug");
+        fs::create_dir_all(&dev_dir).unwrap();
+        let dev_bin = dev_dir.join("owc");
+        fs::write(&dev_bin, b"").unwrap();
+        let err = check_cli_install_target(&dev_bin).unwrap_err();
+        assert!(err.to_string().contains("development build"), "{err}");
+
+        let desktop_dir = dir.path().join("desktop-install");
+        fs::create_dir_all(&desktop_dir).unwrap();
+        let bundled = desktop_dir.join("owc");
+        fs::write(&bundled, b"").unwrap();
+        fs::write(desktop_dir.join("owc-desktop"), b"").unwrap();
+        let err = check_cli_install_target(&bundled).unwrap_err();
+        assert!(err.to_string().contains("desktop app"), "{err}");
+
+        let standalone_dir = dir.path().join("bin");
+        fs::create_dir_all(&standalone_dir).unwrap();
+        let standalone = standalone_dir.join("owc");
+        fs::write(&standalone, b"").unwrap();
+        assert!(check_cli_install_target(&standalone).is_ok());
+    }
+}

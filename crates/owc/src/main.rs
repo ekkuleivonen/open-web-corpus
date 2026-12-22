@@ -195,6 +195,16 @@ enum Command {
         #[command(subcommand)]
         command: BrowserCommand,
     },
+    #[command(about = "Check for a newer OWC release and upgrade this installation")]
+    Update {
+        #[arg(
+            long,
+            help = "Check whether a newer release is available without installing it"
+        )]
+        check: bool,
+        #[arg(long, help = "Print JSON instead")]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -815,11 +825,209 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
                 }))
             }
         },
+        Command::Update { check, json } => {
+            run_update(&data, data_flag.as_deref(), &peer_dir, check, json)
+                .await
+                .map(Some)
+        }
     }?;
     if let Some(output) = output {
         write_stdout(&output);
     }
     Ok(ExitCode::SUCCESS)
+}
+
+async fn run_update(
+    data: &Path,
+    data_flag: Option<&Path>,
+    peer_dir: &Path,
+    check_only: bool,
+    json: bool,
+) -> Result<String, String> {
+    let current = env!("CARGO_PKG_VERSION");
+    let source = owc_update::ReleaseSource::from_env();
+    if check_only {
+        let outcome = owc_update::check_for_update(&source, current, Some(data))
+            .await
+            .map_err(|error| format!("could not check for updates: {error:#}"))?;
+        if json {
+            let value = match outcome {
+                owc_update::CheckOutcome::Disabled => serde_json::json!({
+                    "version": 1,
+                    "current": current,
+                    "status": "disabled",
+                }),
+                owc_update::CheckOutcome::UpToDate { current, latest } => serde_json::json!({
+                    "version": 1,
+                    "current": current,
+                    "latest": latest,
+                    "status": "upToDate",
+                }),
+                owc_update::CheckOutcome::Ahead { current, latest } => serde_json::json!({
+                    "version": 1,
+                    "current": current,
+                    "latest": latest,
+                    "status": "ahead",
+                }),
+                owc_update::CheckOutcome::UpdateAvailable { current, latest } => {
+                    serde_json::json!({
+                        "version": 1,
+                        "current": current,
+                        "latest": latest.version,
+                        "url": latest.url,
+                        "status": "updateAvailable",
+                    })
+                }
+            };
+            return Ok(value.to_string());
+        }
+        return Ok(match outcome {
+            owc_update::CheckOutcome::Disabled => {
+                format!(
+                    "Update checks are disabled ({} is set). Current version: {current}.",
+                    owc_update::NO_UPDATE_CHECK_ENV
+                )
+            }
+            owc_update::CheckOutcome::UpToDate { current, .. } => {
+                format!("owc {current} is up to date.")
+            }
+            owc_update::CheckOutcome::Ahead { current, latest } => {
+                format!("owc {current} is ahead of the latest published release ({latest}).")
+            }
+            owc_update::CheckOutcome::UpdateAvailable { current, latest } => {
+                format!(
+                    "Update available: {} (current: {current})\nRun `owc update` to upgrade.\n{}",
+                    latest.version, latest.url
+                )
+            }
+        });
+    }
+
+    let exe = std::env::current_exe().map_err(|error| format!("cannot locate owc: {error}"))?;
+    let install_path =
+        owc_update::check_cli_install_target(&exe).map_err(|error| format!("{error:#}"))?;
+    let target_triple = owc_update::current_target().map_err(|error| format!("{error:#}"))?;
+    let outcome = owc_update::check_for_update(&source, current, Some(data))
+        .await
+        .map_err(|error| format!("could not check for updates: {error:#}"))?;
+    let latest = match outcome {
+        owc_update::CheckOutcome::Disabled => {
+            return Err(format!(
+                "update checks are disabled ({} is set); unset it to run `owc update`",
+                owc_update::NO_UPDATE_CHECK_ENV
+            ));
+        }
+        owc_update::CheckOutcome::UpToDate { current, latest } => {
+            if json {
+                return Ok(serde_json::json!({
+                    "version": 1,
+                    "current": current,
+                    "latest": latest,
+                    "status": "upToDate",
+                    "updated": false,
+                })
+                .to_string());
+            }
+            return Ok(format!("owc {current} is already up to date."));
+        }
+        owc_update::CheckOutcome::Ahead { current, latest } => {
+            if json {
+                return Ok(serde_json::json!({
+                    "version": 1,
+                    "current": current,
+                    "latest": latest,
+                    "status": "ahead",
+                    "updated": false,
+                })
+                .to_string());
+            }
+            return Ok(format!(
+                "owc {current} is ahead of the latest published release ({latest})."
+            ));
+        }
+        owc_update::CheckOutcome::UpdateAvailable { latest, .. } => latest,
+    };
+
+    let staged = owc_update::stage_cli(
+        &source,
+        current,
+        &latest.version,
+        target_triple,
+        Some(data),
+        true,
+    )
+    .await
+    .map_err(|error| format!("{error:#}"))?;
+
+    let mut restart_peer = false;
+    match Client::connect(peer_dir).await {
+        Ok(client) => {
+            client.stop().await.map_err(|error| {
+                format!(
+                    "could not stop the running peer, so nothing was replaced: {}",
+                    format_client_error(error, data_flag)
+                )
+            })?;
+            restart_peer = true;
+        }
+        Err(ClientError::NotRunning(_)) => {}
+        Err(error) => {
+            return Err(format!(
+                "could not check the running peer, so nothing was replaced: {}",
+                format_client_error(error, data_flag)
+            ));
+        }
+    }
+
+    if let Err(error) = owc_update::replace_executable(&staged.binary, None) {
+        if restart_peer {
+            let _ = run_peer_start(data, Peers::Known).await;
+        }
+        return Err(format!("{error:#}"));
+    }
+
+    if restart_peer {
+        let mut command = ProcessCommand::new(&install_path);
+        if let Some(dir) = data_flag {
+            command.arg("--data").arg(dir);
+        }
+        let status = command
+            .args(["peer", "start"])
+            .stdin(Stdio::null())
+            .status()
+            .map_err(|error| {
+                format!(
+                    "updated owc to {}, but could not restart the peer: {error}. Start it with `owc peer start`.",
+                    staged.version
+                )
+            })?;
+        if !status.success() {
+            return Err(format!(
+                "updated owc to {}, but the peer did not start again. Start it with `owc peer start`.",
+                staged.version
+            ));
+        }
+    }
+
+    if json {
+        return Ok(serde_json::json!({
+            "version": 1,
+            "previous": current,
+            "current": staged.version,
+            "url": latest.url,
+            "updated": true,
+            "peerRestarted": restart_peer,
+        })
+        .to_string());
+    }
+    if restart_peer {
+        Ok(format!(
+            "Updated owc from {current} to {}.\nRestarted the peer.",
+            staged.version
+        ))
+    } else {
+        Ok(format!("Updated owc from {current} to {}.", staged.version))
+    }
 }
 
 #[tokio::main]

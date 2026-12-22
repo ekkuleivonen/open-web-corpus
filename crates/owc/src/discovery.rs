@@ -253,6 +253,7 @@ impl Discovery {
             sql: Some(self.replication.sql_status()),
             neighbours: self.replication.neighbour_contributions(),
             browser: Some(self.replication.browser_check()),
+            software_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
         }
     }
 

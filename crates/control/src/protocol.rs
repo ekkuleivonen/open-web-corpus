@@ -146,6 +146,8 @@ pub struct StatusInfo {
     pub board_peers: u32,
     #[n(15)]
     pub browser: Option<BrowserCheck>,
+    #[n(16)]
+    pub software_version: Option<String>,
 }
 
 #[derive(

@@ -131,6 +131,7 @@ async fn unknown_additive_fields_and_error_codes_are_tolerated() {
             removed: Vec::new(),
             board_peers: 0,
             browser: None,
+            software_version: None,
             name: None,
             contribution: Default::default(),
             sql: None,
