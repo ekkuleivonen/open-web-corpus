@@ -1,7 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
 import { AlertTriangle, ArrowUpRight, CheckCircle2, ShieldAlert, Workflow, XCircle } from "lucide-react";
 import { LoadingTiles } from "@/components/loading-progress";
-import { StateDot, type Tone } from "@/components/state-dot";
+import type { Tone } from "@/components/state-dot";
+import { CrawlTileMeter, CrawlTileSwatch } from "@/components/tile-meters";
 import { Button } from "@/components/ui/button";
 import { CRAWL_POLL_INTERVAL_MS, crawlStatusQueryKey, isCrawlActiveStatus } from "@/features/agent/crawl-watch";
 import type { AgentCrawlApprovalItem, AgentCrawlStatusItem } from "@/features/agent/state";
@@ -27,48 +28,48 @@ export function CrawlApprovalCard({
       <div className="flex items-start justify-between gap-2">
         <div className="flex items-center gap-2">
           <ShieldAlert className="size-4 shrink-0 text-warning-foreground" aria-hidden="true" />
-          <h3 className="text-[13px] font-medium text-foreground">
+          <h3 className="text-[13.5px] font-semibold tracking-[-0.01em] text-foreground">
             {isCrawl ? "Approve crawl request" : `Approve tool: ${item.toolName}`}
           </h3>
         </div>
         {item.decision === "approved" && (
-          <span className="inline-flex items-center gap-1 text-[11px] font-medium text-success-foreground">
-            <CheckCircle2 className="size-3.5" aria-hidden="true" />
+          <span className="type-tag text-success-foreground uppercase tracking-[0.06em]">
+            <CheckCircle2 className="size-3" aria-hidden="true" />
             Approved
           </span>
         )}
         {item.decision === "declined" && (
-          <span className="inline-flex items-center gap-1 text-[11px] font-medium text-muted-foreground">
-            <XCircle className="size-3.5" aria-hidden="true" />
+          <span className="type-tag text-muted-foreground uppercase tracking-[0.06em]">
+            <XCircle className="size-3" aria-hidden="true" />
             Declined
           </span>
         )}
       </div>
 
       {(item.from || item.pattern || item.limit !== null) && (
-        <dl className="mt-2.5 grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1 rounded-lg bg-muted px-3 py-2">
+        <dl className="mt-3 grid grid-cols-[max-content_1fr] items-baseline gap-x-4 gap-y-1.5 rounded-lg border border-border/60 bg-panel px-3.5 py-2.5">
           {item.from && (
             <div className="contents">
-              <dt className="text-muted-foreground">Start</dt>
-              <dd className="min-w-0 font-mono text-foreground wrap-anywhere select-text">{item.from}</dd>
+              <dt className="type-label">Start</dt>
+              <dd className="type-telemetry min-w-0 text-[11.5px] text-foreground wrap-anywhere select-text">{item.from}</dd>
             </div>
           )}
           {item.pattern && (
             <div className="contents">
-              <dt className="text-muted-foreground">Pattern</dt>
-              <dd className="min-w-0 font-mono text-foreground wrap-anywhere select-text">{item.pattern}</dd>
+              <dt className="type-label">Pattern</dt>
+              <dd className="type-telemetry min-w-0 text-[11.5px] text-foreground wrap-anywhere select-text">{item.pattern}</dd>
             </div>
           )}
           {item.limit !== null && (
             <div className="contents">
-              <dt className="text-muted-foreground">Limit</dt>
-              <dd className="font-mono text-foreground tabular-nums">{count(item.limit, "page")}</dd>
+              <dt className="type-label">Limit</dt>
+              <dd className="type-telemetry text-[11.5px] text-foreground">{count(item.limit, "page")}</dd>
             </div>
           )}
         </dl>
       )}
 
-      <p className="mt-2 text-[11px] text-muted-foreground">
+      <p className="mt-2.5 text-[11px] leading-relaxed text-muted-foreground">
         Only crawl public pages you have permission to collect. OWC does not check robots.txt.
       </p>
 
@@ -116,6 +117,18 @@ function liveCrawlState(status: CrawlStatus): { tone: Tone; label: string } {
     return { tone: "success", label: "Limit reached" };
   }
   return { tone: "success", label: "Finished" };
+}
+
+const statusTileTone: Record<Tone, string> = {
+  success: "bg-success",
+  warning: "bg-warning",
+  info: "bg-info",
+  error: "bg-destructive",
+  idle: "bg-muted-foreground/50",
+};
+
+function StatusTile({ tone }: { tone: Tone }) {
+  return <span aria-hidden="true" className={`inline-block size-1.5 shrink-0 rounded-[1.5px] ${statusTileTone[tone]}`} />;
 }
 
 export function CrawlStatusCard({
@@ -175,6 +188,7 @@ export function CrawlStatusCard({
   const liveBadge = live ? liveCrawlState(live) : null;
   const isActive =
     item.state === "accepted" && (live !== undefined ? isCrawlActiveStatus(live) : true);
+  const effectiveLimit = live?.limit ?? item.limit;
 
   return (
     <section
@@ -189,23 +203,23 @@ export function CrawlStatusCard({
           ) : (
             <Workflow className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
           )}
-          <span className="font-medium text-foreground">Crawl</span>
-          <span className="truncate font-mono text-[11.5px] text-muted-foreground">
+          <span className="type-label shrink-0">Crawl</span>
+          <span className="type-telemetry truncate text-[12px] font-medium text-foreground">
             {item.crawlKey ?? item.pattern}
           </span>
           {liveBadge ? (
-            <span className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground">
-              <StateDot tone={liveBadge.tone} />
+            <span className="type-tag text-muted-foreground">
+              <StatusTile tone={liveBadge.tone} />
               <span>{liveBadge.label}</span>
             </span>
           ) : item.state === "finished" ? (
-            <span className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground">
-              <StateDot tone="success" />
+            <span className="type-tag text-muted-foreground">
+              <StatusTile tone="success" />
               <span>Finished</span>
             </span>
           ) : (
-            <span className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground">
-              <StateDot tone="info" />
+            <span className="type-tag text-muted-foreground">
+              <StatusTile tone="info" />
               <span>Accepted</span>
             </span>
           )}
@@ -223,25 +237,79 @@ export function CrawlStatusCard({
       </div>
 
       {live ? (
-        <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground tabular-nums">
-          <span>{count(live.captures, "captured page")}</span>
-          <span>{formatNumber(live.ready_captures)} indexed</span>
-          <span>{formatNumber(live.awaiting_indexing)} awaiting indexing</span>
-          {live.partial && (
-            <span className="inline-flex items-center gap-1 text-warning-foreground">
-              <AlertTriangle className="size-3" aria-hidden="true" />
-              Partial holder answers
+        <div className="mt-3 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <CrawlTileMeter
+              indexed={live.ready_captures}
+              awaiting={live.awaiting_indexing}
+              captured={live.captures}
+              limit={effectiveLimit}
+              active={isActive}
+              tiles={50}
+              size="md"
+            />
+            <span className="type-telemetry text-[11px] text-muted-foreground">
+              <span className="font-medium text-foreground">{formatNumber(live.captures)}</span>
+              {effectiveLimit !== null ? ` / ${formatNumber(effectiveLimit)}` : " captured"}
             </span>
-          )}
+          </div>
+          <div className="type-telemetry flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-muted-foreground">
+            <span className="inline-flex items-center gap-1.5">
+              <CrawlTileSwatch kind="indexed" />
+              <span>
+                <span className="text-foreground/90">{formatNumber(live.ready_captures)}</span> indexed
+              </span>
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <CrawlTileSwatch kind="awaiting" pulsing={live.awaiting_indexing > 0} />
+              <span>
+                <span className={live.awaiting_indexing > 0 ? "text-foreground/90" : undefined}>
+                  {formatNumber(live.awaiting_indexing)}
+                </span>{" "}
+                awaiting indexing
+              </span>
+            </span>
+            {effectiveLimit !== null && (
+              <span className="inline-flex items-center gap-1.5">
+                <CrawlTileSwatch kind="remaining" />
+                <span>{formatNumber(Math.max(0, effectiveLimit - live.captures))} remaining</span>
+              </span>
+            )}
+            {live.partial && (
+              <span className="inline-flex items-center gap-1 font-sans tracking-normal text-warning-foreground">
+                <AlertTriangle className="size-3" aria-hidden="true" />
+                Partial holder answers
+              </span>
+            )}
+          </div>
         </div>
       ) : item.state === "finished" ? (
-        <p className="mt-2 text-[11px] text-muted-foreground">
-          {item.captured !== null && item.captured !== undefined
-            ? `${count(item.captured, "page")} captured${item.capped ? " (limit reached)" : ""}.`
-            : item.message ?? "Crawl finished."}
-        </p>
+        <div className="mt-3 space-y-2">
+          {item.captured !== null && item.captured !== undefined && (
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <CrawlTileMeter
+                indexed={item.captured}
+                awaiting={0}
+                captured={item.captured}
+                limit={effectiveLimit}
+                active={false}
+                tiles={50}
+                size="md"
+              />
+              <span className="type-telemetry text-[11px] text-muted-foreground">
+                <span className="font-medium text-foreground">{formatNumber(item.captured)}</span>
+                {effectiveLimit !== null ? ` / ${formatNumber(effectiveLimit)}` : " captured"}
+              </span>
+            </div>
+          )}
+          <p className="type-telemetry text-[11px] text-muted-foreground">
+            {item.captured !== null && item.captured !== undefined
+              ? `${count(item.captured, "page")} captured${item.capped ? " (limit reached)" : ""}.`
+              : item.message ?? "Crawl finished."}
+          </p>
+        </div>
       ) : (
-        <p className="mt-2 text-[11px] text-muted-foreground">
+        <p className="mt-2.5 text-[11px] text-muted-foreground">
           {statusQuery.isError
             ? "Crawl accepted; live progress is unavailable right now."
             : item.message ?? "Crawl accepted and collecting in the background."}

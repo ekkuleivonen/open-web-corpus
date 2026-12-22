@@ -1167,7 +1167,7 @@ test("Agent streams text, renders SQL card, handles Crawl approval and live prog
   await flush();
 
   assert.deepEqual(crawlStatusCalls, ["acme.example/crawl-1"]);
-  assert.match(ui.text(), /10 captured pages/);
+  assert.match(ui.text(), /10 \/ 10/);
   assert.match(ui.text(), /10 indexed/);
 
   const island = document.querySelector('aside[data-outputs-island="true"][aria-label="Outputs"]');

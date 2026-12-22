@@ -7,7 +7,6 @@ import {
   ScrollText,
   Search,
   Server,
-  Sparkles,
   SquareTerminal,
   Waypoints,
   Workflow,
@@ -18,6 +17,7 @@ import { cn } from "cn";
 import { openNewCrawl } from "@/app/session";
 import { useTabs } from "@/app/tabs";
 import { type UtilityView, type WorkspaceTab, tabElementId, tabTitle } from "@/app/tabs-state";
+import { AgentIcon } from "@/components/icons/agent-icon";
 import { LoadingTiles } from "@/components/loading-progress";
 import { Button } from "@/components/ui/button";
 import {
@@ -44,7 +44,7 @@ function TabIcon({ tab }: { tab: WorkspaceTab }) {
     if (tab.sessionStatus === "starting" || tab.sessionStatus === "streaming") {
       return <LoadingTiles />;
     }
-    return <Sparkles className="size-3.5 shrink-0" aria-hidden="true" />;
+    return <AgentIcon className="size-3.5 shrink-0" aria-hidden="true" />;
   }
   if (tab.kind === "utility") {
     if (tab.view === "crawls") return <Workflow className="size-3.5 shrink-0" aria-hidden="true" />;
@@ -309,7 +309,7 @@ export function TabStrip() {
                 openAgentTab();
               }}
             >
-              <Sparkles />
+              <AgentIcon />
               New Agent tab
             </DropdownMenuItem>
           </DropdownMenuContent>

@@ -506,7 +506,7 @@ test("omnibox search renders SERP coverage, opens Page View, switches tabs and n
   await ui.submit("pricing");
   assert.equal(ui.button("Back").disabled, true);
   assert.equal(ui.button("Forward").disabled, true);
-  assert.match(ui.text(), /2 pages across 2 sites · 3\/3 indexers answered/);
+  assert.match(ui.text(), /2 pages across 2 sites.*50\/50.*3\/3 peers/);
   assert.match(ui.text(), /Acme Pricing.*https:\/\/acme\.example\/pricing.*4 captures.*Transparent monthly plans/);
   assert.match(ui.text(), /Beta Plans.*https:\/\/beta\.example\/plans.*1 capture/);
 

@@ -1,5 +1,6 @@
 import { queryOptions, useQuery } from "@tanstack/react-query";
-import { AlertTriangle, Sparkles, SquareTerminal, X } from "lucide-react";
+import { AlertTriangle, SquareTerminal, X } from "lucide-react";
+import { AgentIcon } from "@/components/icons/agent-icon";
 import { useMemo, useState } from "react";
 import { useOpenQuery } from "@/app/session";
 import { useOptionalTabs } from "@/app/tabs";
@@ -475,7 +476,7 @@ export function RowsView({ scope, hit, capture, refreshTick = 0 }: RowsViewProps
                       })
                     }
                   >
-                    <Sparkles />
+                    <AgentIcon />
                     Ask Agent
                   </Button>
                 )}

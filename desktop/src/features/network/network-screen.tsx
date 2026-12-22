@@ -72,16 +72,18 @@ function Overview({ view }: { view: NetworkView }) {
             {view.catching_up && "Catching up or at the report limit. "}
             These figures are self-reported and may be incomplete. Reporting doesn’t mean a peer is online or ready to fetch.
           </p>
-          <dl className="grid grid-cols-2 gap-4 @2xl:grid-cols-4">
-            <div>
-              <dt>Known IP countries</dt><dd className="text-lg font-semibold">{countryCount}</dd>
-              <dd className={note}>{reports.length - missing} of {reports.length} peers reported an IP country</dd>
+          <dl className="grid grid-cols-2 gap-4 pt-1 @2xl:grid-cols-4">
+            <div className="space-y-0.5">
+              <dt className="type-label">Known IP countries</dt>
+              <dd className="type-telemetry text-[19px] font-semibold text-foreground">{countryCount}</dd>
+              <dd className={`${note} type-telemetry text-[10.5px]`}>{reports.length - missing} of {reports.length} peers reported an IP country</dd>
             </div>
             {resources.map((field) => {
               const { total, values } = readings(reports, field);
-              return <div key={field}>
-                <dt>{names[field]}</dt><dd className="text-lg font-semibold">{amount(field, total)}</dd>
-                <dd className={note}>{values.length} of {reports.length} peers reported</dd>
+              return <div key={field} className="space-y-0.5">
+                <dt className="type-label">{names[field]}</dt>
+                <dd className="type-telemetry text-[19px] font-semibold text-foreground">{amount(field, total)}</dd>
+                <dd className={`${note} type-telemetry text-[10.5px]`}>{values.length} of {reports.length} peers reported</dd>
               </div>;
             })}
           </dl>

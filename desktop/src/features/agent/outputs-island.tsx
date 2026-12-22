@@ -14,7 +14,7 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { LoadingTiles } from "@/components/loading-progress";
-import { StateDot } from "@/components/state-dot";
+import { CrawlTileMeter } from "@/components/tile-meters";
 import { Button } from "@/components/ui/button";
 import { crawlStatusQueryKey, isCrawlActiveStatus } from "@/features/agent/crawl-watch";
 import type { AgentOutputs, OutputCrawlEntry } from "@/features/agent/state";
@@ -111,12 +111,29 @@ function CrawlOutputRow({
         ) : (
           <Workflow className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
         )}
-        <span className="min-w-0 flex-1 space-y-0.5">
-          <span className="block truncate font-mono text-[12px] font-medium text-foreground" title={label}>
+        <span className="min-w-0 flex-1 space-y-1">
+          <span className="type-telemetry block truncate text-[11.5px] font-medium text-foreground" title={label}>
             {label}
           </span>
-          <span className="flex items-center gap-1.5 text-[11px] text-muted-foreground tabular-nums">
-            <StateDot tone={tone} />
+          {entry.state !== "failed" && (live || (entry.state === "finished" && entry.captured !== null && entry.captured !== undefined)) && (
+            <CrawlTileMeter
+              indexed={live ? live.ready_captures : (entry.captured ?? 0)}
+              awaiting={live ? live.awaiting_indexing : 0}
+              captured={live ? live.captures : (entry.captured ?? 0)}
+              limit={live?.limit ?? entry.limit}
+              active={isActive}
+              tiles={16}
+              size="sm"
+              className="flex"
+            />
+          )}
+          <span className="type-telemetry flex items-center gap-1.5 text-[10.5px] text-muted-foreground">
+            <span
+              aria-hidden="true"
+              className={`inline-block size-1.5 shrink-0 rounded-[1.5px] ${
+                tone === "success" ? "bg-success" : tone === "error" ? "bg-destructive" : "bg-info"
+              }`}
+            />
             <span className="truncate">{metaText}</span>
           </span>
         </span>
@@ -256,17 +273,14 @@ function OutputsSections({
                 <button
                   type="button"
                   onClick={() => onJumpTo(entry.itemId)}
-                  className="flex min-w-0 flex-1 items-center gap-3 px-2.5 py-2 text-left text-[13px]"
+                  className="flex min-w-0 flex-1 items-center gap-2.5 px-2.5 py-2 text-left text-[12.5px]"
                 >
-                  <SquareTerminal className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                  <SquareTerminal className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
                   <span className="flex min-w-0 flex-1 items-center gap-1.5">
-                    <span className="shrink-0 text-xs font-medium text-foreground tabular-nums">
+                    <span className="type-tag shrink-0 text-foreground">
                       SQL #{entry.sqlNumber}
                     </span>
-                    <span aria-hidden="true" className="shrink-0 text-xs text-muted-foreground">
-                      ·
-                    </span>
-                    <span className="truncate font-mono text-[11.5px] text-muted-foreground">{entry.preview}</span>
+                    <span className="type-telemetry truncate text-[11px] text-muted-foreground">{entry.preview}</span>
                   </span>
                   {entry.status === "error" ? (
                     <AlertTriangle
@@ -302,7 +316,7 @@ function OutputsSections({
               type="button"
               aria-expanded={sqlExpanded}
               onClick={onToggleSqlExpanded}
-              className="mt-1 flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-xs text-muted-foreground transition-colors hover:bg-accent/70 hover:text-foreground"
+              className="type-telemetry mt-1 flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-[11px] text-muted-foreground transition-colors hover:bg-accent/70 hover:text-foreground"
             >
               <span>{sqlExpanded ? "Show fewer" : `${count(hiddenSqlCount, "more SQL query", "more SQL queries")}`}</span>
               <ChevronDown
@@ -400,7 +414,7 @@ export function OutputsIsland({
         >
           <Layers className="size-3.5 text-muted-foreground" aria-hidden="true" />
           <span>Outputs</span>
-          <span className="rounded-full bg-accent px-1.5 py-0 text-[11px] font-medium text-muted-foreground tabular-nums">
+          <span className="type-telemetry rounded-full bg-accent px-1.5 py-0 text-[10.5px] font-medium text-muted-foreground">
             {totalCount}
           </span>
           {watchingCount > 0 && (

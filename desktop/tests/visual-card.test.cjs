@@ -309,7 +309,7 @@ test("VisualCard renders charts, toggles Chart and Table, refreshes, opens SQL, 
   assert.equal(sqlCalls.length, 1);
   assert.deepEqual(sqlCalls[0], { query: visual.sql, scope });
   assert.equal(document.querySelector("[data-testid='mock-chart']")?.textContent, "Chart:2:240");
-  assert.match(document.body.textContent, /SQL #3 · 2 rows · 2 of 2 expected replies answered/);
+  assert.match(document.body.textContent, /SQL #3.*2 rows.*10\/10.*2\/2 peers/);
   assert.equal(resolved.length, 1);
   assert.deepEqual(resolved[0], {
     rows: 2,
@@ -336,7 +336,7 @@ test("VisualCard renders charts, toggles Chart and Table, refreshes, opens SQL, 
   assert.ok(refreshBtn !== null);
   await act(async () => refreshBtn.click());
   assert.equal(sqlCalls.length, 2);
-  assert.match(document.body.textContent, /Partial coverage: 1 of 2 expected replies answered/);
+  assert.match(document.body.textContent, /Partial.*8\/10.*1\/2 peers.*missing news\.test/);
   assert.equal(resolved.at(-1)?.uncertain, true);
 
   const sqlBtn = [...document.querySelectorAll("button")].find((b) => b.textContent.trim() === "SQL");
@@ -472,7 +472,7 @@ test("VisualCard renders evidence table with clickable Browse actions and handle
   const refreshBtn = document.querySelector("button[aria-label='Refresh visualisation']");
   await act(async () => refreshBtn.click());
   assert.match(document.body.textContent, /Indexing is still catching up/);
-  assert.match(document.body.textContent, /Partial coverage: 1 of 2 expected replies answered/);
+  assert.match(document.body.textContent, /Partial.*3\/10.*1\/2 peers/);
 });
 
 test("VisualCard disables external Vega loaders and falls back cleanly on unsafe chart specs and SQL errors", async (t) => {

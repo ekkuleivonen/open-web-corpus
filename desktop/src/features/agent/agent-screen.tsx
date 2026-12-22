@@ -11,7 +11,6 @@ import {
   Plus,
   RefreshCw,
   ShieldAlert,
-  Sparkles,
   Square,
   SquareTerminal,
   X,
@@ -27,8 +26,15 @@ import {
 } from "react";
 import { useTabs } from "@/app/tabs";
 import { type WorkspaceTab, tabElementId } from "@/app/tabs-state";
-import { OwcLogo } from "@/components/brand/owc-logo";
+import { AgentIcon } from "@/components/icons/agent-icon";
 import { LoadingTiles } from "@/components/loading-progress";
+import {
+  CorpusTelemetry,
+  HOSTS_OVERVIEW_SQL,
+  StartPageMark,
+  buildAgentCorpusChips,
+  useStartPageCorpus,
+} from "@/components/start-page-corpus";
 import { StateDot } from "@/components/state-dot";
 import { Button } from "@/components/ui/button";
 import {
@@ -339,6 +345,8 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
   const noHarnessAvailable = !harnessesQuery.isPending && availableHarnesses.length === 0;
 
   const blankStartPage = isBlankAgentStartPage(tab);
+  const corpus = useStartPageCorpus(scope, active && blankStartPage);
+  const liveChips = buildAgentCorpusChips(corpus);
   const busy = tab.sessionStatus === "starting" || tab.sessionStatus === "streaming";
   const pendingApproval = useMemo(() => hasPendingApproval(tab), [tab]);
   const outputs = useMemo(() => collectOutputs(tab.items), [tab.items]);
@@ -643,9 +651,14 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
     <div hidden={!active} className="flex min-h-0 flex-1 flex-col overflow-hidden">
       {blankStartPage ? (
         active ? (
-          <div className="flex flex-1 flex-col items-center justify-start overflow-y-auto px-6 pt-[24vh] pb-16">
+          <div className="flex flex-1 flex-col items-center justify-start overflow-y-auto px-6 pt-[19.5vh] pb-16">
             <div className="flex w-full max-w-2xl flex-col items-center text-center">
-              <OwcLogo className="mb-8 h-7 w-auto text-foreground" />
+              <StartPageMark />
+              <CorpusTelemetry
+                corpus={corpus}
+                onOpenNetwork={() => openUtilityTab("network")}
+                onOpenCorpusSql={() => openSqlTab(HOSTS_OVERVIEW_SQL)}
+              />
               <div
                 role="group"
                 aria-label="New tab mode"
@@ -681,7 +694,7 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
                   onClick={() => startInputRef.current?.focus()}
                   className="h-7 min-w-24 px-3.5"
                 >
-                  <Sparkles className="size-3.5" />
+                  <AgentIcon className="size-3.5" />
                   Agent
                 </Button>
               </div>
@@ -749,18 +762,37 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
                     </div>
                   </form>
 
-                  <div className="flex flex-wrap items-center justify-center gap-2">
-                    <span className="mr-1 text-xs text-muted-foreground">Try</span>
-                    {STARTER_PROMPTS.map((starter) => (
-                      <button
-                        key={starter}
-                        type="button"
-                        onClick={() => handleStarterPick(starter)}
-                        className="rounded-full bg-secondary px-3.5 py-1.5 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-                      >
-                        {starter}
-                      </button>
-                    ))}
+                  <div className="flex flex-wrap items-center justify-center gap-1.5">
+                    {liveChips.length > 0 ? (
+                      <>
+                        <span className="type-label mr-1">Ask</span>
+                        {liveChips.map((chip) => (
+                          <button
+                            key={chip.key}
+                            type="button"
+                            title={chip.title}
+                            onClick={() => handleStarterPick(chip.prompt)}
+                            className="inline-flex cursor-default items-center gap-1.5 rounded-full border border-border/60 bg-secondary/80 px-3 py-1 text-xs text-foreground/85 transition-colors hover:border-input hover:bg-accent hover:text-foreground"
+                          >
+                            <span>{chip.label}</span>
+                          </button>
+                        ))}
+                      </>
+                    ) : (
+                      <>
+                        <span className="type-label mr-1">Try</span>
+                        {STARTER_PROMPTS.map((starter) => (
+                          <button
+                            key={starter}
+                            type="button"
+                            onClick={() => handleStarterPick(starter)}
+                            className="rounded-full bg-secondary px-3.5 py-1.5 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                          >
+                            {starter}
+                          </button>
+                        ))}
+                      </>
+                    )}
                   </div>
                 </>
               )}
@@ -805,7 +837,7 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
                   ) : (
                     <div className="max-w-lg space-y-3">
                       <div className="mx-auto flex size-9 items-center justify-center rounded-full border bg-panel text-foreground">
-                        <Sparkles className="size-4" aria-hidden="true" />
+                        <AgentIcon className="size-4" aria-hidden="true" />
                       </div>
                       <div className="space-y-1">
                         <h1 className="text-sm font-semibold text-foreground">

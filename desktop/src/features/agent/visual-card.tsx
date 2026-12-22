@@ -1,10 +1,11 @@
 import { useQuery } from "@tanstack/react-query";
-import { AlertTriangle, ArrowUpRight, Maximize2, Minimize2, RefreshCw } from "lucide-react";
+import { ArrowUpRight, Maximize2, Minimize2, RefreshCw } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import type { Loader } from "vega";
 import type { VisualizationSpec } from "vega-embed";
 import { type Column, DataTable } from "@/components/data-table";
 import { LoadingTiles } from "@/components/loading-progress";
+import { CoverageStamp, parseCoverageMetrics } from "@/components/tile-meters";
 import { Button } from "@/components/ui/button";
 import { WorldMap, isKnownCountryCode, regionName } from "@/components/world-map";
 import { control, type QueryResult, type Scope, type Value } from "@/lib/control";
@@ -203,6 +204,10 @@ export function VisualCard({
   }, [query.data]);
 
   const result = query.data;
+  const coverageMetrics = useMemo(
+    () => (result ? parseCoverageMetrics(result.coverage, result.indexingUncertain) : null),
+    [result],
+  );
   const rowObjects = useMemo(() => (result ? rowsToObjects(result) : []), [result]);
 
   const chartSpecResult = useMemo<{ spec: Record<string, unknown> | null; error: string | null }>(() => {
@@ -416,32 +421,21 @@ export function VisualCard({
         )}
       </div>
 
-      {result &&
-        (result.indexingUncertain ? (
-          <footer
-            role="status"
-            className="flex flex-wrap items-center justify-between gap-2 border-t bg-warning/10 px-3 py-1.5 text-[11px]"
-          >
-            <span className="flex items-center gap-1.5">
-              <AlertTriangle className="size-3.5 shrink-0 text-warning-foreground" aria-hidden />
-              <span className="text-foreground">
-                <span className="font-medium text-warning-foreground">Partial coverage:</span> {result.coverage}
-              </span>
-            </span>
-            <span className="text-muted-foreground tabular-nums">
-              {sqlTag} · {count(result.rows.length, "row")}
-            </span>
-          </footer>
-        ) : (
-          <footer
-            role="status"
-            className="flex flex-wrap items-center justify-between gap-2 border-t px-3 py-1.5 text-[11px] text-muted-foreground"
-          >
-            <span className="tabular-nums">
-              {sqlTag} · {count(result.rows.length, "row")} · {result.coverage}
-            </span>
-          </footer>
-        ))}
+      {result && coverageMetrics && (
+        <footer
+          role="status"
+          className={`type-telemetry flex flex-wrap items-center justify-between gap-2 border-t px-3.5 py-2 text-[11px] ${
+            result.indexingUncertain ? "bg-warning/[0.06]" : ""
+          }`}
+        >
+          <span className="inline-flex items-center gap-1.5 text-muted-foreground">
+            <span className="type-tag text-foreground">{sqlTag}</span>
+            <span aria-hidden="true">·</span>
+            <span>{count(result.rows.length, "row")}</span>
+          </span>
+          <CoverageStamp metrics={coverageMetrics} />
+        </footer>
+      )}
     </section>
   );
 }
@@ -609,7 +603,7 @@ function VisualTable({
                 </button>
               );
             }
-            if (value === null) return <span className="text-muted-foreground">null</span>;
+            if (value === null) return <span className="font-mono text-[11px] italic text-muted-foreground/70">null</span>;
             if (typeof value === "number") return formatNumber(value);
             return String(value);
           },

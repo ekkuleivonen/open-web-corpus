@@ -1,4 +1,5 @@
-import { Check, ChevronDown, Sparkles } from "lucide-react";
+import { Check, ChevronDown } from "lucide-react";
+import { AgentIcon } from "@/components/icons/agent-icon";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -77,7 +78,7 @@ export function HarnessIcon({
       </svg>
     );
   }
-  return <Sparkles data-harness-icon="generic" aria-hidden="true" className={className} />;
+  return <AgentIcon data-harness-icon="generic" aria-hidden="true" className={className} />;
 }
 
 export function HarnessPicker({

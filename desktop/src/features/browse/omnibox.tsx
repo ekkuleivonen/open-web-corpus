@@ -109,7 +109,9 @@ export function OmniboxInput({
           }
         }}
         onChange={(event) => onChange(event.target.value)}
-        className="h-full min-w-0 flex-1 bg-transparent py-0 text-[13px] leading-none text-foreground outline-none placeholder:text-muted-foreground"
+        className={`h-full min-w-0 flex-1 bg-transparent py-0 leading-none text-foreground outline-none placeholder:text-muted-foreground ${
+          looksLikeUrl ? "type-telemetry text-[12px]" : "text-[13px]"
+        }`}
       />
       {loading ? (
         <Button

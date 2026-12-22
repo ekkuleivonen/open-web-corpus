@@ -1,9 +1,10 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, Sparkles } from "lucide-react";
 import { type KeyboardEvent, type ReactNode, useId, useRef, useState } from "react";
 import { useOptionalTabs } from "@/app/tabs";
+import { AgentIcon } from "@/components/icons/agent-icon";
 import { LoadingTiles } from "@/components/loading-progress";
 import { StateDot, type Tone } from "@/components/state-dot";
+import { CoverageStamp } from "@/components/tile-meters";
 import { Timestamp } from "@/components/timestamp";
 import { Button } from "@/components/ui/button";
 import { buildBrowseContextChip } from "@/features/agent/state";
@@ -196,7 +197,7 @@ export function PageView({
                     })
                   }
                 >
-                  <Sparkles />
+                  <AgentIcon />
                   Ask Agent
                 </Button>
               )}
@@ -210,35 +211,35 @@ export function PageView({
             </div>
           </div>
 
-          <p className="mt-1 flex flex-wrap items-center gap-x-1.5 text-[11px] text-muted-foreground">
-            {selectedCapture && status ? (
-              <>
-                <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
-                  <StateDot tone={status.tone} />
-                  <span>{status.label}</span>
-                </span>
-                <span aria-hidden="true">·</span>
-                <span className="uppercase">{selectedCapture.format}</span>
-                <span aria-hidden="true">·</span>
-                <Timestamp value={selectedCapture.observedAt} />
-              </>
-            ) : (
-              <>
-                <span className="uppercase">{hit.format}</span>
-                <span aria-hidden="true">·</span>
-                <span>{count(hit.captures, "capture")}</span>
-                <span aria-hidden="true">·</span>
-                <Timestamp value={hit.observedAt} />
-              </>
-            )}
-          </p>
-
-          {coverage && coverage.uncertain && (
-            <p role="status" className="mt-1.5 flex items-center gap-1.5 text-[11px] text-warning-foreground">
-              <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" />
-              <span>{coverage.text}</span>
+          <div className="mt-1.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
+            <p className="type-telemetry flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[11px] text-muted-foreground">
+              {selectedCapture && status ? (
+                <>
+                  <span className="type-tag font-semibold text-foreground">
+                    <StateDot tone={status.tone} />
+                    <span>{status.label}</span>
+                  </span>
+                  <span aria-hidden="true" className="text-muted-foreground/45">·</span>
+                  <span className="type-tag text-muted-foreground uppercase tracking-[0.06em]">{selectedCapture.format}</span>
+                  <span aria-hidden="true" className="text-muted-foreground/45">·</span>
+                  <Timestamp value={selectedCapture.observedAt} />
+                </>
+              ) : (
+                <>
+                  <span className="type-tag text-muted-foreground uppercase tracking-[0.06em]">{hit.format}</span>
+                  <span aria-hidden="true" className="text-muted-foreground/45">·</span>
+                  <span>{count(hit.captures, "capture")}</span>
+                  <span aria-hidden="true" className="text-muted-foreground/45">·</span>
+                  <Timestamp value={hit.observedAt} />
+                </>
+              )}
             </p>
-          )}
+            {coverage && (
+              <div role="status" className="shrink-0">
+                <CoverageStamp metrics={coverage.metrics} />
+              </div>
+            )}
+          </div>
 
           <div role="tablist" aria-label="Page views" className="mt-1.5 flex items-center gap-4">
             {PAGE_TABS.map((item, index) => {

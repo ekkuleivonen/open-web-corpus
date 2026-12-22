@@ -1,3 +1,4 @@
+import type { CoverageMetrics } from "@/components/tile-meters";
 import type { OmniboxReply, QueryResult } from "@/lib/control";
 import { count, formatNumber } from "@/lib/text";
 
@@ -235,6 +236,7 @@ export type CoverageSummary = {
   missing: string | null;
   text: string;
   uncertain: boolean;
+  metrics: CoverageMetrics;
 };
 
 export function formatCoverage(reply: OmniboxReply): CoverageSummary {
@@ -253,6 +255,16 @@ export function formatCoverage(reply: OmniboxReply): CoverageSummary {
       missing: null,
       text: label,
       uncertain,
+      metrics: {
+        answeredPeers: null,
+        expectedPeers: null,
+        readyCaptures: reply.capturesArchived > 0 ? reply.capturesReady : null,
+        archivedCaptures: reply.capturesArchived > 0 ? reply.capturesArchived : null,
+        awaitingCaptures: Math.max(0, reply.capturesArchived - reply.capturesReady),
+        missingSites: [...reply.missing],
+        uncertain,
+        detail: label,
+      },
     };
   }
 
@@ -266,14 +278,25 @@ export function formatCoverage(reply: OmniboxReply): CoverageSummary {
   const missing = reply.missing.length > 0 ? `Missing sites: ${reply.missing.join(", ")}` : null;
 
   const parts = [indexers, captures, awaiting, missing].filter((part): part is string => part !== null);
+  const text = parts.join(" · ");
 
   return {
     indexers,
     captures,
     awaiting,
     missing,
-    text: parts.join(" · "),
+    text,
     uncertain,
+    metrics: {
+      answeredPeers: reply.answered,
+      expectedPeers: reply.expected,
+      readyCaptures: reply.capturesArchived > 0 ? reply.capturesReady : null,
+      archivedCaptures: reply.capturesArchived > 0 ? reply.capturesArchived : null,
+      awaitingCaptures: pending,
+      missingSites: [...reply.missing],
+      uncertain,
+      detail: text,
+    },
   };
 }
 
@@ -408,12 +431,24 @@ export function formatSqlCoverage(
   );
   if (parts.length === 0 && !uncertain) return null;
 
+  const text = parts.join(" · ");
+
   return {
     indexers: indexers ?? fallbacks[0] ?? "",
     captures,
     awaiting,
     missing,
-    text: parts.join(" · "),
+    text,
     uncertain,
+    metrics: {
+      answeredPeers: chosenIndexers?.answered ?? null,
+      expectedPeers: chosenIndexers?.expected ?? null,
+      readyCaptures: chosenCaptures?.ready ?? null,
+      archivedCaptures: chosenCaptures?.archived ?? null,
+      awaitingCaptures: maxAwaiting,
+      missingSites,
+      uncertain,
+      detail: text,
+    },
   };
 }

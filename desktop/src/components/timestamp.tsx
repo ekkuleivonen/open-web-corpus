@@ -32,7 +32,7 @@ export function Timestamp({ value, now, short, exact }: { value: string; now?: n
   const title = withFraction(local);
   const text = exact ? (short ? withFraction(timeOnly) : title) : (short ? shortDate : local).format(at);
   return (
-    <time dateTime={value} title={title} className="font-sans tabular-nums break-normal">
+    <time dateTime={value} title={title} className="type-telemetry text-[11px] break-normal">
       {now !== undefined ? relativeTime((at - now) / 1000) : keepZone(text)}
     </time>
   );

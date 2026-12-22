@@ -1,7 +1,7 @@
 import { Link } from "@tanstack/react-router";
 import { X } from "lucide-react";
 import { useOptionalTabs } from "@/app/tabs";
-import { StateDot } from "@/components/state-dot";
+import { PeerClusterTiles } from "@/components/tile-meters";
 import { NetworkSwitcher } from "@/features/network/network-switcher";
 import { isBrowserSandboxBlocked } from "@/features/peer/browser-sandbox";
 import { useStatus } from "@/features/peer/queries";
@@ -14,47 +14,48 @@ export function StatusBar() {
   const actionError = useStore(lastActionError);
   const tabs = useOptionalTabs();
   const peer = data?.peer;
-
-  const items = [
-    data?.network && peer && networkHeading(data.network, peer.networkId, peer.boardPeers),
-    peer && Object.keys(peer.neighbours).length === 0 && "Looking for other peers",
-    peer && `${count(peer.activeCrawls, "crawl")} running`,
-  ].filter((item): item is string => Boolean(item));
+  const network = data?.network;
+  const shortNetworkId = peer ? peer.networkId.slice(0, 12) : null;
+  const noNeighbours = Boolean(peer && Object.keys(peer.neighbours).length === 0);
 
   const sandboxBlocked = isBrowserSandboxBlocked(peer?.browser);
   const checkingBrowser = sandboxBlocked && Boolean(peer?.browser?.allowNoSandbox);
-
+  const peerState = isPending
+    ? "pending"
+    : isError
+      ? "error"
+      : checkingBrowser
+        ? "info"
+        : sandboxBlocked
+          ? "warning"
+          : peer
+            ? "running"
+            : "idle";
   const peerLabel = (
     <>
-      <StateDot
-        tone={
-          isError
-            ? "error"
-            : checkingBrowser
-              ? "info"
-              : sandboxBlocked
-                ? "warning"
-                : peer
-                  ? "success"
-                  : "idle"
-        }
+      <PeerClusterTiles
+        state={peerState}
+        boardPeers={peer?.boardPeers ?? 0}
+        activeCrawls={peer?.activeCrawls ?? 0}
       />
-      {isPending
-        ? "Asking the peer…"
-        : isError
-          ? "Peer unreachable"
-          : checkingBrowser
-            ? "Checking browser…"
-            : sandboxBlocked
-              ? "Browser sandbox blocked"
-              : peer
-                ? "Peer running"
-                : "No peer running"}
+      <span className="font-mono text-[10.5px] tracking-[0.04em] uppercase text-foreground/85">
+        {isPending
+          ? "Asking the peer…"
+          : isError
+            ? "Peer unreachable"
+            : checkingBrowser
+              ? "Checking browser…"
+              : sandboxBlocked
+                ? "Browser sandbox blocked"
+                : peer
+                  ? "Peer running"
+                  : "No peer running"}
+      </span>
     </>
   );
 
   return (
-    <footer className="flex h-6 shrink-0 items-center gap-2.5 overflow-hidden border-t px-3 text-[11px] whitespace-nowrap text-muted-foreground tabular-nums">
+    <footer className="type-telemetry flex h-6 shrink-0 items-center gap-2.5 overflow-hidden border-t bg-sidebar px-3 text-[11px] whitespace-nowrap text-muted-foreground">
       {tabs ? (
         <button
           type="button"
@@ -68,25 +69,44 @@ export function StatusBar() {
           {peerLabel}
         </Link>
       )}
-      {items.length > 0 && (
+      {peer && (
         <div className="flex min-w-0 items-center gap-2.5 overflow-hidden">
-          {items.map((item, index) => (
-            <span
-              key={item}
-              className={
-                index === 0 ? "flex min-w-0 items-center gap-2.5" : "flex shrink-0 items-center gap-2.5"
-              }
-            >
+          {network && shortNetworkId && (
+            <span className="flex min-w-0 items-center gap-2.5">
               <span aria-hidden className="h-2.5 w-px shrink-0 bg-border" />
-              <span className={index === 0 ? "min-w-0 truncate" : "whitespace-nowrap"}>{item}</span>
+              <span className="flex min-w-0 items-center gap-1.5 truncate">
+                {network !== shortNetworkId && (
+                  <>
+                    <span className="truncate font-sans text-[11px] font-medium tracking-normal text-foreground/85">
+                      {network}
+                    </span>
+                    <span aria-hidden className="text-muted-foreground/50">·</span>
+                  </>
+                )}
+                <span className="shrink-0 text-muted-foreground/85">{shortNetworkId}</span>
+                <span aria-hidden className="text-muted-foreground/50">·</span>
+                <span className="shrink-0">{count(peer.boardPeers, "peer")} on the board</span>
+              </span>
             </span>
-          ))}
+          )}
+          {noNeighbours && (
+            <span className="flex shrink-0 items-center gap-2.5">
+              <span aria-hidden className="h-2.5 w-px shrink-0 bg-border" />
+              <span className="whitespace-nowrap font-sans text-[11px] tracking-normal">Looking for other peers</span>
+            </span>
+          )}
+          <span className="flex shrink-0 items-center gap-2.5">
+            <span aria-hidden className="h-2.5 w-px shrink-0 bg-border" />
+            <span className="whitespace-nowrap text-foreground/80">
+              {count(peer.activeCrawls, "crawl")} running
+            </span>
+          </span>
         </div>
       )}
       <span className="ml-auto flex min-w-0 items-center gap-2.5">
         {actionError && (
-          <span role="alert" className="flex min-w-0 items-center gap-1.5 text-destructive-foreground">
-            <StateDot tone="error" />
+          <span role="alert" className="flex min-w-0 items-center gap-1.5 font-sans tracking-normal text-destructive-foreground">
+            <span aria-hidden="true" className="inline-block size-1.5 shrink-0 rounded-[1px] bg-destructive" />
             <span className="min-w-0 truncate">{actionError.message}</span>
             <button
               type="button"
@@ -102,9 +122,4 @@ export function StatusBar() {
       </span>
     </footer>
   );
-}
-
-function networkHeading(name: string, id: string, boardPeers: number) {
-  const short = id.slice(0, 12);
-  return `${name === short ? short : `${name} · ${short}`} · ${count(boardPeers, "peer")} on the board`;
 }
