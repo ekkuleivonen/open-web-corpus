@@ -8,7 +8,7 @@ use anyhow::{Context, Result, anyhow, bail, ensure};
 use flate2::read::GzDecoder;
 use reqwest::header::LOCATION;
 use reqwest::{Client, StatusCode, redirect};
-use semver::Version;
+pub use semver::Version;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tar::Archive;
@@ -619,6 +619,234 @@ pub fn replace_executable(staged: &Path, target_path: Option<&Path>) -> Result<(
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DesktopInstall {
+    MacApp { app_dir: PathBuf, exe_name: String },
+    LinuxDir { install_dir: PathBuf },
+}
+
+impl DesktopInstall {
+    pub fn bundled_owc_path(&self) -> PathBuf {
+        match self {
+            DesktopInstall::MacApp { app_dir, .. } => app_dir.join("Contents/MacOS/owc"),
+            DesktopInstall::LinuxDir { install_dir } => install_dir.join("owc"),
+        }
+    }
+
+    pub fn relaunch_target(&self) -> PathBuf {
+        match self {
+            DesktopInstall::MacApp { app_dir, .. } => app_dir.clone(),
+            DesktopInstall::LinuxDir { install_dir } => install_dir.join("owc-desktop"),
+        }
+    }
+
+    fn destination_dir(&self) -> &Path {
+        match self {
+            DesktopInstall::MacApp { app_dir, .. } => app_dir,
+            DesktopInstall::LinuxDir { install_dir } => install_dir,
+        }
+    }
+}
+
+pub fn check_desktop_install_target(exe_path: &Path) -> Result<DesktopInstall> {
+    let resolved = fs::canonicalize(exe_path).unwrap_or_else(|_| exe_path.to_path_buf());
+    let path_str = resolved.to_string_lossy();
+    if path_str.contains("/target/debug/") || path_str.contains("/target/release/") {
+        bail!(
+            "This looks like a development build ({}). Rebuild from source instead of updating in-app.",
+            resolved.display()
+        );
+    }
+    for managed in [
+        "/nix/store/",
+        "/Cellar/",
+        "/usr/bin",
+        "/usr/lib",
+        "/usr/sbin",
+    ] {
+        if path_str.starts_with(managed) || path_str.contains(managed) {
+            bail!(
+                "Cannot replace {} because it appears to be managed by a package manager.",
+                resolved.display()
+            );
+        }
+    }
+
+    let install = if let Some(macos_dir) = resolved.parent()
+        && macos_dir.file_name().is_some_and(|n| n == "MacOS")
+        && let Some(contents_dir) = macos_dir.parent()
+        && contents_dir.file_name().is_some_and(|n| n == "Contents")
+        && let Some(app_dir) = contents_dir.parent()
+        && app_dir
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("app"))
+    {
+        let exe_name = resolved
+            .file_name()
+            .ok_or_else(|| anyhow!("cannot determine macOS executable name"))?
+            .to_string_lossy()
+            .into_owned();
+        DesktopInstall::MacApp {
+            app_dir: app_dir.to_path_buf(),
+            exe_name,
+        }
+    } else {
+        let install_dir = resolved
+            .parent()
+            .ok_or_else(|| anyhow!("cannot determine install folder for {}", resolved.display()))?;
+        ensure!(
+            install_dir.join("owc").is_file(),
+            "Cannot locate bundled owc beside {}. Reinstall using the desktop installer.",
+            resolved.display()
+        );
+        DesktopInstall::LinuxDir {
+            install_dir: install_dir.to_path_buf(),
+        }
+    };
+
+    let dest = install.destination_dir();
+    let parent = dest
+        .parent()
+        .ok_or_else(|| anyhow!("cannot determine parent directory for {}", dest.display()))?;
+    Builder::new()
+        .prefix(".owc-desktop-probe-")
+        .tempfile_in(parent)
+        .map_err(|_| {
+            anyhow!(
+                "Cannot replace {} because {} is not writable.",
+                dest.display(),
+                parent.display()
+            )
+        })?;
+    Ok(install)
+}
+
+pub struct StagedDesktop {
+    _dir: TempDir,
+    pub payload_dir: PathBuf,
+    pub owc_binary: PathBuf,
+    pub version: String,
+    pub url: String,
+}
+
+pub async fn stage_desktop(
+    source: &ReleaseSource,
+    current_version: &str,
+    target_version: &str,
+    target_triple: &str,
+    data_dir: Option<&Path>,
+    run_browser_install: bool,
+) -> Result<StagedDesktop> {
+    let current = parse_version(current_version)?;
+    let target = parse_version(target_version)?;
+    ensure!(
+        target > current,
+        "refusing to install {target}: current version is {current}"
+    );
+    let dir = TempDir::new().context("cannot create temporary staging directory")?;
+    let archive_name = desktop_archive_name(target_triple);
+    let archive_path =
+        download_verified_archive(source, &target.to_string(), &archive_name, dir.path()).await?;
+    let unpack_dir = dir.path().join("unpacked");
+    fs::create_dir_all(&unpack_dir)?;
+    unpack_tar_gz(&archive_path, &unpack_dir)?;
+
+    let (payload_dir, owc_binary) = if target_triple.contains("apple-darwin") {
+        let app = unpack_dir.join("Open Web Corpus.app");
+        let owc = app.join("Contents/MacOS/owc");
+        ensure!(
+            app.is_dir() && owc.is_file(),
+            "archive {archive_name} did not contain Open Web Corpus.app"
+        );
+        set_executable(&owc)?;
+        (app, owc)
+    } else {
+        let desktop_bin = unpack_dir.join("owc-desktop");
+        let owc = unpack_dir.join("owc");
+        ensure!(
+            desktop_bin.is_file() && owc.is_file(),
+            "archive {archive_name} did not contain owc-desktop and owc"
+        );
+        set_executable(&desktop_bin)?;
+        set_executable(&owc)?;
+        (unpack_dir, owc)
+    };
+
+    verify_staged_version(&owc_binary, &target.to_string()).await?;
+    if run_browser_install {
+        run_staged_browser_install(&owc_binary, data_dir).await?;
+    }
+    let version = target.to_string();
+    Ok(StagedDesktop {
+        _dir: dir,
+        payload_dir,
+        owc_binary,
+        url: source.tag_url(&version),
+        version,
+    })
+}
+
+fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<()> {
+    fs::create_dir_all(dst)?;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let file_type = entry.file_type()?;
+        let from = entry.path();
+        let to = dst.join(entry.file_name());
+        if file_type.is_dir() {
+            copy_dir_recursive(&from, &to)?;
+        } else if file_type.is_file() {
+            fs::copy(&from, &to)?;
+            let perms = fs::metadata(&from)?.permissions();
+            fs::set_permissions(&to, perms)?;
+        }
+    }
+    Ok(())
+}
+
+pub fn install_staged_desktop(staged: &StagedDesktop, target: &DesktopInstall) -> Result<PathBuf> {
+    let dest = target.destination_dir();
+    let parent = dest
+        .parent()
+        .ok_or_else(|| anyhow!("cannot determine parent directory for {}", dest.display()))?;
+    let name = dest
+        .file_name()
+        .ok_or_else(|| anyhow!("cannot determine folder name for {}", dest.display()))?
+        .to_string_lossy();
+    let pid = std::process::id();
+    let sibling_stage = parent.join(format!(".{name}.tmp.{pid}"));
+    let sibling_backup = parent.join(format!(".{name}.old.{pid}"));
+    let _ = fs::remove_dir_all(&sibling_stage);
+    let _ = fs::remove_dir_all(&sibling_backup);
+
+    if let Err(error) = copy_dir_recursive(&staged.payload_dir, &sibling_stage) {
+        let _ = fs::remove_dir_all(&sibling_stage);
+        return Err(error)
+            .with_context(|| format!("could not stage update in {}", parent.display()));
+    }
+
+    let had_existing = dest.exists();
+    if had_existing && let Err(error) = fs::rename(dest, &sibling_backup) {
+        let _ = fs::remove_dir_all(&sibling_stage);
+        return Err(error)
+            .with_context(|| format!("could not move current installation {}", dest.display()));
+    }
+
+    if let Err(error) = fs::rename(&sibling_stage, dest) {
+        let _ = fs::remove_dir_all(&sibling_stage);
+        if had_existing {
+            let _ = fs::rename(&sibling_backup, dest);
+        }
+        return Err(error)
+            .with_context(|| format!("could not replace installation at {}", dest.display()));
+    }
+
+    if had_existing {
+        let _ = fs::remove_dir_all(&sibling_backup);
+    }
+    Ok(target.relaunch_target())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -648,13 +876,18 @@ mod tests {
                         .and_then(|line| line.split_whitespace().nth(1))
                         .unwrap_or("/");
                     if let Some((_, header, body)) = routes.iter().find(|(p, _, _)| p == path) {
-                        let _ = stream.write_all(header.as_bytes()).await;
+                        let response_header =
+                            header.replacen("\r\n\r\n", "\r\nConnection: close\r\n\r\n", 1);
+                        let _ = stream.write_all(response_header.as_bytes()).await;
                         let _ = stream.write_all(body).await;
                     } else {
                         let _ = stream
-                            .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n")
+                            .write_all(
+                                b"HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+                            )
                             .await;
                     }
+                    let _ = stream.shutdown().await;
                 });
             }
         });
@@ -889,5 +1122,90 @@ mod tests {
         let standalone = standalone_dir.join("owc");
         fs::write(&standalone, b"").unwrap();
         assert!(check_cli_install_target(&standalone).is_ok());
+
+        let app_macos = dir.path().join("Open Web Corpus.app/Contents/MacOS");
+        fs::create_dir_all(&app_macos).unwrap();
+        let app_bin = app_macos.join("owc-desktop");
+        fs::write(&app_bin, b"").unwrap();
+        assert!(matches!(
+            check_desktop_install_target(&app_bin).unwrap(),
+            DesktopInstall::MacApp { .. }
+        ));
+
+        assert!(matches!(
+            check_desktop_install_target(&desktop_dir.join("owc-desktop")).unwrap(),
+            DesktopInstall::LinuxDir { .. }
+        ));
+    }
+
+    #[tokio::test]
+    async fn stage_and_install_desktop_swaps_atomically() {
+        let owc_script = b"#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'owc 0.2.0'; exit 0; fi\nexit 0\n";
+        let desktop_script = b"#!/bin/sh\necho 'desktop 0.2.0'\n";
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        {
+            let mut builder = tar::Builder::new(&mut gz);
+            for (name, content) in [
+                ("owc", &owc_script[..]),
+                ("owc-desktop", &desktop_script[..]),
+            ] {
+                let mut header = tar::Header::new_gnu();
+                header.set_size(content.len() as u64);
+                header.set_mode(0o755);
+                header.set_cksum();
+                builder.append_data(&mut header, name, content).unwrap();
+            }
+            builder.finish().unwrap();
+        }
+        let archive = gz.finish().unwrap();
+        let digest = hex_lower(&Sha256::digest(&archive));
+        let triple = "x86_64-unknown-linux-gnu";
+        let archive_name = desktop_archive_name(triple);
+        let sums = format!("{digest}  {archive_name}\n");
+
+        let (base, server) = serve_mock(vec![
+            (
+                "/releases/download/v0.2.0/SHA256SUMS.txt".into(),
+                format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", sums.len()),
+                sums.into_bytes(),
+            ),
+            (
+                format!("/releases/download/v0.2.0/{archive_name}"),
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
+                    archive.len()
+                ),
+                archive,
+            ),
+        ])
+        .await;
+
+        let staged = stage_desktop(
+            &ReleaseSource::new(&base),
+            "0.1.20",
+            "0.2.0",
+            triple,
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+
+        let root = TempDir::new().unwrap();
+        let install_dir = root.path().join("open-web-corpus");
+        fs::create_dir_all(&install_dir).unwrap();
+        fs::write(install_dir.join("owc"), b"old").unwrap();
+        fs::write(install_dir.join("owc-desktop"), b"old").unwrap();
+
+        let target = check_desktop_install_target(&install_dir.join("owc-desktop")).unwrap();
+        let relaunch = install_staged_desktop(&staged, &target).unwrap();
+        assert_eq!(relaunch, install_dir.join("owc-desktop"));
+        let out = std::process::Command::new(install_dir.join("owc"))
+            .arg("--version")
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "owc 0.2.0");
+
+        server.abort();
     }
 }

@@ -33,11 +33,33 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 const FIRST_BROWSER_CHECK: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Debug)]
+pub struct FleetAutoUpdate {
+    pub source: owc_update::ReleaseSource,
+    pub current_version: String,
+    pub target_triple: String,
+    pub install_path: Option<PathBuf>,
+    pub target_path_override: Option<PathBuf>,
+    pub poll_interval: Duration,
+    pub jitter_max: Duration,
+    pub run_browser_install: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ServeOutcome {
+    Stopped,
+    RestartForUpdate {
+        version: String,
+        executable: PathBuf,
+    },
+}
+
+#[derive(Clone, Debug)]
 pub struct DaemonOptions {
     pub progress_capacity: usize,
     pub write_timeout: Duration,
     pub browsers: Option<owc_browser::Browsers>,
     pub pause_indexing: Option<Arc<AtomicBool>>,
+    pub fleet_auto_update: Option<FleetAutoUpdate>,
 }
 
 impl Default for DaemonOptions {
@@ -47,6 +69,7 @@ impl Default for DaemonOptions {
             write_timeout: DEFAULT_WRITE_TIMEOUT,
             browsers: None,
             pause_indexing: None,
+            fleet_auto_update: None,
         }
     }
 }
@@ -120,11 +143,28 @@ where
     C: AddressCheck + Send + Sync + 'static,
     F: Future<Output = ()>,
 {
+    serve_with_update(data, fetcher, options, shutdown)
+        .await
+        .map(|_| ())
+}
+
+pub async fn serve_with_update<L, C, F>(
+    data: PathBuf,
+    fetcher: Fetcher<L, C>,
+    options: DaemonOptions,
+    shutdown: F,
+) -> Result<ServeOutcome, String>
+where
+    L: Lookup + Send + Sync + 'static,
+    C: AddressCheck + Send + Sync + 'static,
+    F: Future<Output = ()>,
+{
     let DaemonOptions {
         progress_capacity,
         write_timeout,
         browsers,
         pause_indexing,
+        fleet_auto_update,
     } = options;
     let (saved, key, mut store) = Membership::open_store(&data)?;
     let peer_id = store.peer().to_string();
@@ -202,11 +242,23 @@ where
     let (stop_tx, mut stop_rx) = mpsc::unbounded_channel::<UnixStream>();
     let (fatal_tx, mut fatal_rx) = mpsc::unbounded_channel::<String>();
     let (crawl_req_tx, mut crawl_req_rx) = mpsc::unbounded_channel::<CrawlSubmission>();
+    let (restart_tx, mut restart_rx) = mpsc::unbounded_channel::<(String, PathBuf)>();
+
+    let fleet_updater = fleet_auto_update.map(|config| {
+        tokio::spawn(follow_fleet_updates(
+            Arc::clone(&discovery),
+            Arc::clone(&data),
+            logs.clone(),
+            config,
+            restart_tx,
+        ))
+    });
 
     let mut crawl_tasks = JoinSet::new();
     let mut conn_tasks = JoinSet::new();
     let mut stop_waiters = Vec::new();
     let mut fatal_error = None;
+    let mut restart_for_update = None;
 
     let conn_ctx = ConnectionContext {
         discovery: Arc::clone(&discovery),
@@ -257,6 +309,10 @@ where
                 stop_waiters.push(stream);
                 break;
             }
+            Some(update) = restart_rx.recv() => {
+                restart_for_update = Some(update);
+                break;
+            }
             Some(error) = fatal_rx.recv() => {
                 fatal_error = Some(error);
                 break;
@@ -299,6 +355,10 @@ where
     let _ = cancel_tx.send(owc_crawl::Signal::Shutdown);
     browser_check.abort();
     let _ = timeout(Duration::from_secs(5), browser_check).await;
+    if let Some(task) = fleet_updater {
+        task.abort();
+        let _ = timeout(Duration::from_secs(2), task).await;
+    }
     drop(replicate);
     drop(reporting);
     drop(conn_ctx);
@@ -350,7 +410,118 @@ where
     if let Some(error) = fatal_error {
         return Err(error);
     }
-    remove_result.map_err(|error| format!("removing control socket failed: {error}"))
+    remove_result.map_err(|error| format!("removing control socket failed: {error}"))?;
+    if let Some((version, executable)) = restart_for_update {
+        Ok(ServeOutcome::RestartForUpdate {
+            version,
+            executable,
+        })
+    } else {
+        Ok(ServeOutcome::Stopped)
+    }
+}
+
+async fn follow_fleet_updates(
+    discovery: Arc<Discovery>,
+    peer_folder: Arc<PathBuf>,
+    logs: Logs,
+    config: FleetAutoUpdate,
+    restart_tx: mpsc::UnboundedSender<(String, PathBuf)>,
+) {
+    use rand::RngExt;
+    use std::collections::HashSet;
+
+    let mut attempted: HashSet<String> = HashSet::new();
+    let data_dir = peer_folder.parent();
+    loop {
+        tokio::time::sleep(config.poll_interval).await;
+        let Some(target_version) = discovery.newer_fleet_version(&config.current_version) else {
+            continue;
+        };
+        if !attempted.insert(target_version.clone()) {
+            continue;
+        }
+        let exec_path = if let Some(override_path) = &config.target_path_override {
+            override_path.clone()
+        } else {
+            let Some(exe) = &config.install_path else {
+                logs.write(
+                    Line::new("fleet_update_skipped")
+                        .text("version", &target_version)
+                        .text("reason", "could not locate running owc executable"),
+                );
+                continue;
+            };
+            match owc_update::check_cli_install_target(exe) {
+                Ok(path) => path,
+                Err(error) => {
+                    logs.write(
+                        Line::new("fleet_update_skipped")
+                            .text("version", &target_version)
+                            .text("reason", format!("{error:#}")),
+                    );
+                    continue;
+                }
+            }
+        };
+
+        logs.write(Line::new("fleet_update_started").text("version", &target_version));
+        let staged = match owc_update::stage_cli(
+            &config.source,
+            &config.current_version,
+            &target_version,
+            &config.target_triple,
+            data_dir,
+            config.run_browser_install,
+        )
+        .await
+        {
+            Ok(staged) => staged,
+            Err(error) => {
+                logs.write(
+                    Line::new("fleet_update_failed")
+                        .text("version", &target_version)
+                        .text("error", format!("{error:#}")),
+                );
+                continue;
+            }
+        };
+
+        if !config.jitter_max.is_zero() {
+            let max_ms = u64::try_from(config.jitter_max.as_millis()).unwrap_or(30_000);
+            let delay = Duration::from_millis(rand::rng().random_range(0..=max_ms));
+            tokio::time::sleep(delay).await;
+        }
+
+        if let Err(error) =
+            owc_update::replace_executable(&staged.binary, config.target_path_override.as_deref())
+        {
+            logs.write(
+                Line::new("fleet_update_failed")
+                    .text("version", &target_version)
+                    .text("error", format!("{error:#}")),
+            );
+            continue;
+        }
+
+        if let Some(dir) = data_dir {
+            let _ = owc_update::write_cache(
+                dir,
+                &owc_update::CachedCheck {
+                    checked_at: owc_update::now_unix_secs(),
+                    latest: Some(owc_update::ReleaseInfo {
+                        version: staged.version.clone(),
+                        url: config.source.tag_url(&staged.version),
+                    }),
+                    error: None,
+                },
+            );
+        }
+
+        logs.write(Line::new("fleet_update_restarting").text("version", &staged.version));
+        let _ = restart_tx.send((staged.version, exec_path));
+        return;
+    }
 }
 
 async fn seal_when_due(

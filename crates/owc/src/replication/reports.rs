@@ -332,6 +332,32 @@ impl Replication {
             .is_some_and(Signed::renders_pages)
     }
 
+    pub(crate) fn newer_fleet_version(&self, current: &str) -> Option<String> {
+        let current = owc_update::parse_version(current).ok()?;
+        let own_peer = self.endpoint.id();
+        let own_fleet = self.fleets.own.binding.fleet_id;
+        let reports = self.current_reports(self.report_time());
+        let mut best: Option<owc_update::Version> = None;
+        for report in reports.latest.values() {
+            if report.author.peer == own_peer
+                || report.author.binding.fleet_id != own_fleet
+                || self.fleets.removed(report.author.peer)
+            {
+                continue;
+            }
+            let Some(raw) = report.fields.get("software_version") else {
+                continue;
+            };
+            let Ok(candidate) = owc_update::parse_version(raw) else {
+                continue;
+            };
+            if candidate > current && best.as_ref().is_none_or(|b| candidate > *b) {
+                best = Some(candidate);
+            }
+        }
+        best.map(|version| version.to_string())
+    }
+
     pub(crate) fn revise_report(&self) {
         self.peer_reports.lock().unwrap().revised = true;
         self.report_changed.notify_one();

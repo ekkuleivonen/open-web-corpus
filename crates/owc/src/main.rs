@@ -11,7 +11,7 @@ use std::process::{Command as ProcessCommand, ExitCode, Stdio};
 use std::time::Duration;
 
 use clap::{ArgGroup, Parser, Subcommand};
-use owc::daemon::serve;
+use owc::daemon::{DaemonOptions, FleetAutoUpdate, ServeOutcome, serve_with_update};
 use owc::display::{Theme, short_id, write_stderr, write_stdout};
 use owc::format::{
     answer_table, crawl_file, crawl_summary, doctor_report, format_client_error, log_line,
@@ -683,8 +683,39 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
             PeerCommand::Start => run_peer_start(&data, Peers::Known).await,
             PeerCommand::Run => {
                 ignore_hangup();
-                serve(peer_dir, Fetcher::new(), shutdown_signal()).await?;
-                Ok(None)
+                let fleet_auto_update = (!owc_update::updates_disabled())
+                    .then(|| {
+                        owc_update::current_target()
+                            .ok()
+                            .map(|target_triple| FleetAutoUpdate {
+                                source: owc_update::ReleaseSource::from_env(),
+                                current_version: env!("CARGO_PKG_VERSION").to_owned(),
+                                target_triple: target_triple.to_owned(),
+                                install_path: std::env::current_exe().ok(),
+                                target_path_override: None,
+                                poll_interval: Duration::from_secs(15),
+                                jitter_max: Duration::from_secs(30),
+                                run_browser_install: true,
+                            })
+                    })
+                    .flatten();
+                let options = DaemonOptions {
+                    fleet_auto_update,
+                    ..DaemonOptions::default()
+                };
+                match serve_with_update(peer_dir, Fetcher::new(), options, shutdown_signal())
+                    .await?
+                {
+                    ServeOutcome::Stopped => Ok(None),
+                    ServeOutcome::RestartForUpdate { executable, .. } => {
+                        let mut command = ProcessCommand::new(&executable);
+                        if let Some(dir) = data_flag.as_deref() {
+                            command.arg("--data").arg(dir);
+                        }
+                        let error = command.args(["peer", "run"]).exec();
+                        Err(format!("could not restart owc after fleet update: {error}"))
+                    }
+                }
             }
             PeerCommand::Stop => {
                 Client::connect(&peer_dir)

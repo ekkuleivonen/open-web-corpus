@@ -2077,9 +2077,10 @@ async fn cli_update_check_caches_for_status_reports_failures_and_guards_dev_buil
                 let _ = stream.read(&mut buf).await;
                 let _ = stream
                     .write_all(
-                        b"HTTP/1.1 302 Found\r\nLocation: /releases/tag/v9.9.9\r\nContent-Length: 0\r\n\r\n",
+                        b"HTTP/1.1 302 Found\r\nConnection: close\r\nLocation: /releases/tag/v9.9.9\r\nContent-Length: 0\r\n\r\n",
                     )
                     .await;
+                let _ = stream.shutdown().await;
             });
         }
     });
