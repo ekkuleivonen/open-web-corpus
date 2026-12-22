@@ -203,12 +203,19 @@ function NoHarnessCard({
   error,
   busy,
   onRescan,
+  onOpenBrowse,
 }: {
   harnesses: readonly HarnessInfo[];
   error: string | null;
   busy: boolean;
   onRescan: () => void;
+  onOpenBrowse?: () => void;
 }) {
+  const docsLinks: Record<string, string> = {
+    claude: "https://docs.anthropic.com/en/docs/claude-code",
+    codex: "https://github.com/openai/codex",
+    antigravity: "https://antigravity.google",
+  };
   return (
     <section
       aria-label="AI harness setup"
@@ -216,16 +223,23 @@ function NoHarnessCard({
     >
       <div className="flex items-start justify-between gap-3">
         <div className="space-y-1">
-          <h2 className="text-sm font-semibold text-foreground">No AI harness found</h2>
+          <h2 className="text-sm font-semibold text-foreground">Connect a local AI assistant</h2>
           <p className="leading-relaxed text-muted-foreground">
-            The Agent tab connects to a local AI harness on this computer (Claude Code, Codex or Antigravity) using
-            your own account or API key.
+            Agent works with an AI assistant installed on this computer using your own account.
           </p>
         </div>
-        <Button type="button" size="xs" variant="outline" disabled={busy} onClick={onRescan}>
-          <RefreshCw className={busy ? "animate-spin" : undefined} />
-          Rescan
-        </Button>
+        <div className="flex shrink-0 items-center gap-1.5">
+          {onOpenBrowse && (
+            <Button type="button" size="xs" variant="ghost" onClick={onOpenBrowse}>
+              <Compass />
+              Browse
+            </Button>
+          )}
+          <Button type="button" size="xs" variant="outline" disabled={busy} onClick={onRescan}>
+            <RefreshCw className={busy ? "animate-spin" : undefined} />
+            Rescan
+          </Button>
+        </div>
       </div>
 
       {error && (
@@ -235,21 +249,32 @@ function NoHarnessCard({
       )}
 
       {harnesses.length > 0 ? (
-        <ul className="mt-3 space-y-1.5 rounded-md border bg-panel p-3">
+        <ul className="mt-3 divide-y rounded-md border bg-panel">
           {harnesses.map((harness) => (
-            <li key={harness.id} className="flex flex-wrap items-center justify-between gap-2">
+            <li key={harness.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
               <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
                 <HarnessIcon harness={harness} className="size-3.5 shrink-0 text-muted-foreground" />
                 <span>{harness.displayName}</span>
               </span>
-              <span className="text-muted-foreground">{harness.detail}</span>
+              <span className="flex items-center gap-2 text-muted-foreground">
+                <span>{harness.detail.replace(/`/g, "")}</span>
+                {docsLinks[harness.id] && (
+                  <a
+                    href={docsLinks[harness.id]}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="font-medium text-foreground underline underline-offset-2 hover:text-primary"
+                  >
+                    Install
+                  </a>
+                )}
+              </span>
             </li>
           ))}
         </ul>
       ) : (
         <p className="mt-3 rounded-md border bg-panel p-3 text-muted-foreground">
-          Install Claude Code (<code className="font-mono">claude</code>), Codex (<code className="font-mono">codex</code>) or Antigravity (<code className="font-mono">agy</code>) and sign in, or set{" "}
-          <code className="font-mono">OWC_AI_AGENT</code>, then click Rescan.
+          Install Claude Code, Codex or Antigravity and sign in, then click Rescan.
         </p>
       )}
     </section>
@@ -727,6 +752,7 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
                   }
                   busy={harnessesQuery.isFetching}
                   onRescan={() => void harnessesQuery.refetch()}
+                  onOpenBrowse={() => convertAgentTabToBrowse(tab.id)}
                 />
               ) : (
                 <>
@@ -747,34 +773,61 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
                       onKeyDown={handleStartTextareaKeyDown}
                       className="max-h-52 w-full resize-none bg-transparent text-[14px] leading-relaxed text-foreground outline-none placeholder:text-muted-foreground"
                     />
-                    <div className="mt-4 flex flex-wrap items-center justify-end gap-2">
-                      {harnessesQuery.isPending ? (
-                        <span className="inline-flex items-center gap-2 text-xs text-muted-foreground">
-                          <LoadingTiles />
-                          Checking harnesses…
-                        </span>
-                      ) : (
-                        selectedHarness && (
-                          <HarnessPicker
-                            harnesses={availableHarnesses}
-                            selected={selectedHarness}
-                            size="sm"
-                            menuSide="top"
-                            align="end"
-                            onSelect={(id) => setAgentHarness(tab.id, id)}
-                          />
-                        )
-                      )}
-                      <Button
-                        type="submit"
-                        size="icon"
-                        aria-label="Send"
-                        title="Send"
-                        disabled={!tab.draft.trim() || !selectedHarness || busy}
-                        className="rounded-full"
-                      >
-                        <ArrowUp />
-                      </Button>
+                    <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        {contextChoices.length > 0 && (
+                          <DropdownMenu>
+                            <DropdownMenuTrigger asChild>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="ghost"
+                                className="text-muted-foreground hover:text-foreground"
+                              >
+                                <Plus />
+                                Context
+                              </Button>
+                            </DropdownMenuTrigger>
+                            <DropdownMenuContent align="start" className="max-w-72 min-w-56">
+                              {contextChoices.map((chip) => (
+                                <DropdownMenuItem key={chip.id} onSelect={() => addAgentContext(tab.id, chip)}>
+                                  {chip.kind === "browse" ? <Globe /> : <SquareTerminal />}
+                                  <span className="truncate">{chip.label}</span>
+                                </DropdownMenuItem>
+                              ))}
+                            </DropdownMenuContent>
+                          </DropdownMenu>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {harnessesQuery.isPending ? (
+                          <span className="inline-flex items-center gap-2 text-xs text-muted-foreground">
+                            <LoadingTiles />
+                            Checking harnesses…
+                          </span>
+                        ) : (
+                          selectedHarness && (
+                            <HarnessPicker
+                              harnesses={availableHarnesses}
+                              selected={selectedHarness}
+                              size="sm"
+                              menuSide="top"
+                              align="end"
+                              onSelect={(id) => setAgentHarness(tab.id, id)}
+                            />
+                          )
+                        )}
+                        <Button
+                          type="submit"
+                          size="icon"
+                          aria-label="Send"
+                          title="Send"
+                          disabled={!tab.draft.trim() || !selectedHarness || busy}
+                          className="rounded-full"
+                        >
+                          <ArrowUp />
+                        </Button>
+                      </div>
                     </div>
                   </form>
 
@@ -953,6 +1006,7 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
                     <ViewApprovalCard
                       key={item.id}
                       item={item}
+                      onOpenSql={(sql) => openSqlTab(sql)}
                       onDecision={(allow) => handlePermissionDecision(item.requestId, allow, item.sessionId)}
                     />
                   );
@@ -965,6 +1019,7 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
                       item={item}
                       scope={scope}
                       onOpenCrawls={() => openUtilityTab("crawls")}
+                      onToggleWatch={() => toggleAgentCrawlWatch(tab.id, item.id)}
                     />
                   );
                 }

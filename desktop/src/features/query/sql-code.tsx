@@ -95,7 +95,15 @@ export function createSqlExtensions(tables: TableInfo[], views: ViewInfo[] = NO_
     indentOnInput(),
     bracketMatching(),
     closeBrackets(),
-    autocompletion({ icons: false }),
+    autocompletion({
+      icons: false,
+      override: undefined,
+    }),
+    PostgreSQL.language.data.of({
+      autocomplete: [
+        { label: "site_of", type: "function", detail: "registered site of host", apply: "site_of(" },
+      ],
+    }),
     keymap.of([...closeBracketsKeymap, ...completionKeymap]),
   ];
 }

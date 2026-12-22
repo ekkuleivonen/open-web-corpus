@@ -48,7 +48,7 @@ The command prints requests and a final summary. The summary counts confirmed ca
 
 Use a public HTTP or HTTPS address. A peer can accept a crawl for localhost or a private network address, but the fetcher refuses to visit it and records a `refused` capture.
 
-OWC lets you query text, not browser screenshots. OWC also [archives complete responses](running-a-peer.md#read-a-saved-response-offline), including binary files. OWC does not execute page JavaScript or get past bot challenges. A request can therefore succeed without producing the page you expected. Inspect captures rather than treating a small result as evidence that a site has little content.
+OWC lets you query text, not browser screenshots. OWC also [archives complete responses](running-a-peer.md#read-a-saved-response-offline), including binary files. It renders public JavaScript pages in its headless browser, and never logs in, pays for access or bypasses bot challenges. A request can therefore succeed without producing the page you expected. Inspect captures rather than treating a small result as evidence that a site has little content.
 
 ## Query the captures
 

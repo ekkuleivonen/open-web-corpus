@@ -5,6 +5,7 @@ import { useState } from "react";
 import { openNewCrawl } from "@/app/session";
 import { InspectorSection, PropertyList } from "@/components/layout/screen";
 import { StateLabel, type Tone } from "@/components/state-dot";
+import { CrawlTileMeter } from "@/components/tile-meters";
 import { Timestamp } from "@/components/timestamp";
 import { Button } from "@/components/ui/button";
 import { RecentLogs } from "@/features/peer/details";
@@ -44,7 +45,8 @@ function RemoteLogs({ member }: { member: Member }) {
 }
 
 function Coverage({ progress: p, peer }: { progress: CrawlStatus; peer: PeerStatus }) {
-  const copies = (count: number, holders: number) => `${count} of ${holders}${count === 1 ? " · Not durable yet" : ""}`;
+  const copies = (count: number, holders: number) =>
+    `${count} of ${holders}${count === 1 ? (holders === 1 ? " · This peer only" : " · Not durable yet") : ""}`;
   return (
     <InspectorSection title="Holder coverage">
       <PropertyList rows={[
@@ -74,7 +76,7 @@ function Coverage({ progress: p, peer }: { progress: CrawlStatus; peer: PeerStat
           </tr>
         ))}</tbody>
       </table>}
-      <details className="text-xs wrap-anywhere select-text"><summary>Peer report</summary>{p.text}</details>
+      <details className="text-xs wrap-anywhere select-text"><summary>Raw status</summary>{p.text}</details>
     </InspectorSection>
   );
 }
@@ -105,6 +107,17 @@ export function CrawlDetails({ crawl, scope, peer, now, stale }: Props) {
             </div>
           ))}
         </div>
+        {crawl.saved !== null && (
+          <CrawlTileMeter
+            indexed={crawl.indexed ?? 0}
+            awaiting={progress?.awaiting_indexing ?? 0}
+            captured={crawl.saved}
+            limit={limit}
+            active={crawl.status === "StillCollecting"}
+            tiles={40}
+            size="sm"
+          />
+        )}
         {crawl.saved !== null && progress?.over_limit != null && <p className="type-telemetry text-[11px] text-muted-foreground">{progress.partial ? "At least " : ""}{formatNumber(progress.over_limit)} over limit</p>}
         {crawl.indexed !== null && progress && <p className="type-telemetry text-[11px] text-muted-foreground">{formatNumber(progress.awaiting_indexing)} awaiting indexing</p>}
         <div className="flex flex-wrap gap-2">

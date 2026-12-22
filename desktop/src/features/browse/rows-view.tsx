@@ -1,5 +1,5 @@
 import { queryOptions, useQuery } from "@tanstack/react-query";
-import { AlertTriangle, SquareTerminal, X } from "lucide-react";
+import { AlertTriangle, Download, SquareTerminal, X } from "lucide-react";
 import { AgentIcon } from "@/components/icons/agent-icon";
 import { useMemo, useState } from "react";
 import { useOpenQuery } from "@/app/session";
@@ -7,8 +7,11 @@ import { useOptionalTabs } from "@/app/tabs";
 import { type Column, DataTable } from "@/components/data-table";
 import { LoadingTiles } from "@/components/loading-progress";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { buildRowContextChip } from "@/features/agent/state";
 import { control, type OmniboxHit, type Scope, type Value } from "@/lib/control";
+import { toCsv } from "@/lib/csv";
+import { exportCsv } from "@/lib/native";
 import { count, formatNumber } from "@/lib/text";
 import { documentContentQueryOptions } from "./content-view";
 import { formatSqlCoverage } from "./history";
@@ -149,6 +152,7 @@ export function RowsView({ scope, hit, capture, refreshTick = 0 }: RowsViewProps
     offset: 0,
     selectedIndex: null,
   });
+  const [filterText, setFilterText] = useState("");
 
   const activeTable: RowsTable =
     baseTable === null
@@ -191,10 +195,17 @@ export function RowsView({ scope, hit, capture, refreshTick = 0 }: RowsViewProps
 
   const rawRows = rowsQuery.isSuccess ? rowsQuery.data.rows : [];
   const hasMore = rawRows.length > ROWS_PAGE_SIZE;
-  const rows = useMemo<IndexedRow[]>(
+  const pageRows = useMemo<IndexedRow[]>(
     () => (hasMore ? rawRows.slice(0, ROWS_PAGE_SIZE) : rawRows).map((values, index) => ({ index: offset + index, values })),
     [hasMore, offset, rawRows],
   );
+  const rows = useMemo<IndexedRow[]>(() => {
+    const q = filterText.trim().toLowerCase();
+    if (!q) return pageRows;
+    return pageRows.filter((row) =>
+      row.values.some((cell) => cell !== null && String(cell).toLowerCase().includes(q)),
+    );
+  }, [pageRows, filterText]);
 
   const columnSpecs = TABLE_COLUMNS[activeTable];
   const columns = useMemo<Column<IndexedRow>[]>(
@@ -368,15 +379,44 @@ export function RowsView({ scope, hit, capture, refreshTick = 0 }: RowsViewProps
           )}
         </div>
 
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          onClick={() => openQuery(rowsDraftSql(hit.site, capture.id, activeTable))}
-        >
-          <SquareTerminal />
-          Open in SQL
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Input
+            type="search"
+            aria-label="Filter visible rows"
+            placeholder="Filter page rows…"
+            value={filterText}
+            onChange={(event) => setFilterText(event.target.value)}
+            className="h-7 w-44 text-xs"
+          />
+          {rows.length > 0 && (
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost"
+              onClick={() =>
+                void exportCsv(
+                  `owc-${activeTable}-${hit.site}.csv`,
+                  toCsv(
+                    columnSpecs.map((spec) => spec.name),
+                    rows.map((row) => row.values),
+                  ),
+                )
+              }
+            >
+              <Download />
+              Export CSV
+            </Button>
+          )}
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={() => openQuery(rowsDraftSql(hit.site, capture.id, activeTable))}
+          >
+            <SquareTerminal />
+            Open in SQL
+          </Button>
+        </div>
       </div>
 
       {indexingUncertain && (

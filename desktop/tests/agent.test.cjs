@@ -737,7 +737,7 @@ test("no-harness state shows setup guidance and rescans when Rescan is clicked",
   const ui = await mountAgentWorkspace(t, { mockAgent });
 
   await ui.click("Agent");
-  assert.match(ui.text(), /No AI harness found/);
+  assert.match(ui.text(), /Connect a local AI assistant/);
   assert.match(ui.text(), /Install Claude Code/);
   assert.equal(document.querySelector('textarea[aria-label="Ask Agent"]'), null);
 

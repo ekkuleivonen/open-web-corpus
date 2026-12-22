@@ -1,5 +1,5 @@
 import { Link } from "@tanstack/react-router";
-import { ArrowLeft, Compass, Layers, Play, Square, SquareTerminal } from "lucide-react";
+import { AlignLeft, ArrowLeft, Compass, Layers, Play, Square, SquareTerminal } from "lucide-react";
 import { useRef, useState } from "react";
 import { queryDraft, selectedViewName } from "@/app/session";
 import { useOptionalTabs } from "@/app/tabs";
@@ -7,6 +7,7 @@ import { DEFAULT_SQL, type SqlTab } from "@/app/tabs-state";
 import type { CodeEditorHandle } from "@/components/code-editor";
 import { AgentIcon } from "@/components/icons/agent-icon";
 import { Inspector, InspectorButton } from "@/components/layout/screen";
+import { useStartPageCorpus } from "@/components/start-page-corpus";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
 import { buildSqlContextChip } from "@/features/agent/state";
@@ -14,6 +15,7 @@ import { useViews } from "@/features/views/queries";
 import { SaveViewDialog } from "@/features/views/save-view-dialog";
 import type { TableInfo, ViewInfo } from "@/lib/control";
 import { shortcut } from "@/lib/native";
+import { formatSql } from "@/lib/sql";
 import { useStore } from "@/lib/store";
 import { count } from "@/lib/text";
 import { useTables } from "./queries";
@@ -21,7 +23,7 @@ import { QueryProgress } from "./query-progress";
 import { ResultsTable } from "./results-table";
 import { cancelQuery, clearQuery, queryRun, runQuery } from "./run";
 import { SqlEditor } from "./sql-editor";
-import { previewQuery, starterQueries } from "./sql-templates";
+import { buildStarterQueries, previewQuery } from "./sql-templates";
 import { TableBrowser } from "./table-browser";
 
 const NO_TABLES: TableInfo[] = [];
@@ -91,11 +93,39 @@ export function QueryScreen({
   };
 
   const submit = () => {
+    const selected = editor.current?.getSelection?.().trim();
+    if (selected) {
+      if (tabs && tab) {
+        tabs.runSql(tab.id, selected);
+      } else {
+        runQuery(selected, draft?.scope);
+      }
+      return;
+    }
     if (onRun) {
       onRun();
     } else {
       runQuery(sql, draft?.scope);
     }
+  };
+
+  const askAgent = () => {
+    if (!tabs) return;
+    const summary =
+      run.status === "done"
+        ? `${count(run.result.rows.length, "row")} · ${run.result.coverage}`
+        : null;
+    const error = run.status === "failed" ? run.message : null;
+    tabs.openAgentTab({
+      contexts: [
+        buildSqlContextChip({
+          sql,
+          summary,
+          error,
+          idSuffix: tab?.id,
+        }),
+      ],
+    });
   };
 
   const cancel = () => {
@@ -114,12 +144,20 @@ export function QueryScreen({
     }
   };
 
-  const pickStarter = (starter: string) => {
+  const pickStarter = (starter: string, runImmediately = false) => {
     clear();
     if (onSqlChange) {
       onSqlChange(starter);
     } else {
       queryDraft.set({ sql: starter });
+    }
+    if (runImmediately) {
+      if (tabs && tab) {
+        tabs.runSql(tab.id, starter);
+      } else {
+        runQuery(starter, draft?.scope);
+      }
+      return;
     }
     editor.current?.focus();
   };
@@ -161,6 +199,17 @@ export function QueryScreen({
               </Link>
             </Button>
           )}
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            disabled={sql.trim() === ""}
+            title="Format SQL"
+            onClick={() => setSql(formatSql(sql))}
+          >
+            <AlignLeft />
+            Format
+          </Button>
           {viewScope && (
             <Button
               type="button"
@@ -179,23 +228,7 @@ export function QueryScreen({
               variant="outline"
               size="sm"
               disabled={sql.trim() === ""}
-              onClick={() => {
-                const summary =
-                  run.status === "done"
-                    ? `${count(run.result.rows.length, "row")} · ${run.result.coverage}`
-                    : null;
-                const error = run.status === "failed" ? run.message : null;
-                tabs.openAgentTab({
-                  contexts: [
-                    buildSqlContextChip({
-                      sql,
-                      summary,
-                      error,
-                      idSuffix: tab?.id,
-                    }),
-                  ],
-                });
-              }}
+              onClick={askAgent}
             >
               <AgentIcon />
               Ask Agent
@@ -239,12 +272,20 @@ export function QueryScreen({
             <div role="alert" className="overflow-auto border-b bg-panel px-4 py-3 text-xs">
               <p className="font-medium text-destructive-foreground">Query failed</p>
               <p className="my-2 font-mono wrap-anywhere whitespace-pre-wrap select-text">{run.message}</p>
-              <Button size="xs" variant="outline" onClick={() => editor.current?.focus()}>
-                Edit SQL
-              </Button>
+              <div className="flex flex-wrap gap-2">
+                <Button size="xs" variant="outline" onClick={() => editor.current?.focus()}>
+                  Edit SQL
+                </Button>
+                {tabs && (
+                  <Button size="xs" variant="outline" onClick={askAgent}>
+                    <AgentIcon />
+                    Ask Agent to fix
+                  </Button>
+                )}
+              </div>
             </div>
           ) : run.status === "done" ? (
-            <ResultsTable key={run.id} result={run.result} />
+            <ResultsTable key={run.id} result={run.result} sql={sql} />
           ) : isPrefilled ? (
             <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-auto p-4">
               <p className="text-xs text-muted-foreground">
@@ -252,7 +293,7 @@ export function QueryScreen({
               </p>
             </div>
           ) : (
-            <Starters onPick={pickStarter} />
+            <Starters scope={viewScope} onPick={(next) => pickStarter(next)} />
           )}
         </div>
 
@@ -260,8 +301,8 @@ export function QueryScreen({
           <TableBrowser
             views={views}
             viewsError={viewsQuery.error}
-            onPreview={(table) => pickStarter(previewQuery(table.name))}
-            onPreviewView={(view) => pickStarter(previewQuery(`views.${view.name}`))}
+            onPreview={(table) => pickStarter(previewQuery(table.name), true)}
+            onPreviewView={(view) => pickStarter(previewQuery(`views.${view.name}`), true)}
             onInspectView={
               tabs
                 ? (view) => {
@@ -287,14 +328,44 @@ export function QueryScreen({
   );
 }
 
-function Starters({ onPick }: { onPick: (sql: string) => void }) {
+function Starters({
+  scope,
+  onPick,
+}: {
+  scope: import("@/lib/control").Scope | null;
+  onPick: (sql: string) => void;
+}) {
+  if (scope) {
+    return <CorpusStarters scope={scope} onPick={onPick} />;
+  }
+  return <StarterList starters={buildStarterQueries()} onPick={onPick} />;
+}
+
+function CorpusStarters({
+  scope,
+  onPick,
+}: {
+  scope: import("@/lib/control").Scope;
+  onPick: (sql: string) => void;
+}) {
+  const corpus = useStartPageCorpus(scope, true);
+  return <StarterList starters={buildStarterQueries(corpus.hosts?.sites[0]?.site)} onPick={onPick} />;
+}
+
+function StarterList({
+  starters,
+  onPick,
+}: {
+  starters: ReturnType<typeof buildStarterQueries>;
+  onPick: (sql: string) => void;
+}) {
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-auto p-4">
       <p className="text-xs text-muted-foreground">
         Press {shortcut("↩")} to run the query, or start from one of these
       </p>
       <ul className="grid w-full grid-cols-[repeat(auto-fit,minmax(min(100%,16rem),1fr))] gap-2">
-        {starterQueries.map((starter) => (
+        {starters.map((starter) => (
           <li key={starter.title}>
             <button
               type="button"

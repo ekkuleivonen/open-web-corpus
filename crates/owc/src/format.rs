@@ -90,7 +90,11 @@ pub fn crawl_requests(args: Option<Vec<CrawlArgs>>) -> Result<Vec<(String, Crawl
 pub fn crawl_file(text: &str) -> Result<Vec<CrawlArgs>, String> {
     let mut crawls = Vec::new();
     for (index, line) in text.lines().enumerate() {
-        let mut words = line.split_whitespace();
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let mut words = trimmed.split_whitespace();
         let Some(pattern) = words.next() else {
             continue;
         };
@@ -292,6 +296,140 @@ pub fn answer_table(
         "({count} {noun}, {:.1} s, {status})",
         took.as_secs_f64()
     ));
+    lines.join("\n")
+}
+
+fn value_json(value: &Value) -> serde_json::Value {
+    match value {
+        Value::Null => serde_json::Value::Null,
+        Value::Integer(number) => serde_json::Value::from(*number),
+        Value::Float(number) => serde_json::Number::from_f64(*number)
+            .map(serde_json::Value::Number)
+            .unwrap_or(serde_json::Value::Null),
+        Value::Boolean(truth) => serde_json::Value::Bool(*truth),
+        Value::Text(text) => serde_json::Value::String(text.clone()),
+    }
+}
+
+pub fn is_complete_status(status: &owc_control::QueryStatus) -> bool {
+    match status {
+        owc_control::QueryStatus::Local => true,
+        owc_control::QueryStatus::Holders {
+            answered,
+            expected,
+            missing,
+            captures,
+            ..
+        } => *answered >= *expected && missing.is_empty() && captures.ready >= captures.archived,
+    }
+}
+
+fn status_json(status: &owc_control::QueryStatus) -> serde_json::Value {
+    match status {
+        owc_control::QueryStatus::Local => serde_json::json!({
+            "kind": "local",
+            "complete": true,
+            "text": status.to_string(),
+        }),
+        owc_control::QueryStatus::Holders {
+            answered,
+            expected,
+            missing,
+            captures,
+            holders,
+        } => serde_json::json!({
+            "kind": "holders",
+            "complete": is_complete_status(status),
+            "answered": answered,
+            "expected": expected,
+            "missing": missing,
+            "capturesReady": captures.ready,
+            "capturesArchived": captures.archived,
+            "holders": holders,
+            "text": status.to_string(),
+        }),
+    }
+}
+
+pub fn answer_json(
+    answer: &QueryAnswer,
+    took: Duration,
+    status: &owc_control::QueryStatus,
+) -> String {
+    let rows: Vec<serde_json::Value> = answer
+        .rows
+        .iter()
+        .map(|row| {
+            let mut obj = serde_json::Map::with_capacity(answer.columns.len());
+            for (col, val) in answer.columns.iter().zip(row) {
+                obj.insert(col.clone(), value_json(val));
+            }
+            serde_json::Value::Object(obj)
+        })
+        .collect();
+    serde_json::json!({
+        "columns": answer.columns,
+        "rows": rows,
+        "rowCount": answer.rows.len(),
+        "elapsedMs": took.as_millis() as u64,
+        "status": status_json(status),
+    })
+    .to_string()
+}
+
+pub fn answer_jsonl(answer: &QueryAnswer) -> String {
+    answer
+        .rows
+        .iter()
+        .map(|row| {
+            let mut obj = serde_json::Map::with_capacity(answer.columns.len());
+            for (col, val) in answer.columns.iter().zip(row) {
+                obj.insert(col.clone(), value_json(val));
+            }
+            serde_json::Value::Object(obj).to_string()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn delimited_cell(value: &Value, delimiter: char) -> String {
+    let raw = match value {
+        Value::Null => String::new(),
+        Value::Integer(number) => number.to_string(),
+        Value::Float(number) => number.to_string(),
+        Value::Boolean(truth) => truth.to_string(),
+        Value::Text(text) => text.clone(),
+    };
+    if delimiter == ','
+        && (raw.contains(',') || raw.contains('"') || raw.contains('\n') || raw.contains('\r'))
+    {
+        format!("\"{}\"", raw.replace('"', "\"\""))
+    } else if delimiter == '\t' {
+        raw.replace(['\t', '\n', '\r'], " ")
+    } else {
+        raw
+    }
+}
+
+pub fn answer_delimited(answer: &QueryAnswer, delimiter: char) -> String {
+    let sep = delimiter.to_string();
+    let mut lines = Vec::with_capacity(answer.rows.len() + 1);
+    lines.push(
+        answer
+            .columns
+            .iter()
+            .map(|col| delimited_cell(&Value::Text(col.clone()), delimiter))
+            .collect::<Vec<_>>()
+            .join(&sep),
+    );
+    for row in &answer.rows {
+        lines.push(
+            row.iter()
+                .map(|val| delimited_cell(val, delimiter))
+                .collect::<Vec<_>>()
+                .join(&sep),
+        );
+    }
     lines.join("\n")
 }
 

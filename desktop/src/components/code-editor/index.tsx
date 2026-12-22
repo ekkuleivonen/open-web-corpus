@@ -1,6 +1,6 @@
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import { Compartment, EditorState, type Extension, Prec, Transaction } from "@codemirror/state";
-import { EditorView, drawSelection, highlightActiveLine, keymap, placeholder as placeholderText } from "@codemirror/view";
+import { EditorView, drawSelection, highlightActiveLine, keymap, lineNumbers, placeholder as placeholderText } from "@codemirror/view";
 import { type Ref, useEffect, useEffectEvent, useImperativeHandle, useRef, useState } from "react";
 import { cn } from "cn";
 import { editorTheme } from "@/components/code-editor/theme";
@@ -8,6 +8,7 @@ import { editorTheme } from "@/components/code-editor/theme";
 export type CodeEditorHandle = {
   insert: (text: string) => void;
   focus: () => void;
+  getSelection: () => string;
 };
 
 type CodeEditorProps = {
@@ -75,6 +76,12 @@ export function CodeEditor({
         editor.focus();
       },
       focus: () => view.current?.focus(),
+      getSelection: () => {
+        const editor = view.current;
+        if (!editor) return "";
+        const { from, to } = editor.state.selection.main;
+        return from === to ? "" : editor.state.sliceDoc(from, to);
+      },
     }),
     [],
   );
@@ -86,6 +93,7 @@ export function CodeEditor({
       state: EditorState.create({
         doc: value,
         extensions: [
+          lineNumbers(),
           highlightActiveLine(),
           drawSelection({ cursorBlinkRate: 0 }),
           history(),
@@ -135,7 +143,7 @@ export function CodeEditor({
     if (!editor || editor.state.doc.toString() === value) return;
     editor.dispatch({
       changes: { from: 0, to: editor.state.doc.length, insert: value },
-      annotations: [Transaction.addToHistory.of(false), Transaction.remote.of(true)],
+      annotations: [Transaction.remote.of(true)],
     });
   }, [value]);
 

@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { ArrowUpRight, Maximize2, Minimize2, RefreshCw } from "lucide-react";
+import { ArrowUpRight, Download, Maximize2, Minimize2, RefreshCw } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import type { Loader } from "vega";
 import type { VisualizationSpec } from "vega-embed";
@@ -9,6 +9,8 @@ import { CoverageStamp, parseCoverageMetrics } from "@/components/tile-meters";
 import { Button } from "@/components/ui/button";
 import { WorldMap, isKnownCountryCode, regionName } from "@/components/world-map";
 import { control, type QueryResult, type Scope, type Value } from "@/lib/control";
+import { toCsv } from "@/lib/csv";
+import { exportCsv } from "@/lib/native";
 import { count, formatNumber } from "@/lib/text";
 import {
   buildVegaLiteSpec,
@@ -287,6 +289,21 @@ export function VisualCard({
           >
             {expanded ? <Minimize2 /> : <Maximize2 />}
           </Button>
+          {result && result.rows.length > 0 && (
+            <Button
+              type="button"
+              size="icon-xs"
+              variant="ghost"
+              onClick={() => {
+                const slug = visual.title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "visual";
+                void exportCsv(`owc-${slug}.csv`, toCsv(result.columns, result.rows));
+              }}
+              aria-label="Export CSV"
+              title="Export CSV"
+            >
+              <Download />
+            </Button>
+          )}
           <Button
             type="button"
             size="xs"

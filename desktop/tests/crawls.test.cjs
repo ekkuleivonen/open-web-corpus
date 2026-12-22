@@ -386,7 +386,7 @@ test("a slow lookup does not hide fleet rows; keyboard selection, remote logs, r
   });
   await type("example.org/a/b");
   await click("Watch crawl");
-  assert.match(document.querySelector("form").textContent, /Enter site\/name/);
+  assert.match(document.querySelector("form").textContent, /Enter a crawl key like/);
   assert.equal(validKey("example.org/" + "ä".repeat(129)), false);
   await type("example.org/other");
   await click("Watch crawl");

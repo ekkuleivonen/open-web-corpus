@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { AlertTriangle, ArrowUpRight, CheckCircle2, ShieldAlert, Workflow, XCircle } from "lucide-react";
+import { AlertTriangle, ArrowUpRight, CheckCircle2, Eye, EyeOff, ShieldAlert, Workflow, XCircle } from "lucide-react";
 import { LoadingTiles } from "@/components/loading-progress";
 import type { Tone } from "@/components/state-dot";
 import { CrawlTileMeter, CrawlTileSwatch } from "@/components/tile-meters";
@@ -140,10 +140,12 @@ export function CrawlStatusCard({
   item,
   scope,
   onOpenCrawls,
+  onToggleWatch,
 }: {
   item: AgentCrawlStatusItem;
   scope: Scope;
   onOpenCrawls: () => void;
+  onToggleWatch?: () => void;
 }) {
   const shouldPoll = Boolean(item.crawlKey && item.state === "accepted");
   const statusQuery = useQuery({
@@ -229,16 +231,32 @@ export function CrawlStatusCard({
             </span>
           )}
         </div>
-        <Button
-          type="button"
-          size="xs"
-          variant="ghost"
-          onClick={onOpenCrawls}
-          className="text-muted-foreground hover:text-foreground"
-        >
-          View in Crawls
-          <ArrowUpRight />
-        </Button>
+        <div className="flex shrink-0 items-center gap-1">
+          {onToggleWatch && item.crawlKey && (item.watch === "watching" || item.watch === "off") && (
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost"
+              aria-pressed={item.watch === "watching"}
+              onClick={onToggleWatch}
+              title={item.watch === "watching" ? "Auto-resume on finish (click to turn off)" : "Auto-resume off (click to turn on)"}
+              className={item.watch === "watching" ? "text-info-foreground" : "text-muted-foreground hover:text-foreground"}
+            >
+              {item.watch === "watching" ? <Eye /> : <EyeOff />}
+              {item.watch === "watching" ? "Watching" : "Watch"}
+            </Button>
+          )}
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            onClick={onOpenCrawls}
+            className="text-muted-foreground hover:text-foreground"
+          >
+            View in Crawls
+            <ArrowUpRight />
+          </Button>
+        </div>
       </div>
 
       {live ? (

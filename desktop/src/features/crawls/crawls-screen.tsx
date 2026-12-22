@@ -149,14 +149,14 @@ function WatchCrawl({ scope, watched }: { scope: Scope; watched: (key: string) =
       if (!validKey(key)) return setInvalid(true);
       watch.mutate(key, { onSuccess: () => watched(key) });
     }}>
-      <Input aria-label="Watch site/name" placeholder="site/name" className="h-7 w-44 font-mono text-xs" value={input}
+      <Input aria-label="Watch crawl key" placeholder="site/<id>" className="h-7 w-44 font-mono text-xs" value={input}
         aria-invalid={invalid} disabled={watch.isPending} onChange={(event) => {
           setInput(event.target.value);
           setInvalid(false);
           watch.reset();
         }} />
       <Button size="sm" variant="outline" disabled={watch.isPending}>{watch.isPending ? "Watching…" : "Watch crawl"}</Button>
-      {invalid && <span role="alert">Enter site/name, up to 256 bytes each, with no control characters.</span>}
+      {invalid && <span role="alert">Enter a crawl key like example.com/abc123.</span>}
       {watch.isError && <span role="alert" className="text-destructive-foreground wrap-anywhere">Could not watch crawl: {String(watch.error)}</span>}
       {watch.isSuccess && <span role="status" className="wrap-anywhere">Watching {watch.variables}.{watch.data.state === "Unknown" && " Progress unknown at lookup."}</span>}
     </form>

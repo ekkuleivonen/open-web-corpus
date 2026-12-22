@@ -3,6 +3,8 @@ import { Select } from "@/components/ui/select";
 import { useState } from "react";
 import { Screen, EmptyState } from "@/components/layout/screen";
 import { Button, RefreshButton } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Timestamp } from "@/components/timestamp";
 import { WorldMap } from "@/components/world-map";
 import { InviteSomeone } from "@/features/network/invitations";
 import { useStatus } from "@/features/peer/queries";
@@ -130,6 +132,7 @@ function Overview({ view }: { view: NetworkView }) {
             <Contributions reports={selected} />
             <Usage reports={selected} />
             <Distribution reports={selected} connected={view.connected_peer} />
+            <BoardPeers reports={selected} connected={view.connected_peer} />
           </> : <p className={note}>No recent reports for this selection. Resource amounts are unknown.</p>}
         </section>
       </div>
@@ -237,4 +240,74 @@ function Distribution({ reports, connected }: { reports: Report[]; connected: st
       </tr>)}</tbody>
     </table>
   </section>;
+}
+
+function BoardPeers({ reports, connected }: { reports: Report[]; connected: string }) {
+  const [filter, setFilter] = useState("");
+  const query = filter.trim().toLowerCase();
+  const visible = query
+    ? reports.filter(
+        (report) =>
+          report.peer_id.toLowerCase().includes(query) ||
+          report.fleet_id.toLowerCase().includes(query) ||
+          (report.contribution.ip_country ?? "").toLowerCase().includes(query) ||
+          (report.software_version ?? "").toLowerCase().includes(query),
+      )
+    : reports;
+  return (
+    <details className="border-t pt-3 pb-5">
+      <summary className={`${heading} cursor-default`}>Peers on the board ({reports.length})</summary>
+      <div className="mt-3 space-y-2.5">
+        {reports.length > 5 && (
+          <Input
+            type="search"
+            aria-label="Filter peers on the board"
+            placeholder="Filter by peer ID, fleet, country or version…"
+            value={filter}
+            onChange={(event) => setFilter(event.target.value)}
+            className="h-7 max-w-sm text-xs"
+          />
+        )}
+        <div className="overflow-auto">
+          <table className="w-full text-right text-xs whitespace-nowrap [&_td]:py-1.5 [&_td]:pl-4">
+            <thead className={note}>
+              <tr>
+                <th className="text-left">Peer</th>
+                <th className="pl-4 text-left">Fleet</th>
+                <th className="pl-4 text-left">Country</th>
+                <th className="pl-4 text-left">Version</th>
+                <th>CPU</th>
+                <th>Memory</th>
+                <th>Storage</th>
+                <th>Reported</th>
+              </tr>
+            </thead>
+            <tbody>
+              {visible.map((report) => (
+                <tr key={report.peer_id} className={`border-b ${report.peer_id === connected ? "bg-accent/60" : ""}`}>
+                  <td className="pl-0! text-left font-mono" title={report.peer_id}>
+                    {report.peer_id.slice(0, 12)}
+                    {report.peer_id === connected && (
+                      <span className="ml-1.5 font-sans text-[11px] font-medium text-info-foreground">Connected</span>
+                    )}
+                  </td>
+                  <td className="text-left font-mono text-muted-foreground" title={report.fleet_id}>
+                    {report.fleet_id.slice(0, 12)}
+                  </td>
+                  <td className="text-left">{report.contribution.ip_country ?? "—"}</td>
+                  <td className="text-left font-mono text-muted-foreground">{report.software_version ?? "—"}</td>
+                  <td>{amount("cpu_millicores", report.contribution.cpu_millicores)}</td>
+                  <td>{amount("memory_bytes", report.contribution.memory_bytes)}</td>
+                  <td>{amount("disk_bytes", report.contribution.disk_bytes)}</td>
+                  <td className="text-muted-foreground">
+                    <Timestamp value={new Date(report.published * 1000).toISOString()} />
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </details>
+  );
 }

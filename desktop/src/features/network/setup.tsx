@@ -150,22 +150,31 @@ export function Setup({ generation, connect, finish, remote, saved }: Props) {
             Collect public pages together and explore how they change over time.
           </p>
           <div className="mt-6 grid gap-3">
-            <Button className="h-12 justify-start px-4 text-sm" onClick={() => setPage("join")}>
-              <Mail />
-              Join a network
-              <ArrowRight className="ml-auto!" />
+            <Button className="h-auto justify-start px-4 py-3 text-left text-sm" onClick={() => setPage("join")}>
+              <Mail className="shrink-0" />
+              <span className="min-w-0">
+                <span className="block font-medium">Join a network</span>
+                <span className="block text-xs font-normal text-primary-foreground/75">Use an invitation from someone or another computer</span>
+              </span>
+              <ArrowRight className="ml-auto! shrink-0" />
             </Button>
             <Button
-              className="h-12 justify-start px-4 text-sm"
+              className="h-auto justify-start px-4 py-3 text-left text-sm"
               variant="outline"
               onClick={() => setPage("create")}
             >
-              <Plus />
-              Start a new network
+              <Plus className="shrink-0" />
+              <span className="min-w-0">
+                <span className="block font-medium">Start a new network</span>
+                <span className="block text-xs font-normal text-muted-foreground">Create a new collection on this computer</span>
+              </span>
             </Button>
-            <Button variant="outline" className="h-12 justify-start px-4 text-sm" onClick={connect}>
-              <Laptop />
-              Connect to an existing peer
+            <Button variant="outline" className="h-auto justify-start px-4 py-3 text-left text-sm" onClick={connect}>
+              <Laptop className="shrink-0" />
+              <span className="min-w-0">
+                <span className="block font-medium">Connect to an existing peer</span>
+                <span className="block text-xs font-normal text-muted-foreground">Open a local or SSH peer already set up</span>
+              </span>
             </Button>
             {saved > 0 && (
               <Button variant="link" onClick={connect}>
@@ -300,6 +309,19 @@ function InvitationInput({
       void stop.then((unlisten) => unlisten?.());
     };
   }, [fail]);
+  async function pasteFromClipboard() {
+    if (busy) return;
+    try {
+      const text = await navigator.clipboard.readText();
+      if (!text.trim()) {
+        fail("Clipboard is empty.");
+        return;
+      }
+      await inspect({ paste: text });
+    } catch {
+      fail("Paste with Ctrl+V / Cmd+V or open the invitation file.");
+    }
+  }
   return (
     <div className="grid justify-items-center gap-3 rounded-xl border border-dashed border-input bg-muted/30 p-6">
       <Mail className="size-6 text-primary" />
@@ -308,14 +330,19 @@ function InvitationInput({
         type="password"
         autoComplete="off"
         aria-label="Paste invitation"
-        placeholder="Paste your invitation or drop a file here"
+        placeholder={busy ? "Reading invitation…" : "Paste your invitation or drop a file here"}
         className="text-center"
         value=""
         onChange={() => fail("Paste the entire invitation at once or open it as a file.")}
       />
-      <Button onClick={() => void inspect()}>
-        Open invitation…
-      </Button>
+      <div className="flex flex-wrap justify-center gap-2">
+        <Button type="button" onClick={() => void pasteFromClipboard()}>
+          Paste invitation
+        </Button>
+        <Button type="button" variant="outline" onClick={() => void inspect()}>
+          Open invitation…
+        </Button>
+      </div>
     </div>
   );
 }
@@ -341,19 +368,36 @@ export function Finish({
         This computer is set up. {waiting && "OWC will keep looking. You don’t need to join again."}
       </p>
       <BrowserSandboxBanner browser={status.peer?.browser} generation={status.generation} variant="card" />
+      {status.peer?.browser && !status.peer.browser.page && !status.peer.browser.sandboxBlocked && !status.peer.browser.problem && (
+        <p role="status" className="text-xs text-muted-foreground">
+          Getting headless browser ready in the background…
+        </p>
+      )}
       <InviteSomeone />
       <Invitations status={status} newFleet={action === "network" || action === "create"} />
-      <Button
-        className="mt-3 w-full"
-        size="lg"
-        onClick={() => {
-          void navigate({ to: "/network" });
-          done();
-        }}
-      >
-        Open Network
-        <ArrowRight />
-      </Button>
+      <div className="mt-3 flex flex-col gap-2">
+        <Button
+          className="w-full"
+          size="lg"
+          onClick={() => {
+            void navigate({ to: "/browse" });
+            done();
+          }}
+        >
+          Open workspace
+          <ArrowRight />
+        </Button>
+        <Button
+          className="w-full"
+          variant="outline"
+          onClick={() => {
+            void navigate({ to: "/network" });
+            done();
+          }}
+        >
+          Open Network
+        </Button>
+      </div>
       <p className="text-center text-xs text-muted-foreground">
         You can also back up and invite later from My fleet.
       </p>

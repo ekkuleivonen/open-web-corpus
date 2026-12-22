@@ -19,6 +19,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import type { Scope } from "@/lib/control";
+import { copyText } from "@/lib/native";
 import { formatNumber } from "@/lib/text";
 import { documentContentQueryOptions } from "./content-view";
 import { formatHttpStatus, formatSqlCoverage } from "./history";
@@ -150,6 +151,25 @@ function SourceDialog({
   );
 }
 
+function CopyableValue({ value, label }: { value: string; label: string }) {
+  return (
+    <span className="inline-flex min-w-0 items-center gap-1.5">
+      <span className="min-w-0 break-all">{value}</span>
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon-xs"
+        aria-label={`Copy ${label}`}
+        title={`Copy ${label}`}
+        onClick={() => copyText(value)}
+        className="size-5 shrink-0 text-muted-foreground hover:text-foreground"
+      >
+        <Copy className="size-3" />
+      </Button>
+    </span>
+  );
+}
+
 function DetailsDialog({
   open,
   onOpenChange,
@@ -199,16 +219,16 @@ function DetailsDialog({
     ["Media type", capture.mediaType ?? dash],
     ["Response time", capture.responseTime === null ? dash : `${formatNumber(capture.responseTime)} ms`],
     ["Size", capture.byteLength === null ? dash : formatBytes(capture.byteLength)],
-    ["SHA-256", capture.contentSha256 ?? dash],
+    ["SHA-256", capture.contentSha256 ? <CopyableValue value={capture.contentSha256} label="SHA-256" /> : dash],
     ["Redirect", capture.redirectUrl ?? dash],
     ["Flags", capture.flags.length > 0 ? capture.flags.join(", ") : dash],
     ["Parse error", parseError],
   ];
 
   const provenanceRows: [string, ReactNode][] = [
-    ["Capture ID", capture.id],
-    ["Fetcher peer", capture.peer || dash],
-    ["Fetcher fleet", capture.fleetId || dash],
+    ["Capture ID", <CopyableValue value={capture.id} label="Capture ID" />],
+    ["Fetcher peer", capture.peer ? <CopyableValue value={capture.peer} label="Fetcher peer" /> : dash],
+    ["Fetcher fleet", capture.fleetId ? <CopyableValue value={capture.fleetId} label="Fetcher fleet" /> : dash],
   ];
 
   return (
@@ -256,6 +276,10 @@ export function CaptureMenu({ scope, site, url, capture, refreshTick }: CaptureM
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
+          <DropdownMenuItem onSelect={() => copyText(url)}>
+            <Copy />
+            Copy URL
+          </DropdownMenuItem>
           <DropdownMenuItem onSelect={() => setDialog("source")}>
             <Code2 />
             Original source

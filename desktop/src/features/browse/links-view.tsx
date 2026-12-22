@@ -1,9 +1,13 @@
 import { queryOptions, useQuery } from "@tanstack/react-query";
-import { AlertTriangle, ArrowDownLeft, ArrowUpRight, X } from "lucide-react";
+import { AlertTriangle, ArrowDownLeft, ArrowUpRight, Download, SquareTerminal, X } from "lucide-react";
 import { useMemo, useState } from "react";
+import { useOpenQuery } from "@/app/session";
 import { LoadingTiles } from "@/components/loading-progress";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { control, type OmniboxHit, type Scope } from "@/lib/control";
+import { toCsv } from "@/lib/csv";
+import { exportCsv } from "@/lib/native";
 import { count, formatNumber } from "@/lib/text";
 import { formatSqlCoverage } from "./history";
 import { LinksGraph } from "./links-graph";
@@ -90,11 +94,14 @@ function captureStatusBadge(group: SiteLinkGroup, checking: boolean) {
 }
 
 export function LinksView({ scope, hit, capture, onOpenUrl, refreshTick = 0 }: LinksViewProps) {
+  const openQuery = useOpenQuery("/browse", scope);
   const targetKey = `${scope.generation}:${scope.networkId}:${hit.site}:${hit.url}:${capture.id}`;
   const [selection, setSelection] = useState<{ key: string; groupId: string | null }>({
     key: targetKey,
     groupId: null,
   });
+  const [viewMode, setViewMode] = useState<"graph" | "table">("graph");
+  const [tableFilter, setTableFilter] = useState("");
 
   const outgoingQuery = useQuery({
     ...outgoingLinksQueryOptions(scope, hit.site, capture.id, refreshTick),
@@ -173,6 +180,28 @@ export function LinksView({ scope, hit, capture, onOpenUrl, refreshTick = 0 }: L
     overflowNotes.push(`Outgoing links capped at ${formatNumber(LINKS_LIMIT)}`);
   }
 
+  const allTableEntries = useMemo(() => {
+    const combined = [...incoming.groups, ...outgoing.groups].flatMap((group) =>
+      group.links.map((entry) => ({
+        direction: group.direction,
+        site: group.site,
+        captured: group.captured,
+        url: entry.url,
+        anchorText: entry.anchorText ?? "",
+        count: entry.count,
+      })),
+    );
+    const q = tableFilter.trim().toLowerCase();
+    if (!q) return combined;
+    return combined.filter(
+      (item) =>
+        item.site.toLowerCase().includes(q) ||
+        item.url.toLowerCase().includes(q) ||
+        item.anchorText.toLowerCase().includes(q) ||
+        item.direction.includes(q),
+    );
+  }, [incoming.groups, outgoing.groups, tableFilter]);
+
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-1 border-b px-4 py-2 text-xs">
@@ -198,6 +227,60 @@ export function LinksView({ scope, hit, capture, onOpenUrl, refreshTick = 0 }: L
                   ? "Loading outgoing links…"
                   : `${count(outgoing.totalLinks, "outgoing link")} across ${count(outgoing.groups.length, "site")}`}
           </span>
+        </div>
+        <div className="flex shrink-0 items-center gap-2">
+          <div role="group" aria-label="Links view" className="inline-flex rounded-md border bg-accent p-0.5">
+            <Button
+              type="button"
+              size="xs"
+              variant="segment"
+              aria-pressed={viewMode === "graph"}
+              onClick={() => setViewMode("graph")}
+              className="h-5"
+            >
+              Graph
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant="segment"
+              aria-pressed={viewMode === "table"}
+              onClick={() => setViewMode("table")}
+              className="h-5"
+            >
+              Table
+            </Button>
+          </div>
+          {allTableEntries.length > 0 && (
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost"
+              onClick={() =>
+                void exportCsv(
+                  `owc-links-${hit.site}.csv`,
+                  toCsv(
+                    ["direction", "site", "url", "anchor_text", "count"],
+                    allTableEntries.map((item) => [item.direction, item.site, item.url, item.anchorText, item.count]),
+                  ),
+                )
+              }
+            >
+              <Download />
+              Export CSV
+            </Button>
+          )}
+          {capture.hasBody && (
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              onClick={() => openQuery(outgoingLinksSql(hit.site, capture.id))}
+            >
+              <SquareTerminal />
+              Open in SQL
+            </Button>
+          )}
         </div>
       </div>
 
@@ -272,6 +355,54 @@ export function LinksView({ scope, hit, capture, onOpenUrl, refreshTick = 0 }: L
             : incomingQuery.isError || (capture.hasBody && outgoingQuery.isError)
               ? "No links available from the queries that succeeded."
               : "No incoming or outgoing links indexed for this page."}
+        </div>
+      ) : viewMode === "table" ? (
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+          <div className="flex shrink-0 items-center justify-between gap-2 border-b bg-panel px-4 py-1.5">
+            <Input
+              type="search"
+              aria-label="Filter links"
+              placeholder="Filter by site, URL or anchor text…"
+              value={tableFilter}
+              onChange={(event) => setTableFilter(event.target.value)}
+              className="h-7 max-w-sm text-xs"
+            />
+            <span className="text-[11px] text-muted-foreground tabular-nums">
+              {count(allTableEntries.length, "link")}
+            </span>
+          </div>
+          <div className="min-h-0 flex-1 overflow-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="sticky top-0 z-10 border-b bg-panel text-[11px] text-muted-foreground">
+                <tr>
+                  <th className="px-4 py-1.5 font-medium">Direction</th>
+                  <th className="px-3 py-1.5 font-medium">Site</th>
+                  <th className="px-3 py-1.5 font-medium">URL</th>
+                  <th className="px-3 py-1.5 font-medium">Anchor</th>
+                  <th className="px-4 py-1.5 text-right font-medium">Count</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y">
+                {allTableEntries.map((item) => (
+                  <tr key={`${item.direction}\0${item.url}\0${item.anchorText}`} className="hover:bg-accent/50">
+                    <td className="px-4 py-1.5 whitespace-nowrap capitalize text-muted-foreground">{item.direction}</td>
+                    <td className="px-3 py-1.5 whitespace-nowrap font-mono">{item.site}</td>
+                    <td className="px-3 py-1.5">
+                      <button
+                        type="button"
+                        onClick={() => onOpenUrl(item.url)}
+                        className="text-left font-mono text-foreground wrap-anywhere hover:text-primary hover:underline"
+                      >
+                        {item.url}
+                      </button>
+                    </td>
+                    <td className="px-3 py-1.5 text-muted-foreground wrap-anywhere">{item.anchorText || "—"}</td>
+                    <td className="px-4 py-1.5 text-right font-mono tabular-nums">{formatNumber(item.count)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </div>
       ) : (
         <div className="@container flex min-h-0 flex-1 overflow-hidden">

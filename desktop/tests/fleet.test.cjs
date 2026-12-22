@@ -209,18 +209,22 @@ test("the editor can reduce a saved cap above the recommendation and keeps stora
   const html = renderToStaticMarkup(createElement(Editor, {
     name: "Nordic news", recommended, storedBytes: 50 * GiB, limits, save() {}, cancel() {},
   }));
-  for (const [name, max] of [["cpu_millicores", 2000], ["memory_bytes", 3072], ["disk_bytes", 45 * GiB]]) {
+  for (const [name, min, max] of [
+    ["cpu_millicores", "0.25", 2],
+    ["memory_bytes", "0.5", 3],
+    ["disk_bytes", "1", 45 * GiB],
+  ]) {
     const field = html.match(new RegExp(`<input[^>]*id="${name}"[^>]*>`))[0];
-    assert.match(field, /min="1"/);
+    assert.match(field, new RegExp(`min="${min}"`));
     assert.match(field, new RegExp(`max="${max}"`));
   }
   const draft = new FormData();
-  draft.set("memory_bytes", "2048");
+  draft.set("memory_bytes", "2");
   draft.set("disk_bytes", "17");
   assert.deepEqual(editedLimits(draft, recommended, limits), { memory_bytes: 2 * GiB, disk_bytes: 17 });
   const restored = new FormData();
-  restored.set("cpu_millicores", "2000");
-  restored.set("memory_bytes", "2048");
+  restored.set("cpu_millicores", "2");
+  restored.set("memory_bytes", "2");
   restored.set("disk_bytes", "45");
   assert.deepEqual(editedLimits(restored, recommended, {}), { disk_bytes: 45 * GiB });
   assert.deepEqual(changes(limits, editedLimits(restored, recommended, {})), {

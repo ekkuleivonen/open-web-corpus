@@ -109,10 +109,35 @@ const FLAG_LABELS: readonly [string, string][] = [
   ["challenge", "Challenge"],
   ["rate_limited", "Rate limited"],
   ["login_wall", "Sign-in wall"],
+  ["paywall", "Paywall"],
+  ["empty_shell", "Empty shell"],
   ["refused", "Refused"],
   ["timeout", "Timed out"],
   ["truncated", "Truncated"],
+  ["document_too_large", "Too large"],
+  ["not_text", "Non-text"],
+  ["network_error", "Network error"],
+  ["http_error", "HTTP error"],
 ];
+
+function resolveTimelineChanges(captures: TimelineCapture[]): TimelineCapture[] {
+  let previousValidHash: string | null = null;
+  const resolved = captures.slice();
+  for (let i = resolved.length - 1; i >= 0; i -= 1) {
+    const capture = resolved[i];
+    if (capture.change === "flagged") continue;
+    if (previousValidHash !== null && capture.change === "first") {
+      resolved[i] = {
+        ...capture,
+        change: capture.contentSha256 === previousValidHash ? "same" : "changed",
+      };
+    }
+    if (capture.contentSha256 !== null) {
+      previousValidHash = capture.contentSha256;
+    }
+  }
+  return resolved;
+}
 
 function humanFlagReason(capture: TimelineCapture): string | null {
   for (const [flag, label] of FLAG_LABELS) {
@@ -204,7 +229,7 @@ export function useTimeline(scope: Scope, site: string, url: string, refreshTick
     ? currentRows.slice(0, TIMELINE_PAGE_SIZE).map(parseTimelineCapture)
     : [];
   const hasMore = query.isSuccess && currentRows.length > TIMELINE_PAGE_SIZE;
-  const captures = [...previousCaptures, ...currentCaptures];
+  const captures = resolveTimelineChanges([...previousCaptures, ...currentCaptures]);
   const coverageSummary = formatSqlCoverage([
     ...previousPages.map((page) => ({ coverage: page.coverage, indexingUncertain: page.indexingUncertain })),
     query.isSuccess ? query.data : undefined,
