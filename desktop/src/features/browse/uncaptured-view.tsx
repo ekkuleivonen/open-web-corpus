@@ -9,13 +9,24 @@ export type UncapturedViewProps = {
   url: string;
   reply: OmniboxReply | null;
   networkDetail: string | null;
+  fetchRequested?: boolean;
+  onFetch?: () => void;
   onRefresh: () => void;
 };
 
-export function UncapturedView({ scope, url, reply, networkDetail, onRefresh }: UncapturedViewProps) {
+export function UncapturedView({
+  scope,
+  url,
+  reply,
+  networkDetail,
+  fetchRequested = false,
+  onFetch,
+  onRefresh,
+}: UncapturedViewProps) {
   const fetchState = useFetchNow(scope, url);
   const coverage = reply ? formatCoverage(reply) : null;
   const holderError = Boolean(networkDetail);
+  const requested = fetchRequested || fetchState.requested;
 
   return (
     <section className="flex min-h-0 flex-1 flex-col items-center justify-center overflow-auto p-6">
@@ -24,7 +35,9 @@ export function UncapturedView({ scope, url, reply, networkDetail, onRefresh }: 
           <h1 className="text-sm font-semibold text-foreground">
             {holderError
               ? "Could not check whether this URL is captured"
-              : "No captures found for this URL"}
+              : fetchRequested
+                ? "Still waiting for a capture"
+                : "No captures found for this URL"}
           </h1>
           <p className="font-mono text-xs text-muted-foreground wrap-anywhere select-text">{url}</p>
         </div>
@@ -51,7 +64,7 @@ export function UncapturedView({ scope, url, reply, networkDetail, onRefresh }: 
           </p>
         )}
 
-        {fetchState.requested && (
+        {requested && (
           <p role="status" className="text-xs text-success-foreground">
             Fetch requested for this page. Refresh to check for the new capture.
           </p>
@@ -67,11 +80,17 @@ export function UncapturedView({ scope, url, reply, networkDetail, onRefresh }: 
             type="button"
             size="sm"
             disabled={fetchState.isPending}
-            onClick={() => void fetchState.fetchNow()}
+            onClick={() => {
+              if (onFetch) {
+                onFetch();
+              } else {
+                void fetchState.fetchNow();
+              }
+            }}
           >
-            {fetchState.isPending ? "Requesting fetch…" : "Fetch this page"}
+            {fetchState.isPending ? "Requesting fetch…" : fetchRequested ? "Fetch again" : "Fetch this page"}
           </Button>
-          {fetchState.requested && !holderError && (
+          {requested && !holderError && (
             <Button type="button" size="sm" variant="outline" onClick={onRefresh}>
               <RefreshCw />
               Refresh

@@ -16,6 +16,10 @@ import {
   formatPromptWithContexts,
 } from "@/features/agent/state";
 import {
+  type BrowseFetchOptions,
+  fetchAndAwaitCapture,
+} from "@/features/browse/fetch-now";
+import {
   type PageTab,
   currentEntry,
   detectUrlCandidate,
@@ -45,7 +49,7 @@ export type TabsContextValue = {
   setQuickDraft: (value: string) => void;
   selectTab: (id: string) => void;
   closeTab: (id: string) => void;
-  openBrowseTab: (initialInput?: string) => string;
+  openBrowseTab: (initialInput?: string, options?: { autoFetch?: boolean }) => string;
   openSqlTab: (initialSql?: string) => string;
   openAgentTab: (options?: {
     contexts?: AgentContextChip[];
@@ -65,6 +69,7 @@ export type TabsContextValue = {
   setBrowseDraft: (tabId: string, draft: string) => void;
   submitBrowse: (tabId: string, input: string) => void;
   openBrowseUrl: (tabId: string, url: string) => void;
+  fetchBrowseUrl: (tabId: string, url: string) => void;
   selectBrowsePageTab: (tabId: string, tab: PageTab) => void;
   goBrowseBack: (tabId?: string) => void;
   goBrowseForward: (tabId?: string) => void;
@@ -103,7 +108,15 @@ function isEditableTarget(target: EventTarget | null): boolean {
   return tag === "INPUT" || tag === "TEXTAREA" || Boolean(element.isContentEditable);
 }
 
-export function TabsProvider({ scope, children }: { scope: Scope; children: ReactNode }) {
+export function TabsProvider({
+  scope,
+  browseFetchOptions,
+  children,
+}: {
+  scope: Scope;
+  browseFetchOptions?: BrowseFetchOptions;
+  children: ReactNode;
+}) {
   const [state, dispatch] = useReducer(tabsReducer, "tab-1", createInitialTabsState);
   const [quickDraft, setQuickDraft] = useState("");
   const stateRef = useRef(state);
@@ -201,8 +214,71 @@ export function TabsProvider({ scope, children }: { scope: Scope; children: Reac
     [],
   );
 
-  function runBrowseLookup(tabId: string, input: string) {
+  async function runBrowseFetch(
+    tabId: string,
+    input: string,
+    targetUrl: string,
+    controller: AbortController,
+    reqId: number,
+  ) {
+    const startedAt = Date.now();
+    const outcome = await fetchAndAwaitCapture(
+      scope,
+      input,
+      targetUrl,
+      controller.signal,
+      (phase) => {
+        if (controller.signal.aborted || browseRequestIdsRef.current.get(tabId) !== reqId) return;
+        dispatch({ type: "browse-start-fetch", id: tabId, input, url: targetUrl, phase, startedAt });
+      },
+      browseFetchOptions,
+    );
+    if (controller.signal.aborted || browseRequestIdsRef.current.get(tabId) !== reqId) return;
+    browseControllersRef.current.delete(tabId);
+    if (outcome.kind === "aborted") return;
+    if (outcome.kind === "found") {
+      dispatch({
+        type: "browse-resolve",
+        id: tabId,
+        view: { kind: "page", input, reply: outcome.reply, hit: outcome.hit },
+        draft: outcome.hit.url,
+      });
+      return;
+    }
+    if (outcome.kind === "timeout") {
+      dispatch({
+        type: "browse-resolve",
+        id: tabId,
+        view: {
+          kind: "uncaptured",
+          input,
+          url: targetUrl,
+          reply: outcome.reply,
+          networkDetail: outcome.networkDetail,
+          fetchRequested: true,
+        },
+        draft: targetUrl,
+      });
+      return;
+    }
+    dispatch({
+      type: "browse-resolve",
+      id: tabId,
+      view: {
+        kind: "error",
+        input,
+        message: outcome.message,
+        title: outcome.kind === "fetch-error" ? "Could not fetch page" : undefined,
+        url: targetUrl,
+        autoFetch: true,
+      },
+      draft: targetUrl,
+    });
+  }
+
+  function runBrowseLookup(tabId: string, input: string, options?: { autoFetch?: boolean }) {
     const trimmed = input.trim();
+    const autoFetch = options?.autoFetch ?? false;
     abortBrowse(tabId);
     const reqId = browseRequestIdsRef.current.get(tabId) ?? 1;
     if (!trimmed) {
@@ -216,9 +292,9 @@ export function TabsProvider({ scope, children }: { scope: Scope; children: Reac
     control.query(trimmed, controller.signal, scope).then(
       (reply) => {
         if (controller.signal.aborted || browseRequestIdsRef.current.get(tabId) !== reqId) return;
-        browseControllersRef.current.delete(tabId);
         if (reply.mode === "navigation") {
           if (reply.results.length > 0) {
+            browseControllersRef.current.delete(tabId);
             const hit = reply.results[0];
             dispatch({
               type: "browse-resolve",
@@ -228,14 +304,20 @@ export function TabsProvider({ scope, children }: { scope: Scope; children: Reac
             });
           } else {
             const targetUrl = reply.targetUrl ?? detectUrlCandidate(trimmed) ?? trimmed;
-            dispatch({
-              type: "browse-resolve",
-              id: tabId,
-              view: { kind: "uncaptured", input: trimmed, url: targetUrl, reply, networkDetail: null },
-              draft: targetUrl,
-            });
+            if (autoFetch) {
+              void runBrowseFetch(tabId, trimmed, targetUrl, controller, reqId);
+            } else {
+              browseControllersRef.current.delete(tabId);
+              dispatch({
+                type: "browse-resolve",
+                id: tabId,
+                view: { kind: "uncaptured", input: trimmed, url: targetUrl, reply, networkDetail: null },
+                draft: targetUrl,
+              });
+            }
           }
         } else {
+          browseControllersRef.current.delete(tabId);
           dispatch({
             type: "browse-resolve",
             id: tabId,
@@ -245,22 +327,27 @@ export function TabsProvider({ scope, children }: { scope: Scope; children: Reac
       },
       (error: unknown) => {
         if (controller.signal.aborted || browseRequestIdsRef.current.get(tabId) !== reqId) return;
-        browseControllersRef.current.delete(tabId);
         const message = error instanceof Error ? error.message : String(error);
         const candidateUrl = isMissingHolderError(message) ? detectUrlCandidate(trimmed) : null;
         if (candidateUrl) {
-          dispatch({
-            type: "browse-resolve",
-            id: tabId,
-            view: {
-              kind: "uncaptured",
-              input: trimmed,
-              url: candidateUrl,
-              reply: null,
-              networkDetail: message,
-            },
-          });
+          if (autoFetch) {
+            void runBrowseFetch(tabId, trimmed, candidateUrl, controller, reqId);
+          } else {
+            browseControllersRef.current.delete(tabId);
+            dispatch({
+              type: "browse-resolve",
+              id: tabId,
+              view: {
+                kind: "uncaptured",
+                input: trimmed,
+                url: candidateUrl,
+                reply: null,
+                networkDetail: message,
+              },
+            });
+          }
         } else {
+          browseControllersRef.current.delete(tabId);
           dispatch({
             type: "browse-resolve",
             id: tabId,
@@ -285,12 +372,12 @@ export function TabsProvider({ scope, children }: { scope: Scope; children: Reac
     dispatch({ type: "close", id, replacementId: nextId() });
   }
 
-  function openBrowseTab(initialInput?: string): string {
+  function openBrowseTab(initialInput?: string, options?: { autoFetch?: boolean }): string {
     const id = nextId();
     const trimmed = initialInput?.trim() ?? "";
     dispatch({ type: "open-browse", id, initialInput: trimmed || undefined });
     if (trimmed) {
-      runBrowseLookup(id, trimmed);
+      runBrowseLookup(id, trimmed, { autoFetch: options?.autoFetch ?? false });
     }
     return id;
   }
@@ -371,11 +458,26 @@ export function TabsProvider({ scope, children }: { scope: Scope; children: Reac
     const trimmed = raw.trim();
     if (!trimmed) return;
     dispatch({ type: "browse-start-submit", id: tabId, input: trimmed });
-    runBrowseLookup(tabId, trimmed);
+    runBrowseLookup(tabId, trimmed, { autoFetch: true });
   }
 
   function openBrowseUrl(tabId: string, url: string) {
-    submitBrowse(tabId, url);
+    const trimmed = url.trim();
+    if (!trimmed) return;
+    dispatch({ type: "browse-start-submit", id: tabId, input: trimmed });
+    runBrowseLookup(tabId, trimmed, { autoFetch: false });
+  }
+
+  function fetchBrowseUrl(tabId: string, url: string) {
+    const trimmed = url.trim();
+    if (!trimmed) return;
+    abortBrowse(tabId);
+    const reqId = browseRequestIdsRef.current.get(tabId) ?? 1;
+    const controller = new AbortController();
+    browseControllersRef.current.set(tabId, controller);
+    const found = stateRef.current.tabs.find((tab) => tab.id === tabId);
+    const input = (found?.kind === "browse" ? currentEntry(found.history)?.input : null) ?? trimmed;
+    void runBrowseFetch(tabId, input, trimmed, controller, reqId);
   }
 
   function selectBrowsePageTab(tabId: string, tab: PageTab) {
@@ -421,8 +523,9 @@ export function TabsProvider({ scope, children }: { scope: Scope; children: Reac
     if (!found || found.kind !== "browse" || !canBrowseReload(found)) return;
     const entry = currentEntry(found.history);
     if (!entry) return;
+    const autoFetch = found.view.kind === "error" && Boolean(found.view.autoFetch);
     dispatch({ type: "browse-start-loading", id });
-    runBrowseLookup(id, entry.input);
+    runBrowseLookup(id, entry.input, { autoFetch });
   }
 
   function cancelBrowse(tabId?: string) {
@@ -807,6 +910,7 @@ export function TabsProvider({ scope, children }: { scope: Scope; children: Reac
     setBrowseDraft,
     submitBrowse,
     openBrowseUrl,
+    fetchBrowseUrl,
     selectBrowsePageTab,
     goBrowseBack,
     goBrowseForward,

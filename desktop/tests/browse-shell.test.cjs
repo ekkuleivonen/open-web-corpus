@@ -114,7 +114,7 @@ function loadBrowseModules(imports = {}) {
   return map;
 }
 
-async function mountBrowse(t, control) {
+async function mountBrowse(t, control, { browseFetchOptions } = {}) {
   const { window } = new JSDOM("<main></main>");
   global.window = window;
   global.document = window.document;
@@ -187,8 +187,11 @@ async function mountBrowse(t, control) {
   const { MenuCommands } = modules["@/app/menu-commands"];
   const { StatusBar } = modules["@/app/status-bar"];
 
+  let tabsApi = null;
   function WorkspaceView() {
-    const { tabs, activeId } = useTabs();
+    const api = useTabs();
+    tabsApi = api;
+    const { tabs, activeId } = api;
     return createElement(
       "div",
       null,
@@ -212,7 +215,7 @@ async function mountBrowse(t, control) {
       createElement(
         QueryClientProvider,
         { client },
-        createElement(TabsProvider, { scope }, createElement(WorkspaceView)),
+        createElement(TabsProvider, { scope, browseFetchOptions }, createElement(WorkspaceView)),
       ),
     );
   });
@@ -256,6 +259,7 @@ async function mountBrowse(t, control) {
     submit,
     click,
     text,
+    tabs: () => tabsApi,
     menu: (id) => act(async () => menuListener(id)),
   };
 }
@@ -525,10 +529,93 @@ test("omnibox search renders SERP coverage, opens Page View, switches tabs and n
   );
 });
 
-test("uncaptured URL view triggers 1-page ranked crawl on Fetch this page", async (t) => {
+test("omnibar URL not in network triggers 1-page crawl and shows loading state until captured", async (t) => {
   const crawls = [];
+  let resolveCrawl = null;
+  let resolvePoll = null;
+  let queryCalls = 0;
+  const hit = {
+    url: "https://acme.example/terms",
+    site: "acme.example",
+    title: "Acme Terms",
+    format: "html",
+    observedAt: "2026-12-20T10:00:00Z",
+    captures: 1,
+    snippet: null,
+  };
   const control = {
-    query: async () => ({
+    query: async () => {
+      queryCalls += 1;
+      if (queryCalls === 1) {
+        return {
+          mode: "navigation",
+          targetUrl: "https://acme.example/terms",
+          results: [],
+          coverage: "1/1 indexers answered",
+          indexingUncertain: false,
+          answered: 1,
+          expected: 1,
+          missing: [],
+          capturesReady: 0,
+          capturesArchived: 0,
+          elapsedMs: 5,
+        };
+      }
+      if (queryCalls === 2) {
+        return new Promise((resolve) => {
+          resolvePoll = resolve;
+        });
+      }
+      return {
+        mode: "navigation",
+        targetUrl: "https://acme.example/terms",
+        results: [hit],
+        coverage: "1/1 indexers answered",
+        indexingUncertain: false,
+        answered: 1,
+        expected: 1,
+        missing: [],
+        capturesReady: 1,
+        capturesArchived: 1,
+        elapsedMs: 5,
+      };
+    },
+    requestCrawl: async (scope, request) => {
+      crawls.push({ scope, request });
+      return new Promise((resolve) => {
+        resolveCrawl = resolve;
+      });
+    },
+  };
+
+  const ui = await mountBrowse(t, control, {
+    browseFetchOptions: { pollDelaysMs: [1], timeoutMs: 5000 },
+  });
+  await ui.submit("acme.example/terms");
+  assert.deepEqual(crawls, [
+    {
+      scope: ui.scope,
+      request: {
+        pattern: "https://acme.example/terms",
+        from: "https://acme.example/terms",
+        limit: 1,
+      },
+    },
+  ]);
+  assert.doesNotMatch(ui.text(), /No captures found for this URL/);
+  assert.match(ui.text(), /Requesting fetch…/);
+  assert.match(ui.text(), /https:\/\/acme\.example\/terms/);
+
+  await act(async () => {
+    resolveCrawl();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  });
+  assert.match(ui.text(), /Fetching page…/);
+  assert.doesNotMatch(ui.text(), /No captures found for this URL/);
+  assert.ok(resolvePoll);
+
+  await act(async () => {
+    resolvePoll({
       mode: "navigation",
       targetUrl: "https://acme.example/terms",
       results: [],
@@ -540,36 +627,28 @@ test("uncaptured URL view triggers 1-page ranked crawl on Fetch this page", asyn
       capturesReady: 0,
       capturesArchived: 0,
       elapsedMs: 5,
-    }),
-    requestCrawl: async (scope, request) => {
-      crawls.push({ scope, request });
-    },
-  };
+    });
+    await new Promise((resolve) => setTimeout(resolve, 15));
+  });
 
-  const ui = await mountBrowse(t, control);
-  await ui.submit("acme.example/terms");
-  assert.match(ui.text(), /https:\/\/acme\.example\/terms/);
-  assert.match(ui.text(), /No captures found for this URL/);
-  assert.match(ui.text(), /Index coverage: 1\/1 indexers answered/);
-  assert.equal(document.querySelector('aside[aria-label="Capture timeline"]'), null);
-
-  await ui.click("Fetch this page");
-  assert.deepEqual(crawls, [
-    {
-      scope: ui.scope,
-      request: {
-        pattern: "https://acme.example/terms",
-        from: "https://acme.example/terms",
-        limit: 1,
-      },
-    },
-  ]);
-  assert.match(ui.text(), /Fetch requested for this page/);
+  assert.match(ui.text(), /Acme Terms/);
+  assert.equal(ui.input().value, "https://acme.example/terms");
+  assert.ok(document.querySelector('aside[aria-label="Capture timeline"]'));
 });
 
-test("failed query discards prior results and missing holder on URL offers Fetch now honestly while text query shows error", async (t) => {
+test("failed query discards prior results and missing holder on omnibar URL auto-fetches while text query shows error", async (t) => {
   const crawls = [];
   let mode = "serp";
+  let missingPolls = 0;
+  const hit = {
+    url: "https://acme.example/terms",
+    site: "acme.example",
+    title: "Acme Terms",
+    format: "html",
+    observedAt: "2026-12-20T10:00:00Z",
+    captures: 1,
+    snippet: null,
+  };
   const control = {
     query: async (input) => {
       if (mode === "serp") {
@@ -598,6 +677,24 @@ test("failed query discards prior results and missing holder on URL offers Fetch
         };
       }
       if (mode === "missing-holder") {
+        if (input === "acme.example/terms" && missingPolls >= 2) {
+          return {
+            mode: "navigation",
+            targetUrl: hit.url,
+            results: [hit],
+            coverage: "1/1 indexers answered",
+            indexingUncertain: false,
+            answered: 1,
+            expected: 1,
+            missing: [],
+            capturesReady: 1,
+            capturesArchived: 1,
+            elapsedMs: 4,
+          };
+        }
+        if (input === "acme.example/terms") {
+          missingPolls += 1;
+        }
         throw new Error(`0 of 1 peers answered; no holder could be read for ${input}`);
       }
       throw new Error("peer connection lost");
@@ -607,7 +704,9 @@ test("failed query discards prior results and missing holder on URL offers Fetch
     },
   };
 
-  const ui = await mountBrowse(t, control);
+  const ui = await mountBrowse(t, control, {
+    browseFetchOptions: { pollDelaysMs: [1], timeoutMs: 5000 },
+  });
   await ui.submit("old query");
   assert.match(ui.text(), /Old Result/);
 
@@ -620,16 +719,12 @@ test("failed query discards prior results and missing holder on URL offers Fetch
   mode = "missing-holder";
   await ui.submit("text search");
   assert.match(ui.text(), /Could not complete lookup.*no holder could be read/);
-  assert.equal([...document.querySelectorAll("button")].some((b) => b.textContent.includes("Fetch")), false);
+  assert.equal(crawls.length, 0);
 
   await ui.submit("acme.example/terms");
-  assert.match(ui.text(), /https:\/\/acme\.example\/terms/);
-  assert.match(ui.text(), /Could not check whether this URL is captured/);
-  assert.doesNotMatch(ui.text(), /No captures found for this URL/);
-  assert.match(ui.text(), /no holder could be read for acme\.example\/terms/);
-  assert.ok(ui.button("Try again"));
-
-  await ui.click("Fetch this page");
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  });
   assert.deepEqual(crawls, [
     {
       scope: ui.scope,
@@ -640,6 +735,207 @@ test("failed query discards prior results and missing holder on URL offers Fetch
       },
     },
   ]);
+  assert.match(ui.text(), /Acme Terms/);
+  assert.equal(ui.input().value, "https://acme.example/terms");
+});
+
+test("auto-fetch handles requestCrawl failure with retry, timeout fallback, cancellation rollback, and non-omnibar link clicks stay offline", async (t) => {
+  const crawls = [];
+  let failCrawl = true;
+  let queryBehavior = "empty";
+  let crawlDeferred = null;
+  const pageA = {
+    url: "https://alpha.example/",
+    site: "alpha.example",
+    title: "Alpha Home",
+    format: "html",
+    observedAt: "2026-12-20T10:00:00Z",
+    captures: 1,
+    snippet: null,
+  };
+  const pageB = {
+    url: "https://beta.example/doc",
+    site: "beta.example",
+    title: "Beta Doc",
+    format: "html",
+    observedAt: "2026-12-20T10:00:00Z",
+    captures: 1,
+    snippet: null,
+  };
+
+  const control = {
+    query: async (input) => {
+      if (input === pageA.url) {
+        return {
+          mode: "navigation",
+          targetUrl: pageA.url,
+          results: [pageA],
+          coverage: "1/1 indexers answered",
+          indexingUncertain: false,
+          answered: 1,
+          expected: 1,
+          missing: [],
+          capturesReady: 1,
+          capturesArchived: 1,
+          elapsedMs: 4,
+        };
+      }
+      if (queryBehavior === "found") {
+        return {
+          mode: "navigation",
+          targetUrl: pageB.url,
+          results: [pageB],
+          coverage: "1/1 indexers answered",
+          indexingUncertain: false,
+          answered: 1,
+          expected: 1,
+          missing: [],
+          capturesReady: 1,
+          capturesArchived: 1,
+          elapsedMs: 4,
+        };
+      }
+      return {
+        mode: "navigation",
+        targetUrl: pageB.url,
+        results: [],
+        coverage: "1/1 indexers answered",
+        indexingUncertain: false,
+        answered: 1,
+        expected: 1,
+        missing: [],
+        capturesReady: 0,
+        capturesArchived: 0,
+        elapsedMs: 4,
+      };
+    },
+    requestCrawl: async (scope, request) => {
+      crawls.push({ scope, request });
+      if (failCrawl) {
+        throw new Error("no dispatcher available");
+      }
+      if (crawlDeferred) {
+        return new Promise((resolve) => {
+          crawlDeferred = resolve;
+        });
+      }
+    },
+  };
+
+  const ui = await mountBrowse(t, control, {
+    browseFetchOptions: { pollDelaysMs: [1], timeoutMs: 20 },
+  });
+
+  await ui.submit(pageB.url);
+  assert.match(ui.text(), /Could not fetch page/);
+  assert.match(ui.text(), /no dispatcher available/);
+  assert.equal(crawls.length, 1);
+
+  failCrawl = false;
+  queryBehavior = "found";
+  await ui.click("Try again");
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  });
+  assert.match(ui.text(), /Beta Doc/);
+
+  await ui.submit(pageA.url);
+  assert.match(ui.text(), /Alpha Home/);
+
+  queryBehavior = "empty";
+  crawlDeferred = true;
+  await ui.submit(pageB.url);
+  assert.match(ui.text(), /Requesting fetch…/);
+  await ui.click("Cancel");
+  assert.match(ui.text(), /Alpha Home/);
+  assert.equal(ui.input().value, pageA.url);
+
+  crawlDeferred = null;
+  await ui.submit(pageB.url);
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 40));
+  });
+  assert.match(ui.text(), /Still waiting for a capture/);
+  assert.match(ui.text(), /Fetch requested for this page/);
+  assert.ok(ui.button("Refresh"));
+  assert.ok(ui.button("Fetch again"));
+
+  const crawlsBeforeLink = crawls.length;
+  await act(async () => {
+    ui.tabs().openBrowseUrl(ui.tabs().activeId, pageB.url);
+  });
+  assert.equal(crawls.length, crawlsBeforeLink);
+  assert.match(ui.text(), /No captures found for this URL/);
+
+  queryBehavior = "found";
+  await ui.click("Fetch this page");
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  });
+  assert.equal(crawls.length, crawlsBeforeLink + 1);
+  assert.match(ui.text(), /Beta Doc/);
+});
+
+test("submitting uncaptured URL from omnibox on SQL tab opens new Browse tab and auto-fetches", async (t) => {
+  const crawls = [];
+  let queryCalls = 0;
+  const hit = {
+    url: "https://fresh.example/news",
+    site: "fresh.example",
+    title: "Fresh News",
+    format: "html",
+    observedAt: "2026-12-20T10:00:00Z",
+    captures: 1,
+    snippet: null,
+  };
+  const control = {
+    query: async () => {
+      queryCalls += 1;
+      if (queryCalls === 1) {
+        return {
+          mode: "navigation",
+          targetUrl: hit.url,
+          results: [],
+          coverage: "1/1 indexers answered",
+          indexingUncertain: false,
+          answered: 1,
+          expected: 1,
+          missing: [],
+          capturesReady: 0,
+          capturesArchived: 0,
+          elapsedMs: 4,
+        };
+      }
+      return {
+        mode: "navigation",
+        targetUrl: hit.url,
+        results: [hit],
+        coverage: "1/1 indexers answered",
+        indexingUncertain: false,
+        answered: 1,
+        expected: 1,
+        missing: [],
+        capturesReady: 1,
+        capturesArchived: 1,
+        elapsedMs: 4,
+      };
+    },
+    requestCrawl: async (scope, request) => {
+      crawls.push({ scope, request });
+    },
+  };
+
+  const ui = await mountBrowse(t, control, {
+    browseFetchOptions: { pollDelaysMs: [1], timeoutMs: 5000 },
+  });
+  await ui.menu("go-sql");
+  await ui.submit("fresh.example/news");
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  });
+  assert.equal(crawls.length, 1);
+  assert.equal(crawls[0].request.from, hit.url);
+  assert.match(ui.text(), /Fresh News/);
 });
 
 test("navigation order, shortcuts, default redirect and native Go menu match Browse-first layout", () => {
