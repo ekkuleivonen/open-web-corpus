@@ -928,7 +928,7 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
           </div>
 
           <div className="relative shrink-0 border-t bg-background px-4 py-3">
-            {(offscreenApprovalId !== null || timelineFollow.showJumpToLatest) && (
+            {!mentionMatch && (offscreenApprovalId !== null || timelineFollow.showJumpToLatest) && (
               <div className="pointer-events-none absolute -top-11 right-0 left-0 z-20 flex justify-center gap-2 px-4">
                 {offscreenApprovalId !== null && (
                   <button
