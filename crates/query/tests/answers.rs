@@ -612,8 +612,7 @@ async fn browser_captures_expose_method_and_browser_and_keep_rendered_utf8_text(
         .unwrap();
 
     store.finish_index(&segment).unwrap();
-    let program = parse_program::parse_program(ParseLimits::default());
-    build_missing_rows(dir.path(), &program, &AtomicBool::new(false)).unwrap();
+    build_missing_rows(dir.path(), &AtomicBool::new(false)).unwrap();
 
     let (_, rows) = whole(
         dir.path(),

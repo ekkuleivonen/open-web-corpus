@@ -13,7 +13,6 @@ use owc::daemon::{DaemonOptions, serve_with_options};
 use owc::network::{Network, Protection};
 use owc_control::{Client, CrawlArgs, Value};
 use owc_fetcher::{AddressCheck, Fetcher, Limits, Pace, SystemLookup};
-use owc_parse::{ParseLimits, ParseProgram};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::{Mutex, oneshot};
@@ -101,10 +100,6 @@ impl LocalServer {
     }
 }
 
-fn parse_program() -> ParseProgram {
-    ParseProgram::new(env!("CARGO_BIN_EXE_owc"), ParseLimits::default())
-}
-
 fn fast_fetcher() -> Fetcher<SystemLookup, AllowLoopback> {
     Fetcher::with(
         SystemLookup,
@@ -161,15 +156,9 @@ impl RunningPeer {
         let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
         let data = dir.path().to_path_buf();
         let task = tokio::spawn(async move {
-            serve_with_options(
-                data,
-                fast_fetcher(),
-                parse_program(),
-                checked_options(),
-                async {
-                    let _ = shutdown_rx.await;
-                },
-            )
+            serve_with_options(data, fast_fetcher(), checked_options(), async {
+                let _ = shutdown_rx.await;
+            })
             .await
         });
         wait::peer_answers(dir.path(), &task).await;
