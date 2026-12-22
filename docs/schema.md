@@ -316,3 +316,19 @@ One row per record in a CSV or TSV response. No header row is assumed, no types 
 | `row_index` | integer | Its place in the file, counted from zero |
 | `cells` | array of text | The record's cells |
 | `raw` | text | The record as written, without its line ending |
+
+## Fleet views
+
+Your fleet can save named, documented plain SQL [views](glossary.md) under the `views` schema, such as `views.product_prices`. A view stores no rows of its own: it expands on the asking peer and runs live over the corpus tables using the same site narrowing, coverage counts and query limits as running the SQL inline.
+
+```sql
+SELECT site, count(*)
+FROM views.product_prices
+WHERE site = 'example.com'
+GROUP BY site;
+```
+
+- **Discovery:** Saved views appear in `SHOW TABLES`, `DESCRIBE views.<name>`, `information_schema.views`, `owc://schema` (including their Markdown description, inferred column types and per-column short descriptions, not their raw SQL), the desktop SQL sidebar and the desktop **Views** tab.
+- **Read-only SQL:** `owc sql` and DataFusion remain strictly read-only (`CREATE VIEW` and `DROP VIEW` are rejected). Create, update or delete views with `owc view`, the desktop **Views** tab, or the approval-gated `save_view` and `delete_view` MCP tools.
+- **Validation and dependencies:** View names match `[a-z][a-z0-9_]{0,63}`, output column names must be unique, and per-column descriptions must refer to output columns of the view. A view may reference another fleet view up to 16 levels deep, and cycles are rejected on save. Editing a view validates its dependents so a breaking column change is rejected. Deleting a view follows SQL `RESTRICT` by default—failing with the names of any dependent views—unless `cascade` is requested.
+- **Private fleet sync and limits:** Definitions sync privately across peers in your fleet (up to 256 active and deleted entries, 512 KiB total, resolved deterministically by update time and author peer ID with tombstones). Other fleets cannot list or sync your views; when you query a view across another fleet’s indexers, private `views.*` names are stripped so remote holders see only the expanded base-table operations. If concurrent offline edits leave a dependent view broken, it is flagged in the view list and errors cleanly when queried without affecting corpus tables or healthy views.

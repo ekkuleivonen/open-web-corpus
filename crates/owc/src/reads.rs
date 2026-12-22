@@ -14,7 +14,7 @@ use owc::network::Membership;
 use owc_control::reports::{NetworkView, PeerReport};
 use owc_control::{
     BrowserCheck, CrawlState, CrawlStatus, QueryMode, QueryReply, QueryStatus, RecentLogs,
-    StatusInfo,
+    StatusInfo, ViewInfo,
 };
 use serde_json::{Map, Value, json};
 
@@ -882,6 +882,183 @@ fn crawl_summary(status: Option<&CrawlStatus>) -> String {
     }
 }
 
+fn sanitise_terminal(text: &str, preserve_newlines: bool) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    chars.next();
+                    for next in chars.by_ref() {
+                        if ('@'..='~').contains(&next) {
+                            break;
+                        }
+                    }
+                }
+                Some(']') => {
+                    chars.next();
+                    while let Some(next) = chars.next() {
+                        if next == '\x07' {
+                            break;
+                        }
+                        if next == '\x1b' && chars.peek() == Some(&'\\') {
+                            chars.next();
+                            break;
+                        }
+                    }
+                }
+                Some(_) => {
+                    chars.next();
+                }
+                None => {}
+            }
+            continue;
+        }
+        if ch == '\n' {
+            if preserve_newlines {
+                out.push('\n');
+            } else {
+                out.push(' ');
+            }
+        } else if ch == '\t' {
+            out.push(' ');
+        } else if !ch.is_control() {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+pub fn views_list(views: &[ViewInfo], json_output: bool, theme: &Theme) -> String {
+    if json_output {
+        return json!(views).to_string();
+    }
+    if views.is_empty() {
+        return "No fleet views saved yet.".to_owned();
+    }
+    let now = now_secs();
+    let mut table = Table::new();
+    table
+        .load_style(presets::NOTHING)
+        .set_content_arrangement(ContentArrangement::Disabled);
+    table.set_header(["View", "Columns", "Summary", "Updated"]);
+    for view in views {
+        let name = format!("views.{}", sanitise_terminal(&view.name, false));
+        let columns = if view.error.is_some() && view.columns.is_empty() {
+            "—".to_owned()
+        } else {
+            view.columns.len().to_string()
+        };
+        let summary = if let Some(error) = view.error.as_deref() {
+            let line = sanitise_terminal(error.lines().next().unwrap_or(error), false);
+            format!("broken: {}", line.trim())
+        } else {
+            let first = view
+                .description
+                .lines()
+                .map(|line| sanitise_terminal(line, false))
+                .map(|line| line.trim().to_owned())
+                .find(|line| !line.is_empty());
+            first.unwrap_or_else(|| "—".to_owned())
+        };
+        let updated = if view.updated_at == 0 {
+            "—".to_owned()
+        } else {
+            format_relative_age(view.updated_at / 1000, now)
+        };
+        table.add_row([name, columns, summary, updated]);
+    }
+    for (index, column) in table.column_iter_mut().enumerate() {
+        let right = if index == 3 { 0 } else { 2 };
+        column.set_padding((0, right));
+        if matches!(index, 1 | 3) {
+            column.set_cell_alignment(CellAlignment::Right);
+        }
+    }
+    let mut lines: Vec<String> = table
+        .to_string()
+        .lines()
+        .map(|line| line.trim_end().to_owned())
+        .collect();
+    if let Some(header) = lines.first_mut() {
+        *header = theme.heading(header.as_str());
+    }
+    lines.join("\n")
+}
+
+pub fn view_detail(view: &ViewInfo, json_output: bool, theme: &Theme) -> String {
+    if json_output {
+        return json!(view).to_string();
+    }
+    let mut sections =
+        vec![theme.heading(format!("views.{}", sanitise_terminal(&view.name, false)))];
+    if let Some(error) = view.error.as_deref() {
+        sections.push(theme.err(format!("Broken: {}", sanitise_terminal(error, false))));
+    }
+    let clean_description = sanitise_terminal(view.description.trim(), true);
+    if !clean_description.trim().is_empty() {
+        sections.push(clean_description);
+    }
+    if !view.columns.is_empty() {
+        let mut table = Table::new();
+        table
+            .load_style(presets::NOTHING)
+            .set_content_arrangement(ContentArrangement::Disabled);
+        table.set_header(["Column", "Type", "Description"]);
+        for column in &view.columns {
+            table.add_row([
+                sanitise_terminal(&column.name, false),
+                sanitise_terminal(&column.data_type, false),
+                column
+                    .description
+                    .as_deref()
+                    .map(|d| sanitise_terminal(d, false))
+                    .unwrap_or_else(|| "—".to_owned()),
+            ]);
+        }
+        for (index, column) in table.column_iter_mut().enumerate() {
+            let right = if index == 2 { 0 } else { 2 };
+            column.set_padding((0, right));
+        }
+        let mut lines: Vec<String> = table
+            .to_string()
+            .lines()
+            .map(|line| line.trim_end().to_owned())
+            .collect();
+        if let Some(header) = lines.first_mut() {
+            *header = theme.heading(header.as_str());
+        }
+        sections.push(lines.join("\n"));
+    }
+    let mut relations = Vec::new();
+    if !view.uses.is_empty() {
+        let uses: Vec<String> = view
+            .uses
+            .iter()
+            .map(|name| format!("views.{}", sanitise_terminal(name, false)))
+            .collect();
+        relations.push(format!("Uses: {}", uses.join(", ")));
+    }
+    if !view.used_by.is_empty() {
+        let used_by: Vec<String> = view
+            .used_by
+            .iter()
+            .map(|name| format!("views.{}", sanitise_terminal(name, false)))
+            .collect();
+        relations.push(format!("Used by: {}", used_by.join(", ")));
+    }
+    if !relations.is_empty() {
+        sections.push(relations.join("\n"));
+    }
+    sections.push(format!(
+        "{}\n{}",
+        theme.heading("SQL"),
+        sanitise_terminal(view.sql.trim_end(), true)
+    ));
+    sections.join("\n\n")
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
@@ -1331,5 +1508,40 @@ mod tests {
             empty_search.contains("No matching pages."),
             "{empty_search}"
         );
+    }
+
+    #[test]
+    fn view_output_strips_ansi_escapes_and_control_characters() {
+        use owc_control::{ViewColumn, ViewInfo};
+
+        let plain = Theme::plain();
+        let views = vec![ViewInfo {
+            name: "prices".into(),
+            sql: "SELECT 1 AS price".into(),
+            description: "\x1b[31mRed title\x1b[0m\r\n\x1b]0;evil-title\x07Clean body".into(),
+            updated_at: 1_800_000_000_000,
+            author: "peer-1".into(),
+            columns: vec![ViewColumn {
+                name: "price".into(),
+                data_type: "integer".into(),
+                description: Some("Amount\x1b[1m in cents\x1b[0m".into()),
+            }],
+            uses: Vec::new(),
+            used_by: Vec::new(),
+            error: Some("\x1b[31mbroken\x07 reason\x1b[0m".into()),
+        }];
+
+        let listed = super::views_list(&views, false, &plain);
+        assert!(!listed.contains('\x1b'), "{listed:?}");
+        assert!(!listed.contains('\x07'), "{listed:?}");
+        assert!(listed.contains("broken reason"), "{listed}");
+
+        let detailed = super::view_detail(&views[0], false, &plain);
+        assert!(!detailed.contains('\x1b'), "{detailed:?}");
+        assert!(!detailed.contains('\x07'), "{detailed:?}");
+        assert!(!detailed.contains('\r'), "{detailed:?}");
+        assert!(detailed.contains("Red title"), "{detailed}");
+        assert!(detailed.contains("Clean body"), "{detailed}");
+        assert!(detailed.contains("Amount in cents"), "{detailed}");
     }
 }

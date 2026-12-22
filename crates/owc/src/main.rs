@@ -2,6 +2,7 @@ mod reads;
 mod replace;
 mod setup;
 
+use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::{self, IsTerminal, Write};
 use std::os::unix::fs::OpenOptionsExt;
@@ -19,8 +20,8 @@ use owc::format::{
 };
 use owc::network::{Membership, Network, Protection};
 use owc_control::{
-    Client, ClientError, CrawlArgs, QueryAnswer, StatusInfo, peer_dir, prepare_run_dir,
-    resolve_data_dir,
+    Client, ClientError, CrawlArgs, DeleteViewRequest, QueryAnswer, SaveViewRequest, StatusInfo,
+    peer_dir, prepare_run_dir, resolve_data_dir,
 };
 use owc_fetcher::Fetcher;
 use setup::Start;
@@ -167,18 +168,27 @@ enum Command {
             help = "Enable the crawl tool for this session (read-only by default)"
         )]
         allow_crawl: bool,
+        #[arg(
+            long,
+            help = "Enable the save_view and delete_view tools for this session (read-only by default)"
+        )]
+        allow_views: bool,
         #[arg(required = true, num_args = 1.., help = "Question to ask")]
         prompt: Vec<String>,
     },
     #[command(
-        about = "Run a stdio MCP server (sql, crawl, status, visualize) for the connected peer"
+        about = "Run a stdio MCP server (sql, crawl, status, visualize, save_view, delete_view) for the connected peer"
     )]
     Mcp {
         #[arg(
             long,
-            help = "Disable the crawl tool so only sql, status and visualize can run"
+            help = "Disable crawl, save_view and delete_view so only sql, status and visualize can run"
         )]
         read_only: bool,
+        #[arg(long, help = "Disable the crawl tool")]
+        no_crawl: bool,
+        #[arg(long, help = "Disable the save_view and delete_view tools")]
+        no_views: bool,
         #[arg(
             long,
             help = "Connect directly to a control Unix socket instead of a local data directory"
@@ -189,6 +199,11 @@ enum Command {
     Network {
         #[command(subcommand)]
         command: NetworkCommand,
+    },
+    #[command(about = "List, inspect, save or delete documented fleet views under views.*")]
+    View {
+        #[command(subcommand)]
+        command: ViewCommand,
     },
     #[command(about = "Install the browser this release renders pages with")]
     Browser {
@@ -202,6 +217,68 @@ enum Command {
             help = "Check whether a newer release is available without installing it"
         )]
         check: bool,
+        #[arg(long, help = "Print JSON instead")]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum ViewCommand {
+    #[command(about = "List saved fleet views under views.*")]
+    List {
+        #[arg(long, help = "Print JSON instead")]
+        json: bool,
+    },
+    #[command(about = "Show a saved fleet view’s SQL, description, columns and dependencies")]
+    Show {
+        #[arg(help = "View name under views.*")]
+        name: String,
+        #[arg(long, help = "Print JSON instead")]
+        json: bool,
+    },
+    #[command(
+        about = "Save or validate a fleet view under views.*",
+        group(
+            ArgGroup::new("view_sql_input")
+                .required(true)
+                .multiple(false)
+                .args(["sql", "file"])
+        )
+    )]
+    Save {
+        #[arg(help = "View name under views.*")]
+        name: String,
+        #[arg(help = "The SELECT query for the view")]
+        sql: Option<String>,
+        #[arg(long, help = "Read the SELECT query from a file")]
+        file: Option<PathBuf>,
+        #[arg(long, help = "Short description of what the view means")]
+        description: Option<String>,
+        #[arg(
+            long = "description-file",
+            conflicts_with = "description",
+            help = "Read the view description from a file"
+        )]
+        description_file: Option<PathBuf>,
+        #[arg(
+            long = "column",
+            value_name = "NAME=DESCRIPTION",
+            help = "Describe an output column (repeatable)"
+        )]
+        columns: Vec<String>,
+        #[arg(long, help = "Overwrite an existing view with the same name")]
+        replace: bool,
+        #[arg(long, help = "Validate the view without saving it")]
+        dry_run: bool,
+        #[arg(long, help = "Print JSON instead")]
+        json: bool,
+    },
+    #[command(about = "Delete a saved fleet view")]
+    Delete {
+        #[arg(help = "View name under views.*")]
+        name: String,
+        #[arg(long, help = "Also delete views that depend on this view")]
+        cascade: bool,
         #[arg(long, help = "Print JSON instead")]
         json: bool,
     },
@@ -301,6 +378,34 @@ struct FleetInvite {
     expected_peer: Option<String>,
     #[arg(long, hide = true, requires = "expected_peer")]
     stdout: bool,
+}
+
+fn strip_view_schema(name: &str) -> &str {
+    name.strip_prefix("views.").unwrap_or(name)
+}
+
+fn parse_column_descriptions(columns: Vec<String>) -> Result<BTreeMap<String, String>, String> {
+    let mut descriptions = BTreeMap::new();
+    for entry in columns {
+        let Some((name, description)) = entry.split_once('=') else {
+            return Err(format!(
+                "invalid --column value '{entry}': expected NAME=DESCRIPTION"
+            ));
+        };
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(format!(
+                "invalid --column value '{entry}': column name must not be empty"
+            ));
+        }
+        if descriptions
+            .insert(name.to_owned(), description.to_owned())
+            .is_some()
+        {
+            return Err(format!("duplicate --column description for '{name}'"));
+        }
+    }
+    Ok(descriptions)
 }
 
 fn load_membership(
@@ -485,10 +590,18 @@ fn recent_log(path: &Path, offset: u64) -> String {
 async fn run_command(cli: Owc) -> Result<ExitCode, String> {
     if let Command::Mcp {
         read_only,
+        no_crawl,
+        no_views,
         socket: Some(socket),
     } = cli.command
     {
-        owc::mcp::serve_stdio(owc::mcp::PeerTarget::Socket(socket), cli.data, read_only).await?;
+        owc::mcp::serve_stdio(
+            owc::mcp::PeerTarget::Socket(socket),
+            cli.data,
+            !read_only && !no_crawl,
+            !read_only && !no_views,
+        )
+        .await?;
         return Ok(ExitCode::SUCCESS);
     }
     let data_flag = cli.data.clone();
@@ -791,6 +904,7 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
         Command::Ai {
             agent,
             allow_crawl,
+            allow_views,
             prompt,
         } => {
             owc::ai::run(owc::ai::RunOptions {
@@ -799,13 +913,24 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
                 prompt: prompt.join(" "),
                 agent_override: agent,
                 allow_crawl,
+                allow_views,
             })
             .await?;
             Ok(None)
         }
-        Command::Mcp { read_only, .. } => {
-            owc::mcp::serve_stdio(owc::mcp::PeerTarget::Dir(peer_dir), data_flag, read_only)
-                .await?;
+        Command::Mcp {
+            read_only,
+            no_crawl,
+            no_views,
+            ..
+        } => {
+            owc::mcp::serve_stdio(
+                owc::mcp::PeerTarget::Dir(peer_dir),
+                data_flag,
+                !read_only && !no_crawl,
+                !read_only && !no_views,
+            )
+            .await?;
             Ok(None)
         }
         Command::Network { command } => match command {
@@ -819,6 +944,110 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
                     .await
             }
             NetworkCommand::Invite => invite().await.map(Some),
+        },
+        Command::View { command } => match command {
+            ViewCommand::List { json } => {
+                let views = Client::connect(&peer_dir)
+                    .await
+                    .map_err(client_error)?
+                    .list_views()
+                    .await
+                    .map_err(client_error)?;
+                Ok(Some(reads::views_list(&views, json, &Theme::for_stdout())))
+            }
+            ViewCommand::Show { name, json } => {
+                let lookup = strip_view_schema(&name);
+                let views = Client::connect(&peer_dir)
+                    .await
+                    .map_err(client_error)?
+                    .list_views()
+                    .await
+                    .map_err(client_error)?;
+                let view = views
+                    .iter()
+                    .find(|view| view.name == lookup)
+                    .ok_or_else(|| format!("view '{lookup}' not found"))?;
+                Ok(Some(reads::view_detail(view, json, &Theme::for_stdout())))
+            }
+            ViewCommand::Save {
+                name,
+                sql,
+                file,
+                description,
+                description_file,
+                columns,
+                replace,
+                dry_run,
+                json,
+            } => {
+                let sql = match (sql, file) {
+                    (Some(sql), _) => sql,
+                    (None, Some(path)) => fs::read_to_string(&path)
+                        .map_err(|error| format!("{}: {error}", path.display()))?,
+                    (None, None) => unreachable!("clap requires SQL or --file"),
+                };
+                let description = match (description, description_file) {
+                    (Some(description), _) => description,
+                    (None, Some(path)) => fs::read_to_string(&path)
+                        .map_err(|error| format!("{}: {error}", path.display()))?,
+                    (None, None) => String::new(),
+                };
+                let column_descriptions = parse_column_descriptions(columns)?;
+                let view = Client::connect(&peer_dir)
+                    .await
+                    .map_err(client_error)?
+                    .save_view(SaveViewRequest {
+                        name,
+                        sql,
+                        description,
+                        column_descriptions,
+                        dry_run,
+                        create_only: !replace,
+                    })
+                    .await
+                    .map_err(client_error)?;
+                if json && dry_run {
+                    let mut value =
+                        serde_json::to_value(&view).map_err(|error| error.to_string())?;
+                    if let Some(obj) = value.as_object_mut() {
+                        obj.insert("dry_run".to_owned(), serde_json::Value::Bool(true));
+                    }
+                    Ok(Some(value.to_string()))
+                } else {
+                    let theme = Theme::for_stdout();
+                    let detail = reads::view_detail(&view, json, &theme);
+                    Ok(Some(if !json && dry_run {
+                        format!(
+                            "{}\n\n{detail}",
+                            theme.ok("Dry run passed — view not saved.")
+                        )
+                    } else {
+                        detail
+                    }))
+                }
+            }
+            ViewCommand::Delete {
+                name,
+                cascade,
+                json,
+            } => {
+                let name = strip_view_schema(&name).to_owned();
+                let deleted = Client::connect(&peer_dir)
+                    .await
+                    .map_err(client_error)?
+                    .delete_view(DeleteViewRequest { name, cascade })
+                    .await
+                    .map_err(client_error)?;
+                Ok(Some(if json {
+                    serde_json::to_string(&deleted).map_err(|error| error.to_string())?
+                } else {
+                    let names: Vec<String> = deleted
+                        .into_iter()
+                        .map(|view| format!("views.{view}"))
+                        .collect();
+                    format!("Deleted: {}", names.join(", "))
+                }))
+            }
         },
         Command::Browser { command } => match command {
             BrowserCommand::Install => owc_browser::Browsers::new(&data)
@@ -1076,5 +1305,31 @@ async fn main() -> ExitCode {
             write_stderr(&format!("owc: {error}"));
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_column_descriptions;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn parse_column_descriptions_handles_equals_and_rejects_bad_entries() {
+        let parsed = parse_column_descriptions(vec![
+            "site=Canonical site name".into(),
+            "filter=a=b=c".into(),
+        ])
+        .unwrap();
+        assert_eq!(
+            parsed,
+            BTreeMap::from([
+                ("filter".into(), "a=b=c".into()),
+                ("site".into(), "Canonical site name".into()),
+            ])
+        );
+        assert!(parse_column_descriptions(vec!["missing_separator".into()]).is_err());
+        assert!(parse_column_descriptions(vec!["=empty name".into()]).is_err());
+        assert!(parse_column_descriptions(vec!["   =blank name".into()]).is_err());
+        assert!(parse_column_descriptions(vec!["a=one".into(), "a=two".into()]).is_err());
     }
 }

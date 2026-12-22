@@ -1013,6 +1013,7 @@ test("navigation order, shortcuts, default redirect and native Go menu match Bro
       { command: "go-peer", to: "/peer", label: "My fleet", key: "5" },
       { command: "go-logs", to: "/logs", label: "Logs", key: "6" },
       { command: "go-network", to: "/network", label: "Network", key: "7" },
+      { command: "go-views", to: "/views", label: "Views", key: "8" },
     ],
   );
 
@@ -1029,6 +1030,7 @@ test("navigation order, shortcuts, default redirect and native Go menu match Bro
     "@/features/logs/logs-screen": {},
     "@/features/peer/peer-screen": {},
     "@/features/query/query-screen": {},
+    "@/features/views/views-screen": {},
     "./shell": {},
   })("@/app/router").router;
   assert.throws(routes.find((r) => r.path === "/").beforeLoad, /\/browse/);

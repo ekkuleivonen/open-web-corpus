@@ -6,10 +6,11 @@ use std::time::Duration;
 
 use owc_ai::{
     ANTIGRAVITY_ACP_VERSION, ANTIGRAVITY_HARNESS_ID, AgentSession, ArchiveKind, CLAUDE_ACP_VERSION,
-    CLAUDE_HARNESS_ID, CODEX_ACP_VERSION, CODEX_HARNESS_ID, CrawlPolicy, OVERRIDE_HARNESS_ID,
+    CLAUDE_HARNESS_ID, CODEX_ACP_VERSION, CODEX_HARNESS_ID, OVERRIDE_HARNESS_ID,
     SCHEMA_RESOURCE_URI, SessionConfig, SessionEvent, StopReason, ToolCallStatus, ToolKindDecision,
-    ai_instructions, antigravity_acp_spec, classify_tool, detect_harnesses, extract_output_text,
-    format_acp_error, mcp_instructions, normalize_owc_tool_name, schema_tables,
+    ToolPolicy, ai_instructions, antigravity_acp_spec, classify_tool, detect_harnesses,
+    extract_output_text, format_acp_error, mcp_instructions, normalize_owc_tool_name,
+    schema_tables,
 };
 use tokio::sync::mpsc::UnboundedReceiver;
 
@@ -518,7 +519,8 @@ while True:
         owc_exe: Path::new("/bin/true").to_path_buf(),
         mcp_args: vec!["mcp".into()],
         instructions: "SYS".into(),
-        crawl_policy: CrawlPolicy::AskUser,
+        crawl_policy: ToolPolicy::AskUser,
+        view_policy: ToolPolicy::AskUser,
     })
     .await
     .unwrap();
@@ -623,7 +625,8 @@ async fn multi_turn_session_handles_interactive_crawl_permissions_and_cancel() {
         owc_exe: Path::new("/bin/true").to_path_buf(),
         mcp_args: vec!["mcp".into()],
         instructions: "SYSTEM_INSTRUCTIONS".into(),
-        crawl_policy: CrawlPolicy::AskUser,
+        crawl_policy: ToolPolicy::AskUser,
+        view_policy: ToolPolicy::AskUser,
     })
     .await
     .unwrap();
@@ -784,7 +787,8 @@ async fn claude_harness_id_launches_cached_claude_binary() {
         owc_exe: Path::new("/bin/true").to_path_buf(),
         mcp_args: vec!["mcp".into()],
         instructions: ai_instructions(),
-        crawl_policy: CrawlPolicy::AskUser,
+        crawl_policy: ToolPolicy::AskUser,
+        view_policy: ToolPolicy::AskUser,
     })
     .await
     .unwrap();

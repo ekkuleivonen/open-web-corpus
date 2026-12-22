@@ -1101,3 +1101,227 @@ async fn broken_store_is_reported_by_doctor_and_falls_back_in_sql() -> Result<()
     );
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn distributed_query_through_fleet_views_narrows_sites_and_stays_private_from_other_fleets()
+-> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let b = a.in_fleet(&net, &lookup).await?;
+    let c = Peer::new(&net, &lookup).await;
+    b.service.fleets.admit(a.id(), a.service.fleets.own)?;
+
+    let board = [c.id()];
+    for peer in [&a, &b, &c] {
+        peer.service.keep.refresh(offers(&board));
+    }
+
+    let store_c = attach(&c)?;
+    for (site, url, n, format, body) in [
+        (
+            "shop.test",
+            "https://shop.test/cheap.json",
+            1,
+            "json",
+            r#"{"offers":{"price":"40"}}"#,
+        ),
+        (
+            "shop.test",
+            "https://shop.test/fancy.json",
+            2,
+            "json",
+            r#"{"offers":{"price":"120"}}"#,
+        ),
+        (
+            "other.test",
+            "https://other.test/item.json",
+            3,
+            "json",
+            r#"{"offers":{"price":"999"}}"#,
+        ),
+    ] {
+        let mut record = CaptureRecord::new(url, n, "prices");
+        record.http_status = Some(200);
+        record.format = Some(format.into());
+        store_c.with_store(|s| {
+            s.record_response(
+                &Segment::from_key(site),
+                record,
+                Some(body.as_bytes()),
+                Some(body.as_bytes()),
+            )
+        })?;
+    }
+    build(&c, &store_c, RowsPolicy::default()).await?;
+
+    let mut column_descriptions = BTreeMap::new();
+    column_descriptions.insert("price".into(), "Price in cents".into());
+    a.service
+        .save_view(owc_control::SaveViewRequest {
+            name: "product_prices".into(),
+            sql: "SELECT p.site, p.url, CAST(j.string_value AS BIGINT) AS price FROM json j JOIN pages p USING (capture_id) WHERE j.path = '[\"offers\",\"price\"]'".into(),
+            description: "Product prices from JSON offers".into(),
+            column_descriptions,
+            dry_run: false,
+            create_only: false,
+        })
+        .await?;
+    a.service
+        .save_view(owc_control::SaveViewRequest {
+            name: "expensive_products".into(),
+            sql: "SELECT site, url, price FROM views.product_prices WHERE price >= 100".into(),
+            description: "Expensive products".into(),
+            column_descriptions: BTreeMap::new(),
+            dry_run: false,
+            create_only: false,
+        })
+        .await?;
+
+    let synced = async {
+        while b.service.list_views().await.unwrap().len() != 2 {
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::select! {
+        _ = b.service.share_views() => unreachable!(),
+        result = timeout(Duration::from_secs(5), synced) => result?,
+    }
+
+    let tables_run = start(&b, "SHOW TABLES").await?;
+    assert!(matches!(tables_run.status, QueryStatus::Local));
+    assert!(tables_run.workers().is_empty());
+    let (tables_rows, _) = collect(tables_run).await?;
+    for view_name in ["product_prices", "expensive_products"] {
+        assert!(
+            tables_rows.iter().any(|row| {
+                row.get(1) == Some(&Value::Text("views".into()))
+                    && row.get(2) == Some(&Value::Text(view_name.into()))
+            }),
+            "{tables_rows:?}"
+        );
+    }
+
+    let info_views_run = start(
+        &b,
+        "SELECT table_schema, table_name FROM information_schema.views WHERE table_schema = 'views' ORDER BY table_name",
+    )
+    .await?;
+    assert!(matches!(info_views_run.status, QueryStatus::Local));
+    let (info_views_rows, _) = collect(info_views_run).await?;
+    assert_eq!(
+        info_views_rows,
+        vec![
+            vec![
+                Value::Text("views".into()),
+                Value::Text("expensive_products".into()),
+            ],
+            vec![
+                Value::Text("views".into()),
+                Value::Text("product_prices".into()),
+            ],
+        ]
+    );
+
+    let desc_run = start(&b, "DESCRIBE views.product_prices").await?;
+    assert!(matches!(desc_run.status, QueryStatus::Local));
+    let (desc_rows, _) = collect(desc_run).await?;
+    let desc_cols: Vec<_> = desc_rows
+        .iter()
+        .filter_map(|row| match row.first() {
+            Some(Value::Text(name)) => Some(name.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(desc_cols, vec!["site", "url", "price"]);
+
+    let distributed_plan = owc_query::distributed::question_with_views(
+        "SELECT url, price FROM views.expensive_products WHERE site = 'shop.test' ORDER BY price",
+        owc_query::QueryLimits::of_this_machine().unwrap(),
+        &b.service.active_views(),
+    )
+    .await
+    .map_err(anyhow::Error::msg)?
+    .distribute()
+    .map_err(anyhow::Error::msg)?;
+    assert!(!distributed_plan.fragments.is_empty());
+    for fragment in &distributed_plan.fragments {
+        let bytes = String::from_utf8_lossy(fragment.plan_bytes());
+        assert!(!bytes.contains("product_prices"), "{bytes}");
+        assert!(!bytes.contains("expensive_products"), "{bytes}");
+    }
+
+    let prices_run = start(
+        &b,
+        "SELECT url, price FROM views.product_prices WHERE site = 'shop.test' ORDER BY price",
+    )
+    .await?;
+    assert_eq!(prices_run.workers(), vec![c.id()]);
+    let QueryStatus::Holders {
+        answered,
+        expected,
+        missing,
+        captures,
+        holders,
+    } = &prices_run.status
+    else {
+        panic!("expected holders status, got {:?}", prices_run.status);
+    };
+    assert_eq!((*answered, *expected), (1, 1));
+    assert!(missing.is_empty());
+    assert_eq!((captures.ready, captures.archived), (2, 2));
+    assert_eq!(
+        holders.keys().map(String::as_str).collect::<Vec<_>>(),
+        vec!["shop.test"]
+    );
+    assert_eq!(
+        collect(prices_run).await?.0,
+        vec![
+            vec![
+                Value::Text("https://shop.test/cheap.json".into()),
+                Value::Integer(40),
+            ],
+            vec![
+                Value::Text("https://shop.test/fancy.json".into()),
+                Value::Integer(120),
+            ],
+        ]
+    );
+
+    let expensive_run = start(
+        &b,
+        "SELECT url, price FROM views.expensive_products WHERE site = 'shop.test' ORDER BY price",
+    )
+    .await?;
+    assert_eq!(expensive_run.workers(), vec![c.id()]);
+    let QueryStatus::Holders {
+        captures, holders, ..
+    } = &expensive_run.status
+    else {
+        panic!("expected holders status, got {:?}", expensive_run.status);
+    };
+    assert_eq!((captures.ready, captures.archived), (2, 2));
+    assert_eq!(
+        holders.keys().map(String::as_str).collect::<Vec<_>>(),
+        vec!["shop.test"]
+    );
+    assert_eq!(
+        collect(expensive_run).await?.0,
+        vec![vec![
+            Value::Text("https://shop.test/fancy.json".into()),
+            Value::Integer(120),
+        ]]
+    );
+
+    assert!(c.service.list_views().await?.is_empty());
+    let c_tables_run = start(&c, "SHOW TABLES").await?;
+    let (c_tables_rows, _) = collect(c_tables_run).await?;
+    assert!(
+        !c_tables_rows
+            .iter()
+            .any(|row| row.get(1) == Some(&Value::Text("views".into()))),
+        "{c_tables_rows:?}"
+    );
+    fails(&c, "SELECT * FROM views.product_prices", "product_prices").await;
+    Ok(())
+}

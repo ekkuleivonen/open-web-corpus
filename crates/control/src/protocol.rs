@@ -4,7 +4,7 @@ use minicbor::data::Type;
 use minicbor::encode::Write;
 use minicbor::{Decode, Decoder, Encode, Encoder, decode, encode};
 
-pub const PROTOCOL_VERSION: u32 = 27;
+pub const PROTOCOL_VERSION: u32 = 28;
 
 pub const COMMAND_STATUS: u32 = 1;
 pub const COMMAND_CRAWL: u32 = 2;
@@ -23,6 +23,9 @@ pub const COMMAND_WATCH_CRAWL: u32 = 16;
 pub const COMMAND_REPORTS: u32 = 13;
 pub const COMMAND_QUERY: u32 = 17;
 pub const COMMAND_BROWSER_SANDBOX: u32 = 18;
+pub const COMMAND_LIST_VIEWS: u32 = 19;
+pub const COMMAND_SAVE_VIEW: u32 = 20;
+pub const COMMAND_DELETE_VIEW: u32 = 21;
 
 pub const RESPONSE_STATUS: u32 = 1;
 pub const RESPONSE_CAPTURE: u32 = 2;
@@ -42,6 +45,9 @@ pub const RESPONSE_CRAWLS: u32 = 18;
 pub const RESPONSE_REPORTS: u32 = 15;
 pub const RESPONSE_QUERY: u32 = 19;
 pub const RESPONSE_BROWSER_SANDBOX: u32 = 20;
+pub const RESPONSE_VIEWS: u32 = 21;
+pub const RESPONSE_VIEW: u32 = 22;
+pub const RESPONSE_VIEWS_DELETED: u32 = 23;
 
 pub const MAX_LOG_ENTRIES: u16 = 250;
 
@@ -649,6 +655,67 @@ pub struct QueryReply {
     pub status: QueryStatus,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, serde::Serialize, serde::Deserialize)]
+#[cbor(map)]
+pub struct ViewColumn {
+    #[n(0)]
+    pub name: String,
+    #[n(1)]
+    pub data_type: String,
+    #[n(2)]
+    pub description: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, serde::Serialize, serde::Deserialize)]
+#[cbor(map)]
+pub struct ViewInfo {
+    #[n(0)]
+    pub name: String,
+    #[n(1)]
+    pub sql: String,
+    #[n(2)]
+    pub description: String,
+    #[n(3)]
+    pub updated_at: u64,
+    #[n(4)]
+    pub author: String,
+    #[n(5)]
+    pub columns: Vec<ViewColumn>,
+    #[n(6)]
+    pub uses: Vec<String>,
+    #[n(7)]
+    pub used_by: Vec<String>,
+    #[n(8)]
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, serde::Serialize, serde::Deserialize)]
+#[cbor(map)]
+pub struct SaveViewRequest {
+    #[n(0)]
+    pub name: String,
+    #[n(1)]
+    pub sql: String,
+    #[n(2)]
+    pub description: String,
+    #[n(3)]
+    pub column_descriptions: std::collections::BTreeMap<String, String>,
+    #[n(4)]
+    pub dry_run: bool,
+    #[n(5)]
+    #[serde(default)]
+    pub create_only: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, serde::Serialize, serde::Deserialize)]
+#[cbor(map)]
+pub struct DeleteViewRequest {
+    #[n(0)]
+    pub name: String,
+    #[n(1)]
+    pub cascade: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
 #[cbor(map)]
 pub struct Request {
@@ -674,6 +741,10 @@ pub struct Request {
     pub query_limit: Option<u32>,
     #[n(12)]
     pub allow_no_sandbox: Option<bool>,
+    #[n(13)]
+    pub save_view: Option<SaveViewRequest>,
+    #[n(14)]
+    pub delete_view: Option<DeleteViewRequest>,
 }
 
 impl Request {
@@ -690,6 +761,8 @@ impl Request {
             query: None,
             query_limit: None,
             allow_no_sandbox: None,
+            save_view: None,
+            delete_view: None,
         }
     }
 
@@ -778,6 +851,22 @@ impl Request {
         req.allow_no_sandbox = Some(allow_no_sandbox);
         req
     }
+
+    pub fn list_views() -> Request {
+        Request::base(COMMAND_LIST_VIEWS)
+    }
+
+    pub fn save_view(request: SaveViewRequest) -> Request {
+        let mut req = Request::base(COMMAND_SAVE_VIEW);
+        req.save_view = Some(request);
+        req
+    }
+
+    pub fn delete_view(request: DeleteViewRequest) -> Request {
+        let mut req = Request::base(COMMAND_DELETE_VIEW);
+        req.delete_view = Some(request);
+        req
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
@@ -837,6 +926,12 @@ pub struct Response {
     pub query: Option<QueryReply>,
     #[n(19)]
     pub browser: Option<BrowserCheck>,
+    #[n(20)]
+    pub views: Option<Vec<ViewInfo>>,
+    #[n(21)]
+    pub view: Option<ViewInfo>,
+    #[n(22)]
+    pub deleted_views: Option<Vec<String>>,
 }
 
 impl Response {
@@ -860,6 +955,9 @@ impl Response {
             logs: None,
             query: None,
             browser: None,
+            views: None,
+            view: None,
+            deleted_views: None,
         }
     }
 
@@ -962,6 +1060,24 @@ impl Response {
     pub fn browser_sandbox(check: BrowserCheck) -> Response {
         let mut response = Response::base(RESPONSE_BROWSER_SANDBOX);
         response.browser = Some(check);
+        response
+    }
+
+    pub fn views(views: Vec<ViewInfo>) -> Response {
+        let mut response = Response::base(RESPONSE_VIEWS);
+        response.views = Some(views);
+        response
+    }
+
+    pub fn view(view: ViewInfo) -> Response {
+        let mut response = Response::base(RESPONSE_VIEW);
+        response.view = Some(view);
+        response
+    }
+
+    pub fn views_deleted(names: Vec<String>) -> Response {
+        let mut response = Response::base(RESPONSE_VIEWS_DELETED);
+        response.deleted_views = Some(names);
         response
     }
 

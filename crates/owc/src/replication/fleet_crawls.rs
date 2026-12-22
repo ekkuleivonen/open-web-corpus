@@ -8,6 +8,7 @@ use futures::{StreamExt, stream};
 use iroh::EndpointId;
 use owc_control::{CrawlStatus, FleetCrawl};
 use std::{
+    collections::BTreeSet,
     fs,
     path::Path,
     sync::{Arc, Mutex, atomic::Ordering},
@@ -175,42 +176,106 @@ impl Replication {
     pub(crate) fn fleet_neighbour_changed(&self, peer: EndpointId) {
         if self.fleets.in_my_fleet(peer) {
             self.fleet_crawls.changed.notify_one();
+            self.fleet_views.changed.notify_one();
         }
     }
 
-    pub(super) async fn share_crawls(&self) {
+    fn own_fleet_peers(&self) -> BTreeSet<EndpointId> {
+        self.fleets
+            .known_peers()
+            .into_iter()
+            .filter_map(|(peer, fleet, removed)| {
+                (!removed
+                    && fleet == self.fleets.own.binding.fleet_id
+                    && peer != self.endpoint.id())
+                .then_some(peer)
+            })
+            .collect()
+    }
+
+    pub(super) async fn sync_fleet_state<F, Fut>(
+        &self,
+        kind: &'static str,
+        changed: &Notify,
+        mut sync: F,
+    ) where
+        F: FnMut(EndpointId) -> Fut,
+        Fut: std::future::Future<Output = Result<()>>,
+    {
         let mut membership = self.fleets.updates.subscribe();
         'refresh: while !self.fleets.removed(self.endpoint.id()) {
-            let mut peers: Vec<_> = self
-                .fleets
-                .known_peers()
-                .into_iter()
-                .filter_map(|(peer, fleet, removed)| {
-                    (!removed
-                        && fleet == self.fleets.own.binding.fleet_id
-                        && peer != self.endpoint.id())
-                    .then_some(peer)
-                })
-                .collect();
+            let _ = membership.borrow_and_update();
+            let mut known_fleet_peers = self.own_fleet_peers();
+            let mut peers: Vec<_> = known_fleet_peers.iter().copied().collect();
             let mut delay = PACE;
+            let mut logged_failure = false;
             while !peers.is_empty() {
-                peers = stream::iter(peers)
-                    .map(|peer| async move { self.sync_crawls(peer).await.err().map(|_| peer) })
+                let results: Vec<(EndpointId, Option<anyhow::Error>)> = stream::iter(peers)
+                    .map(|peer| {
+                        let fut = sync(peer);
+                        async move { (peer, fut.await.err()) }
+                    })
                     .buffer_unordered(super::routes::FANOUT)
-                    .filter_map(std::future::ready)
                     .collect()
                     .await;
+                let mut retry = Vec::new();
+                for (peer, err) in results {
+                    if let Some(err) = err {
+                        let msg = err.to_string();
+                        if (!logged_failure || msg.contains("full"))
+                            && let Some(helper) = self.helper.get()
+                        {
+                            helper.logs().write(
+                                owc_logs::Line::new("fleet_sync_failed")
+                                    .text("kind", kind)
+                                    .text("peer", peer)
+                                    .text("reason", &msg),
+                            );
+                            logged_failure = true;
+                        }
+                        retry.push(peer);
+                    }
+                }
+                peers = retry;
                 let deadline = tokio::time::Instant::now() + delay;
                 while !peers.is_empty() {
                     tokio::select! {
-                        _ = self.fleet_crawls.changed.notified() => continue 'refresh,
-                        _ = membership.changed() => peers.retain(|&peer| self.fleets.in_my_fleet(peer)),
+                        _ = changed.notified() => continue 'refresh,
+                        _ = membership.changed() => {
+                            peers.retain(|&peer| self.fleets.in_my_fleet(peer));
+                            let current = self.own_fleet_peers();
+                            if current.iter().any(|peer| !known_fleet_peers.contains(peer)) {
+                                continue 'refresh;
+                            }
+                            known_fleet_peers = current;
+                        }
                         _ = tokio::time::sleep_until(deadline) => break,
                     }
                 }
                 delay = (delay * 2).min(MAX_RETRY);
             }
-            self.fleet_crawls.changed.notified().await;
+            loop {
+                tokio::select! {
+                    _ = changed.notified() => break,
+                    _ = membership.changed() => {
+                        if self.fleets.removed(self.endpoint.id()) {
+                            break;
+                        }
+                        let current = self.own_fleet_peers();
+                        if current.iter().any(|peer| !known_fleet_peers.contains(peer)) {
+                            break;
+                        }
+                        known_fleet_peers = current;
+                    }
+                }
+            }
         }
+    }
+
+    pub(super) async fn share_crawls(&self) {
+        self.sync_fleet_state("fleet_crawls", &self.fleet_crawls.changed, |peer| {
+            self.sync_crawls(peer)
+        })
+        .await;
     }
 }

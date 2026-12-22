@@ -44,6 +44,11 @@ export function CrawlApprovalCard({
             Declined
           </span>
         )}
+        {item.decision === "expired" && (
+          <span className="type-tag text-muted-foreground uppercase tracking-[0.06em]">
+            Expired
+          </span>
+        )}
       </div>
 
       {(item.from || item.pattern || item.limit !== null) && (

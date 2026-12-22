@@ -5,6 +5,7 @@ mod join_policy;
 mod pruning;
 pub mod resources;
 mod rows;
+pub mod views;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -156,7 +157,7 @@ fn empty_tables() -> Vec<(&'static str, Arc<dyn TableProvider>)> {
 
 pub async fn tables() -> Result<Vec<(String, Vec<(String, String)>)>, String> {
     let base = empty_tables();
-    let context = context_over(SessionContext::new(), base).await?;
+    let (context, _) = context_over(SessionContext::new(), base, &[], None).await?;
     let mut tables = Vec::new();
     for name in ["captures", "documents", "dom", "links", "json", "csv"]
         .into_iter()
@@ -205,7 +206,9 @@ async fn over_segments(
     limits: QueryLimits,
     guard: &Arc<ReaderGuard>,
     shared: Option<&SessionContext>,
-) -> Result<(SessionContext, bool), String> {
+    fleet_views: &[views::FleetView],
+    query_sql: Option<&str>,
+) -> Result<(SessionContext, Vec<views::ResolvedView>, bool), String> {
     let pending = segments
         .iter()
         .filter(|p| !p.ready_only)
@@ -244,7 +247,8 @@ async fn over_segments(
         Some(ctx) => session_with_runtime(limits, ctx.runtime_env()),
         None => session(limits)?,
     };
-    Ok((context_over(context, base).await?, pending))
+    let (context, resolved) = context_over(context, base, fleet_views, query_sql).await?;
+    Ok((context, resolved, pending))
 }
 
 fn session_with_runtime(
@@ -293,6 +297,7 @@ fn config(limits: QueryLimits) -> SessionConfig {
         .min(limits.memory / (128 << 20))
         .max(2);
     config = config
+        .with_information_schema(true)
         .with_target_partitions(partitions)
         .with_batch_size(1024)
         .with_sort_spill_reservation_bytes(1 << 20);
@@ -303,7 +308,9 @@ fn config(limits: QueryLimits) -> SessionConfig {
 async fn context_over(
     context: SessionContext,
     base: Vec<(&str, Arc<dyn TableProvider>)>,
-) -> Result<SessionContext, String> {
+    fleet_views: &[views::FleetView],
+    query_sql: Option<&str>,
+) -> Result<(SessionContext, Vec<views::ResolvedView>), String> {
     for (name, table) in base {
         context
             .register_table(name, table)
@@ -314,17 +321,21 @@ async fn context_over(
         context.register_udf(function.clone());
     }
     for (name, sql) in VIEWS {
-        let view = context
+        let frame = context
             .sql(sql)
             .await
-            .map_err(|error| format!("the view {name}: {error}"))?
-            .into_view();
+            .map_err(|error| format!("the view {name}: {error}"))?;
+        let view = Arc::new(datafusion::datasource::ViewTable::new(
+            frame.into_unoptimized_plan(),
+            Some((*sql).to_owned()),
+        ));
         context
             .register_table(*name, view)
             .map_err(|error| error.to_string())?;
     }
     context.deregister_udf("suffix_of");
-    Ok(context)
+    let resolved = views::register_fleet_views(&context, fleet_views, query_sql).await?;
+    Ok((context, resolved))
 }
 
 fn only_questions() -> SQLOptions {
@@ -435,6 +446,16 @@ pub async fn ask(
     limits: QueryLimits,
     readers: &Arc<Readers>,
 ) -> Result<Answer, String> {
+    ask_with_views(data, sql, limits, readers, &[]).await
+}
+
+pub async fn ask_with_views(
+    data: &Path,
+    sql: &str,
+    limits: QueryLimits,
+    readers: &Arc<Readers>,
+    views: &[views::FleetView],
+) -> Result<Answer, String> {
     let deadline = Instant::now() + limits.time;
     let guard = readers.enter();
     timeout_at(deadline, async {
@@ -445,7 +466,7 @@ pub async fn ask(
         .await
         .map_err(|e| e.to_string())??;
 
-        ask_snapshot(segments, sql, limits, deadline, guard).await
+        ask_snapshot_with_views(segments, sql, limits, deadline, guard, views).await
     })
     .await
     .unwrap_or_else(|_| Err(limits.time_exceeded()))
@@ -458,11 +479,23 @@ pub async fn ask_snapshot(
     deadline: Instant,
     guard: Arc<ReaderGuard>,
 ) -> Result<Answer, String> {
-    let (context, _) = over_segments(segments, limits, &guard, None).await?;
+    ask_snapshot_with_views(segments, sql, limits, deadline, guard, &[]).await
+}
+
+pub async fn ask_snapshot_with_views(
+    segments: Vec<owc_store::SegmentFiles>,
+    sql: &str,
+    limits: QueryLimits,
+    deadline: Instant,
+    guard: Arc<ReaderGuard>,
+    views: &[views::FleetView],
+) -> Result<Answer, String> {
+    let (context, resolved_views, _) =
+        over_segments(segments, limits, &guard, None, views, Some(sql)).await?;
     let frame = context
         .sql_with_options(sql, only_questions())
         .await
-        .map_err(|error| limits.said(&error))?;
+        .map_err(|error| views::broken_view_error(sql, &resolved_views, limits.said(&error)))?;
     let columns = frame
         .schema()
         .fields()

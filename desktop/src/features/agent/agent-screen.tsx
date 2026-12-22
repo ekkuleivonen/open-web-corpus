@@ -52,6 +52,7 @@ import {
   type AgentContextChip,
   type AgentCrawlApprovalItem,
   type AgentTab,
+  type AgentViewApprovalItem,
   buildBrowseContextChip,
   buildSqlContextChip,
   collectOutputs,
@@ -60,6 +61,7 @@ import {
   loadLastHarnessId,
 } from "@/features/agent/state";
 import { useTimelineFollow } from "@/features/agent/use-timeline-follow";
+import { ViewApprovalCard } from "@/features/agent/view-approval-card";
 import { VisualCard } from "@/features/agent/visual-card";
 import {
   LiveActivityRow,
@@ -371,7 +373,14 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
     let hasExpandedWork = false;
     for (let i = lastUserIndex + 1; i < tab.items.length; i += 1) {
       const kind = tab.items[i].kind;
-      if (kind === "sql" || kind === "tool" || kind === "visual" || kind === "crawl-approval" || kind === "crawl-status") {
+      if (
+        kind === "sql" ||
+        kind === "tool" ||
+        kind === "visual" ||
+        kind === "crawl-approval" ||
+        kind === "view-approval" ||
+        kind === "crawl-status"
+      ) {
         hasExpandedWork = true;
         break;
       }
@@ -409,7 +418,10 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
   const pendingApprovalIds = useMemo(
     () =>
       tab.items
-        .filter((item): item is AgentCrawlApprovalItem => item.kind === "crawl-approval" && item.decision === "pending")
+        .filter(
+          (item): item is AgentCrawlApprovalItem | AgentViewApprovalItem =>
+            (item.kind === "crawl-approval" || item.kind === "view-approval") && item.decision === "pending",
+        )
         .map((item) => item.id),
     [tab.items],
   );
@@ -545,8 +557,8 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
     restoreComposerFocus();
   }
 
-  function handlePermissionDecision(requestId: string, allow: boolean) {
-    void respondAgentPermission(tab.id, requestId, allow);
+  function handlePermissionDecision(requestId: string, allow: boolean, sessionId?: string | null) {
+    void respondAgentPermission(tab.id, requestId, allow, sessionId);
     restoreComposerFocus();
   }
 
@@ -644,6 +656,10 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
 
   const clampedMentionIndex =
     mentionChoices.length > 0 ? Math.min(mentionActiveIndex, mentionChoices.length - 1) : 0;
+  const offscreenApprovalItem = useMemo(
+    () => (offscreenApprovalId ? tab.items.find((item) => item.id === offscreenApprovalId) ?? null : null),
+    [offscreenApprovalId, tab.items],
+  );
   const showJumpToLatest = timelineFollow.showJumpToLatest && !(pendingApproval && offscreenApprovalId === null);
   const errorDetails = bannerErrorDetails(tab.bannerError);
 
@@ -927,7 +943,17 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
                     <CrawlApprovalCard
                       key={item.id}
                       item={item}
-                      onDecision={(allow) => handlePermissionDecision(item.requestId, allow)}
+                      onDecision={(allow) => handlePermissionDecision(item.requestId, allow, item.sessionId)}
+                    />
+                  );
+                }
+
+                if (item.kind === "view-approval") {
+                  return (
+                    <ViewApprovalCard
+                      key={item.id}
+                      item={item}
+                      onDecision={(allow) => handlePermissionDecision(item.requestId, allow, item.sessionId)}
                     />
                   );
                 }
@@ -1014,7 +1040,11 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
                     className="pointer-events-auto inline-flex items-center gap-1.5 rounded-full border border-border bg-popover px-3 py-1 text-xs font-medium text-foreground shadow-sm transition-colors hover:bg-accent"
                   >
                     <ShieldAlert className="size-3.5 text-warning-foreground" aria-hidden="true" />
-                    <span>Review crawl request</span>
+                    <span>
+                      {offscreenApprovalItem?.kind === "view-approval"
+                        ? "Review view request"
+                        : "Review crawl request"}
+                    </span>
                     <ArrowUp className="size-3 text-muted-foreground" aria-hidden="true" />
                   </button>
                 )}

@@ -9,6 +9,7 @@ mod reads;
 mod setup;
 mod ssh;
 mod update;
+mod views;
 
 use connection::{Connection, Connections, Session};
 
@@ -469,7 +470,7 @@ const MENU_EVENT: &str = "menu";
 const NEW_CRAWL: &str = "new-crawl";
 const REFRESH: &str = "refresh";
 
-const GO_ITEMS: [(&str, &str, &str); 7] = [
+const GO_ITEMS: [(&str, &str, &str); 8] = [
     ("go-browse", "Browse", "CmdOrCtrl+1"),
     ("go-sql", "SQL", "CmdOrCtrl+2"),
     ("go-agent", "Agent", "CmdOrCtrl+3"),
@@ -477,6 +478,7 @@ const GO_ITEMS: [(&str, &str, &str); 7] = [
     ("go-peer", "My fleet", "CmdOrCtrl+5"),
     ("go-logs", "Logs", "CmdOrCtrl+6"),
     ("go-network", "Network", "CmdOrCtrl+7"),
+    ("go-views", "Views", "CmdOrCtrl+8"),
 ];
 
 fn is_app_command(id: &str) -> bool {
@@ -635,6 +637,9 @@ pub fn run() {
             crawls::list_crawls,
             crawls::crawl_status,
             crawls::watch_crawl,
+            views::list_views,
+            views::save_view,
+            views::delete_view,
             logs,
             status,
             set_browser_sandbox,

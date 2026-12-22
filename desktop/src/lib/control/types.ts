@@ -81,6 +81,38 @@ export type TableInfo = {
   columns: Column[];
 };
 
+export type ViewColumn = {
+  name: string;
+  data_type: string;
+  description: string | null;
+};
+
+export type ViewInfo = {
+  name: string;
+  sql: string;
+  description: string;
+  updated_at: number;
+  author: string;
+  columns: ViewColumn[];
+  uses: string[];
+  used_by: string[];
+  error: string | null;
+};
+
+export type SaveViewRequest = {
+  name: string;
+  sql: string;
+  description: string;
+  column_descriptions: Record<string, string>;
+  dry_run: boolean;
+  create_only?: boolean;
+};
+
+export type DeleteViewRequest = {
+  name: string;
+  cascade: boolean;
+};
+
 export type Value = string | number | boolean | null;
 
 export type QueryResult = {

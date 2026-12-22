@@ -7,11 +7,12 @@ use tokio::net::UnixStream;
 
 use crate::frame::{FrameError, read_frame, write_frame};
 use crate::protocol::{
-    BrowserCheck, CaptureEvent, ControlError, CrawlArgs, CrawlReport, DoctorReport,
-    PROTOCOL_VERSION, QueryAnswer, QueryReply, RESPONSE_ANSWER, RESPONSE_ANSWER_DONE,
+    BrowserCheck, CaptureEvent, ControlError, CrawlArgs, CrawlReport, DeleteViewRequest,
+    DoctorReport, PROTOCOL_VERSION, QueryAnswer, QueryReply, RESPONSE_ANSWER, RESPONSE_ANSWER_DONE,
     RESPONSE_BROWSER_SANDBOX, RESPONSE_CAPTURE, RESPONSE_CRAWL_DONE, RESPONSE_DOCTOR,
     RESPONSE_ERROR, RESPONSE_INVITATION, RESPONSE_LOGS, RESPONSE_QUERY, RESPONSE_STATUS,
-    RESPONSE_STOPPED, RecentLogs, Request, Response, StatusInfo,
+    RESPONSE_STOPPED, RESPONSE_VIEW, RESPONSE_VIEWS, RESPONSE_VIEWS_DELETED, RecentLogs, Request,
+    Response, SaveViewRequest, StatusInfo, ViewInfo,
 };
 use crate::transport::{connect, socket_path};
 
@@ -328,6 +329,51 @@ impl Client {
             RESPONSE_ERROR => Err(remote_error(response)),
             other => Err(ClientError::Protocol(format!(
                 "unexpected response kind {other} for browser sandbox"
+            ))),
+        }
+    }
+
+    pub async fn list_views(mut self) -> Result<Vec<ViewInfo>, ClientError> {
+        write_frame(&mut self.stream, &Request::list_views()).await?;
+        let response = Self::read_response(&mut self.stream).await?;
+        match response.kind {
+            RESPONSE_VIEWS => response
+                .views
+                .ok_or_else(|| ClientError::Protocol("missing views".into())),
+            RESPONSE_ERROR => Err(remote_error(response)),
+            other => Err(ClientError::Protocol(format!(
+                "unexpected response kind {other} for list views"
+            ))),
+        }
+    }
+
+    pub async fn save_view(mut self, request: SaveViewRequest) -> Result<ViewInfo, ClientError> {
+        write_frame(&mut self.stream, &Request::save_view(request)).await?;
+        let response = Self::read_response(&mut self.stream).await?;
+        match response.kind {
+            RESPONSE_VIEW => response
+                .view
+                .ok_or_else(|| ClientError::Protocol("missing view".into())),
+            RESPONSE_ERROR => Err(remote_error(response)),
+            other => Err(ClientError::Protocol(format!(
+                "unexpected response kind {other} for save view"
+            ))),
+        }
+    }
+
+    pub async fn delete_view(
+        mut self,
+        request: DeleteViewRequest,
+    ) -> Result<Vec<String>, ClientError> {
+        write_frame(&mut self.stream, &Request::delete_view(request)).await?;
+        let response = Self::read_response(&mut self.stream).await?;
+        match response.kind {
+            RESPONSE_VIEWS_DELETED => response
+                .deleted_views
+                .ok_or_else(|| ClientError::Protocol("missing deleted views".into())),
+            RESPONSE_ERROR => Err(remote_error(response)),
+            other => Err(ClientError::Protocol(format!(
+                "unexpected response kind {other} for delete view"
             ))),
         }
     }

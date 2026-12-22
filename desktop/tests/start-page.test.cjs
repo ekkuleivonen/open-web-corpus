@@ -20,6 +20,7 @@ function screen(target, data, error, saved = []) {
     "@/features/network/network-screen": { NetworkScreen: () => null },
     "@/features/peer/peer-screen": { PeerScreen: () => null },
     "@/features/query/query-screen": { QueryScreen: () => null },
+    "@/features/views/views-screen": { ViewsScreen: () => null },
     "@tanstack/react-router": {
       useNavigate: () => () => {},
       useRouterState: ({ select }) => select({ location: { pathname: "/browse" } }),

@@ -1,12 +1,15 @@
 import { invoke } from "@tauri-apps/api/core";
+import { formatDataType, quoteIdentifier } from "@/lib/sql";
 import type {
   AppUpdateStatus,
   BrowserCheck,
+  DeleteViewRequest,
   FirstPeer,
   Member,
   Operation,
   FleetReply,
   RemoteAction,
+  SaveViewRequest,
   SetupInput,
   SetupReview,
   Limits,
@@ -28,6 +31,7 @@ import type {
   QueryResult,
   OmniboxReply,
   TableInfo,
+  ViewInfo,
   ClipboardStatus,
   ClearOutcome,
 } from "./types";
@@ -105,15 +109,6 @@ async function sql(query: string, signal?: AbortSignal, scope?: Scope): Promise<
   }
 }
 
-function typeName(arrowType: string) {
-  if (/^(Large)?Utf8(View)?$/.test(arrowType)) return "text";
-  if (/^U?Int\d+$/.test(arrowType)) return "integer";
-  if (/^Float\d+$/.test(arrowType)) return "float";
-  if (arrowType === "Boolean") return "boolean";
-  if (arrowType.startsWith("Timestamp")) return "timestamp";
-  return arrowType;
-}
-
 function columnOf(answer: QueryResult, name: string) {
   const index = answer.columns.indexOf(name);
   if (index < 0) throw new Error(`the peer's answer has no ${name} column`);
@@ -123,14 +118,17 @@ function columnOf(answer: QueryResult, name: string) {
 async function tables(): Promise<TableInfo[]> {
   const shown = await sql("SHOW TABLES");
   const schemas = columnOf(shown, "table_schema");
-  const names = columnOf(shown, "table_name").filter((_, row) => schemas[row] !== "information_schema");
+  const names = columnOf(shown, "table_name").filter((_, row) => schemas[row] === "public");
   return Promise.all(
     names.map(async (name) => {
-      const described = await sql(`DESCRIBE ${name}`);
+      const described = await sql(`DESCRIBE ${quoteIdentifier(name)}`);
       const types = columnOf(described, "data_type");
       return {
         name,
-        columns: columnOf(described, "column_name").map((column, row) => ({ name: column, type: typeName(types[row]) })),
+        columns: columnOf(described, "column_name").map((column, row) => ({
+          name: column,
+          type: formatDataType(types[row]),
+        })),
       };
     }),
   );
@@ -195,4 +193,7 @@ export const control = {
   checkAppUpdate: (force: boolean) => invoke<AppUpdateStatus>("check_app_update", { force }),
   stageFleetUpdate: (targetVersion: string) => invoke<AppUpdateStatus>("stage_fleet_update", { targetVersion }),
   applyAppUpdate: () => invoke<void>("apply_app_update"),
+  listViews: (scope: Scope) => invoke<ViewInfo[]>("list_views", { ...scope }),
+  saveView: (scope: Scope, request: SaveViewRequest) => invoke<ViewInfo>("save_view", { ...scope, request }),
+  deleteView: (scope: Scope, request: DeleteViewRequest) => invoke<string[]>("delete_view", { ...scope, request }),
 };

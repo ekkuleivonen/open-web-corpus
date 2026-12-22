@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use owc_ai::{
-    AgentSession, CrawlPolicy, HarnessInfo, SessionConfig, SessionEvent, detect_harnesses,
+    AgentSession, HarnessInfo, SessionConfig, SessionEvent, ToolPolicy, detect_harnesses,
 };
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
@@ -317,10 +317,13 @@ pub fn agent_harnesses(state: State<'_, Connections>) -> Result<Vec<HarnessInfo>
     Ok(detect_harnesses(&state.local_data_dir(), None))
 }
 
-fn desktop_agent_instructions() -> String {
+fn desktop_agent_instructions(views_markdown: Option<&str>) -> String {
+    let base = match views_markdown {
+        Some(markdown) => owc_ai::ai_instructions_with_views(markdown),
+        None => owc_ai::ai_instructions(),
+    };
     format!(
-        "{}\n\nDesktop Agent behaviour:\n- Accepted crawls are watched automatically in the Outputs island and wake this session once collection and indexing finish, unless the user turns off the eye icon. Let the user know you will continue automatically when the crawl finishes, or sooner if they ask.",
-        owc_ai::ai_instructions()
+        "{base}\n\nDesktop Agent behaviour:\n- Accepted crawls are watched automatically in the Outputs island and wake this session once collection and indexing finish, unless the user turns off the eye icon. Let the user know you will continue automatically when the crawl finishes, or sooner if they ask."
     )
 }
 
@@ -336,6 +339,13 @@ pub async fn agent_start_session(
 ) -> Result<String, String> {
     let session = connections.session(generation)?;
     session.verify_network(&network_id).await?;
+    let views_markdown = match session
+        .call(false, Some(&network_id), |client| client.list_views())
+        .await
+    {
+        Ok(views) => Some(owc_ai::format_fleet_views_for_instructions(&views)),
+        Err(_) => None,
+    };
     let proxy = ControlProxy::start(session.clone(), network_id)?;
     let config = SessionConfig {
         data_dir: session.local_data_dir(),
@@ -346,8 +356,9 @@ pub async fn agent_start_session(
             "--socket".to_owned(),
             proxy.socket_path().display().to_string(),
         ],
-        instructions: desktop_agent_instructions(),
-        crawl_policy: CrawlPolicy::AskUser,
+        instructions: desktop_agent_instructions(views_markdown.as_deref()),
+        crawl_policy: ToolPolicy::AskUser,
+        view_policy: ToolPolicy::AskUser,
     };
     agents
         .start_with_emitter(
@@ -829,7 +840,8 @@ while True:
                     owc_exe: PathBuf::from("/bin/true"),
                     mcp_args: vec!["mcp".to_owned()],
                     instructions: "DESKTOP_RULES".to_owned(),
-                    crawl_policy: CrawlPolicy::AskUser,
+                    crawl_policy: ToolPolicy::AskUser,
+                    view_policy: ToolPolicy::AskUser,
                 },
                 move |envelope| {
                     let _ = tx.send(envelope);
@@ -984,7 +996,8 @@ while True:
                     owc_exe: PathBuf::from("/bin/true"),
                     mcp_args: vec!["mcp".to_owned()],
                     instructions: "DESKTOP_RULES".to_owned(),
-                    crawl_policy: CrawlPolicy::AskUser,
+                    crawl_policy: ToolPolicy::AskUser,
+                    view_policy: ToolPolicy::AskUser,
                 },
                 move |envelope| {
                     let _ = tx.send(envelope);

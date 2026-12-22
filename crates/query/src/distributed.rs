@@ -42,11 +42,20 @@ pub struct Question {
 }
 
 pub async fn question(sql: &str, limits: QueryLimits) -> Result<Question, String> {
-    let context = context_over(session(limits)?, empty_tables()).await?;
+    question_with_views(sql, limits, &[]).await
+}
+
+pub async fn question_with_views(
+    sql: &str,
+    limits: QueryLimits,
+    views: &[crate::views::FleetView],
+) -> Result<Question, String> {
+    let (context, resolved_views) =
+        context_over(session(limits)?, empty_tables(), views, Some(sql)).await?;
     let frame = context
         .sql_with_options(sql, only_questions())
         .await
-        .map_err(|e| limits.said(&e))?;
+        .map_err(|e| crate::views::broken_view_error(sql, &resolved_views, limits.said(&e)))?;
     let reads_collection = scans_collection(frame.logical_plan());
     let plan = context
         .state()
@@ -438,7 +447,8 @@ fn push_fragment(
     fragments: &mut Vec<Fragment>,
     operations: &mut Operations,
 ) -> Result<Option<LogicalPlan>> {
-    let fragment = match Fragment::new(partial, kind) {
+    let stripped = fragment::strip_view_aliases(partial)?;
+    let fragment = match Fragment::new(&stripped, kind) {
         Ok(fragment) => fragment,
         Err(error) if matches!(partial, LogicalPlan::TableScan(_)) => return Err(error),
         Err(_) => return Ok(None),
@@ -446,21 +456,35 @@ fn push_fragment(
     if fragments.len() >= MAX_INPUTS {
         return plan_err!("SQL input stream limit exceeded");
     }
-    observe(partial, true, operations)?;
-    let schema = partial.schema().clone();
+    observe(&stripped, true, operations)?;
+    let stripped_schema = stripped.schema().clone();
+    let orig_schema = partial.schema().clone();
     let slot = fragments.len();
-    let input = SnapshotExec::new(Arc::new(schema.as_arrow().clone()), slot);
+    let input = SnapshotExec::new(Arc::new(stripped_schema.as_arrow().clone()), slot);
     fragments.push(fragment);
-    Ok(Some(LogicalPlan::TableScan(TableScan {
+    let scan = LogicalPlan::TableScan(TableScan {
         table_name: format!("assigned_{slot}").into(),
         source: provider_as_source(Arc::new(input)),
         projection: None,
-        projected_schema: schema,
+        projected_schema: stripped_schema.clone(),
         filters: vec![],
         fetch: None,
         skip: None,
         statistics_requests: Default::default(),
-    })))
+    });
+    if stripped_schema == orig_schema {
+        return Ok(Some(scan));
+    }
+    let restore: Vec<Expr> = (0..orig_schema.fields().len())
+        .map(|i| {
+            let col = Expr::Column(Column::from(stripped_schema.qualified_field(i)));
+            let (orig_q, orig_f) = orig_schema.qualified_field(i);
+            col.alias_qualified(orig_q.cloned(), orig_f.name())
+        })
+        .collect();
+    Ok(Some(
+        LogicalPlanBuilder::from(scan).project(restore)?.build()?,
+    ))
 }
 
 fn assign(
@@ -600,7 +624,7 @@ pub async fn holder(
     guard: &Arc<ReaderGuard>,
     message_bytes: usize,
 ) -> Result<Holder, String> {
-    let (context, pending) = over_segments(segments, limits, guard, None).await?;
+    let (context, _, pending) = over_segments(segments, limits, guard, None, &[], None).await?;
     make_holder(
         fragments,
         context,
@@ -665,8 +689,8 @@ impl Distributed {
         limits: QueryLimits,
         guard: &Arc<ReaderGuard>,
     ) -> Result<Holder, String> {
-        let (context, pending) =
-            over_segments(segments, limits, guard, Some(&self.context)).await?;
+        let (context, _, pending) =
+            over_segments(segments, limits, guard, Some(&self.context), &[], None).await?;
         make_holder(&self.fragments, context, pending, limits, None).await
     }
 

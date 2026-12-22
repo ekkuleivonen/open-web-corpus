@@ -114,10 +114,12 @@ For example, you manage the peers on your laptop and home server. Alice manages 
 
 **SQL** — Running read-only SQL directly over the corpus tables through `owc sql` or a desktop **SQL** tab.
 
+**View** — A named, documented, plain (unmaterialised) SQL query saved by a **fleet** under the `views.*` schema and shared privately among its **peers**, queryable like any corpus table without storing extra rows.
+
 **Browse** — The desktop web data browser for navigating captured URLs and running omnibox queries. For each URL it shows the capture timeline alongside **Content** (readable offline HTML, JSON, CSV or plain text), **Links** (incoming and outgoing sites and URLs) and **Rows** (indexed `dom`, `json` and `csv` rows), plus **Fetch now** to capture a fresh version through the ranking.
 
-**Agent** — A desktop workspace tab where you investigate the corpus with a local **AI harness** over ACP and MCP, using read-only SQL, inline SQL-backed visualisations (charts, maps and evidence tables) and explicitly approved crawl requests against the **connected peer**.
+**Agent** — A desktop workspace tab where you investigate the corpus with a local **AI harness** over ACP and MCP, using read-only SQL, inline SQL-backed visualisations (charts, maps and evidence tables) and explicitly approved crawl or fleet **view** changes against the **connected peer**.
 
-**Tab** — An independent workspace in the desktop app: **Browse**, **SQL**, **Agent**, or a singleton operational view (**Crawls**, **My fleet**, **Logs**, **Network**).
+**Tab** — An independent workspace in the desktop app: **Browse**, **SQL**, **Agent**, or a singleton operational screen (**Crawls**, **Views**, **My fleet**, **Logs**, **Network**).
 
 **Start Page** — The blank new-tab screen in the desktop app where you choose between **Browse**, **SQL** and **Agent**.

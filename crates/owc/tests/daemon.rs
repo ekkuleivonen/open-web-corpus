@@ -383,6 +383,8 @@ async fn protocol_errors_fail_cleanly_without_stopping_daemon() {
             query: None,
             query_limit: None,
             allow_no_sandbox: None,
+            save_view: None,
+            delete_view: None,
         },
     )
     .await
@@ -408,6 +410,8 @@ async fn protocol_errors_fail_cleanly_without_stopping_daemon() {
             query: None,
             query_limit: None,
             allow_no_sandbox: None,
+            save_view: None,
+            delete_view: None,
         },
     )
     .await
@@ -1373,6 +1377,445 @@ async fn browser_sandbox_command_updates_marker_and_wakes_recheck_immediately() 
     })
     .await;
     assert!(!rechecked.allow_no_sandbox);
+
+    Client::connect(&data).await.unwrap().stop().await.unwrap();
+    daemon.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn fleet_views_control_sql_and_cli_work_end_to_end() {
+    use owc_control::{DeleteViewRequest, SaveViewRequest, ViewInfo};
+    use std::collections::BTreeMap;
+
+    let server = TestServer::start().await;
+    let root = tempfile::tempdir_in("/tmp").unwrap();
+    let data = owc_control::peer_dir(root.path());
+    fs::create_dir(&data).unwrap();
+    Network::create(None, Protection::default())
+        .unwrap()
+        .initialise(&data)
+        .unwrap();
+
+    {
+        let mut store = Store::open(&data).unwrap();
+        let mut record = owc_store::CaptureRecord::new("https://example.test/", 1_000, "v-daemon");
+        record.http_status = Some(200);
+        record.format = Some("html".into());
+        let body = b"<html><head><title>Example</title></head><body>Hello</body></html>";
+        store
+            .record_response(
+                &Segment::from_key("example.test"),
+                record,
+                Some(body.as_slice()),
+                Some(body.as_slice()),
+            )
+            .unwrap();
+    }
+
+    let peer_data = data.clone();
+    let fetcher = server.fetcher();
+    let daemon =
+        tokio::spawn(async move { serve(peer_data, fetcher, std::future::pending()).await });
+    wait::peer_answers(&data, &daemon).await;
+    wait::complete(&data).await;
+    wait::until("capture to be indexed", || async {
+        let mut count = 0i64;
+        let status = Client::connect(&data)
+            .await
+            .unwrap()
+            .sql("SELECT count(*) FROM pages".into(), |part| {
+                if let Some(row) = part.rows.first()
+                    && let Some(Value::Integer(n)) = row.first()
+                {
+                    count = *n;
+                }
+            })
+            .await;
+        (status.is_ok() && count == 1).then_some(())
+    })
+    .await;
+
+    for missing in [
+        {
+            let mut req = Request::save_view(SaveViewRequest {
+                name: "x".into(),
+                sql: "SELECT 1".into(),
+                description: String::new(),
+                column_descriptions: BTreeMap::new(),
+                dry_run: true,
+                create_only: false,
+            });
+            req.save_view = None;
+            req
+        },
+        {
+            let mut req = Request::delete_view(DeleteViewRequest {
+                name: "x".into(),
+                cascade: false,
+            });
+            req.delete_view = None;
+            req
+        },
+    ] {
+        let mut raw = UnixStream::connect(socket_path(&data)).await.unwrap();
+        write_frame(&mut raw, &missing).await.unwrap();
+        let response: Response = read_frame(&mut raw).await.unwrap().unwrap();
+        let err = response.error.unwrap();
+        assert_eq!(err.error_code(), ErrorCode::InvalidRequest);
+        assert_eq!(err.message, "missing view payload");
+    }
+
+    assert!(
+        Client::connect(&data)
+            .await
+            .unwrap()
+            .list_views()
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    let dry = Client::connect(&data)
+        .await
+        .unwrap()
+        .save_view(SaveViewRequest {
+            name: "site_pages".into(),
+            sql: "SELECT site, url FROM pages".into(),
+            description: "Captured pages by site".into(),
+            column_descriptions: BTreeMap::from([("site".into(), "Canonical site".into())]),
+            dry_run: true,
+            create_only: true,
+        })
+        .await
+        .unwrap();
+    assert_eq!(dry.name, "site_pages");
+    assert_eq!(dry.columns.len(), 2);
+    assert_eq!(
+        dry.columns[0].description.as_deref(),
+        Some("Canonical site")
+    );
+    assert!(
+        Client::connect(&data)
+            .await
+            .unwrap()
+            .list_views()
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    let saved = Client::connect(&data)
+        .await
+        .unwrap()
+        .save_view(SaveViewRequest {
+            name: "site_pages".into(),
+            sql: "SELECT site, url FROM pages".into(),
+            description: "Captured pages by site".into(),
+            column_descriptions: BTreeMap::from([("site".into(), "Canonical site".into())]),
+            dry_run: false,
+            create_only: true,
+        })
+        .await
+        .unwrap();
+    assert_eq!(saved.name, "site_pages");
+
+    for dry_run in [true, false] {
+        let dup_err = Client::connect(&data)
+            .await
+            .unwrap()
+            .save_view(SaveViewRequest {
+                name: "site_pages".into(),
+                sql: "SELECT site, url FROM pages".into(),
+                description: "Duplicate".into(),
+                column_descriptions: BTreeMap::new(),
+                dry_run,
+                create_only: true,
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&dup_err, ClientError::Remote(e) if e.error_code() == ErrorCode::InvalidRequest && e.message.contains("already exists")),
+            "dry_run={dry_run}: {dup_err:?}"
+        );
+    }
+
+    let replaced = Client::connect(&data)
+        .await
+        .unwrap()
+        .save_view(SaveViewRequest {
+            name: "site_pages".into(),
+            sql: "SELECT site, url FROM pages".into(),
+            description: "Captured pages by site (updated)".into(),
+            column_descriptions: BTreeMap::from([("site".into(), "Canonical site".into())]),
+            dry_run: false,
+            create_only: false,
+        })
+        .await
+        .unwrap();
+    assert_eq!(replaced.description, "Captured pages by site (updated)");
+
+    let dependent = Client::connect(&data)
+        .await
+        .unwrap()
+        .save_view(SaveViewRequest {
+            name: "site_counts".into(),
+            sql: "SELECT site, count(*) AS page_count FROM views.site_pages GROUP BY site".into(),
+            description: "Page counts per site".into(),
+            column_descriptions: BTreeMap::from([(
+                "page_count".into(),
+                "Number of captured pages".into(),
+            )]),
+            dry_run: false,
+            create_only: true,
+        })
+        .await
+        .unwrap();
+    assert_eq!(dependent.uses, vec!["site_pages"]);
+    assert!(dependent.used_by.is_empty());
+
+    let listed = Client::connect(&data)
+        .await
+        .unwrap()
+        .list_views()
+        .await
+        .unwrap();
+    assert_eq!(listed.len(), 2);
+    let base_info = listed.iter().find(|v| v.name == "site_pages").unwrap();
+    assert_eq!(base_info.used_by, vec!["site_counts"]);
+
+    let mut show_rows = Vec::new();
+    Client::connect(&data)
+        .await
+        .unwrap()
+        .sql("SHOW TABLES".into(), |part| show_rows.extend(part.rows))
+        .await
+        .unwrap();
+    let view_tables: Vec<(String, String)> = show_rows
+        .iter()
+        .filter_map(|row| match (row.get(1), row.get(2)) {
+            (Some(Value::Text(schema)), Some(Value::Text(table))) if schema == "views" => {
+                Some((schema.clone(), table.clone()))
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(
+        view_tables.contains(&("views".into(), "site_pages".into())),
+        "{show_rows:?}"
+    );
+    assert!(
+        view_tables.contains(&("views".into(), "site_counts".into())),
+        "{show_rows:?}"
+    );
+
+    let mut describe_cols = Vec::new();
+    Client::connect(&data)
+        .await
+        .unwrap()
+        .sql("DESCRIBE views.site_pages".into(), |part| {
+            for row in part.rows {
+                if let Some(Value::Text(col)) = row.first() {
+                    describe_cols.push(col.clone());
+                }
+            }
+        })
+        .await
+        .unwrap();
+    assert_eq!(describe_cols, vec!["site", "url"]);
+
+    let mut query_rows = Vec::new();
+    Client::connect(&data)
+        .await
+        .unwrap()
+        .sql(
+            "SELECT site, page_count FROM views.site_counts ORDER BY site".into(),
+            |part| query_rows.extend(part.rows),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        query_rows,
+        vec![vec![Value::Text("example.test".into()), Value::Integer(1)]]
+    );
+
+    for ddl in [
+        "CREATE VIEW views.illegal AS SELECT 1",
+        "DROP VIEW views.site_pages",
+    ] {
+        let rejected = Client::connect(&data)
+            .await
+            .unwrap()
+            .sql(ddl.into(), |_| {})
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&rejected, ClientError::Remote(error) if error.error_code() == ErrorCode::InvalidRequest),
+            "{ddl}: {rejected:?}"
+        );
+    }
+
+    let blocked = Client::connect(&data)
+        .await
+        .unwrap()
+        .delete_view(DeleteViewRequest {
+            name: "site_pages".into(),
+            cascade: false,
+        })
+        .await
+        .unwrap_err();
+    match blocked {
+        ClientError::Remote(error) => {
+            assert_eq!(error.error_code(), ErrorCode::InvalidRequest);
+            assert!(
+                error.message.contains("site_counts"),
+                "expected dependent view name in error: {}",
+                error.message
+            );
+        }
+        other => panic!("expected remote error, got {other}"),
+    }
+
+    let deleted = Client::connect(&data)
+        .await
+        .unwrap()
+        .delete_view(DeleteViewRequest {
+            name: "site_pages".into(),
+            cascade: true,
+        })
+        .await
+        .unwrap();
+    assert_eq!(deleted.len(), 2);
+    assert!(deleted.contains(&"site_pages".into()));
+    assert!(deleted.contains(&"site_counts".into()));
+    assert!(
+        Client::connect(&data)
+            .await
+            .unwrap()
+            .list_views()
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    let run_cli = async |args: &[&str]| {
+        tokio::process::Command::new(env!("CARGO_BIN_EXE_owc"))
+            .arg("--data")
+            .arg(root.path())
+            .arg("view")
+            .args(args)
+            .output()
+            .await
+            .unwrap()
+    };
+
+    let empty_list = run_cli(&["list"]).await;
+    assert!(empty_list.status.success(), "{empty_list:?}");
+    assert_eq!(
+        String::from_utf8(empty_list.stdout).unwrap().trim(),
+        "No fleet views saved yet."
+    );
+
+    let dry_cli = run_cli(&[
+        "save",
+        "cli_view",
+        "SELECT site FROM pages",
+        "--description",
+        "Sites captured",
+        "--column",
+        "site=Canonical site",
+        "--dry-run",
+    ])
+    .await;
+    assert!(dry_cli.status.success(), "{dry_cli:?}");
+    let dry_stdout = String::from_utf8(dry_cli.stdout).unwrap();
+    assert!(
+        dry_stdout.contains("Dry run passed — view not saved."),
+        "{dry_stdout}"
+    );
+    assert!(dry_stdout.contains("views.cli_view"), "{dry_stdout}");
+
+    let dry_json_cli = run_cli(&[
+        "save",
+        "cli_view",
+        "SELECT site FROM pages",
+        "--dry-run",
+        "--json",
+    ])
+    .await;
+    assert!(dry_json_cli.status.success(), "{dry_json_cli:?}");
+    let dry_json: serde_json::Value = serde_json::from_slice(&dry_json_cli.stdout).unwrap();
+    assert_eq!(dry_json["dry_run"], true);
+    assert_eq!(dry_json["name"], "cli_view");
+
+    let save_cli = run_cli(&[
+        "save",
+        "cli_view",
+        "SELECT site FROM pages",
+        "--description",
+        "Sites captured",
+        "--column",
+        "site=Canonical site",
+        "--json",
+    ])
+    .await;
+    assert!(save_cli.status.success(), "{save_cli:?}");
+    let saved_json: ViewInfo = serde_json::from_slice(&save_cli.stdout).unwrap();
+    assert_eq!(saved_json.name, "cli_view");
+
+    let overwrite_refused = run_cli(&[
+        "save",
+        "cli_view",
+        "SELECT site FROM pages",
+        "--description",
+        "No replace flag",
+    ])
+    .await;
+    assert!(!overwrite_refused.status.success());
+    assert!(
+        String::from_utf8(overwrite_refused.stderr)
+            .unwrap()
+            .contains("already exists")
+    );
+
+    let overwrite_ok = run_cli(&[
+        "save",
+        "cli_view",
+        "SELECT site FROM pages",
+        "--description",
+        "Sites captured",
+        "--column",
+        "site=Canonical site",
+        "--replace",
+    ])
+    .await;
+    assert!(overwrite_ok.status.success(), "{overwrite_ok:?}");
+
+    let show_cli = run_cli(&["show", "views.cli_view"]).await;
+    assert!(show_cli.status.success(), "{show_cli:?}");
+    let show_stdout = String::from_utf8(show_cli.stdout).unwrap();
+    assert!(show_stdout.contains("views.cli_view"), "{show_stdout}");
+    assert!(show_stdout.contains("Canonical site"), "{show_stdout}");
+
+    let missing_cli = run_cli(&["show", "missing_view"]).await;
+    assert!(!missing_cli.status.success());
+    assert!(
+        String::from_utf8(missing_cli.stderr)
+            .unwrap()
+            .contains("view 'missing_view' not found")
+    );
+
+    let list_cli = run_cli(&["list"]).await;
+    assert!(list_cli.status.success(), "{list_cli:?}");
+    let list_stdout = String::from_utf8(list_cli.stdout).unwrap();
+    assert!(list_stdout.contains("views.cli_view"), "{list_stdout}");
+    assert!(list_stdout.contains("Sites captured"), "{list_stdout}");
+
+    let delete_cli = run_cli(&["delete", "views.cli_view"]).await;
+    assert!(delete_cli.status.success(), "{delete_cli:?}");
+    assert_eq!(
+        String::from_utf8(delete_cli.stdout).unwrap().trim(),
+        "Deleted: views.cli_view"
+    );
 
     Client::connect(&data).await.unwrap().stop().await.unwrap();
     daemon.await.unwrap().unwrap();

@@ -74,7 +74,7 @@ export type AgentToolItem = {
   detail?: string | null;
 };
 
-export type CrawlApprovalDecision = "pending" | "approving" | "approved" | "declining" | "declined";
+export type CrawlApprovalDecision = "pending" | "approving" | "approved" | "declining" | "declined" | "expired";
 
 export type CrawlWatchState = "watching" | "off" | "triggered" | "none";
 
@@ -82,10 +82,28 @@ export type AgentCrawlApprovalItem = {
   id: string;
   kind: "crawl-approval";
   requestId: string;
+  sessionId?: string | null;
   toolName: string;
   pattern: string;
   from: string | null;
   limit: number | null;
+  decision: CrawlApprovalDecision;
+  error?: string | null;
+};
+
+export type AgentViewApprovalItem = {
+  id: string;
+  kind: "view-approval";
+  requestId: string;
+  sessionId?: string | null;
+  toolName: string;
+  action: "save" | "delete";
+  name: string;
+  sql?: string | null;
+  description?: string | null;
+  columnDescriptions?: Record<string, string> | null;
+  replace?: boolean;
+  cascade: boolean;
   decision: CrawlApprovalDecision;
   error?: string | null;
 };
@@ -136,6 +154,7 @@ export type AgentTimelineItem =
   | AgentSqlItem
   | AgentToolItem
   | AgentCrawlApprovalItem
+  | AgentViewApprovalItem
   | AgentCrawlStatusItem
   | AgentCrawlWakeupItem
   | AgentVisualItem;
@@ -433,7 +452,9 @@ export function canConvertAgentFromStartPage(tab: AgentTab): boolean {
 }
 
 export function hasPendingApproval(tab: AgentTab): boolean {
-  return tab.items.some((item) => item.kind === "crawl-approval" && item.decision === "pending");
+  return tab.items.some(
+    (item) => (item.kind === "crawl-approval" || item.kind === "view-approval") && item.decision === "pending",
+  );
 }
 
 export function hasWatchedCrawl(tab: AgentTab): boolean {
@@ -488,12 +509,39 @@ function finishStreamingAssistant(items: readonly AgentTimelineItem[]): AgentTim
   return changed ? next : [...items];
 }
 
+function expirePendingApprovals(items: readonly AgentTimelineItem[]): AgentTimelineItem[] {
+  let changed = false;
+  const next = items.map((item) => {
+    if (
+      (item.kind === "crawl-approval" || item.kind === "view-approval") &&
+      (item.decision === "pending" || item.decision === "approving" || item.decision === "declining")
+    ) {
+      changed = true;
+      return { ...item, decision: "expired" as const, error: null };
+    }
+    return item;
+  });
+  return changed ? next : [...items];
+}
+
+export function expireAgentPendingApprovals(tab: AgentTab): AgentTab {
+  const items = expirePendingApprovals(tab.items);
+  return items === tab.items ? tab : { ...tab, items };
+}
+
 function cancelRunningTools(items: readonly AgentTimelineItem[]): AgentTimelineItem[] {
   let changed = false;
   const next = items.map((item) => {
     if ((item.kind === "sql" || item.kind === "tool") && item.status === "running") {
       changed = true;
       return { ...item, status: "cancelled" as const };
+    }
+    if (
+      (item.kind === "crawl-approval" || item.kind === "view-approval") &&
+      (item.decision === "pending" || item.decision === "approving" || item.decision === "declining")
+    ) {
+      changed = true;
+      return { ...item, decision: "expired" as const, error: null };
     }
     return item;
   });
@@ -574,7 +622,7 @@ export function startAgentTurn(
     contexts: [],
     sessionStatus: startingSession ? "starting" : "streaming",
     statusMessage: startingSession ? "Starting AI harness…" : null,
-    items: [...finishStreamingAssistant(tab.items), userItem],
+    items: [...expirePendingApprovals(finishStreamingAssistant(tab.items)), userItem],
     lastSubmittedDraft: { text, contexts: [...contexts] },
     bannerError: null,
     activeTurnStartedAt: now,
@@ -669,7 +717,7 @@ export function startAgentCrawlWakeupTurn(
     fromStartPage: false,
     sessionStatus: startingSession ? "starting" : "streaming",
     statusMessage: startingSession ? "Starting AI harness…" : null,
-    items: [...finishStreamingAssistant(tab.items), wakeupItem],
+    items: [...expirePendingApprovals(finishStreamingAssistant(tab.items)), wakeupItem],
     lastSubmittedDraft: null,
     bannerError: null,
     activeTurnStartedAt: now,
@@ -710,7 +758,7 @@ export function startQueuedAgentTurn(
     fromStartPage: false,
     sessionStatus: startingSession ? "starting" : "streaming",
     statusMessage: startingSession ? "Starting AI harness…" : null,
-    items: [...finishStreamingAssistant(tab.items), turnItem],
+    items: [...expirePendingApprovals(finishStreamingAssistant(tab.items)), turnItem],
     queuedPrompts: tab.queuedPrompts.filter((item) => item.id !== queueId),
     lastSubmittedDraft: entry.crawlWakeup ? null : { text: entry.text, contexts: [...entry.contexts] },
     bannerError: null,
@@ -769,7 +817,7 @@ export function dismissAgentBannerError(tab: AgentTab): AgentTab {
 }
 
 export function applyAgentError(tab: AgentTab, message: string, now = Date.now()): AgentTab {
-  const baseItems = finishStreamingAssistant(tab.items);
+  const baseItems = expirePendingApprovals(finishStreamingAssistant(tab.items));
   const shouldRecover = !tab.turnHadOutput && tab.lastSubmittedDraft !== null;
   let items = baseItems;
   let draft = tab.draft;
@@ -805,10 +853,19 @@ export function updateAgentPermissionState(
   requestId: string,
   decision: CrawlApprovalDecision,
   error?: string | null,
+  sessionId?: string | null,
 ): AgentTab {
   let changed = false;
   const items = tab.items.map((item) => {
-    if (item.kind !== "crawl-approval" || item.requestId !== requestId) return item;
+    if ((item.kind !== "crawl-approval" && item.kind !== "view-approval") || item.requestId !== requestId) {
+      return item;
+    }
+    if (item.decision === "expired") {
+      return item;
+    }
+    if (sessionId !== undefined && (item.sessionId ?? null) !== sessionId) {
+      return item;
+    }
     changed = true;
     return { ...item, decision, error: error ?? null };
   });
@@ -853,6 +910,28 @@ function numberField(input: unknown, key: string): number | null {
   return typeof val === "number" && Number.isFinite(val) ? val : null;
 }
 
+function booleanField(input: unknown, key: string): boolean {
+  if (!isRecord(input)) return false;
+  return input[key] === true;
+}
+
+function stringMapField(input: unknown, key: string): Record<string, string> | null {
+  if (!isRecord(input)) return null;
+  const raw = input[key];
+  if (!isRecord(raw)) return null;
+  const result: Record<string, string> = {};
+  let count = 0;
+  for (const [entryKey, entryValue] of Object.entries(raw)) {
+    const trimmedKey = entryKey.trim();
+    if (!trimmedKey || typeof entryValue !== "string") continue;
+    const trimmedVal = entryValue.trim();
+    if (!trimmedVal) continue;
+    result[trimmedKey] = trimmedVal;
+    count += 1;
+  }
+  return count > 0 ? result : null;
+}
+
 function normalizeToolStatus(status: string | null | undefined): AgentToolStatus {
   const lower = (status ?? "").toLowerCase();
   if (lower === "completed" || lower === "complete" || lower === "done") return "done";
@@ -885,6 +964,20 @@ function isCrawlTool(name: string | null | undefined): boolean {
 function isStatusTool(name: string | null | undefined): boolean {
   const short = shortToolName(name);
   return short === "status";
+}
+
+export function isSaveViewTool(name: string | null | undefined): boolean {
+  const short = shortToolName(name);
+  return short === "save_view";
+}
+
+export function isDeleteViewTool(name: string | null | undefined): boolean {
+  const short = shortToolName(name);
+  return short === "delete_view";
+}
+
+export function isViewMutationTool(name: string | null | undefined): boolean {
+  return isSaveViewTool(name) || isDeleteViewTool(name);
 }
 
 function parseJsonObject(text: string | null | undefined): Record<string, unknown> | null {
@@ -947,6 +1040,61 @@ function latestCrawlApproval(items: readonly AgentTimelineItem[]): AgentCrawlApp
     if (item.kind === "crawl-approval") return item;
   }
   return null;
+}
+
+function latestViewApproval(items: readonly AgentTimelineItem[]): AgentViewApprovalItem | null {
+  for (let index = items.length - 1; index >= 0; index -= 1) {
+    const item = items[index];
+    if (item.kind === "view-approval") return item;
+  }
+  return null;
+}
+
+function viewToolTargetLabel(
+  rawInput: unknown,
+  outputText: string | null | undefined,
+  fallbackName?: string | null,
+): string {
+  const fromInput = stringField(rawInput, "name");
+  if (fromInput) {
+    return `views.${fromInput.replace(/^views\./, "")}`;
+  }
+  const parsed = parseJsonObject(outputText);
+  if (parsed) {
+    const qualified = stringField(parsed, "qualified_name");
+    if (qualified) return qualified;
+    const fromOutput = stringField(parsed, "name");
+    if (fromOutput) return `views.${fromOutput.replace(/^views\./, "")}`;
+    if (Array.isArray(parsed.qualified_names)) {
+      const names = parsed.qualified_names.filter((entry): entry is string => typeof entry === "string" && entry.length > 0);
+      if (names.length > 0) return names.join(", ");
+    }
+  }
+  if (fallbackName && fallbackName.trim().length > 0) {
+    return `views.${fallbackName.trim().replace(/^views\./, "")}`;
+  }
+  return "fleet view";
+}
+
+function viewToolSummary(
+  toolName: string | null | undefined,
+  rawInput: unknown,
+  status: AgentToolStatus,
+  outputText?: string | null,
+  fallbackName?: string | null,
+): string {
+  const target = viewToolTargetLabel(rawInput, outputText, fallbackName);
+  if (isDeleteViewTool(toolName)) {
+    const cascade = booleanField(rawInput, "cascade");
+    if (status === "done") return `Deleted ${target}`;
+    if (status === "cancelled") return `Cancelled deleting ${target}`;
+    if (status === "error") return `Could not delete ${target}`;
+    return cascade ? `Deleting ${target} (cascade)…` : `Deleting ${target}…`;
+  }
+  if (status === "done") return `Saved ${target}`;
+  if (status === "cancelled") return `Cancelled saving ${target}`;
+  if (status === "error") return `Could not save ${target}`;
+  return `Saving ${target}…`;
 }
 
 function statusToolSummary(rawInput: unknown, done: boolean): string {
@@ -1066,7 +1214,9 @@ export function applyAgentEvent(tab: AgentTab, event: AgentEvent, now = Date.now
       const seq = tab.nextItemSeq;
       const summary = isStatusTool(name)
         ? statusToolSummary(event.rawInput, false)
-        : `Running ${shortToolName(name) || "tool"}…`;
+        : isViewMutationTool(name)
+          ? viewToolSummary(name, event.rawInput, "running", null, latestViewApproval(items)?.name)
+          : `Running ${shortToolName(name) || "tool"}…`;
       items.push({
         id: `agent-tool-${tab.id}-${seq}`,
         kind: "tool",
@@ -1292,8 +1442,15 @@ export function applyAgentEvent(tab: AgentTab, event: AgentEvent, now = Date.now
       }
 
       if (existingIndex >= 0 && existing?.kind === "tool") {
-        const nextSummary =
-          isStatusTool(effectiveName) && status === "done"
+        const nextSummary = isViewMutationTool(effectiveName)
+          ? viewToolSummary(
+              effectiveName,
+              event.rawInput,
+              status,
+              event.outputText,
+              latestViewApproval(items)?.name,
+            )
+          : isStatusTool(effectiveName) && status === "done"
             ? statusToolSummary(event.rawInput, true)
             : existing.summary;
         items[existingIndex] = {
@@ -1312,13 +1469,21 @@ export function applyAgentEvent(tab: AgentTab, event: AgentEvent, now = Date.now
         kind: "tool",
         toolCallId: event.id,
         toolName,
-        summary: isStatusTool(effectiveName)
-          ? statusToolSummary(event.rawInput, status === "done")
-          : status === "done"
-            ? `Finished ${toolName}`
-            : status === "cancelled"
-              ? `Cancelled ${toolName}`
-              : `Running ${toolName}…`,
+        summary: isViewMutationTool(effectiveName)
+          ? viewToolSummary(
+              effectiveName,
+              event.rawInput,
+              status,
+              event.outputText,
+              latestViewApproval(items)?.name,
+            )
+          : isStatusTool(effectiveName)
+            ? statusToolSummary(event.rawInput, status === "done")
+            : status === "done"
+              ? `Finished ${toolName}`
+              : status === "cancelled"
+                ? `Cancelled ${toolName}`
+                : `Running ${toolName}…`,
         status,
         detail: event.outputText ?? null,
       });
@@ -1326,20 +1491,51 @@ export function applyAgentEvent(tab: AgentTab, event: AgentEvent, now = Date.now
     }
     case "permissionRequest": {
       const items = finishStreamingAssistant(tab.items);
-      if (items.some((item) => item.kind === "crawl-approval" && item.requestId === event.requestId)) {
+      const activeSessionId = tab.sessionId ?? null;
+      if (
+        items.some(
+          (item) =>
+            (item.kind === "crawl-approval" || item.kind === "view-approval") &&
+            item.requestId === event.requestId &&
+            (item.sessionId ?? null) === activeSessionId,
+        )
+      ) {
         return { ...tab, turnHadOutput: true, lastSubmittedDraft: null, items };
       }
       const seq = tab.nextItemSeq;
-      items.push({
-        id: `agent-perm-${tab.id}-${seq}`,
-        kind: "crawl-approval",
-        requestId: event.requestId,
-        toolName: event.toolName,
-        pattern: stringField(event.rawInput, "pattern") ?? "",
-        from: stringField(event.rawInput, "from"),
-        limit: numberField(event.rawInput, "limit"),
-        decision: "pending",
-      });
+      if (isViewMutationTool(event.toolName)) {
+        const action = isDeleteViewTool(event.toolName) ? "delete" : "save";
+        const rawName = stringField(event.rawInput, "name") ?? "";
+        const name = rawName.replace(/^views\./, "");
+        items.push({
+          id: `agent-perm-${tab.id}-${seq}`,
+          kind: "view-approval",
+          requestId: event.requestId,
+          sessionId: activeSessionId,
+          toolName: event.toolName,
+          action,
+          name,
+          sql: action === "save" ? stringField(event.rawInput, "sql") : null,
+          description: action === "save" ? stringField(event.rawInput, "description") : null,
+          columnDescriptions:
+            action === "save" ? stringMapField(event.rawInput, "column_descriptions") : null,
+          replace: action === "save" ? booleanField(event.rawInput, "replace") : false,
+          cascade: action === "delete" ? booleanField(event.rawInput, "cascade") : false,
+          decision: "pending",
+        });
+      } else {
+        items.push({
+          id: `agent-perm-${tab.id}-${seq}`,
+          kind: "crawl-approval",
+          requestId: event.requestId,
+          sessionId: activeSessionId,
+          toolName: event.toolName,
+          pattern: stringField(event.rawInput, "pattern") ?? "",
+          from: stringField(event.rawInput, "from"),
+          limit: numberField(event.rawInput, "limit"),
+          decision: "pending",
+        });
+      }
       return {
         ...tab,
         sessionStatus: "streaming",

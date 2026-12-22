@@ -4750,6 +4750,7 @@ version = "0.1.20"
 dependencies = [
  "agent-client-protocol",
  "flate2",
+ "owc-control",
  "reqwest",
  "serde",
  "serde_json",

@@ -6,8 +6,9 @@ import { formatSql } from "@/lib/sql";
 import { createStore } from "@/lib/store";
 
 export const newCrawlSheet = createStore<{ scope: Scope; initial: NewCrawl } | null>(null);
+export const selectedViewName = createStore<string | null>(null);
 
-type QueryOrigin = "/crawls" | "/browse";
+type QueryOrigin = "/crawls" | "/browse" | "/views";
 export const queryDraft = createStore<{ sql: string; from?: QueryOrigin; scope?: Scope } | null>(null);
 
 export type ActionError = { message: string; at: number };

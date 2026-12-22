@@ -1,7 +1,8 @@
-import { ChevronRight, Play } from "lucide-react";
+import { ArrowUpRight, ChevronRight, Play } from "lucide-react";
 import { useState } from "react";
 import { cn } from "cn";
-import type { TableInfo } from "@/lib/control";
+import type { TableInfo, ViewInfo } from "@/lib/control";
+import { formatDataType, quoteIdentifier } from "@/lib/sql";
 import { useTables } from "./queries";
 
 const GROUPS: { title: string; tables: string[] }[] = [
@@ -11,10 +12,21 @@ const GROUPS: { title: string; tables: string[] }[] = [
 
 type TableBrowserProps = {
   onPreview: (table: TableInfo) => void;
+  onPreviewView?: (view: ViewInfo) => void;
+  onInspectView?: (view: ViewInfo) => void;
   onInsert: (text: string) => void;
+  views?: ViewInfo[];
+  viewsError?: unknown;
 };
 
-export function TableBrowser({ onPreview, onInsert }: TableBrowserProps) {
+export function TableBrowser({
+  onPreview,
+  onPreviewView,
+  onInspectView,
+  onInsert,
+  views = [],
+  viewsError,
+}: TableBrowserProps) {
   const { data: tables = [], error } = useTables();
   const [open, setOpen] = useState<string | null>(null);
   const grouped = GROUPS.map((group) => ({
@@ -24,6 +36,7 @@ export function TableBrowser({ onPreview, onInsert }: TableBrowserProps) {
   const known = new Set(GROUPS.flatMap((group) => group.tables));
   const others = tables.filter((table) => !known.has(table.name));
   if (others.length > 0) grouped.push({ title: "Other", tables: others });
+  const sortedViews = [...views].sort((a, b) => a.name.localeCompare(b.name));
 
   return (
     <div className="space-y-4 p-2">
@@ -34,19 +47,42 @@ export function TableBrowser({ onPreview, onInsert }: TableBrowserProps) {
       )}
       {grouped.map((group) => (
         <section key={group.title}>
-          <h2 className="px-2 pt-1 pb-1.5 text-[11px] font-medium text-muted-foreground">{group.title}</h2>
+          <h2 className="type-label px-2 pt-1 pb-1.5">{group.title}</h2>
           {group.tables.map((table) => (
             <TableEntry
               key={table.name}
               table={table}
-              expanded={open === table.name}
-              onToggle={() => setOpen(open === table.name ? null : table.name)}
+              expanded={open === `table:${table.name}`}
+              onToggle={() => setOpen(open === `table:${table.name}` ? null : `table:${table.name}`)}
               onPreview={() => onPreview(table)}
               onInsert={onInsert}
             />
           ))}
         </section>
       ))}
+
+      <section aria-label="Views" className="border-t pt-3">
+        <h2 className="type-label px-2 pt-1 pb-1.5">Views</h2>
+        {viewsError ? (
+          <p className="px-2 py-1 text-[11px] leading-snug text-muted-foreground [overflow-wrap:anywhere]">
+            {viewsError instanceof Error ? viewsError.message : String(viewsError)}
+          </p>
+        ) : sortedViews.length === 0 ? (
+          <p className="px-2 py-1 text-[11px] text-muted-foreground">No views yet.</p>
+        ) : (
+          sortedViews.map((view) => (
+            <ViewEntry
+              key={view.name}
+              view={view}
+              expanded={open === `view:${view.name}`}
+              onToggle={() => setOpen(open === `view:${view.name}` ? null : `view:${view.name}`)}
+              onPreview={onPreviewView ? () => onPreviewView(view) : undefined}
+              onInspect={onInspectView ? () => onInspectView(view) : undefined}
+              onInsert={onInsert}
+            />
+          ))
+        )}
+      </section>
     </div>
   );
 }
@@ -62,28 +98,30 @@ type TableEntryProps = {
 function TableEntry({ table, expanded, onToggle, onPreview, onInsert }: TableEntryProps) {
   return (
     <div>
-      <div className="group/entry flex h-7 items-center rounded-md hover:bg-foreground/5">
+      <div className="group/entry relative flex h-7 items-center rounded-md hover:bg-foreground/5">
         <button
           type="button"
           onClick={onToggle}
           aria-expanded={expanded}
-          className="flex h-full min-w-0 flex-1 items-center gap-1.5 pl-1.5 text-left font-mono text-xs"
+          className="flex h-full min-w-0 flex-1 items-center gap-1.5 px-1.5 text-left font-mono text-xs"
         >
           <ChevronRight className={cn("size-3.5 shrink-0 text-muted-foreground transition-transform", expanded && "rotate-90")} />
           <span className="truncate">{table.name}</span>
-          <span className="ml-auto pr-1 font-sans text-[11px] text-muted-foreground tabular-nums">
+          <span className="ml-auto font-sans text-[11px] text-muted-foreground tabular-nums group-hover/entry:opacity-0 group-focus-within/entry:opacity-0">
             {table.columns.length}
           </span>
         </button>
-        <button
-          type="button"
-          onClick={onPreview}
-          title={`Replace the query with a preview of ${table.name}`}
-          aria-label={`Preview ${table.name}`}
-          className="mr-1 flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground opacity-0 group-hover/entry:opacity-100 hover:bg-foreground/10 hover:text-foreground focus-visible:opacity-100"
-        >
-          <Play className="size-3" />
-        </button>
+        <div className="pointer-events-none absolute right-1 flex items-center gap-0.5 opacity-0 group-hover/entry:pointer-events-auto group-hover/entry:opacity-100 group-focus-within/entry:pointer-events-auto group-focus-within/entry:opacity-100">
+          <button
+            type="button"
+            onClick={onPreview}
+            title={`Replace the query with a preview of ${table.name}`}
+            aria-label={`Preview ${table.name}`}
+            className="flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-foreground/10 hover:text-foreground"
+          >
+            <Play className="size-3" />
+          </button>
+        </div>
       </div>
       {expanded && (
         <div className="mb-2 ml-3.5 border-l pl-2.5">
@@ -98,6 +136,97 @@ function TableEntry({ table, expanded, onToggle, onPreview, onInsert }: TableEnt
                 >
                   <span className="truncate font-mono">{column.name}</span>
                   <span className="ml-auto shrink-0 text-muted-foreground">{column.type}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </div>
+  );
+}
+
+type ViewEntryProps = {
+  view: ViewInfo;
+  expanded: boolean;
+  onToggle: () => void;
+  onPreview?: () => void;
+  onInspect?: () => void;
+  onInsert: (text: string) => void;
+};
+
+function ViewEntry({ view, expanded, onToggle, onPreview, onInspect, onInsert }: ViewEntryProps) {
+  const qualified = `views.${view.name}`;
+  return (
+    <div>
+      <div className="group/entry relative flex h-7 items-center rounded-md hover:bg-foreground/5">
+        <button
+          type="button"
+          onClick={onToggle}
+          aria-expanded={expanded}
+          className="flex h-full min-w-0 flex-1 items-center gap-1.5 px-1.5 text-left font-mono text-xs"
+        >
+          <ChevronRight className={cn("size-3.5 shrink-0 text-muted-foreground transition-transform", expanded && "rotate-90")} />
+          <span className="truncate">{qualified}</span>
+          {view.error ? (
+            <span
+              title={view.error}
+              aria-label={`Broken view ${qualified}`}
+              className="ml-auto inline-block size-1.5 shrink-0 rounded-[1.5px] bg-destructive group-hover/entry:opacity-0 group-focus-within/entry:opacity-0"
+            />
+          ) : (
+            <span className="ml-auto font-sans text-[11px] text-muted-foreground tabular-nums group-hover/entry:opacity-0 group-focus-within/entry:opacity-0">
+              {view.columns.length}
+            </span>
+          )}
+        </button>
+        {(onPreview || onInspect) && (
+          <div className="pointer-events-none absolute right-1 flex items-center gap-0.5 opacity-0 group-hover/entry:pointer-events-auto group-hover/entry:opacity-100 group-focus-within/entry:pointer-events-auto group-focus-within/entry:opacity-100">
+            {onPreview && (
+              <button
+                type="button"
+                onClick={onPreview}
+                title={`Replace the query with a preview of ${qualified}`}
+                aria-label={`Preview ${qualified}`}
+                className="flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-foreground/10 hover:text-foreground"
+              >
+                <Play className="size-3" />
+              </button>
+            )}
+            {onInspect && (
+              <button
+                type="button"
+                onClick={onInspect}
+                title={`Inspect ${qualified} in Views`}
+                aria-label={`Inspect ${qualified}`}
+                className="flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-foreground/10 hover:text-foreground"
+              >
+                <ArrowUpRight className="size-3" />
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+      {expanded && (
+        <div className="mb-2 ml-3.5 border-l pl-2.5">
+          {view.error && (
+            <p className="px-1 py-1 font-mono text-[11px] leading-snug text-destructive-foreground [overflow-wrap:anywhere]">
+              {view.error}
+            </p>
+          )}
+          <ul className="py-1">
+            {view.columns.map((column) => (
+              <li key={column.name}>
+                <button
+                  type="button"
+                  onClick={() => onInsert(quoteIdentifier(column.name))}
+                  title="Click to insert at the cursor"
+                  className="flex w-full gap-2 rounded px-1 py-0.5 text-left text-[11px] hover:bg-foreground/5"
+                >
+                  <span className="truncate font-mono">{column.name}</span>
+                  <span className="ml-auto shrink-0 text-muted-foreground">
+                    {formatDataType(column.data_type)}
+                  </span>
                 </button>
               </li>
             ))}
