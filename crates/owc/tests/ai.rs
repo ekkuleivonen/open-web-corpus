@@ -198,6 +198,7 @@ async fn ai_fails_cleanly_when_no_harness_is_installed() {
         .env("PATH", "")
         .env("HOME", empty_home.path())
         .env_remove("OWC_AI_AGENT")
+        .env_remove("GEMINI_API_KEY")
         .output()
         .await
         .unwrap();

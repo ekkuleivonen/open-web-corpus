@@ -164,7 +164,7 @@ enum Command {
     Ai {
         #[arg(
             long,
-            help = "ACP agent command to use instead of automatic harness detection"
+            help = "Harness name (claude, codex, antigravity) or ACP agent command to use instead of automatic detection"
         )]
         agent: Option<String>,
         #[arg(
