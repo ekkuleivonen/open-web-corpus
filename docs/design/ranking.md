@@ -172,17 +172,16 @@ A short repeat is ruled out. The facts every peer must agree on move slowly, and
                                                  each checks it, and keeps it if it is newer
 
  a link comes up, and every 30 seconds (from the lower peer ID)
- (k310) ── "here is my board summary; what is yours?" ──▶ (j990)
-        ◀── a short summary ──
+ (k310) ── "here is my board digest; what is yours?" ──▶ (j990)
+        ◀── a short digest ──
  the same:    both note the match
- different:   whoever is behind lists the peers it holds a report from, with their counters,
-              and the neighbour sends back the reports that are newer or missing
+ different:   either side that may be behind asks that neighbour for newer or missing reports
 ```
 
 Everyone learns a120’s facts. j990 learns which peers k310 has heard from.
 
 - **Live.** A new report is broadcast to the whole network at once. In the test world it reached the last of 50 peers in about two seconds.
-- **Repair.** Neighbours compare a short summary of their boards when a link comes up and every 30 seconds. On the periodic check, only the peer with the lower peer ID asks, carrying its own summary so both sides note a match or repair a mismatch over one connection. Only if the summaries differ do they exchange anything more. A peer also compares when it learns a new fleet binding and when it wakes.
+- **Repair.** Neighbours compare a short digest of their boards when a link comes up and every 30 seconds. On the periodic check, only the peer with the lower peer ID asks, carrying its own digest so both sides note a match over one connection. Only if the digests differ does either side ask that neighbour for missing reports; if the responder is behind, it opens its own outgoing request to pull them without triggering another comparison, and waits before retrying if it made no progress. A peer also compares when it learns a new fleet binding and when it wakes.
 - **A newcomer** compares with its first neighbours straight away.
 - **Not kept on disk.** A peer that restarts posts its own report again and gets the rest from a neighbour.
 
@@ -208,7 +207,7 @@ Everyone learns a120’s facts. j990 learns which peers k310 has heard from.
 
 ### What running it showed
 
-In the test world, with real admission and five runs at each size. Seconds, median and worst. These runs compared every two seconds.
+In the test world, with real admission and five runs at each size, measured on an earlier build that compared every two seconds. Seconds, median and worst.
 
 | Peers | A change reaches the last peer | A newcomer has the whole board | Back in step after a cut |
 |---:|---:|---:|---:|
@@ -224,7 +223,7 @@ In the test world, with real admission and five runs at each size. Seconds, medi
 ### What this costs
 
 - **A made-up report is passed on, though never kept.** iroh-gossip relays a message before OWC has checked it, so an admitted peer can make others carry junk. This is left open while hostile peers are not yet a concern.
-- **Comparing costs little traffic at rest once connections stay warm.** Keeping request sessions open past the 30-second check (45 seconds on the caller, 60 seconds on the responder), checking from one side only, shuffling gossip views every five minutes and disabling QUIC MTU discovery cut steady-state idle traffic in a 12-peer test world from 9.2 MB an hour TX (13.3 GB a month total) to 1.3 MB an hour TX (1.9 GB a month total), while offer changes still reached every peer in about 2.5 seconds and crash detection stayed at about 32 seconds.
+- **Comparing costs little traffic at rest once connections stay warm.** Keeping request sessions open past the 30-second check (45 seconds on the caller, 60 seconds on the responder, evicting the oldest idle session at the 128-session cap), checking from one side only, shuffling gossip views every five minutes and disabling QUIC MTU discovery cut steady-state idle traffic in a 12-peer test world from 9.2 MB an hour TX (13.3 GB a month total) to 1.3 MB an hour TX (1.9 GB a month total), while offer changes still reached every peer in about 2.5 seconds and crash detection stayed at about 32 seconds. On a mismatch, the higher-ID peer’s outgoing request connection opens on demand to pull missing reports.
 - **Most of the remaining idle traffic is iroh’s five-second heartbeat.** iroh 1.7 clamps per-path QUIC keep-alives to five seconds, which costs about 0.11 MB an hour TX for each open connection. With one gossip connection and one request connection per neighbour, five neighbours have a heartbeat floor near 1.1 MB an hour TX (~1.6 GB a month total). Getting lower needs either carrying board checks on the gossip connection or lifting that clamp upstream.
 - **The board is only as fast as the fleet bindings under it.** A report from a peer whose binding has not arrived yet is refused. On an overloaded machine, two runs left a newcomer short of a few bindings after 90 seconds.
 - **After a quick restart, the other peers keep the peer’s previous report for about half a minute** in small networks, until their old connections to it time out. The peer stays on the board meanwhile.

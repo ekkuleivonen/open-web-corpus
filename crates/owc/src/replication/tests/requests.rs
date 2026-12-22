@@ -399,3 +399,39 @@ async fn frontier_queues_before_the_deadline_and_bounds_simultaneous_lookups() -
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn an_idle_request_session_is_evicted_when_all_session_slots_are_full() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    let c = Peer::new(&net, &lookup).await;
+    let held = b
+        .service
+        .requests
+        .sessions
+        .try_acquire_many((routes::MAX_ROOTS - 1) as u32)?;
+    assert!(matches!(
+        a.service
+            .ask(b.id().into(), Request::CanAnswer(vec![]))
+            .await?,
+        Reply::Busy
+    ));
+    assert_eq!(b.service.requests.sessions.available_permits(), 0);
+    assert!(matches!(
+        c.service
+            .ask(b.id().into(), Request::CanAnswer(vec![]))
+            .await?,
+        Reply::Busy
+    ));
+    assert_eq!(b.service.requests.sessions.available_permits(), 0);
+    drop(held);
+    assert!(matches!(
+        a.service
+            .ask(b.id().into(), Request::CanAnswer(vec![]))
+            .await?,
+        Reply::Busy
+    ));
+    Ok(())
+}
