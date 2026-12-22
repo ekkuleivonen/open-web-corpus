@@ -2,6 +2,19 @@ export function quote(text: string) {
   return `'${text.replaceAll("'", "''")}'`;
 }
 
+export function quoteIdentifier(name: string) {
+  return `"${name.replaceAll('"', '""')}"`;
+}
+
+export function formatDataType(arrowType: string) {
+  if (/^(Large)?Utf8(View)?$/.test(arrowType)) return "text";
+  if (/^U?Int\d+$/.test(arrowType)) return "integer";
+  if (/^Float\d+$/.test(arrowType)) return "float";
+  if (arrowType === "Boolean") return "boolean";
+  if (arrowType.startsWith("Timestamp")) return "timestamp";
+  return arrowType;
+}
+
 type SqlToken = {
   kind: "word" | "space" | "paren-open" | "paren-close" | "other";
   text: string;

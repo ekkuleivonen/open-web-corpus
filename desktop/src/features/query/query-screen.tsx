@@ -1,7 +1,7 @@
 import { Link } from "@tanstack/react-router";
-import { ArrowLeft, Compass, Play, Square, SquareTerminal } from "lucide-react";
+import { ArrowLeft, Compass, Layers, Play, Square, SquareTerminal } from "lucide-react";
 import { useRef, useState } from "react";
-import { queryDraft } from "@/app/session";
+import { queryDraft, selectedViewName } from "@/app/session";
 import { useOptionalTabs } from "@/app/tabs";
 import { DEFAULT_SQL, type SqlTab } from "@/app/tabs-state";
 import type { CodeEditorHandle } from "@/components/code-editor";
@@ -10,7 +10,9 @@ import { Inspector, InspectorButton } from "@/components/layout/screen";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
 import { buildSqlContextChip } from "@/features/agent/state";
-import type { TableInfo } from "@/lib/control";
+import { useViews } from "@/features/views/queries";
+import { SaveViewDialog } from "@/features/views/save-view-dialog";
+import type { TableInfo, ViewInfo } from "@/lib/control";
 import { shortcut } from "@/lib/native";
 import { useStore } from "@/lib/store";
 import { count } from "@/lib/text";
@@ -23,6 +25,7 @@ import { previewQuery, starterQueries } from "./sql-templates";
 import { TableBrowser } from "./table-browser";
 
 const NO_TABLES: TableInfo[] = [];
+const NO_VIEWS: ViewInfo[] = [];
 
 export type QueryScreenProps = {
   tab?: SqlTab;
@@ -49,8 +52,12 @@ export function QueryScreen({
   const draft = useStore(queryDraft);
   const sharedRun = useStore(queryRun);
   const [localOpen, setLocalOpen] = useState(true);
+  const [saveDialogOpen, setSaveDialogOpen] = useState(false);
   const editor = useRef<CodeEditorHandle>(null);
   const tables = useTables().data;
+  const viewScope = tabs?.scope ?? draft?.scope ?? null;
+  const viewsQuery = useViews(viewScope);
+  const views = viewsQuery.data ?? NO_VIEWS;
 
   const sql = tab ? tab.sql : (draft?.sql ?? DEFAULT_SQL);
   const run = tab ? tab.run : sharedRun;
@@ -148,10 +155,22 @@ export function QueryScreen({
         <div className="ml-auto flex shrink-0 items-center gap-2">
           {!tabs && !tab && draft?.from && (
             <Button variant="outline" size="sm" asChild>
-              <Link to={draft.from === "/crawls" ? "/crawls" : "/browse"}>
+              <Link to={draft.from === "/crawls" ? "/crawls" : draft.from === "/views" ? "/views" : "/browse"}>
                 <ArrowLeft />
-                Back to {draft.from === "/crawls" ? "Crawls" : "Browse"}
+                Back to {draft.from === "/crawls" ? "Crawls" : draft.from === "/views" ? "Views" : "Browse"}
               </Link>
+            </Button>
+          )}
+          {viewScope && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={sql.trim() === ""}
+              onClick={() => setSaveDialogOpen(true)}
+            >
+              <Layers />
+              Save as view
             </Button>
           )}
           {tabs && (
@@ -206,7 +225,14 @@ export function QueryScreen({
 
       <div className="flex min-h-0 flex-1">
         <div className="flex min-w-0 flex-1 flex-col">
-          <SqlEditor ref={editor} value={sql} onChange={setSql} onRun={submit} tables={tables ?? NO_TABLES} />
+          <SqlEditor
+            ref={editor}
+            value={sql}
+            onChange={setSql}
+            onRun={submit}
+            tables={tables ?? NO_TABLES}
+            views={views}
+          />
           {run.status === "running" ? (
             <QueryProgress startedAt={run.startedAt} onCancel={cancel} />
           ) : run.status === "failed" ? (
@@ -232,11 +258,31 @@ export function QueryScreen({
 
         <Inspector open={open}>
           <TableBrowser
+            views={views}
+            viewsError={viewsQuery.error}
             onPreview={(table) => pickStarter(previewQuery(table.name))}
+            onPreviewView={(view) => pickStarter(previewQuery(`views.${view.name}`))}
+            onInspectView={
+              tabs
+                ? (view) => {
+                    selectedViewName.set(view.name);
+                    tabs.openUtilityTab("views");
+                  }
+                : undefined
+            }
             onInsert={(text) => editor.current?.insert(text)}
           />
         </Inspector>
       </div>
+
+      {viewScope && saveDialogOpen && (
+        <SaveViewDialog
+          open={saveDialogOpen}
+          scope={viewScope}
+          initialSql={sql}
+          onClose={() => setSaveDialogOpen(false)}
+        />
+      )}
     </div>
   );
 }

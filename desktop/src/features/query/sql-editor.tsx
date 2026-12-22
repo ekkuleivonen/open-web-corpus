@@ -1,14 +1,28 @@
 import { autocompletion, closeBrackets, closeBracketsKeymap, completionKeymap } from "@codemirror/autocomplete";
-import { PostgreSQL, sql } from "@codemirror/lang-sql";
+import { PostgreSQL, sql, type SQLNamespace } from "@codemirror/lang-sql";
 import { bracketMatching, indentOnInput } from "@codemirror/language";
 import { keymap } from "@codemirror/view";
 import { type Ref, useMemo } from "react";
 import { CodeEditor, type CodeEditorHandle } from "@/components/code-editor";
 import { ResizeHandle, useResizableSize } from "@/components/layout/resizable";
-import type { TableInfo } from "@/lib/control";
+import type { TableInfo, ViewInfo } from "@/lib/control";
 import { sqlHighlighting } from "./sql-theme";
 
 const EDITOR_HEIGHT = { initial: 204, min: 72, max: 640 };
+const NO_VIEWS: ViewInfo[] = [];
+
+export function buildSqlSchema(tables: TableInfo[], views: ViewInfo[] = NO_VIEWS): SQLNamespace {
+  const schema: Record<string, SQLNamespace> = Object.fromEntries(
+    tables.map((table) => [table.name, table.columns.map((column) => column.name)]),
+  );
+  const activeViews = views.filter((view) => !view.error);
+  if (activeViews.length > 0) {
+    schema.views = Object.fromEntries(
+      activeViews.map((view) => [view.name, view.columns.map((column) => column.name)]),
+    );
+  }
+  return schema;
+}
 
 type SqlEditorProps = {
   ref?: Ref<CodeEditorHandle>;
@@ -16,13 +30,14 @@ type SqlEditorProps = {
   onChange: (value: string) => void;
   onRun: () => void;
   tables: TableInfo[];
+  views?: ViewInfo[];
 };
 
-export function SqlEditor({ ref, value, onChange, onRun, tables }: SqlEditorProps) {
+export function SqlEditor({ ref, value, onChange, onRun, tables, views = NO_VIEWS }: SqlEditorProps) {
   const { size: height, resize, commit, reset } = useResizableSize("sql-editor", EDITOR_HEIGHT);
 
   const extensions = useMemo(() => {
-    const schema = Object.fromEntries(tables.map((table) => [table.name, table.columns.map((column) => column.name)]));
+    const schema = buildSqlSchema(tables, views);
     return [
       sql({ dialect: PostgreSQL, schema, upperCaseKeywords: true }),
       sqlHighlighting,
@@ -32,7 +47,7 @@ export function SqlEditor({ ref, value, onChange, onRun, tables }: SqlEditorProp
       autocompletion({ icons: false }),
       keymap.of([...closeBracketsKeymap, ...completionKeymap]),
     ];
-  }, [tables]);
+  }, [tables, views]);
 
   return (
     <div style={{ height }} className="relative max-h-[65%] shrink-0 border-b">

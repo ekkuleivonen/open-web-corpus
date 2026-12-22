@@ -2,6 +2,7 @@ import {
   Check,
   Compass,
   Globe,
+  Layers,
   Menu,
   Plus,
   ScrollText,
@@ -50,6 +51,7 @@ function TabIcon({ tab }: { tab: WorkspaceTab }) {
     if (tab.view === "crawls") return <Workflow className="size-3.5 shrink-0" aria-hidden="true" />;
     if (tab.view === "peer") return <Server className="size-3.5 shrink-0" aria-hidden="true" />;
     if (tab.view === "logs") return <ScrollText className="size-3.5 shrink-0" aria-hidden="true" />;
+    if (tab.view === "views") return <Layers className="size-3.5 shrink-0" aria-hidden="true" />;
     return <Waypoints className="size-3.5 shrink-0" aria-hidden="true" />;
   }
   if (tab.loading) {
@@ -379,6 +381,16 @@ export function TabStrip() {
               Network
               {activeUtility === "network" && <Check className="size-3.5 text-foreground" aria-hidden="true" />}
               <DropdownMenuShortcut>{shortcut("7")}</DropdownMenuShortcut>
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              onSelect={() => openUtilityTab("views")}
+              aria-current={activeUtility === "views" ? "page" : undefined}
+              className={activeUtility === "views" ? "font-medium" : undefined}
+            >
+              <Layers />
+              Views
+              {activeUtility === "views" && <Check className="size-3.5 text-foreground" aria-hidden="true" />}
+              <DropdownMenuShortcut>{shortcut("8")}</DropdownMenuShortcut>
             </DropdownMenuItem>
             <DropdownMenuSeparator />
             <DropdownMenuItem onSelect={() => openNewCrawl(scope)}>

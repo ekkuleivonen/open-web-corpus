@@ -44,7 +44,7 @@ import { starterQueries } from "@/features/query/sql-templates";
 import type { OmniboxHit, OmniboxReply, QueryResult } from "@/lib/control";
 import { formatSql } from "@/lib/sql";
 
-export type UtilityView = "crawls" | "peer" | "logs" | "network";
+export type UtilityView = "crawls" | "peer" | "logs" | "network" | "views";
 
 export type BrowseHistory = HistoryState;
 
@@ -223,6 +223,7 @@ export const UTILITY_LABELS: Record<UtilityView, string> = {
   peer: "My fleet",
   logs: "Logs",
   network: "Network",
+  views: "Views",
 };
 
 export const DEFAULT_SQL = starterQueries[0].sql;
@@ -358,8 +359,8 @@ function rollbackOf(tab: BrowseTab, draftWithoutPage: string): BrowseRollback {
 }
 
 export function extractSqlTable(sql: string): string | null {
-  const match = /\bfrom\s+["'`]?([a-zA-Z_][a-zA-Z0-9_]*)["'`]?/i.exec(sql);
-  return match ? match[1] : null;
+  const match = /\bfrom\s+["'`]?([a-zA-Z_][a-zA-Z0-9_]*(?:\s*\.\s*["'`]?[a-zA-Z_][a-zA-Z0-9_]*)?)["'`]?/i.exec(sql);
+  return match ? match[1].replace(/["'`\s]/g, "") : null;
 }
 
 export function tabTitle(tab: WorkspaceTab): string {

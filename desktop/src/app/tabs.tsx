@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   createContext,
   type ReactNode,
@@ -25,6 +25,7 @@ import {
   type AgentCrawlStatusItem,
   type VisualResolvedSummary,
   formatPromptWithContexts,
+  isViewMutationTool,
   saveLastHarnessId,
 } from "@/features/agent/state";
 import {
@@ -197,6 +198,7 @@ export function TabsProvider({
   crawlWatchOptions?: CrawlWatchOptions;
   children: ReactNode;
 }) {
+  const queryClient = useQueryClient();
   const [state, dispatch] = useReducer(tabsReducer, "tab-1", createInitialTabsState);
   const stateRef = useRef(state);
   stateRef.current = state;
@@ -260,6 +262,28 @@ export function TabsProvider({
         if (envelope.event.type === "closed") {
           if (agentSessionsRef.current.get(envelope.tabId) === envelope.sessionId) {
             agentSessionsRef.current.delete(envelope.tabId);
+          }
+        }
+        if (envelope.event.type === "toolCallUpdate") {
+          const event = envelope.event;
+          const status = (event.status ?? "").toLowerCase();
+          if (status === "completed" || status === "complete" || status === "done") {
+            let isViewMutation = isViewMutationTool(event.name);
+            if (!isViewMutation) {
+              const tab = stateRef.current.tabs.find((entry) => entry.id === envelope.tabId);
+              if (tab?.kind === "agent") {
+                const existing = tab.items.find(
+                  (item) => item.kind === "tool" && item.toolCallId === event.id,
+                );
+                if (existing?.kind === "tool" && isViewMutationTool(existing.toolName)) {
+                  isViewMutation = true;
+                }
+              }
+            }
+            if (isViewMutation) {
+              void queryClient.invalidateQueries({ queryKey: ["views"] });
+              void queryClient.invalidateQueries({ queryKey: ["tables"] });
+            }
           }
         }
         dispatch({

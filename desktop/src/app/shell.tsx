@@ -13,6 +13,7 @@ import { BrowserSandboxBanner } from "@/features/peer/browser-sandbox";
 import { useStatus } from "@/features/peer/queries";
 import { useFleetUpdateWatcher } from "@/features/update/use-app-update";
 import { QueryScreen } from "@/features/query/query-screen";
+import { ViewsScreen } from "@/features/views/views-screen";
 import { Finish, type Completion } from "@/features/network/setup";
 import { StartPage } from "@/features/network/start-page";
 import { connectionState } from "@/features/network/connection-state";
@@ -163,6 +164,8 @@ function TabPanels() {
               <PeerScreen />
             ) : tab.view === "logs" ? (
               <LogsScreen />
+            ) : tab.view === "views" ? (
+              <ViewsScreen />
             ) : (
               <NetworkScreen />
             )}
@@ -179,7 +182,7 @@ function RouteTabBridge() {
   const { openUtilityTab, focusOrOpenSqlTab, focusOrOpenAgentTab } = useTabs();
 
   const syncRoute = useEffectEvent((path: string) => {
-    if (path === "/crawls" || path === "/peer" || path === "/logs" || path === "/network") {
+    if (path === "/crawls" || path === "/peer" || path === "/logs" || path === "/network" || path === "/views") {
       openUtilityTab(path.slice(1) as UtilityView);
       void navigate({ to: "/browse", replace: true });
     } else if (path === "/sql") {

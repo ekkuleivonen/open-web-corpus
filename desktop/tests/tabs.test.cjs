@@ -830,6 +830,8 @@ test("QueryScreen renders slim toolbar with Browse back-switch for Start Page SQ
     "@tanstack/react-router": { Link: ({ children }) => createElement("a", null, children) },
     "./resizable": load("@/components/layout/resizable"),
     "./queries": { useTables: () => ({ data: [] }) },
+    "@/features/views/queries": { useViews: () => ({ data: [], error: null }) },
+    "@/features/views/save-view-dialog": { SaveViewDialog: () => null },
     "./query-progress": { QueryProgress: () => null },
     "./results-table": { ResultsTable: () => null },
     "./run": {

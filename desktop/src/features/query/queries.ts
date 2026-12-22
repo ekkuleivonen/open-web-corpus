@@ -6,5 +6,10 @@ export const queryKeys = {
 };
 
 export function useTables() {
-  return useQuery({ queryKey: queryKeys.tables, queryFn: control.tables, staleTime: Infinity });
+  return useQuery({
+    queryKey: queryKeys.tables,
+    queryFn: control.tables,
+    networkMode: "always",
+    staleTime: 10000,
+  });
 }

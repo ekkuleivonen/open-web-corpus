@@ -1,5 +1,6 @@
 import {
   Compass,
+  Layers,
   ScrollText,
   Server,
   SquareTerminal,
@@ -11,7 +12,7 @@ import { AgentIcon } from "@/components/icons/agent-icon";
 
 type Destination = {
   command: string;
-  to: "/browse" | "/sql" | "/agent" | "/crawls" | "/peer" | "/logs" | "/network";
+  to: "/browse" | "/sql" | "/agent" | "/crawls" | "/peer" | "/logs" | "/network" | "/views";
   label: string;
   icon: ComponentType<ComponentProps<"svg">>;
   key: string;
@@ -25,6 +26,7 @@ export const destinations = [
   { command: "go-peer", to: "/peer", label: "My fleet", icon: Server, key: "5" },
   { command: "go-logs", to: "/logs", label: "Logs", icon: ScrollText, key: "6" },
   { command: "go-network", to: "/network", label: "Network", icon: Waypoints, key: "7" },
+  { command: "go-views", to: "/views", label: "Views", icon: Layers, key: "8" },
 ] as const satisfies readonly Destination[];
 
 export type DestinationCommand = (typeof destinations)[number]["command"];

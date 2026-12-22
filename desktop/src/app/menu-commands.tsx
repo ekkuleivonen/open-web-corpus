@@ -54,6 +54,10 @@ export function MenuCommands({ scope }: { scope: Scope }) {
         tabs.openUtilityTab("network");
         return;
       }
+      if (id === "go-views") {
+        tabs.openUtilityTab("views");
+        return;
+      }
     }
     const destination = destinationFor(id);
     if (destination) void navigate({ to: destination.to });

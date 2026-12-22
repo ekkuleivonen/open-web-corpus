@@ -375,7 +375,9 @@ export function LiveActivityRow({
   let showTimer = !suppressedByVisibleRow;
 
   if (paused) {
-    prefix = "Waiting for crawl approval";
+    const hasPendingView = items.some((item) => item.kind === "view-approval" && item.decision === "pending");
+    const hasPendingCrawl = items.some((item) => item.kind === "crawl-approval" && item.decision === "pending");
+    prefix = hasPendingView && !hasPendingCrawl ? "Waiting for view approval" : "Waiting for crawl approval";
     showTimer = false;
   } else if (statusMessage) {
     prefix = `${statusMessage.replace(/…$/, "")} · `;
