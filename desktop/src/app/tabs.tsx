@@ -40,6 +40,7 @@ import {
 
 export type TabsContextValue = {
   scope: Scope;
+  browseFetchOptions?: BrowseFetchOptions;
   tabs: WorkspaceTab[];
   activeId: string;
   active: WorkspaceTab;
@@ -464,10 +465,7 @@ export function TabsProvider({
   }
 
   function openBrowseUrl(tabId: string, url: string) {
-    const trimmed = url.trim();
-    if (!trimmed) return;
-    dispatch({ type: "browse-start-submit", id: tabId, input: trimmed });
-    runBrowseLookup(tabId, trimmed, { autoFetch: false });
+    submitBrowse(tabId, url);
   }
 
   function fetchBrowseUrl(tabId: string, url: string) {
@@ -891,6 +889,7 @@ export function TabsProvider({
 
   const value: TabsContextValue = {
     scope,
+    browseFetchOptions,
     tabs: state.tabs,
     activeId: state.activeId,
     active: current,

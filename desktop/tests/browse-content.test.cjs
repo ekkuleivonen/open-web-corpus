@@ -99,7 +99,7 @@ function menuStubs() {
   };
 }
 
-async function mountPageView(t, { hit, sqlHandler, requestCrawl, renderTab, initialTab = "content", extraImports = {} }) {
+async function mountPageView(t, { hit, sqlHandler, requestCrawl, renderTab, initialTab = "content", extraImports = {}, fetchOptions }) {
   const { window } = new JSDOM("<!doctype html><html><body><main></main></body></html>", {
     url: "http://localhost/",
   });
@@ -156,6 +156,7 @@ async function mountPageView(t, { hit, sqlHandler, requestCrawl, renderTab, init
       onTabChange: setTab,
       onOpenUrl: (url) => openedUrls.push(url),
       onRefresh: () => {},
+      fetchOptions,
       renderTab: resolvedRenderTab,
     });
   }
@@ -888,4 +889,108 @@ test("ContentView renders unparsed text cleanly and recovers after a document SQ
   await ui.click("Try again");
   assert.match(ui.text(), /Unparsed format \(text\/plain\) — showing kept text\./);
   assert.match(ui.text(), /User-agent: \*/);
+});
+
+test("Timeline Fetch now adds a pending loading entry, polls until a new capture arrives, and handles error and timeout", async (t) => {
+  const sqlMod = loader({})("@/features/browse/sql");
+  const hit = {
+    url: "https://acme.example/pricing",
+    site: "acme.example",
+    title: "Acme Pricing",
+    format: "html",
+    observedAt: "2026-12-20T10:00:00Z",
+    captures: 1,
+    snippet: null,
+  };
+
+  const initialRow = makeCaptureRow({
+    id: "cap-1",
+    observedAt: "2026-12-20T10:00:00Z",
+    contentSha256: "sha-v1",
+    previousHash: null,
+  });
+  const freshRow = makeCaptureRow({
+    id: "cap-2",
+    observedAt: "2026-12-20T11:00:00Z",
+    contentSha256: "sha-v2",
+    previousHash: "sha-v1",
+  });
+
+  let resolveCrawl = null;
+  let crawlError = null;
+  let timelineRows = [initialRow];
+  let fetchRequested = false;
+  let timelinePollsAfterFetch = 0;
+  let deliverFreshOnPoll = 2;
+
+  const ui = await mountPageView(t, {
+    hit,
+    fetchOptions: { pollDelaysMs: [1], timeoutMs: 25 },
+    requestCrawl: async () => {
+      if (crawlError) throw new Error(crawlError);
+      fetchRequested = true;
+      if (resolveCrawl === "defer") {
+        return new Promise((resolve) => {
+          resolveCrawl = resolve;
+        });
+      }
+    },
+    sqlHandler: async (sql) => {
+      if (sql === sqlMod.timelineSql(hit.site, hit.url, 0)) {
+        if (deliverFreshOnPoll > 0 && fetchRequested) {
+          timelinePollsAfterFetch += 1;
+          if (timelinePollsAfterFetch >= deliverFreshOnPoll) {
+            timelineRows = [freshRow, initialRow];
+          }
+        }
+        return { rows: timelineRows, coverage: "1/1 indexers answered", indexingUncertain: false };
+      }
+      if (sql === sqlMod.documentContentSql(hit.site, "cap-1")) {
+        return { rows: [["<main><p>Old pricing</p></main>", null]], coverage: "1/1 indexers answered", indexingUncertain: false };
+      }
+      if (sql === sqlMod.documentContentSql(hit.site, "cap-2")) {
+        return { rows: [["<main><p>Updated pricing</p></main>", null]], coverage: "1/1 indexers answered", indexingUncertain: false };
+      }
+      throw new Error(`Unexpected SQL: ${sql}`);
+    },
+  });
+
+  assert.match(ui.text(), /Old pricing/);
+  const aside = document.querySelector('aside[aria-label="Capture timeline"]');
+  assert.ok(aside);
+
+  resolveCrawl = "defer";
+  await ui.click("Fetch now");
+  assert.equal(ui.button("Fetch now").disabled, true);
+  assert.ok(aside.querySelector('[data-timeline-pending="true"]'));
+  assert.ok(aside.querySelector('[data-timeline-dot="loading"]'));
+  assert.match(aside.textContent, /Fetching….*Requesting…/);
+  assert.doesNotMatch(aside.textContent, /Fetch requested\./);
+
+  await act(async () => {
+    resolveCrawl();
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  });
+
+  assert.equal(aside.querySelector('[data-timeline-pending="true"]'), null);
+  assert.equal(ui.button("Fetch now").disabled, false);
+  assert.doesNotMatch(aside.textContent, /Fetch requested\./);
+  assert.match(aside.textContent, /Latest.*First/);
+  assert.match(ui.text(), /Updated pricing/);
+
+  deliverFreshOnPoll = 0;
+  resolveCrawl = null;
+  crawlError = "dispatcher unavailable";
+  await ui.click("Fetch now");
+  assert.equal(aside.querySelector('[data-timeline-pending="true"]'), null);
+  assert.match(aside.textContent, /dispatcher unavailable/);
+
+  crawlError = null;
+  await ui.click("Fetch now");
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 45));
+  });
+  assert.equal(aside.querySelector('[data-timeline-pending="true"]'), null);
+  assert.match(aside.textContent, /Still waiting for a capture\./);
+  assert.ok(ui.button("Refresh"));
 });

@@ -395,6 +395,21 @@ test("TabStrip stays on top, Browse owns its per-tab toolbar, and Ctrl+L from SQ
   assert.equal(ui.inputs().length, 1);
   assert.ok(document.querySelector('[role="group"][aria-label="New tab mode"]'));
 
+  const submitButton = () => document.querySelector('form[role="search"] button[type="submit"]');
+  assert.equal(submitButton().textContent.trim(), "Go");
+  await act(async () => {
+    const target = ui.input();
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set.call(target, "pricing");
+    target.dispatchEvent(new window.Event("input", { bubbles: true }));
+  });
+  assert.equal(submitButton().textContent.trim(), "Go");
+  await act(async () => {
+    const target = ui.input();
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set.call(target, "acme.example/pricing");
+    target.dispatchEvent(new window.Event("input", { bubbles: true }));
+  });
+  assert.equal(submitButton().textContent.trim(), "Go");
+
   await ui.submit("pricing");
   assert.equal(ui.headerInput(), null);
   assert.ok(ui.toolbar());
@@ -754,10 +769,11 @@ test("failed query discards prior results and missing holder on omnibar URL auto
   assert.equal(ui.input().value, "https://acme.example/terms");
 });
 
-test("auto-fetch handles requestCrawl failure with retry, timeout fallback, cancellation rollback, and non-omnibar link clicks stay offline", async (t) => {
+test("auto-fetch handles requestCrawl failure with retry, timeout fallback, cancellation rollback, and clicked uncaptured links", async (t) => {
   const crawls = [];
   let failCrawl = true;
   let queryBehavior = "empty";
+  let missNextPageB = false;
   let crawlDeferred = null;
   const pageA = {
     url: "https://alpha.example/",
@@ -792,6 +808,22 @@ test("auto-fetch handles requestCrawl failure with retry, timeout fallback, canc
           missing: [],
           capturesReady: 1,
           capturesArchived: 1,
+          elapsedMs: 4,
+        };
+      }
+      if (missNextPageB && input === pageB.url) {
+        missNextPageB = false;
+        return {
+          mode: "navigation",
+          targetUrl: pageB.url,
+          results: [],
+          coverage: "1/1 indexers answered",
+          indexingUncertain: false,
+          answered: 1,
+          expected: 1,
+          missing: [],
+          capturesReady: 0,
+          capturesArchived: 0,
           elapsedMs: 4,
         };
       }
@@ -876,18 +908,29 @@ test("auto-fetch handles requestCrawl failure with retry, timeout fallback, canc
   assert.ok(ui.button("Fetch again"));
 
   const crawlsBeforeLink = crawls.length;
+  queryBehavior = "found";
+  missNextPageB = true;
   await act(async () => {
     ui.tabs().openBrowseUrl(ui.tabs().activeId, pageB.url);
+    await new Promise((resolve) => setTimeout(resolve, 25));
   });
-  assert.equal(crawls.length, crawlsBeforeLink);
+  assert.equal(crawls.length, crawlsBeforeLink + 1);
+  assert.match(ui.text(), /Beta Doc/);
+
+  queryBehavior = "empty";
+  const crawlsBeforeHistory = crawls.length;
+  await ui.click("Back");
+  assert.match(ui.text(), /Alpha Home/);
+  await ui.click("Forward");
+  assert.equal(crawls.length, crawlsBeforeHistory);
   assert.match(ui.text(), /No captures found for this URL/);
 
   queryBehavior = "found";
   await ui.click("Fetch this page");
   await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await new Promise((resolve) => setTimeout(resolve, 25));
   });
-  assert.equal(crawls.length, crawlsBeforeLink + 1);
+  assert.equal(crawls.length, crawlsBeforeHistory + 1);
   assert.match(ui.text(), /Beta Doc/);
 });
 
