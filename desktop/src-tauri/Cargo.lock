@@ -3065,14 +3065,14 @@ dependencies = [
 
 [[package]]
 name = "owc-address"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "psl",
 ]
 
 [[package]]
 name = "owc-ai"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "agent-client-protocol",
  "flate2",
@@ -3088,14 +3088,14 @@ dependencies = [
 
 [[package]]
 name = "owc-body"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "flate2",
 ]
 
 [[package]]
 name = "owc-control"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "minicbor",
  "serde",
@@ -3105,7 +3105,7 @@ dependencies = [
 
 [[package]]
 name = "owc-crawl"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "anyhow",
  "flate2",
@@ -3125,7 +3125,7 @@ dependencies = [
 
 [[package]]
 name = "owc-desktop"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "arboard",
  "blake3",
@@ -3145,7 +3145,7 @@ dependencies = [
 
 [[package]]
 name = "owc-fetcher"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "bytes",
  "httpdate",
@@ -3162,7 +3162,7 @@ dependencies = [
 
 [[package]]
 name = "owc-keys"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "iroh-base",
  "serde",
@@ -3171,14 +3171,14 @@ dependencies = [
 
 [[package]]
 name = "owc-logs"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "owc-parse"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "encoding_rs",
  "html5ever",
@@ -3188,14 +3188,14 @@ dependencies = [
 
 [[package]]
 name = "owc-ranking"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "blake3",
 ]
 
 [[package]]
 name = "owc-store"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "arrow-array",
  "arrow-ipc",
