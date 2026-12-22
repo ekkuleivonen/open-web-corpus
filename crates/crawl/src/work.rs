@@ -22,6 +22,8 @@ pub struct Job {
     pub linked: Url,
     pub follows: Option<[u8; 32]>,
     pub attempt: u64,
+    #[serde(default)]
+    pub render_hint: Option<owc_fetcher::RenderHint>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -46,6 +48,8 @@ pub struct CaptureReport {
     pub archive: Archive,
     pub(crate) count: usize,
     pub truncated: bool,
+    #[serde(default)]
+    pub render: Option<owc_fetcher::RenderObservation>,
 }
 
 #[derive(Debug)]
@@ -72,7 +76,15 @@ impl ResultPage {
         let capture: CaptureReport = serde_json::from_slice(&bytes[..split])?;
         ensure!(capture.flag.as_ref().is_none_or(|s| matches!(
             s.as_str(),
-            "refused" | "network_error" | "document_too_large" | "not_text" | "http_error"
+            "refused"
+                | "network_error"
+                | "document_too_large"
+                | "not_text"
+                | "http_error"
+                | "blocked"
+                | "login_wall"
+                | "paywall"
+                | "empty_shell"
         )));
         ensure!(
             capture.status.is_some_and(|n| (100..=999).contains(&n))
@@ -157,5 +169,73 @@ impl ResultPage {
         }
         ensure!(count == self.capture.count, "incomplete crawl report");
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use owc_fetcher::{RenderHint, RenderObservation};
+
+    use super::*;
+
+    #[test]
+    fn result_page_round_trips_new_flags_and_render_observation() {
+        for flag in ["blocked", "login_wall", "paywall", "empty_shell"] {
+            let report = CaptureReport {
+                crawl: "c".to_owned(),
+                attempt: 1,
+                address: Url::parse("https://example.com/page").unwrap(),
+                observed_at_millis: 1000,
+                status: Some(200),
+                flag: Some(flag.to_owned()),
+                id: None,
+                archive: Archive::NotKept,
+                count: 0,
+                truncated: false,
+                render: Some(RenderObservation {
+                    rendered: true,
+                    http_sufficient: false,
+                    http_bytes: 512,
+                    exact_only: false,
+                }),
+            };
+            let page = ResultPage::filtered(report, None, std::iter::empty()).unwrap();
+            let encoded = page.encode().unwrap();
+            let decoded = ResultPage::decode(&encoded).unwrap();
+            assert_eq!(decoded.capture.flag.as_deref(), Some(flag));
+            assert_eq!(
+                decoded.capture.render,
+                Some(RenderObservation {
+                    rendered: true,
+                    http_sufficient: false,
+                    http_bytes: 512,
+                    exact_only: false,
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn job_render_hint_defaults_to_none_when_absent_in_json() {
+        let json = r#"{
+            "crawl": "c",
+            "address": "https://example.com/",
+            "linked": "https://example.com/",
+            "follows": null,
+            "attempt": 1
+        }"#;
+        let job: Job = serde_json::from_str(json).unwrap();
+        assert_eq!(job.render_hint, None);
+
+        let with_hint = Job {
+            render_hint: Some(RenderHint::SkipIfUsual {
+                typical_bytes: 4096,
+                canary: false,
+            }),
+            ..job
+        };
+        let encoded = serde_json::to_string(&with_hint).unwrap();
+        let decoded: Job = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded.render_hint, with_hint.render_hint);
     }
 }

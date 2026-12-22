@@ -154,6 +154,8 @@ One row per address with at least one unflagged capture, unless its latest unfla
 | `site` | text | Its site |
 | `capture_id` | text | Its latest unflagged capture |
 | `observed_at` | timestamp | When that capture was made |
+| `fetch_method` | text | How that capture was fetched: `http` or `browser` |
+| `fetch_browser` | text | The browser and version that rendered it, such as `HeadlessChrome/159.0.8154.112`. `NULL` for `http` captures. |
 | `last_attempt_at` | timestamp | When the address was last fetched, whatever came of it |
 | `last_attempt_http_status` | integer | The status of that last fetch |
 
@@ -172,20 +174,24 @@ One row per fetch. Dispatchers store crawls, checkpoints and end notes separatel
 | `path` | text | The path part of the address |
 | `query` | text | The query part of the address |
 | `requested_url` | text | The address as it was linked or named, before it was put in its normal form |
-| `redirect_url` | text | Where this response pointed, if it was a redirect. The crawl fetches that address as a capture of its own. |
+| `redirect_url` | text | Where this response pointed, if it was a redirect (including a cross-document client-side redirect during a browser fetch, which records `redirect_url` without archiving the destination’s DOM under the starting address). The crawl fetches that address as a capture of its own. |
 | `observed_at` | timestamp | Time on the site dispatcher’s clock. If it goes back, the dispatcher reuses the newest date for that site until its clock catches up. For a loan, its time at lending plus the fetcher’s elapsed time from receipt to response |
 | `response_time` | integer | How long the answer took, in milliseconds, from sending the request to the end of the answer, or to where the fetcher stopped reading it, when it was cut off, too slow or too large. Empty when no answer came. |
-| `http_status` | integer | The status the server returned |
+| `http_status` | integer | The status the server returned; for `browser` captures, the final document response’s status |
 | `flagged` | boolean | True when it has any flags |
-| `flags` | array of text | Why the response was flagged, empty otherwise. From the fetch: `refused`, `network_error`, `document_too_large`, `not_text` or `http_error`. From the flagger, recorded when indexed: `blocked`, `login_wall`, `paywall` and `empty_shell` |
+| `flags` | array of text | Why the response was flagged, empty otherwise. From the fetch: `refused`, `network_error`, `document_too_large`, `not_text`, `http_error`, and during browser rendering `blocked` or `empty_shell`. From the flagger, recorded when indexed: `blocked`, `login_wall`, `paywall` and `empty_shell` |
 | `has_body` | boolean | True when text was kept, not a test for an archived HTTP body |
 | `media_type` | text | The media type the server declared |
 | `format` | text | How it was read: `html`, `xml`, `json`, `csv`, `tsv`, or `unparsed`. Decided from the bytes where they prove it, otherwise from the media type, otherwise from an address that ends in `.csv` or `.tsv` |
-| `byte_length` | integer | Size in bytes after undoing gzip, before character decoding. For an unrecognised content coding, OWC checks the received bytes for text as they are. Includes bodies rejected as `not_text` even though `has_body` is false. Null if reading or decompressing the body failed. |
+| `byte_length` | integer | Size in bytes after undoing gzip, before character decoding, or for `browser` captures the size of the uncompressed UTF-8 rendered DOM snapshot. For an unrecognised content coding, OWC checks the received bytes for text as they are. Includes bodies rejected as `not_text` even though `has_body` is false. `NULL` if reading or decompressing the body failed. |
 | `content_sha256` | text | SHA-256 of the kept document bytes after decompression, before character decoding. Different gzip streams can have the same document fingerprint. |
+| `fetch_method` | text | How the page was fetched: `http` or `browser` |
+| `fetch_browser` | text | The browser and version that rendered the page, such as `HeadlessChrome/159.0.8154.112`. `NULL` for `http` captures. |
 | `crawl` | text | Empty for captures made by the dispatcher |
 | `fleet_id` | text | Fleet ID of the fetcher, not necessarily the holder |
 | `peer` | text | Peer ID of the fetcher that signed the capture |
+
+For `browser` captures (`fetch_method = 'browser'`), the archived body is the uncompressed UTF-8 rendered DOM snapshot rather than the original HTTP bytes, and `response_headers` in the capture record omits wire `Content-Encoding` and `Content-Length` headers, keeping the final document response’s other headers. `http_status` records that final document response’s status, `byte_length` is the UTF-8 byte length of the rendered snapshot, and `fetch_browser` names the browser and version that rendered it (`NULL` for `http` captures).
 
 ### `documents`
 

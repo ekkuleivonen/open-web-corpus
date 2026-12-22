@@ -91,14 +91,17 @@ pub fn flags<K: AsRef<[u8]>, V: AsRef<[u8]>>(
     response_headers: &[(K, V)],
     flag: Option<&str>,
 ) -> Vec<String> {
-    flag.into_iter()
-        .map(str::to_owned)
-        .chain(
-            flagger_flags(http_status, response_headers)
-                .into_iter()
-                .map(|flag| flag.as_str().to_owned()),
-        )
-        .collect()
+    let mut result = Vec::new();
+    if let Some(flag) = flag {
+        result.push(flag.to_owned());
+    }
+    for flag in flagger_flags(http_status, response_headers) {
+        let name = flag.as_str();
+        if !result.iter().any(|existing| existing == name) {
+            result.push(name.to_owned());
+        }
+    }
+    result
 }
 
 #[cfg(test)]
@@ -118,5 +121,15 @@ mod tests {
     fn a_rule_on_a_status_never_holds_without_one() {
         let headers = [("x-datadome", "protected")];
         assert!(flagger_flags(None, &headers).is_empty());
+    }
+
+    #[test]
+    fn duplicate_blocked_flag_is_deduplicated() {
+        let headers = [("cf-mitigated", "challenge")];
+        assert_eq!(flags(Some(403), &headers, Some("blocked")), ["blocked"]);
+        assert_eq!(
+            flags(Some(403), &headers, Some("http_error")),
+            ["http_error", "blocked"]
+        );
     }
 }

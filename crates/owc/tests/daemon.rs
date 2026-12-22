@@ -382,6 +382,7 @@ async fn protocol_errors_fail_cleanly_without_stopping_daemon() {
             fleet: None,
             query: None,
             query_limit: None,
+            allow_no_sandbox: None,
         },
     )
     .await
@@ -406,6 +407,7 @@ async fn protocol_errors_fail_cleanly_without_stopping_daemon() {
             fleet: None,
             query: None,
             query_limit: None,
+            allow_no_sandbox: None,
         },
     )
     .await
@@ -552,6 +554,9 @@ async fn stalled_socket_subscriber_receives_the_end() {
     )
     .await
     .unwrap();
+
+    let saved: Response = read_frame(&mut stalled).await.unwrap().unwrap();
+    assert!(saved.crawl.is_some());
 
     wait_idle(dir.path()).await;
 
@@ -1272,6 +1277,102 @@ async fn omnibox_query_handles_navigation_search_filters_cli_and_errors() {
         "{stdout}"
     );
     assert!(stdout.contains("1 of 1 peers answered."), "{stdout}");
+
+    Client::connect(&data).await.unwrap().stop().await.unwrap();
+    daemon.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn browser_sandbox_command_updates_marker_and_wakes_recheck_immediately() {
+    let server = TestServer::start().await;
+    let dir = short_dir();
+    let data = dir.path().to_path_buf();
+    let browser_home = tempfile::tempdir_in("/tmp").unwrap();
+    let version = owc_browser::pin().version;
+    std::os::unix::fs::symlink(
+        check_page::browser_home().join(version),
+        browser_home.path().join(version),
+    )
+    .unwrap();
+    let marker = browser_home.path().join(".allow-no-sandbox");
+    let (page, answering) = check_page::switchable_page();
+    let options = DaemonOptions {
+        browsers: Some(owc_browser::Browsers {
+            home: browser_home.path().to_path_buf(),
+            archives: String::new(),
+            pages: vec![page],
+            allow_no_sandbox: false,
+        }),
+        ..DaemonOptions::default()
+    };
+    let fetcher = server.fetcher();
+    let peer_data = data.clone();
+    let daemon = tokio::spawn(async move {
+        serve_with_options(peer_data, fetcher, options, std::future::pending()).await
+    });
+    wait::peer_answers(&data, &daemon).await;
+
+    wait::until("first browser check to fail", || async {
+        let status = Client::connect(&data).await.ok()?.status().await.ok()?;
+        let browser = status.browser?;
+        (browser.checked_at.is_some() && browser.problem.is_some()).then_some(())
+    })
+    .await;
+
+    let mut missing = Request::browser_sandbox(true);
+    missing.allow_no_sandbox = None;
+    let mut raw = UnixStream::connect(socket_path(&data)).await.unwrap();
+    write_frame(&mut raw, &missing).await.unwrap();
+    let invalid: Response = read_frame(&mut raw).await.unwrap().unwrap();
+    assert_eq!(
+        invalid.error.unwrap().error_code(),
+        ErrorCode::InvalidRequest
+    );
+
+    answering.store(true, std::sync::atomic::Ordering::SeqCst);
+    let woke = std::time::Instant::now();
+    let allowed = Client::connect(&data)
+        .await
+        .unwrap()
+        .set_browser_sandbox(true)
+        .await
+        .unwrap();
+    assert!(allowed.allow_no_sandbox);
+    assert!(marker.is_file());
+
+    let ready = wait::until("peer to complete after immediate recheck", || async {
+        let status = Client::connect(&data).await.ok()?.status().await.ok()?;
+        let browser = status.browser?;
+        (browser.complete() && browser.allow_no_sandbox && !browser.sandbox_blocked)
+            .then_some(browser)
+    })
+    .await;
+    assert!(
+        woke.elapsed() < Duration::from_secs(4),
+        "expected immediate recheck without waiting for backoff, took {:?}",
+        woke.elapsed()
+    );
+    assert!(ready.allow_no_sandbox);
+    assert!(!ready.sandbox_blocked);
+
+    answering.store(false, std::sync::atomic::Ordering::SeqCst);
+    let required = Client::connect(&data)
+        .await
+        .unwrap()
+        .set_browser_sandbox(false)
+        .await
+        .unwrap();
+    assert!(!required.allow_no_sandbox);
+    assert!(!marker.exists());
+
+    let rechecked = wait::until("peer to recheck after requiring sandbox", || async {
+        let status = Client::connect(&data).await.ok()?.status().await.ok()?;
+        let browser = status.browser?;
+        (!browser.complete() && browser.problem.is_some() && !browser.allow_no_sandbox)
+            .then_some(browser)
+    })
+    .await;
+    assert!(!rechecked.allow_no_sandbox);
 
     Client::connect(&data).await.unwrap().stop().await.unwrap();
     daemon.await.unwrap().unwrap();

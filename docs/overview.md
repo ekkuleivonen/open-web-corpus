@@ -6,7 +6,7 @@ A journalist saves the terms of 5,000 companies to investigate AI training. A ye
 
 ## What I can do today
 
-- **Collect public pages.** Save one page or follow links within a site. Choose where to start and when to stop. See which captures failed, redirected or returned a challenge.
+- **Collect public pages.** Save one page or follow links within a site, including JavaScript-rendered pages. Choose where to start and when to stop. See which captures failed, redirected or were flagged as blocked, login-walled, paywalled or empty.
 - **Find a saved crawl.** [Look up a saved crawl](running-a-peer.md#find-a-saved-crawl) to see progress and how many captures await indexing, without visiting the site. Once another peer has saved it, the starter can disconnect. After a restart or a change of dispatcher, collection can carry on from saved work.
 - **Keep history.** Fetch a page again without losing the earlier version. Check the address, time and source of each capture. Read the original text even when OWC couldn’t turn it into tables.
 - **Ask a new question without fetching the pages again.** Use SQL to compare versions, follow links and inspect HTML, JSON and CSV. Check how much I collected and how recent it is before drawing conclusions.
@@ -29,7 +29,6 @@ These are goals, not promises about how they will work or the order we’ll buil
 - Follow matching links more than one step into another site.
 - Collect more distinct pages before a deadline, across many sites or within one large site, without increasing the load a site allows.
 - Compare the public versions of a page seen from different places. Tell where and when each was seen.
-- Read public pages that need a browser to show their text. Respect site rules and never bypass a login, paywall or bot challenge.
 
 ### Keep evidence I can still use
 

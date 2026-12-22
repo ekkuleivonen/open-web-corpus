@@ -1,10 +1,11 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
 use owc_control::Contribution;
 use owc_crawl::{CrawlStore, archival::Pending, work::Job};
 use owc_fetcher::{AddressCheck, Fetcher, Lookup};
 use owc_logs::Logs;
+use tokio::sync::Notify;
 
 use super::Replication;
 
@@ -47,9 +48,53 @@ impl<L: Lookup, C: AddressCheck> Helper for Local<L, C> {
     }
 }
 
+#[derive(Default)]
+pub(super) struct FetchSlots {
+    active: Mutex<usize>,
+    released: Notify,
+}
+
+pub(super) struct FetchPermit<'a> {
+    slots: &'a FetchSlots,
+}
+
+impl Drop for FetchPermit<'_> {
+    fn drop(&mut self) {
+        let mut active = self.slots.active.lock().unwrap();
+        *active -= 1;
+        drop(active);
+        self.slots.released.notify_waiters();
+    }
+}
+
+impl FetchSlots {
+    pub(super) fn try_acquire(&self, limit: usize) -> Option<FetchPermit<'_>> {
+        let mut active = self.active.lock().unwrap();
+        if *active < limit {
+            *active += 1;
+            Some(FetchPermit { slots: self })
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn notified(&self) -> tokio::sync::futures::Notified<'_> {
+        self.released.notified()
+    }
+}
+
 pub(super) fn willing(contribution: &Contribution) -> bool {
     contribution.cpu_millicores.is_some_and(|n| n > 0)
         && contribution.memory_bytes.is_some_and(|n| n >= FETCH_MEMORY)
+}
+
+pub(super) fn fetch_concurrency(contribution: &Contribution) -> usize {
+    if !willing(contribution) {
+        return 0;
+    }
+    let by_cpu = (contribution.cpu_millicores.unwrap_or(0) / 1000).max(1) as usize;
+    let by_mem = (contribution.memory_bytes.unwrap_or(0) / FETCH_MEMORY) as usize;
+    by_cpu.min(by_mem).min(super::routes::CONTACTS)
 }
 
 impl Replication {
@@ -64,5 +109,71 @@ impl Replication {
     pub(super) fn capacity(&self) -> Result<Contribution> {
         let limits = self.settings.read()?;
         Ok(self.local_contribution(&limits, None))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn contribution(cpu: Option<u64>, mem: Option<u64>) -> Contribution {
+        Contribution {
+            cpu_millicores: cpu,
+            memory_bytes: mem,
+            disk_bytes: Some(10 << 30),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn fetch_concurrency_scales_with_cpu_and_memory_up_to_contacts() {
+        assert_eq!(fetch_concurrency(&contribution(None, Some(4 << 30))), 0);
+        assert_eq!(fetch_concurrency(&contribution(Some(0), Some(4 << 30))), 0);
+        assert_eq!(
+            fetch_concurrency(&contribution(Some(2000), Some(FETCH_MEMORY - 1))),
+            0
+        );
+        assert_eq!(
+            fetch_concurrency(&contribution(Some(500), Some(2 << 30))),
+            1
+        );
+        assert_eq!(
+            fetch_concurrency(&contribution(Some(2000), Some(3 << 30))),
+            2
+        );
+        assert_eq!(
+            fetch_concurrency(&contribution(Some(8000), Some(4 << 30))),
+            3
+        );
+        assert_eq!(
+            fetch_concurrency(&contribution(Some(64_000), Some(128 << 30))),
+            super::super::routes::CONTACTS
+        );
+    }
+
+    #[tokio::test]
+    async fn fetch_slots_enforce_limit_and_wake_waiters_on_drop() {
+        let slots = Arc::new(FetchSlots::default());
+        assert!(slots.try_acquire(0).is_none());
+
+        let first = slots.try_acquire(2).unwrap();
+        let second = slots.try_acquire(2).unwrap();
+        assert!(slots.try_acquire(2).is_none());
+
+        let waiting_slots = Arc::clone(&slots);
+        let waiter = tokio::spawn(async move {
+            let notified = waiting_slots.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            notified.await;
+            waiting_slots.try_acquire(2).is_some()
+        });
+        tokio::task::yield_now().await;
+        assert!(!waiter.is_finished());
+
+        drop(first);
+        assert!(waiter.await.unwrap());
+        drop(second);
+        assert!(slots.try_acquire(1).is_some());
     }
 }

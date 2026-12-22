@@ -47,6 +47,7 @@ struct PeerStatus {
     peer_id: String,
     active_crawls: u32,
     board_peers: u32,
+    browser: Option<owc_control::BrowserCheck>,
 }
 
 impl From<StatusInfo> for PeerStatus {
@@ -61,6 +62,7 @@ impl From<StatusInfo> for PeerStatus {
             peer_id: info.peer_id,
             active_crawls: info.active_crawls,
             board_peers: info.board_peers,
+            browser: info.browser,
         }
     }
 }
@@ -373,6 +375,26 @@ async fn status(state: State<'_, Connections>) -> Result<NetworkStatus, String> 
     state.active()?.status().await
 }
 
+async fn update_browser_sandbox(
+    session: &Session,
+    allow_no_sandbox: bool,
+) -> Result<owc_control::BrowserCheck, String> {
+    session
+        .call(true, None, |client| {
+            client.set_browser_sandbox(allow_no_sandbox)
+        })
+        .await
+}
+
+#[tauri::command]
+async fn set_browser_sandbox(
+    state: State<'_, Connections>,
+    generation: u64,
+    allow_no_sandbox: bool,
+) -> Result<owc_control::BrowserCheck, String> {
+    update_browser_sandbox(&state.session(generation)?, allow_no_sandbox).await
+}
+
 #[tauri::command]
 async fn peer_reports(
     state: State<'_, Connections>,
@@ -611,6 +633,7 @@ pub fn run() {
             crawls::watch_crawl,
             logs,
             status,
+            set_browser_sandbox,
             peer_reports,
             connection::peer_action,
             connection::local::choose_setup_file,

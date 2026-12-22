@@ -253,6 +253,11 @@ impl Metadata {
                 "{at} has a document without a response body"
             )));
         }
+        if !record.has_valid_fetch_method() {
+            return Err(corrupt(format!(
+                "{at} has an invalid fetch method or browser"
+            )));
+        }
         Ok(record)
     }
 
@@ -463,6 +468,9 @@ pub(crate) fn decompress(
     body: &[u8],
     limit: u64,
 ) -> io::Result<Option<Vec<u8>>> {
+    if record.fetch_method == "browser" {
+        return Ok(None);
+    }
     let codings = record
         .response_headers
         .iter()

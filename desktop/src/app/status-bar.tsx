@@ -3,6 +3,7 @@ import { X } from "lucide-react";
 import { useOptionalTabs } from "@/app/tabs";
 import { StateDot } from "@/components/state-dot";
 import { NetworkSwitcher } from "@/features/network/network-switcher";
+import { isBrowserSandboxBlocked } from "@/features/peer/browser-sandbox";
 import { useStatus } from "@/features/peer/queries";
 import { useStore } from "@/lib/store";
 import { count } from "@/lib/text";
@@ -20,10 +21,35 @@ export function StatusBar() {
     peer && `${count(peer.activeCrawls, "crawl")} running`,
   ].filter((item): item is string => Boolean(item));
 
+  const sandboxBlocked = isBrowserSandboxBlocked(peer?.browser);
+  const checkingBrowser = sandboxBlocked && Boolean(peer?.browser?.allowNoSandbox);
+
   const peerLabel = (
     <>
-      <StateDot tone={peer ? "success" : isError ? "error" : "idle"} />
-      {isPending ? "Asking the peer…" : isError ? "Peer unreachable" : peer ? "Peer running" : "No peer running"}
+      <StateDot
+        tone={
+          isError
+            ? "error"
+            : checkingBrowser
+              ? "info"
+              : sandboxBlocked
+                ? "warning"
+                : peer
+                  ? "success"
+                  : "idle"
+        }
+      />
+      {isPending
+        ? "Asking the peer…"
+        : isError
+          ? "Peer unreachable"
+          : checkingBrowser
+            ? "Checking browser…"
+            : sandboxBlocked
+              ? "Browser sandbox blocked"
+              : peer
+                ? "Peer running"
+                : "No peer running"}
     </>
   );
 

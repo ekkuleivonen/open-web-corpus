@@ -1,16 +1,26 @@
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use owc_browser::{Browsers, DidNotStart, pin};
+use owc_browser::{Browsers, DidNotStart, SandboxUnavailable, pin};
 use owc_control::BrowserCheck;
 use owc_logs::{Line, Logs};
+use tokio::sync::Notify;
 
 use crate::replication::Replication;
 
 const FIRST_WAIT: Duration = Duration::from_secs(5);
+const SANDBOX_LONGEST_WAIT: Duration = Duration::from_secs(15);
 const LONGEST_WAIT: Duration = Duration::from_secs(10 * 60);
 
-pub(crate) async fn keep_checking(browsers: Browsers, replication: Arc<Replication>, logs: Logs) {
+pub(crate) async fn keep_checking(
+    browsers: Browsers,
+    replication: Arc<Replication>,
+    logs: Logs,
+    recheck: Arc<Notify>,
+) {
+    let mut initial = replication.browser_check();
+    initial.allow_no_sandbox = browsers.allows_no_sandbox();
+    replication.set_browser_check(initial);
     let mut wait = FIRST_WAIT;
     let mut reinstalled = false;
     let mut held = None;
@@ -25,6 +35,7 @@ pub(crate) async fn keep_checking(browsers: Browsers, replication: Arc<Replicati
         .await;
         if let Err(error) = &result
             && error.is::<DidNotStart>()
+            && !error.is::<SandboxUnavailable>()
             && !reinstalled
             && damaged(&browsers).await
         {
@@ -59,6 +70,8 @@ pub(crate) async fn keep_checking(browsers: Browsers, replication: Arc<Replicati
                 );
                 check.page = Some(proof.page);
                 check.browser = Some(proof.browser);
+                check.sandbox_blocked = false;
+                check.allow_no_sandbox = browsers.allows_no_sandbox();
                 replication.set_browser_check(check);
                 match browsers.remove_unused().await {
                     Ok(removed) => {
@@ -70,19 +83,41 @@ pub(crate) async fn keep_checking(browsers: Browsers, replication: Arc<Replicati
                         Line::new("browser_cleanup_failed").text("error", format!("{error:#}")),
                     ),
                 }
-                std::future::pending::<()>().await;
+                wait = FIRST_WAIT;
+                recheck.notified().await;
             }
             Err(error) => {
-                let problem = format!("{error:#}");
+                let is_sandbox = error.is::<SandboxUnavailable>();
+                let problem = if is_sandbox {
+                    format!(
+                        "{error}. To let this peer render pages without the browser sandbox, run `owc browser allow-without-sandbox`"
+                    )
+                } else {
+                    format!("{error:#}")
+                };
+                let cap = if is_sandbox {
+                    SANDBOX_LONGEST_WAIT
+                } else {
+                    LONGEST_WAIT
+                };
+                let delay = wait.min(cap);
                 logs.write(
                     Line::new("browser_check_failed")
                         .text("problem", &problem)
-                        .number("retry_in_seconds", wait.as_secs()),
+                        .number("retry_in_seconds", delay.as_secs()),
                 );
                 check.problem = Some(problem);
+                check.sandbox_blocked = is_sandbox;
+                check.allow_no_sandbox = browsers.allows_no_sandbox();
                 replication.set_browser_check(check);
-                tokio::time::sleep(wait).await;
-                wait = (wait * 2).min(LONGEST_WAIT);
+                tokio::select! {
+                    _ = recheck.notified() => {
+                        wait = FIRST_WAIT;
+                    }
+                    _ = tokio::time::sleep(delay) => {
+                        wait = (delay * 2).min(cap);
+                    }
+                }
             }
         }
     }

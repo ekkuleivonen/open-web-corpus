@@ -394,11 +394,18 @@ fn render_board(
 fn complete_line(check: Option<&BrowserCheck>, theme: &Theme) -> String {
     match check {
         Some(check) => match (&check.page, &check.browser, &check.problem) {
-            (Some(page), browser, _) => format!(
-                "{} ({} rendered {page})",
-                theme.ok("yes"),
-                browser.as_deref().unwrap_or("the browser")
-            ),
+            (Some(page), browser, _) => {
+                let sandbox = if check.allow_no_sandbox {
+                    "; without-sandbox fallback allowed"
+                } else {
+                    ""
+                };
+                format!(
+                    "{} ({} rendered {page}{sandbox})",
+                    theme.ok("yes"),
+                    browser.as_deref().unwrap_or("the browser")
+                )
+            }
             (_, _, Some(problem)) => format!(
                 "{} (browser {} has not rendered a real page: {problem})",
                 theme.warn("no"),
@@ -894,6 +901,8 @@ mod tests {
                 browser: Some("chrome-headless-shell".into()),
                 problem: None,
                 checked_at: Some(1_800_000_000),
+                sandbox_blocked: false,
+                allow_no_sandbox: false,
             }),
         }
     }

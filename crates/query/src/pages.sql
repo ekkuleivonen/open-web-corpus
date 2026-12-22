@@ -13,6 +13,8 @@ unflagged AS (
     site,
     capture_id,
     observed_at,
+    fetch_method,
+    fetch_browser,
     redirect_url,
     row_number() OVER (PARTITION BY url ORDER BY observed_at DESC, capture_id) AS newest
   FROM captures
@@ -24,6 +26,8 @@ SELECT
   unflagged.site,
   unflagged.capture_id,
   unflagged.observed_at,
+  unflagged.fetch_method,
+  unflagged.fetch_browser,
   attempts.last_attempt_at,
   attempts.last_attempt_http_status
 FROM unflagged

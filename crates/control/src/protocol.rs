@@ -4,7 +4,7 @@ use minicbor::data::Type;
 use minicbor::encode::Write;
 use minicbor::{Decode, Decoder, Encode, Encoder, decode, encode};
 
-pub const PROTOCOL_VERSION: u32 = 26;
+pub const PROTOCOL_VERSION: u32 = 27;
 
 pub const COMMAND_STATUS: u32 = 1;
 pub const COMMAND_CRAWL: u32 = 2;
@@ -22,6 +22,7 @@ pub const COMMAND_LIST_CRAWLS: u32 = 15;
 pub const COMMAND_WATCH_CRAWL: u32 = 16;
 pub const COMMAND_REPORTS: u32 = 13;
 pub const COMMAND_QUERY: u32 = 17;
+pub const COMMAND_BROWSER_SANDBOX: u32 = 18;
 
 pub const RESPONSE_STATUS: u32 = 1;
 pub const RESPONSE_CAPTURE: u32 = 2;
@@ -40,6 +41,7 @@ pub const RESPONSE_CRAWL_STATUS: u32 = 17;
 pub const RESPONSE_CRAWLS: u32 = 18;
 pub const RESPONSE_REPORTS: u32 = 15;
 pub const RESPONSE_QUERY: u32 = 19;
+pub const RESPONSE_BROWSER_SANDBOX: u32 = 20;
 
 pub const MAX_LOG_ENTRIES: u16 = 250;
 
@@ -162,6 +164,12 @@ pub struct BrowserCheck {
     pub problem: Option<String>,
     #[n(4)]
     pub checked_at: Option<u64>,
+    #[n(5)]
+    #[serde(default)]
+    pub sandbox_blocked: bool,
+    #[n(6)]
+    #[serde(default)]
+    pub allow_no_sandbox: bool,
 }
 
 impl BrowserCheck {
@@ -662,6 +670,8 @@ pub struct Request {
     pub query: Option<String>,
     #[n(11)]
     pub query_limit: Option<u32>,
+    #[n(12)]
+    pub allow_no_sandbox: Option<bool>,
 }
 
 impl Request {
@@ -677,6 +687,7 @@ impl Request {
             fleet: None,
             query: None,
             query_limit: None,
+            allow_no_sandbox: None,
         }
     }
 
@@ -759,6 +770,12 @@ impl Request {
         req.query_limit = limit;
         req
     }
+
+    pub fn browser_sandbox(allow_no_sandbox: bool) -> Request {
+        let mut req = Request::base(COMMAND_BROWSER_SANDBOX);
+        req.allow_no_sandbox = Some(allow_no_sandbox);
+        req
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
@@ -816,6 +833,8 @@ pub struct Response {
     pub reports: Option<crate::reports::NetworkView>,
     #[n(18)]
     pub query: Option<QueryReply>,
+    #[n(19)]
+    pub browser: Option<BrowserCheck>,
 }
 
 impl Response {
@@ -838,6 +857,7 @@ impl Response {
             fleet: None,
             logs: None,
             query: None,
+            browser: None,
         }
     }
 
@@ -934,6 +954,12 @@ impl Response {
     pub fn query(reply: QueryReply) -> Response {
         let mut response = Response::base(RESPONSE_QUERY);
         response.query = Some(reply);
+        response
+    }
+
+    pub fn browser_sandbox(check: BrowserCheck) -> Response {
+        let mut response = Response::base(RESPONSE_BROWSER_SANDBOX);
+        response.browser = Some(check);
         response
     }
 

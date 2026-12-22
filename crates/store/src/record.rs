@@ -55,6 +55,8 @@ pub struct CaptureRecord {
     pub network_id: ByteArray<32>,
     #[n(22)]
     pub fleet_signature: ByteArray<64>,
+    #[n(23)]
+    pub fetch_browser: Option<String>,
 }
 
 impl CaptureRecord {
@@ -83,6 +85,17 @@ impl CaptureRecord {
             fleet_id: [0; 32].into(),
             network_id: [0; 32].into(),
             fleet_signature: [0; 64].into(),
+            fetch_browser: None,
+        }
+    }
+
+    pub(crate) fn has_valid_fetch_method(&self) -> bool {
+        match self.fetch_method.as_str() {
+            "http" => self.fetch_browser.is_none(),
+            "browser" => self.fetch_browser.as_deref().is_some_and(|browser| {
+                !browser.trim().is_empty() && !browser.chars().any(char::is_control)
+            }),
+            _ => false,
         }
     }
 
@@ -180,5 +193,24 @@ mod tests {
         let decoded = CaptureRecord::decode(&record.encode()).unwrap();
         assert_eq!(decoded, record);
         assert_eq!(decoded.response_headers.len(), 3);
+    }
+
+    #[test]
+    fn fetch_browser_round_trips_without_changing_records_without_one() {
+        let plain = sample();
+        assert_eq!(plain.fetch_browser, None);
+        assert_eq!(hex(&plain), include_str!("record.hex").trim());
+
+        let mut record = plain;
+        record.fetch_method = "browser".to_owned();
+        record.fetch_browser = Some("HeadlessChrome/159.0.8154.112".to_owned());
+        let encoded = record.encode();
+        let decoded = CaptureRecord::decode(&encoded).unwrap();
+        assert_eq!(decoded, record);
+        assert_eq!(decoded.fetch_method, "browser");
+        assert_eq!(
+            decoded.fetch_browser.as_deref(),
+            Some("HeadlessChrome/159.0.8154.112")
+        );
     }
 }

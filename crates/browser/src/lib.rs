@@ -1,5 +1,11 @@
+mod proxy;
+mod render;
+mod scripts;
+
+use std::collections::HashSet;
 use std::fs::File;
-use std::io::{BufReader, Read};
+use std::io::{BufRead, BufReader, Read};
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -9,11 +15,18 @@ use chromiumoxide::page::ScreenshotParams;
 use futures::StreamExt;
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
+use url::Url;
+
+pub use proxy::{
+    AddressPolicy, LookupFuture, LoopbackProxy, ProxyLookup, ProxyOptions, SystemLookup,
+};
+pub use render::{BrowserRunner, DEFAULT_USER_AGENT, RenderPolicy, RenderedPage};
 
 const PIN: &str = include_str!("../pin.txt");
 const RELEASES: &str = "https://github.com/ekkuleivonen/open-web-corpus/releases/download";
 const EXECUTABLE: &str = "chrome-headless-shell";
 const INSTALLED: &str = ".installed";
+const ALLOW_NO_SANDBOX: &str = ".allow-no-sandbox";
 const STAGING: &str = ".install-";
 const LOCK: &str = ".install.lock";
 const USING: &str = ".using-";
@@ -95,6 +108,31 @@ impl std::fmt::Display for DidNotStart {
 
 impl std::error::Error for DidNotStart {}
 
+#[derive(Debug)]
+pub struct SandboxUnavailable(pub String);
+
+impl std::fmt::Display for SandboxUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the browser sandbox is unavailable: {}", self.0)
+    }
+}
+
+impl std::error::Error for SandboxUnavailable {}
+
+pub fn is_sandbox_error(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    [
+        "running as root without --no-sandbox",
+        "no usable sandbox",
+        "usable sandbox",
+        "zygote_host_impl_linux",
+        "clone_newuser",
+        "user namespace",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Proof {
     pub page: String,
@@ -106,14 +144,16 @@ pub struct Browsers {
     pub home: PathBuf,
     pub archives: String,
     pub pages: Vec<String>,
+    pub allow_no_sandbox: bool,
 }
 
 impl Browsers {
     pub fn new(data: &Path) -> Self {
+        let home = std::env::var_os("OWC_BROWSER_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| data.join("browser"));
         Self {
-            home: std::env::var_os("OWC_BROWSER_HOME")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| data.join("browser")),
+            home,
             archives: std::env::var("OWC_BROWSER_ARCHIVES")
                 .unwrap_or_else(|_| format!("{RELEASES}/browser-{}", pin().version)),
             pages: std::env::var("OWC_TEST_CHECK_PAGES")
@@ -126,7 +166,32 @@ impl Browsers {
                         .collect()
                 })
                 .unwrap_or_else(|_| CHECK_PAGES.iter().map(|page| page.to_string()).collect()),
+            allow_no_sandbox: false,
         }
+    }
+
+    pub fn allows_no_sandbox(&self) -> bool {
+        self.allow_no_sandbox || self.home.join(ALLOW_NO_SANDBOX).is_file() || env_test_no_sandbox()
+    }
+
+    pub fn set_allow_no_sandbox(&self, allow: bool) -> Result<()> {
+        std::fs::create_dir_all(&self.home)
+            .with_context(|| format!("cannot create {}", self.home.display()))?;
+        let marker = self.home.join(ALLOW_NO_SANDBOX);
+        if allow {
+            std::fs::write(&marker, b"1\n")
+                .with_context(|| format!("cannot write {}", marker.display()))?;
+        } else {
+            match std::fs::remove_file(&marker) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(error)
+                        .with_context(|| format!("cannot remove {}", marker.display()));
+                }
+            }
+        }
+        Ok(())
     }
 
     pub fn folder(&self) -> PathBuf {
@@ -300,35 +365,25 @@ impl Browsers {
     }
 
     pub async fn check(&self) -> Result<Proof> {
+        let policy = check_address_policy(&self.pages);
+        self.check_with_policy(policy).await
+    }
+
+    pub async fn check_with_policy(&self, policy: AddressPolicy) -> Result<Proof> {
         ensure!(
             self.installed(),
             "the browser for this release is not installed"
         );
         let folder = self.folder();
-        let profiles = std::env::temp_dir();
-        sweep_profiles(&profiles);
-        let profile = tempfile::Builder::new()
-            .prefix(&format!("{PROFILE}{}-", std::process::id()))
-            .tempdir_in(&profiles)?;
-        let mut config = BrowserConfig::builder()
-            .chrome_executable(folder.join(EXECUTABLE))
-            .no_sandbox()
-            .respect_https_errors()
-            .user_data_dir(profile.path())
-            .window_size(1280, 800)
-            .launch_timeout(PAGE_TIMEOUT);
-        if cfg!(target_os = "linux") {
-            let fonts = profile.path().join(FONTS_CONF);
-            std::fs::write(&fonts, fonts_conf(&folder, profile.path()))?;
-            config = config
-                .env("LD_LIBRARY_PATH", folder.join("lib").to_string_lossy())
-                .env("FONTCONFIG_FILE", fonts.to_string_lossy());
-        }
-        let (mut browser, mut handler) =
-            match Browser::launch(config.build().map_err(|error| anyhow!(error))?).await {
-                Ok(launched) => launched,
-                Err(error) => return Err(DidNotStart(error.to_string()).into()),
-            };
+        let proxy = LoopbackProxy::start(policy, 20 * 1024 * 1024).await?;
+        let (mut browser, mut handler, _profile) = launch_browser(
+            &folder,
+            proxy.addr(),
+            (1280, 800),
+            PAGE_TIMEOUT,
+            self.allows_no_sandbox(),
+        )
+        .await?;
         let events = tokio::spawn(async move { while handler.next().await.is_some() {} });
         let result = prove(&browser, &self.pages).await;
         let closed = tokio::time::timeout(CLOSE_TIMEOUT, async {
@@ -340,7 +395,205 @@ impl Browsers {
             let _ = browser.kill().await;
         }
         events.abort();
+        proxy.shutdown();
         result
+    }
+}
+
+pub(crate) fn env_test_no_sandbox() -> bool {
+    std::env::var("OWC_TEST_NO_SANDBOX").is_ok_and(|value| value == "1")
+}
+
+pub(crate) async fn launch_browser(
+    folder: &Path,
+    proxy_addr: SocketAddr,
+    window: (u32, u32),
+    timeout: Duration,
+    allow_no_sandbox: bool,
+) -> Result<(Browser, chromiumoxide::handler::Handler, tempfile::TempDir)> {
+    let profiles = std::env::temp_dir();
+    sweep_profiles(&profiles);
+    let make_profile = || {
+        tempfile::Builder::new()
+            .prefix(&format!("{PROFILE}{}-", std::process::id()))
+            .tempdir_in(&profiles)
+    };
+    let profile = make_profile()?;
+    if env_test_no_sandbox() {
+        let config = launch_config(folder, profile.path(), proxy_addr, window, timeout, true)?;
+        let (browser, handler) = Browser::launch(config)
+            .await
+            .map_err(|error| DidNotStart(error.to_string()))?;
+        return Ok((browser, handler, profile));
+    }
+    let config = launch_config(folder, profile.path(), proxy_addr, window, timeout, false)?;
+    match Browser::launch(config).await {
+        Ok((browser, handler)) => Ok((browser, handler, profile)),
+        Err(error) => {
+            let mut message = error.to_string();
+            if !is_sandbox_error(&message)
+                && matches!(error, chromiumoxide::error::CdpError::LaunchExit(..))
+                && let Some(probed) = probe_launch_stderr(
+                    folder.to_path_buf(),
+                    profile.path().to_path_buf(),
+                    proxy_addr,
+                    false,
+                )
+                .await
+            {
+                message = format!("{message}: {probed}");
+            }
+            if !is_sandbox_error(&message) {
+                return Err(DidNotStart(message).into());
+            }
+            if !allow_no_sandbox {
+                return Err(SandboxUnavailable(message).into());
+            }
+            drop(profile);
+            let retry_profile = make_profile()?;
+            let retry_config = launch_config(
+                folder,
+                retry_profile.path(),
+                proxy_addr,
+                window,
+                timeout,
+                true,
+            )?;
+            match Browser::launch(retry_config).await {
+                Ok((browser, handler)) => Ok((browser, handler, retry_profile)),
+                Err(retry_error) => {
+                    let mut retry_message = retry_error.to_string();
+                    if matches!(retry_error, chromiumoxide::error::CdpError::LaunchExit(..))
+                        && let Some(probed) = probe_launch_stderr(
+                            folder.to_path_buf(),
+                            retry_profile.path().to_path_buf(),
+                            proxy_addr,
+                            true,
+                        )
+                        .await
+                    {
+                        retry_message = format!("{retry_message}: {probed}");
+                    }
+                    Err(DidNotStart(retry_message).into())
+                }
+            }
+        }
+    }
+}
+
+async fn probe_launch_stderr(
+    folder: PathBuf,
+    profile: PathBuf,
+    proxy_addr: SocketAddr,
+    no_sandbox: bool,
+) -> Option<String> {
+    tokio::task::spawn_blocking(move || {
+        let mut command = std::process::Command::new(folder.join(EXECUTABLE));
+        command
+            .arg(format!("--user-data-dir={}", profile.display()))
+            .arg("--remote-debugging-port=0")
+            .arg(format!("--proxy-server=http://{proxy_addr}"))
+            .arg("--proxy-bypass-list=<-loopback>")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped());
+        if no_sandbox {
+            command.arg("--no-sandbox");
+        }
+        if cfg!(target_os = "linux") {
+            let fonts = profile.join(FONTS_CONF);
+            let _ = std::fs::write(&fonts, fonts_conf(&folder, &profile));
+            command
+                .env("LD_LIBRARY_PATH", folder.join("lib"))
+                .env("FONTCONFIG_FILE", &fonts);
+        }
+        let mut child = command.spawn().ok()?;
+        let stderr = child.stderr.take()?;
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut reader = BufReader::new(stderr);
+            let mut collected = String::new();
+            let mut line = String::new();
+            while collected.len() < 16 * 1024 {
+                line.clear();
+                match reader.read_line(&mut line) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {
+                        let listening = line.contains("DevTools listening on");
+                        collected.push_str(&line);
+                        if listening {
+                            break;
+                        }
+                    }
+                }
+            }
+            let _ = tx.send(collected);
+        });
+        let collected = rx.recv_timeout(Duration::from_secs(3)).ok();
+        let _ = child.kill();
+        let _ = child.wait();
+        collected
+            .map(|text| text.trim().to_owned())
+            .filter(|text| !text.is_empty())
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+fn launch_config(
+    folder: &Path,
+    profile: &Path,
+    proxy_addr: SocketAddr,
+    window: (u32, u32),
+    timeout: Duration,
+    no_sandbox: bool,
+) -> Result<BrowserConfig> {
+    let mut config = BrowserConfig::builder()
+        .chrome_executable(folder.join(EXECUTABLE))
+        .respect_https_errors()
+        .user_data_dir(profile)
+        .window_size(window.0, window.1)
+        .launch_timeout(timeout)
+        .arg(format!("--proxy-server=http://{proxy_addr}"))
+        .arg("--proxy-bypass-list=<-loopback>")
+        .arg("--force-webrtc-ip-handling-policy=disable_non_proxied_udp");
+    if no_sandbox {
+        config = config.no_sandbox();
+    }
+    if cfg!(target_os = "linux") {
+        let fonts = profile.join(FONTS_CONF);
+        std::fs::write(&fonts, fonts_conf(folder, profile))?;
+        config = config
+            .env("LD_LIBRARY_PATH", folder.join("lib").to_string_lossy())
+            .env("FONTCONFIG_FILE", fonts.to_string_lossy());
+    }
+    config.build().map_err(|error| anyhow!(error))
+}
+
+fn check_address_policy(pages: &[String]) -> AddressPolicy {
+    if std::env::var_os("OWC_TEST_CHECK_PAGES").is_some() {
+        return AddressPolicy::AllowLoopback;
+    }
+    let allowed_loopback: HashSet<SocketAddr> = pages
+        .iter()
+        .filter_map(|page| {
+            let parsed = Url::parse(page).ok()?;
+            let raw_host = parsed.host_str()?;
+            let host = raw_host
+                .strip_prefix('[')
+                .and_then(|value| value.strip_suffix(']'))
+                .unwrap_or(raw_host);
+            let ip: IpAddr = host.parse().ok()?;
+            let port = parsed.port_or_known_default()?;
+            ip.is_loopback().then_some(SocketAddr::new(ip, port))
+        })
+        .collect();
+    if allowed_loopback.is_empty() {
+        AddressPolicy::PublicOnly
+    } else {
+        AddressPolicy::custom(move |addr| {
+            owc_address::is_public(addr.ip()) || allowed_loopback.contains(&addr)
+        })
     }
 }
 
@@ -709,5 +962,57 @@ mod tests {
                 "{name} is missing from crates/browser/pin.txt"
             );
         }
+    }
+
+    #[test]
+    fn sandbox_error_classifier_matches_chromium_sandbox_failures() {
+        assert!(is_sandbox_error(
+            "Running as root without --no-sandbox is not supported"
+        ));
+        assert!(is_sandbox_error(
+            "FATAL:zygote_host_impl_linux.cc(128)] No usable sandbox!"
+        ));
+        assert!(is_sandbox_error(
+            "clone(CLONE_NEWUSER) failed: Operation not permitted"
+        ));
+        assert!(is_sandbox_error(
+            "Failed to move to new namespace: user namespace blocked by AppArmor"
+        ));
+        assert!(!is_sandbox_error("cannot find shared library libgbm.so.1"));
+        assert!(!is_sandbox_error("timed out reading browser version"));
+    }
+
+    #[test]
+    fn allow_no_sandbox_marker_persists_cleanly() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("browser");
+        let browsers = Browsers {
+            home: home.clone(),
+            archives: String::new(),
+            pages: Vec::new(),
+            allow_no_sandbox: false,
+        };
+        assert!(!browsers.allows_no_sandbox());
+        assert!(!home.join(ALLOW_NO_SANDBOX).exists());
+
+        browsers.set_allow_no_sandbox(true).unwrap();
+        assert!(home.join(ALLOW_NO_SANDBOX).is_file());
+        assert!(browsers.allows_no_sandbox());
+
+        let reloaded = Browsers {
+            home: home.clone(),
+            archives: String::new(),
+            pages: Vec::new(),
+            allow_no_sandbox: home.join(ALLOW_NO_SANDBOX).is_file(),
+        };
+        assert!(reloaded.allow_no_sandbox);
+        assert!(reloaded.allows_no_sandbox());
+
+        browsers.set_allow_no_sandbox(false).unwrap();
+        assert!(!home.join(ALLOW_NO_SANDBOX).exists());
+        assert!(!browsers.allows_no_sandbox());
+
+        browsers.set_allow_no_sandbox(false).unwrap();
+        assert!(!home.join(ALLOW_NO_SANDBOX).exists());
     }
 }

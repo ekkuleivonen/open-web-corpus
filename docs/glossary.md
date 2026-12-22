@@ -88,6 +88,16 @@ For example, you manage the peers on your laptop and home server. Alice manages 
 
 **Fetch / Fetcher** — A fetcher requests a URL lent by a dispatcher and sends the signed capture to an archiver. It keeps nothing for this job. The capture is attributed to the fetcher’s fleet.
 
+**Fetch method** — How a capture’s document was obtained: `http` for a plain HTTP response, or `browser` for the rendered HTML snapshot captured from a headless browser (`fetch_browser` records its name and version; `NULL` for `http`).
+
+**URL layout** — A generalised address shape that groups URLs on the same origin sharing the same path structure and sorted query parameter names, replacing numeric, hex or slug segments with placeholders. Used by the **method cache** and distinct from a crawl **Pattern**.
+
+**Method cache** — A site dispatcher’s in-memory record of whether plain HTTP already matched the rendered page for an exact URL or a **URL layout**. It lets later similar addresses skip browser rendering while keeping sticky contradictions so pages that needed rendering stay rendered.
+
+**Canary** — A periodic browser render triggered on a URL that the **method cache** would otherwise skip, used to confirm that plain HTTP is still sufficient for that **URL layout** and to detect site changes.
+
+**Empty shell** — A page whose rendered HTML still contains no meaningful public content, such as an unpopulated client-side app container or a stub that failed to load. Flagged as `empty_shell` and excluded from `pages`.
+
 **Takeover** — When a peer stops or cannot answer, the next available peer in the ranking takes over the work. For example, a dispatcher resumes unfinished crawls from saved checkpoints.
 
 **End note** — The part of a saved crawl that says when it finished and whether it reached its limit.

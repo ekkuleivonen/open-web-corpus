@@ -37,6 +37,7 @@ fn installed(pages: Vec<String>) -> Browsers {
         home,
         archives: String::new(),
         pages,
+        allow_no_sandbox: false,
     };
     assert!(
         browsers.installed(),
@@ -78,6 +79,7 @@ async fn an_archive_that_does_not_match_the_pin_is_not_installed() {
         home: home.path().join("browser"),
         archives: archives.path().to_string_lossy().into_owned(),
         pages: Vec::new(),
+        allow_no_sandbox: false,
     };
     let error = format!("{:#}", browsers.install().await.unwrap_err());
     assert!(error.contains("does not match its pin"), "{error}");
@@ -94,6 +96,7 @@ fn fake_install(home: &std::path::Path) -> Browsers {
         home: home.to_owned(),
         archives: String::new(),
         pages: vec!["http://127.0.0.1:9/".into()],
+        allow_no_sandbox: false,
     };
     let folder = browsers.folder();
     std::fs::create_dir_all(folder.join("fonts")).unwrap();
@@ -159,6 +162,7 @@ async fn a_peer_holds_its_browser_before_the_home_exists() {
         home: home.path().join("browser"),
         archives: String::new(),
         pages: Vec::new(),
+        allow_no_sandbox: false,
     };
     let _held = browsers.hold().await.unwrap();
     assert!(!browsers.installed());
@@ -368,4 +372,66 @@ fn the_sweep_only_stops_the_browser_that_used_a_dead_peers_profile() {
     decoy.kill().unwrap();
     decoy.wait().unwrap();
     assert!(!profile.exists());
+}
+
+#[tokio::test]
+async fn sandbox_failure_returns_sandbox_unavailable_and_retries_only_when_opted_in() {
+    let home = tempfile::tempdir().unwrap();
+    let log = home.path().join("invocations.log");
+    let (_, sum) = pin().archive().unwrap();
+    let browsers = Browsers {
+        home: home.path().to_owned(),
+        archives: String::new(),
+        pages: vec!["http://127.0.0.1:9/".into()],
+        allow_no_sandbox: false,
+    };
+    let folder = browsers.folder();
+    std::fs::create_dir_all(folder.join("fonts")).unwrap();
+    let script = format!(
+        "#!/bin/sh\necho \"$*\" >> '{}'\nfor arg in \"$@\"; do\n  if [ \"$arg\" = \"--no-sandbox\" ]; then\n    echo 'retried with no-sandbox' >&2\n    exit 2\n  fi\ndone\necho 'FATAL:zygote_host_impl_linux.cc(128)] No usable sandbox!' >&2\nexit 1\n",
+        log.display()
+    );
+    let executable = folder.join("chrome-headless-shell");
+    std::fs::write(&executable, &script).unwrap();
+    std::fs::set_permissions(
+        &executable,
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
+    std::fs::write(
+        folder.join(".installed"),
+        format!("{sum}\n{} deadbeef chrome-headless-shell\n", script.len()),
+    )
+    .unwrap();
+    assert!(browsers.installed());
+
+    let err = browsers.check().await.unwrap_err();
+    assert!(err.is::<owc_browser::SandboxUnavailable>(), "{err:#}");
+    assert!(!err.is::<owc_browser::DidNotStart>(), "{err:#}");
+    let first_log = std::fs::read_to_string(&log).unwrap();
+    let first_lines: Vec<&str> = first_log.lines().collect();
+    assert!(!first_lines.is_empty(), "{first_log}");
+    assert!(
+        first_lines
+            .iter()
+            .all(|line| !line.contains("--no-sandbox")),
+        "{first_log}"
+    );
+
+    browsers.set_allow_no_sandbox(true).unwrap();
+    let retry_err = browsers.check().await.unwrap_err();
+    assert!(retry_err.is::<owc_browser::DidNotStart>(), "{retry_err:#}");
+    assert!(
+        retry_err.to_string().contains("retried with no-sandbox"),
+        "{retry_err:#}"
+    );
+    let second_log = std::fs::read_to_string(&log).unwrap();
+    let second_lines: Vec<&str> = second_log.lines().collect();
+    let new_lines = &second_lines[first_lines.len()..];
+    assert!(new_lines.len() >= 2, "{second_log}");
+    assert!(!new_lines[0].contains("--no-sandbox"), "{second_log}");
+    assert!(
+        new_lines.last().unwrap().contains("--no-sandbox"),
+        "{second_log}"
+    );
 }

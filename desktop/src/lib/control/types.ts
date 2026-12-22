@@ -26,6 +26,16 @@ export type NetworkView = {
   reports: PeerReport[];
 };
 
+export type BrowserCheck = {
+  version: string;
+  page: string | null;
+  browser: string | null;
+  problem: string | null;
+  checkedAt: number | null;
+  sandboxBlocked: boolean;
+  allowNoSandbox: boolean;
+};
+
 export type PeerStatus = {
   networkId: string;
   fleetId: string;
@@ -36,6 +46,7 @@ export type PeerStatus = {
   peerId: string;
   activeCrawls: number;
   boardPeers: number;
+  browser: BrowserCheck | null;
 };
 
 export type Target = { ssh: string | null; data: string | null };

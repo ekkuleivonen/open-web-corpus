@@ -203,6 +203,12 @@ enum BrowserCommand {
         about = "Download and check this release’s browser. Works without a peer and does nothing if it is already installed"
     )]
     Install,
+    #[command(
+        about = "Allow the browser to run without its OS sandbox when the system blocks sandboxing"
+    )]
+    AllowWithoutSandbox,
+    #[command(about = "Require the browser’s OS sandbox (default)")]
+    RequireSandbox,
 }
 
 #[derive(Subcommand)]
@@ -773,19 +779,42 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
             }
             NetworkCommand::Invite => invite().await.map(Some),
         },
-        Command::Browser {
-            command: BrowserCommand::Install,
-        } => owc_browser::Browsers::new(&data)
-            .install()
-            .await
-            .map(|folder| {
-                Some(format!(
-                    "Browser {} is installed in {}",
-                    owc_browser::pin().version,
-                    folder.display()
-                ))
-            })
-            .map_err(|error| format!("{error:#}")),
+        Command::Browser { command } => match command {
+            BrowserCommand::Install => owc_browser::Browsers::new(&data)
+                .install()
+                .await
+                .map(|folder| {
+                    Some(format!(
+                        "Browser {} is installed in {}",
+                        owc_browser::pin().version,
+                        folder.display()
+                    ))
+                })
+                .map_err(|error| format!("{error:#}")),
+            BrowserCommand::AllowWithoutSandbox | BrowserCommand::RequireSandbox => {
+                let allow = matches!(command, BrowserCommand::AllowWithoutSandbox);
+                match Client::connect(&peer_dir).await {
+                    Ok(client) => {
+                        client
+                            .set_browser_sandbox(allow)
+                            .await
+                            .map_err(client_error)?;
+                    }
+                    Err(ClientError::NotRunning(_)) => {
+                        owc_browser::Browsers::new(&data)
+                            .set_allow_no_sandbox(allow)
+                            .map_err(|error| format!("{error:#}"))?;
+                    }
+                    Err(error) => return Err(client_error(error)),
+                }
+                Ok(Some(if allow {
+                    "Allowed the browser to run without its OS sandbox when the system blocks sandboxing."
+                        .to_owned()
+                } else {
+                    "Required the browser’s OS sandbox for rendering pages.".to_owned()
+                }))
+            }
+        },
     }?;
     if let Some(output) = output {
         write_stdout(&output);

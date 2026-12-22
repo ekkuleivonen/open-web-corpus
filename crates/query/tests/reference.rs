@@ -1034,6 +1034,8 @@ struct RefCapture {
     format: Option<String>,
     byte_length: Option<i64>,
     content_sha256: Option<String>,
+    fetch_method: String,
+    fetch_browser: Option<String>,
     crawl: String,
     peer: String,
 }
@@ -1044,6 +1046,8 @@ struct RefPage {
     site: String,
     capture_id: String,
     observed_at: String,
+    fetch_method: String,
+    fetch_browser: Option<String>,
     last_attempt_at: String,
     last_attempt_http_status: Option<i64>,
 }
@@ -1072,6 +1076,8 @@ fn create_reference_schema(conn: &Connection) {
             format TEXT,
             byte_length INTEGER,
             content_sha256 TEXT,
+            fetch_method TEXT,
+            fetch_browser TEXT,
             crawl TEXT,
             fleet_id TEXT,
             peer TEXT
@@ -1083,6 +1089,8 @@ fn create_reference_schema(conn: &Connection) {
             site TEXT,
             capture_id TEXT,
             observed_at TEXT,
+            fetch_method TEXT,
+            fetch_browser TEXT,
             last_attempt_at TEXT,
             last_attempt_http_status INTEGER
         );
@@ -1208,12 +1216,14 @@ fn populate_reference_db(captures: &[StoredCapture], peer: &str) -> Connection {
             format: stored.record.format.clone(),
             byte_length,
             content_sha256,
+            fetch_method: stored.record.fetch_method.clone(),
+            fetch_browser: stored.record.fetch_browser.clone(),
             crawl: stored.record.crawl.clone(),
             peer: peer.to_owned(),
         };
 
         conn.execute(
-            "INSERT INTO captures VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21)",
+            "INSERT INTO captures VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23)",
             params![
                 rc.capture_id,
                 rc.url,
@@ -1233,6 +1243,8 @@ fn populate_reference_db(captures: &[StoredCapture], peer: &str) -> Connection {
                 rc.format,
                 rc.byte_length,
                 rc.content_sha256,
+                rc.fetch_method,
+                rc.fetch_browser,
                 rc.crawl,
                 fixture::fleet().key.public().to_string(),
                 rc.peer,
@@ -1248,8 +1260,12 @@ fn populate_reference_db(captures: &[StoredCapture], peer: &str) -> Connection {
                 .format
                 .as_deref()
                 .map_or(Format::Unparsed, format_from_str);
-            let content_type = first_header(&stored.record, b"content-type")
-                .map(|value| String::from_utf8_lossy(value).into_owned());
+            let content_type = if stored.record.fetch_method == "browser" {
+                Some("text/html; charset=utf-8".to_owned())
+            } else {
+                first_header(&stored.record, b"content-type")
+                    .map(|value| String::from_utf8_lossy(value).into_owned())
+            };
             let decoded = characters(doc_bytes, format, content_type.as_deref());
             let page_url = Url::parse(&stored.record.url).unwrap();
             match parse(doc_bytes, format, content_type.as_deref(), &page_url) {
@@ -1383,17 +1399,21 @@ fn populate_reference_db(captures: &[StoredCapture], peer: &str) -> Connection {
                 site: chosen.site.clone(),
                 capture_id: chosen.capture_id.clone(),
                 observed_at: chosen.observed_at.clone(),
+                fetch_method: chosen.fetch_method.clone(),
+                fetch_browser: chosen.fetch_browser.clone(),
                 last_attempt_at: last_attempt.observed_at.clone(),
                 last_attempt_http_status: last_attempt.http_status,
             };
             conn.execute(
-                "INSERT INTO pages VALUES (?1,?2,?3,?4,?5,?6,?7)",
+                "INSERT INTO pages VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
                 params![
                     page.url,
                     page.host,
                     page.site,
                     page.capture_id,
                     page.observed_at,
+                    page.fetch_method,
+                    page.fetch_browser,
                     page.last_attempt_at,
                     page.last_attempt_http_status,
                 ],
