@@ -17,7 +17,6 @@ const COMMON_FILE_EXTENSIONS: [&str; 22] = [
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PageFilter {
     pub url: String,
-    pub site: String,
     pub explicit_scheme: bool,
 }
 
@@ -381,12 +380,10 @@ fn parse_page_filter(raw: &str) -> Result<PageFilter, String> {
     let host = url
         .host_str()
         .ok_or_else(|| "page: expects a valid web address".to_owned())?;
-    let site =
-        owc_address::site(host).ok_or_else(|| "page: expects a valid web address".to_owned())?;
+    owc_address::site(host).ok_or_else(|| "page: expects a valid web address".to_owned())?;
     let normal = owc_parse::normal_form(&url);
     Ok(PageFilter {
         url: normal.to_string(),
-        site,
         explicit_scheme,
     })
 }
@@ -424,16 +421,85 @@ fn escape_like_wildcard(value: &str) -> String {
     escaped
 }
 
+fn http_variant(url: &str) -> String {
+    format!("http://{}", url.strip_prefix("https://").unwrap_or(url))
+}
+
 fn url_predicate(column: &str, url: &str, explicit_scheme: bool) -> String {
     if explicit_scheme {
         format!("{column} = {}", sql_string(url))
     } else {
-        let http = format!("http://{}", url.strip_prefix("https://").unwrap_or(url));
         format!(
             "({column} = {} OR {column} = {})",
             sql_string(url),
-            sql_string(&http)
+            sql_string(&http_variant(url))
         )
+    }
+}
+
+fn dedup_strings(values: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut unique = Vec::new();
+    for value in values {
+        if !unique.contains(&value) {
+            unique.push(value);
+        }
+    }
+    unique
+}
+
+fn sql_equals_or_in(column: &str, values: &[String]) -> Option<String> {
+    match values {
+        [] => None,
+        [single] => Some(format!("{column} = {}", sql_string(single))),
+        many => {
+            let list = many
+                .iter()
+                .map(|value| sql_string(value))
+                .collect::<Vec<_>>()
+                .join(", ");
+            Some(format!("{column} IN ({list})"))
+        }
+    }
+}
+
+fn pages_predicate(column: &str, pages: &[PageFilter]) -> Option<String> {
+    let urls = dedup_strings(pages.iter().flat_map(|page| {
+        let http = (!page.explicit_scheme).then(|| http_variant(&page.url));
+        std::iter::once(page.url.clone()).chain(http)
+    }));
+    sql_equals_or_in(column, &urls)
+}
+
+fn join_or(predicates: Vec<String>) -> Option<String> {
+    let mut unique = dedup_strings(predicates);
+    match unique.len() {
+        0 => None,
+        1 => unique.pop(),
+        _ => Some(format!("({})", unique.join(" OR "))),
+    }
+}
+
+fn page_pattern_predicate(pattern: &Pattern) -> String {
+    let host = host_predicate("host", pattern);
+    match pattern.single_site() {
+        Some(site) => format!("(site = {} AND {host})", sql_string(&site)),
+        None => host,
+    }
+}
+
+fn capture_pattern_predicate(pattern: &Pattern) -> String {
+    let mut parts = Vec::new();
+    if let Some(site) = pattern.single_site() {
+        parts.push(format!("c.site = {}", sql_string(&site)));
+    }
+    parts.push(host_predicate("c.host", pattern));
+    if let Some(pq_pred) = pattern_path_query_predicate("c", pattern) {
+        parts.push(pq_pred);
+    }
+    if parts.len() == 1 {
+        parts.pop().unwrap()
+    } else {
+        format!("({})", parts.join(" AND "))
     }
 }
 
@@ -537,40 +603,27 @@ fn compile_search(
     terms: &[String],
     limit: u32,
 ) -> String {
-    let mut site_filters = Vec::new();
-    let mut push_site = |site: &str| {
-        if !site_filters.iter().any(|existing| existing == site) {
-            site_filters.push(site.to_owned());
-        }
-    };
-    for site in sites {
-        push_site(site);
-    }
-    for page in pages {
-        push_site(&page.site);
-    }
-    for pattern in patterns {
-        if let Some(site) = pattern.single_site() {
-            push_site(&site);
-        }
-    }
+    let unique_sites = dedup_strings(sites.iter().cloned());
 
     let mut page_preds = Vec::new();
     let mut capture_preds = Vec::new();
-    for site in &site_filters {
-        page_preds.push(format!("site = {}", sql_string(site)));
-        capture_preds.push(format!("c.site = {}", sql_string(site)));
+    if let Some(site_pred) = sql_equals_or_in("site", &unique_sites) {
+        page_preds.push(site_pred);
     }
-    for page in pages {
-        page_preds.push(url_predicate("url", &page.url, page.explicit_scheme));
-        capture_preds.push(url_predicate("c.url", &page.url, page.explicit_scheme));
+    if let Some(site_pred) = sql_equals_or_in("c.site", &unique_sites) {
+        capture_preds.push(site_pred);
     }
-    for pattern in patterns {
-        page_preds.push(host_predicate("host", pattern));
-        capture_preds.push(host_predicate("c.host", pattern));
-        if let Some(pq_pred) = pattern_path_query_predicate("c", pattern) {
-            capture_preds.push(pq_pred);
-        }
+    if let Some(page_pred) = pages_predicate("url", pages) {
+        page_preds.push(page_pred);
+    }
+    if let Some(page_pred) = pages_predicate("c.url", pages) {
+        capture_preds.push(page_pred);
+    }
+    if let Some(pattern_pred) = join_or(patterns.iter().map(page_pattern_predicate).collect()) {
+        page_preds.push(pattern_pred);
+    }
+    if let Some(pattern_pred) = join_or(patterns.iter().map(capture_pattern_predicate).collect()) {
+        capture_preds.push(pattern_pred);
     }
 
     let pages_where = join_where(&page_preds);
@@ -768,7 +821,6 @@ mod tests {
                 sites: vec!["toscrape.com".into()],
                 pages: vec![PageFilter {
                     url: "https://small.co.uk/item?a=1&b=2".into(),
-                    site: "small.co.uk".into(),
                     explicit_scheme: false,
                 }],
                 patterns: vec![Pattern::parse("*.big.test/guide/*").unwrap()],
@@ -827,13 +879,34 @@ mod tests {
             ("https://small.co.uk/about", Some(vec!["small.co.uk"])),
             ("site:books.toscrape.com", Some(vec!["toscrape.com"])),
             (
+                "site:books.toscrape.com site:small.co.uk",
+                Some(vec!["toscrape.com", "small.co.uk"]),
+            ),
+            (
                 r#"site:books.toscrape.com "light in the attic""#,
                 Some(vec!["toscrape.com"]),
             ),
             ("page:small.co.uk/item?id=1", Some(vec!["small.co.uk"])),
+            (
+                "page:books.toscrape.com/a page:small.co.uk/b",
+                Some(vec!["toscrape.com", "small.co.uk"]),
+            ),
             ("pattern:*.big.test/guide/* guide", Some(vec!["big.test"])),
+            (
+                "pattern:*.big.test/guide/* pattern:*.small.co.uk/docs/*",
+                Some(vec!["big.test", "small.co.uk"]),
+            ),
+            (
+                "site:small.co.uk pattern:*.co.uk/docs/*",
+                Some(vec!["small.co.uk"]),
+            ),
+            (
+                "site:books.toscrape.com site:small.co.uk page:small.co.uk/item?id=1",
+                Some(vec!["small.co.uk"]),
+            ),
             ("light in the attic", None),
             ("pattern:*.co.uk/*", None),
+            ("pattern:*.big.test/guide/* pattern:*.co.uk/*", None),
         ] {
             let compiled = compile_omnibox(input, Some(25)).unwrap();
             let question = distributed::question(&compiled.sql, limits)
@@ -855,6 +928,30 @@ mod tests {
                 "{input} had no fragments"
             );
         }
+
+        let multi_page =
+            compile_omnibox("page:https://books.toscrape.com/a page:small.co.uk/b", None).unwrap();
+        let multi_page_q = distributed::question(&multi_page.sql, limits)
+            .await
+            .unwrap();
+        assert_eq!(
+            multi_page_q.site_targets().await,
+            Some(std::collections::BTreeMap::from([
+                (
+                    "small.co.uk".to_owned(),
+                    distributed::SiteScope::Urls(BTreeSet::from([
+                        "http://small.co.uk/b".to_owned(),
+                        "https://small.co.uk/b".to_owned(),
+                    ])),
+                ),
+                (
+                    "toscrape.com".to_owned(),
+                    distributed::SiteScope::Urls(BTreeSet::from([
+                        "https://books.toscrape.com/a".to_owned(),
+                    ])),
+                ),
+            ]))
+        );
     }
 
     #[tokio::test]
@@ -1008,11 +1105,80 @@ mod tests {
         let site_only = run("site:api.books.test").await;
         assert_eq!(site_only.results.len(), 3);
 
+        let multi_site = run("site:books.test site:data.test").await;
+        let multi_site_urls: BTreeSet<&str> = multi_site
+            .results
+            .iter()
+            .map(|hit| hit.url.as_str())
+            .collect();
+        assert_eq!(
+            multi_site_urls,
+            BTreeSet::from([
+                "http://books.test/",
+                "https://api.books.test/catalog.json",
+                "https://books.test/",
+                "https://data.test/terms.csv",
+            ])
+        );
+
+        let multi_site_term = run("site:books.test site:data.test attic").await;
+        let multi_site_term_urls: BTreeSet<&str> = multi_site_term
+            .results
+            .iter()
+            .map(|hit| hit.url.as_str())
+            .collect();
+        assert_eq!(
+            multi_site_term_urls,
+            BTreeSet::from([
+                "https://api.books.test/catalog.json",
+                "https://books.test/",
+                "https://data.test/terms.csv",
+            ])
+        );
+
+        let multi_page = run("page:https://books.test/ page:data.test/terms.csv").await;
+        let multi_page_urls: BTreeSet<&str> = multi_page
+            .results
+            .iter()
+            .map(|hit| hit.url.as_str())
+            .collect();
+        assert_eq!(
+            multi_page_urls,
+            BTreeSet::from(["https://books.test/", "https://data.test/terms.csv"])
+        );
+
         let pattern_sub = run("pattern:*.books.test/*.json").await;
         assert_eq!(pattern_sub.results.len(), 1);
         assert_eq!(
             pattern_sub.results[0].url,
             "https://api.books.test/catalog.json"
         );
+
+        let multi_pattern = run("pattern:api.books.test/*.json pattern:data.test/*.csv").await;
+        let multi_pattern_urls: BTreeSet<&str> = multi_pattern
+            .results
+            .iter()
+            .map(|hit| hit.url.as_str())
+            .collect();
+        assert_eq!(
+            multi_pattern_urls,
+            BTreeSet::from([
+                "https://api.books.test/catalog.json",
+                "https://data.test/terms.csv",
+            ])
+        );
+
+        let no_cross_pattern = run("pattern:books.test/terms.csv pattern:data.test/").await;
+        assert!(no_cross_pattern.results.is_empty());
+
+        let site_and_pattern = run("site:books.test pattern:*.books.test/*.json").await;
+        assert_eq!(site_and_pattern.results.len(), 1);
+        assert_eq!(
+            site_and_pattern.results[0].url,
+            "https://api.books.test/catalog.json"
+        );
+
+        let disjoint_site_and_page = run("site:books.test page:data.test/terms.csv").await;
+        assert!(disjoint_site_and_page.results.is_empty());
     }
 }

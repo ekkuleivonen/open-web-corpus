@@ -367,12 +367,12 @@ Set **Capture limit** and choose **Request crawl**. **Requesting…** lasts unti
 
 ```sh
 owc query 'https://example.com/terms'
-owc query 'site:example.com "privacy notice" format:html'
+owc query 'site:example.com "privacy notice"'
 ```
 
 In the desktop app, each **Browse** tab has its own omnibox toolbar with **Back** and **Forward** (press Ctrl+L or Cmd+L to focus it, or to open a new **Browse** tab from **SQL**, **Agent** or another tab):
 
-- **Search saved pages.** Type words, quoted phrases or filters such as `site:example.com`, `inurl:pricing` or `format:json`. Matching pages appear in a ranked list with title, address, format, capture count, latest observation time and a text snippet, along with coverage above the results.
+- **Search saved pages.** Type words, quoted phrases or filters such as `site:example.com`, `page:example.com/pricing` or `pattern:*.example.com/docs/*`. Repeating a filter kind matches any of those values; combining different kinds narrows to pages matching all of them. Matching pages appear in a ranked list with title, address, format, capture count, latest observation time and a text snippet, along with coverage above the results.
 - **Open a URL directly.** Paste or enter a web address in the omnibox, or follow a link from a saved page, to open its page view straight away. If the URL has no captures in the network yet, Browse automatically requests a single-page crawl (`limit = 1`) through the normal ranked dispatcher and shows a loading state until the capture is indexed and ready.
 - **Timeline.** The left rail lists every capture of the current URL newest first, including failed, flagged and redirected attempts, with dots showing whether the kept document bytes changed compared with the previous capture. The newest unflagged capture is selected by default. Choose **Fetch now** to collect a fresh capture through the site’s dispatcher; Browse adds a loading entry at the top of the timeline and polls until the new capture arrives.
 - **Content.** Reads the selected capture offline: HTML and XML render in a sanitised reader where links navigate inside Browse (scripts, forms and external subresources are stripped), JSON renders as a collapsible tree, CSV and TSV render as a grid without assuming a header row, and unparsed formats show the kept text. Redirects, flagged captures and parse errors are called out clearly before showing any kept text.
