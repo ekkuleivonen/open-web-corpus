@@ -175,10 +175,15 @@ impl Replication {
     pub(crate) fn fleet_neighbour_changed(&self, peer: EndpointId) {
         if self.fleets.in_my_fleet(peer) {
             self.fleet_crawls.changed.notify_one();
+            self.fleet_views.changed.notify_one();
         }
     }
 
-    pub(super) async fn share_crawls(&self) {
+    pub(super) async fn sync_fleet_state<F, Fut>(&self, changed: &Notify, mut sync: F)
+    where
+        F: FnMut(EndpointId) -> Fut,
+        Fut: std::future::Future<Output = Result<()>>,
+    {
         let mut membership = self.fleets.updates.subscribe();
         'refresh: while !self.fleets.removed(self.endpoint.id()) {
             let mut peers: Vec<_> = self
@@ -195,7 +200,10 @@ impl Replication {
             let mut delay = PACE;
             while !peers.is_empty() {
                 peers = stream::iter(peers)
-                    .map(|peer| async move { self.sync_crawls(peer).await.err().map(|_| peer) })
+                    .map(|peer| {
+                        let fut = sync(peer);
+                        async move { fut.await.err().map(|_| peer) }
+                    })
                     .buffer_unordered(super::routes::FANOUT)
                     .filter_map(std::future::ready)
                     .collect()
@@ -203,14 +211,19 @@ impl Replication {
                 let deadline = tokio::time::Instant::now() + delay;
                 while !peers.is_empty() {
                     tokio::select! {
-                        _ = self.fleet_crawls.changed.notified() => continue 'refresh,
+                        _ = changed.notified() => continue 'refresh,
                         _ = membership.changed() => peers.retain(|&peer| self.fleets.in_my_fleet(peer)),
                         _ = tokio::time::sleep_until(deadline) => break,
                     }
                 }
                 delay = (delay * 2).min(MAX_RETRY);
             }
-            self.fleet_crawls.changed.notified().await;
+            changed.notified().await;
         }
+    }
+
+    pub(super) async fn share_crawls(&self) {
+        self.sync_fleet_state(&self.fleet_crawls.changed, |peer| self.sync_crawls(peer))
+            .await;
     }
 }

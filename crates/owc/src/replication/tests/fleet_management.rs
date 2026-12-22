@@ -380,3 +380,361 @@ async fn fleet_crawl_exchange_retries_a_lost_reply_without_another_change() -> R
         result = timeout(Duration::from_secs(6), synced) => result?,
     }
 }
+
+fn save_view_request(name: &str, sql: &str) -> owc_control::SaveViewRequest {
+    owc_control::SaveViewRequest {
+        name: name.into(),
+        sql: sql.into(),
+        description: String::new(),
+        column_descriptions: BTreeMap::new(),
+        dry_run: false,
+    }
+}
+
+#[tokio::test]
+async fn fleet_views_sync_converges_edits_and_deletes_and_refuses_outsiders_and_removed_peers()
+-> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let b = a.in_fleet(&net, &lookup).await?;
+    a.service.fleets.admit(b.id(), b.service.fleets.own)?;
+    b.service.fleets.admit(a.id(), a.service.fleets.own)?;
+
+    let mut preview = save_view_request("preview_only", "SELECT url, site FROM captures");
+    preview.dry_run = true;
+    let info = b.service.save_view(preview).await?;
+    assert_eq!(info.name, "preview_only");
+    assert_eq!(info.columns.len(), 2);
+    assert!(b.service.list_views().await?.is_empty());
+    assert!(!b.dir.path().join("fleet-views.json").exists());
+
+    a.service
+        .save_view(save_view_request(
+            "shared",
+            "SELECT url, site FROM captures",
+        ))
+        .await?;
+    b.service
+        .save_view(save_view_request("only_b", "SELECT url FROM pages"))
+        .await?;
+
+    let b = b.restart(&net, &lookup).await;
+    let initial_sync = async {
+        while b.service.list_views().await.unwrap().len() != 2 {
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::select! {
+        _ = b.service.share_views() => unreachable!(),
+        result = timeout(Duration::from_secs(5), initial_sync) => result?,
+    }
+    let b = b.restart(&net, &lookup).await;
+    assert_eq!(b.service.list_views().await?, a.service.list_views().await?);
+
+    let updated_sql = "SELECT url, site, http_status FROM captures";
+    a.service
+        .save_view(save_view_request("shared", updated_sql))
+        .await?;
+    let deleted = b
+        .service
+        .delete_view(owc_control::DeleteViewRequest {
+            name: "only_b".into(),
+            cascade: false,
+        })
+        .await?;
+    assert_eq!(deleted, vec!["only_b"]);
+
+    let fleet_id = a.service.fleets.own.binding.fleet_id.to_string();
+    let tie_ts = 1_900_000_000_000;
+    let tie_entry = |peer: &Peer, sql: &str| fleet_views::StoredView {
+        fleet_id: fleet_id.clone(),
+        name: "tie_view".into(),
+        updated_at: tie_ts,
+        author: peer.id().to_string(),
+        deleted: false,
+        sql: sql.into(),
+        description: String::new(),
+        column_descriptions: BTreeMap::new(),
+    };
+    a.service
+        .merge_views(a.id(), vec![tie_entry(&a, "SELECT 1 AS winner")])
+        .await?;
+    b.service
+        .merge_views(b.id(), vec![tie_entry(&b, "SELECT 2 AS winner")])
+        .await?;
+
+    let converged = async {
+        loop {
+            if a.service.raw_views().unwrap() == b.service.raw_views().unwrap()
+                && a.service
+                    .list_views()
+                    .await
+                    .unwrap()
+                    .iter()
+                    .any(|v| v.name == "shared" && v.sql == updated_sql)
+                && !a
+                    .service
+                    .list_views()
+                    .await
+                    .unwrap()
+                    .iter()
+                    .any(|v| v.name == "only_b")
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::select! {
+        _ = b.service.share_views() => unreachable!(),
+        result = timeout(Duration::from_secs(5), converged) => result?,
+    }
+    let views_a = a.service.list_views().await?;
+    let views_b = b.service.list_views().await?;
+    assert_eq!(views_a, views_b);
+    assert_eq!(
+        views_a.iter().map(|v| v.name.as_str()).collect::<Vec<_>>(),
+        vec!["shared", "tie_view"]
+    );
+    let expected_author = a.id().to_string().max(b.id().to_string());
+    let tie = views_a.iter().find(|v| v.name == "tie_view").unwrap();
+    assert_eq!(tie.author, expected_author);
+
+    let c = Peer::new(&net, &lookup).await;
+    let outsider_request = async {
+        let (_conn, mut tx, mut rx) = open(&c, &a).await?;
+        tx.write_all(b"V").await?;
+        protocol::send(&mut tx, &Vec::<fleet_views::StoredView>::new()).await?;
+        anyhow::Ok(rx.read_to_end(protocol::MAX_METADATA).await?)
+    };
+    assert!(outsider_request.await.is_err());
+    assert!(c.service.list_views().await?.is_empty());
+
+    a.service.fleets.remove(b.id())?;
+    let removed_request = async {
+        let (_conn, mut tx, mut rx) = open(&b, &a).await?;
+        tx.write_all(b"V").await?;
+        protocol::send(&mut tx, &Vec::<fleet_views::StoredView>::new()).await?;
+        anyhow::Ok(rx.read_to_end(protocol::MAX_METADATA).await?)
+    };
+    assert!(removed_request.await.is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn fleet_view_exchange_retries_a_lost_reply_without_another_change() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let starter = Peer::new(&net, &lookup).await;
+    starter
+        .service
+        .save_view(save_view_request(
+            "starter_view",
+            "SELECT url FROM captures",
+        ))
+        .await?;
+    let laptop = starter.in_fleet(&net, &lookup).await?;
+    laptop
+        .service
+        .fleets
+        .admit(starter.id(), starter.service.fleets.own)?;
+    starter
+        .service
+        .lose_acceptance
+        .store(true, Ordering::Relaxed);
+    let synced = async {
+        while laptop.service.list_views().await?.is_empty() {
+            tokio::task::yield_now().await;
+        }
+        assert!(!starter.service.lose_acceptance.load(Ordering::Relaxed));
+        assert_eq!(
+            laptop.service.list_views().await?,
+            starter.service.list_views().await?
+        );
+        anyhow::Ok(())
+    };
+    tokio::select! {
+        _ = laptop.service.share_views() => unreachable!(),
+        result = timeout(Duration::from_secs(6), synced) => result?,
+    }
+}
+
+#[tokio::test]
+async fn invalid_or_full_fleet_view_merges_preserve_the_previous_file_and_disk_accounting()
+-> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let service = &a.service;
+    service
+        .save_view(save_view_request("first", "SELECT url FROM captures"))
+        .await?;
+    let file = a.dir.path().join("fleet-views.json");
+    let before = fs::read(&file)?;
+    let used_before = service.used();
+    let first = service.raw_views()?.remove(0);
+
+    let mut wrong_fleet = first.clone();
+    wrong_fleet.fleet_id = "another fleet".into();
+    assert!(
+        service
+            .merge_views(a.id(), vec![wrong_fleet])
+            .await
+            .is_err()
+    );
+
+    let mut wrong_author = first.clone();
+    wrong_author.author = "not-an-id".into();
+    assert!(
+        service
+            .merge_views(a.id(), vec![wrong_author])
+            .await
+            .is_err()
+    );
+
+    let mut non_empty_tombstone = first.clone();
+    non_empty_tombstone.deleted = true;
+    assert!(
+        service
+            .merge_views(a.id(), vec![non_empty_tombstone])
+            .await
+            .is_err()
+    );
+
+    let too_many = (0..256)
+        .map(|i| fleet_views::StoredView {
+            name: format!("v_{i}"),
+            ..first.clone()
+        })
+        .collect();
+    assert!(service.merge_views(a.id(), too_many).await.is_err());
+
+    let big_sql = format!("SELECT '{}'", "x".repeat(30 * 1024));
+    let too_large = (0..20)
+        .map(|i| fleet_views::StoredView {
+            name: format!("big_{i}"),
+            sql: big_sql.clone(),
+            ..first.clone()
+        })
+        .collect();
+    assert!(service.merge_views(a.id(), too_large).await.is_err());
+
+    assert_eq!(fs::read(&file)?, before);
+    assert_eq!(service.used(), used_before);
+    assert_eq!(service.raw_views()?, [first]);
+
+    fs::write(&file, b"[")?;
+    assert!(
+        fleet_views::FleetViews::open(a.dir.path(), service.fleets.own.binding.fleet_id).is_err()
+    );
+    assert_eq!(fs::read(&file)?, b"[");
+    Ok(())
+}
+
+#[tokio::test]
+async fn offline_delete_of_base_view_flags_dependent_view_without_blocking_healthy_queries()
+-> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    a.service.keep.refresh(offers(&[a.id()]));
+    let _store = a.attach()?;
+    let b = a.in_fleet(&net, &lookup).await?;
+    b.service.keep.refresh(offers(&[a.id()]));
+    b.service.fleets.admit(a.id(), a.service.fleets.own)?;
+
+    a.service
+        .save_view(save_view_request("base_view", "SELECT 1 AS n"))
+        .await?;
+    a.service
+        .save_view(save_view_request("healthy_view", "SELECT 42 AS answer"))
+        .await?;
+
+    let initial_sync = async {
+        while b.service.list_views().await.unwrap().len() != 2 {
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::select! {
+        _ = b.service.share_views() => unreachable!(),
+        result = timeout(Duration::from_secs(5), initial_sync) => result?,
+    }
+
+    a.service
+        .delete_view(owc_control::DeleteViewRequest {
+            name: "base_view".into(),
+            cascade: false,
+        })
+        .await?;
+    b.service
+        .save_view(save_view_request(
+            "dep_view",
+            "SELECT n * 2 AS twice FROM views.base_view",
+        ))
+        .await?;
+
+    let converged = async {
+        while a.service.raw_views().unwrap() != b.service.raw_views().unwrap()
+            || !a
+                .service
+                .list_views()
+                .await
+                .unwrap()
+                .iter()
+                .any(|v| v.name == "dep_view")
+        {
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::select! {
+        _ = b.service.share_views() => unreachable!(),
+        result = timeout(Duration::from_secs(5), converged) => result?,
+    }
+
+    let limits = owc_query::QueryLimits::of_this_machine().unwrap();
+    let readers = Arc::new(owc_store::Readers::new());
+    for peer in [&a, &b] {
+        let views = peer.service.list_views().await?;
+        assert!(!views.iter().any(|v| v.name == "base_view"));
+        let dep = views.iter().find(|v| v.name == "dep_view").unwrap();
+        assert!(dep.error.is_some(), "{dep:?}");
+        let healthy = views.iter().find(|v| v.name == "healthy_view").unwrap();
+        assert_eq!(healthy.error, None);
+
+        let err = peer
+            .service
+            .sql("SELECT * FROM views.dep_view", &readers, limits)
+            .await
+            .err()
+            .unwrap();
+        assert!(err.contains("views.dep_view"), "{err}");
+
+        let mut healthy_run = peer
+            .service
+            .sql("SELECT answer FROM views.healthy_view", &readers, limits)
+            .await
+            .map_err(anyhow::Error::msg)?;
+        let rows = healthy_run
+            .next_rows()
+            .await
+            .map_err(anyhow::Error::msg)?
+            .unwrap();
+        assert_eq!(rows, vec![vec![owc_query::Value::Integer(42)]]);
+        healthy_run.finish(&Ok(()));
+
+        let mut captures_run = peer
+            .service
+            .sql("SELECT count(*) FROM captures", &readers, limits)
+            .await
+            .map_err(anyhow::Error::msg)?;
+        let cap_rows = captures_run
+            .next_rows()
+            .await
+            .map_err(anyhow::Error::msg)?
+            .unwrap();
+        assert_eq!(cap_rows, vec![vec![owc_query::Value::Integer(0)]]);
+        captures_run.finish(&Ok(()));
+    }
+    Ok(())
+}

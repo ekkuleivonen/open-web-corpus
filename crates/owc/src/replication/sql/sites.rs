@@ -189,13 +189,21 @@ impl Replication {
         deadline: Instant,
         report: &mut Report,
     ) -> Result<(Answer, Vec<Remote>, QueryStatus)> {
-        let question = distributed::question(sql, limits)
+        let views = self.active_views();
+        let question = distributed::question_with_views(sql, limits, &views)
             .await
             .map_err(anyhow::Error::msg)?;
         if !question.reads_collection {
-            let answer = owc_query::ask_snapshot(vec![], sql, limits, deadline, readers.enter())
-                .await
-                .map_err(anyhow::Error::msg)?;
+            let answer = owc_query::ask_snapshot_with_views(
+                vec![],
+                sql,
+                limits,
+                deadline,
+                readers.enter(),
+                &views,
+            )
+            .await
+            .map_err(anyhow::Error::msg)?;
             return Ok((answer, vec![], QueryStatus::Local));
         }
         let own = self.endpoint.id();
@@ -258,9 +266,10 @@ impl Replication {
             segments = files;
         }
         if assigned.is_empty() {
-            let answer = owc_query::ask_snapshot(segments, sql, limits, deadline, guard)
-                .await
-                .map_err(anyhow::Error::msg)?;
+            let answer =
+                owc_query::ask_snapshot_with_views(segments, sql, limits, deadline, guard, &views)
+                    .await
+                    .map_err(anyhow::Error::msg)?;
             return Ok((answer, vec![], status));
         }
         ensure!(
