@@ -42,6 +42,7 @@ export const VEGA_EMBED_OPTIONS = {
   mode: "vega-lite" as const,
   renderer: "svg" as const,
   actions: false as const,
+  ast: true as const,
   loader: DISABLED_LOADER,
 };
 

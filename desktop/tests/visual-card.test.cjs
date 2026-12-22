@@ -1,4 +1,6 @@
 const assert = require("node:assert/strict");
+const { execFileSync } = require("node:child_process");
+const path = require("node:path");
 const { test } = require("node:test");
 const { JSDOM } = require("jsdom");
 const { act, createElement } = require("react");
@@ -494,6 +496,7 @@ test("VisualCard disables external Vega loaders and falls back cleanly on unsafe
   assert.equal(VEGA_EMBED_OPTIONS.mode, "vega-lite");
   assert.equal(VEGA_EMBED_OPTIONS.actions, false);
   assert.equal(VEGA_EMBED_OPTIONS.renderer, "svg");
+  assert.equal(VEGA_EMBED_OPTIONS.ast, true);
   await assert.rejects(() => VEGA_EMBED_OPTIONS.loader.load("https://evil.test/x"), /External loading is disabled/);
   await assert.rejects(() => VEGA_EMBED_OPTIONS.loader.http("https://evil.test/x", {}), /External loading is disabled/);
   await assert.rejects(() => VEGA_EMBED_OPTIONS.loader.file("/etc/passwd"), /External loading is disabled/);
@@ -589,4 +592,65 @@ test("VisualCard reserves chart loading height, expands URL cells, and restricts
   assert.match(cells[1].getAttribute("class") ?? "", /font-mono/);
   assert.match(cells[1].getAttribute("class") ?? "", /w-full/);
   assert.match(cells[2].getAttribute("class") ?? "", /font-mono/);
+});
+
+test("VisualCard renders Vega-Lite charts without dynamic code evaluation under strict CSP", () => {
+  const { visualSpec, visualCard } = loadVisualModules();
+  const { buildVegaLiteSpec } = visualSpec;
+  const { VEGA_EMBED_OPTIONS } = visualCard;
+
+  const spec = buildVegaLiteSpec(
+    {
+      mark: { type: "bar", tooltip: true },
+      usermeta: { embedOptions: { ast: false } },
+      encoding: {
+        x: { field: "category", type: "nominal", sort: "-y" },
+        y: { field: "avg_price", type: "quantitative" },
+      },
+    },
+    [
+      { category: "Travel", avg_price: 39.79 },
+      { category: "Mystery", avg_price: 31.72 },
+    ],
+    true,
+  );
+
+  const serializableOptions = Object.fromEntries(
+    Object.entries(VEGA_EMBED_OPTIONS).filter(([, value]) => typeof value !== "function" && (typeof value !== "object" || value === null)),
+  );
+
+  const script = `
+import { JSDOM } from "jsdom";
+import embed from "vega-embed";
+
+const { spec, options } = JSON.parse(process.argv[1]);
+const dom = new JSDOM("<!doctype html><html><head></head><body><div id='vis'></div></body></html>");
+for (const key of ["window", "document", "ShadowRoot", "Node", "Element", "HTMLElement", "SVGElement", "CSSStyleSheet", "getComputedStyle"]) {
+  globalThis[key] = dom.window[key];
+}
+
+const el = dom.window.document.getElementById("vis");
+const disabledLoader = {
+  load: () => Promise.reject(new Error("External loading is disabled")),
+  sanitize: () => Promise.reject(new Error("External loading is disabled")),
+  http: () => Promise.reject(new Error("External loading is disabled")),
+  file: () => Promise.reject(new Error("External loading is disabled")),
+};
+const result = await embed(el, spec, { ...options, loader: disabledLoader });
+const svgCount = el.querySelectorAll("svg").length;
+result.finalize();
+process.stdout.write(JSON.stringify({ svgCount }));
+`;
+
+  const raw = execFileSync(
+    process.execPath,
+    ["--disallow-code-generation-from-strings", "--input-type=module", "-e", script, JSON.stringify({ spec, options: serializableOptions })],
+    {
+      cwd: path.join(__dirname, ".."),
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    },
+  );
+  const parsed = JSON.parse(raw);
+  assert.equal(parsed.svgCount, 1);
 });
