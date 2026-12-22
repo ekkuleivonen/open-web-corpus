@@ -223,18 +223,23 @@ export function PageView({
                   <span className="type-tag text-muted-foreground uppercase tracking-[0.06em]">{selectedCapture.format}</span>
                   <span aria-hidden="true" className="text-muted-foreground/45">·</span>
                   <Timestamp value={selectedCapture.observedAt} />
-                  {preferredCapture && selectedCapture.id !== preferredCapture.id && (
-                    <>
-                      <span aria-hidden="true" className="text-muted-foreground/45">·</span>
-                      <button
-                        type="button"
-                        onClick={() => handleSelectCapture(preferredCapture.id)}
-                        className="inline-flex items-center gap-1 rounded-full border border-warning/40 bg-warning/10 px-2 py-px font-sans text-[11px] font-medium text-warning-foreground hover:bg-warning/20"
-                      >
-                        Older capture · Jump to latest
-                      </button>
-                    </>
-                  )}
+                  {preferredCapture && selectedCapture.id !== preferredCapture.id && (() => {
+                    const selectedIdx = timeline.captures.findIndex((c) => c.id === selectedCapture.id);
+                    const preferredIdx = timeline.captures.findIndex((c) => c.id === preferredCapture.id);
+                    const isNewerAttempt = selectedIdx >= 0 && preferredIdx >= 0 && selectedIdx < preferredIdx;
+                    return (
+                      <>
+                        <span aria-hidden="true" className="text-muted-foreground/45">·</span>
+                        <button
+                          type="button"
+                          onClick={() => handleSelectCapture(preferredCapture.id)}
+                          className="inline-flex items-center gap-1 rounded-full border border-warning/40 bg-warning/10 px-2 py-px font-sans text-[11px] font-medium text-warning-foreground hover:bg-warning/20"
+                        >
+                          {isNewerAttempt ? "Newer attempt · Show saved page" : "Older capture · Jump to latest"}
+                        </button>
+                      </>
+                    );
+                  })()}
                 </>
               ) : (
                 <>

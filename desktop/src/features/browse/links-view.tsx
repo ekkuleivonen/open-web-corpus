@@ -191,27 +191,38 @@ export function LinksView({ scope, hit, capture, onOpenUrl, refreshTick = 0 }: L
     overflowNotes.push(`Outgoing links capped at ${formatNumber(LINKS_LIMIT)}`);
   }
 
+  const unfilteredTableEntries = useMemo(
+    () =>
+      [...incoming.groups, ...outgoing.groups].flatMap((group) =>
+        group.links.map((entry) => ({
+          direction: group.direction,
+          site: group.site,
+          captured: group.captured,
+          url: entry.url,
+          anchorText: entry.anchorText ?? "",
+          count: entry.count,
+        })),
+      ),
+    [incoming.groups, outgoing.groups],
+  );
+
   const allTableEntries = useMemo(() => {
-    const combined = [...incoming.groups, ...outgoing.groups].flatMap((group) =>
-      group.links.map((entry) => ({
-        direction: group.direction,
-        site: group.site,
-        captured: group.captured,
-        url: entry.url,
-        anchorText: entry.anchorText ?? "",
-        count: entry.count,
-      })),
-    );
     const q = tableFilter.trim().toLowerCase();
-    if (!q) return combined;
-    return combined.filter(
+    if (!q) return unfilteredTableEntries;
+    return unfilteredTableEntries.filter(
       (item) =>
         item.site.toLowerCase().includes(q) ||
         item.url.toLowerCase().includes(q) ||
         item.anchorText.toLowerCase().includes(q) ||
         item.direction.includes(q),
     );
-  }, [incoming.groups, outgoing.groups, tableFilter]);
+  }, [unfilteredTableEntries, tableFilter]);
+
+  const exportEntries = viewMode === "table" ? allTableEntries : unfilteredTableEntries;
+  const openLinksSql =
+    selectedGroup?.direction === "incoming" || !capture.hasBody
+      ? incomingLinksSql(hit.url)
+      : outgoingLinksSql(hit.site, capture.id);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
@@ -262,7 +273,7 @@ export function LinksView({ scope, hit, capture, onOpenUrl, refreshTick = 0 }: L
               Table
             </Button>
           </div>
-          {allTableEntries.length > 0 && (
+          {exportEntries.length > 0 && (
             <Button
               type="button"
               size="xs"
@@ -272,20 +283,20 @@ export function LinksView({ scope, hit, capture, onOpenUrl, refreshTick = 0 }: L
                   `owc-links-${hit.site}.csv`,
                   toCsv(
                     ["direction", "site", "url", "anchor_text", "count"],
-                    allTableEntries.map((item) => [item.direction, item.site, item.url, item.anchorText, item.count]),
+                    exportEntries.map((item) => [item.direction, item.site, item.url, item.anchorText, item.count]),
                   ),
                 )
               }
             >
               <Download />
-              Export CSV
+              Export {exportEntries.length}
             </Button>
           )}
           <Button
             type="button"
             size="xs"
             variant="outline"
-            onClick={() => openQuery(capture.hasBody ? outgoingLinksSql(hit.site, capture.id) : incomingLinksSql(hit.url))}
+            onClick={() => openQuery(openLinksSql)}
           >
             <SquareTerminal />
             Open in SQL
@@ -412,6 +423,16 @@ export function LinksView({ scope, hit, capture, onOpenUrl, refreshTick = 0 }: L
               </tbody>
             </table>
           </div>
+          {(incomingCapped || outgoingCapped) && (
+            <p className="shrink-0 border-t bg-panel px-4 py-1 text-[11px] text-muted-foreground">
+              {[
+                incomingCapped ? `Incoming links capped at ${formatNumber(LINKS_LIMIT)}` : null,
+                outgoingCapped ? `Outgoing links capped at ${formatNumber(LINKS_LIMIT)}` : null,
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+            </p>
+          )}
         </div>
       ) : (
         <div className="@container flex min-h-0 flex-1 overflow-hidden">

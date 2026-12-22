@@ -12,6 +12,7 @@ import { count, formatNumber } from "@/lib/text";
 
 type ResultRow = { index: number; values: Value[] };
 type SortState = { column: number; direction: "ascending" | "descending" } | null;
+type ColumnFilter = { columnIndex: number; columnName: string; value: Value };
 
 const COPIED_MS = 1500;
 
@@ -39,29 +40,45 @@ function formatElapsed(elapsedMs: number): string {
   return `${(elapsedMs / 1000).toFixed(1)} s`;
 }
 
-export function ResultsTable({ result, sql }: { result: QueryResult; sql?: string }) {
+export function ResultsTable({
+  result,
+  sql,
+  sqlChanged = false,
+  onRerun,
+}: {
+  result: QueryResult;
+  sql?: string;
+  sqlChanged?: boolean;
+  onRerun?: () => void;
+}) {
   const tabs = useOptionalTabs();
   const [selected, setSelected] = useState<number | null>(null);
   const [copied, setCopied] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
   const [filterText, setFilterText] = useState("");
+  const [columnFilter, setColumnFilter] = useState<ColumnFilter | null>(null);
   const [sort, setSort] = useState<SortState>(null);
   const copiedTimer = useRef<number | undefined>(undefined);
 
   useEffect(() => () => window.clearTimeout(copiedTimer.current), []);
 
   const allRows = useMemo<ResultRow[]>(() => result.rows.map((values, index) => ({ index, values })), [result]);
+  const isFiltered = Boolean(filterText.trim() || columnFilter);
   const rows = useMemo<ResultRow[]>(() => {
+    let list = allRows;
+    if (columnFilter) {
+      list = list.filter((row) => row.values[columnFilter.columnIndex] === columnFilter.value);
+    }
     const query = filterText.trim().toLowerCase();
-    let list = query
-      ? allRows.filter((row) => row.values.some((cell) => cell !== null && String(cell).toLowerCase().includes(query)))
-      : allRows;
+    if (query) {
+      list = list.filter((row) => row.values.some((cell) => cell !== null && String(cell).toLowerCase().includes(query)));
+    }
     if (sort) {
       const sign = sort.direction === "ascending" ? 1 : -1;
       list = [...list].sort((a, b) => sign * compareValues(a.values[sort.column] ?? null, b.values[sort.column] ?? null));
     }
     return list;
-  }, [allRows, filterText, sort]);
+  }, [allRows, columnFilter, filterText, sort]);
 
   const columns = useMemo<Column<ResultRow>[]>(
     () =>
@@ -105,14 +122,14 @@ export function ResultsTable({ result, sql }: { result: QueryResult; sql?: strin
   );
   const selectedRow = selected === null ? null : allRows[selected] ?? null;
 
-  function copyAll() {
+  function copyVisible() {
     copyText(toTsv(result.columns, rows.map((row) => row.values)));
     setCopied(true);
     window.clearTimeout(copiedTimer.current);
     copiedTimer.current = window.setTimeout(() => setCopied(false), COPIED_MS);
   }
 
-  function exportAllCsv() {
+  function exportVisibleCsv() {
     setExportError(null);
     exportCsv(`${exportStem(sql)}.csv`, toCsv(result.columns, rows.map((row) => row.values))).catch((error: unknown) =>
       setExportError(error instanceof Error ? error.message : String(error)),
@@ -126,25 +143,45 @@ export function ResultsTable({ result, sql }: { result: QueryResult; sql?: strin
         ? [{ label: "Open URL in Browse", action: () => tabs.openBrowseTab(urlValue, { autoFetch: false }) }]
         : []),
       { label: "Copy row", action: () => copyText(tsvRow(row.values)) },
-      { label: "Copy all rows", action: copyAll },
+      { label: isFiltered ? `Copy ${rows.length} filtered rows` : "Copy all rows", action: copyVisible },
     ]);
   }
 
   return (
     <>
-      <div className="flex h-8 shrink-0 items-center gap-2 border-b pr-2 pl-4 text-[11px] text-muted-foreground">
+      <div className="flex min-h-8 shrink-0 flex-wrap items-center gap-2 border-b py-1 pr-2 pl-4 text-[11px] text-muted-foreground">
         <span className="shrink-0 tabular-nums">
-          {filterText.trim()
+          {isFiltered
             ? `${formatNumber(rows.length)} of ${count(result.rows.length, "row")} loaded`
             : count(result.rows.length, "row")}{" "}
           in {formatElapsed(result.elapsedMs)}
           {sort ? " · sorted loaded" : ""}
         </span>
+        {sqlChanged && onRerun && (
+          <Button type="button" size="xs" variant="outline" onClick={onRerun} className="h-5 px-2 text-[11px]">
+            SQL changed · Run again
+          </Button>
+        )}
+        {columnFilter && (
+          <span className="inline-flex items-center gap-1 rounded-full border bg-accent px-2 py-0.5 font-mono text-[11px] text-foreground">
+            <span>
+              {columnFilter.columnName} = {String(columnFilter.value)}
+            </span>
+            <button
+              type="button"
+              aria-label={`Remove ${columnFilter.columnName} filter`}
+              onClick={() => setColumnFilter(null)}
+              className="rounded-full hover:text-destructive-foreground"
+            >
+              <X className="size-3" />
+            </button>
+          </span>
+        )}
         {result.rows.length > 0 && (
           <Input
             type="search"
-            aria-label="Filter result rows"
-            placeholder="Filter rows…"
+            aria-label="Search loaded rows"
+            placeholder="Search loaded rows…"
             value={filterText}
             onChange={(event) => setFilterText(event.target.value)}
             className="h-6 w-44 text-[11px]"
@@ -153,18 +190,18 @@ export function ResultsTable({ result, sql }: { result: QueryResult; sql?: strin
         {exportError && <span className="ml-2 truncate text-destructive-foreground">{exportError}</span>}
         {result.rows.length > 0 && (
           <span className="ml-auto flex shrink-0 gap-1.5">
-            <Button variant="ghost" size="xs" onClick={copyAll} title="Copy visible rows, tab separated">
+            <Button variant="ghost" size="xs" onClick={copyVisible} title="Copy visible rows, tab separated">
               <Copy />
-              {copied ? "Copied" : "Copy"}
+              {copied ? "Copied" : isFiltered ? `Copy ${rows.length}` : "Copy"}
             </Button>
             <Button
               variant="ghost"
               size="xs"
-              onClick={exportAllCsv}
+              onClick={exportVisibleCsv}
               title="Save visible rows as CSV"
             >
               <Download />
-              Export CSV
+              {isFiltered ? `Export ${rows.length}` : "Export CSV"}
             </Button>
           </span>
         )}
@@ -177,8 +214,15 @@ export function ResultsTable({ result, sql }: { result: QueryResult; sql?: strin
       ) : rows.length === 0 ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-2 p-8 text-center">
           <p className="text-[13px]">No matching rows</p>
-          <Button size="xs" variant="outline" onClick={() => setFilterText("")}>
-            Clear filter
+          <Button
+            size="xs"
+            variant="outline"
+            onClick={() => {
+              setFilterText("");
+              setColumnFilter(null);
+            }}
+          >
+            Clear filters
           </Button>
         </div>
       ) : (
@@ -197,7 +241,7 @@ export function ResultsTable({ result, sql }: { result: QueryResult; sql?: strin
         <RowDetail
           columns={result.columns}
           values={selectedRow.values}
-          onFilter={(val) => setFilterText(val)}
+          onFilterColumn={(columnIndex, columnName, value) => setColumnFilter({ columnIndex, columnName, value })}
           onOpenUrl={tabs ? (url) => tabs.openBrowseTab(url, { autoFetch: false }) : undefined}
           onClose={() => setSelected(null)}
         />
@@ -211,7 +255,7 @@ function NoRows({ incomplete }: { incomplete: boolean }) {
     <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
       <p className="text-[13px]">No rows</p>
       <p className="max-w-sm text-xs text-muted-foreground">
-        {incomplete ? "Check coverage before ruling out a match." : "No matches in the rows covered by this query."}
+        {incomplete ? "Check coverage before ruling out a match." : "No matches in the rows covered by this SQL."}
       </p>
     </div>
   );
@@ -220,13 +264,13 @@ function NoRows({ incomplete }: { incomplete: boolean }) {
 function RowDetail({
   columns,
   values,
-  onFilter,
+  onFilterColumn,
   onOpenUrl,
   onClose,
 }: {
   columns: string[];
   values: Value[];
-  onFilter: (value: string) => void;
+  onFilterColumn: (columnIndex: number, columnName: string, value: Value) => void;
   onOpenUrl?: (url: string) => void;
   onClose: () => void;
 }) {
@@ -263,9 +307,9 @@ function RowDetail({
                       type="button"
                       variant="ghost"
                       size="icon-xs"
-                      aria-label={`Filter rows by ${column}`}
-                      title={`Filter loaded rows to ${String(val)}`}
-                      onClick={() => onFilter(String(val))}
+                      aria-label={`Filter by ${column} = ${String(val)}`}
+                      title={`Filter loaded rows to ${column} = ${String(val)}`}
+                      onClick={() => onFilterColumn(index, column, val)}
                       className="size-5 shrink-0 text-muted-foreground hover:text-foreground"
                     >
                       <Filter className="size-3" />

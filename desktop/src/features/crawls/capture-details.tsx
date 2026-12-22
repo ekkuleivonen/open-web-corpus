@@ -109,7 +109,7 @@ export function CaptureDetails({ scope, crawl, fleet, children }: { scope: Scope
               onClick={() => tabs.openBrowseTab(`pattern:${crawl.pattern}`)}
             >
               <Compass />
-              Browse
+              Browse pattern
             </Button>
           )}
           <Button className="flex-1" size="sm" variant="outline" onClick={() => openQuery(sql)}><SquareTerminal />Open in SQL</Button>
@@ -117,15 +117,16 @@ export function CaptureDetails({ scope, crawl, fleet, children }: { scope: Scope
             <Button
               size="sm"
               variant="ghost"
-              title="Export visible captures as CSV"
+              title={`Export ${rows.length} previewed captures as CSV`}
               onClick={() =>
                 void exportCsv(
-                  `owc-crawl-${crawl.site}.csv`,
+                  `owc-crawl-${crawl.id.replace(/[^a-z0-9._-]+/gi, "-")}.csv`,
                   toCsv(["observed_at", "url", "http_status", "flags"], rows),
                 )
               }
             >
               <Download />
+              Export {rows.length}
             </Button>
           )}
         </div>

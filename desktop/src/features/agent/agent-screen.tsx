@@ -73,6 +73,12 @@ import {
 } from "@/features/agent/work-log";
 import { count } from "@/lib/text";
 
+const PAGE_CONTEXT_STARTERS = [
+  "Summarise this page",
+  "What changed since the previous capture?",
+  "Find similar pages",
+] as const;
+
 const STARTER_PROMPTS = [
   "Summarise the corpus",
   "Chart captured pages by site",
@@ -370,6 +376,15 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
     availableHarnesses[0] ??
     null;
   const noHarnessAvailable = !harnessesQuery.isPending && availableHarnesses.length === 0;
+
+  useEffect(() => {
+    if (!active || !noHarnessAvailable) return;
+    const onFocus = () => {
+      void harnessesQuery.refetch();
+    };
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [active, noHarnessAvailable, harnessesQuery]);
 
   const blankStartPage = isBlankAgentStartPage(tab);
   const corpus = useStartPageCorpus(scope, active && blankStartPage);
@@ -920,7 +935,7 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
                             : "Run read-only SQL, inspect pages, generate inline charts or maps, and request crawls with your approval."}
                         </p>
                       </div>
-                      {tab.contexts.length === 0 && (
+                      {tab.contexts.length === 0 ? (
                         <div className="flex flex-wrap justify-center gap-1.5 pt-1">
                           {STARTER_PROMPTS.map((starter) => (
                             <button
@@ -933,7 +948,20 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
                             </button>
                           ))}
                         </div>
-                      )}
+                      ) : tab.contexts.some((chip) => chip.kind === "browse") ? (
+                        <div className="flex flex-wrap justify-center gap-1.5 pt-1">
+                          {PAGE_CONTEXT_STARTERS.map((starter) => (
+                            <button
+                              key={starter}
+                              type="button"
+                              onClick={() => handleStarterPick(starter)}
+                              className="rounded-full bg-secondary px-3 py-1 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                            >
+                              {starter}
+                            </button>
+                          ))}
+                        </div>
+                      ) : null}
                     </div>
                   )}
                 </div>
@@ -999,7 +1027,9 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
                       onDecision={(allow) => handlePermissionDecision(item.requestId, allow, item.sessionId)}
                       onQuickReply={(draftText) => {
                         handlePermissionDecision(item.requestId, false, item.sessionId);
-                        setAgentDraft(tab.id, draftText);
+                        if (!tab.draft.trim()) {
+                          setAgentDraft(tab.id, draftText);
+                        }
                         restoreComposerFocus();
                       }}
                     />
@@ -1051,6 +1081,7 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
                 return (
                   <div key={item.id} id={item.id}>
                     <VisualCard
+                      itemId={item.id}
                       visual={item.visual}
                       scope={scope}
                       sqlNumber={item.sqlNumber}

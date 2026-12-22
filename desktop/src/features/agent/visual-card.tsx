@@ -22,6 +22,7 @@ import {
 } from "./visual-spec";
 
 export type VisualCardProps = {
+  itemId?: string;
   visual: VisualDefinition;
   scope: Scope;
   sqlNumber?: number;
@@ -165,6 +166,7 @@ function formatMapMetric(value: number | null, unit?: string): string {
 }
 
 export function VisualCard({
+  itemId,
   visual,
   scope,
   sqlNumber,
@@ -186,7 +188,7 @@ export function VisualCard({
   }, [visual.kind, visual.sql]);
 
   const query = useQuery({
-    queryKey: ["agent-visual", scope, visual.kind, visual.sql],
+    queryKey: ["agent-visual", scope, itemId ?? "", visual.kind, visual.sql],
     queryFn: ({ signal }) => control.sql(visual.sql, signal, scope),
     networkMode: "always",
     retry: false,
@@ -230,6 +232,22 @@ export function VisualCard({
     if (visual.kind !== "map" || !result) return null;
     return aggregateMap(result, visual.spec);
   }, [visual, result]);
+
+  const visibleTableRows = useMemo<IndexedRow[]>(() => {
+    if (!result) return [];
+    let rows = result.rows.map((values, index) => ({ index, values }));
+    const countryCol = mapData?.countryColumnIndex ?? -1;
+    if (visual.kind === "map" && selectedCountry && countryCol >= 0) {
+      rows = rows.filter((row) => normalizeCountryCode(row.values[countryCol] ?? null) === selectedCountry);
+    }
+    if (sort) {
+      const direction = sort.direction === "ascending" ? 1 : -1;
+      rows = [...rows].sort((a, b) => direction * compareValues(a.values[sort.column] ?? null, b.values[sort.column] ?? null));
+    }
+    return rows;
+  }, [result, visual.kind, selectedCountry, mapData?.countryColumnIndex, sort]);
+
+  const isCountryFiltered = Boolean(visual.kind === "map" && selectedCountry && (mapData?.countryColumnIndex ?? -1) >= 0);
 
   const sqlTag = sqlNumber !== undefined ? `SQL #${sqlNumber}` : "SQL";
   const primaryLabel = visual.kind === "chart" ? "Chart" : visual.kind === "map" ? "Map" : null;
@@ -301,17 +319,23 @@ export function VisualCard({
           >
             {expanded ? <Minimize2 /> : <Maximize2 />}
           </Button>
-          {result && result.rows.length > 0 && (
+          {result && visibleTableRows.length > 0 && (
             <Button
               type="button"
               size="icon-xs"
               variant="ghost"
               onClick={() => {
                 const slug = visual.title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "visual";
-                void exportCsv(`owc-${slug}.csv`, toCsv(result.columns, result.rows));
+                void exportCsv(
+                  `owc-${slug}.csv`,
+                  toCsv(
+                    result.columns,
+                    visibleTableRows.map((row) => row.values),
+                  ),
+                );
               }}
-              aria-label="Export CSV"
-              title="Export CSV"
+              aria-label={`Export ${visibleTableRows.length} rows as CSV`}
+              title={isCountryFiltered ? `Export ${visibleTableRows.length} filtered rows as CSV` : `Export ${visibleTableRows.length} rows as CSV`}
             >
               <Download />
             </Button>
@@ -478,7 +502,11 @@ export function VisualCard({
           <span className="inline-flex items-center gap-1.5 text-muted-foreground">
             <span className="type-tag text-foreground">{sqlTag}</span>
             <span aria-hidden="true">·</span>
-            <span>{count(result.rows.length, "row")}</span>
+            <span>
+              {isCountryFiltered
+                ? `${formatNumber(visibleTableRows.length)} of ${count(result.rows.length, "row")}`
+                : count(result.rows.length, "row")}
+            </span>
             {query.dataUpdatedAt > 0 && (
               <>
                 <span aria-hidden="true">·</span>

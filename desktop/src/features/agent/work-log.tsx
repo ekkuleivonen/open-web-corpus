@@ -16,6 +16,7 @@ export type WorkLogFoldGroup = {
   items: (AgentSqlItem | AgentToolItem)[];
   sqlCount: number;
   hasUncertain: boolean;
+  hasTruncated: boolean;
   durationMs: number | null;
 };
 
@@ -103,12 +104,22 @@ export function buildTimelineEntries(items: readonly AgentTimelineItem[], busy: 
       if (routineBuffer.length === 0) return;
       const sqlCount = routineBuffer.filter((entry) => entry.kind === "sql").length;
       const hasUncertain = routineBuffer.some((entry) => entry.kind === "sql" && Boolean(entry.indexingUncertain));
+      const hasTruncated = routineBuffer.some(
+        (entry) =>
+          entry.kind === "sql" &&
+          entry.returnedRows !== null &&
+          entry.returnedRows !== undefined &&
+          entry.totalRows !== null &&
+          entry.totalRows !== undefined &&
+          entry.returnedRows < entry.totalRows,
+      );
       entries.push({
         kind: "fold",
         id: `fold-${routineBuffer[0].id}`,
         items: routineBuffer,
         sqlCount,
         hasUncertain,
+        hasTruncated,
         durationMs: computeGroupDurationMs(turn.user, routineBuffer),
       });
       routineBuffer = [];
@@ -321,6 +332,11 @@ export function WorkLogFoldRow({
           <span className="ml-1 inline-flex items-center gap-0.5 text-[11px] text-warning-foreground">
             <AlertTriangle className="size-3" aria-hidden="true" />
             Partial coverage
+          </span>
+        )}
+        {group.hasTruncated && (
+          <span className="ml-1 inline-flex items-center gap-0.5 text-[11px] text-muted-foreground">
+            · Truncated
           </span>
         )}
       </button>

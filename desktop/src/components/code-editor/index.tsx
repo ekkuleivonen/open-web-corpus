@@ -17,6 +17,7 @@ type CodeEditorProps = {
   value: string;
   onChange: (value: string) => void;
   onSubmit?: () => void;
+  onSelectionChange?: (hasSelection: boolean) => void;
   label: string;
   extensions?: Extension;
   readOnly?: boolean;
@@ -44,6 +45,7 @@ export function CodeEditor({
   value,
   onChange,
   onSubmit,
+  onSelectionChange,
   label,
   extensions = NO_EXTENSIONS,
   readOnly = false,
@@ -60,6 +62,7 @@ export function CodeEditor({
     placeholder: new Compartment(),
   }));
   const changed = useEffectEvent((text: string) => onChange(text));
+  const selectionChanged = useEffectEvent((hasSelection: boolean) => onSelectionChange?.(hasSelection));
   const submit = useEffectEvent(() => {
     if (!onSubmit) return false;
     onSubmit();
@@ -106,6 +109,10 @@ export function CodeEditor({
           EditorView.updateListener.of((update) => {
             const fromOutside = update.transactions.some((transaction) => transaction.annotation(Transaction.remote));
             if (update.docChanged && !fromOutside) changed(update.state.doc.toString());
+            if (update.selectionSet || update.docChanged) {
+              const { from, to } = update.state.selection.main;
+              selectionChanged(from !== to && update.state.sliceDoc(from, to).trim().length > 0);
+            }
           }),
           editorTheme,
         ],

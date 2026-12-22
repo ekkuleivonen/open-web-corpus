@@ -287,18 +287,35 @@ function BoardPeers({ reports, connected, fleetId }: { reports: Report[]; connec
     : reports;
   return (
     <details className="border-t pt-3 pb-5">
-      <summary className={`${heading} cursor-default`}>Peers on the board ({reports.length})</summary>
+      <summary className={`${heading} cursor-default`}>
+        Peers on the board ({query ? `${visible.length} of ${reports.length}` : reports.length})
+      </summary>
       <div className="mt-3 space-y-2.5">
-        {reports.length > 5 && (
-          <Input
-            type="search"
-            aria-label="Filter peers on the board"
-            placeholder="Filter by peer ID, fleet, country or version…"
-            value={filter}
-            onChange={(event) => setFilter(event.target.value)}
-            className="h-7 max-w-sm text-xs"
-          />
+        {(reports.length > 5 || filter !== "") && (
+          <div className="flex items-center gap-2">
+            <Input
+              type="search"
+              aria-label="Filter peers on the board"
+              placeholder="Filter by peer ID, fleet, country or version…"
+              value={filter}
+              onChange={(event) => setFilter(event.target.value)}
+              className="h-7 max-w-sm text-xs"
+            />
+            {filter !== "" && (
+              <Button type="button" size="xs" variant="ghost" onClick={() => setFilter("")}>
+                Clear
+              </Button>
+            )}
+          </div>
         )}
+        {visible.length === 0 ? (
+          <div className="flex items-center gap-2 py-2 text-xs text-muted-foreground">
+            <span>No peers match this filter.</span>
+            <Button type="button" size="xs" variant="outline" onClick={() => setFilter("")}>
+              Clear filter
+            </Button>
+          </div>
+        ) : (
         <div className="overflow-auto">
           <table className="w-full text-right text-xs whitespace-nowrap [&_td]:py-1.5 [&_td]:pl-4">
             <thead className={note}>
@@ -357,6 +374,7 @@ function BoardPeers({ reports, connected, fleetId }: { reports: Report[]; connec
             </tbody>
           </table>
         </div>
+        )}
       </div>
     </details>
   );

@@ -206,12 +206,36 @@ export function useTimeline(scope: Scope, site: string, url: string, refreshTick
   const previousCaptures = previousPages.flatMap((page) => page.captures);
 
   if (query.isError) {
+    const errorMessage = query.error instanceof Error ? query.error.message : String(query.error);
+    if (previousCaptures.length > 0) {
+      const priorCoverage = formatSqlCoverage(
+        previousPages.map((page) => ({ coverage: page.coverage, indexingUncertain: page.indexingUncertain })),
+      );
+      return {
+        captures: resolveTimelineChanges(previousCaptures),
+        hasMore: true,
+        isLoading: false,
+        isLoadingMore: false,
+        error: errorMessage,
+        coverage: priorCoverage?.text ?? null,
+        indexingUncertain: Boolean(priorCoverage?.uncertain),
+        loadMore: () => {
+          void query.refetch();
+        },
+        retry: () => {
+          void query.refetch();
+        },
+        refresh: () => {
+          void query.refetch();
+        },
+      };
+    }
     return {
       captures: [],
       hasMore: false,
       isLoading: false,
       isLoadingMore: false,
-      error: query.error instanceof Error ? query.error.message : String(query.error),
+      error: errorMessage,
       coverage: null,
       indexingUncertain: false,
       loadMore: () => {},
@@ -413,7 +437,7 @@ export function TimelineRail({
           </p>
         )}
 
-        {error ? (
+        {error && !hasTimelineEntries ? (
           <div
             role="alert"
             className="mt-2 space-y-2 rounded-[var(--control-radius)] border border-destructive/40 bg-background p-2.5 text-xs"
@@ -547,7 +571,12 @@ export function TimelineRail({
             </ul>
 
             {hasMore && (
-              <div className="mt-2 px-1">
+              <div className="mt-2 space-y-1.5 px-1">
+                {error && (
+                  <p role="alert" className="text-[11px] text-destructive-foreground wrap-anywhere">
+                    Could not load older captures: {error}
+                  </p>
+                )}
                 <Button
                   type="button"
                   size="xs"
@@ -556,7 +585,7 @@ export function TimelineRail({
                   onClick={onLoadMore}
                   className="w-full"
                 >
-                  {isLoadingMore ? "Loading…" : "Load more"}
+                  {isLoadingMore ? "Loading…" : error ? "Retry loading older captures" : "Load more"}
                 </Button>
               </div>
             )}

@@ -82,11 +82,13 @@ export function Setup({ generation, connect, finish, remote, saved }: Props) {
   const change = useChangeConnection();
   const busy = checking || change.isPending;
   function back() {
-    if (!review) setPage("welcome");
+    if (!review) {
+      setPage("welcome");
+      setLimits({});
+    }
     input.current = null;
     setReview(null);
     setError("");
-    setLimits({});
     change.reset();
   }
   async function inspect(source?: SetupInput["source"], recover = false) {
@@ -358,19 +360,26 @@ export function Finish({
 }) {
   const navigate = useNavigate();
   const waiting = !Object.keys(status.peer!.neighbours).length;
+  const created = action === "create";
+  const browser = status.peer?.browser;
   return (
     <SetupPage step={2}>
       <Heading>{status.network}</Heading>
       <p className="font-medium" role="status">
-        {waiting ? "Looking for other peers" : "Connected to other peers"}
+        {waiting ? (created ? "Network created" : "Looking for other peers") : "Connected to other peers"}
       </p>
       <p className="text-muted-foreground">
-        This computer is set up. {waiting && "OWC will keep looking. You don’t need to join again."}
+        This computer is set up. {waiting && !created && "OWC will keep looking. You don’t need to join again."}
       </p>
-      <BrowserSandboxBanner browser={status.peer?.browser} generation={status.generation} variant="card" />
-      {status.peer?.browser && !status.peer.browser.page && !status.peer.browser.sandboxBlocked && !status.peer.browser.problem && (
-        <p role="status" className="text-xs text-muted-foreground">
-          Getting headless browser ready in the background…
+      <BrowserSandboxBanner browser={browser} generation={status.generation} variant="card" />
+      {browser && !browser.page && !browser.sandboxBlocked && (
+        <p
+          role={browser.problem ? "alert" : "status"}
+          className={`text-xs ${browser.problem ? "text-warning-foreground" : "text-muted-foreground"}`}
+        >
+          {browser.problem
+            ? `Browser not ready: ${browser.problem}`
+            : "Getting headless browser ready in the background…"}
         </p>
       )}
       <InviteSomeone />
@@ -398,9 +407,6 @@ export function Finish({
           Open Network
         </Button>
       </div>
-      <p className="text-center text-xs text-muted-foreground">
-        You can also back up and invite later from My fleet.
-      </p>
     </SetupPage>
   );
 }

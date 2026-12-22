@@ -261,15 +261,31 @@ function Heading({ children }: { children: string }) {
   return <h1 className="text-2xl font-semibold tracking-tight">{children}</h1>;
 }
 
-function Confirm({ connection, save }: { connection: Connection; save: (item: Connection) => void }) {
+function Confirm({
+  connection,
+  previous,
+  save,
+}: {
+  connection: Connection;
+  previous?: Connection | null;
+  save: (item: Connection) => void;
+}) {
   return (
     <>
       <p>Check the peer ID before saving or replacing this connection.</p>
-      <dl className="rounded-lg border bg-muted/30 p-4 text-xs select-text">
-        <dt>Peer ID</dt>
-        <dd className="mt-1 font-mono break-all">{connection.peerId}</dd>
+      <dl className="space-y-2 rounded-lg border bg-muted/30 p-4 text-xs select-text">
+        {previous && (
+          <div>
+            <dt className="text-muted-foreground">Previous peer ID</dt>
+            <dd className="mt-1 font-mono break-all text-muted-foreground">{previous.peerId}</dd>
+          </div>
+        )}
+        <div>
+          <dt>{previous ? "New peer ID" : "Peer ID"}</dt>
+          <dd className="mt-1 font-mono break-all">{connection.peerId}</dd>
+        </div>
       </dl>
-      <Button onClick={() => save(connection)}>Save and connect</Button>
+      <Button onClick={() => save(connection)}>{previous ? "Replace connection" : "Save and connect"}</Button>
     </>
   );
 }
@@ -307,7 +323,7 @@ function Discover({
         <Heading>Confirm connection</Heading>
         {previous && <p className="text-muted-foreground">Replacing {name(previous.target)}</p>}
         <p className="font-medium">{name(candidate.target)}</p>
-        <Confirm connection={candidate} save={save} />
+        <Confirm connection={candidate} previous={previous} save={save} />
         <Button variant="outline" onClick={() => setCandidate(null)}>
           Back
         </Button>

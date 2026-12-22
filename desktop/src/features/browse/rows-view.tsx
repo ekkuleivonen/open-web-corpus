@@ -406,7 +406,7 @@ export function RowsView({ scope, hit, capture, refreshTick = 0 }: RowsViewProps
               }
             >
               <Download />
-              {filterText.trim() ? "Export matches" : "Export CSV"}
+              {filterText.trim() ? `Export ${rows.length} matches` : `Export ${rows.length} rows`}
             </Button>
           )}
           <Button
@@ -465,7 +465,7 @@ export function RowsView({ scope, hit, capture, refreshTick = 0 }: RowsViewProps
           <LoadingTiles />
           <span>Loading {activeTable} rows…</span>
         </div>
-      ) : rows.length === 0 ? (
+      ) : pageRows.length === 0 ? (
         <div className="p-6 text-xs text-muted-foreground">
           {indexingUncertain
             ? "No rows indexed yet. Check indexing before ruling out rows for this capture."
@@ -473,22 +473,31 @@ export function RowsView({ scope, hit, capture, refreshTick = 0 }: RowsViewProps
         </div>
       ) : (
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-          <DataTable
-            label={`Indexed ${activeTable} rows`}
-            rememberWidthsAs={`browse-rows-${activeTable}`}
-            rows={rows}
-            columns={columns}
-            rowKey={(row) => String(row.index)}
-            selectedKey={selectedIndex === null ? null : String(selectedIndex)}
-            onSelect={(row) =>
-              setViewState({
-                key: targetKey,
-                table: activeTable,
-                offset,
-                selectedIndex: row.index,
-              })
-            }
-          />
+          {rows.length === 0 ? (
+            <div className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center text-xs text-muted-foreground">
+              <p>No matches in rows {formatNumber(offset + 1)}–{formatNumber(offset + pageRows.length)}.</p>
+              <Button type="button" size="xs" variant="outline" onClick={() => setFilterState({ key: filterKey, text: "" })}>
+                Clear filter
+              </Button>
+            </div>
+          ) : (
+            <DataTable
+              label={`Indexed ${activeTable} rows`}
+              rememberWidthsAs={`browse-rows-${activeTable}`}
+              rows={rows}
+              columns={columns}
+              rowKey={(row) => String(row.index)}
+              selectedKey={selectedIndex === null ? null : String(selectedIndex)}
+              onSelect={(row) =>
+                setViewState({
+                  key: targetKey,
+                  table: activeTable,
+                  offset,
+                  selectedIndex: row.index,
+                })
+              }
+            />
+          )}
 
           {selectedRow && (
             <section

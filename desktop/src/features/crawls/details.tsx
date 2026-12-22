@@ -1,8 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { Copy } from "lucide-react";
+import { Copy, Compass } from "lucide-react";
 import { useState } from "react";
 import { openNewCrawl } from "@/app/session";
+import { useOptionalTabs } from "@/app/tabs";
 import { InspectorSection, PropertyList } from "@/components/layout/screen";
 import { StateLabel, type Tone } from "@/components/state-dot";
 import { CrawlTileMeter } from "@/components/tile-meters";
@@ -44,14 +45,18 @@ function RemoteLogs({ member }: { member: Member }) {
   return <RecentLogs logs={query.data.logs} />;
 }
 
-function Coverage({ progress: p, peer }: { progress: CrawlStatus; peer: PeerStatus }) {
+function Coverage({ progress: p, peer, finished }: { progress: CrawlStatus; peer: PeerStatus; finished: boolean }) {
+  const isOnlyThisPeer = p.archivers === 1 && p.holders.length === 1 && p.holders[0]?.peer_id === peer.peerId;
   const copies = (count: number, holders: number) =>
-    `${count} of ${holders}${count === 1 ? (holders === 1 ? " · This peer only" : " · Not durable yet") : ""}`;
+    `${count} of ${holders}${count === 1 ? (holders === 1 ? (isOnlyThisPeer ? " · This peer only" : " · One holder") : " · Not durable yet") : ""}`;
+  const endNoteDurable = !finished || p.end_note_copies >= 2;
   const durableSummary = p.partial
     ? "Partial"
     : p.archivers <= 1
-      ? "This peer only"
-      : p.archive_copies >= 2 && p.crawl_copies >= 2
+      ? isOnlyThisPeer
+        ? "This peer only"
+        : "One archiver"
+      : p.archive_copies >= 2 && p.crawl_copies >= 2 && endNoteDurable
         ? "Durable"
         : "Not durable yet";
   return (
@@ -110,6 +115,7 @@ type Props = { crawl: Crawl; scope: Scope; peer: PeerStatus; now: number; stale:
 
 export function CrawlDetails({ crawl, scope, peer, now, stale }: Props) {
   const { pattern, from, limit, starter, progress } = crawl;
+  const tabs = useOptionalTabs();
   const [logs, showLogs] = useState(false);
   const remote = starter && starter !== peer.peerId && members(peer).includes(starter);
   return (
@@ -132,9 +138,9 @@ export function CrawlDetails({ crawl, scope, peer, now, stale }: Props) {
             </div>
           ))}
         </div>
-        {crawl.saved !== null && (
+        {crawl.saved !== null && crawl.indexed !== null && (
           <CrawlTileMeter
-            indexed={crawl.indexed ?? 0}
+            indexed={crawl.indexed}
             awaiting={progress?.awaiting_indexing ?? 0}
             captured={crawl.saved}
             limit={limit}
@@ -146,6 +152,12 @@ export function CrawlDetails({ crawl, scope, peer, now, stale }: Props) {
         {crawl.saved !== null && progress?.over_limit != null && <p className="type-telemetry text-[11px] text-muted-foreground">{progress.partial ? "At least " : ""}{formatNumber(progress.over_limit)} over limit</p>}
         {crawl.indexed !== null && progress && <p className="type-telemetry text-[11px] text-muted-foreground">{formatNumber(progress.awaiting_indexing)} awaiting indexing</p>}
         <div className="flex flex-wrap gap-2">
+          {tabs && pattern && (
+            <Button size="xs" onClick={() => tabs.openBrowseTab(`pattern:${pattern}`)}>
+              <Compass />
+              Browse pattern
+            </Button>
+          )}
           {pattern && <Button size="xs" variant="outline" onClick={() => openNewCrawl(scope, { pattern, limit, from })}>Crawl again</Button>}
           {starter === peer.peerId && <Button size="xs" variant="outline" asChild><Link to="/logs">Starter logs</Link></Button>}
           {remote && <Button size="xs" variant="outline" aria-expanded={logs} onClick={() => showLogs(!logs)}>Starter logs</Button>}
@@ -164,7 +176,7 @@ export function CrawlDetails({ crawl, scope, peer, now, stale }: Props) {
             ["Starter", starter ? <PeerId peer={starter} yours={remote || starter === peer.peerId} /> : "Unknown"],
           ]} />
         </InspectorSection>
-        {progress && <Coverage progress={progress} peer={peer} />}
+        {progress && <Coverage progress={progress} peer={peer} finished={crawl.ended !== null} />}
       </CaptureDetails>
     </>
   );

@@ -1,5 +1,5 @@
 import { Link } from "@tanstack/react-router";
-import { AlignLeft, ArrowLeft, Compass, Layers, Play, Square, SquareTerminal } from "lucide-react";
+import { AlignLeft, ArrowLeft, BookOpen, Compass, Layers, Play, Square, SquareTerminal } from "lucide-react";
 import { useRef, useState } from "react";
 import { queryDraft, selectedViewName } from "@/app/session";
 import { useOptionalTabs } from "@/app/tabs";
@@ -9,6 +9,12 @@ import { AgentIcon } from "@/components/icons/agent-icon";
 import { Inspector, InspectorButton } from "@/components/layout/screen";
 import { useStartPageCorpus } from "@/components/start-page-corpus";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Kbd } from "@/components/ui/kbd";
 import { buildSqlContextChip } from "@/features/agent/state";
 import { useViews } from "@/features/views/queries";
@@ -55,6 +61,8 @@ export function QueryScreen({
   const sharedRun = useStore(queryRun);
   const [localOpen, setLocalOpen] = useState(true);
   const [saveDialogOpen, setSaveDialogOpen] = useState(false);
+  const [hasSelection, setHasSelection] = useState(false);
+  const [executedSql, setExecutedSql] = useState<string | null>(null);
   const editor = useRef<CodeEditorHandle>(null);
   const tables = useTables().data;
   const viewScope = tabs?.scope ?? draft?.scope ?? null;
@@ -95,6 +103,7 @@ export function QueryScreen({
   const submit = () => {
     const selected = editor.current?.getSelection?.().trim();
     if (selected) {
+      setExecutedSql(selected);
       if (tabs && tab) {
         tabs.runSql(tab.id, selected);
       } else {
@@ -102,11 +111,22 @@ export function QueryScreen({
       }
       return;
     }
+    setExecutedSql(sql);
     if (onRun) {
       onRun();
     } else {
       runQuery(sql, draft?.scope);
     }
+  };
+
+  const openOrRunPreview = (previewSql: string) => {
+    const hasUnsavedWork = run.status !== "idle" || (sql.trim() !== "" && sql !== DEFAULT_SQL);
+    if (tabs && hasUnsavedWork) {
+      const nextId = tabs.openSqlTab(previewSql);
+      tabs.runSql(nextId, previewSql);
+      return;
+    }
+    pickStarter(previewSql, true);
   };
 
   const askAgent = () => {
@@ -152,6 +172,7 @@ export function QueryScreen({
       queryDraft.set({ sql: starter });
     }
     if (runImmediately) {
+      setExecutedSql(starter);
       if (tabs && tab) {
         tabs.runSql(tab.id, starter);
       } else {
@@ -199,6 +220,21 @@ export function QueryScreen({
               </Link>
             </Button>
           )}
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button type="button" variant="ghost" size="sm" title="Starter SQL examples">
+                <BookOpen />
+                Examples
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="min-w-60">
+              {buildStarterQueries().map((starter) => (
+                <DropdownMenuItem key={starter.title} onSelect={() => openOrRunPreview(starter.sql)}>
+                  <span className="truncate">{starter.title}</span>
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuContent>
+          </DropdownMenu>
           <Button
             type="button"
             variant="ghost"
@@ -248,7 +284,7 @@ export function QueryScreen({
           ) : (
             <Button size="sm" onClick={submit} disabled={sql.trim() === ""}>
               <Play />
-              Run
+              {hasSelection ? "Run selection" : "Run"}
               <Kbd>{shortcut("↩")}</Kbd>
             </Button>
           )}
@@ -263,6 +299,7 @@ export function QueryScreen({
             value={sql}
             onChange={setSql}
             onRun={submit}
+            onSelectionChange={setHasSelection}
             tables={tables ?? NO_TABLES}
             views={views}
           />
@@ -285,7 +322,13 @@ export function QueryScreen({
               </div>
             </div>
           ) : run.status === "done" ? (
-            <ResultsTable key={run.id} result={run.result} sql={sql} />
+            <ResultsTable
+              key={run.id}
+              result={run.result}
+              sql={executedSql ?? sql}
+              sqlChanged={executedSql !== null && executedSql.trim() !== sql.trim()}
+              onRerun={submit}
+            />
           ) : isPrefilled ? (
             <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-auto p-4">
               <p className="text-xs text-muted-foreground">
@@ -301,8 +344,8 @@ export function QueryScreen({
           <TableBrowser
             views={views}
             viewsError={viewsQuery.error}
-            onPreview={(table) => pickStarter(previewQuery(table.name), true)}
-            onPreviewView={(view) => pickStarter(previewQuery(`views.${view.name}`), true)}
+            onPreview={(table) => openOrRunPreview(previewQuery(table.name))}
+            onPreviewView={(view) => openOrRunPreview(previewQuery(`views.${view.name}`))}
             onInspectView={
               tabs
                 ? (view) => {

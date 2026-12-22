@@ -14,11 +14,12 @@ type SqlEditorProps = {
   value: string;
   onChange: (value: string) => void;
   onRun: () => void;
+  onSelectionChange?: (hasSelection: boolean) => void;
   tables: TableInfo[];
   views?: ViewInfo[];
 };
 
-export function SqlEditor({ ref, value, onChange, onRun, tables, views = NO_VIEWS }: SqlEditorProps) {
+export function SqlEditor({ ref, value, onChange, onRun, onSelectionChange, tables, views = NO_VIEWS }: SqlEditorProps) {
   const { size: height, resize, commit, reset } = useResizableSize("sql-editor", EDITOR_HEIGHT);
 
   const extensions = useMemo(() => createSqlExtensions(tables, views), [tables, views]);
@@ -31,6 +32,7 @@ export function SqlEditor({ ref, value, onChange, onRun, tables, views = NO_VIEW
         value={value}
         onChange={onChange}
         onSubmit={onRun}
+        onSelectionChange={onSelectionChange}
         extensions={extensions}
         placeholder="SELECT site, host, pages FROM hosts ORDER BY pages DESC"
         autoFocus

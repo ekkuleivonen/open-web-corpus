@@ -51,7 +51,7 @@ function Crawls({ peer, scope }: { peer: PeerStatus; scope: Scope }) {
   const { rows, page, pages, crawl } = historyPage(crawls, history, peer.peerId, selected, now);
 
   function change(next: Partial<History>) {
-    select(null);
+    if ("page" in next) select(null);
     setHistory((old) => changeHistory(old, next));
   }
 
@@ -126,7 +126,7 @@ function Crawls({ peer, scope }: { peer: PeerStatus; scope: Scope }) {
           ])} />
       ) : (
         <EmptyState>{list.isPending ? "Looking up crawls…" : list.isError ? "No confirmed rows to show from this lookup."
-          : checking ? "Checking progress…" : crawls.length ? "No crawls match these filters." : "Start a crawl or watch a site/name to add it to your fleet’s list."}</EmptyState>
+          : checking ? "Checking progress…" : crawls.length ? "No crawls match these filters." : "Start a crawl or watch a crawl key to add it to your fleet’s list."}</EmptyState>
       )}
       <div className="flex items-center justify-end gap-3 border-t px-3 py-2 text-xs">
         {(list.isFetching || checking) && <span className="mr-auto text-muted-foreground">Updating…</span>}
@@ -149,7 +149,7 @@ function WatchCrawl({ scope, watched }: { scope: Scope; watched: (key: string) =
       if (!validKey(key)) return setInvalid(true);
       watch.mutate(key, { onSuccess: () => watched(key) });
     }}>
-      <Input aria-label="Watch crawl key" placeholder="site/<id>" className="h-7 w-44 font-mono text-xs" value={input}
+      <Input aria-label="Watch crawl key" placeholder="example.com/abc123" className="h-7 w-44 font-mono text-xs" value={input}
         aria-invalid={invalid} disabled={watch.isPending} onChange={(event) => {
           setInput(event.target.value);
           setInvalid(false);

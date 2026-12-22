@@ -119,7 +119,7 @@ export function CrawlApprovalCard({
               onClick={() => onQuickReply(`Please crawl ${item.pattern ?? item.from ?? "that site"} with a limit of 25 pages instead.`)}
               className="mr-auto text-muted-foreground hover:text-foreground"
             >
-              Smaller: 25 pages
+              Ask for 25 pages instead
             </Button>
           )}
           <Button
