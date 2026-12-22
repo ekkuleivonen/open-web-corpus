@@ -816,7 +816,7 @@ async fn bloom_pruning_lazy_dom_and_damage_checks_hold_with_cache_and_open_chunk
     let segment = Segment::from_key("example.com");
     let mut target_id = String::new();
     let mut big_html = String::from("<html><body>");
-    for n in 0..600 {
+    for n in 0..4_500 {
         big_html.push_str(&format!("<p>paragraph {n}</p>"));
     }
     big_html.push_str("<footer>TrailingFooter</footer></body></html>");
@@ -846,7 +846,7 @@ async fn bloom_pruning_lazy_dom_and_damage_checks_hold_with_cache_and_open_chunk
     store.finish_index(&segment).unwrap();
 
     let policy = |secs: u64| RowsPolicy {
-        split_bytes: 160 << 10,
+        split_bytes: 320 << 10,
         now: Box::new(move || UNIX_EPOCH + Duration::from_secs(secs)),
         ..Default::default()
     };
@@ -902,6 +902,11 @@ async fn bloom_pruning_lazy_dom_and_damage_checks_hold_with_cache_and_open_chunk
         .unwrap();
     assert_eq!(footer, vec![vec![Value::Text("TrailingFooter".into())]]);
 
+    let (_, headings) = whole(dir.path(), "SELECT text FROM dom WHERE name = 'h1'")
+        .await
+        .unwrap();
+    assert_eq!(headings.len(), 299);
+
     let cap_file = snap[0]
         .ranges
         .iter()
@@ -927,7 +932,7 @@ async fn bloom_pruning_lazy_dom_and_damage_checks_hold_with_cache_and_open_chunk
     let missing_q = "SELECT url FROM captures WHERE capture_id = '0000000000000000000000000000000000000000000000000000000000000000'";
     assert!(
         whole(dir.path(), missing_q).await.is_err(),
-        "damaged Bloom filter must fail loudly"
+        "damaged Bloom filter header must fail loudly"
     );
 
     let mut bad_footer = saved_cap.clone();
@@ -1036,6 +1041,9 @@ async fn bloom_pruning_lazy_dom_and_damage_checks_hold_with_cache_and_open_chunk
             break;
         }
     }
-    assert!(failed, "corrupted open chunk offsets must fail loudly");
+    assert!(
+        failed,
+        "corrupted open chunk must fail loudly when reading documents.text"
+    );
     fs::write(&open_archive, &saved_open).unwrap();
 }

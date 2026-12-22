@@ -112,10 +112,15 @@ impl ReadView {
             .map_or(0, |a| a.through)
     }
 
-    pub fn check(&self) -> io::Result<()> {
+    fn check_open_archives(&self) -> io::Result<()> {
         for of in self.archives.iter().filter(|a| !a.ready()) {
             crate::Records::open(&self.segment, &of.archive, crate::Bodies::None)?;
         }
+        Ok(())
+    }
+
+    pub fn check(&self) -> io::Result<()> {
+        self.check_open_archives()?;
         for range in &self.index.ranges {
             range.check_files(&self.index.root)?;
         }
@@ -129,9 +134,7 @@ impl ReadView {
         if self.archives.iter().any(|a| !a.ready()) {
             guard.readers().check_rows().map_err(io::Error::other)?;
         }
-        for of in self.archives.iter().filter(|a| !a.ready()) {
-            crate::Records::open(&self.segment, &of.archive, crate::Bodies::None)?;
-        }
+        self.check_open_archives()?;
         let mut archives = self.archives.clone();
         archives.retain(|a| a.count() != 0);
         files(self.segment.clone(), &self.index, archives, true)

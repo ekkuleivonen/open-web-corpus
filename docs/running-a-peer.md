@@ -159,7 +159,7 @@ Run `owc sql --file headings.sql` as often as you like. You can query ready rows
 
 A capture’s parsed rows become visible together. You don’t need to wait for another page or for a chunk to seal. The peer writes a compressed Arrow stream for each table that has rows in that part of the index. Each stream seals independently at 32 MiB or the network’s `--max-age-seconds` (15 minutes by default), whichever comes first. The age runs from that stream’s first write, even across restarts and splits. It isn’t tied to the archive chunk’s clock. The peer seals idle streams too. If the clock moves back before the first write, the peer seals that stream rather than extending its lifetime.
 
-The peer converts large streams to Parquet. Small sealed streams stay in Arrow until there’s enough to combine for that table. On a slow crawl, the peer also combines the four smallest files when eight small sealed streams accumulate for one table.
+Once sealed, a stream converts to Parquet when it reaches 32 MiB, 1,024 rows for `dom`, or 16 rows or 64 KiB for the other tables. Smaller sealed streams stay in Arrow. When eight small sealed streams accumulate for one table, the peer combines the four smallest files.
 
 At 256 MiB of Arrow and Parquet across the six parsed tables, the peer aims to split that part into two of about 128 MiB each. It keeps nearby addresses together, splitting a long history by observation time and then capture ID only when necessary. A single capture stays intact even if it exceeds the target.
 

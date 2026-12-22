@@ -70,7 +70,17 @@ fn file_may_contain_any(file: &RowsFile, wanted: &HashSet<String>) -> io::Result
     let Some(cached) = parquet_metadata(file)? else {
         return Ok(true);
     };
-    let filters = cached.bloom_filters(0)?;
+    let Some(column_idx) = cached
+        .metadata()
+        .file_metadata()
+        .schema_descr()
+        .columns()
+        .iter()
+        .position(|c| c.path().parts().len() == 1 && c.path().parts()[0] == "capture_id")
+    else {
+        return Ok(true);
+    };
+    let filters = cached.bloom_filters(column_idx)?;
     if filters.is_empty() {
         return Ok(false);
     }

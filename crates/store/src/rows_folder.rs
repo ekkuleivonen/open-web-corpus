@@ -1160,7 +1160,7 @@ impl ParquetCacheKey {
 type BloomMap = HashMap<(usize, usize), Option<Arc<Sbbf>>>;
 
 struct CachedParquet {
-    path: PathBuf,
+    key: ParquetCacheKey,
     reader: ArrowReaderMetadata,
     blooms: Mutex<BloomMap>,
 }
@@ -1213,7 +1213,14 @@ impl CachedParquetMeta {
             return Ok(results);
         }
         let loaded = catch_unwind(AssertUnwindSafe(|| {
-            let file = File::open(&self.inner.path)?;
+            let file = File::open(&self.inner.key.path)?;
+            let stat = file.metadata()?;
+            if ParquetCacheKey::from_metadata(&self.inner.key.path, &stat) != self.inner.key {
+                return Err(damage(format!(
+                    "{} changed while reading",
+                    self.inner.key.path.display()
+                )));
+            }
             let builder =
                 ParquetRecordBatchReaderBuilder::new_with_metadata(file, self.inner.reader.clone());
             let mut loaded = Vec::with_capacity(missing.len());
@@ -1229,17 +1236,34 @@ impl CachedParquetMeta {
         .unwrap_or_else(|_| {
             Err(damage(format!(
                 "{} is too damaged to read",
-                self.inner.path.display()
+                self.inner.key.path.display()
             )))
         })?;
-        let mut guard = self
-            .inner
-            .blooms
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        for (rg, filter) in loaded {
-            guard.insert((rg, column_idx), filter.clone());
-            results[rg] = filter;
+        let mut added_bytes = 0usize;
+        {
+            let mut guard = self
+                .inner
+                .blooms
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            for (rg, filter) in loaded {
+                if guard.insert((rg, column_idx), filter.clone()).is_none() && filter.is_some() {
+                    let size = meta
+                        .row_group(rg)
+                        .column(column_idx)
+                        .bloom_filter_length()
+                        .and_then(|len| usize::try_from(len).ok())
+                        .unwrap_or(1024);
+                    added_bytes = added_bytes.saturating_add(size);
+                }
+                results[rg] = filter;
+            }
+        }
+        if added_bytes > 0 {
+            PARQUET_CACHE
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .add_bytes(&self.inner.key, added_bytes);
         }
         Ok(results)
     }
@@ -1276,6 +1300,18 @@ impl ParquetCache {
             self.total_bytes = self.total_bytes.saturating_sub(old.bytes);
         }
         self.total_bytes = self.total_bytes.saturating_add(bytes);
+        self.evict_if_needed();
+    }
+
+    fn add_bytes(&mut self, key: &ParquetCacheKey, extra: usize) {
+        if let Some(entry) = self.entries.get_mut(key) {
+            entry.bytes = entry.bytes.saturating_add(extra);
+            self.total_bytes = self.total_bytes.saturating_add(extra);
+            self.evict_if_needed();
+        }
+    }
+
+    fn evict_if_needed(&mut self) {
         if self.entries.len() > MAX_CACHED_PARQUET_FILES
             || self.total_bytes > MAX_CACHED_PARQUET_BYTES
         {
@@ -1349,7 +1385,7 @@ fn load_parquet_metadata(
         .saturating_add(path.as_os_str().len())
         .saturating_add(256);
     let inner = Arc::new(CachedParquet {
-        path: path.to_path_buf(),
+        key: key.clone(),
         reader,
         blooms: Mutex::new(HashMap::new()),
     });

@@ -486,14 +486,16 @@ impl Reading<'_> {
                     ids.value(page_row),
                     texts.value(page_row),
                 )));
-            } else if matches!(self.page, Some(PageState::Deferred { .. })) {
-                let Some(PageState::Deferred { capture_id, text }) = self.page.take() else {
-                    unreachable!();
-                };
-                if capture_id != ids.value(row) {
-                    return Err(self.malformed());
+            } else {
+                match self.page.take() {
+                    Some(PageState::Deferred { capture_id, text }) => {
+                        if capture_id != ids.value(row) {
+                            return Err(self.malformed());
+                        }
+                        self.page = Some(PageState::Ready(Page::from_owned(capture_id, text)));
+                    }
+                    other => self.page = other,
                 }
-                self.page = Some(PageState::Ready(Page::from_owned(capture_id, text)));
             }
             let text = match self.page.as_ref() {
                 Some(PageState::Ready(page)) if page.capture_id == ids.value(row) => {

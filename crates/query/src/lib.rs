@@ -356,22 +356,6 @@ pub fn limit_sql(sql: &str, max_rows: usize) -> (String, bool) {
         _ => None,
     };
     let cap_expr = || Expr::Value(SqlValue::Number(max_rows.to_string(), false).with_empty_span());
-    if let Some(fetch) = &query.fetch {
-        if !fetch.percent
-            && !fetch.with_ties
-            && fetch
-                .quantity
-                .as_ref()
-                .and_then(literal_limit)
-                .is_some_and(|n| n <= max_rows)
-        {
-            return (sql.to_owned(), false);
-        }
-        return (
-            format!("SELECT * FROM ({query}) AS _owc_limit LIMIT {max_rows}"),
-            true,
-        );
-    }
     match query.limit_clause.take() {
         None => {
             query.limit_clause = Some(LimitClause::LimitOffset {
@@ -668,10 +652,6 @@ mod tests {
         let (q, capped) = limit_sql("WITH p AS (SELECT 1, 1) SELECT * FROM p", 11);
         assert!(capped);
         assert_eq!(q, "WITH p AS (SELECT 1, 1) SELECT * FROM p LIMIT 11");
-
-        let (q, capped) = limit_sql("SELECT url FROM pages FETCH FIRST 500 ROWS ONLY", 201);
-        assert!(capped);
-        assert!(q.ends_with("LIMIT 201"), "{q}");
 
         let (q, capped) = limit_sql("big", 201);
         assert!(!capped);
