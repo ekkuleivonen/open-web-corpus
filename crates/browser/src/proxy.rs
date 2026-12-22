@@ -64,12 +64,13 @@ impl AddressPolicy {
             Self::Custom(allow) => allow(addr),
         }
     }
+}
 
-    fn allows_connect_port(&self, port: u16) -> bool {
-        match self {
-            Self::PublicOnly => matches!(port, 80 | 443 | 8080 | 8443),
-            Self::AllowLoopback | Self::Custom(_) => port != 0,
-        }
+fn allows_connect_port(port: u16, restrict_connect_ports: bool) -> bool {
+    if restrict_connect_ports {
+        matches!(port, 80 | 443 | 8080 | 8443)
+    } else {
+        port != 0
     }
 }
 
@@ -83,10 +84,19 @@ impl fmt::Debug for AddressPolicy {
     }
 }
 
+#[derive(Clone)]
+pub struct ProxyOptions {
+    pub policy: AddressPolicy,
+    pub lookup: Arc<dyn ProxyLookup>,
+    pub max_transfer_bytes: u64,
+    pub restrict_connect_ports: bool,
+}
+
 struct ProxyState {
     policy: AddressPolicy,
     lookup: Arc<dyn ProxyLookup>,
     max_transfer_bytes: u64,
+    restrict_connect_ports: bool,
     bytes_transferred: AtomicU64,
     transfer_capped: AtomicBool,
     capped_notify: Notify,
@@ -94,6 +104,10 @@ struct ProxyState {
 }
 
 impl ProxyState {
+    fn allows_connect_port(&self, port: u16) -> bool {
+        allows_connect_port(port, self.restrict_connect_ports)
+    }
+
     fn is_capped(&self) -> bool {
         self.transfer_capped.load(Ordering::Acquire)
     }
@@ -130,12 +144,24 @@ impl LoopbackProxy {
         lookup: Arc<dyn ProxyLookup>,
         max_transfer_bytes: u64,
     ) -> Result<Self> {
-        let listener = TcpListener::bind("127.0.0.1:0").await?;
-        let addr = listener.local_addr()?;
-        let state = Arc::new(ProxyState {
+        let restrict_connect_ports = matches!(policy, AddressPolicy::PublicOnly);
+        Self::start_with_options(ProxyOptions {
             policy,
             lookup,
             max_transfer_bytes,
+            restrict_connect_ports,
+        })
+        .await
+    }
+
+    pub async fn start_with_options(options: ProxyOptions) -> Result<Self> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let state = Arc::new(ProxyState {
+            policy: options.policy,
+            lookup: options.lookup,
+            max_transfer_bytes: options.max_transfer_bytes,
+            restrict_connect_ports: options.restrict_connect_ports,
             bytes_transferred: AtomicU64::new(0),
             transfer_capped: AtomicBool::new(false),
             capped_notify: Notify::new(),
@@ -480,7 +506,7 @@ async fn handle_connection(
             let _ = client.shutdown().await;
             return Ok(());
         };
-        if !state.policy.allows_connect_port(port) {
+        if !state.allows_connect_port(port) {
             state.blocked_requests.fetch_add(1, Ordering::Relaxed);
             let _ = client.write_all(RESP_403).await;
             let _ = client.shutdown().await;
@@ -1102,16 +1128,26 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let server_addr = listener.local_addr().unwrap();
         let (tx, rx) = tokio::sync::oneshot::channel::<Vec<u8>>();
+        let (part1_tx, part1_rx) = tokio::sync::oneshot::channel::<()>();
         tokio::spawn(async move {
             let (mut stream, _) = listener.accept().await.unwrap();
             let mut received = Vec::new();
             let mut buf = [0u8; 1024];
+            let mut part1_tx = Some(part1_tx);
             loop {
                 let n = stream.read(&mut buf).await.unwrap();
                 if n == 0 {
                     break;
                 }
                 received.extend_from_slice(&buf[..n]);
+                if part1_tx.is_some()
+                    && received
+                        .windows(b"prefix-0\r\n\r\n".len())
+                        .any(|w| w == b"prefix-0\r\n\r\n")
+                    && let Some(signal) = part1_tx.take()
+                {
+                    let _ = signal.send(());
+                }
                 if received.ends_with(b"\r\n0\r\n\r\n") {
                     break;
                 }
@@ -1136,7 +1172,10 @@ mod tests {
         client.write_all(head.as_bytes()).await.unwrap();
         client.write_all(payload_part_1).await.unwrap();
         client.flush().await.unwrap();
-        tokio::time::sleep(Duration::from_millis(30)).await;
+        tokio::time::timeout(Duration::from_secs(5), part1_rx)
+            .await
+            .expect("upstream did not receive first chunk part")
+            .unwrap();
         client.write_all(payload_part_2).await.unwrap();
         client.write_all(b"\r\n0\r\n\r\n").await.unwrap();
         client.flush().await.unwrap();
@@ -1161,6 +1200,7 @@ mod tests {
     async fn proxy_handles_103_early_hints_and_200_ok_in_one_tcp_write() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let server_addr = listener.local_addr().unwrap();
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
         tokio::spawn(async move {
             let (mut stream, _) = listener.accept().await.unwrap();
             let mut req = [0u8; 1024];
@@ -1177,7 +1217,7 @@ mod tests {
             );
             let _ = stream.write_all(combined.as_bytes()).await;
             let _ = stream.flush().await;
-            tokio::time::sleep(Duration::from_secs(5)).await;
+            let _ = done_rx.await;
         });
 
         let proxy = LoopbackProxy::start(AddressPolicy::AllowLoopback, 1024 * 1024)
@@ -1206,6 +1246,7 @@ mod tests {
             }
             response.extend_from_slice(&buf[..n]);
         }
+        let _ = done_tx.send(());
         let text = String::from_utf8(response).unwrap();
         assert!(text.starts_with("HTTP/1.1 103 Early Hints\r\n"), "{text}");
         assert!(text.contains("HTTP/1.1 200 OK\r\n"), "{text}");
@@ -1285,13 +1326,58 @@ mod tests {
         assert!(smtp.starts_with("HTTP/1.1 403 Forbidden"), "{smtp}");
         assert_eq!(proxy.blocked_requests(), 2);
 
-        assert!(AddressPolicy::PublicOnly.allows_connect_port(80));
-        assert!(AddressPolicy::PublicOnly.allows_connect_port(443));
-        assert!(AddressPolicy::PublicOnly.allows_connect_port(8080));
-        assert!(AddressPolicy::PublicOnly.allows_connect_port(8443));
-        assert!(!AddressPolicy::PublicOnly.allows_connect_port(22));
-        assert!(AddressPolicy::AllowLoopback.allows_connect_port(54321));
-        assert!(AddressPolicy::custom(|_| true).allows_connect_port(54321));
-        assert!(!AddressPolicy::AllowLoopback.allows_connect_port(0));
+        assert!(allows_connect_port(80, true));
+        assert!(allows_connect_port(443, true));
+        assert!(allows_connect_port(8080, true));
+        assert!(allows_connect_port(8443, true));
+        assert!(!allows_connect_port(22, true));
+        assert!(allows_connect_port(54321, false));
+        assert!(!allows_connect_port(0, false));
+    }
+
+    #[tokio::test]
+    async fn custom_policy_with_restrict_connect_ports_refuses_non_web_port_and_allows_443() {
+        let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let upstream_addr = upstream.local_addr().unwrap();
+        tokio::spawn(async move {
+            if let Ok((mut stream, _)) = upstream.accept().await {
+                let mut buf = [0u8; 4];
+                if stream.read_exact(&mut buf).await.is_ok() {
+                    let _ = stream.write_all(b"pong").await;
+                }
+            }
+        });
+
+        let lookup = Arc::new(StaticLookup(vec![upstream_addr]));
+        let proxy = LoopbackProxy::start_with_options(ProxyOptions {
+            policy: AddressPolicy::custom(move |addr| addr == upstream_addr),
+            lookup,
+            max_transfer_bytes: 1024 * 1024,
+            restrict_connect_ports: true,
+        })
+        .await
+        .unwrap();
+
+        let refused = send_raw_request(
+            proxy.addr(),
+            b"CONNECT example.com:9999 HTTP/1.1\r\nHost: example.com:9999\r\n\r\n",
+        )
+        .await;
+        assert!(refused.starts_with("HTTP/1.1 403 Forbidden"), "{refused}");
+        assert_eq!(proxy.blocked_requests(), 1);
+
+        let mut client = TcpStream::connect(proxy.addr()).await.unwrap();
+        client
+            .write_all(b"CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n")
+            .await
+            .unwrap();
+        let mut head = [0u8; RESP_200_CONNECT.len()];
+        client.read_exact(&mut head).await.unwrap();
+        assert_eq!(&head, RESP_200_CONNECT);
+        client.write_all(b"ping").await.unwrap();
+        let mut reply = [0u8; 4];
+        client.read_exact(&mut reply).await.unwrap();
+        assert_eq!(&reply, b"pong");
+        assert_eq!(proxy.blocked_requests(), 1);
     }
 }

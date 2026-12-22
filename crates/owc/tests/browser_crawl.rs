@@ -316,6 +316,20 @@ async fn spa_crawl_archives_rendered_html_follows_links_and_serves_sql() {
         assert_eq!(row[3], Value::Boolean(false), "{row:?}");
     }
 
+    let page_methods = sql_rows(
+        peer.path(),
+        "SELECT url, fetch_method, fetch_browser FROM pages ORDER BY url",
+    )
+    .await;
+    assert_eq!(page_methods.len(), 2, "{page_methods:?}");
+    for row in &page_methods {
+        assert_eq!(row[1], Value::Text("browser".to_owned()), "{row:?}");
+        assert!(
+            matches!(&row[2], Value::Text(browser) if browser.starts_with("HeadlessChrome/")),
+            "{row:?}"
+        );
+    }
+
     let pages = sql_rows(
         peer.path(),
         "SELECT p.url, d.text FROM pages p JOIN documents d USING (capture_id) ORDER BY p.url",
@@ -558,6 +572,17 @@ async fn server_rendered_site_with_cookie_banner_caches_http_method() {
         assert_eq!(row[1], Value::Text("http".to_owned()), "{row:?}");
         assert_eq!(row[2], Value::Null, "{row:?}");
         assert_eq!(row[3], Value::Boolean(false), "{row:?}");
+    }
+
+    let page_methods = sql_rows(
+        peer.path(),
+        "SELECT url, fetch_method, fetch_browser FROM pages ORDER BY url",
+    )
+    .await;
+    assert_eq!(page_methods.len(), expected_pages as usize);
+    for row in &page_methods {
+        assert_eq!(row[1], Value::Text("http".to_owned()), "{row:?}");
+        assert_eq!(row[2], Value::Null, "{row:?}");
     }
 
     assert_eq!(server.hit_count("/cookie-banner.js").await, 4);

@@ -188,7 +188,11 @@ mod tests {
 
     #[test]
     fn fetch_browser_round_trips_without_changing_records_without_one() {
-        let mut record = sample();
+        let plain = sample();
+        assert_eq!(plain.fetch_browser, None);
+        assert_eq!(hex(&plain), include_str!("record.hex").trim());
+
+        let mut record = plain;
         record.fetch_method = "browser".to_owned();
         record.fetch_browser = Some("HeadlessChrome/159.0.8154.112".to_owned());
         let encoded = record.encode();

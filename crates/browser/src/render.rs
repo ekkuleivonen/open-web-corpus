@@ -19,7 +19,7 @@ use chromiumoxide::cdp::browser_protocol::network::{
 };
 use chromiumoxide::cdp::browser_protocol::page::{
     AddScriptToEvaluateOnNewDocumentParams, EventDomContentEventFired, EventFrameNavigated,
-    FrameId, GetFrameTreeParams,
+    EventJavascriptDialogOpening, FrameId, GetFrameTreeParams, HandleJavaScriptDialogParams,
 };
 use chromiumoxide::cdp::browser_protocol::target::{
     CreateBrowserContextParams, CreateTargetParams,
@@ -32,10 +32,8 @@ use tokio::sync::{Mutex, Notify, RwLock};
 use tokio::task::JoinHandle;
 use url::Url;
 
-use crate::proxy::{AddressPolicy, LoopbackProxy, ProxyLookup, SystemLookup};
-use crate::{
-    Browsers, CLOSE_TIMEOUT, DidNotStart, PROFILE, launch_config, pin, scripts, sweep_profiles,
-};
+use crate::proxy::{AddressPolicy, LoopbackProxy, ProxyLookup, ProxyOptions, SystemLookup};
+use crate::{Browsers, CLOSE_TIMEOUT, DidNotStart, launch_browser, pin, scripts};
 
 pub const DEFAULT_USER_AGENT: &str = concat!(
     "OWCBot/",
@@ -44,6 +42,7 @@ pub const DEFAULT_USER_AGENT: &str = concat!(
 );
 
 const DEFAULT_MAX_TRANSFER_BYTES: u64 = 20 * 1024 * 1024;
+const DEFAULT_MAX_DOCUMENT_BYTES: u64 = 16 * 1024 * 1024;
 const EVAL_TIMEOUT: Duration = Duration::from_secs(8);
 const CLEANUP_TIMEOUT: Duration = Duration::from_secs(3);
 const LAUNCH_TIMEOUT: Duration = Duration::from_secs(30);
@@ -62,11 +61,14 @@ pub struct RenderPolicy {
     pub boot_cap: Duration,
     pub render_cap: Duration,
     pub max_transfer_bytes: u64,
+    pub max_document_bytes: u64,
     pub viewport_width: u32,
     pub viewport_height: u32,
     pub recycle_after: usize,
     pub idle_shutdown: Duration,
     pub address_policy: AddressPolicy,
+    pub restrict_connect_ports: bool,
+    pub allow_no_sandbox: bool,
     pub lookup: Arc<dyn ProxyLookup>,
 }
 
@@ -78,13 +80,16 @@ impl Default for RenderPolicy {
             settle_quiet: Duration::from_millis(1200),
             settle_cap: Duration::from_secs(6),
             boot_cap: Duration::from_secs(12),
-            render_cap: Duration::from_secs(35),
+            render_cap: Duration::from_secs(50),
             max_transfer_bytes: DEFAULT_MAX_TRANSFER_BYTES,
+            max_document_bytes: DEFAULT_MAX_DOCUMENT_BYTES,
             viewport_width: 1280,
             viewport_height: 24_000,
             recycle_after: 50,
             idle_shutdown: Duration::from_secs(60),
             address_policy: AddressPolicy::PublicOnly,
+            restrict_connect_ports: true,
+            allow_no_sandbox: false,
             lookup: Arc::new(SystemLookup),
         }
     }
@@ -100,11 +105,14 @@ impl fmt::Debug for RenderPolicy {
             .field("boot_cap", &self.boot_cap)
             .field("render_cap", &self.render_cap)
             .field("max_transfer_bytes", &self.max_transfer_bytes)
+            .field("max_document_bytes", &self.max_document_bytes)
             .field("viewport_width", &self.viewport_width)
             .field("viewport_height", &self.viewport_height)
             .field("recycle_after", &self.recycle_after)
             .field("idle_shutdown", &self.idle_shutdown)
             .field("address_policy", &self.address_policy)
+            .field("restrict_connect_ports", &self.restrict_connect_ports)
+            .field("allow_no_sandbox", &self.allow_no_sandbox)
             .finish()
     }
 }
@@ -122,8 +130,10 @@ pub struct RenderedPage {
     pub iframes_inspected: bool,
     pub has_empty_mount: bool,
     pub has_loading_placeholders: bool,
+    pub document_too_large: bool,
     pub transfer_capped: bool,
     pub bytes_transferred: u64,
+    pub proxy_blocked_requests: u64,
     pub data_requests: Vec<(String, u16)>,
     pub navigation_error: Option<String>,
     pub took: Duration,
@@ -137,7 +147,8 @@ pub struct BrowserRunner {
 struct RunnerInner {
     browsers: Browsers,
     policy: RenderPolicy,
-    state: Mutex<RunnerState>,
+    state: std::sync::Mutex<RunnerState>,
+    launch_lock: Mutex<()>,
 }
 
 struct RunnerState {
@@ -145,6 +156,7 @@ struct RunnerState {
     renders_started: usize,
     last_used: Instant,
     generation: u64,
+    shutdown_epoch: u64,
 }
 
 struct WarmInstance {
@@ -156,8 +168,10 @@ struct WarmInstance {
     proxy: LoopbackProxy,
     _profile: TempDir,
     alive: Arc<AtomicBool>,
+    dead_notify: Arc<Notify>,
     active: AtomicUsize,
     drain_notify: Notify,
+    drain_timeout: Duration,
 }
 
 impl WarmInstance {
@@ -167,10 +181,11 @@ impl WarmInstance {
 
     fn mark_dead(&self) {
         self.alive.store(false, Ordering::Release);
+        self.dead_notify.notify_waiters();
     }
 
     async fn close_after_drain(self: Arc<Self>) {
-        let deadline = Instant::now() + Duration::from_secs(40);
+        let deadline = Instant::now() + self.drain_timeout;
         loop {
             let notified = self.drain_notify.notified();
             tokio::pin!(notified);
@@ -227,17 +242,20 @@ impl Drop for InstanceLease {
 }
 
 impl BrowserRunner {
-    pub fn new(browsers: Browsers, policy: RenderPolicy) -> Self {
+    pub fn new(browsers: Browsers, mut policy: RenderPolicy) -> Self {
+        policy.allow_no_sandbox |= browsers.allows_no_sandbox();
         Self {
             inner: Arc::new(RunnerInner {
                 browsers,
                 policy,
-                state: Mutex::new(RunnerState {
+                state: std::sync::Mutex::new(RunnerState {
                     current: None,
                     renders_started: 0,
                     last_used: Instant::now(),
                     generation: 0,
+                    shutdown_epoch: 0,
                 }),
+                launch_lock: Mutex::new(()),
             }),
         }
     }
@@ -246,17 +264,41 @@ impl BrowserRunner {
         Self::new(browsers, RenderPolicy::default())
     }
 
+    fn lock_state(&self) -> std::sync::MutexGuard<'_, RunnerState> {
+        self.inner
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
     pub async fn child_pid(&self) -> Option<u32> {
-        let state = self.inner.state.lock().await;
+        let state = self.lock_state();
         state
             .current
             .as_ref()
             .and_then(|instance| instance.child_pid)
     }
 
+    pub async fn wait_current_exit(&self) {
+        let current = {
+            let state = self.lock_state();
+            state.current.clone()
+        };
+        if let Some(instance) = current {
+            let notified = instance.dead_notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if !instance.is_alive() {
+                return;
+            }
+            notified.await;
+        }
+    }
+
     pub async fn shutdown(&self) {
         let current = {
-            let mut state = self.inner.state.lock().await;
+            let mut state = self.lock_state();
+            state.shutdown_epoch = state.shutdown_epoch.wrapping_add(1);
             state.renders_started = 0;
             state.current.take()
         };
@@ -281,14 +323,14 @@ impl BrowserRunner {
             let lease = self.acquire().await?;
             match self.render_in_instance(&lease.instance, url).await {
                 Ok(page) => {
-                    let mut state = self.inner.state.lock().await;
+                    let mut state = self.lock_state();
                     state.last_used = Instant::now();
                     return Ok(page);
                 }
                 Err(RenderAttemptError::BrowserBroken(err)) => {
                     lease.instance.mark_dead();
                     let evict = {
-                        let mut state = self.inner.state.lock().await;
+                        let mut state = self.lock_state();
                         if state
                             .current
                             .as_ref()
@@ -320,51 +362,97 @@ impl BrowserRunner {
         Err(last_error.unwrap_or_else(|| anyhow!("render failed")))
     }
 
-    async fn acquire(&self) -> Result<InstanceLease> {
-        let mut state = self.inner.state.lock().await;
-        let recycle_limit = self.inner.policy.recycle_after.max(1);
+    fn try_lease_current(
+        state: &mut RunnerState,
+        recycle_limit: usize,
+    ) -> (Option<InstanceLease>, Option<Arc<WarmInstance>>) {
         if let Some(current) = state.current.as_ref() {
             if current.is_alive() && state.renders_started < recycle_limit {
-                let instance = Arc::clone(current);
-                let lease = InstanceLease::new(Arc::clone(&instance));
+                let lease = InstanceLease::new(Arc::clone(current));
                 state.renders_started += 1;
                 state.last_used = Instant::now();
-                if state.renders_started >= recycle_limit {
-                    let retiring = state.current.take();
+                let retiring = if state.renders_started >= recycle_limit {
                     state.renders_started = 0;
-                    if let Some(old) = retiring {
-                        tokio::spawn(async move {
-                            old.close_after_drain().await;
-                        });
-                    }
+                    state.current.take()
+                } else {
+                    None
+                };
+                return (Some(lease), retiring);
+            }
+            state.renders_started = 0;
+            return (None, state.current.take());
+        }
+        (None, None)
+    }
+
+    async fn acquire(&self) -> Result<InstanceLease> {
+        let recycle_limit = self.inner.policy.recycle_after.max(1);
+        let (fast_lease, fast_retiring) = {
+            let mut state = self.lock_state();
+            Self::try_lease_current(&mut state, recycle_limit)
+        };
+        if let Some(old) = fast_retiring {
+            tokio::spawn(async move {
+                old.close_after_drain().await;
+            });
+        }
+        if let Some(lease) = fast_lease {
+            return Ok(lease);
+        }
+
+        let _launch_guard = self.inner.launch_lock.lock().await;
+        let (generation, shutdown_epoch, stale) = {
+            let mut state = self.lock_state();
+            let (lease, retiring) = Self::try_lease_current(&mut state, recycle_limit);
+            if let Some(lease) = lease {
+                drop(state);
+                if let Some(old) = retiring {
+                    tokio::spawn(async move {
+                        old.close_after_drain().await;
+                    });
                 }
                 return Ok(lease);
             }
-            if let Some(stale) = state.current.take() {
-                state.renders_started = 0;
-                tokio::spawn(async move {
-                    stale.close_after_drain().await;
-                });
-            }
+            state.generation += 1;
+            (state.generation, state.shutdown_epoch, retiring)
+        };
+        if let Some(old) = stale {
+            tokio::spawn(async move {
+                old.close_after_drain().await;
+            });
         }
 
-        let generation = state.generation + 1;
-        state.generation = generation;
         let launched = Arc::new(self.launch_instance(generation).await?);
-        let lease = InstanceLease::new(Arc::clone(&launched));
-        state.renders_started = 1;
-        state.last_used = Instant::now();
-        if state.renders_started >= recycle_limit {
-            let retiring = Arc::clone(&launched);
-            state.renders_started = 0;
+        let (lease, retiring, cancelled, start_watcher) = {
+            let mut state = self.lock_state();
+            if state.shutdown_epoch != shutdown_epoch {
+                (None, None, true, false)
+            } else {
+                let lease = InstanceLease::new(Arc::clone(&launched));
+                state.renders_started = 1;
+                state.last_used = Instant::now();
+                if state.renders_started >= recycle_limit {
+                    state.renders_started = 0;
+                    (Some(lease), Some(Arc::clone(&launched)), false, false)
+                } else {
+                    state.current = Some(Arc::clone(&launched));
+                    (Some(lease), None, false, true)
+                }
+            }
+        };
+        if cancelled {
+            launched.close_now().await;
+            bail!("browser runner was shut down during launch");
+        }
+        if let Some(retiring) = retiring {
             tokio::spawn(async move {
                 retiring.close_after_drain().await;
             });
-        } else {
-            state.current = Some(Arc::clone(&launched));
+        }
+        if start_watcher {
             self.spawn_idle_watcher(generation);
         }
-        Ok(lease)
+        Ok(lease.expect("lease was created"))
     }
 
     fn spawn_idle_watcher(&self, generation: u64) {
@@ -375,8 +463,11 @@ impl BrowserRunner {
         let inner = Arc::clone(&self.inner);
         tokio::spawn(async move {
             loop {
-                let wait_for = {
-                    let mut state = inner.state.lock().await;
+                let (wait_for, to_close) = {
+                    let mut state = inner
+                        .state
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
                     let Some(current) = state.current.as_ref() else {
                         return;
                     };
@@ -384,26 +475,31 @@ impl BrowserRunner {
                         return;
                     }
                     if !current.is_alive() {
-                        if let Some(dead) = state.current.take() {
-                            state.renders_started = 0;
-                            drop(state);
-                            dead.close_now().await;
-                        }
-                        return;
-                    }
-                    let elapsed = state.last_used.elapsed();
-                    if current.active.load(Ordering::Acquire) == 0 && elapsed >= idle_limit {
-                        let retiring = state.current.take();
                         state.renders_started = 0;
-                        drop(state);
-                        if let Some(instance) = retiring {
-                            instance.close_now().await;
+                        (None, state.current.take())
+                    } else {
+                        let elapsed = state.last_used.elapsed();
+                        if current.active.load(Ordering::Acquire) == 0 && elapsed >= idle_limit {
+                            state.renders_started = 0;
+                            (None, state.current.take())
+                        } else {
+                            (
+                                Some(
+                                    idle_limit
+                                        .saturating_sub(elapsed)
+                                        .max(Duration::from_millis(200)),
+                                ),
+                                None,
+                            )
                         }
-                        return;
                     }
-                    idle_limit
-                        .saturating_sub(elapsed)
-                        .max(Duration::from_millis(200))
+                };
+                if let Some(instance) = to_close {
+                    instance.close_now().await;
+                    return;
+                }
+                let Some(wait_for) = wait_for else {
+                    return;
                 };
                 tokio::time::sleep(wait_for).await;
             }
@@ -416,33 +512,30 @@ impl BrowserRunner {
             "the browser for this release is not installed"
         );
         let folder = self.inner.browsers.folder();
-        let profiles = std::env::temp_dir();
-        sweep_profiles(&profiles);
-        let profile = tempfile::Builder::new()
-            .prefix(&format!("{PROFILE}{}-", std::process::id()))
-            .tempdir_in(&profiles)?;
-        let proxy = LoopbackProxy::start_with_lookup(
-            self.inner.policy.address_policy.clone(),
-            Arc::clone(&self.inner.policy.lookup),
-            u64::MAX,
-        )
+        let proxy = LoopbackProxy::start_with_options(ProxyOptions {
+            policy: self.inner.policy.address_policy.clone(),
+            lookup: Arc::clone(&self.inner.policy.lookup),
+            max_transfer_bytes: u64::MAX,
+            restrict_connect_ports: self.inner.policy.restrict_connect_ports,
+        })
         .await?;
-        let config = launch_config(
+        let allow_no_sandbox =
+            self.inner.policy.allow_no_sandbox || self.inner.browsers.allows_no_sandbox();
+        let (mut browser, mut handler, profile) = launch_browser(
             &folder,
-            profile.path(),
             proxy.addr(),
             (self.inner.policy.viewport_width, 800),
             LAUNCH_TIMEOUT,
-        )?;
-        let (mut browser, mut handler) = match Browser::launch(config).await {
-            Ok(launched) => launched,
-            Err(error) => return Err(DidNotStart(error.to_string()).into()),
-        };
+            allow_no_sandbox,
+        )
+        .await?;
         let child_pid = browser
             .get_mut_child()
             .and_then(|child| child.as_mut_inner().id());
         let alive = Arc::new(AtomicBool::new(true));
+        let dead_notify = Arc::new(Notify::new());
         let alive_flag = Arc::clone(&alive);
+        let dead_signal = Arc::clone(&dead_notify);
         let events = tokio::spawn(async move {
             while let Some(item) = handler.next().await {
                 if item.is_err() {
@@ -450,6 +543,7 @@ impl BrowserRunner {
                 }
             }
             alive_flag.store(false, Ordering::Release);
+            dead_signal.notify_waiters();
         });
         let version = match tokio::time::timeout(LAUNCH_TIMEOUT, browser.version()).await {
             Ok(Ok(info)) => info.product,
@@ -481,8 +575,14 @@ impl BrowserRunner {
             proxy,
             _profile: profile,
             alive,
+            dead_notify,
             active: AtomicUsize::new(0),
             drain_notify: Notify::new(),
+            drain_timeout: self
+                .inner
+                .policy
+                .render_cap
+                .saturating_add(Duration::from_secs(5)),
         })
     }
 
@@ -492,11 +592,12 @@ impl BrowserRunner {
         url: &str,
     ) -> std::result::Result<RenderedPage, RenderAttemptError> {
         let started = Instant::now();
-        let render_proxy = LoopbackProxy::start_with_lookup(
-            self.inner.policy.address_policy.clone(),
-            Arc::clone(&self.inner.policy.lookup),
-            self.inner.policy.max_transfer_bytes,
-        )
+        let render_proxy = LoopbackProxy::start_with_options(ProxyOptions {
+            policy: self.inner.policy.address_policy.clone(),
+            lookup: Arc::clone(&self.inner.policy.lookup),
+            max_transfer_bytes: self.inner.policy.max_transfer_bytes,
+            restrict_connect_ports: self.inner.policy.restrict_connect_ports,
+        })
         .await
         .map_err(RenderAttemptError::Fatal)?;
 
@@ -745,6 +846,20 @@ struct ContentIframesEval {
     inspected: bool,
 }
 
+#[derive(Debug, Deserialize)]
+struct BoundedHtmlEval {
+    #[serde(rename = "tooLarge")]
+    too_large: bool,
+    html: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct BoundedTextEval {
+    #[serde(rename = "tooLarge")]
+    too_large: bool,
+    text: String,
+}
+
 async fn eval_bounded<T: serde::de::DeserializeOwned>(page: &Page, expression: &str) -> Result<T> {
     let result = tokio::time::timeout(EVAL_TIMEOUT, page.evaluate(expression))
         .await
@@ -831,6 +946,18 @@ async fn run_page_render(
     .await?;
 
     let mut listener_tasks = TaskAbortGuard::new();
+
+    let mut dialog_events = page
+        .event_listener::<EventJavascriptDialogOpening>()
+        .await?;
+    let dialog_page = page.clone();
+    listener_tasks.push(tokio::spawn(async move {
+        while dialog_events.next().await.is_some() {
+            let _ = dialog_page
+                .execute(HandleJavaScriptDialogParams::new(false))
+                .await;
+        }
+    }));
 
     let fetch_page = page.clone();
     listener_tasks.push(tokio::spawn(async move {
@@ -1104,31 +1231,97 @@ async fn run_page_render(
         nav_error = Some(final_url.clone());
     }
 
-    let html = eval_bounded::<String>(page, scripts::OUTER_HTML)
+    let outer_script = scripts::outer_html_script(policy.max_document_bytes);
+    let outer_eval = eval_bounded::<BoundedHtmlEval>(page, &outer_script)
         .await
         .context("failed to evaluate rendered HTML")?;
-    let visible_text = eval_bounded::<String>(page, scripts::BODY_TEXT)
-        .await
-        .context("failed to evaluate rendered visible text")?;
-    let clutter_stripped_text = eval_bounded::<String>(page, scripts::CLUTTER_STRIPPED_TEXT)
-        .await
-        .context("failed to evaluate clutter-stripped text")?;
-    let (content_iframes, iframes_inspected) =
-        match eval_bounded::<ContentIframesEval>(page, scripts::CONTENT_IFRAMES).await {
-            Ok(val) => (val.iframes, val.inspected),
-            Err(_) => (Vec::new(), false),
-        };
-    let (has_empty_mount, has_loading_placeholders) =
-        match eval_bounded::<PageStateEval>(page, scripts::PAGE_STATE).await {
-            Ok(val) => (val.mount, val.placeholders),
-            Err(_) => (false, false),
-        };
+    let (
+        document_too_large,
+        html,
+        visible_text,
+        clutter_stripped_text,
+        content_iframes,
+        iframes_inspected,
+        has_empty_mount,
+        has_loading_placeholders,
+    ) = if outer_eval.too_large {
+        (
+            true,
+            String::new(),
+            String::new(),
+            String::new(),
+            Vec::new(),
+            false,
+            false,
+            false,
+        )
+    } else {
+        let body_script = scripts::body_text_script(policy.max_document_bytes);
+        let body_eval = eval_bounded::<BoundedTextEval>(page, &body_script)
+            .await
+            .context("failed to evaluate rendered visible text")?;
+        if body_eval.too_large {
+            (
+                true,
+                String::new(),
+                String::new(),
+                String::new(),
+                Vec::new(),
+                false,
+                false,
+                false,
+            )
+        } else {
+            let clutter_script = scripts::clutter_stripped_text_script(policy.max_document_bytes);
+            let clutter_eval = eval_bounded::<BoundedTextEval>(page, &clutter_script)
+                .await
+                .context("failed to evaluate clutter-stripped text")?;
+            if clutter_eval.too_large {
+                (
+                    true,
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    Vec::new(),
+                    false,
+                    false,
+                    false,
+                )
+            } else {
+                let (content_iframes, iframes_inspected) = match eval_bounded::<ContentIframesEval>(
+                    page,
+                    scripts::CONTENT_IFRAMES,
+                )
+                .await
+                {
+                    Ok(val) => (val.iframes, val.inspected),
+                    Err(_) => (Vec::new(), false),
+                };
+                let (has_empty_mount, has_loading_placeholders) =
+                    match eval_bounded::<PageStateEval>(page, scripts::PAGE_STATE).await {
+                        Ok(val) => (val.mount, val.placeholders),
+                        Err(_) => (false, false),
+                    };
+                (
+                    false,
+                    outer_eval.html,
+                    body_eval.text,
+                    clutter_eval.text,
+                    content_iframes,
+                    iframes_inspected,
+                    has_empty_mount,
+                    has_loading_placeholders,
+                )
+            }
+        }
+    };
 
     listener_tasks.abort_all();
 
     let state = tracker.lock().await;
     let bytes_transferred = proxy.bytes_transferred().max(state.cdp_encoded_bytes);
     let transfer_capped = proxy.transfer_capped();
+    let proxy_blocked_requests = proxy.blocked_requests();
 
     Ok(RenderedPage {
         browser: browser_version.to_owned(),
@@ -1142,8 +1335,10 @@ async fn run_page_render(
         iframes_inspected,
         has_empty_mount,
         has_loading_placeholders,
+        document_too_large,
         transfer_capped,
         bytes_transferred,
+        proxy_blocked_requests,
         data_requests: state.data_requests.clone(),
         navigation_error: nav_error.or_else(|| state.navigation_error.clone()),
         took: started.elapsed(),

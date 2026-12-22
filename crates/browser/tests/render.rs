@@ -102,6 +102,7 @@ fn installed_browsers(pages: Vec<String>) -> Browsers {
         home,
         archives: String::new(),
         pages,
+        allow_no_sandbox: false,
     };
     assert!(
         browsers.installed(),
@@ -172,6 +173,7 @@ async fn public_only_proxy_refuses_direct_navigation_to_loopback() {
     runner.shutdown().await;
 
     assert_eq!(secret_server.total_hits().await, 0);
+    assert!(rendered.proxy_blocked_requests >= 1);
     assert!(!rendered.visible_text.contains("TOP_SECRET_LOCAL_DATA"));
     assert!(
         rendered.http_status == Some(403) || rendered.navigation_error.is_some(),
@@ -666,7 +668,9 @@ async fn warm_browser_recovers_after_child_process_is_killed() {
 
     let pid = rustix::process::Pid::from_raw(pid1 as i32).unwrap();
     rustix::process::kill_process(pid, rustix::process::Signal::KILL).unwrap();
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    tokio::time::timeout(Duration::from_secs(5), runner.wait_current_exit())
+        .await
+        .expect("warm browser exit was not observed");
 
     let second = runner.render(&server.url("/two")).await.unwrap();
     let pid2 = runner
@@ -700,4 +704,90 @@ async fn transfer_cap_is_enforced_per_render() {
 
     assert!(rendered.transfer_capped);
     assert!(rendered.bytes_transferred > 2048);
+}
+
+#[tokio::test]
+async fn in_page_dom_size_cap_rejects_oversized_document_before_cdp_transfer() {
+    let server = TestServer::start(Arc::new(|_| {
+        (
+            "200 OK",
+            "text/html; charset=utf-8",
+            Vec::new(),
+            r#"<!doctype html>
+<html>
+<body>
+  <div id="giant"></div>
+  <script>
+    document.getElementById('giant').textContent = 'Z'.repeat(128 * 1024);
+  </script>
+</body>
+</html>"#
+                .to_owned(),
+        )
+    }))
+    .await;
+
+    let mut policy = fast_loopback_policy(AddressPolicy::AllowLoopback);
+    policy.max_document_bytes = 64 * 1024;
+    let runner = BrowserRunner::new(installed_browsers(Vec::new()), policy);
+    let rendered = runner.render(&server.url("/giant")).await.unwrap();
+    runner.shutdown().await;
+
+    assert!(rendered.document_too_large);
+    assert!(rendered.html.is_empty());
+    assert!(rendered.visible_text.is_empty());
+    assert!(rendered.clutter_stripped_text.is_empty());
+    assert!(!rendered.iframes_inspected);
+}
+
+#[tokio::test]
+async fn js_dialogs_are_dismissed_automatically_without_hanging() {
+    let server = TestServer::start(Arc::new(|_| {
+        (
+            "200 OK",
+            "text/html; charset=utf-8",
+            Vec::new(),
+            r#"<!doctype html>
+<html>
+<body>
+  <h1 id="status">before</h1>
+  <script>
+    alert("hello");
+    const confirmed = confirm("proceed?");
+    const entered = prompt("name?");
+    document.getElementById('status').textContent =
+      'after:' + String(confirmed) + ':' + String(entered);
+  </script>
+</body>
+</html>"#
+                .to_owned(),
+        )
+    }))
+    .await;
+
+    let runner = BrowserRunner::new(
+        installed_browsers(Vec::new()),
+        fast_loopback_policy(AddressPolicy::AllowLoopback),
+    );
+    let rendered = tokio::time::timeout(Duration::from_secs(15), runner.render(&server.url("/")))
+        .await
+        .expect("render hung on JS dialog")
+        .unwrap();
+    runner.shutdown().await;
+
+    assert!(
+        rendered.visible_text.contains("after:false:null"),
+        "{}",
+        rendered.visible_text
+    );
+}
+
+#[test]
+fn render_policy_defaults_match_budgets_and_security_defaults() {
+    let policy = RenderPolicy::default();
+    assert_eq!(policy.navigation_timeout, Duration::from_secs(30));
+    assert_eq!(policy.render_cap, Duration::from_secs(50));
+    assert_eq!(policy.max_document_bytes, 16 * 1024 * 1024);
+    assert!(policy.restrict_connect_ports);
+    assert!(!policy.allow_no_sandbox);
 }

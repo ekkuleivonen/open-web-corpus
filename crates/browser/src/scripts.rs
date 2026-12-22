@@ -116,52 +116,66 @@ pub const PAGE_STATE: &str = r#"(() => {
   return { chars, mount, placeholders };
 })()"#;
 
-pub const OUTER_HTML: &str = r#"(() => {
+pub fn outer_html_script(max_bytes: u64) -> String {
+    format!(
+        r#"(() => {{
+  const maxBytes = {max_bytes};
+  const exceeds = (value) => value.length > maxBytes || (value.length * 3 > maxBytes && new TextEncoder().encode(value).length > maxBytes);
   const docEl = document.documentElement;
-  if (!docEl) return '';
+  if (!docEl) return {{ tooLarge: false, html: '' }};
   let doctype = '';
-  if (document.doctype) {
+  if (document.doctype) {{
     const dt = document.doctype;
     doctype = '<!DOCTYPE ' + dt.name;
-    if (dt.publicId) {
+    if (dt.publicId) {{
       doctype += ' PUBLIC "' + dt.publicId + '"';
       if (dt.systemId) doctype += ' "' + dt.systemId + '"';
-    } else if (dt.systemId) {
+    }} else if (dt.systemId) {{
       doctype += ' SYSTEM "' + dt.systemId + '"';
-    }
+    }}
     doctype += '>';
-  }
+  }}
   const shadowRoots = [];
-  const collectRoots = (root) => {
+  const collectRoots = (root) => {{
     const stack = [root];
-    while (stack.length > 0) {
+    while (stack.length > 0) {{
       const node = stack.pop();
       if (!node || node.nodeType !== 1) continue;
-      if (node.shadowRoot) {
+      if (node.shadowRoot) {{
         shadowRoots.push(node.shadowRoot);
         const srChildren = node.shadowRoot.children;
         for (let i = srChildren.length - 1; i >= 0; i--) stack.push(srChildren[i]);
-      }
+      }}
       const children = node.children;
       for (let i = children.length - 1; i >= 0; i--) stack.push(children[i]);
-    }
-  };
+    }}
+  }};
   collectRoots(docEl);
-  if (shadowRoots.length > 0 && typeof docEl.getHTML === 'function') {
+  let out;
+  if (shadowRoots.length > 0 && typeof docEl.getHTML === 'function') {{
     const escapeAttr = (value) => String(value).replace(/&/g, '&amp;').replace(/"/g, '&quot;');
     let openTag = '<' + docEl.tagName.toLowerCase();
-    for (const attr of docEl.attributes) {
+    for (const attr of docEl.attributes) {{
       openTag += ' ' + attr.name + '="' + escapeAttr(attr.value) + '"';
-    }
+    }}
     openTag += '>';
-    const inner = docEl.getHTML({ serializableShadowRoots: true, shadowRoots });
-    return doctype + openTag + inner + '</' + docEl.tagName.toLowerCase() + '>';
-  }
-  return doctype + docEl.outerHTML;
-})()"#;
+    const inner = docEl.getHTML({{ serializableShadowRoots: true, shadowRoots }});
+    out = doctype + openTag + inner + '</' + docEl.tagName.toLowerCase() + '>';
+  }} else {{
+    out = doctype + docEl.outerHTML;
+  }}
+  if (exceeds(out)) return {{ tooLarge: true, html: '' }};
+  return {{ tooLarge: false, html: out }};
+}})()"#
+    )
+}
 
-pub const BODY_TEXT: &str = r#"(() => {
-  if (!document.body) return '';
+pub fn body_text_script(max_bytes: u64) -> String {
+    format!(
+        r#"(() => {{
+  const maxBytes = {max_bytes};
+  const exceeds = (value) => value.length > maxBytes || (value.length * 3 > maxBytes && new TextEncoder().encode(value).length > maxBytes);
+  if (!document.body) return {{ tooLarge: false, text: '' }};
   const BLOCK_TAGS = new Set([
     'ADDRESS', 'ARTICLE', 'ASIDE', 'BLOCKQUOTE', 'BR', 'DD', 'DETAILS', 'DIALOG', 'DIV',
     'DL', 'DT', 'FIELDSET', 'FIGCAPTION', 'FIGURE', 'FOOTER', 'FORM', 'H1', 'H2', 'H3',
@@ -170,58 +184,68 @@ pub const BODY_TEXT: &str = r#"(() => {
   ]);
   const SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'SVG']);
   let hasShadow = false;
-  const checkShadow = (root) => {
+  const checkShadow = (root) => {{
     const stack = [root];
-    while (stack.length > 0) {
+    while (stack.length > 0) {{
       const node = stack.pop();
       if (!node || node.nodeType !== 1) continue;
-      if (node.shadowRoot) {
+      if (node.shadowRoot) {{
         hasShadow = true;
         return;
-      }
+      }}
       const children = node.children;
       for (let i = children.length - 1; i >= 0; i--) stack.push(children[i]);
-    }
-  };
+    }}
+  }};
   checkShadow(document.body);
-  if (!hasShadow) {
-    return (document.body.innerText || '').trim();
-  }
-  const chunks = [];
-  const walk = (node) => {
-    if (!node) return;
-    if (node.nodeType === 3) {
-      const text = (node.nodeValue || '').replace(/\s+/g, ' ');
-      if (text) chunks.push(text);
-      return;
-    }
-    if (node.nodeType === 1) {
-      const tag = node.tagName;
-      if (SKIP_TAGS.has(tag)) return;
-      const style = window.getComputedStyle(node);
-      if (style && (style.display === 'none' || style.visibility === 'hidden')) return;
-      const isBlock = BLOCK_TAGS.has(tag) || (style && (style.display === 'block' || style.display === 'flex' || style.display === 'grid' || style.display === 'list-item' || style.display === 'table-row'));
-      if (isBlock) chunks.push('\n');
-      if (node.shadowRoot) {
-        for (const child of node.shadowRoot.childNodes) walk(child);
-      }
-      for (const child of node.childNodes) walk(child);
-      if (isBlock) chunks.push('\n');
-    } else if (node.nodeType === 11) {
-      for (const child of node.childNodes) walk(child);
-    }
-  };
-  walk(document.body);
-  return chunks
-    .join('')
-    .split('\n')
-    .map((line) => line.replace(/\s+/g, ' ').trim())
-    .filter((line) => line.length > 0)
-    .join('\n');
-})()"#;
+  let out;
+  if (!hasShadow) {{
+    out = (document.body.innerText || '').trim();
+  }} else {{
+    const chunks = [];
+    const walk = (node) => {{
+      if (!node) return;
+      if (node.nodeType === 3) {{
+        const text = (node.nodeValue || '').replace(/\s+/g, ' ');
+        if (text) chunks.push(text);
+        return;
+      }}
+      if (node.nodeType === 1) {{
+        const tag = node.tagName;
+        if (SKIP_TAGS.has(tag)) return;
+        const style = window.getComputedStyle(node);
+        if (style && (style.display === 'none' || style.visibility === 'hidden')) return;
+        const isBlock = BLOCK_TAGS.has(tag) || (style && (style.display === 'block' || style.display === 'flex' || style.display === 'grid' || style.display === 'list-item' || style.display === 'table-row'));
+        if (isBlock) chunks.push('\n');
+        if (node.shadowRoot) {{
+          for (const child of node.shadowRoot.childNodes) walk(child);
+        }}
+        for (const child of node.childNodes) walk(child);
+        if (isBlock) chunks.push('\n');
+      }} else if (node.nodeType === 11) {{
+        for (const child of node.childNodes) walk(child);
+      }}
+    }};
+    walk(document.body);
+    out = chunks
+      .join('')
+      .split('\n')
+      .map((line) => line.replace(/\s+/g, ' ').trim())
+      .filter((line) => line.length > 0)
+      .join('\n');
+  }}
+  if (exceeds(out)) return {{ tooLarge: true, text: '' }};
+  return {{ tooLarge: false, text: out }};
+}})()"#
+    )
+}
 
-pub const CLUTTER_STRIPPED_TEXT: &str = r#"(() => {
-  if (!document.body) return '';
+pub fn clutter_stripped_text_script(max_bytes: u64) -> String {
+    format!(
+        r#"(() => {{
+  const maxBytes = {max_bytes};
+  const exceeds = (value) => value.length > maxBytes || (value.length * 3 > maxBytes && new TextEncoder().encode(value).length > maxBytes);
+  if (!document.body) return {{ tooLarge: false, text: '' }};
   const PROTECTED_TAGS = new Set(['HTML', 'BODY', 'MAIN', 'ARTICLE']);
   const BLOCK_TAGS = new Set([
     'ADDRESS', 'ARTICLE', 'ASIDE', 'BLOCKQUOTE', 'BR', 'DD', 'DETAILS', 'DIALOG', 'DIV',
@@ -254,19 +278,19 @@ pub const CLUTTER_STRIPPED_TEXT: &str = r#"(() => {
     'signin-modal', 'sign-in-modal', 'login-modal', 'login-wall', 'auth-modal',
     'paywall-modal', 'signup-modal', 'sign-up-modal', 'registration-wall'
   ]);
-  const tokensOf = (el) => {
+  const tokensOf = (el) => {{
     const out = [];
     if (el.id) out.push(el.id.trim().toLowerCase());
-    if (el.classList && el.classList.length > 0) {
+    if (el.classList && el.classList.length > 0) {{
       for (const cls of el.classList) out.push(cls.trim().toLowerCase());
-    }
+    }}
     return out;
-  };
+  }};
   const isStateWrapperToken = (token) => (
     token.endsWith('-open') || token.endsWith('-opened') || token.endsWith('-active') ||
     token.endsWith('-locked') || token.endsWith('-noscroll')
   );
-  const isClutter = (el) => {
+  const isClutter = (el) => {{
     if (!el || el.nodeType !== 1) return false;
     const tag = el.tagName;
     if (PROTECTED_TAGS.has(tag)) return false;
@@ -277,54 +301,54 @@ pub const CLUTTER_STRIPPED_TEXT: &str = r#"(() => {
       el.hasAttribute('data-google-query-id') ||
       el.hasAttribute('data-gpt-ad') ||
       el.hasAttribute('data-ad-client')
-    ) {
+    ) {{
       return true;
-    }
+    }}
     const tokens = tokensOf(el);
     let tokenMatched = false;
-    for (const token of tokens) {
+    for (const token of tokens) {{
       if (!token || isStateWrapperToken(token)) continue;
-      if (CONSENT_EXACT.has(token) || AD_EXACT.has(token) || SIGNIN_EXACT.has(token)) {
+      if (CONSENT_EXACT.has(token) || AD_EXACT.has(token) || SIGNIN_EXACT.has(token)) {{
         tokenMatched = true;
         break;
-      }
-      if (CONSENT_PREFIXES.some((prefix) => token.startsWith(prefix))) {
+      }}
+      if (CONSENT_PREFIXES.some((prefix) => token.startsWith(prefix))) {{
         tokenMatched = true;
         break;
-      }
-      if (AD_PREFIXES.some((prefix) => token.startsWith(prefix))) {
+      }}
+      if (AD_PREFIXES.some((prefix) => token.startsWith(prefix))) {{
         tokenMatched = true;
         break;
-      }
-    }
-    if (tokenMatched) {
+      }}
+    }}
+    if (tokenMatched) {{
       if (el.querySelector && el.querySelector('main, article')) return false;
       return true;
-    }
+    }}
     const role = (el.getAttribute('role') || '').toLowerCase();
     const ariaModal = (el.getAttribute('aria-modal') || '').toLowerCase();
     const ariaLabel = (el.getAttribute('aria-label') || '').toLowerCase();
-    if (role === 'dialog' || role === 'alertdialog' || ariaModal === 'true') {
+    if (role === 'dialog' || role === 'alertdialog' || ariaModal === 'true') {{
       if (el.querySelector && el.querySelector('main, article')) return false;
       const sample = ((ariaLabel + ' ' + (el.innerText || '')).slice(0, 1200)).toLowerCase();
       if (
         /\b(cookie|cookies|consent|privacy preferences|manage preferences|accept all|reject all)\b/.test(sample) ||
         /\b(sign in to continue|log in to continue|create a free account to continue|subscribe to continue reading)\b/.test(sample)
-      ) {
+      ) {{
         return true;
-      }
-    }
+      }}
+    }}
     return false;
-  };
+  }};
   const chunks = [];
-  const walk = (node) => {
+  const walk = (node) => {{
     if (!node) return;
-    if (node.nodeType === 3) {
+    if (node.nodeType === 3) {{
       const text = (node.nodeValue || '').replace(/\s+/g, ' ');
       if (text) chunks.push(text);
       return;
-    }
-    if (node.nodeType === 1) {
+    }}
+    if (node.nodeType === 1) {{
       const tag = node.tagName;
       if (SKIP_TAGS.has(tag)) return;
       const style = window.getComputedStyle(node);
@@ -332,23 +356,27 @@ pub const CLUTTER_STRIPPED_TEXT: &str = r#"(() => {
       if (isClutter(node)) return;
       const isBlock = BLOCK_TAGS.has(tag) || (style && (style.display === 'block' || style.display === 'flex' || style.display === 'grid' || style.display === 'list-item' || style.display === 'table-row'));
       if (isBlock) chunks.push('\n');
-      if (node.shadowRoot) {
+      if (node.shadowRoot) {{
         for (const child of node.shadowRoot.childNodes) walk(child);
-      }
+      }}
       for (const child of node.childNodes) walk(child);
       if (isBlock) chunks.push('\n');
-    } else if (node.nodeType === 11) {
+    }} else if (node.nodeType === 11) {{
       for (const child of node.childNodes) walk(child);
-    }
-  };
+    }}
+  }};
   walk(document.body);
-  return chunks
+  const out = chunks
     .join('')
     .split('\n')
     .map((line) => line.replace(/\s+/g, ' ').trim())
     .filter((line) => line.length > 0)
     .join('\n');
-})()"#;
+  if (exceeds(out)) return {{ tooLarge: true, text: '' }};
+  return {{ tooLarge: false, text: out }};
+}})()"#
+    )
+}
 
 pub const CONTENT_IFRAMES: &str = r#"(() => {
   const AD_HOSTS = [

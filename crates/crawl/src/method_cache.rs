@@ -149,7 +149,7 @@ impl MethodCache {
             && entry.is_fresh(now, self.ttl)
             && entry.comparisons >= self.pattern_min_comparisons
             && entry.sufficient >= self.pattern_min_comparisons
-            && entry.contradictions <= self.pattern_max_contradictions
+            && entry.contradictions < self.pattern_max_contradictions
             && entry.last_sufficient
         {
             let typical_bytes = entry.typical_bytes.round().max(0.0) as u64;
@@ -204,6 +204,30 @@ impl MethodCache {
         self.canary_interval > 0 && self.approvals.is_multiple_of(self.canary_interval)
     }
 
+    fn remove_oldest(&mut self, mut entries: Vec<(bool, KeyHash, Instant)>, to_remove: usize) {
+        if entries.is_empty() || to_remove == 0 {
+            return;
+        }
+        let count = to_remove.min(entries.len());
+        if count < entries.len() {
+            entries.select_nth_unstable_by_key(count, |&(_, _, last_seen)| last_seen);
+        }
+        for &(is_exact, key, _) in entries.iter().take(count) {
+            if is_exact {
+                self.exact.remove(&key);
+            } else {
+                self.pattern.remove(&key);
+            }
+        }
+    }
+
+    fn eviction_target(&self) -> usize {
+        let total = self.len();
+        let excess = total.saturating_sub(self.max_entries);
+        let batch = (self.max_entries / 10).min(total.saturating_sub(1));
+        excess.max(batch)
+    }
+
     fn evict_if_needed(&mut self, now: Instant) {
         if self.len() <= self.max_entries {
             return;
@@ -214,31 +238,40 @@ impl MethodCache {
         if self.len() <= self.max_entries {
             return;
         }
-        let total = self.len();
-        let excess = total - self.max_entries;
-        let batch = (self.max_entries / 10).min(total.saturating_sub(1));
-        let to_remove = excess.max(batch);
-        let mut entries: Vec<(bool, KeyHash, Instant)> = Vec::with_capacity(total);
-        entries.extend(
+
+        let target = self.eviction_target();
+        let mut normal: Vec<(bool, KeyHash, Instant)> = Vec::new();
+        normal.extend(
+            self.exact
+                .iter()
+                .filter(|(_, entry)| entry.contradictions == 0)
+                .map(|(&key, entry)| (true, key, entry.last_seen)),
+        );
+        normal.extend(
+            self.pattern
+                .iter()
+                .filter(|(_, entry)| entry.contradictions == 0)
+                .map(|(&key, entry)| (false, key, entry.last_seen)),
+        );
+        self.remove_oldest(normal, target);
+
+        if self.len() <= self.max_entries {
+            return;
+        }
+
+        let target = self.eviction_target();
+        let mut contradicted: Vec<(bool, KeyHash, Instant)> = Vec::with_capacity(self.len());
+        contradicted.extend(
             self.exact
                 .iter()
                 .map(|(&key, entry)| (true, key, entry.last_seen)),
         );
-        entries.extend(
+        contradicted.extend(
             self.pattern
                 .iter()
                 .map(|(&key, entry)| (false, key, entry.last_seen)),
         );
-        if to_remove < entries.len() {
-            entries.select_nth_unstable_by_key(to_remove, |&(_, _, last_seen)| last_seen);
-        }
-        for &(is_exact, key, _) in entries.iter().take(to_remove) {
-            if is_exact {
-                self.exact.remove(&key);
-            } else {
-                self.pattern.remove(&key);
-            }
-        }
+        self.remove_oldest(contradicted, target);
     }
 }
 
@@ -442,23 +475,76 @@ mod tests {
     #[test]
     fn too_many_pattern_contradictions_disable_pattern_skipping() {
         let mut cache = MethodCache::new();
+        cache.record(&url("https://example.com/p/bad-0"), fail_obs(3000, false));
         for idx in 0..3 {
             cache.record(
                 &url(&format!("https://example.com/p/ok-{idx}")),
                 ok_obs(3000),
             );
         }
-        for idx in 0..3 {
-            cache.record(
-                &url(&format!("https://example.com/p/bad-{idx}")),
-                fail_obs(3000, false),
-            );
-        }
+        assert!(matches!(
+            cache.hint(&url("https://example.com/p/after-one-contradiction")),
+            RenderHint::SkipIfUsual { .. }
+        ));
+
+        cache.record(&url("https://example.com/p/bad-1"), fail_obs(3000, false));
         cache.record(&url("https://example.com/p/later-ok"), ok_obs(3000));
         assert_eq!(
             cache.hint(&url("https://example.com/p/fresh")),
             RenderHint::MustRender
         );
+
+        let mut two_bad = MethodCache::new();
+        for idx in 0..3 {
+            two_bad.record(
+                &url(&format!("https://example.com/q/ok-{idx}")),
+                ok_obs(3000),
+            );
+        }
+        two_bad.record(&url("https://example.com/q/bad-0"), fail_obs(3000, false));
+        two_bad.record(&url("https://example.com/q/bad-1"), fail_obs(3000, false));
+        assert_eq!(
+            two_bad.hint(&url("https://example.com/q/fresh")),
+            RenderHint::MustRender
+        );
+        two_bad.record(&url("https://example.com/q/later-ok"), ok_obs(3000));
+        assert_eq!(
+            two_bad.hint(&url("https://example.com/q/fresh")),
+            RenderHint::MustRender
+        );
+    }
+
+    #[test]
+    fn sticky_exact_contradiction_survives_normal_eviction() {
+        let base = Instant::now();
+        let mut cache = MethodCache::with_config(Duration::from_secs(600), 3, 2, 20, 6);
+        let sticky = url("https://example.com/posts/sticky");
+        cache.record_at(&sticky, fail_obs(4000, true), base);
+
+        for i in 1..=20u64 {
+            cache.record_at(
+                &url(&format!("https://example.com/posts/ok-{i}")),
+                ok_obs(4000),
+                base + Duration::from_secs(i),
+            );
+        }
+
+        let check_at = base + Duration::from_secs(21);
+        assert!(cache.len() <= 6, "len={}", cache.len());
+        assert_eq!(cache.hint_at(&sticky, check_at), RenderHint::MustRender);
+        assert!(matches!(
+            cache.hint_at(&url("https://example.com/posts/new"), check_at),
+            RenderHint::SkipIfUsual { .. }
+        ));
+
+        for i in 0..10u64 {
+            cache.record_at(
+                &url(&format!("https://example.com/only-bad/{i}")),
+                fail_obs(4000, true),
+                base + Duration::from_secs(30 + i),
+            );
+        }
+        assert!(cache.len() <= 6, "len={}", cache.len());
     }
 
     #[test]

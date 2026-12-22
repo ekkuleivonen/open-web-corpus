@@ -1,14 +1,19 @@
-use std::cell::RefCell;
+use std::borrow::Cow;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 
-use html5ever::tendril::StrTendril;
-use html5ever::tokenizer::states::RawKind;
-use html5ever::tokenizer::{
-    BufferQueue, Tag, TagKind, Token, TokenSink, TokenSinkResult, Tokenizer, TokenizerOpts,
-};
+use html5ever::interface::{ElemName, ElementFlags, NodeOrText, QuirksMode, TreeSink};
+use html5ever::tendril::{StrTendril, TendrilSink};
+use html5ever::tree_builder::TreeBuilderOpts;
+use html5ever::{Attribute, LocalName, Namespace, ParseOpts, QualName, parse_document};
 use owc_parse::{Format, characters};
 use reqwest::header::HeaderMap;
 use url::Url;
+
+const HTML_NS: &str = "http://www.w3.org/1999/xhtml";
+const SVG_NS: &str = "http://www.w3.org/2000/svg";
+const MATHML_NS: &str = "http://www.w3.org/1998/Math/MathML";
+const DOCUMENT: usize = 0;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HtmlAnalysis {
@@ -32,252 +37,436 @@ pub fn analyze(document: &[u8], content_type: Option<&str>, base_url: &Url) -> H
 }
 
 pub fn analyze_str(html: &str, base_url: &Url) -> HtmlAnalysis {
-    let sink = AnalysisSink::new(base_url.clone());
-    let tokenizer = Tokenizer::new(sink, TokenizerOpts::default());
-    let queue = BufferQueue::default();
-    queue.push_back(StrTendril::from(html));
-    let _ = tokenizer.feed(&queue);
-    tokenizer.end();
-    tokenizer.sink.finish()
+    let (tree, can_run_code) = parse_tree(html);
+    let mut visible_spaced = String::new();
+    let mut visible_glued = String::new();
+    let mut plain_iframe_srcs = BTreeSet::new();
+    let mut resolved_base: Option<Url> = None;
+    let mut title: Option<String> = None;
+    let mut in_head_depth: usize = 0;
+    let mut skip_text_depth: usize = 0;
+    let mut saw_tag_since_text = false;
+
+    enum Step {
+        Enter(usize),
+        Leave { skips_text: bool, is_head: bool },
+    }
+
+    let mut stack = vec![Step::Enter(DOCUMENT)];
+    while let Some(step) = stack.pop() {
+        match step {
+            Step::Enter(id) => match &tree.nodes[id].data {
+                NodeData::Document | NodeData::DocumentFragment => {
+                    let mut child = tree.nodes[id].last_child;
+                    while let Some(next) = child {
+                        stack.push(Step::Enter(next));
+                        child = tree.nodes[next].previous;
+                    }
+                }
+                NodeData::Element {
+                    name,
+                    skips_text,
+                    iframe_src,
+                    base_href,
+                    ..
+                } => {
+                    let is_html = &*name.ns == HTML_NS;
+                    let local: &str = &name.local;
+                    let is_head = is_html && local.eq_ignore_ascii_case("head");
+                    if is_html
+                        && local.eq_ignore_ascii_case("base")
+                        && in_head_depth > 0
+                        && skip_text_depth == 0
+                        && resolved_base.is_none()
+                        && let Some(raw_href) = base_href
+                        && let Ok(resolved) = base_url.join(raw_href)
+                        && matches!(resolved.scheme(), "http" | "https")
+                    {
+                        resolved_base = Some(resolved);
+                    }
+                    if is_html
+                        && local.eq_ignore_ascii_case("iframe")
+                        && let Some(raw_src) = iframe_src
+                    {
+                        let effective_base = resolved_base.as_ref().unwrap_or(base_url);
+                        if let Some(resolved) = resolve_iframe_src(effective_base, raw_src) {
+                            plain_iframe_srcs.insert(resolved);
+                        }
+                    }
+                    if is_html
+                        && local.eq_ignore_ascii_case("title")
+                        && skip_text_depth == 0
+                        && title.is_none()
+                    {
+                        let text = collect_subtree_text(&tree, id);
+                        title = Some(normalize_spaces(&text).to_lowercase());
+                    }
+                    if skip_text_depth == 0 {
+                        saw_tag_since_text = true;
+                    }
+                    stack.push(Step::Leave {
+                        skips_text: *skips_text,
+                        is_head,
+                    });
+                    if *skips_text {
+                        skip_text_depth += 1;
+                    }
+                    if is_head {
+                        in_head_depth += 1;
+                    }
+                    let mut child = tree.nodes[id].last_child;
+                    while let Some(next) = child {
+                        stack.push(Step::Enter(next));
+                        child = tree.nodes[next].previous;
+                    }
+                }
+                NodeData::Text(text) => {
+                    if skip_text_depth == 0 && !text.is_empty() {
+                        visible_glued.push_str(text);
+                        if saw_tag_since_text
+                            && !visible_spaced.is_empty()
+                            && !visible_spaced
+                                .chars()
+                                .next_back()
+                                .is_some_and(char::is_whitespace)
+                            && !text.chars().next().is_some_and(char::is_whitespace)
+                        {
+                            visible_spaced.push(' ');
+                        }
+                        visible_spaced.push_str(text);
+                        saw_tag_since_text = false;
+                    }
+                }
+                NodeData::Other => {}
+            },
+            Step::Leave {
+                skips_text,
+                is_head,
+            } => {
+                if is_head {
+                    in_head_depth = in_head_depth.saturating_sub(1);
+                }
+                if skips_text {
+                    skip_text_depth = skip_text_depth.saturating_sub(1);
+                }
+                if skip_text_depth == 0 {
+                    saw_tag_since_text = true;
+                }
+            }
+        }
+    }
+
+    HtmlAnalysis {
+        can_run_code,
+        visible_spaced: normalize_spaces(&visible_spaced),
+        visible_glued: normalize_spaces(&visible_glued),
+        plain_iframe_srcs,
+        title: title.unwrap_or_default(),
+        decoded_text: String::new(),
+    }
 }
 
 pub fn extract_title(html: &str) -> String {
-    let sink = TitleSink {
-        state: RefCell::new(TitleState {
-            in_title: false,
-            done: false,
-            title: String::new(),
-        }),
-    };
-    let tokenizer = Tokenizer::new(sink, TokenizerOpts::default());
-    let queue = BufferQueue::default();
-    queue.push_back(StrTendril::from(html));
-    let _ = tokenizer.feed(&queue);
-    tokenizer.end();
-    let title = tokenizer.sink.state.into_inner().title;
-    normalize_spaces(&title).to_lowercase()
-}
-
-struct TitleState {
-    in_title: bool,
-    done: bool,
-    title: String,
-}
-
-struct TitleSink {
-    state: RefCell<TitleState>,
-}
-
-impl TokenSink for TitleSink {
-    type Handle = ();
-
-    fn process_token(&self, token: Token, _line_number: u64) -> TokenSinkResult<()> {
-        let mut state = self.state.borrow_mut();
-        if state.done {
-            return TokenSinkResult::Continue;
+    let (tree, _) = parse_tree(html);
+    let mut stack = vec![DOCUMENT];
+    while let Some(id) = stack.pop() {
+        if let NodeData::Element { name, .. } = &tree.nodes[id].data
+            && &*name.ns == HTML_NS
+            && str::eq_ignore_ascii_case(&name.local, "title")
+        {
+            let text = collect_subtree_text(&tree, id);
+            return normalize_spaces(&text).to_lowercase();
         }
-        match token {
-            Token::TagToken(tag) => {
-                let name: &str = &tag.name;
-                match tag.kind {
-                    TagKind::StartTag => {
-                        if name.eq_ignore_ascii_case("title") {
-                            state.in_title = true;
-                            return TokenSinkResult::RawData(RawKind::Rcdata);
-                        }
-                        if name.eq_ignore_ascii_case("script") {
-                            return TokenSinkResult::RawData(RawKind::ScriptData);
-                        }
-                        if matches!(
-                            name,
-                            "style" | "iframe" | "xmp" | "noembed" | "noframes" | "noscript"
-                        ) {
-                            return TokenSinkResult::RawData(RawKind::Rawtext);
-                        }
-                        if name.eq_ignore_ascii_case("textarea") {
-                            return TokenSinkResult::RawData(RawKind::Rcdata);
-                        }
-                    }
-                    TagKind::EndTag => {
-                        if state.in_title && name.eq_ignore_ascii_case("title") {
-                            state.in_title = false;
-                            state.done = true;
-                        }
-                    }
+        let mut child = tree.nodes[id].last_child;
+        while let Some(next) = child {
+            stack.push(next);
+            child = tree.nodes[next].previous;
+        }
+    }
+    String::new()
+}
+
+fn collect_subtree_text(tree: &Tree, root: usize) -> String {
+    let mut out = String::new();
+    let mut stack = Vec::new();
+    let mut child = tree.nodes[root].last_child;
+    while let Some(next) = child {
+        stack.push(next);
+        child = tree.nodes[next].previous;
+    }
+    while let Some(id) = stack.pop() {
+        match &tree.nodes[id].data {
+            NodeData::Text(text) => out.push_str(text),
+            NodeData::Element { .. } | NodeData::Document | NodeData::DocumentFragment => {
+                let mut child = tree.nodes[id].last_child;
+                while let Some(next) = child {
+                    stack.push(next);
+                    child = tree.nodes[next].previous;
                 }
             }
-            Token::CharacterTokens(text) if state.in_title => {
-                state.title.push_str(&text);
-            }
-            _ => {}
+            NodeData::Other => {}
         }
-        TokenSinkResult::Continue
     }
+    out
 }
 
-struct OpenElement {
-    tag: String,
-    skips_text: bool,
-    is_title: bool,
-    is_svg: bool,
-    is_math: bool,
+fn parse_tree(html: &str) -> (Tree, bool) {
+    let sink = Sink {
+        tree: RefCell::new(Tree::new()),
+        can_run_code: Cell::new(false),
+    };
+    let opts = ParseOpts {
+        tree_builder: TreeBuilderOpts {
+            scripting_enabled: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let finished = parse_document(sink, opts).one(html);
+    (finished.tree.into_inner(), finished.can_run_code.get())
 }
 
-struct AnalysisState {
-    base_url: Url,
-    resolved_base: Option<Url>,
-    head_closed: bool,
-    can_run_code: bool,
-    visible_spaced: String,
-    visible_glued: String,
-    plain_iframe_srcs: BTreeSet<String>,
-    title: String,
-    title_done: bool,
-    saw_tag_since_text: bool,
-    stack: Vec<OpenElement>,
-    skip_text_depth: usize,
-    title_depth: usize,
-    svg_depth: usize,
-    math_depth: usize,
+enum NodeData {
+    Document,
+    DocumentFragment,
+    Element {
+        name: QualName,
+        integration_point: bool,
+        skips_text: bool,
+        iframe_src: Option<String>,
+        base_href: Option<String>,
+        contents: Option<usize>,
+    },
+    Text(String),
+    Other,
 }
 
-struct AnalysisSink {
-    state: RefCell<AnalysisState>,
+struct Node {
+    data: NodeData,
+    parent: Option<usize>,
+    first_child: Option<usize>,
+    last_child: Option<usize>,
+    previous: Option<usize>,
+    next: Option<usize>,
 }
 
-impl AnalysisSink {
-    fn new(base_url: Url) -> Self {
-        Self {
-            state: RefCell::new(AnalysisState {
-                base_url,
-                resolved_base: None,
-                head_closed: false,
-                can_run_code: false,
-                visible_spaced: String::new(),
-                visible_glued: String::new(),
-                plain_iframe_srcs: BTreeSet::new(),
-                title: String::new(),
-                title_done: false,
-                saw_tag_since_text: false,
-                stack: Vec::new(),
-                skip_text_depth: 0,
-                title_depth: 0,
-                svg_depth: 0,
-                math_depth: 0,
-            }),
-        }
-    }
-
-    fn finish(self) -> HtmlAnalysis {
-        let state = self.state.into_inner();
-        let visible_spaced = normalize_spaces(&state.visible_spaced);
-        let visible_glued = normalize_spaces(&state.visible_glued);
-        let title = normalize_spaces(&state.title).to_lowercase();
-        HtmlAnalysis {
-            can_run_code: state.can_run_code,
-            visible_spaced,
-            visible_glued,
-            plain_iframe_srcs: state.plain_iframe_srcs,
-            title,
-            decoded_text: String::new(),
-        }
-    }
+struct Tree {
+    nodes: Vec<Node>,
 }
 
-impl AnalysisState {
-    fn push_element(&mut self, element: OpenElement) {
-        if element.skips_text {
-            self.skip_text_depth += 1;
-        }
-        if element.is_title {
-            self.title_depth += 1;
-        }
-        if element.is_svg {
-            self.svg_depth += 1;
-        }
-        if element.is_math {
-            self.math_depth += 1;
-        }
-        self.stack.push(element);
+impl Tree {
+    fn new() -> Self {
+        let mut tree = Self { nodes: Vec::new() };
+        tree.create(NodeData::Document);
+        tree
     }
 
-    fn pop_element(&mut self) -> Option<OpenElement> {
-        let popped = self.stack.pop()?;
-        if popped.skips_text {
-            self.skip_text_depth = self.skip_text_depth.saturating_sub(1);
-        }
-        if popped.is_title {
-            self.title_depth = self.title_depth.saturating_sub(1);
-            self.title_done = true;
-        }
-        if popped.is_svg {
-            self.svg_depth = self.svg_depth.saturating_sub(1);
-        }
-        if popped.is_math {
-            self.math_depth = self.math_depth.saturating_sub(1);
-        }
-        Some(popped)
+    fn create(&mut self, data: NodeData) -> usize {
+        self.nodes.push(Node {
+            data,
+            parent: None,
+            first_child: None,
+            last_child: None,
+            previous: None,
+            next: None,
+        });
+        self.nodes.len() - 1
     }
 
-    fn close_tag(&mut self, tag: &str) {
-        if let Some(pos) = self.stack.iter().rposition(|el| el.tag == tag) {
-            while self.stack.len() > pos {
-                self.pop_element();
-            }
-        }
-    }
-
-    fn close_implicit_before(&mut self, opening: &str) {
-        let Some(top) = self.stack.last() else {
+    fn detach(&mut self, node: usize) {
+        let Node {
+            parent,
+            previous,
+            next,
+            ..
+        } = self.nodes[node];
+        let Some(parent) = parent else {
             return;
         };
-        let should_close = match top.tag.as_str() {
-            "p" => closes_paragraph(opening),
-            "li" => opening == "li",
-            "dt" | "dd" => matches!(opening, "dt" | "dd"),
-            "td" | "th" => matches!(opening, "td" | "th" | "tr"),
-            "tr" => opening == "tr",
-            "option" => matches!(opening, "option" | "optgroup"),
-            _ => false,
+        match previous {
+            Some(previous) => self.nodes[previous].next = next,
+            None => self.nodes[parent].first_child = next,
+        }
+        match next {
+            Some(next) => self.nodes[next].previous = previous,
+            None => self.nodes[parent].last_child = previous,
+        }
+        let detached = &mut self.nodes[node];
+        detached.parent = None;
+        detached.previous = None;
+        detached.next = None;
+    }
+
+    fn append(&mut self, parent: usize, child: usize) {
+        self.detach(child);
+        let previous = self.nodes[parent].last_child;
+        match previous {
+            Some(previous) => self.nodes[previous].next = Some(child),
+            None => self.nodes[parent].first_child = Some(child),
+        }
+        self.nodes[parent].last_child = Some(child);
+        let appended = &mut self.nodes[child];
+        appended.parent = Some(parent);
+        appended.previous = previous;
+    }
+
+    fn insert_before(&mut self, sibling: usize, child: usize) {
+        self.detach(child);
+        let Some(parent) = self.nodes[sibling].parent else {
+            return;
         };
-        if should_close {
-            self.pop_element();
+        let previous = self.nodes[sibling].previous;
+        match previous {
+            Some(previous) => self.nodes[previous].next = Some(child),
+            None => self.nodes[parent].first_child = Some(child),
+        }
+        self.nodes[sibling].previous = Some(child);
+        let inserted = &mut self.nodes[child];
+        inserted.parent = Some(parent);
+        inserted.previous = previous;
+        inserted.next = Some(sibling);
+    }
+
+    fn text_mut(&mut self, node: Option<usize>) -> Option<&mut String> {
+        match &mut self.nodes[node?].data {
+            NodeData::Text(text) => Some(text),
+            _ => None,
+        }
+    }
+}
+
+struct Sink {
+    tree: RefCell<Tree>,
+    can_run_code: Cell<bool>,
+}
+
+#[derive(Debug)]
+struct Name(QualName);
+
+impl ElemName for Name {
+    fn ns(&self) -> &Namespace {
+        &self.0.ns
+    }
+
+    fn local_name(&self) -> &LocalName {
+        &self.0.local
+    }
+}
+
+fn is_active_tag(name: &QualName) -> bool {
+    if &*name.ns == SVG_NS || &*name.ns == MATHML_NS {
+        return true;
+    }
+    let local = str::to_ascii_lowercase(&name.local);
+    matches!(
+        local.as_str(),
+        "script"
+            | "iframe"
+            | "fencedframe"
+            | "frame"
+            | "frameset"
+            | "object"
+            | "embed"
+            | "svg"
+            | "math"
+    )
+}
+
+fn is_event_handler_attr(name: &LocalName) -> bool {
+    name.len() > 2 && name.as_bytes()[..2].eq_ignore_ascii_case(b"on")
+}
+
+fn skips_text_tag(local: &str) -> bool {
+    matches!(
+        local,
+        "script"
+            | "style"
+            | "noscript"
+            | "template"
+            | "title"
+            | "iframe"
+            | "svg"
+            | "noframes"
+            | "noembed"
+    )
+}
+
+impl Sink {
+    fn text_into(&self, parent: usize, text: &str) {
+        let mut tree = self.tree.borrow_mut();
+        let last = tree.nodes[parent].last_child;
+        if let Some(existing) = tree.text_mut(last) {
+            existing.push_str(text);
+            return;
+        }
+        let node = tree.create(NodeData::Text(text.to_owned()));
+        tree.append(parent, node);
+    }
+
+    fn text_before(&self, sibling: usize, text: &str) {
+        let mut tree = self.tree.borrow_mut();
+        let previous = tree.nodes[sibling].previous;
+        if let Some(existing) = tree.text_mut(previous) {
+            existing.push_str(text);
+            return;
+        }
+        let node = tree.create(NodeData::Text(text.to_owned()));
+        tree.insert_before(sibling, node);
+    }
+}
+
+impl TreeSink for Sink {
+    type Handle = usize;
+    type Output = Self;
+    type ElemName<'a> = Name;
+
+    fn finish(self) -> Self {
+        self
+    }
+
+    fn parse_error(&self, _message: Cow<'static, str>) {}
+
+    fn get_document(&self) -> usize {
+        DOCUMENT
+    }
+
+    fn elem_name<'a>(&'a self, target: &'a usize) -> Name {
+        match &self.tree.borrow().nodes[*target].data {
+            NodeData::Element { name, .. } => Name(name.clone()),
+            _ => Name(QualName::new(
+                None,
+                Namespace::from(""),
+                LocalName::from(""),
+            )),
         }
     }
 
-    fn handle_start_tag(&mut self, tag: &Tag) -> TokenSinkResult<()> {
-        let name = str::to_ascii_lowercase(&tag.name);
-
-        self.close_implicit_before(&name);
-
-        if name == "body" {
-            self.head_closed = true;
+    fn create_element(
+        &self,
+        name: QualName,
+        attributes: Vec<Attribute>,
+        flags: ElementFlags,
+    ) -> usize {
+        if is_active_tag(&name) {
+            self.can_run_code.set(true);
         }
-
-        if matches!(
-            name.as_str(),
-            "script" | "iframe" | "fencedframe" | "frame" | "frameset" | "object" | "embed" | "svg"
-        ) {
-            self.can_run_code = true;
-        }
-
-        let mut is_meta_refresh = false;
+        let local = str::to_ascii_lowercase(&name.local);
         let mut hidden_attr = false;
         let mut hidden_style = false;
-        let mut iframe_src: Option<String> = None;
-        let mut base_href: Option<String> = None;
+        let mut iframe_src = None;
+        let mut base_href = None;
 
-        for attr in &tag.attrs {
+        for attr in &attributes {
+            if is_event_handler_attr(&attr.name.local) {
+                self.can_run_code.set(true);
+            }
             let attr_name = str::to_ascii_lowercase(&attr.name.local);
             let attr_value: &str = &attr.value;
-            if attr_name.len() > 2 && attr_name.starts_with("on") {
-                self.can_run_code = true;
-            }
-            if name == "meta"
+            if local == "meta"
                 && attr_name == "http-equiv"
                 && attr_value.trim().eq_ignore_ascii_case("refresh")
             {
-                is_meta_refresh = true;
+                self.can_run_code.set(true);
             }
             if attr_name == "hidden" {
                 hidden_attr = true;
@@ -285,199 +474,130 @@ impl AnalysisState {
             if attr_name == "style" && is_hidden_inline_style(attr_value) {
                 hidden_style = true;
             }
-            if name == "iframe" && attr_name == "src" {
+            if local == "iframe" && attr_name == "src" && iframe_src.is_none() {
                 iframe_src = Some(attr_value.trim().to_owned());
             }
-            if name == "base" && attr_name == "href" && base_href.is_none() {
+            if local == "base" && attr_name == "href" && base_href.is_none() {
                 base_href = Some(attr_value.trim().to_owned());
             }
         }
 
-        if is_meta_refresh {
-            self.can_run_code = true;
-        }
+        let skips_text = hidden_attr || hidden_style || skips_text_tag(&local);
+        let mut tree = self.tree.borrow_mut();
+        let contents = flags
+            .template
+            .then(|| tree.create(NodeData::DocumentFragment));
+        tree.create(NodeData::Element {
+            name,
+            integration_point: flags.mathml_annotation_xml_integration_point,
+            skips_text,
+            iframe_src,
+            base_href,
+            contents,
+        })
+    }
 
-        if !self.head_closed
-            && self.skip_text_depth == 0
-            && self.resolved_base.is_none()
-            && let Some(raw_href) = base_href
-            && let Ok(resolved) = self.base_url.join(&raw_href)
-            && matches!(resolved.scheme(), "http" | "https")
-        {
-            self.resolved_base = Some(resolved);
-        }
+    fn create_comment(&self, _text: StrTendril) -> usize {
+        self.tree.borrow_mut().create(NodeData::Other)
+    }
 
-        if let Some(raw_src) = iframe_src {
-            let effective_base = self.resolved_base.as_ref().unwrap_or(&self.base_url);
-            if let Some(resolved) = resolve_iframe_src(effective_base, &raw_src) {
-                self.plain_iframe_srcs.insert(resolved);
-            }
-        }
+    fn create_pi(&self, _target: StrTendril, _data: StrTendril) -> usize {
+        self.tree.borrow_mut().create(NodeData::Other)
+    }
 
-        if self.skip_text_depth == 0 {
-            self.saw_tag_since_text = true;
-        }
-
-        let is_title = name == "title";
-        let is_svg = name == "svg";
-        let is_math = name == "math";
-        let skips_text = hidden_attr
-            || hidden_style
-            || matches!(
-                name.as_str(),
-                "script"
-                    | "style"
-                    | "noscript"
-                    | "template"
-                    | "title"
-                    | "iframe"
-                    | "svg"
-                    | "noframes"
-                    | "noembed"
-            );
-
-        let in_foreign = self.svg_depth > 0 || self.math_depth > 0;
-        let void_or_foreign_self_closing =
-            is_void_element(&name) || (tag.self_closing && (in_foreign || is_svg || is_math));
-
-        if !void_or_foreign_self_closing {
-            self.push_element(OpenElement {
-                tag: name.clone(),
-                skips_text,
-                is_title,
-                is_svg,
-                is_math,
-            });
-        }
-
-        if in_foreign {
-            return TokenSinkResult::Continue;
-        }
-        match name.as_str() {
-            "script" => TokenSinkResult::RawData(RawKind::ScriptData),
-            "style" | "iframe" | "xmp" | "noembed" | "noframes" | "noscript" => {
-                TokenSinkResult::RawData(RawKind::Rawtext)
-            }
-            "title" | "textarea" => TokenSinkResult::RawData(RawKind::Rcdata),
-            "plaintext" => TokenSinkResult::Plaintext,
-            _ => TokenSinkResult::Continue,
+    fn append(&self, parent: &usize, child: NodeOrText<usize>) {
+        match child {
+            NodeOrText::AppendNode(node) => self.tree.borrow_mut().append(*parent, node),
+            NodeOrText::AppendText(text) => self.text_into(*parent, &text),
         }
     }
 
-    fn handle_end_tag(&mut self, tag: &Tag) {
-        let name = str::to_ascii_lowercase(&tag.name);
-        if name == "head" {
-            self.head_closed = true;
-        }
-        if self.skip_text_depth == 0 {
-            self.saw_tag_since_text = true;
-        }
-        self.close_tag(&name);
-        if self.skip_text_depth == 0 {
-            self.saw_tag_since_text = true;
+    fn append_based_on_parent_node(
+        &self,
+        element: &usize,
+        previous_element: &usize,
+        child: NodeOrText<usize>,
+    ) {
+        if self.tree.borrow().nodes[*element].parent.is_some() {
+            self.append_before_sibling(element, child);
+        } else {
+            self.append(previous_element, child);
         }
     }
 
-    fn handle_text(&mut self, text: &str) {
-        if self.title_depth > 0 && !self.title_done {
-            self.title.push_str(text);
+    fn append_doctype_to_document(
+        &self,
+        _name: StrTendril,
+        _public: StrTendril,
+        _system: StrTendril,
+    ) {
+    }
+
+    fn get_template_contents(&self, target: &usize) -> usize {
+        match self.tree.borrow().nodes[*target].data {
+            NodeData::Element {
+                contents: Some(contents),
+                ..
+            } => contents,
+            _ => *target,
         }
-        if self.skip_text_depth > 0 || text.is_empty() {
+    }
+
+    fn same_node(&self, x: &usize, y: &usize) -> bool {
+        x == y
+    }
+
+    fn set_quirks_mode(&self, _mode: QuirksMode) {}
+
+    fn append_before_sibling(&self, sibling: &usize, new_node: NodeOrText<usize>) {
+        match new_node {
+            NodeOrText::AppendNode(node) => self.tree.borrow_mut().insert_before(*sibling, node),
+            NodeOrText::AppendText(text) => self.text_before(*sibling, &text),
+        }
+    }
+
+    fn add_attrs_if_missing(&self, target: &usize, attributes: Vec<Attribute>) {
+        let mut tree = self.tree.borrow_mut();
+        let NodeData::Element { skips_text, .. } = &mut tree.nodes[*target].data else {
             return;
-        }
-        self.visible_glued.push_str(text);
-        if self.saw_tag_since_text
-            && !self.visible_spaced.is_empty()
-            && !self
-                .visible_spaced
-                .chars()
-                .next_back()
-                .is_some_and(char::is_whitespace)
-            && !text.chars().next().is_some_and(char::is_whitespace)
-        {
-            self.visible_spaced.push(' ');
-        }
-        self.visible_spaced.push_str(text);
-        self.saw_tag_since_text = false;
-    }
-}
-
-impl TokenSink for AnalysisSink {
-    type Handle = ();
-
-    fn process_token(&self, token: Token, _line_number: u64) -> TokenSinkResult<()> {
-        let mut state = self.state.borrow_mut();
-        match token {
-            Token::TagToken(tag) => match tag.kind {
-                TagKind::StartTag => state.handle_start_tag(&tag),
-                TagKind::EndTag => {
-                    state.handle_end_tag(&tag);
-                    TokenSinkResult::Continue
-                }
-            },
-            Token::CharacterTokens(text) => {
-                state.handle_text(&text);
-                TokenSinkResult::Continue
+        };
+        for attr in &attributes {
+            if is_event_handler_attr(&attr.name.local) {
+                self.can_run_code.set(true);
             }
-            _ => TokenSinkResult::Continue,
+            if str::eq_ignore_ascii_case(&attr.name.local, "hidden")
+                || (str::eq_ignore_ascii_case(&attr.name.local, "style")
+                    && is_hidden_inline_style(&attr.value))
+            {
+                *skips_text = true;
+            }
         }
     }
-}
 
-fn is_void_element(tag: &str) -> bool {
-    matches!(
-        tag,
-        "area"
-            | "base"
-            | "br"
-            | "col"
-            | "embed"
-            | "hr"
-            | "img"
-            | "input"
-            | "link"
-            | "meta"
-            | "param"
-            | "source"
-            | "track"
-            | "wbr"
-    )
-}
+    fn remove_from_parent(&self, target: &usize) {
+        self.tree.borrow_mut().detach(*target);
+    }
 
-fn closes_paragraph(tag: &str) -> bool {
-    matches!(
-        tag,
-        "address"
-            | "article"
-            | "aside"
-            | "blockquote"
-            | "details"
-            | "div"
-            | "dl"
-            | "fieldset"
-            | "figcaption"
-            | "figure"
-            | "footer"
-            | "form"
-            | "h1"
-            | "h2"
-            | "h3"
-            | "h4"
-            | "h5"
-            | "h6"
-            | "header"
-            | "hgroup"
-            | "hr"
-            | "main"
-            | "menu"
-            | "nav"
-            | "ol"
-            | "p"
-            | "pre"
-            | "section"
-            | "table"
-            | "ul"
-    )
+    fn reparent_children(&self, node: &usize, new_parent: &usize) {
+        let mut tree = self.tree.borrow_mut();
+        while let Some(child) = tree.nodes[*node].first_child {
+            tree.append(*new_parent, child);
+        }
+    }
+
+    fn is_mathml_annotation_xml_integration_point(&self, handle: &usize) -> bool {
+        matches!(
+            self.tree.borrow().nodes[*handle].data,
+            NodeData::Element {
+                integration_point: true,
+                ..
+            }
+        )
+    }
+
+    fn allow_declarative_shadow_roots(&self, _intended_parent: &usize) -> bool {
+        false
+    }
 }
 
 fn is_hidden_inline_style(style: &str) -> bool {
@@ -567,6 +687,7 @@ mod tests {
             "<embed src=\"a.swf\">",
             "<meta http-equiv=\"Refresh\" content=\"0;url=/next\">",
             "<svg><circle r=\"5\"/></svg>",
+            "<p>hi</p><body onload=\"x()\">",
         ];
         for snippet in cases {
             let info = analyze_str(snippet, &base());
@@ -631,6 +752,18 @@ mod tests {
         let math_textarea = analyze_str("<math><textarea/></math><script>y()</script>", &base());
         assert!(math_textarea.can_run_code);
 
+        let div_foreign_breakout = analyze_str(
+            "<div><math><annotation-xml></div><style><div><script>x()</script>",
+            &base(),
+        );
+        assert!(div_foreign_breakout.can_run_code);
+
+        let math_annotation_breakout = analyze_str(
+            "<p><math><annotation-xml></p><style><div><script>x()</script>",
+            &base(),
+        );
+        assert!(math_annotation_breakout.can_run_code);
+
         let fenced = analyze_str("<fencedframe></fencedframe>", &base());
         assert!(fenced.can_run_code);
 
@@ -680,6 +813,12 @@ mod tests {
         assert_eq!(
             extract_title("<html><head><title>  Just a Moment&hellip;  </title></head></html>"),
             "just a moment…"
+        );
+        assert_eq!(
+            extract_title(
+                "<html><body><svg><title>Icon</title></svg><title>Real Page</title></body></html>"
+            ),
+            "real page"
         );
     }
 }

@@ -614,27 +614,34 @@ async fn browser_captures_expose_method_and_browser_and_keep_rendered_utf8_text(
     store.finish_index(&segment).unwrap();
     build_missing_rows(dir.path(), &AtomicBool::new(false)).unwrap();
 
+    let expected = vec![
+        vec![
+            Value::Text("https://example.com/plain".to_owned()),
+            Value::Text("http".to_owned()),
+            Value::Null,
+        ],
+        vec![
+            Value::Text("https://example.com/rendered".to_owned()),
+            Value::Text("browser".to_owned()),
+            Value::Text("HeadlessChrome/159.0.8154.112".to_owned()),
+        ],
+    ];
+
     let (_, rows) = whole(
         dir.path(),
         "SELECT url, fetch_method, fetch_browser FROM captures ORDER BY url",
     )
     .await
     .unwrap();
-    assert_eq!(
-        rows,
-        vec![
-            vec![
-                Value::Text("https://example.com/plain".to_owned()),
-                Value::Text("http".to_owned()),
-                Value::Null,
-            ],
-            vec![
-                Value::Text("https://example.com/rendered".to_owned()),
-                Value::Text("browser".to_owned()),
-                Value::Text("HeadlessChrome/159.0.8154.112".to_owned()),
-            ],
-        ]
-    );
+    assert_eq!(rows, expected);
+
+    let (_, page_rows) = whole(
+        dir.path(),
+        "SELECT url, fetch_method, fetch_browser FROM pages ORDER BY url",
+    )
+    .await
+    .unwrap();
+    assert_eq!(page_rows, expected);
 
     let (_, docs) = whole(
         dir.path(),

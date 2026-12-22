@@ -21,7 +21,7 @@ use owc_fetcher::{
 };
 use owc_store::SignedCapture;
 use serde::{Deserialize, Serialize};
-use std::{sync::atomic::Ordering, time::Duration};
+use std::{collections::HashSet, sync::atomic::Ordering, time::Duration};
 use tokio::{
     sync::mpsc,
     time::{Instant, timeout, timeout_at},
@@ -29,6 +29,18 @@ use tokio::{
 use url::Url;
 
 pub(super) type Visit = (ResultPage, SignedCapture, Outcome);
+
+const LOAN_BUSY: u32 = 0;
+const LOAN_REFUSED: u32 = u32::MAX;
+const MAX_ATTEMPTS: u64 = 16;
+const INITIAL_BACKOFF: Duration = Duration::from_millis(25);
+const MAX_BACKOFF: Duration = Duration::from_secs(1);
+
+pub(super) enum LoanReply {
+    Done(Box<ResultPage>, Outcome),
+    Busy,
+    Refused,
+}
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct Crawl {
@@ -646,9 +658,15 @@ impl Replication {
         let pace = self.keep.pace(&name, self.policy.site_requests_per_second);
         let mut board = self.keep.board_view();
         let mut last = anyhow::anyhow!("no fetcher available");
-        let mut busy_waited = Duration::ZERO;
-        let max_busy_wait = helper.fetch_timeout().saturating_mul(4);
+        let visit_started = Instant::now();
+        let max_busy_wait = helper.fetch_timeout().saturating_mul(2);
+        let mut failed_peers: HashSet<EndpointId> = HashSet::new();
+        let mut refused_peers: HashSet<EndpointId> = HashSet::new();
+        let mut backoff = INITIAL_BACKOFF;
         loop {
+            if board.has_changed().unwrap_or(false) {
+                refused_peers.clear();
+            }
             board.borrow_and_update();
             let slot_freed = self.fetching.notified();
             tokio::pin!(slot_freed);
@@ -660,16 +678,21 @@ impl Replication {
             let ranking = self.keep.fetch_ranking(job.address.as_str().as_bytes());
             let mut busy = false;
             for id in ranking {
+                if failed_peers.contains(&id) || refused_peers.contains(&id) {
+                    continue;
+                }
                 ensure!(
                     self.keep.dispatchers(&name).contains(&self.endpoint.id()),
                     "dispatcher changed for {name}"
                 );
                 if id == self.endpoint.id() {
                     if !self.renders_pages() {
+                        refused_peers.insert(id);
                         continue;
                     }
                     let limit = super::crawl::fetch_concurrency(&self.capacity()?);
                     if limit == 0 {
+                        refused_peers.insert(id);
                         continue;
                     }
                     let slot = pace.start().await;
@@ -711,8 +734,12 @@ impl Replication {
                         }
                         Err(e) => {
                             last = e;
+                            failed_peers.insert(id);
                             slot.lost();
                             job.attempt += 1;
+                            if job.attempt >= MAX_ATTEMPTS {
+                                return Err(last);
+                            }
                         }
                     }
                 } else {
@@ -722,8 +749,18 @@ impl Replication {
                         anyhow::Ok((place, stream))
                     })
                     .await;
-                    let Ok(Ok((_place, (_conn, mut tx, mut rx)))) = opened else {
-                        continue;
+                    let (_place, (_conn, mut tx, mut rx)) = match opened {
+                        Ok(Ok(stream)) => stream,
+                        Ok(Err(e)) => {
+                            last = e;
+                            failed_peers.insert(id);
+                            continue;
+                        }
+                        Err(e) => {
+                            last = e.into();
+                            failed_peers.insert(id);
+                            continue;
+                        }
                     };
                     let mut slot = pace.start().await;
                     if !self.keep.dispatchers(&name).contains(&self.endpoint.id()) {
@@ -750,8 +787,8 @@ impl Replication {
                     )));
                     let loan = async {
                         timeout(HANDSHAKE, self.requests.send_request(&mut tx, &request)).await??;
-                        let visit = Self::loan_reply(&mut rx, lent, started).await?;
-                        if let Some((page, _)) = &visit {
+                        let reply = Self::loan_reply(&mut rx, lent, started).await?;
+                        if let LoanReply::Done(page, _) = &reply {
                             ensure!(
                                 page.capture.address == job.address
                                     && page.capture.id.is_some() == keep
@@ -782,15 +819,15 @@ impl Replication {
                                 Ordering::Relaxed,
                             );
                         }
-                        anyhow::Ok(visit)
+                        anyhow::Ok(reply)
                     };
                     let reply = timeout_at(until, loan)
                         .await
                         .unwrap_or_else(|e| Err(e.into()));
                     match reply {
-                        Ok(Some(visit)) => {
-                            if visit.0.capture.flag.is_none()
-                                && let Some(obs) = visit.0.capture.render
+                        Ok(LoanReply::Done(page, outcome)) => {
+                            if page.capture.flag.is_none()
+                                && let Some(obs) = page.capture.render
                             {
                                 self.keep
                                     .method_cache(&name)
@@ -798,31 +835,48 @@ impl Replication {
                                     .unwrap()
                                     .record(&job.address, obs);
                             }
-                            slot.finish(visit.1);
-                            return Ok(visit);
+                            slot.finish(outcome);
+                            return Ok((*page, outcome));
                         }
-                        Ok(None) => {
+                        Ok(LoanReply::Busy) => {
                             slot.unused();
                             busy = true;
+                        }
+                        Ok(LoanReply::Refused) => {
+                            slot.unused();
+                            refused_peers.insert(id);
                         }
                         Err(e) => {
                             last = e;
                             slot.lost();
+                            failed_peers.insert(id);
                             job.attempt += 1;
+                            if job.attempt >= MAX_ATTEMPTS {
+                                return Err(last);
+                            }
                         }
                     }
                 }
             }
-            if !busy || busy_waited >= max_busy_wait {
+            if !busy || visit_started.elapsed() >= max_busy_wait || job.attempt >= MAX_ATTEMPTS {
                 return Err(last);
             }
-            let wait_started = Instant::now();
+            let remaining = max_busy_wait.saturating_sub(visit_started.elapsed());
             tokio::select! {
-                _ = slot_freed => {}
-                _ = board.changed() => {}
-                _ = tokio::time::sleep(Duration::from_millis(25)) => {}
+                _ = slot_freed => {
+                    backoff = INITIAL_BACKOFF;
+                }
+                _ = board.changed() => {
+                    refused_peers.clear();
+                    backoff = INITIAL_BACKOFF;
+                }
+                _ = tokio::time::sleep(backoff.min(remaining)) => {
+                    backoff = (backoff * 2).min(MAX_BACKOFF);
+                    if visit_started.elapsed() >= max_busy_wait {
+                        return Err(last);
+                    }
+                }
             }
-            busy_waited += wait_started.elapsed();
         }
     }
 
@@ -830,13 +884,17 @@ impl Replication {
         rx: &mut iroh::endpoint::RecvStream,
         lent: i64,
         started: Instant,
-    ) -> Result<Option<(ResultPage, Outcome)>> {
+    ) -> Result<LoanReply> {
         let mut size = [0; 4];
         rx.read_exact(&mut size).await?;
-        let size = u32::from_le_bytes(size) as usize;
-        if size == 0 {
-            return Ok(None);
+        let tag = u32::from_le_bytes(size);
+        if tag == LOAN_BUSY {
+            return Ok(LoanReply::Busy);
         }
+        if tag == LOAN_REFUSED {
+            return Ok(LoanReply::Refused);
+        }
+        let size = tag as usize;
         ensure!(size <= MAX_REPORT);
         let mut report = vec![0; size];
         rx.read_exact(&mut report).await?;
@@ -848,7 +906,7 @@ impl Replication {
                 .contains(&page.capture.observed_at_millis),
             "capture outside loan"
         );
-        Ok(Some((page, outcome)))
+        Ok(LoanReply::Done(Box::new(page), outcome))
     }
 
     pub(super) async fn borrow(
@@ -865,41 +923,48 @@ impl Replication {
         let helper = self.helper.get().context("fetcher not running")?;
         #[cfg(test)]
         self.keep.loans.fetch_add(1, Ordering::Relaxed);
-        let permit = if self.renders_pages()
+        let permitted = self.renders_pages()
             && helper.ready(&name)
-            && keep.dispatchers(&name).contains(&conn.remote_id())
-        {
-            let limit = super::crawl::fetch_concurrency(&self.capacity()?);
-            self.fetching.try_acquire(limit)
+            && keep.dispatchers(&name).contains(&conn.remote_id());
+        let limit = if permitted {
+            super::crawl::fetch_concurrency(&self.capacity()?)
         } else {
-            None
+            0
         };
-        if permit.is_none() {
-            tx.write_all(&[0; 4]).await?;
-        } else {
-            let fetch = async {
-                let clock = CaptureClock::Loan {
-                    lent: std::time::UNIX_EPOCH + std::time::Duration::from_nanos(lent.try_into()?),
-                    received,
-                };
-                let visit = self.fetch(job, clock, retain).await?;
-                #[cfg(test)]
-                {
-                    self.reached_gate.notify_one();
-                    drop(self.reply_gate.lock().await);
-                }
-                anyhow::Ok(visit)
-            };
-            let (page, outcome) = tokio::select! {
-                visit = fetch => visit?,
-                _ = tx.stopped() => return Ok(()),
-            };
-            let report = page.encode()?;
-            let outcome = serde_json::to_vec(&outcome)?;
-            tx.write_all(&(report.len() as u32).to_le_bytes()).await?;
-            tx.write_all(&report).await?;
-            tx.write_all(&outcome).await?;
+        if !permitted || limit == 0 {
+            tx.write_all(&LOAN_REFUSED.to_le_bytes()).await?;
+            tx.finish()?;
+            timeout(HANDSHAKE, tx.stopped()).await??;
+            return Ok(());
         }
+        let Some(permit) = self.fetching.try_acquire(limit) else {
+            tx.write_all(&LOAN_BUSY.to_le_bytes()).await?;
+            tx.finish()?;
+            timeout(HANDSHAKE, tx.stopped()).await??;
+            return Ok(());
+        };
+        let fetch = async {
+            let clock = CaptureClock::Loan {
+                lent: std::time::UNIX_EPOCH + std::time::Duration::from_nanos(lent.try_into()?),
+                received,
+            };
+            let visit = self.fetch(job, clock, retain).await?;
+            #[cfg(test)]
+            {
+                self.reached_gate.notify_one();
+                drop(self.reply_gate.lock().await);
+            }
+            anyhow::Ok(visit)
+        };
+        let (page, outcome) = tokio::select! {
+            visit = fetch => visit?,
+            _ = tx.stopped() => return Ok(()),
+        };
+        let report = page.encode()?;
+        let outcome = serde_json::to_vec(&outcome)?;
+        tx.write_all(&(report.len() as u32).to_le_bytes()).await?;
+        tx.write_all(&report).await?;
+        tx.write_all(&outcome).await?;
         drop(permit);
         tx.finish()?;
         timeout(HANDSHAKE, tx.stopped()).await??;

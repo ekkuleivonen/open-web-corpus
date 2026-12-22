@@ -1047,6 +1047,8 @@ struct RefPage {
     site: String,
     capture_id: String,
     observed_at: String,
+    fetch_method: String,
+    fetch_browser: Option<String>,
     last_attempt_at: String,
     last_attempt_http_status: Option<i64>,
 }
@@ -1088,6 +1090,8 @@ fn create_reference_schema(conn: &Connection) {
             site TEXT,
             capture_id TEXT,
             observed_at TEXT,
+            fetch_method TEXT,
+            fetch_browser TEXT,
             last_attempt_at TEXT,
             last_attempt_http_status INTEGER
         );
@@ -1393,17 +1397,21 @@ fn populate_reference_db(captures: &[StoredCapture], peer: &str) -> Connection {
                 site: chosen.site.clone(),
                 capture_id: chosen.capture_id.clone(),
                 observed_at: chosen.observed_at.clone(),
+                fetch_method: chosen.fetch_method.clone(),
+                fetch_browser: chosen.fetch_browser.clone(),
                 last_attempt_at: last_attempt.observed_at.clone(),
                 last_attempt_http_status: last_attempt.http_status,
             };
             conn.execute(
-                "INSERT INTO pages VALUES (?1,?2,?3,?4,?5,?6,?7)",
+                "INSERT INTO pages VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
                 params![
                     page.url,
                     page.host,
                     page.site,
                     page.capture_id,
                     page.observed_at,
+                    page.fetch_method,
+                    page.fetch_browser,
                     page.last_attempt_at,
                     page.last_attempt_http_status,
                 ],

@@ -112,6 +112,7 @@ fn installed_browsers() -> Browsers {
         home,
         archives: String::new(),
         pages: Vec::new(),
+        allow_no_sandbox: false,
     };
     assert!(
         browsers.installed(),
@@ -474,4 +475,52 @@ async fn public_only_refuses_loopback_in_both_fetcher_and_browser_proxy() {
     assert!(via_proxy.body.is_none());
     assert!(via_proxy.document.is_none());
     assert_eq!(server.hit_count("/secret").await, 1);
+}
+
+#[tokio::test]
+async fn js_redirect_during_render_records_redirect_capture_without_archiving_other_dom() {
+    let server = LocalServer::start(Arc::new(|path, _| match path {
+        "/start" => Reply::Response {
+            status: "200 OK",
+            content_type: "text/html; charset=utf-8",
+            headers: Vec::new(),
+            body: "<!doctype html><html><body><p>Redirecting...</p><script>window.location.replace('/other');</script></body></html>"
+                .to_owned(),
+        },
+        "/other" => Reply::Response {
+            status: "200 OK",
+            content_type: "text/html; charset=utf-8",
+            headers: Vec::new(),
+            body: "<!doctype html><html><body><h1>Destination Page</h1><p>This DOM belongs exclusively to /other.</p></body></html>"
+                .to_owned(),
+        },
+        _ => Reply::Response {
+            status: "404 Not Found",
+            content_type: "text/plain",
+            headers: Vec::new(),
+            body: "missing".to_owned(),
+        },
+    }))
+    .await;
+
+    let runner = BrowserRunner::new(
+        installed_browsers(),
+        fast_policy(AddressPolicy::AllowLoopback),
+    );
+    let fetcher = Fetcher::with(SystemLookup, AllowLoopback, Limits::default(), fast_pace())
+        .with_browser(runner.clone());
+
+    let (capture, obs) = fetcher
+        .fetch_with_hint(&server.url("/start"), RenderHint::MustRender)
+        .await;
+    runner.shutdown().await;
+
+    assert!(!capture.is_flagged(), "{capture:?}");
+    assert_eq!(capture.redirect_url, Some(server.url("/other")));
+    assert_eq!(capture.http_status, Some(302));
+    assert_eq!(capture.fetch_method, "http");
+    assert_eq!(capture.fetch_browser, None);
+    assert!(capture.body.is_none());
+    assert!(capture.document.is_none());
+    assert_eq!(obs, None);
 }

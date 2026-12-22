@@ -450,7 +450,7 @@ async fn frontier_shares_a_site_between_crawls_and_ignores_unranked_neighbours()
         .service
         .frontier_request(peers[2].id().into(), refused)
         .await?;
-    assert_eq!(rx.read_to_end(4).await?, [0; 4]);
+    assert_eq!(rx.read_to_end(4).await?, u32::MAX.to_le_bytes());
     assert!(server.log().await.is_empty());
     let request = CrawlRequest {
         pattern: Pattern::parse(&format!("{url}*"))?,

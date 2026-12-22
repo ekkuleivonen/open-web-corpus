@@ -41,9 +41,30 @@ pub async fn peer_answers<T>(data: &Path, peer: &JoinHandle<T>) {
 }
 
 pub async fn complete(data: &Path) {
-    until("the peer to prove its browser", || async {
-        let status = Client::connect(data).await.ok()?.status().await.ok()?;
-        status.browser?.complete().then_some(())
+    let mut last: Option<owc_control::BrowserCheck> = None;
+    let waited = timeout(LONGEST_WAIT, async {
+        loop {
+            if let Ok(client) = Client::connect(data).await
+                && let Ok(status) = client.status().await
+                && let Some(browser) = status.browser
+            {
+                if browser.complete() {
+                    return;
+                }
+                last = Some(browser);
+            }
+            sleep(STEP).await;
+        }
     })
-    .await
+    .await;
+    if waited.is_err() {
+        let detail = match last {
+            Some(browser) => browser
+                .problem
+                .clone()
+                .unwrap_or_else(|| format!("incomplete browser check: {browser:?}")),
+            None => "no status response".to_owned(),
+        };
+        panic!("gave up waiting for the peer to prove its browser: {detail}");
+    }
 }

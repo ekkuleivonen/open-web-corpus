@@ -29,7 +29,6 @@ These are goals, not promises about how they will work or the order we’ll buil
 - Follow matching links more than one step into another site.
 - Collect more distinct pages before a deadline, across many sites or within one large site, without increasing the load a site allows.
 - Compare the public versions of a page seen from different places. Tell where and when each was seen.
-- Respect site rules (`robots.txt`) automatically.
 
 ### Keep evidence I can still use
 

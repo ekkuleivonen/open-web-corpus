@@ -54,6 +54,7 @@ pub fn browsers() -> owc_browser::Browsers {
         home: browser_home(),
         archives: String::new(),
         pages: vec![check_page().to_owned()],
+        allow_no_sandbox: false,
     }
 }
 

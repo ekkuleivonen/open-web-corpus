@@ -5,6 +5,10 @@ use url::Url;
 
 pub trait AddressCheck: Send + Sync + 'static {
     fn allows(&self, address: SocketAddr) -> bool;
+
+    fn restricts_connect_ports(&self) -> bool {
+        false
+    }
 }
 
 pub struct PublicOnly;
@@ -12,6 +16,10 @@ pub struct PublicOnly;
 impl AddressCheck for PublicOnly {
     fn allows(&self, address: SocketAddr) -> bool {
         is_public(address.ip())
+    }
+
+    fn restricts_connect_ports(&self) -> bool {
+        true
     }
 }
 
@@ -63,5 +71,17 @@ mod tests {
             refusal("http://%75ser:%70w@example.com/"),
             Some(Refusal::Credentials)
         );
+    }
+
+    #[test]
+    fn public_only_restricts_connect_ports() {
+        struct CustomCheck;
+        impl AddressCheck for CustomCheck {
+            fn allows(&self, _address: SocketAddr) -> bool {
+                true
+            }
+        }
+        assert!(PublicOnly.restricts_connect_ports());
+        assert!(!CustomCheck.restricts_connect_ports());
     }
 }

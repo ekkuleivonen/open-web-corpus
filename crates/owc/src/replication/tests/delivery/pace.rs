@@ -1,7 +1,7 @@
 use super::*;
 use futures::{StreamExt, stream};
 
-use tokio::time::{Instant, sleep};
+use tokio::time::Instant;
 
 async fn arrivals(server: &TestServer, host: &str) -> Vec<i64> {
     let mut times: Vec<_> = server
@@ -28,16 +28,27 @@ async fn frontier_limits_bunched_arrivals_in_every_sliding_second() -> Result<()
         let host = format!("{n}.test");
         let url = format!("http://{host}:{}/", server.main).parse()?;
         let sent = n + 2;
+        let delayed = n / 4;
+        let release_at = (n / 2).max(1) as usize;
+        let acquired = std::sync::atomic::AtomicUsize::new(0);
+        let (release_tx, release_rx) = tokio::sync::watch::channel(false);
         stream::iter(0..sent)
             .for_each_concurrent(None, |i| {
                 let pace = keep.pace(&host, n.try_into().unwrap());
                 let fetcher = &fetcher;
                 let url = &url;
+                let acquired = &acquired;
+                let release_tx = &release_tx;
+                let mut release_rx = release_rx.clone();
                 async move {
                     let mut place = pace.start().await;
                     place.lent(Instant::now() + fetcher.fetch_timeout());
-                    if i < (n / 4).max(1) {
-                        sleep(Duration::from_millis(400)).await;
+                    if acquired.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1 >= release_at
+                    {
+                        let _ = release_tx.send(true);
+                    }
+                    if i < delayed {
+                        let _ = release_rx.wait_for(|&go| go).await;
                     }
                     let (capture, outcome) = fetcher
                         .lent(url, owc_fetcher::fetch::CaptureClock::Local)
@@ -123,7 +134,6 @@ async fn the_dispatcher_dates_loans_and_rejects_dates_outside_them() -> Result<(
         (1_000_000_000, 60_000_000_000),
         (i64::MAX - 60_000_000_000, 1),
     ] {
-        sleep(Duration::from_millis(1100)).await;
         let started = Instant::now();
         let request = protocol::FrontierRequest::Borrow(Box::new(job.clone()), sent, false);
         let (_conn, mut rx) = dispatcher
@@ -132,7 +142,9 @@ async fn the_dispatcher_dates_loans_and_rejects_dates_outside_them() -> Result<(
             .await?;
         let result = Replication::loan_reply(&mut rx, earliest, started).await;
         if sent == earliest {
-            let (page, _) = result?.unwrap();
+            let dispatcher::LoanReply::Done(page, _) = result? else {
+                panic!("expected completed loan");
+            };
             assert!(page.capture.id.is_none());
             assert!(page.capture.observed_at_millis >= sent as u64 / 1_000_000);
         } else {
@@ -193,9 +205,9 @@ async fn a_fetcher_that_has_not_rendered_a_page_declines_a_loan() -> Result<()> 
             .await?;
         Replication::loan_reply(&mut rx, sent, started).await
     };
-    assert!(borrow().await?.is_none());
+    assert!(matches!(borrow().await?, dispatcher::LoanReply::Refused));
     fetcher.service.set_browser_check(complete);
-    assert!(borrow().await?.is_some());
+    assert!(matches!(borrow().await?, dispatcher::LoanReply::Done(..)));
     Ok(())
 }
 
@@ -274,11 +286,11 @@ async fn concurrent_loans_fill_fetcher_slots_and_overflow_to_next_ranked_fetcher
         }
 
         let third = borrow_from_first("status.test/slot-3".into()).await?;
-        assert!(third.is_none());
+        assert!(matches!(third, dispatcher::LoanReply::Busy));
 
         drop(gate);
-        assert!(loan_one.await?.is_some());
-        assert!(loan_two.await?.is_some());
+        assert!(matches!(loan_one.await?, dispatcher::LoanReply::Done(..)));
+        assert!(matches!(loan_two.await?, dispatcher::LoanReply::Done(..)));
 
         let remote_url = (0..)
             .map(|i| server.url(&format!("other.test/overflow-{i}")))
@@ -371,6 +383,306 @@ async fn concurrent_loans_fill_fetcher_slots_and_overflow_to_next_ranked_fetcher
         _ = dispatcher.service.run() => unreachable!(),
         _ = first.service.run() => unreachable!(),
         _ = second.service.run() => unreachable!(),
+        result = timeout(Duration::from_secs(20), check) => result?,
+    }
+}
+
+#[tokio::test]
+async fn failed_peer_is_not_retried_during_busy_passes_and_busy_wait_is_bounded() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let server = TestServer::start().await;
+
+    let dispatcher = Peer::new(&net, &lookup).await;
+    let busy_peer = Peer::new(&net, &lookup).await;
+    let failing_peer = Peer::new(&net, &lookup).await;
+    let ids = [dispatcher.id(), busy_peer.id(), failing_peer.id()];
+
+    let dispatcher = with_board(dispatcher, &ids, &net, &lookup).await?;
+    let busy_peer = with_board(busy_peer, &ids, &net, &lookup).await?;
+    let failing_peer = with_board(failing_peer, &ids, &net, &lookup).await?;
+
+    let mut board = offers(&ids);
+    board[0].storage = 1 << 55;
+    for peer in [&dispatcher, &busy_peer, &failing_peer] {
+        peer.service.keep.refresh(board.clone());
+    }
+
+    let (store, _rows) = writer(&dispatcher.service, None)?;
+    let _busy_store = busy_peer.attach()?;
+
+    let short_limits = owc_fetcher::Limits {
+        connect: Duration::from_millis(150),
+        response: Duration::from_millis(200),
+        ..Default::default()
+    };
+    assert!(
+        dispatcher
+            .service
+            .capacity
+            .set(Capacity::controlled(0, 0))
+            .is_ok()
+    );
+    dispatcher.service.enable_crawling(
+        Arc::new(server.fetcher_with(short_limits)),
+        Default::default(),
+    );
+    for peer in [&busy_peer, &failing_peer] {
+        assert!(
+            peer.service
+                .capacity
+                .set(Capacity::controlled(4000, 6 << 30))
+                .is_ok()
+        );
+        peer.service
+            .enable_crawling(Arc::new(server.fetcher()), Default::default());
+    }
+
+    let check = async {
+        let url = (0..)
+            .map(|i| server.url(&format!("other.test/retry-bound-{i}")))
+            .find(|u| {
+                let rank = dispatcher.service.keep.fetch_ranking(u.as_str().as_bytes());
+                rank.len() >= 2 && rank[0] == busy_peer.id() && rank[1] == failing_peer.id()
+            })
+            .unwrap();
+        let make_job = |target: url::Url| owc_crawl::work::Job {
+            address: target.clone(),
+            linked: target,
+            crawl: String::new(),
+            follows: None,
+            attempt: 1,
+            render_hint: None,
+        };
+
+        let held = [
+            busy_peer.service.fetching.try_acquire(2).unwrap(),
+            busy_peer.service.fetching.try_acquire(2).unwrap(),
+        ];
+        let visit_task = tokio::spawn({
+            let service = Arc::clone(&dispatcher.service);
+            let job = make_job(url.clone());
+            async move { service.visit(job, true).await }
+        });
+
+        timeout(Duration::from_secs(5), async {
+            while busy_peer
+                .service
+                .keep
+                .loans
+                .load(std::sync::atomic::Ordering::Relaxed)
+                < 2
+                || failing_peer
+                    .service
+                    .keep
+                    .loans
+                    .load(std::sync::atomic::Ordering::Relaxed)
+                    < 1
+            {
+                assert!(!visit_task.is_finished(), "visit ended before peer freed");
+                tokio::task::yield_now().await;
+            }
+        })
+        .await?;
+
+        assert_eq!(
+            failing_peer
+                .service
+                .keep
+                .loans
+                .load(std::sync::atomic::Ordering::Relaxed),
+            1
+        );
+        drop(held);
+
+        let (page, _) = visit_task.await??;
+        let captures = store.with_store(|s| s.captures(&Segment::from_key("other.test")))?;
+        let saved = captures
+            .iter()
+            .find(|c| c.capture_id == page.capture.id.unwrap())
+            .unwrap();
+        assert_eq!(*saved.record.peer, *busy_peer.id().as_bytes());
+        assert_eq!(
+            failing_peer
+                .service
+                .keep
+                .loans
+                .load(std::sync::atomic::Ordering::Relaxed),
+            1
+        );
+
+        let _held_forever = [
+            busy_peer.service.fetching.try_acquire(2).unwrap(),
+            busy_peer.service.fetching.try_acquire(2).unwrap(),
+        ];
+        let busy_before = busy_peer
+            .service
+            .keep
+            .loans
+            .load(std::sync::atomic::Ordering::Relaxed);
+        let failing_before = failing_peer
+            .service
+            .keep
+            .loans
+            .load(std::sync::atomic::Ordering::Relaxed);
+        let started = Instant::now();
+        let outcome = dispatcher.service.visit(make_job(url), true).await;
+        assert!(outcome.is_err());
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(
+            busy_peer
+                .service
+                .keep
+                .loans
+                .load(std::sync::atomic::Ordering::Relaxed)
+                >= busy_before + 2
+        );
+        assert_eq!(
+            failing_peer
+                .service
+                .keep
+                .loans
+                .load(std::sync::atomic::Ordering::Relaxed),
+            failing_before + 1
+        );
+        Ok::<_, anyhow::Error>(())
+    };
+    tokio::select! {
+        _ = dispatcher.service.run() => unreachable!(),
+        _ = busy_peer.service.run() => unreachable!(),
+        _ = failing_peer.service.run() => unreachable!(),
+        result = timeout(Duration::from_secs(20), check) => result?,
+    }
+}
+
+#[tokio::test]
+async fn refused_peer_is_not_polled_repeatedly_while_another_peer_is_busy() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let server = TestServer::start().await;
+
+    let dispatcher = Peer::new(&net, &lookup).await;
+    let busy_peer = Peer::new(&net, &lookup).await;
+    let refusing_peer = Peer::new(&net, &lookup).await;
+    let ids = [dispatcher.id(), busy_peer.id(), refusing_peer.id()];
+
+    let dispatcher = with_board(dispatcher, &ids, &net, &lookup).await?;
+    let busy_peer = with_board(busy_peer, &ids, &net, &lookup).await?;
+    let refusing_peer = with_board(refusing_peer, &ids, &net, &lookup).await?;
+
+    let mut board = offers(&ids);
+    board[0].storage = 1 << 55;
+    for peer in [&dispatcher, &busy_peer, &refusing_peer] {
+        peer.service.keep.refresh(board.clone());
+    }
+
+    let (store, _rows) = writer(&dispatcher.service, None)?;
+    let _busy_store = busy_peer.attach()?;
+    let _refusing_store = refusing_peer.attach()?;
+
+    assert!(
+        dispatcher
+            .service
+            .capacity
+            .set(Capacity::controlled(0, 0))
+            .is_ok()
+    );
+    dispatcher
+        .service
+        .enable_crawling(Arc::new(server.fetcher()), Default::default());
+    assert!(
+        busy_peer
+            .service
+            .capacity
+            .set(Capacity::controlled(4000, 6 << 30))
+            .is_ok()
+    );
+    busy_peer
+        .service
+        .enable_crawling(Arc::new(server.fetcher()), Default::default());
+    assert!(
+        refusing_peer
+            .service
+            .capacity
+            .set(Capacity::controlled(0, 0))
+            .is_ok()
+    );
+    refusing_peer
+        .service
+        .enable_crawling(Arc::new(server.fetcher()), Default::default());
+
+    let check = async {
+        let url = (0..)
+            .map(|i| server.url(&format!("other.test/refusal-skip-{i}")))
+            .find(|u| {
+                let rank = dispatcher.service.keep.fetch_ranking(u.as_str().as_bytes());
+                rank.len() >= 2 && rank[0] == busy_peer.id() && rank[1] == refusing_peer.id()
+            })
+            .unwrap();
+        let job = owc_crawl::work::Job {
+            address: url.clone(),
+            linked: url,
+            crawl: String::new(),
+            follows: None,
+            attempt: 1,
+            render_hint: None,
+        };
+
+        let held = [
+            busy_peer.service.fetching.try_acquire(2).unwrap(),
+            busy_peer.service.fetching.try_acquire(2).unwrap(),
+        ];
+        let visit_task = tokio::spawn({
+            let service = Arc::clone(&dispatcher.service);
+            let job = job.clone();
+            async move { service.visit(job, true).await }
+        });
+
+        timeout(Duration::from_secs(5), async {
+            while busy_peer
+                .service
+                .keep
+                .loans
+                .load(std::sync::atomic::Ordering::Relaxed)
+                < 3
+            {
+                assert!(!visit_task.is_finished(), "visit ended before peer freed");
+                tokio::task::yield_now().await;
+            }
+        })
+        .await?;
+
+        assert_eq!(
+            refusing_peer
+                .service
+                .keep
+                .loans
+                .load(std::sync::atomic::Ordering::Relaxed),
+            1
+        );
+        drop(held);
+
+        let (page, _) = visit_task.await??;
+        let captures = store.with_store(|s| s.captures(&Segment::from_key("other.test")))?;
+        let saved = captures
+            .iter()
+            .find(|c| c.capture_id == page.capture.id.unwrap())
+            .unwrap();
+        assert_eq!(*saved.record.peer, *busy_peer.id().as_bytes());
+        assert_eq!(
+            refusing_peer
+                .service
+                .keep
+                .loans
+                .load(std::sync::atomic::Ordering::Relaxed),
+            1
+        );
+        Ok::<_, anyhow::Error>(())
+    };
+    tokio::select! {
+        _ = dispatcher.service.run() => unreachable!(),
+        _ = busy_peer.service.run() => unreachable!(),
+        _ = refusing_peer.service.run() => unreachable!(),
         result = timeout(Duration::from_secs(20), check) => result?,
     }
 }

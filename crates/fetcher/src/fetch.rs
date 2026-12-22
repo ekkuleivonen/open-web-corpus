@@ -140,7 +140,9 @@ impl<L: Lookup, C: AddressCheck> Fetcher<L, C> {
         let lookup = Arc::new(FetcherProxyLookup(Arc::clone(&self.lookup)));
         let policy = owc_browser::RenderPolicy {
             user_agent: USER_AGENT.to_owned(),
+            max_document_bytes: self.limits.max_document_bytes,
             address_policy: owc_browser::AddressPolicy::custom(move |addr| check.allows(addr)),
+            restrict_connect_ports: self.check.restricts_connect_ports(),
             lookup,
             ..owc_browser::RenderPolicy::default()
         };
@@ -156,7 +158,7 @@ impl<L: Lookup, C: AddressCheck> Fetcher<L, C> {
     pub fn fetch_timeout(&self) -> Duration {
         let base = self.limits.connect + self.limits.response;
         if self.browser.is_some() {
-            base + Duration::from_secs(45)
+            base + Duration::from_secs(90)
         } else {
             base
         }
@@ -552,8 +554,42 @@ fn reconcile_rendered(
     rendered: RenderedPage,
     render_elapsed: Duration,
 ) -> (Capture, Option<RenderObservation>) {
+    if rendered.navigation_error.is_none()
+        && !rendered.final_url.is_empty()
+        && !rendered.final_url.starts_with("about:")
+        && !rendered.final_url.starts_with("chrome-error://")
+    {
+        match Url::parse(&rendered.final_url) {
+            Err(_) => {
+                clear_payload(&mut capture);
+                capture.http_status = None;
+                capture.took += render_elapsed;
+                return (capture.flagged(Flag::Refused), None);
+            }
+            Ok(final_url) if refuse_url(&final_url).is_some() => {
+                clear_payload(&mut capture);
+                capture.http_status = None;
+                capture.took += render_elapsed;
+                return (capture.flagged(Flag::Refused), None);
+            }
+            Ok(final_url)
+                if owc_parse::normal_form(&final_url) != owc_parse::normal_form(&capture.url) =>
+            {
+                clear_payload(&mut capture);
+                capture.redirect_url = Some(final_url);
+                if capture.http_status.is_none_or(|s| !(300..400).contains(&s)) {
+                    capture.http_status = Some(302);
+                }
+                capture.flag = None;
+                capture.took += render_elapsed;
+                return (capture, None);
+            }
+            Ok(_) => {}
+        }
+    }
+
     if let Some(flag) = assess::assess_rendered(&capture.url, &rendered, max_document_bytes) {
-        if already_http_safe && matches!(flag, Flag::NetworkError | Flag::Blocked) {
+        if already_http_safe && flag == Flag::NetworkError {
             return (capture, None);
         }
         if !matches!(
@@ -660,6 +696,8 @@ fn apply_rendered(capture: &mut Capture, rendered: RenderedPage, render_elapsed:
         capture.http_status = Some(status);
         capture.response_headers = convert_headers(&rendered.response_headers);
     }
+    capture.response_headers.remove(header::CONTENT_ENCODING);
+    capture.response_headers.remove(header::CONTENT_LENGTH);
     capture.took += render_elapsed;
 }
 
@@ -817,8 +855,10 @@ mod tests {
             iframes_inspected: true,
             has_empty_mount: false,
             has_loading_placeholders: false,
+            document_too_large: false,
             transfer_capped: false,
             bytes_transferred: html.len() as u64,
+            proxy_blocked_requests: 0,
             data_requests: Vec::new(),
             navigation_error: None,
             took: Duration::from_millis(25),
@@ -928,5 +968,172 @@ mod tests {
         assert!(result.document.is_none());
         assert!(result.http_status.is_none());
         assert!(obs.is_none());
+    }
+
+    #[test]
+    fn final_url_redirect_records_redirect_capture_without_archiving_target_dom() {
+        let start_url = url("https://example.com/start");
+        let raw_html = "<html><body><script>location = '/other';</script></body></html>";
+        let (capture, analysis) = http_html_capture(&start_url, raw_html);
+        let rendered = sample_rendered(
+            &url("https://example.com/other"),
+            "<html><body><h1>Other Page Content</h1><p>This belongs to /other, not /start.</p></body></html>",
+            "Other Page Content This belongs to /other, not /start.",
+            "Other Page Content This belongs to /other, not /start.",
+        );
+
+        let (result, obs) = reconcile_rendered(
+            capture,
+            &analysis,
+            raw_html.len() as u64,
+            false,
+            1024 * 1024,
+            rendered,
+            Duration::from_millis(10),
+        );
+        assert!(result.flag.is_none());
+        assert_eq!(result.redirect_url, Some(url("https://example.com/other")));
+        assert_eq!(result.http_status, Some(302));
+        assert_eq!(result.fetch_method, "http");
+        assert_eq!(result.fetch_browser, None);
+        assert!(result.body.is_none());
+        assert!(result.document.is_none());
+        assert!(result.byte_length.is_none());
+        assert!(result.format.is_none());
+        assert!(result.media_type.is_none());
+        assert!(obs.is_none());
+    }
+
+    #[test]
+    fn refused_final_url_is_flagged_refused_without_body() {
+        let start_url = url("https://example.com/start");
+        let raw_html = "<html><body><script>1</script></body></html>";
+        let (capture, analysis) = http_html_capture(&start_url, raw_html);
+        let mut rendered = sample_rendered(
+            &start_url,
+            "<html><body>secret</body></html>",
+            "secret content visible here",
+            "secret content visible here",
+        );
+        rendered.final_url = "file:///etc/passwd".to_owned();
+
+        let (result, obs) = reconcile_rendered(
+            capture,
+            &analysis,
+            raw_html.len() as u64,
+            false,
+            1024 * 1024,
+            rendered,
+            Duration::from_millis(10),
+        );
+        assert_eq!(result.flag, Some(Flag::Refused));
+        assert!(result.body.is_none());
+        assert!(result.document.is_none());
+        assert!(obs.is_none());
+    }
+
+    #[test]
+    fn document_too_large_render_is_flagged_and_returns_no_observation() {
+        let page_url = url("https://example.com/huge");
+        let raw_html = "<html><body><p>Static copy</p><script>1</script></body></html>";
+        let (capture, analysis) = http_html_capture(&page_url, raw_html);
+        let mut rendered = sample_rendered(
+            &page_url,
+            "<html><body><p>Huge rendered page content</p></body></html>",
+            "Huge rendered page content",
+            "Huge rendered page content",
+        );
+        rendered.document_too_large = true;
+
+        let (result, obs) = reconcile_rendered(
+            capture,
+            &analysis,
+            raw_html.len() as u64,
+            false,
+            1024 * 1024,
+            rendered,
+            Duration::from_millis(10),
+        );
+        assert_eq!(result.flag, Some(Flag::DocumentTooLarge));
+        assert!(result.body.is_none());
+        assert!(result.document.is_none());
+        assert!(obs.is_none());
+    }
+
+    #[test]
+    fn canary_hitting_blocked_is_flagged_blocked_without_http_fallback() {
+        let page_url = url("https://example.com/canary");
+        let raw_html = "<html><body><article><p>Cached SSR article body text.</p></article><script>1</script></body></html>";
+        let (capture, analysis) = http_html_capture(&page_url, raw_html);
+        let mut rendered = sample_rendered(
+            &page_url,
+            "<html><head><title>Just a moment...</title></head><body>Checking browser</body></html>",
+            "Checking browser",
+            "Checking browser",
+        );
+        rendered.http_status = Some(403);
+        rendered
+            .response_headers
+            .push(("cf-mitigated".to_owned(), "challenge".to_owned()));
+
+        let (result, obs) = reconcile_rendered(
+            capture,
+            &analysis,
+            raw_html.len() as u64,
+            true,
+            1024 * 1024,
+            rendered,
+            Duration::from_millis(10),
+        );
+        assert_eq!(result.flag, Some(Flag::Blocked));
+        assert_eq!(result.fetch_method, "browser");
+        assert!(obs.is_none());
+    }
+
+    #[test]
+    fn rendered_capture_strips_content_encoding_and_content_length_headers() {
+        let page_url = url("https://example.com/spa");
+        let raw_html = "<html><body><div id=\"app\"></div><script>1</script></body></html>";
+        let (capture, analysis) = http_html_capture(&page_url, raw_html);
+        let mut rendered = sample_rendered(
+            &page_url,
+            "<html><body><main><h1>Rendered</h1><p>Full rendered text from browser.</p></main></body></html>",
+            "Rendered Full rendered text from browser.",
+            "Rendered Full rendered text from browser.",
+        );
+        rendered.response_headers = vec![
+            (
+                "content-type".to_owned(),
+                "text/html; charset=utf-8".to_owned(),
+            ),
+            ("content-encoding".to_owned(), "gzip".to_owned()),
+            ("content-length".to_owned(), "42".to_owned()),
+            ("x-custom".to_owned(), "keep".to_owned()),
+        ];
+
+        let (result, _obs) = reconcile_rendered(
+            capture,
+            &analysis,
+            raw_html.len() as u64,
+            false,
+            1024 * 1024,
+            rendered,
+            Duration::from_millis(10),
+        );
+        assert!(result.flag.is_none());
+        assert_eq!(result.fetch_method, "browser");
+        assert!(
+            !result
+                .response_headers
+                .contains_key(header::CONTENT_ENCODING)
+        );
+        assert!(!result.response_headers.contains_key(header::CONTENT_LENGTH));
+        assert_eq!(
+            result
+                .response_headers
+                .get("x-custom")
+                .and_then(|v| v.to_str().ok()),
+            Some("keep")
+        );
     }
 }
