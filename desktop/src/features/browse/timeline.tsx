@@ -1,10 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
 import { AlertTriangle, Loader2, Plus, RefreshCw } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { ResizeHandle, useResizableSize } from "@/components/layout/resizable";
 import { Button } from "@/components/ui/button";
-import { control, type Scope } from "@/lib/control";
-import { useFetchNow } from "./fetch-now";
+import { control, type QueryResult, type Scope } from "@/lib/control";
+import { type BrowseFetchOptions, useTimelineFetch } from "./fetch-now";
 import { formatSqlCoverage } from "./history";
 import {
   TIMELINE_PAGE_SIZE,
@@ -14,6 +14,30 @@ import {
 } from "./sql";
 
 const TIMELINE_WIDTH = { initial: 224, min: 180, max: 320 };
+
+const TIMELINE_MATRIX_CELLS = [
+  { delay: -0.9, duration: 2.0 },
+  { delay: -0.35, duration: 2.2 },
+  { delay: -1.55, duration: 2.1 },
+  { delay: -1.15, duration: 1.9 },
+] as const;
+
+function TimelineElapsed({ since }: { since: number }) {
+  const [seconds, setSeconds] = useState(() => Math.max(0, Math.floor((Date.now() - since) / 1000)));
+
+  useEffect(() => {
+    const sync = () => setSeconds(Math.max(0, Math.floor((Date.now() - since) / 1000)));
+    sync();
+    const timer = window.setInterval(sync, 1000);
+    return () => window.clearInterval(timer);
+  }, [since]);
+
+  return (
+    <span aria-hidden="true" className="shrink-0 font-mono text-[11px] text-muted-foreground tabular-nums">
+      {seconds}s
+    </span>
+  );
+}
 
 const utcSameYear = new Intl.DateTimeFormat("en-GB", {
   day: "numeric",
@@ -117,6 +141,16 @@ export function captureSummaryLabel(capture: TimelineCapture, defaultCaptureId: 
   return capture.id === defaultCaptureId ? "Latest" : "Changed";
 }
 
+export function timelineQueryKey(
+  scope: Scope,
+  site: string,
+  url: string,
+  offset: number,
+  refreshTick: number,
+) {
+  return ["browse", "timeline", scope.generation, scope.networkId, site, url, offset, refreshTick] as const;
+}
+
 export function useTimeline(scope: Scope, site: string, url: string, refreshTick: number): TimelineState {
   const targetKey = `${scope.generation}:${scope.networkId}:${site}:${url}:${refreshTick}`;
   const [paging, setPaging] = useState<{
@@ -129,7 +163,7 @@ export function useTimeline(scope: Scope, site: string, url: string, refreshTick
   const sql = timelineSql(site, url, active.offset);
 
   const query = useQuery({
-    queryKey: ["browse", "timeline", scope.generation, scope.networkId, site, url, active.offset, refreshTick],
+    queryKey: timelineQueryKey(scope, site, url, active.offset, refreshTick),
     networkMode: "always",
     staleTime: Infinity,
     gcTime: 60_000,
@@ -211,6 +245,7 @@ export function useTimeline(scope: Scope, site: string, url: string, refreshTick
 
 export type TimelineRailProps = {
   scope: Scope;
+  site: string;
   url: string;
   captures: TimelineCapture[];
   selectedCaptureId: string | null;
@@ -221,11 +256,12 @@ export type TimelineRailProps = {
   error: string | null;
   coverage: string | null;
   indexingUncertain: boolean;
+  fetchOptions?: BrowseFetchOptions;
   onSelectCapture: (captureId: string) => void;
   onLoadMore: () => void;
   onRetry: () => void;
   onRefresh: () => void;
-  onFetchComplete?: () => void;
+  onFetchComplete?: (captureId: string, result: QueryResult) => void;
 };
 
 function dotClass(change: TimelineCapture["change"], selected: boolean): string {
@@ -238,6 +274,7 @@ function dotClass(change: TimelineCapture["change"], selected: boolean): string 
 
 export function TimelineRail({
   scope,
+  site,
   url,
   captures,
   selectedCaptureId,
@@ -248,6 +285,7 @@ export function TimelineRail({
   error,
   coverage,
   indexingUncertain,
+  fetchOptions,
   onSelectCapture,
   onLoadMore,
   onRetry,
@@ -255,12 +293,20 @@ export function TimelineRail({
   onFetchComplete,
 }: TimelineRailProps) {
   const { size: width, resize, commit, reset } = useResizableSize("browse-timeline", TIMELINE_WIDTH);
-  const fetchState = useFetchNow(scope, url, onFetchComplete);
+  const fetchState = useTimelineFetch(
+    scope,
+    site,
+    url,
+    captures.map((capture) => capture.id),
+    onFetchComplete,
+    fetchOptions,
+  );
   const newestYear = captures.length > 0 ? captureYearUtc(captures[0].observedAt) : null;
   const hasInterveningBanner = Boolean(
-    fetchState.requested || fetchState.error || (indexingUncertain && coverage),
+    fetchState.timedOut || fetchState.error || (indexingUncertain && coverage),
   );
-  const connectFetchToFirst = captures.length > 0 && !hasInterveningBanner && !error && !isLoading;
+  const hasTimelineEntries = fetchState.isFetching || captures.length > 0;
+  const connectFetchToFirst = hasTimelineEntries && !hasInterveningBanner && !error && !isLoading;
 
   return (
     <aside
@@ -282,7 +328,7 @@ export function TimelineRail({
       <div className="flex min-h-0 flex-1 flex-col overflow-auto px-2 pb-3">
         <button
           type="button"
-          disabled={fetchState.isPending}
+          disabled={fetchState.isFetching || isLoading}
           onClick={() => void fetchState.fetchNow()}
           className="grid w-full grid-cols-[20px_1fr] items-center gap-x-2 rounded-[var(--control-radius)] px-1.5 py-1.5 text-left text-xs font-medium text-foreground transition-colors hover:bg-accent disabled:pointer-events-none disabled:opacity-50"
         >
@@ -300,16 +346,25 @@ export function TimelineRail({
               <Plus className="size-3" />
             </span>
           </span>
-          <span className="truncate">{fetchState.isPending ? "Requesting…" : "Fetch now"}</span>
+          <span className="truncate">Fetch now</span>
         </button>
 
-        {fetchState.requested && (
+        {fetchState.timedOut && (
           <div
             role="status"
             className="my-2 space-y-1.5 rounded-[var(--control-radius)] border bg-background px-2.5 py-2 text-[11px]"
           >
-            <p className="text-success-foreground">Fetch requested.</p>
-            <Button type="button" size="xs" variant="outline" onClick={onRefresh} className="w-full">
+            <p className="text-muted-foreground">Still waiting for a capture.</p>
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              onClick={() => {
+                fetchState.reset();
+                onRefresh();
+              }}
+              className="w-full"
+            >
               <RefreshCw />
               Refresh
             </Button>
@@ -348,13 +403,55 @@ export function TimelineRail({
             <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
             <span>Loading captures…</span>
           </div>
-        ) : captures.length === 0 ? (
+        ) : !hasTimelineEntries ? (
           <p className="mt-2 px-2 py-2 text-xs text-muted-foreground">
             {indexingUncertain ? "No captures ready yet. Check indexing progress." : "No captures found for this URL."}
           </p>
         ) : (
           <div className="flex flex-col">
             <ul>
+              {fetchState.isFetching && (
+                <li role="status" aria-live="polite" data-timeline-pending="true">
+                  <div className="grid w-full grid-cols-[20px_1fr] gap-x-2 rounded-[var(--control-radius)] bg-accent/60 px-1.5 py-1.5 text-left">
+                    <span className="relative flex justify-center self-stretch">
+                      {connectFetchToFirst && (
+                        <span
+                          aria-hidden="true"
+                          className="pointer-events-none absolute -top-1.5 left-1/2 h-[8px] -translate-x-1/2 border-l border-dashed border-border"
+                        />
+                      )}
+                      {captures.length > 0 && (
+                        <span
+                          aria-hidden="true"
+                          className="pointer-events-none absolute top-[17px] -bottom-1.5 left-1/2 -translate-x-1/2 border-l border-dashed border-border"
+                        />
+                      )}
+                      <span
+                        aria-hidden="true"
+                        data-timeline-dot="loading"
+                        className="relative z-10 mt-[4px] grid size-[10px] shrink-0 grid-cols-2 gap-[2px]"
+                      >
+                        {TIMELINE_MATRIX_CELLS.map((cell, cellIndex) => (
+                          <span
+                            key={cellIndex}
+                            className="size-[4px] rounded-[1px] bg-foreground animate-[owc-matrix-cell_var(--cell-duration)_ease-in-out_infinite] motion-reduce:animate-none motion-reduce:opacity-65"
+                            style={{ ["--cell-duration" as string]: `${cell.duration}s`, animationDelay: `${cell.delay}s` }}
+                          />
+                        ))}
+                      </span>
+                    </span>
+                    <span className="flex min-w-0 flex-col gap-0.5">
+                      <span className="flex items-baseline justify-between gap-2">
+                        <span className="live-tool-shine font-sans text-xs font-medium">Fetching…</span>
+                        {fetchState.startedAt !== null && <TimelineElapsed since={fetchState.startedAt} />}
+                      </span>
+                      <span className="text-[11px] text-muted-foreground">
+                        {fetchState.phase === "requesting" ? "Requesting…" : "Waiting for capture…"}
+                      </span>
+                    </span>
+                  </div>
+                </li>
+              )}
               {captures.map((capture, index) => {
                 const selected = capture.id === selectedCaptureId;
                 const summary = captureSummaryLabel(capture, defaultCaptureId);
@@ -363,6 +460,7 @@ export function TimelineRail({
                 const formatted = formatTimelineTimestamp(capture.observedAt, showYear);
                 const isFirst = index === 0;
                 const isLast = index === captures.length - 1;
+                const connectTopDashed = isFirst && (fetchState.isFetching || connectFetchToFirst);
                 return (
                   <li key={capture.id}>
                     <button
@@ -376,7 +474,7 @@ export function TimelineRail({
                       }`}
                     >
                       <span className="relative flex justify-center self-stretch">
-                        {isFirst && connectFetchToFirst && (
+                        {connectTopDashed && (
                           <span
                             aria-hidden="true"
                             className="pointer-events-none absolute -top-1.5 left-1/2 h-[15px] -translate-x-1/2 border-l border-dashed border-border"

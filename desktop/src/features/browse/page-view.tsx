@@ -1,3 +1,4 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, Loader2, Sparkles } from "lucide-react";
 import { type KeyboardEvent, type ReactNode, useId, useRef, useState } from "react";
 import { useOptionalTabs } from "@/app/tabs";
@@ -5,15 +6,16 @@ import { StateDot, type Tone } from "@/components/state-dot";
 import { Timestamp } from "@/components/timestamp";
 import { Button } from "@/components/ui/button";
 import { buildBrowseContextChip } from "@/features/agent/state";
-import type { OmniboxHit, Scope } from "@/lib/control";
+import type { OmniboxHit, QueryResult, Scope } from "@/lib/control";
 import { count } from "@/lib/text";
 import { CaptureMenu } from "./capture-menu";
 import { ContentView } from "./content-view";
+import type { BrowseFetchOptions } from "./fetch-now";
 import { type CoverageSummary, type PageTab, displayTitle, formatHttpStatus } from "./history";
 import { LinksView } from "./links-view";
 import { RowsView } from "./rows-view";
 import { type TimelineCapture, defaultCapture } from "./sql";
-import { TimelineRail, useTimeline } from "./timeline";
+import { TimelineRail, timelineQueryKey, useTimeline } from "./timeline";
 
 export type { PageTab };
 
@@ -50,6 +52,7 @@ export type PageViewProps = {
   hit: OmniboxHit;
   coverage?: CoverageSummary;
   tab: PageTab;
+  fetchOptions?: BrowseFetchOptions;
   onTabChange: (tab: PageTab) => void;
   onOpenUrl: (url: string) => void;
   onRefresh: () => void;
@@ -68,6 +71,7 @@ export function PageView({
   hit,
   coverage,
   tab,
+  fetchOptions,
   onTabChange,
   onOpenUrl,
   onRefresh,
@@ -75,6 +79,7 @@ export function PageView({
   renderTab,
 }: PageViewProps) {
   const tabs = useOptionalTabs();
+  const queryClient = useQueryClient();
   const idPrefix = useId();
   const [refreshTick, setRefreshTick] = useState(0);
   const targetKey = `${scope.generation}:${scope.networkId}:${hit.site}:${hit.url}`;
@@ -95,8 +100,11 @@ export function PageView({
     setSelection({ key: targetKey, captureId });
   }
 
-  function handleRefreshTimeline() {
-    setRefreshTick((value) => value + 1);
+  function handleFetchComplete(captureId: string, result: QueryResult) {
+    const nextTick = refreshTick + 1;
+    queryClient.setQueryData(timelineQueryKey(scope, hit.site, hit.url, 0, nextTick), result);
+    setRefreshTick(nextTick);
+    setSelection({ key: targetKey, captureId });
   }
 
   function handleRefreshAll() {
@@ -138,6 +146,7 @@ export function PageView({
       ) : (
         <TimelineRail
           scope={scope}
+          site={hit.site}
           url={hit.url}
           captures={timeline.captures}
           selectedCaptureId={selectedCapture?.id ?? null}
@@ -148,11 +157,12 @@ export function PageView({
           error={timeline.error}
           coverage={timeline.coverage}
           indexingUncertain={timeline.indexingUncertain}
+          fetchOptions={fetchOptions ?? tabs?.browseFetchOptions}
           onSelectCapture={handleSelectCapture}
           onLoadMore={timeline.loadMore}
           onRetry={timeline.retry}
           onRefresh={handleRefreshAll}
-          onFetchComplete={handleRefreshTimeline}
+          onFetchComplete={handleFetchComplete}
         />
       )}
 

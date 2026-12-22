@@ -135,6 +135,16 @@
     }
 }
 
+@keyframes owc-matrix-cell {
+    0%,
+    100% {
+        opacity: 0.16;
+    }
+    45% {
+        opacity: 0.88;
+    }
+}
+
 @keyframes owc-row-in {
     from {
         opacity: 0;

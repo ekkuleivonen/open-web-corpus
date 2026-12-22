@@ -306,7 +306,7 @@ function BrowseTabContent({ tab, active }: { tab: BrowseTab; active: boolean }) 
                         disabled={!tab.draft.trim()}
                         className="h-8 rounded-full px-4 text-xs font-medium"
                       >
-                        {looksLikeUrl ? "Go" : "Search"}
+                        Go
                       </Button>
                     )}
                   </form>
