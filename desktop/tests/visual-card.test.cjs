@@ -520,3 +520,56 @@ test("VisualCard disables external Vega loaders and falls back cleanly on unsafe
   await act(async () => viewTableBtn.click());
   assert.match(document.querySelector("table[role='grid']")?.textContent ?? "", /a.*1/);
 });
+
+test("VisualCard reserves chart loading height and keeps URL cells compact", async (t) => {
+  const { render } = setupDom(t);
+  let resolveSql;
+  const control = {
+    sql: () =>
+      new Promise((resolve) => {
+        resolveSql = resolve;
+      }),
+  };
+  const { visualCard } = loadVisualModules({ "@/lib/control": { control } });
+  const { VisualCard } = visualCard;
+
+  await render(
+    createElement(VisualCard, {
+      visual: {
+        title: "Pending chart",
+        kind: "chart",
+        sql: "SELECT site, pages FROM stats",
+        spec: { mark: "bar" },
+        columns: ["site", "pages"],
+        total_rows: 1,
+        sample_rows: [],
+        elapsed_ms: 5,
+      },
+      scope: { generation: 1, networkId: "net-1" },
+      onOpenSql: () => {},
+      onOpenUrl: () => {},
+    }),
+  );
+
+  const loadingStatus = document.querySelector('[role="status"]');
+  assert.ok(loadingStatus !== null);
+  assert.match(loadingStatus.getAttribute("class") ?? "", /min-h-\[260px\]/);
+
+  await act(async () => {
+    resolveSql({
+      indexingUncertain: false,
+      coverage: "1 of 1 expected replies answered.",
+      columns: ["url", "c1", "c2", "c3", "c4"],
+      rows: [["https://very-long-site.example/path/to/evidence/page", 1, 2, 3, 4]],
+      elapsedMs: 5,
+    });
+  });
+
+  const tableBtn = [...document.querySelectorAll("button")].find((b) => b.textContent === "Table");
+  assert.ok(tableBtn !== null);
+  await act(async () => tableBtn.click());
+
+  const urlCell = document.querySelector("table[role='grid'] tbody td");
+  assert.ok(urlCell !== null);
+  assert.match(urlCell.getAttribute("class") ?? "", /max-w-\[26ch\]/);
+});

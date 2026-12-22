@@ -166,8 +166,10 @@ export function OutputsIsland({ outputs, onJumpTo, onOpenSql }: OutputsIslandPro
                           <span className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
                             {entry.status === "running" ? (
                               <span>Running…</span>
-                            ) : entry.status === "failed" ? (
+                            ) : entry.status === "error" ? (
                               <span className="text-destructive-foreground">Failed</span>
+                            ) : entry.status === "cancelled" ? (
+                              <span>Cancelled</span>
                             ) : entry.totalRows !== null && entry.totalRows !== undefined ? (
                               <span className="tabular-nums">{count(entry.totalRows, "row")}</span>
                             ) : (

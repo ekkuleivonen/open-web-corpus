@@ -302,7 +302,14 @@ export function VisualCard({
             </div>
           </div>
         ) : !result ? (
-          <div role="status" className="flex items-center justify-center px-4 py-10 text-xs text-muted-foreground">
+          <div
+            role="status"
+            className={
+              visual.kind === "chart" || visual.kind === "map"
+                ? "flex min-h-[260px] items-center justify-center px-4 py-10 text-xs text-muted-foreground"
+                : "flex items-center justify-center px-4 py-10 text-xs text-muted-foreground"
+            }
+          >
             Running SQL query…
           </div>
         ) : result.rows.length === 0 ? (
@@ -501,7 +508,7 @@ function VegaChart({
     return <ChartFallback message={renderError} onSwitchToTable={onSwitchToTable} onOpenSql={onOpenSql} />;
   }
 
-  return <div ref={containerRef} className="w-full overflow-x-auto" />;
+  return <div ref={containerRef} className="min-h-[240px] w-full overflow-x-auto" />;
 }
 
 function VisualTable({
@@ -554,7 +561,7 @@ function VisualTable({
           key: `${columnIndex}:${name}`,
           header: name,
           align: isNumeric && !isUrl ? "right" : undefined,
-          className: isUrl ? "max-w-[44ch]" : "font-mono max-w-[44ch]",
+          className: isUrl ? "max-w-[26ch]" : "font-mono max-w-[32ch]",
           sort: {
             direction: sort?.column === columnIndex ? sort.direction : undefined,
             toggle: () =>
@@ -585,7 +592,7 @@ function VisualTable({
                     type="button"
                     size="xs"
                     variant="ghost"
-                    className="h-5 shrink-0 px-1.5 text-[11px]"
+                    className="h-5 shrink-0 gap-1 px-1 text-[11px]"
                     onClick={() => onOpenUrl(url)}
                   >
                     Browse

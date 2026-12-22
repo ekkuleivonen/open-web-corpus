@@ -1,22 +1,32 @@
 import { useQuery } from "@tanstack/react-query";
 import {
   AlertTriangle,
-  ArrowUpRight,
-  Check,
+  ArrowDown,
+  ArrowUp,
   ChevronDown,
   ChevronRight,
   Compass,
   Globe,
   Loader2,
+  Pencil,
   Plus,
   RefreshCw,
   SendHorizontal,
+  ShieldAlert,
   Sparkles,
   Square,
   SquareTerminal,
   X,
 } from "lucide-react";
-import { type KeyboardEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type KeyboardEvent,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useTabs } from "@/app/tabs";
 import { type WorkspaceTab, tabElementId } from "@/app/tabs-state";
 import { OwcLogo } from "@/components/brand/owc-logo";
@@ -30,18 +40,28 @@ import {
 import { Select } from "@/components/ui/select";
 import { agentBridge, type HarnessInfo } from "@/features/agent/bridge";
 import { CrawlApprovalCard, CrawlStatusCard } from "@/features/agent/crawl-card";
+import { AssistantMarkdown } from "@/features/agent/markdown";
 import { OutputsIsland } from "@/features/agent/outputs-island";
 import {
   type AgentContextChip,
-  type AgentSqlItem,
+  type AgentCrawlApprovalItem,
   type AgentTab,
-  type AgentToolItem,
   buildBrowseContextChip,
   buildSqlContextChip,
   collectOutputs,
+  hasPendingApproval,
   isBlankAgentStartPage,
 } from "@/features/agent/state";
+import { useTimelineFollow } from "@/features/agent/use-timeline-follow";
 import { VisualCard } from "@/features/agent/visual-card";
+import {
+  LiveActivityRow,
+  SqlWorkRow,
+  StatusWorkRow,
+  WorkLogFoldRow,
+  buildTimelineEntries,
+  findFoldGroupForItem,
+} from "@/features/agent/work-log";
 import { count } from "@/lib/text";
 
 const STARTER_PROMPTS = [
@@ -50,9 +70,70 @@ const STARTER_PROMPTS = [
   "Check crawl status and indexing progress",
 ] as const;
 
+const COMPOSER_MIN_HEIGHT_PX = 44;
+const COMPOSER_MAX_HEIGHT_PX = 208;
+
 function keyboardFocusIsOnTab(tabId: string): boolean {
   const focused = document.activeElement;
   return focused?.id === tabElementId(tabId) && focused.matches(":focus-visible");
+}
+
+function hasOpenOverlay(): boolean {
+  return Boolean(
+    document.querySelector('[role="menu"], [role="dialog"], [data-state="open"][data-slot="dropdown-menu-content"]'),
+  );
+}
+
+function syncTextareaHeight(el: HTMLTextAreaElement | null, minPx: number, maxPx: number) {
+  if (!el) return;
+  el.style.height = "auto";
+  const scrollHeight = el.scrollHeight;
+  if (scrollHeight > 0) {
+    const next = Math.min(maxPx, Math.max(minPx, scrollHeight));
+    el.style.height = `${next}px`;
+    el.style.overflowY = scrollHeight > maxPx ? "auto" : "hidden";
+  }
+}
+
+type MentionMatch = {
+  start: number;
+  end: number;
+  query: string;
+};
+
+export function findMentionMatch(value: string, cursor: number): MentionMatch | null {
+  const pos = Math.max(0, Math.min(cursor, value.length));
+  let start = pos;
+  while (start > 0 && !/\s/.test(value[start - 1])) {
+    start -= 1;
+  }
+  const token = value.slice(start, pos);
+  if (!token.startsWith("@")) return null;
+  if (start > 0 && !/\s/.test(value[start - 1])) return null;
+  return {
+    start,
+    end: pos,
+    query: token.slice(1),
+  };
+}
+
+function matchesContextQuery(chip: AgentContextChip, query: string): boolean {
+  const q = query.trim().toLowerCase();
+  if (!q) return true;
+  if (chip.label.toLowerCase().includes(q)) return true;
+  if (chip.kind === "browse") {
+    return chip.url.toLowerCase().includes(q) || chip.site.toLowerCase().includes(q);
+  }
+  return chip.sql.toLowerCase().includes(q);
+}
+
+function removeMentionToken(value: string, match: MentionMatch): { text: string; caret: number } {
+  const before = value.slice(0, match.start);
+  const after = value.slice(match.end);
+  if (before.endsWith(" ") && after.startsWith(" ")) {
+    return { text: `${before}${after.slice(1)}`, caret: before.length };
+  }
+  return { text: `${before}${after}`, caret: before.length };
 }
 
 function openTabContextChoices(
@@ -96,295 +177,6 @@ function openTabContextChoices(
   }
 
   return choices;
-}
-
-function renderInlineMarkdown(text: string, onOpenUrl: (url: string) => void): ReactNode[] {
-  const pattern = /(`[^`]+`|\*\*[^*]+\*\*|\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)|https?:\/\/[^\s<>"')]+)/g;
-  const parts: ReactNode[] = [];
-  let lastIndex = 0;
-  let match: RegExpExecArray | null;
-  let key = 0;
-
-  while ((match = pattern.exec(text)) !== null) {
-    if (match.index > lastIndex) {
-      parts.push(text.slice(lastIndex, match.index));
-    }
-    const token = match[0];
-    if (token.startsWith("`") && token.endsWith("`")) {
-      parts.push(
-        <code key={key++} className="rounded bg-muted px-1 py-0.5 font-mono text-[12px]">
-          {token.slice(1, -1)}
-        </code>,
-      );
-    } else if (token.startsWith("**") && token.endsWith("**")) {
-      parts.push(
-        <strong key={key++} className="font-semibold text-foreground">
-          {token.slice(2, -2)}
-        </strong>,
-      );
-    } else if (match[2] && match[3]) {
-      const url = match[3];
-      parts.push(
-        <button
-          key={key++}
-          type="button"
-          onClick={() => onOpenUrl(url)}
-          title={`Browse ${url}`}
-          className="inline-flex items-baseline gap-0.5 text-left font-medium text-info-foreground underline decoration-info-foreground/50 underline-offset-2 hover:decoration-current"
-        >
-          <span>{match[2]}</span>
-          <ArrowUpRight className="inline size-3 shrink-0 self-center" aria-hidden="true" />
-        </button>,
-      );
-    } else {
-      const cleaned = token.replace(/[.,;:!?]+$/, "");
-      const trailing = token.slice(cleaned.length);
-      parts.push(
-        <button
-          key={key++}
-          type="button"
-          onClick={() => onOpenUrl(cleaned)}
-          title={`Browse ${cleaned}`}
-          className="inline-flex items-baseline gap-0.5 text-left font-mono text-[12px] text-info-foreground underline decoration-info-foreground/50 underline-offset-2 hover:decoration-current"
-        >
-          <span>{cleaned}</span>
-        </button>,
-      );
-      if (trailing) parts.push(trailing);
-    }
-    lastIndex = pattern.lastIndex;
-  }
-
-  if (lastIndex < text.length) {
-    parts.push(text.slice(lastIndex));
-  }
-  return parts;
-}
-
-function AssistantMarkdown({ text, onOpenUrl }: { text: string; onOpenUrl: (url: string) => void }) {
-  const lines = text.split("\n");
-  const blocks: ReactNode[] = [];
-  let index = 0;
-  let blockKey = 0;
-
-  while (index < lines.length) {
-    const line = lines[index];
-    if (line.trim() === "") {
-      index += 1;
-      continue;
-    }
-
-    if (line.trimStart().startsWith("```")) {
-      const codeLines: string[] = [];
-      index += 1;
-      while (index < lines.length && !lines[index].trimStart().startsWith("```")) {
-        codeLines.push(lines[index]);
-        index += 1;
-      }
-      if (index < lines.length) index += 1;
-      blocks.push(
-        <pre
-          key={blockKey++}
-          className="overflow-x-auto rounded-md border bg-panel px-3 py-2 font-mono text-xs text-foreground select-text"
-        >
-          <code>{codeLines.join("\n")}</code>
-        </pre>,
-      );
-      continue;
-    }
-
-    const headingMatch = /^(#{1,3})\s+(.*)$/.exec(line);
-    if (headingMatch) {
-      const level = headingMatch[1].length;
-      const content = renderInlineMarkdown(headingMatch[2], onOpenUrl);
-      blocks.push(
-        <p
-          key={blockKey++}
-          className={
-            level === 1
-              ? "text-sm font-semibold text-foreground"
-              : level === 2
-                ? "text-[13px] font-semibold text-foreground"
-                : "text-xs font-semibold text-foreground"
-          }
-        >
-          {content}
-        </p>,
-      );
-      index += 1;
-      continue;
-    }
-
-    if (/^\s*[-*]\s+/.test(line)) {
-      const listItems: string[] = [];
-      while (index < lines.length && /^\s*[-*]\s+/.test(lines[index])) {
-        listItems.push(lines[index].replace(/^\s*[-*]\s+/, ""));
-        index += 1;
-      }
-      blocks.push(
-        <ul key={blockKey++} className="list-disc space-y-1 pl-5">
-          {listItems.map((entry, itemIndex) => (
-            <li key={itemIndex}>{renderInlineMarkdown(entry, onOpenUrl)}</li>
-          ))}
-        </ul>,
-      );
-      continue;
-    }
-
-    if (/^\s*\d+\.\s+/.test(line)) {
-      const listItems: string[] = [];
-      while (index < lines.length && /^\s*\d+\.\s+/.test(lines[index])) {
-        listItems.push(lines[index].replace(/^\s*\d+\.\s+/, ""));
-        index += 1;
-      }
-      blocks.push(
-        <ol key={blockKey++} className="list-decimal space-y-1 pl-5">
-          {listItems.map((entry, itemIndex) => (
-            <li key={itemIndex}>{renderInlineMarkdown(entry, onOpenUrl)}</li>
-          ))}
-        </ol>,
-      );
-      continue;
-    }
-
-    const paraLines: string[] = [];
-    while (
-      index < lines.length &&
-      lines[index].trim() !== "" &&
-      !lines[index].trimStart().startsWith("```") &&
-      !/^(#{1,3})\s+/.test(lines[index]) &&
-      !/^\s*[-*]\s+/.test(lines[index]) &&
-      !/^\s*\d+\.\s+/.test(lines[index])
-    ) {
-      paraLines.push(lines[index]);
-      index += 1;
-    }
-    blocks.push(
-      <p key={blockKey++} className="leading-relaxed">
-        {renderInlineMarkdown(paraLines.join(" "), onOpenUrl)}
-      </p>,
-    );
-  }
-
-  return <div className="space-y-2 text-[13px] text-foreground select-text">{blocks}</div>;
-}
-
-function SqlToolCard({
-  item,
-  onOpenSql,
-}: {
-  item: AgentSqlItem;
-  onOpenSql: (sql: string) => void;
-}) {
-  const [expanded, setExpanded] = useState(false);
-
-  const summaryDetail =
-    item.status === "running"
-      ? "Running…"
-      : item.status === "failed"
-        ? "Failed"
-        : item.totalRows !== null && item.totalRows !== undefined
-          ? count(item.totalRows, "row")
-          : "Completed";
-
-  return (
-    <section
-      id={item.id}
-      aria-label={`SQL #${item.sqlNumber}`}
-      className="rounded-lg border bg-card text-xs shadow-xs"
-    >
-      <div className="flex items-center gap-2 px-3 py-2">
-        <button
-          type="button"
-          aria-expanded={expanded}
-          onClick={() => setExpanded((current) => !current)}
-          className="flex min-w-0 flex-1 items-center gap-2 text-left"
-        >
-          {expanded ? (
-            <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-          ) : (
-            <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-          )}
-          {item.status === "running" ? (
-            <Loader2 className="size-3.5 shrink-0 animate-spin text-muted-foreground" aria-hidden="true" />
-          ) : (
-            <SquareTerminal className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-          )}
-          <span className="shrink-0 font-mono font-semibold text-foreground">SQL #{item.sqlNumber}</span>
-          <span className="shrink-0 text-muted-foreground tabular-nums">· {summaryDetail}</span>
-          {item.indexingUncertain && (
-            <span className="inline-flex shrink-0 items-center gap-1 text-warning-foreground">
-              <AlertTriangle className="size-3" aria-hidden="true" />
-              Partial
-            </span>
-          )}
-          {item.query && (
-            <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground">
-              {item.query.replace(/\s+/g, " ").trim()}
-            </span>
-          )}
-        </button>
-        {item.query && (
-          <Button type="button" size="xs" variant="outline" onClick={() => onOpenSql(item.query)}>
-            SQL
-            <ArrowUpRight />
-          </Button>
-        )}
-      </div>
-
-      {expanded && (
-        <div className="space-y-2 border-t bg-panel px-3 py-2.5">
-          {item.query && (
-            <pre className="overflow-x-auto font-mono text-[11px] text-foreground select-text">{item.query}</pre>
-          )}
-          {item.coverage && (
-            <p className={item.indexingUncertain ? "text-[11px] text-warning-foreground" : "text-[11px] text-muted-foreground"}>
-              {item.coverage}
-            </p>
-          )}
-          {item.error && (
-            <p role="alert" className="font-mono text-[11px] text-destructive-foreground wrap-anywhere select-text">
-              {item.error}
-            </p>
-          )}
-        </div>
-      )}
-    </section>
-  );
-}
-
-function StatusToolCard({ item }: { item: AgentToolItem }) {
-  const [expanded, setExpanded] = useState(false);
-
-  return (
-    <section id={item.id} aria-label={item.summary} className="rounded-lg border bg-card text-xs">
-      <button
-        type="button"
-        aria-expanded={expanded}
-        onClick={() => setExpanded((current) => !current)}
-        className="flex w-full items-center gap-2 px-3 py-2 text-left"
-      >
-        {expanded ? (
-          <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-        ) : (
-          <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-        )}
-        {item.status === "running" ? (
-          <Loader2 className="size-3.5 shrink-0 animate-spin text-muted-foreground" aria-hidden="true" />
-        ) : item.status === "failed" ? (
-          <AlertTriangle className="size-3.5 shrink-0 text-destructive-foreground" aria-hidden="true" />
-        ) : (
-          <Check className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-        )}
-        <span className="min-w-0 flex-1 truncate text-muted-foreground">{item.summary}</span>
-      </button>
-      {expanded && item.detail && (
-        <pre className="max-h-48 overflow-auto border-t bg-panel px-3 py-2 font-mono text-[11px] text-muted-foreground whitespace-pre-wrap select-text">
-          {item.detail}
-        </pre>
-      )}
-    </section>
-  );
 }
 
 function NoHarnessCard({
@@ -488,6 +280,10 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
     addAgentContext,
     removeAgentContext,
     sendAgentPrompt,
+    enqueueAgentPrompt,
+    removeQueuedPrompt,
+    editQueuedPrompt,
+    dismissAgentBannerError,
     cancelAgentTurn,
     respondAgentPermission,
     updateAgentVisualSummary,
@@ -495,7 +291,16 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
 
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const startInputRef = useRef<HTMLTextAreaElement | null>(null);
-  const threadEndRef = useRef<HTMLDivElement | null>(null);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const contentRef = useRef<HTMLDivElement | null>(null);
+
+  const [expandedFolds, setExpandedFolds] = useState<Set<string>>(() => new Set());
+  const [pendingJumpItemId, setPendingJumpItemId] = useState<string | null>(null);
+  const [errorDetailsOpen, setErrorDetailsOpen] = useState(false);
+  const [offscreenApprovalId, setOffscreenApprovalId] = useState<string | null>(null);
+  const [mentionCursor, setMentionCursor] = useState<number>(0);
+  const [mentionDismissedAt, setMentionDismissedAt] = useState<number | null>(null);
+  const [mentionActiveIndex, setMentionActiveIndex] = useState<number>(0);
 
   const harnessesQuery = useQuery({
     queryKey: ["agent", "harnesses"],
@@ -513,11 +318,147 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
 
   const blankStartPage = isBlankAgentStartPage(tab);
   const busy = tab.sessionStatus === "starting" || tab.sessionStatus === "streaming";
+  const pendingApproval = useMemo(() => hasPendingApproval(tab), [tab]);
   const outputs = useMemo(() => collectOutputs(tab.items), [tab.items]);
+  const timelineEntries = useMemo(() => buildTimelineEntries(tab.items, busy), [tab.items, busy]);
   const contextChoices = useMemo(
     () => openTabContextChoices(tabs, tab.id, tab.contexts),
     [tabs, tab.id, tab.contexts],
   );
+
+  const latestTurnInfo = useMemo(() => {
+    let lastUserIndex = -1;
+    for (let i = tab.items.length - 1; i >= 0; i -= 1) {
+      if (tab.items[i].kind === "user") {
+        lastUserIndex = i;
+        break;
+      }
+    }
+    if (lastUserIndex < 0) {
+      return { latestUserId: null, hasExpandedWork: false };
+    }
+    let hasExpandedWork = false;
+    for (let i = lastUserIndex + 1; i < tab.items.length; i += 1) {
+      const kind = tab.items[i].kind;
+      if (kind === "sql" || kind === "tool" || kind === "visual" || kind === "crawl-approval" || kind === "crawl-status") {
+        hasExpandedWork = true;
+        break;
+      }
+    }
+    return { latestUserId: tab.items[lastUserIndex].id, hasExpandedWork };
+  }, [tab.items]);
+
+  const timelineFollow = useTimelineFollow({
+    tabId: tab.id,
+    active: active && !blankStartPage,
+    scrollRef,
+    contentRef,
+    turnExpandedPastAnchor: latestTurnInfo.hasExpandedWork,
+    itemCount: tab.items.length,
+  });
+
+  const lastObservedUserIdRef = useRef<string | null>(latestTurnInfo.latestUserId);
+
+  useEffect(() => {
+    const nextUserId = latestTurnInfo.latestUserId;
+    if (nextUserId && nextUserId !== lastObservedUserIdRef.current) {
+      lastObservedUserIdRef.current = nextUserId;
+      if (active && !blankStartPage) {
+        timelineFollow.anchorToTurn(nextUserId);
+      }
+    } else if (!nextUserId) {
+      lastObservedUserIdRef.current = null;
+    }
+  }, [active, blankStartPage, latestTurnInfo.latestUserId, timelineFollow.anchorToTurn]);
+
+  useEffect(() => {
+    setErrorDetailsOpen(false);
+  }, [tab.bannerError]);
+
+  const pendingApprovalIds = useMemo(
+    () =>
+      tab.items
+        .filter((item): item is AgentCrawlApprovalItem => item.kind === "crawl-approval" && item.decision === "pending")
+        .map((item) => item.id),
+    [tab.items],
+  );
+
+  useEffect(() => {
+    if (!active || blankStartPage || pendingApprovalIds.length === 0) {
+      setOffscreenApprovalId(null);
+      return;
+    }
+    if (typeof IntersectionObserver === "undefined") {
+      setOffscreenApprovalId(null);
+      return;
+    }
+
+    const visibleMap = new Map<string, boolean>();
+    for (const id of pendingApprovalIds) {
+      visibleMap.set(id, true);
+    }
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          visibleMap.set(entry.target.id, entry.isIntersecting);
+        }
+        const firstOffscreen = pendingApprovalIds.find((id) => visibleMap.get(id) === false) ?? null;
+        setOffscreenApprovalId(firstOffscreen);
+      },
+      { root: scrollRef.current, threshold: 0.1 },
+    );
+
+    for (const id of pendingApprovalIds) {
+      const node = document.getElementById(id);
+      if (node) observer.observe(node);
+    }
+
+    return () => observer.disconnect();
+  }, [active, blankStartPage, pendingApprovalIds]);
+
+  const rawMentionMatch = useMemo(() => {
+    if (blankStartPage) return null;
+    return findMentionMatch(tab.draft, mentionCursor);
+  }, [blankStartPage, tab.draft, mentionCursor]);
+
+  const mentionMatch = useMemo(() => {
+    if (!rawMentionMatch) return null;
+    if (mentionDismissedAt === rawMentionMatch.start) return null;
+    return rawMentionMatch;
+  }, [rawMentionMatch, mentionDismissedAt]);
+
+  const mentionChoices = useMemo(() => {
+    if (!mentionMatch) return [];
+    return contextChoices.filter((chip) => matchesContextQuery(chip, mentionMatch.query));
+  }, [contextChoices, mentionMatch]);
+
+  useEffect(() => {
+    setMentionActiveIndex(0);
+  }, [mentionMatch?.start, mentionMatch?.query]);
+
+  useEffect(() => {
+    if (!rawMentionMatch || (mentionDismissedAt !== null && rawMentionMatch.start !== mentionDismissedAt)) {
+      setMentionDismissedAt(null);
+    }
+  }, [rawMentionMatch, mentionDismissedAt]);
+
+  useLayoutEffect(() => {
+    if (!active) return;
+    if (blankStartPage) {
+      syncTextareaHeight(startInputRef.current, 68, COMPOSER_MAX_HEIGHT_PX);
+    } else {
+      syncTextareaHeight(inputRef.current, COMPOSER_MIN_HEIGHT_PX, COMPOSER_MAX_HEIGHT_PX);
+    }
+  }, [active, blankStartPage, tab.draft]);
+
+  const restoreComposerFocus = useCallback(() => {
+    if (!active) return;
+    queueMicrotask(() => {
+      if (hasOpenOverlay()) return;
+      (blankStartPage ? startInputRef.current : inputRef.current)?.focus();
+    });
+  }, [active, blankStartPage]);
 
   useEffect(() => {
     if (!active || keyboardFocusIsOnTab(tab.id)) return;
@@ -529,32 +470,149 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
   }, [active, blankStartPage, tab.id, tab.items.length]);
 
   useEffect(() => {
-    if (active && tab.items.length > 0) {
-      threadEndRef.current?.scrollIntoView?.({ block: "end" });
+    if (!pendingJumpItemId) return;
+    const target = document.getElementById(pendingJumpItemId);
+    if (target) {
+      timelineFollow.scrollToElement(target, "start");
+      setPendingJumpItemId(null);
     }
-  }, [active, tab.items.length]);
+  }, [expandedFolds, pendingJumpItemId, timelineFollow.scrollToElement]);
 
-  function handleSend() {
-    const trimmed = tab.draft.trim();
-    if (!trimmed || busy || !selectedHarness) return;
-    void sendAgentPrompt(tab.id, trimmed, selectedHarness.id);
+  function handleSelectMention(chip: AgentContextChip) {
+    if (!mentionMatch) return;
+    addAgentContext(tab.id, chip);
+    const { text, caret } = removeMentionToken(tab.draft, mentionMatch);
+    setAgentDraft(tab.id, text);
+    setMentionCursor(caret);
+    setMentionDismissedAt(null);
+    queueMicrotask(() => {
+      const el = inputRef.current;
+      if (el) {
+        el.focus();
+        el.setSelectionRange?.(caret, caret);
+      }
+    });
   }
 
-  function handleTextareaKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
+  function handleSubmit() {
+    const trimmed = tab.draft.trim();
+    if (!trimmed) return;
+    if (busy) {
+      enqueueAgentPrompt(tab.id, trimmed, tab.contexts);
+      setMentionCursor(0);
+      restoreComposerFocus();
+      return;
+    }
+    if (!selectedHarness) return;
+    setMentionCursor(0);
+    void sendAgentPrompt(tab.id, trimmed, selectedHarness.id);
+    restoreComposerFocus();
+  }
+
+  function handleStop() {
+    void cancelAgentTurn(tab.id);
+    restoreComposerFocus();
+  }
+
+  function handlePermissionDecision(requestId: string, allow: boolean) {
+    void respondAgentPermission(tab.id, requestId, allow);
+    restoreComposerFocus();
+  }
+
+  function handleStartTextareaKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
     if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
       event.preventDefault();
-      handleSend();
+      handleSubmit();
+    }
+  }
+
+  function handleComposerKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
+    if (mentionMatch) {
+      if (event.key === "ArrowDown") {
+        if (mentionChoices.length > 0) {
+          event.preventDefault();
+          setMentionActiveIndex((current) => (current + 1) % mentionChoices.length);
+        }
+        return;
+      }
+      if (event.key === "ArrowUp") {
+        if (mentionChoices.length > 0) {
+          event.preventDefault();
+          setMentionActiveIndex((current) => (current - 1 + mentionChoices.length) % mentionChoices.length);
+        }
+        return;
+      }
+      if ((event.key === "Enter" || event.key === "Tab") && !event.shiftKey && !event.nativeEvent.isComposing) {
+        if (mentionChoices.length > 0) {
+          event.preventDefault();
+          const chosen = mentionChoices[Math.min(mentionActiveIndex, mentionChoices.length - 1)];
+          if (chosen) handleSelectMention(chosen);
+          return;
+        }
+      }
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        setMentionDismissedAt(mentionMatch.start);
+        return;
+      }
+    }
+
+    if (timelineFollow.handleComposerNavigationKey(event)) {
+      return;
+    }
+
+    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+      event.preventDefault();
+      handleSubmit();
     }
   }
 
   function handleJumpTo(itemId: string) {
-    document.getElementById(itemId)?.scrollIntoView?.({ behavior: "smooth", block: "start" });
+    timelineFollow.releaseFollow();
+    const foldId = findFoldGroupForItem(timelineEntries, itemId);
+    if (foldId && !expandedFolds.has(foldId)) {
+      setExpandedFolds((prev) => {
+        const next = new Set(prev);
+        next.add(foldId);
+        return next;
+      });
+      setPendingJumpItemId(itemId);
+      return;
+    }
+    const target = document.getElementById(itemId);
+    if (target) {
+      timelineFollow.scrollToElement(target, "start");
+    }
+  }
+
+  function handleToggleFold(foldId: string) {
+    const scrollEl = scrollRef.current;
+    const savedTop = scrollEl?.scrollTop ?? 0;
+    setExpandedFolds((prev) => {
+      const next = new Set(prev);
+      if (next.has(foldId)) {
+        next.delete(foldId);
+      } else {
+        next.add(foldId);
+      }
+      return next;
+    });
+    if (scrollEl) {
+      timelineFollow.holdProgrammaticScroll(() => {
+        scrollEl.scrollTop = savedTop;
+      });
+    }
   }
 
   function handleStarterPick(starter: string) {
     setAgentDraft(tab.id, starter);
+    setMentionCursor(starter.length);
     (blankStartPage ? startInputRef.current : inputRef.current)?.focus();
   }
+
+  const clampedMentionIndex =
+    mentionChoices.length > 0 ? Math.min(mentionActiveIndex, mentionChoices.length - 1) : 0;
 
   return (
     <div hidden={!active} className="flex min-h-0 flex-1 flex-col overflow-hidden">
@@ -622,7 +680,7 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
                     className="mb-5 w-full rounded-2xl border border-input bg-background p-3 text-left shadow-xs transition-colors focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/25"
                     onSubmit={(event) => {
                       event.preventDefault();
-                      handleSend();
+                      handleSubmit();
                     }}
                   >
                     <textarea
@@ -632,8 +690,8 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
                       placeholder="Ask about saved pages, build charts or maps, or plan a crawl…"
                       value={tab.draft}
                       onChange={(event) => setAgentDraft(tab.id, event.target.value)}
-                      onKeyDown={handleTextareaKeyDown}
-                      className="w-full resize-none bg-transparent text-sm leading-relaxed text-foreground outline-none placeholder:text-muted-foreground"
+                      onKeyDown={handleStartTextareaKeyDown}
+                      className="max-h-52 w-full resize-none bg-transparent text-sm leading-relaxed text-foreground outline-none placeholder:text-muted-foreground"
                     />
                     <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t pt-2">
                       <div className="flex items-center gap-2">
@@ -699,8 +757,13 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
             />
           </div>
 
-          <div className="min-h-0 flex-1 overflow-y-auto">
-            <div className="mx-auto flex w-full max-w-3xl flex-col gap-3 px-6 pt-5 pb-8">
+          <div
+            ref={scrollRef}
+            data-agent-timeline="true"
+            data-following={timelineFollow.following ? "true" : "false"}
+            className="min-h-0 flex-1 overflow-y-auto"
+          >
+            <div ref={contentRef} className="mx-auto flex w-full max-w-3xl flex-col gap-3 px-6 pt-5 pb-8">
               {tab.items.length === 0 && (
                 <div className="flex flex-col items-center py-10 text-center">
                   {noHarnessAvailable ? (
@@ -752,11 +815,24 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
                 </div>
               )}
 
-              {tab.items.map((item) => {
+              {timelineEntries.map((entry) => {
+                if (entry.kind === "fold") {
+                  return (
+                    <WorkLogFoldRow
+                      key={entry.id}
+                      group={entry}
+                      expanded={expandedFolds.has(entry.id)}
+                      onToggle={() => handleToggleFold(entry.id)}
+                      onOpenSql={(sql) => openSqlTab(sql)}
+                    />
+                  );
+                }
+
+                const { item } = entry;
                 if (item.kind === "user") {
                   return (
                     <div key={item.id} id={item.id} className="flex justify-end">
-                      <div className="max-w-[85%] space-y-1.5 rounded-2xl border bg-accent/60 px-3.5 py-2.5 text-[13px] text-foreground">
+                      <div className="max-w-[80%] space-y-1.5 rounded-2xl bg-accent/70 px-3.5 py-2.5 text-[14px] text-foreground">
                         {item.contexts.length > 0 && (
                           <div className="flex flex-wrap gap-1">
                             {item.contexts.map((chip) => (
@@ -773,26 +849,22 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
                 if (item.kind === "assistant") {
                   return (
                     <article key={item.id} id={item.id} className="space-y-1.5 py-1">
-                      <AssistantMarkdown text={item.text} onOpenUrl={(url) => openBrowseTab(url)} />
-                      {item.streaming && (
-                        <span
-                          role="status"
-                          className="inline-flex items-center gap-1 text-[11px] text-muted-foreground"
-                        >
-                          <Loader2 className="size-3 animate-spin" aria-hidden="true" />
-                          Responding…
-                        </span>
-                      )}
+                      <AssistantMarkdown
+                        text={item.text}
+                        streaming={item.streaming}
+                        onOpenUrl={(url) => openBrowseTab(url)}
+                        onOpenSql={(sql) => openSqlTab(sql)}
+                      />
                     </article>
                   );
                 }
 
                 if (item.kind === "sql") {
-                  return <SqlToolCard key={item.id} item={item} onOpenSql={(sql) => openSqlTab(sql)} />;
+                  return <SqlWorkRow key={item.id} item={item} onOpenSql={(sql) => openSqlTab(sql)} />;
                 }
 
                 if (item.kind === "tool") {
-                  return <StatusToolCard key={item.id} item={item} />;
+                  return <StatusWorkRow key={item.id} item={item} />;
                 }
 
                 if (item.kind === "crawl-approval") {
@@ -800,7 +872,7 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
                     <CrawlApprovalCard
                       key={item.id}
                       item={item}
-                      onDecision={(allow) => void respondAgentPermission(tab.id, item.requestId, allow)}
+                      onDecision={(allow) => handlePermissionDecision(item.requestId, allow)}
                     />
                   );
                 }
@@ -816,37 +888,27 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
                   );
                 }
 
-                if (item.kind === "visual") {
-                  return (
-                    <div key={item.id} id={item.id}>
-                      <VisualCard
-                        visual={item.visual}
-                        scope={scope}
-                        sqlNumber={item.sqlNumber}
-                        onOpenSql={(sql) => openSqlTab(sql)}
-                        onOpenUrl={(url) => openBrowseTab(url)}
-                        onResolved={(summary) => updateAgentVisualSummary(tab.id, item.id, summary)}
-                      />
-                    </div>
-                  );
-                }
-
                 return (
-                  <div
-                    key={item.id}
-                    role="alert"
-                    className="rounded-lg border border-destructive/40 bg-panel px-3.5 py-2.5 text-xs text-destructive-foreground select-text"
-                  >
-                    {item.message}
+                  <div key={item.id} id={item.id}>
+                    <VisualCard
+                      visual={item.visual}
+                      scope={scope}
+                      sqlNumber={item.sqlNumber}
+                      onOpenSql={(sql) => openSqlTab(sql)}
+                      onOpenUrl={(url) => openBrowseTab(url)}
+                      onResolved={(summary) => updateAgentVisualSummary(tab.id, item.id, summary)}
+                    />
                   </div>
                 );
               })}
 
-              {tab.statusMessage && (
-                <div role="status" className="flex items-center gap-2 text-xs text-muted-foreground">
-                  <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
-                  <span>{tab.statusMessage}</span>
-                </div>
+              {busy && (
+                <LiveActivityRow
+                  items={tab.items}
+                  statusMessage={tab.statusMessage}
+                  startedAt={tab.activeTurnStartedAt}
+                  paused={pendingApproval}
+                />
               )}
 
               {tab.sessionStatus === "closed" && tab.items.length > 0 && (
@@ -855,18 +917,194 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
                 </p>
               )}
 
-              <div ref={threadEndRef} />
+              {timelineFollow.anchorSpacerMinHeight > 0 && (
+                <div
+                  data-anchor-spacer="true"
+                  aria-hidden="true"
+                  style={{ minHeight: `${timelineFollow.anchorSpacerMinHeight}px` }}
+                />
+              )}
             </div>
           </div>
 
-          <div className="shrink-0 border-t bg-background px-4 py-3">
+          <div className="relative shrink-0 border-t bg-background px-4 py-3">
+            {(offscreenApprovalId !== null || timelineFollow.showJumpToLatest) && (
+              <div className="pointer-events-none absolute -top-11 right-0 left-0 z-20 flex justify-center gap-2 px-4">
+                {offscreenApprovalId !== null && (
+                  <button
+                    type="button"
+                    onPointerDown={(event) => event.preventDefault()}
+                    onClick={() => handleJumpTo(offscreenApprovalId)}
+                    className="pointer-events-auto inline-flex items-center gap-1.5 rounded-full border border-border bg-popover/95 px-3 py-1 text-xs font-medium text-foreground shadow-sm backdrop-blur-xs transition-colors hover:bg-accent"
+                  >
+                    <ShieldAlert className="size-3.5 text-warning-foreground" aria-hidden="true" />
+                    <span>Review crawl request</span>
+                    <ArrowUp className="size-3 text-muted-foreground" aria-hidden="true" />
+                  </button>
+                )}
+                {timelineFollow.showJumpToLatest && (
+                  <button
+                    type="button"
+                    onPointerDown={(event) => event.preventDefault()}
+                    onClick={() => timelineFollow.jumpToLatest("smooth")}
+                    className="pointer-events-auto inline-flex items-center gap-1.5 rounded-full border border-border bg-popover/95 px-3 py-1 text-xs font-medium text-foreground shadow-sm backdrop-blur-xs transition-colors hover:bg-accent"
+                  >
+                    <ArrowDown className="size-3 text-muted-foreground" aria-hidden="true" />
+                    <span>Jump to latest</span>
+                  </button>
+                )}
+              </div>
+            )}
+
+            {tab.bannerError && (
+              <div
+                role="alert"
+                data-agent-error-banner="true"
+                className="mx-auto mb-2 w-full max-w-3xl rounded-lg border border-border/80 bg-card px-3 py-2 text-xs shadow-xs"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex min-w-0 flex-1 items-start gap-2">
+                    <AlertTriangle
+                      className="mt-0.5 size-3.5 shrink-0 text-destructive-foreground"
+                      aria-hidden="true"
+                    />
+                    <span className="min-w-0 flex-1 text-foreground wrap-anywhere select-text">
+                      {tab.bannerError.message}
+                    </span>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1">
+                    {tab.bannerError.raw && (
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="ghost"
+                        aria-expanded={errorDetailsOpen}
+                        onClick={() => setErrorDetailsOpen((current) => !current)}
+                        className="h-5 px-1.5 text-[11px] text-muted-foreground"
+                      >
+                        {errorDetailsOpen ? (
+                          <ChevronDown className="size-3" aria-hidden="true" />
+                        ) : (
+                          <ChevronRight className="size-3" aria-hidden="true" />
+                        )}
+                        Details
+                      </Button>
+                    )}
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="ghost"
+                      onClick={() => dismissAgentBannerError(tab.id)}
+                      className="h-5 px-1.5 text-[11px] text-muted-foreground"
+                    >
+                      Dismiss
+                    </Button>
+                  </div>
+                </div>
+                {errorDetailsOpen && tab.bannerError.raw && (
+                  <pre className="mt-2 max-h-40 overflow-auto rounded border border-border/60 bg-panel px-2.5 py-2 font-mono text-[11px] text-muted-foreground whitespace-pre-wrap wrap-anywhere select-text">
+                    {tab.bannerError.raw}
+                  </pre>
+                )}
+              </div>
+            )}
+
+            {tab.queuedPrompts.length > 0 && (
+              <div className="mx-auto mb-2 flex w-full max-w-3xl flex-col gap-1">
+                {tab.queuedPrompts.map((queued) => (
+                  <div
+                    key={queued.id}
+                    data-queued-prompt={queued.id}
+                    className="flex items-center justify-between gap-2 rounded-lg border border-border/70 bg-panel px-2.5 py-1 text-xs"
+                  >
+                    <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                      <span className="shrink-0 font-medium text-muted-foreground">Queued:</span>
+                      <span className="min-w-0 flex-1 truncate text-foreground">{queued.text}</span>
+                      {queued.contexts.length > 0 && (
+                        <span className="shrink-0 text-[11px] text-muted-foreground tabular-nums">
+                          +{count(queued.contexts.length, "context")}
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1">
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="ghost"
+                        aria-label={`Edit queued message: ${queued.text}`}
+                        onClick={() => {
+                          editQueuedPrompt(tab.id, queued.id);
+                          restoreComposerFocus();
+                        }}
+                        className="h-5 px-1.5 text-[11px] text-muted-foreground hover:text-foreground"
+                      >
+                        <Pencil className="size-3" aria-hidden="true" />
+                        Edit
+                      </Button>
+                      <Button
+                        type="button"
+                        size="icon-xs"
+                        variant="ghost"
+                        aria-label={`Remove queued message: ${queued.text}`}
+                        title="Remove queued message"
+                        onClick={() => removeQueuedPrompt(tab.id, queued.id)}
+                        className="size-5 text-muted-foreground hover:text-foreground"
+                      >
+                        <X className="size-3" />
+                      </Button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
             <form
-              className="mx-auto w-full max-w-3xl rounded-xl border border-input bg-card p-2.5 shadow-xs transition-colors focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/25"
+              className="relative mx-auto w-full max-w-3xl rounded-xl border border-input bg-card p-2.5 shadow-xs transition-colors focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/25"
               onSubmit={(event) => {
                 event.preventDefault();
-                handleSend();
+                handleSubmit();
               }}
             >
+              {mentionMatch && (
+                <div
+                  role="listbox"
+                  aria-label="Attach open tab"
+                  className="absolute right-2 bottom-full left-2 z-30 mb-1.5 max-h-56 overflow-y-auto rounded-lg border bg-popover p-1 text-xs text-popover-foreground shadow-lg"
+                >
+                  {mentionChoices.length > 0 ? (
+                    mentionChoices.map((chip, index) => {
+                      const selected = index === clampedMentionIndex;
+                      return (
+                        <button
+                          key={chip.id}
+                          type="button"
+                          role="option"
+                          aria-selected={selected}
+                          onMouseDown={(event) => event.preventDefault()}
+                          onMouseEnter={() => setMentionActiveIndex(index)}
+                          onClick={() => handleSelectMention(chip)}
+                          className={`flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left ${
+                            selected ? "bg-accent text-foreground" : "text-foreground hover:bg-accent/60"
+                          }`}
+                        >
+                          {chip.kind === "browse" ? (
+                            <Globe className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                          ) : (
+                            <SquareTerminal className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                          )}
+                          <span className="min-w-0 flex-1 truncate font-medium">{chip.label}</span>
+                          <span className="shrink-0 text-[11px] text-muted-foreground">
+                            {chip.kind === "browse" ? "Browse" : "SQL"}
+                          </span>
+                        </button>
+                      );
+                    })
+                  ) : (
+                    <div className="px-2 py-1.5 text-muted-foreground">No matching open Browse or SQL tabs</div>
+                  )}
+                </div>
+              )}
+
               {tab.contexts.length > 0 && (
                 <div className="mb-2 flex flex-wrap items-center gap-1.5">
                   {tab.contexts.map((chip) => (
@@ -883,11 +1121,24 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
                 ref={inputRef}
                 rows={2}
                 aria-label="Ask Agent"
-                placeholder="Ask a follow-up, build a visualisation, or inspect a site…"
+                placeholder={
+                  busy
+                    ? "Queue a follow-up message (Enter to queue, @ to mention an open tab)…"
+                    : "Ask a follow-up, build a visualisation, or type @ to attach a tab…"
+                }
                 value={tab.draft}
-                onChange={(event) => setAgentDraft(tab.id, event.target.value)}
-                onKeyDown={handleTextareaKeyDown}
-                className="w-full resize-none bg-transparent text-[13px] leading-relaxed text-foreground outline-none placeholder:text-muted-foreground"
+                onChange={(event) => {
+                  const nextValue = event.target.value;
+                  const nextCursor = event.target.selectionStart ?? nextValue.length;
+                  setMentionCursor(nextCursor);
+                  setAgentDraft(tab.id, nextValue);
+                }}
+                onSelect={(event) => {
+                  const target = event.currentTarget;
+                  setMentionCursor(target.selectionStart ?? target.value.length);
+                }}
+                onKeyDown={handleComposerKeyDown}
+                className="min-h-[44px] max-h-52 w-full resize-none bg-transparent text-[13px] leading-relaxed text-foreground outline-none placeholder:text-muted-foreground"
               />
 
               <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t pt-2">
@@ -945,27 +1196,31 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
                       Rescan harnesses
                     </Button>
                   )}
-
-                  {tab.harnessDisplayName && tab.sessionId && (
-                    <span className="text-[11px] text-muted-foreground">Connected: {tab.harnessDisplayName}</span>
-                  )}
                 </div>
 
-                {busy ? (
-                  <Button type="button" size="xs" variant="outline" onClick={() => void cancelAgentTurn(tab.id)}>
-                    <Square />
-                    Stop
-                  </Button>
-                ) : (
-                  <Button
-                    type="submit"
-                    size="xs"
-                    disabled={!tab.draft.trim() || !selectedHarness}
-                  >
-                    <SendHorizontal />
-                    Send
-                  </Button>
-                )}
+                <div className="flex items-center gap-1.5">
+                  {busy ? (
+                    <>
+                      <Button type="submit" size="xs" disabled={!tab.draft.trim()}>
+                        <SendHorizontal />
+                        Queue
+                      </Button>
+                      <Button type="button" size="xs" variant="outline" onClick={handleStop}>
+                        <Square />
+                        Stop
+                      </Button>
+                    </>
+                  ) : (
+                    <Button
+                      type="submit"
+                      size="xs"
+                      disabled={!tab.draft.trim() || !selectedHarness}
+                    >
+                      <SendHorizontal />
+                      Send
+                    </Button>
+                  )}
+                </div>
               </div>
             </form>
           </div>

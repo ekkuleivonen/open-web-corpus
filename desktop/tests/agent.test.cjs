@@ -82,6 +82,7 @@ function createMockAgentBridge(initialHarnesses) {
     closeSession: [],
   };
 
+  let nextPromptError = null;
   const bridge = {
     harnesses: async () => {
       calls.harnesses += 1;
@@ -95,6 +96,11 @@ function createMockAgentBridge(initialHarnesses) {
     },
     prompt: async (sessionId, prompt) => {
       calls.prompt.push({ sessionId, prompt });
+      if (nextPromptError) {
+        const err = nextPromptError;
+        nextPromptError = null;
+        throw err;
+      }
     },
     respondPermission: async (sessionId, requestId, allow) => {
       calls.respondPermission.push({ sessionId, requestId, allow });
@@ -118,6 +124,9 @@ function createMockAgentBridge(initialHarnesses) {
     calls,
     setHarnesses(next) {
       harnesses = next;
+    },
+    failNextPrompt(message) {
+      nextPromptError = new Error(message);
     },
     emit(envelope) {
       for (const handler of listeners) {
@@ -170,6 +179,15 @@ function loadAgentWorkspaceModules(imports = {}) {
   const crawlCard = load("@/features/agent/crawl-card");
   map["./crawl-card"] = crawlCard;
   map["@/features/agent/crawl-card"] = crawlCard;
+  const markdown = load("@/features/agent/markdown");
+  map["./markdown"] = markdown;
+  map["@/features/agent/markdown"] = markdown;
+  const workLog = load("@/features/agent/work-log");
+  map["./work-log"] = workLog;
+  map["@/features/agent/work-log"] = workLog;
+  const timelineFollow = load("@/features/agent/use-timeline-follow");
+  map["./use-timeline-follow"] = timelineFollow;
+  map["@/features/agent/use-timeline-follow"] = timelineFollow;
   const agentScreen = load("@/features/agent/agent-screen");
   map["./agent-screen"] = agentScreen;
   map["@/features/agent/agent-screen"] = agentScreen;
@@ -248,6 +266,7 @@ async function mountAgentWorkspace(t, { controlImpl = {}, mockAgent = createMock
   global.__lastScrolledId = null;
 
   let menuListener = null;
+  const copiedTexts = [];
   const scope = { generation: 1, networkId: "net-1" };
 
   const modules = loadAgentWorkspaceModules({
@@ -258,7 +277,9 @@ async function mountAgentWorkspace(t, { controlImpl = {}, mockAgent = createMock
       useMenuEvents: (handler) => {
         menuListener = handler;
       },
-      copyText: () => {},
+      copyText: (text) => {
+        copiedTexts.push(text);
+      },
       exportCsv: () => Promise.resolve(false),
     },
     "@/components/ui/dropdown-menu": createDropdownMenuStub(),
@@ -373,6 +394,7 @@ async function mountAgentWorkspace(t, { controlImpl = {}, mockAgent = createMock
   t.after(async () => {
     await act(async () => root.unmount());
     modules["@/features/agent/bridge"].setAgentBridgeOverride(null);
+    modules["@/features/agent/use-timeline-follow"].clearTimelineScrollMemory();
     client.clear();
     window.close();
     delete global.window;
@@ -415,6 +437,7 @@ async function mountAgentWorkspace(t, { controlImpl = {}, mockAgent = createMock
     scope,
     mockAgent,
     modules,
+    copiedTexts,
     getTabs: () => tabsHandle,
     rerenderScope: async (nextScope) => {
       await act(async () => {
@@ -1185,4 +1208,633 @@ test("Agent streams text, renders SQL card, handles Crawl approval and live prog
   await flush();
   assert.equal(ui.getTabs().active.kind, "browse");
   assert.equal(ui.getTabs().active.draft, "https://acme.example/docs");
+});
+
+test("cancelled turn marks running tools as cancelled rather than error", () => {
+  const agentState = loader({ "@/lib/control": { control: {} } })("@/features/agent/state");
+  const { createAgentTab, startAgentTurn, applyAgentEvent, cancelAgentTurnState } = agentState;
+
+  let tab = createAgentTab("tab-cancel");
+  tab = startAgentTurn(tab, "Run a slow query", [], false, 1000);
+  tab = applyAgentEvent(
+    tab,
+    { type: "toolCall", id: "sql-slow", name: "mcp__owc__sql", rawInput: { query: "SELECT * FROM pages" } },
+    1500,
+  );
+  tab = applyAgentEvent(
+    tab,
+    { type: "toolCall", id: "status-1", name: "mcp__owc__status", rawInput: {} },
+    1600,
+  );
+
+  const cancelledByTurnDone = applyAgentEvent(tab, { type: "turnDone", stopReason: "cancelled" }, 3000);
+  assert.equal(cancelledByTurnDone.lastTurnOutcome, "cancelled");
+  assert.equal(cancelledByTurnDone.items.find((i) => i.kind === "sql").status, "cancelled");
+  assert.equal(cancelledByTurnDone.items.find((i) => i.kind === "tool").status, "cancelled");
+  assert.equal(cancelledByTurnDone.items[0].endedAt, 3000);
+
+  const cancelledByAction = cancelAgentTurnState(tab);
+  assert.equal(cancelledByAction.items.find((i) => i.kind === "sql").status, "cancelled");
+  assert.equal(cancelledByAction.items.find((i) => i.kind === "tool").status, "cancelled");
+
+  const cancelledToolUpdate = applyAgentEvent(
+    tab,
+    { type: "toolCallUpdate", id: "sql-slow", name: "mcp__owc__sql", status: "cancelled" },
+    2000,
+  );
+  assert.equal(cancelledToolUpdate.items.find((i) => i.kind === "sql").status, "cancelled");
+  assert.equal(cancelledToolUpdate.items.find((i) => i.kind === "sql").error, null);
+});
+
+test("routine SQL and status fold into timed summary while failed SQL, visuals and approvals stay unfolded, and OutputsIsland auto-expands folded SQL", async (t) => {
+  const controlImpl = {
+    sql: async () => ({
+      indexingUncertain: false,
+      coverage: "1/1 indexers answered",
+      columns: ["site", "pages"],
+      rows: [["acme.example", 5]],
+      elapsedMs: 12,
+    }),
+  };
+
+  const ui = await mountAgentWorkspace(t, { controlImpl });
+
+  await act(async () => {
+    ui.getTabs().openAgentTab();
+  });
+  await flush();
+
+  const agentTabId = ui.getTabs().active.id;
+  const textarea = document.querySelector('textarea[aria-label="Ask Agent"]');
+  await act(async () => {
+    ui.setInputValue(textarea, "Check status and inspect pages");
+  });
+  await ui.click("Send");
+  const sessionId = ui.mockAgent.calls.startSession[0].sessionId;
+
+  await act(async () => {
+    ui.mockAgent.emit({ sessionId, tabId: agentTabId, event: { type: "ready", displayName: "Claude Code" } });
+    ui.mockAgent.emit({
+      sessionId,
+      tabId: agentTabId,
+      event: { type: "toolCall", id: "st-1", name: "mcp__owc__status", rawInput: {} },
+    });
+    ui.mockAgent.emit({
+      sessionId,
+      tabId: agentTabId,
+      event: { type: "toolCallUpdate", id: "st-1", name: "mcp__owc__status", status: "completed", outputText: "OK" },
+    });
+    ui.mockAgent.emit({
+      sessionId,
+      tabId: agentTabId,
+      event: { type: "toolCall", id: "sql-1", name: "mcp__owc__sql", rawInput: { query: "SELECT site FROM pages" } },
+    });
+    ui.mockAgent.emit({
+      sessionId,
+      tabId: agentTabId,
+      event: {
+        type: "toolCallUpdate",
+        id: "sql-1",
+        name: "mcp__owc__sql",
+        status: "completed",
+        outputText: JSON.stringify({
+          total_rows: 5,
+          returned_rows: 5,
+          elapsed_ms: 40,
+          coverage: {
+            kind: "collection",
+            summary: "1 of 2 expected replies answered.",
+            answered: 1,
+            expected: 2,
+            missing_sites: ["beta.example"],
+            ready_captures: 5,
+            archived_captures: 5,
+            awaiting_indexing: 0,
+          },
+        }),
+      },
+    });
+    ui.mockAgent.emit({
+      sessionId,
+      tabId: agentTabId,
+      event: { type: "toolCall", id: "sql-2", name: "mcp__owc__sql", rawInput: { query: "SELECT bad_col FROM pages" } },
+    });
+    ui.mockAgent.emit({
+      sessionId,
+      tabId: agentTabId,
+      event: {
+        type: "toolCallUpdate",
+        id: "sql-2",
+        name: "mcp__owc__sql",
+        status: "failed",
+        outputText: "No column named bad_col",
+      },
+    });
+    ui.mockAgent.emit({
+      sessionId,
+      tabId: agentTabId,
+      event: {
+        type: "toolCallUpdate",
+        id: "vis-1",
+        name: "mcp__owc__visualize",
+        status: "completed",
+        outputText: JSON.stringify({
+          title: "Site counts",
+          kind: "table",
+          sql: "SELECT site FROM pages",
+          spec: {},
+          columns: ["site", "pages"],
+          total_rows: 1,
+          sample_rows: [["acme.example", 5]],
+          elapsed_ms: 12,
+        }),
+      },
+    });
+    ui.mockAgent.emit({
+      sessionId,
+      tabId: agentTabId,
+      event: {
+        type: "permissionRequest",
+        requestId: "req-1",
+        toolName: "mcp__owc__crawl",
+        rawInput: { pattern: "acme.example/*", limit: 5 },
+      },
+    });
+    ui.mockAgent.emit({ sessionId, tabId: agentTabId, event: { type: "turnDone", stopReason: "end_turn" } });
+  });
+  await flush();
+
+  const fold = document.querySelector("[data-work-fold]");
+  assert.ok(fold !== null);
+  assert.match(fold.textContent, /Worked for .* · 1 SQL/);
+  assert.match(fold.textContent, /Partial coverage/);
+  assert.ok(document.getElementById(`agent-sql-${agentTabId}-1`) === null);
+  assert.ok(document.getElementById(`agent-sql-${agentTabId}-2`) !== null);
+  assert.match(ui.text(), /No column named bad_col/);
+  assert.match(ui.text(), /Site counts/);
+  assert.ok(document.querySelector('section[aria-label="Crawl approval"]') !== null);
+  assert.doesNotMatch(ui.text(), /Connected: Claude Code/);
+
+  const islandButton = document.querySelector('button[aria-label="Session outputs: 1 visual · 2 SQL"]');
+  assert.ok(islandButton !== null);
+  await act(async () => {
+    islandButton.click();
+  });
+  await flush();
+
+  const dialog = document.querySelector('div[role="dialog"][aria-label="Session outputs"]');
+  assert.ok(dialog !== null);
+  const jumpSql1 = [...dialog.querySelectorAll("button")].find((btn) => btn.textContent.includes("#1"));
+  assert.ok(jumpSql1 !== null);
+  await act(async () => {
+    jumpSql1.click();
+  });
+  await flush();
+
+  assert.ok(document.getElementById(`agent-sql-${agentTabId}-1`) !== null);
+  assert.equal(global.__lastScrolledId, `agent-sql-${agentTabId}-1`);
+});
+
+test("mid-run follow-ups queue with edit/remove and auto-send on turnDone; failed sends recover draft and show dismissible error banner", async (t) => {
+  const ui = await mountAgentWorkspace(t);
+
+  await act(async () => {
+    ui.getTabs().openAgentTab();
+  });
+  await flush();
+
+  const agentTabId = ui.getTabs().active.id;
+  const textarea = document.querySelector('textarea[aria-label="Ask Agent"]');
+  await act(async () => {
+    ui.setInputValue(textarea, "First question");
+  });
+  await ui.click("Send");
+  const sessionId = ui.mockAgent.calls.startSession[0].sessionId;
+  assert.equal(ui.mockAgent.calls.prompt.length, 1);
+  assert.ok(document.querySelector('[data-live-activity="true"]') !== null);
+
+  await act(async () => {
+    ui.setInputValue(textarea, "Draft to edit");
+  });
+  await act(async () => {
+    textarea.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  });
+  await flush();
+
+  assert.equal(ui.getTabs().active.queuedPrompts.length, 1);
+  assert.equal(ui.getTabs().active.draft, "");
+  assert.match(ui.text(), /Queued:/);
+  assert.match(ui.text(), /Draft to edit/);
+
+  const editBtn = ui.findButton("Edit queued message: Draft to edit");
+  assert.ok(editBtn !== null);
+  await act(async () => {
+    editBtn.click();
+  });
+  await flush();
+  assert.equal(ui.getTabs().active.queuedPrompts.length, 0);
+  assert.equal(ui.getTabs().active.draft, "Draft to edit");
+
+  await act(async () => {
+    ui.setInputValue(textarea, "Drop me");
+  });
+  await ui.click("Queue");
+  assert.equal(ui.getTabs().active.queuedPrompts.length, 1);
+  const removeBtn = ui.findButton("Remove queued message: Drop me");
+  assert.ok(removeBtn !== null);
+  await act(async () => {
+    removeBtn.click();
+  });
+  await flush();
+  assert.equal(ui.getTabs().active.queuedPrompts.length, 0);
+
+  await act(async () => {
+    ui.setInputValue(textarea, "Second queued question");
+  });
+  await act(async () => {
+    textarea.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  });
+  await flush();
+  assert.equal(ui.getTabs().active.queuedPrompts.length, 1);
+
+  await act(async () => {
+    ui.mockAgent.emit({ sessionId, tabId: agentTabId, event: { type: "textDelta", text: "Answer one." } });
+    ui.mockAgent.emit({ sessionId, tabId: agentTabId, event: { type: "turnDone", stopReason: "end_turn" } });
+  });
+  await flush();
+
+  assert.equal(ui.mockAgent.calls.prompt.length, 2);
+  assert.equal(ui.mockAgent.calls.prompt[1].prompt, "Second queued question");
+  assert.equal(ui.getTabs().active.queuedPrompts.length, 0);
+
+  await act(async () => {
+    ui.mockAgent.emit({ sessionId, tabId: agentTabId, event: { type: "textDelta", text: "Answer two." } });
+    ui.mockAgent.emit({ sessionId, tabId: agentTabId, event: { type: "turnDone", stopReason: "end_turn" } });
+  });
+  await flush();
+
+  ui.mockAgent.failNextPrompt("Harness failed to respond\nStack line 1\nStack line 2");
+  await act(async () => {
+    ui.setInputValue(textarea, "Recover this prompt");
+  });
+  await ui.click("Send");
+
+  assert.equal(ui.getTabs().active.draft, "Recover this prompt");
+  const banner = document.querySelector('[data-agent-error-banner="true"]');
+  assert.ok(banner !== null);
+  assert.match(banner.textContent, /Harness failed to respond/);
+  assert.doesNotMatch(banner.textContent, /Stack line 1/);
+
+  const detailsBtn = ui.findButton("Details");
+  assert.ok(detailsBtn !== null);
+  await act(async () => {
+    detailsBtn.click();
+  });
+  await flush();
+  assert.match(banner.textContent, /Stack line 1/);
+
+  const dismissBtn = ui.findButton("Dismiss");
+  assert.ok(dismissBtn !== null);
+  await act(async () => {
+    dismissBtn.click();
+  });
+  await flush();
+  assert.ok(document.querySelector('[data-agent-error-banner="true"]') === null);
+});
+
+test("@ mention menu filters and attaches open Browse and SQL tabs, and removes the @query token", async (t) => {
+  const hit = {
+    url: "https://books.example/catalogue",
+    site: "books.example",
+    title: "Books Catalogue",
+    format: "html",
+    observedAt: "2026-12-20T10:00:00Z",
+    captures: 1,
+    snippet: "Catalogue",
+  };
+  const controlImpl = {
+    query: async () => ({
+      mode: "navigation",
+      targetUrl: hit.url,
+      results: [hit],
+      coverage: "1/1 indexers answered",
+      indexingUncertain: false,
+      answered: 1,
+      expected: 1,
+      missing: [],
+      capturesReady: 1,
+      capturesArchived: 1,
+      elapsedMs: 5,
+    }),
+    sql: async () => ({
+      indexingUncertain: false,
+      coverage: "1/1 indexers answered",
+      columns: ["text", "parse_error"],
+      rows: [["<h1>Books</h1>", null]],
+      elapsedMs: 4,
+    }),
+  };
+
+  const ui = await mountAgentWorkspace(t, { controlImpl });
+
+  await act(async () => {
+    ui.getTabs().submitBrowse(ui.getTabs().active.id, hit.url);
+  });
+  await flush();
+
+  await act(async () => {
+    ui.getTabs().openSqlTab("SELECT site FROM pages LIMIT 10");
+  });
+  await flush();
+
+  await act(async () => {
+    ui.getTabs().openAgentTab();
+  });
+  await flush();
+
+  const textarea = [...document.querySelectorAll('textarea[aria-label="Ask Agent"]')].find(
+    (el) => !el.closest("[hidden]"),
+  );
+  assert.ok(textarea !== null);
+
+  await act(async () => {
+    ui.setInputValue(textarea, "Compare @book");
+  });
+  await flush();
+
+  const listbox = document.querySelector('[role="listbox"][aria-label="Attach open tab"]');
+  assert.ok(listbox !== null);
+  assert.match(listbox.textContent, /Books Catalogue/);
+  assert.doesNotMatch(listbox.textContent, /SQL · pages/);
+
+  await act(async () => {
+    textarea.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  });
+  await flush();
+
+  assert.equal(ui.getTabs().active.contexts.length, 1);
+  assert.equal(ui.getTabs().active.contexts[0].kind, "browse");
+  assert.equal(ui.getTabs().active.contexts[0].label, "Books Catalogue");
+  assert.equal(ui.getTabs().active.draft, "Compare ");
+  assert.ok(document.querySelector('[role="listbox"][aria-label="Attach open tab"]') === null);
+
+  await act(async () => {
+    ui.setInputValue(textarea, "Compare @pages");
+  });
+  await flush();
+  assert.ok(document.querySelector('[role="listbox"][aria-label="Attach open tab"]') !== null);
+
+  await act(async () => {
+    textarea.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  });
+  await flush();
+  assert.ok(document.querySelector('[role="listbox"][aria-label="Attach open tab"]') === null);
+});
+
+test("intent-aware timeline follow releases on upward wheel, shows debounced Jump to latest pill, and restores scroll position across tab switches", async (t) => {
+  const ui = await mountAgentWorkspace(t);
+
+  await act(async () => {
+    ui.getTabs().openAgentTab();
+  });
+  await flush();
+
+  const agentTabId = ui.getTabs().active.id;
+  const textarea = document.querySelector('textarea[aria-label="Ask Agent"]');
+  await act(async () => {
+    ui.setInputValue(textarea, "Show long answer");
+  });
+  await ui.click("Send");
+  const sessionId = ui.mockAgent.calls.startSession[0].sessionId;
+
+  await act(async () => {
+    ui.mockAgent.emit({ sessionId, tabId: agentTabId, event: { type: "textDelta", text: "Paragraph one." } });
+    ui.mockAgent.emit({ sessionId, tabId: agentTabId, event: { type: "turnDone", stopReason: "end_turn" } });
+  });
+  await flush();
+
+  const timeline = document.querySelector('[data-agent-timeline="true"]');
+  assert.ok(timeline !== null);
+  assert.equal(timeline.getAttribute("data-following"), "true");
+
+  Object.defineProperty(timeline, "scrollHeight", { value: 2000, configurable: true });
+  Object.defineProperty(timeline, "clientHeight", { value: 500, configurable: true });
+  timeline.scrollTop = 1500;
+
+  await act(async () => {
+    const wheelEvent = new window.Event("wheel", { bubbles: true });
+    Object.defineProperty(wheelEvent, "deltaY", { value: -120 });
+    timeline.dispatchEvent(wheelEvent);
+  });
+  await flush();
+
+  assert.equal(timeline.getAttribute("data-following"), "false");
+  assert.ok(ui.findButton("Jump to latest") === null);
+
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 180));
+  });
+  await flush();
+
+  const jumpBtn = ui.findButton("Jump to latest");
+  assert.ok(jumpBtn !== null);
+
+  timeline.scrollTop = 420;
+  await act(async () => {
+    timeline.dispatchEvent(new window.Event("scroll", { bubbles: true }));
+  });
+  await flush();
+
+  const browseTabId = ui.getTabs().tabs[0].id;
+  await act(async () => {
+    ui.getTabs().selectTab(browseTabId);
+  });
+  await flush();
+
+  await act(async () => {
+    ui.getTabs().selectTab(agentTabId);
+  });
+  await flush();
+
+  assert.equal(timeline.getAttribute("data-following"), "false");
+  assert.equal(timeline.scrollTop, 420);
+
+  const jumpBtnAgain = ui.findButton("Jump to latest");
+  assert.ok(jumpBtnAgain !== null);
+  await act(async () => {
+    jumpBtnAgain.click();
+  });
+  await flush();
+
+  assert.equal(timeline.getAttribute("data-following"), "true");
+  assert.ok(ui.findButton("Jump to latest") === null);
+});
+
+test("AssistantMarkdown renders GFM tables, nested lists, clickable Browse links, and SQL code blocks with Copy and Open in SQL", async (t) => {
+  const controlImpl = {
+    query: async (input) => ({
+      mode: "navigation",
+      targetUrl: input,
+      results: [],
+      coverage: "1/1 indexers answered",
+      indexingUncertain: false,
+      answered: 1,
+      expected: 1,
+      missing: [],
+      capturesReady: 0,
+      capturesArchived: 0,
+      elapsedMs: 5,
+    }),
+  };
+  const ui = await mountAgentWorkspace(t, { controlImpl });
+
+  await act(async () => {
+    ui.getTabs().openAgentTab();
+  });
+  await flush();
+
+  const agentTabId = ui.getTabs().active.id;
+  const textarea = document.querySelector('textarea[aria-label="Ask Agent"]');
+  await act(async () => {
+    ui.setInputValue(textarea, "Render rich markdown");
+  });
+  await ui.click("Send");
+  const sessionId = ui.mockAgent.calls.startSession[0].sessionId;
+
+  const md = [
+    "## Findings",
+    "",
+    "Check [Books](https://books.example/index) and https://news.example/top with ~~old~~ text.",
+    "",
+    "| Site | Pages |",
+    "| --- | ---: |",
+    "| books.example | 42 |",
+    "",
+    "- Parent item",
+    "  - Nested detail",
+    "",
+    "```sql",
+    "SELECT site, COUNT(*) FROM pages GROUP BY site;",
+    "```",
+  ].join("\n");
+
+  await act(async () => {
+    ui.mockAgent.emit({ sessionId, tabId: agentTabId, event: { type: "textDelta", text: md } });
+    ui.mockAgent.emit({ sessionId, tabId: agentTabId, event: { type: "turnDone", stopReason: "end_turn" } });
+  });
+  await flush();
+
+  const article = document.querySelector("article");
+  assert.ok(article !== null);
+  assert.ok(article.querySelector("h2") !== null);
+  assert.equal(article.querySelector("h2").textContent, "Findings");
+  assert.ok(article.querySelector("del") !== null);
+  assert.equal(article.querySelector("del").textContent, "old");
+
+  const table = article.querySelector("table");
+  assert.ok(table !== null);
+  assert.match(table.textContent, /Site.*Pages.*books\.example.*42/);
+
+  const nestedLists = article.querySelectorAll("ul ul");
+  assert.equal(nestedLists.length, 1);
+  assert.match(nestedLists[0].textContent, /Nested detail/);
+
+  const copyBtn = [...article.querySelectorAll("button")].find((btn) => btn.textContent.trim() === "Copy");
+  assert.ok(copyBtn !== null);
+  await act(async () => {
+    copyBtn.click();
+  });
+  await flush();
+  assert.deepEqual(ui.copiedTexts, ["SELECT site, COUNT(*) FROM pages GROUP BY site;"]);
+
+  const openSqlBtn = [...article.querySelectorAll("button")].find((btn) =>
+    btn.textContent.includes("Open in SQL"),
+  );
+  assert.ok(openSqlBtn !== null);
+  await act(async () => {
+    openSqlBtn.click();
+  });
+  await flush();
+  assert.equal(ui.getTabs().active.kind, "sql");
+  assert.equal(ui.getTabs().active.sql, "SELECT site, COUNT(*) FROM pages GROUP BY site;");
+
+  await act(async () => {
+    ui.getTabs().selectTab(agentTabId);
+  });
+  await flush();
+
+  const bareLinkBtn = [...document.querySelectorAll("article button")].find((btn) =>
+    btn.textContent.includes("https://news.example/top"),
+  );
+  assert.ok(bareLinkBtn !== null);
+  await act(async () => {
+    bareLinkBtn.click();
+  });
+  await flush();
+  assert.equal(ui.getTabs().active.kind, "browse");
+  assert.equal(ui.getTabs().active.draft, "https://news.example/top");
+});
+
+test("off-screen pending crawl approval shows Review crawl request pill that jumps back to approval card", async (t) => {
+  const ui = await mountAgentWorkspace(t);
+
+  let ioCallback = null;
+  const observedIds = [];
+  global.IntersectionObserver = class {
+    constructor(cb) {
+      ioCallback = cb;
+    }
+    observe(el) {
+      observedIds.push(el.id);
+    }
+    disconnect() {}
+  };
+  t.after(() => {
+    delete global.IntersectionObserver;
+  });
+
+  await act(async () => {
+    ui.getTabs().openAgentTab();
+  });
+  await flush();
+
+  const agentTabId = ui.getTabs().active.id;
+  const textarea = document.querySelector('textarea[aria-label="Ask Agent"]');
+  await act(async () => {
+    ui.setInputValue(textarea, "Crawl books.example");
+  });
+  await ui.click("Send");
+  const sessionId = ui.mockAgent.calls.startSession[0].sessionId;
+
+  await act(async () => {
+    ui.mockAgent.emit({
+      sessionId,
+      tabId: agentTabId,
+      event: {
+        type: "permissionRequest",
+        requestId: "perm-offscreen",
+        toolName: "mcp__owc__crawl",
+        rawInput: { pattern: "books.example/*", limit: 20 },
+      },
+    });
+  });
+  await flush();
+
+  assert.equal(observedIds.length, 1);
+  const approvalEl = document.getElementById(observedIds[0]);
+  assert.ok(approvalEl !== null);
+
+  await act(async () => {
+    ioCallback([{ target: approvalEl, isIntersecting: false }]);
+  });
+  await flush();
+
+  const reviewBtn = ui.findButton("Review crawl request");
+  assert.ok(reviewBtn !== null);
+  await act(async () => {
+    reviewBtn.click();
+  });
+  await flush();
+
+  assert.equal(global.__lastScrolledId, observedIds[0]);
 });

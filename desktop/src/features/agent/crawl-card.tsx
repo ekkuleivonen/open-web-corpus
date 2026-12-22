@@ -18,8 +18,9 @@ export function CrawlApprovalCard({
 
   return (
     <section
+      id={item.id}
       aria-label={isCrawl ? "Crawl approval" : `Permission request for ${item.toolName}`}
-      className="rounded-lg border border-warning/40 bg-card p-3.5 text-xs shadow-xs"
+      className="rounded-lg border border-border/60 bg-card p-3.5 text-xs shadow-xs"
     >
       <div className="flex items-start justify-between gap-2">
         <div className="flex items-center gap-2">
@@ -43,7 +44,7 @@ export function CrawlApprovalCard({
       </div>
 
       {(item.from || item.pattern || item.limit !== null) && (
-        <dl className="mt-2.5 grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1 rounded-md border bg-panel px-3 py-2">
+        <dl className="mt-2.5 grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1 rounded-md border border-border/60 bg-panel px-3 py-2">
           {item.from && (
             <div className="contents">
               <dt className="text-muted-foreground">Start</dt>
@@ -76,12 +77,12 @@ export function CrawlApprovalCard({
       )}
 
       {item.decision === "pending" && (
-        <div className="mt-3 flex flex-wrap items-center gap-2">
-          <Button type="button" size="xs" onClick={() => onDecision(true)}>
-            Approve &amp; start
-          </Button>
+        <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
           <Button type="button" size="xs" variant="outline" onClick={() => onDecision(false)}>
             Skip / Decline
+          </Button>
+          <Button type="button" size="xs" onClick={() => onDecision(true)}>
+            Approve &amp; start
           </Button>
         </div>
       )}

@@ -6,12 +6,19 @@ import {
   type VisualResolvedSummary,
   addAgentContext,
   agentTabTitle,
+  applyAgentError,
   applyAgentEvent,
   canConvertAgentFromStartPage,
+  cancelAgentTurnState,
   createAgentTab,
+  dismissAgentBannerError,
+  editQueuedPrompt,
+  enqueueAgentPrompt,
   isBlankAgentStartPage,
   removeAgentContext,
+  removeQueuedPrompt,
   startAgentTurn,
+  startQueuedAgentTurn,
   updateAgentPermissionState,
   updateAgentVisualSummary,
 } from "@/features/agent/state";
@@ -137,6 +144,22 @@ export type WorkspaceTabsAction =
       contexts: AgentContextChip[];
       startingSession: boolean;
     }
+  | {
+      type: "agent-enqueue-prompt";
+      id: string;
+      text: string;
+      contexts: AgentContextChip[];
+    }
+  | { type: "agent-remove-queued-prompt"; id: string; queueId: string }
+  | { type: "agent-edit-queued-prompt"; id: string; queueId: string }
+  | {
+      type: "agent-start-queued-turn";
+      id: string;
+      queueId: string;
+      startingSession: boolean;
+    }
+  | { type: "agent-cancel-turn"; id: string }
+  | { type: "agent-dismiss-error"; id: string }
   | { type: "agent-session-started"; id: string; sessionId: string }
   | { type: "agent-session-error"; id: string; message: string }
   | { type: "agent-event"; id: string; sessionId: string; event: AgentEvent }
@@ -579,6 +602,42 @@ export function tabsReducer(state: WorkspaceTabsState, action: WorkspaceTabsActi
         return startAgentTurn(tab, action.text, action.contexts, action.startingSession);
       });
     }
+    case "agent-enqueue-prompt": {
+      return updateTab(state, action.id, (tab) => {
+        if (tab.kind !== "agent") return tab;
+        return enqueueAgentPrompt(tab, action.text, action.contexts);
+      });
+    }
+    case "agent-remove-queued-prompt": {
+      return updateTab(state, action.id, (tab) => {
+        if (tab.kind !== "agent") return tab;
+        return removeQueuedPrompt(tab, action.queueId);
+      });
+    }
+    case "agent-edit-queued-prompt": {
+      return updateTab(state, action.id, (tab) => {
+        if (tab.kind !== "agent") return tab;
+        return editQueuedPrompt(tab, action.queueId);
+      });
+    }
+    case "agent-start-queued-turn": {
+      return updateTab(state, action.id, (tab) => {
+        if (tab.kind !== "agent") return tab;
+        return startQueuedAgentTurn(tab, action.queueId, action.startingSession);
+      });
+    }
+    case "agent-cancel-turn": {
+      return updateTab(state, action.id, (tab) => {
+        if (tab.kind !== "agent") return tab;
+        return cancelAgentTurnState(tab);
+      });
+    }
+    case "agent-dismiss-error": {
+      return updateTab(state, action.id, (tab) => {
+        if (tab.kind !== "agent") return tab;
+        return dismissAgentBannerError(tab);
+      });
+    }
     case "agent-session-started": {
       return updateTab(state, action.id, (tab) => {
         if (tab.kind !== "agent") return tab;
@@ -592,17 +651,7 @@ export function tabsReducer(state: WorkspaceTabsState, action: WorkspaceTabsActi
     case "agent-session-error": {
       return updateTab(state, action.id, (tab) => {
         if (tab.kind !== "agent") return tab;
-        const seq = tab.nextItemSeq;
-        return {
-          ...tab,
-          sessionStatus: tab.sessionId ? "ready" : "error",
-          statusMessage: null,
-          items: [
-            ...tab.items,
-            { id: `agent-err-${tab.id}-${seq}`, kind: "error", message: action.message },
-          ],
-          nextItemSeq: seq + 1,
-        };
+        return applyAgentError(tab, action.message);
       });
     }
     case "agent-event": {

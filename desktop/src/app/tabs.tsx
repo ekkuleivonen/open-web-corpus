@@ -82,6 +82,10 @@ export type TabsContextValue = {
   addAgentContext: (tabId: string, context: AgentContextChip) => void;
   removeAgentContext: (tabId: string, contextId: string) => void;
   sendAgentPrompt: (tabId: string, promptText?: string, harnessOverride?: string | null) => Promise<void>;
+  enqueueAgentPrompt: (tabId: string, promptText?: string, contextsOverride?: AgentContextChip[]) => void;
+  removeQueuedPrompt: (tabId: string, queueId: string) => void;
+  editQueuedPrompt: (tabId: string, queueId: string) => void;
+  dismissAgentBannerError: (tabId: string) => void;
   cancelAgentTurn: (tabId: string) => Promise<void>;
   respondAgentPermission: (tabId: string, requestId: string, allow: boolean) => Promise<void>;
   updateAgentVisualSummary: (tabId: string, itemId: string, summary: VisualResolvedSummary) => void;
@@ -504,30 +508,38 @@ export function TabsProvider({ scope, children }: { scope: Scope; children: Reac
     dispatch({ type: "agent-remove-context", id: tabId, contextId });
   }
 
-  async function sendAgentPrompt(
-    tabId: string,
-    promptText?: string,
-    harnessOverride?: string | null,
-  ): Promise<void> {
+  function enqueueAgentPrompt(tabId: string, promptText?: string, contextsOverride?: AgentContextChip[]) {
     const found = stateRef.current.tabs.find((tab) => tab.id === tabId);
     if (!found || found.kind !== "agent") return;
-    if (found.sessionStatus === "starting" || found.sessionStatus === "streaming") return;
-
     const text = (promptText ?? found.draft).trim();
     if (!text) return;
-
-    const attached = [...found.contexts];
-    const existingSessionId = found.sessionId ?? agentSessionsRef.current.get(tabId) ?? null;
-    const needsSession = existingSessionId === null;
-
     dispatch({
-      type: "agent-start-turn",
+      type: "agent-enqueue-prompt",
       id: tabId,
       text,
-      contexts: attached,
-      startingSession: needsSession,
+      contexts: contextsOverride ? [...contextsOverride] : [...found.contexts],
     });
+  }
 
+  function removeQueuedPrompt(tabId: string, queueId: string) {
+    dispatch({ type: "agent-remove-queued-prompt", id: tabId, queueId });
+  }
+
+  function editQueuedPrompt(tabId: string, queueId: string) {
+    dispatch({ type: "agent-edit-queued-prompt", id: tabId, queueId });
+  }
+
+  function dismissAgentBannerError(tabId: string) {
+    dispatch({ type: "agent-dismiss-error", id: tabId });
+  }
+
+  async function deliverAgentPrompt(
+    tabId: string,
+    text: string,
+    attached: AgentContextChip[],
+    existingSessionId: string | null,
+    harnessOverride: string | null,
+  ): Promise<void> {
     let sessionId = existingSessionId;
     if (!sessionId) {
       try {
@@ -535,7 +547,7 @@ export function TabsProvider({ scope, children }: { scope: Scope; children: Reac
           tabId,
           generation: scope.generation,
           networkId: scope.networkId,
-          harnessOverride: harnessOverride ?? found.harnessId ?? null,
+          harnessOverride,
         });
         if (closedTabsRef.current.has(tabId)) {
           void agentBridge.closeSession(started).catch(() => {});
@@ -568,10 +580,68 @@ export function TabsProvider({ scope, children }: { scope: Scope; children: Reac
     }
   }
 
+  async function sendAgentPrompt(
+    tabId: string,
+    promptText?: string,
+    harnessOverride?: string | null,
+  ): Promise<void> {
+    const found = stateRef.current.tabs.find((tab) => tab.id === tabId);
+    if (!found || found.kind !== "agent") return;
+    if (found.sessionStatus === "starting" || found.sessionStatus === "streaming") return;
+
+    const text = (promptText ?? found.draft).trim();
+    if (!text) return;
+
+    const attached = [...found.contexts];
+    const existingSessionId = found.sessionId ?? agentSessionsRef.current.get(tabId) ?? null;
+    const needsSession = existingSessionId === null;
+
+    dispatch({
+      type: "agent-start-turn",
+      id: tabId,
+      text,
+      contexts: attached,
+      startingSession: needsSession,
+    });
+
+    await deliverAgentPrompt(tabId, text, attached, existingSessionId, harnessOverride ?? found.harnessId ?? null);
+  }
+
+  const dispatchNextQueuedPrompt = useEffectEvent((tabId: string) => {
+    const found = stateRef.current.tabs.find((tab) => tab.id === tabId);
+    if (!found || found.kind !== "agent") return;
+    if (found.sessionStatus !== "ready" || found.lastTurnOutcome !== "completed") return;
+    const next = found.queuedPrompts[0];
+    if (!next) return;
+    const existingSessionId = found.sessionId ?? agentSessionsRef.current.get(tabId) ?? null;
+    const needsSession = existingSessionId === null;
+    dispatch({
+      type: "agent-start-queued-turn",
+      id: tabId,
+      queueId: next.id,
+      startingSession: needsSession,
+    });
+    void deliverAgentPrompt(tabId, next.text, [...next.contexts], existingSessionId, found.harnessId ?? null);
+  });
+
+  useEffect(() => {
+    for (const tab of state.tabs) {
+      if (
+        tab.kind === "agent" &&
+        tab.sessionStatus === "ready" &&
+        tab.lastTurnOutcome === "completed" &&
+        tab.queuedPrompts.length > 0
+      ) {
+        dispatchNextQueuedPrompt(tab.id);
+      }
+    }
+  }, [state.tabs]);
+
   async function cancelAgentTurn(tabId: string): Promise<void> {
     const found = stateRef.current.tabs.find((tab) => tab.id === tabId);
     const sessionId =
       (found?.kind === "agent" ? found.sessionId : null) ?? agentSessionsRef.current.get(tabId) ?? null;
+    dispatch({ type: "agent-cancel-turn", id: tabId });
     if (!sessionId) return;
     try {
       await agentBridge.cancelTurn(sessionId);
@@ -695,6 +765,7 @@ export function TabsProvider({ scope, children }: { scope: Scope; children: Reac
     }
 
     if (
+      !event.defaultPrevented &&
       current.kind === "agent" &&
       event.key === "Escape" &&
       (current.sessionStatus === "starting" || current.sessionStatus === "streaming")
@@ -753,6 +824,10 @@ export function TabsProvider({ scope, children }: { scope: Scope; children: Reac
     addAgentContext,
     removeAgentContext,
     sendAgentPrompt,
+    enqueueAgentPrompt,
+    removeQueuedPrompt,
+    editQueuedPrompt,
+    dismissAgentBannerError,
     cancelAgentTurn,
     respondAgentPermission,
     updateAgentVisualSummary,

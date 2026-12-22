@@ -30,11 +30,15 @@ export type SqlContextChip = {
 
 export type AgentContextChip = BrowseContextChip | SqlContextChip;
 
+export type AgentToolStatus = "running" | "done" | "cancelled" | "error";
+
 export type AgentUserItem = {
   id: string;
   kind: "user";
   text: string;
   contexts: AgentContextChip[];
+  startedAt?: number;
+  endedAt?: number | null;
 };
 
 export type AgentAssistantItem = {
@@ -50,7 +54,7 @@ export type AgentSqlItem = {
   toolCallId: string;
   sqlNumber: number;
   query: string;
-  status: "running" | "completed" | "failed";
+  status: AgentToolStatus;
   totalRows?: number | null;
   returnedRows?: number | null;
   coverage?: string | null;
@@ -65,7 +69,7 @@ export type AgentToolItem = {
   toolCallId: string;
   toolName: string;
   summary: string;
-  status: "running" | "completed" | "failed";
+  status: AgentToolStatus;
   detail?: string | null;
 };
 
@@ -113,12 +117,6 @@ export type AgentVisualItem = {
   resolvedSummary?: VisualResolvedSummary;
 };
 
-export type AgentErrorItem = {
-  id: string;
-  kind: "error";
-  message: string;
-};
-
 export type AgentTimelineItem =
   | AgentUserItem
   | AgentAssistantItem
@@ -126,8 +124,25 @@ export type AgentTimelineItem =
   | AgentToolItem
   | AgentCrawlApprovalItem
   | AgentCrawlStatusItem
-  | AgentVisualItem
-  | AgentErrorItem;
+  | AgentVisualItem;
+
+export type AgentQueuedPrompt = {
+  id: string;
+  text: string;
+  contexts: AgentContextChip[];
+};
+
+export type AgentSubmittedDraft = {
+  text: string;
+  contexts: AgentContextChip[];
+};
+
+export type AgentBannerError = {
+  message: string;
+  raw?: string;
+};
+
+export type AgentTurnOutcome = "completed" | "cancelled" | "error";
 
 export type AgentSessionStatus = "idle" | "starting" | "ready" | "streaming" | "closed" | "error";
 
@@ -143,6 +158,12 @@ export type AgentTab = {
   sessionStatus: AgentSessionStatus;
   statusMessage: string | null;
   items: AgentTimelineItem[];
+  queuedPrompts: AgentQueuedPrompt[];
+  lastSubmittedDraft: AgentSubmittedDraft | null;
+  bannerError: AgentBannerError | null;
+  activeTurnStartedAt: number | null;
+  turnHadOutput: boolean;
+  lastTurnOutcome: AgentTurnOutcome | null;
   nextSqlNumber: number;
   nextVisualNumber: number;
   nextItemSeq: number;
@@ -326,6 +347,12 @@ export function createAgentTab(
     sessionStatus: "idle",
     statusMessage: null,
     items: [],
+    queuedPrompts: [],
+    lastSubmittedDraft: null,
+    bannerError: null,
+    activeTurnStartedAt: null,
+    turnHadOutput: false,
+    lastTurnOutcome: null,
     nextSqlNumber: 1,
     nextVisualNumber: 1,
     nextItemSeq: 1,
@@ -387,11 +414,75 @@ function finishStreamingAssistant(items: readonly AgentTimelineItem[]): AgentTim
   return changed ? next : [...items];
 }
 
+function cancelRunningTools(items: readonly AgentTimelineItem[]): AgentTimelineItem[] {
+  let changed = false;
+  const next = items.map((item) => {
+    if ((item.kind === "sql" || item.kind === "tool") && item.status === "running") {
+      changed = true;
+      return { ...item, status: "cancelled" as const };
+    }
+    return item;
+  });
+  return changed ? next : [...items];
+}
+
+function stampLatestUserTurnEnded(items: readonly AgentTimelineItem[], endedAt: number): AgentTimelineItem[] {
+  for (let index = items.length - 1; index >= 0; index -= 1) {
+    const item = items[index];
+    if (item.kind === "user") {
+      if (item.endedAt !== null && item.endedAt !== undefined) return [...items];
+      const next = [...items];
+      next[index] = { ...item, endedAt };
+      return next;
+    }
+  }
+  return [...items];
+}
+
+function mergeContextChips(
+  existing: readonly AgentContextChip[],
+  incoming: readonly AgentContextChip[],
+): AgentContextChip[] {
+  if (incoming.length === 0) return [...existing];
+  const seen = new Set(existing.map((chip) => chip.id));
+  const merged = [...existing];
+  for (const chip of incoming) {
+    if (!seen.has(chip.id)) {
+      seen.add(chip.id);
+      merged.push(chip);
+    }
+  }
+  return merged;
+}
+
+export function isCancelledStopReason(stopReason: string | null | undefined): boolean {
+  const lower = (stopReason ?? "").trim().toLowerCase();
+  return lower === "cancelled" || lower === "canceled" || lower.includes("cancel");
+}
+
+export function formatBannerError(raw: string): AgentBannerError {
+  const trimmed = raw.trim() || "Something went wrong.";
+  const lines = trimmed
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+  if (lines.length > 1) {
+    const first = lines[0];
+    const message = first.length > 160 ? `${first.slice(0, 157).trimEnd()}…` : first;
+    return { message, raw: trimmed };
+  }
+  if (trimmed.length > 160) {
+    return { message: `${trimmed.slice(0, 157).trimEnd()}…`, raw: trimmed };
+  }
+  return { message: trimmed };
+}
+
 export function startAgentTurn(
   tab: AgentTab,
   text: string,
   contexts: AgentContextChip[],
   startingSession: boolean,
+  now = Date.now(),
 ): AgentTab {
   const seq = tab.nextItemSeq;
   const userItem: AgentUserItem = {
@@ -399,6 +490,8 @@ export function startAgentTurn(
     kind: "user",
     text,
     contexts: [...contexts],
+    startedAt: now,
+    endedAt: null,
   };
   return {
     ...tab,
@@ -408,7 +501,131 @@ export function startAgentTurn(
     sessionStatus: startingSession ? "starting" : "streaming",
     statusMessage: startingSession ? "Starting AI harness…" : null,
     items: [...finishStreamingAssistant(tab.items), userItem],
+    lastSubmittedDraft: { text, contexts: [...contexts] },
+    bannerError: null,
+    activeTurnStartedAt: now,
+    turnHadOutput: false,
+    lastTurnOutcome: null,
     nextItemSeq: seq + 1,
+  };
+}
+
+export function enqueueAgentPrompt(
+  tab: AgentTab,
+  text: string,
+  contexts: readonly AgentContextChip[],
+): AgentTab {
+  const trimmed = text.trim();
+  if (!trimmed) return tab;
+  const seq = tab.nextItemSeq;
+  return {
+    ...tab,
+    draft: "",
+    contexts: [],
+    queuedPrompts: [
+      ...tab.queuedPrompts,
+      {
+        id: `agent-queue-${tab.id}-${seq}`,
+        text: trimmed,
+        contexts: [...contexts],
+      },
+    ],
+    nextItemSeq: seq + 1,
+  };
+}
+
+export function removeQueuedPrompt(tab: AgentTab, queueId: string): AgentTab {
+  const next = tab.queuedPrompts.filter((entry) => entry.id !== queueId);
+  if (next.length === tab.queuedPrompts.length) return tab;
+  return { ...tab, queuedPrompts: next };
+}
+
+export function editQueuedPrompt(tab: AgentTab, queueId: string): AgentTab {
+  const entry = tab.queuedPrompts.find((item) => item.id === queueId);
+  if (!entry) return tab;
+  return {
+    ...tab,
+    draft: entry.text,
+    contexts: mergeContextChips(tab.contexts, entry.contexts),
+    queuedPrompts: tab.queuedPrompts.filter((item) => item.id !== queueId),
+  };
+}
+
+export function startQueuedAgentTurn(
+  tab: AgentTab,
+  queueId: string,
+  startingSession: boolean,
+  now = Date.now(),
+): AgentTab {
+  const entry = tab.queuedPrompts.find((item) => item.id === queueId);
+  if (!entry) return tab;
+  const seq = tab.nextItemSeq;
+  const userItem: AgentUserItem = {
+    id: `agent-user-${tab.id}-${seq}`,
+    kind: "user",
+    text: entry.text,
+    contexts: [...entry.contexts],
+    startedAt: now,
+    endedAt: null,
+  };
+  return {
+    ...tab,
+    fromStartPage: false,
+    sessionStatus: startingSession ? "starting" : "streaming",
+    statusMessage: startingSession ? "Starting AI harness…" : null,
+    items: [...finishStreamingAssistant(tab.items), userItem],
+    queuedPrompts: tab.queuedPrompts.filter((item) => item.id !== queueId),
+    lastSubmittedDraft: { text: entry.text, contexts: [...entry.contexts] },
+    bannerError: null,
+    activeTurnStartedAt: now,
+    turnHadOutput: false,
+    lastTurnOutcome: null,
+    nextItemSeq: seq + 1,
+  };
+}
+
+export function cancelAgentTurnState(tab: AgentTab): AgentTab {
+  const items = cancelRunningTools(tab.items);
+  return {
+    ...tab,
+    items,
+  };
+}
+
+export function dismissAgentBannerError(tab: AgentTab): AgentTab {
+  if (tab.bannerError === null) return tab;
+  return { ...tab, bannerError: null };
+}
+
+export function applyAgentError(tab: AgentTab, message: string, now = Date.now()): AgentTab {
+  const baseItems = finishStreamingAssistant(tab.items);
+  const shouldRecover = !tab.turnHadOutput && tab.lastSubmittedDraft !== null;
+  let items = baseItems;
+  let draft = tab.draft;
+  let contexts = tab.contexts;
+
+  if (shouldRecover && tab.lastSubmittedDraft) {
+    if (items.length > 0 && items[items.length - 1].kind === "user") {
+      items = items.slice(0, -1);
+    }
+    draft = tab.draft.trim().length > 0 ? tab.draft : tab.lastSubmittedDraft.text;
+    contexts = mergeContextChips(tab.contexts, tab.lastSubmittedDraft.contexts);
+  } else {
+    items = stampLatestUserTurnEnded(baseItems, now);
+  }
+
+  return {
+    ...tab,
+    draft,
+    contexts,
+    sessionStatus: tab.sessionStatus === "closed" ? "closed" : tab.sessionId ? "ready" : "error",
+    statusMessage: null,
+    items,
+    bannerError: formatBannerError(message),
+    lastSubmittedDraft: null,
+    activeTurnStartedAt: null,
+    turnHadOutput: false,
+    lastTurnOutcome: "error",
   };
 }
 
@@ -465,10 +682,11 @@ function numberField(input: unknown, key: string): number | null {
   return typeof val === "number" && Number.isFinite(val) ? val : null;
 }
 
-function normalizeToolStatus(status: string | null | undefined): "running" | "completed" | "failed" {
+function normalizeToolStatus(status: string | null | undefined): AgentToolStatus {
   const lower = (status ?? "").toLowerCase();
-  if (lower === "completed" || lower === "complete" || lower === "done") return "completed";
-  if (lower === "failed" || lower === "error" || lower === "cancelled") return "failed";
+  if (lower === "completed" || lower === "complete" || lower === "done") return "done";
+  if (lower === "cancelled" || lower === "canceled") return "cancelled";
+  if (lower === "failed" || lower === "error") return "error";
   return "running";
 }
 
@@ -566,7 +784,7 @@ function statusToolSummary(rawInput: unknown, done: boolean): string {
   return done ? "Checked network status" : "Checking network status…";
 }
 
-export function applyAgentEvent(tab: AgentTab, event: AgentEvent): AgentTab {
+export function applyAgentEvent(tab: AgentTab, event: AgentEvent, now = Date.now()): AgentTab {
   switch (event.type) {
     case "ready": {
       return {
@@ -592,6 +810,8 @@ export function applyAgentEvent(tab: AgentTab, event: AgentEvent): AgentTab {
           ...tab,
           sessionStatus: "streaming",
           statusMessage: null,
+          turnHadOutput: true,
+          lastSubmittedDraft: null,
           items,
         };
       }
@@ -606,6 +826,8 @@ export function applyAgentEvent(tab: AgentTab, event: AgentEvent): AgentTab {
         ...tab,
         sessionStatus: "streaming",
         statusMessage: null,
+        turnHadOutput: true,
+        lastSubmittedDraft: null,
         items,
         nextItemSeq: seq + 1,
       };
@@ -614,11 +836,11 @@ export function applyAgentEvent(tab: AgentTab, event: AgentEvent): AgentTab {
       const items = finishStreamingAssistant(tab.items);
       const name = event.name ?? "";
       if (isCrawlTool(name)) {
-        return { ...tab, sessionStatus: "streaming", items };
+        return { ...tab, sessionStatus: "streaming", turnHadOutput: true, lastSubmittedDraft: null, items };
       }
       if (isSqlTool(name)) {
         if (items.some((item) => item.kind === "sql" && item.toolCallId === event.id)) {
-          return { ...tab, sessionStatus: "streaming", items };
+          return { ...tab, sessionStatus: "streaming", turnHadOutput: true, lastSubmittedDraft: null, items };
         }
         const sqlNumber = tab.nextSqlNumber;
         const query = stringField(event.rawInput, "query") ?? stringField(event.rawInput, "sql") ?? "";
@@ -633,6 +855,8 @@ export function applyAgentEvent(tab: AgentTab, event: AgentEvent): AgentTab {
         return {
           ...tab,
           sessionStatus: "streaming",
+          turnHadOutput: true,
+          lastSubmittedDraft: null,
           items,
           nextSqlNumber: sqlNumber + 1,
         };
@@ -643,7 +867,7 @@ export function applyAgentEvent(tab: AgentTab, event: AgentEvent): AgentTab {
             (item) => (item.kind === "tool" || item.kind === "visual") && item.toolCallId === event.id,
           )
         ) {
-          return { ...tab, sessionStatus: "streaming", items };
+          return { ...tab, sessionStatus: "streaming", turnHadOutput: true, lastSubmittedDraft: null, items };
         }
         const title = stringField(event.rawInput, "title");
         const seq = tab.nextItemSeq;
@@ -658,12 +882,14 @@ export function applyAgentEvent(tab: AgentTab, event: AgentEvent): AgentTab {
         return {
           ...tab,
           sessionStatus: "streaming",
+          turnHadOutput: true,
+          lastSubmittedDraft: null,
           items,
           nextItemSeq: seq + 1,
         };
       }
       if (items.some((item) => item.kind === "tool" && item.toolCallId === event.id)) {
-        return { ...tab, sessionStatus: "streaming", items };
+        return { ...tab, sessionStatus: "streaming", turnHadOutput: true, lastSubmittedDraft: null, items };
       }
       const seq = tab.nextItemSeq;
       const summary = isStatusTool(name)
@@ -680,6 +906,8 @@ export function applyAgentEvent(tab: AgentTab, event: AgentEvent): AgentTab {
       return {
         ...tab,
         sessionStatus: "streaming",
+        turnHadOutput: true,
+        lastSubmittedDraft: null,
         items,
         nextItemSeq: seq + 1,
       };
@@ -713,9 +941,9 @@ export function applyAgentEvent(tab: AgentTab, event: AgentEvent): AgentTab {
             elapsedMs: parsed && typeof parsed.elapsed_ms === "number" ? parsed.elapsed_ms : existing.elapsedMs,
             coverage: cov.summary ?? existing.coverage,
             indexingUncertain: parsed ? cov.uncertain : existing.indexingUncertain,
-            error: status === "failed" ? (event.outputText ?? "SQL query failed.") : null,
+            error: status === "error" ? (event.outputText ?? "SQL query failed.") : null,
           };
-          return { ...tab, items };
+          return { ...tab, turnHadOutput: true, lastSubmittedDraft: null, items };
         }
         const sqlNumber = tab.nextSqlNumber;
         items.push({
@@ -730,13 +958,13 @@ export function applyAgentEvent(tab: AgentTab, event: AgentEvent): AgentTab {
           elapsedMs: parsed && typeof parsed.elapsed_ms === "number" ? parsed.elapsed_ms : null,
           coverage: cov.summary,
           indexingUncertain: cov.uncertain,
-          error: status === "failed" ? (event.outputText ?? "SQL query failed.") : null,
+          error: status === "error" ? (event.outputText ?? "SQL query failed.") : null,
         });
-        return { ...tab, items, nextSqlNumber: sqlNumber + 1 };
+        return { ...tab, turnHadOutput: true, lastSubmittedDraft: null, items, nextSqlNumber: sqlNumber + 1 };
       }
 
       if (isVisualizeTool(effectiveName) || (existing?.kind === "tool" && existing.toolName === "visualize")) {
-        if (status === "completed") {
+        if (status === "done") {
           const visual = parseVisualizeOutput(event.outputText ?? event.rawOutput);
           if (visual) {
             const visualNumber = existing?.kind === "visual" ? existing.visualNumber : tab.nextVisualNumber;
@@ -755,6 +983,8 @@ export function applyAgentEvent(tab: AgentTab, event: AgentEvent): AgentTab {
             }
             return {
               ...tab,
+              turnHadOutput: true,
+              lastSubmittedDraft: null,
               items,
               nextVisualNumber:
                 existing?.kind === "visual" ? tab.nextVisualNumber : tab.nextVisualNumber + 1,
@@ -763,24 +993,24 @@ export function applyAgentEvent(tab: AgentTab, event: AgentEvent): AgentTab {
           if (existingIndex >= 0 && existing?.kind === "tool") {
             items[existingIndex] = {
               ...existing,
-              status: "failed",
+              status: "error",
               summary: "Could not build visualisation",
               detail: event.outputText ?? "Invalid visualisation output.",
             };
-            return { ...tab, items };
+            return { ...tab, turnHadOutput: true, lastSubmittedDraft: null, items };
           }
-          return { ...tab, items };
+          return { ...tab, turnHadOutput: true, lastSubmittedDraft: null, items };
         }
-        if (status === "failed" && existingIndex >= 0 && existing?.kind === "tool") {
+        if ((status === "error" || status === "cancelled") && existingIndex >= 0 && existing?.kind === "tool") {
           items[existingIndex] = {
             ...existing,
-            status: "failed",
-            summary: "Visualisation failed",
-            detail: event.outputText ?? "Visualisation failed.",
+            status,
+            summary: status === "cancelled" ? "Visualisation cancelled" : "Visualisation failed",
+            detail: status === "cancelled" ? null : (event.outputText ?? "Visualisation failed."),
           };
-          return { ...tab, items };
+          return { ...tab, turnHadOutput: true, lastSubmittedDraft: null, items };
         }
-        return { ...tab, items };
+        return { ...tab, turnHadOutput: true, lastSubmittedDraft: null, items };
       }
 
       if (isCrawlTool(effectiveName) || existing?.kind === "crawl-status") {
@@ -801,9 +1031,13 @@ export function applyAgentEvent(tab: AgentTab, event: AgentEvent): AgentTab {
           approval?.limit ??
           null;
 
-        if (status === "failed") {
+        if (status === "cancelled") {
+          return { ...tab, turnHadOutput: true, lastSubmittedDraft: null, items };
+        }
+
+        if (status === "error") {
           if (approval && approval.decision === "declined") {
-            return { ...tab, items };
+            return { ...tab, turnHadOutput: true, lastSubmittedDraft: null, items };
           }
           const nextItem: AgentCrawlStatusItem = {
             id: existing?.id ?? `agent-crawl-${tab.id}-${tab.nextItemSeq}`,
@@ -818,17 +1052,17 @@ export function applyAgentEvent(tab: AgentTab, event: AgentEvent): AgentTab {
           };
           if (existingIndex >= 0) {
             items[existingIndex] = nextItem;
-            return { ...tab, items };
+            return { ...tab, turnHadOutput: true, lastSubmittedDraft: null, items };
           }
           items.push(nextItem);
-          return { ...tab, items, nextItemSeq: tab.nextItemSeq + 1 };
+          return { ...tab, turnHadOutput: true, lastSubmittedDraft: null, items, nextItemSeq: tab.nextItemSeq + 1 };
         }
 
-        if (status === "completed") {
+        if (status === "done") {
           const parsed = parseJsonObject(event.outputText);
           if (!parsed) {
             if (approval && approval.decision === "declined") {
-              return { ...tab, items };
+              return { ...tab, turnHadOutput: true, lastSubmittedDraft: null, items };
             }
             const nextItem: AgentCrawlStatusItem = {
               id: existing?.id ?? `agent-crawl-${tab.id}-${tab.nextItemSeq}`,
@@ -843,10 +1077,10 @@ export function applyAgentEvent(tab: AgentTab, event: AgentEvent): AgentTab {
             };
             if (existingIndex >= 0) {
               items[existingIndex] = nextItem;
-              return { ...tab, items };
+              return { ...tab, turnHadOutput: true, lastSubmittedDraft: null, items };
             }
             items.push(nextItem);
-            return { ...tab, items, nextItemSeq: tab.nextItemSeq + 1 };
+            return { ...tab, turnHadOutput: true, lastSubmittedDraft: null, items, nextItemSeq: tab.nextItemSeq + 1 };
           }
 
           const crawlState = parsed.state === "finished" ? "finished" : "accepted";
@@ -865,18 +1099,18 @@ export function applyAgentEvent(tab: AgentTab, event: AgentEvent): AgentTab {
           };
           if (existingIndex >= 0) {
             items[existingIndex] = nextItem;
-            return { ...tab, items };
+            return { ...tab, turnHadOutput: true, lastSubmittedDraft: null, items };
           }
           items.push(nextItem);
-          return { ...tab, items, nextItemSeq: tab.nextItemSeq + 1 };
+          return { ...tab, turnHadOutput: true, lastSubmittedDraft: null, items, nextItemSeq: tab.nextItemSeq + 1 };
         }
 
-        return { ...tab, items };
+        return { ...tab, turnHadOutput: true, lastSubmittedDraft: null, items };
       }
 
       if (existingIndex >= 0 && existing?.kind === "tool") {
         const nextSummary =
-          isStatusTool(effectiveName) && status === "completed"
+          isStatusTool(effectiveName) && status === "done"
             ? statusToolSummary(event.rawInput, true)
             : existing.summary;
         items[existingIndex] = {
@@ -885,7 +1119,7 @@ export function applyAgentEvent(tab: AgentTab, event: AgentEvent): AgentTab {
           summary: nextSummary,
           detail: event.outputText ?? existing.detail,
         };
-        return { ...tab, items };
+        return { ...tab, turnHadOutput: true, lastSubmittedDraft: null, items };
       }
 
       const seq = tab.nextItemSeq;
@@ -896,19 +1130,21 @@ export function applyAgentEvent(tab: AgentTab, event: AgentEvent): AgentTab {
         toolCallId: event.id,
         toolName,
         summary: isStatusTool(effectiveName)
-          ? statusToolSummary(event.rawInput, status === "completed")
-          : status === "completed"
+          ? statusToolSummary(event.rawInput, status === "done")
+          : status === "done"
             ? `Finished ${toolName}`
-            : `Running ${toolName}…`,
+            : status === "cancelled"
+              ? `Cancelled ${toolName}`
+              : `Running ${toolName}…`,
         status,
         detail: event.outputText ?? null,
       });
-      return { ...tab, items, nextItemSeq: seq + 1 };
+      return { ...tab, turnHadOutput: true, lastSubmittedDraft: null, items, nextItemSeq: seq + 1 };
     }
     case "permissionRequest": {
       const items = finishStreamingAssistant(tab.items);
       if (items.some((item) => item.kind === "crawl-approval" && item.requestId === event.requestId)) {
-        return { ...tab, items };
+        return { ...tab, turnHadOutput: true, lastSubmittedDraft: null, items };
       }
       const seq = tab.nextItemSeq;
       items.push({
@@ -924,41 +1160,42 @@ export function applyAgentEvent(tab: AgentTab, event: AgentEvent): AgentTab {
       return {
         ...tab,
         sessionStatus: "streaming",
+        turnHadOutput: true,
+        lastSubmittedDraft: null,
         items,
         nextItemSeq: seq + 1,
       };
     }
     case "turnDone": {
-      return {
-        ...tab,
-        sessionStatus: tab.sessionStatus === "closed" ? "closed" : "ready",
-        statusMessage: null,
-        items: finishStreamingAssistant(tab.items),
-      };
-    }
-    case "turnError": {
-      const seq = tab.nextItemSeq;
-      const items = finishStreamingAssistant(tab.items);
-      items.push({
-        id: `agent-err-${tab.id}-${seq}`,
-        kind: "error",
-        message: event.message,
-      });
+      const cancelled = isCancelledStopReason(event.stopReason);
+      const finished = finishStreamingAssistant(tab.items);
+      const withTools = cancelled ? cancelRunningTools(finished) : finished;
+      const items = stampLatestUserTurnEnded(withTools, now);
       return {
         ...tab,
         sessionStatus: tab.sessionStatus === "closed" ? "closed" : "ready",
         statusMessage: null,
         items,
-        nextItemSeq: seq + 1,
+        activeTurnStartedAt: null,
+        lastSubmittedDraft: null,
+        turnHadOutput: false,
+        lastTurnOutcome: cancelled ? "cancelled" : "completed",
       };
     }
+    case "turnError": {
+      return applyAgentError(tab, event.message, now);
+    }
     case "closed": {
+      const items = stampLatestUserTurnEnded(cancelRunningTools(finishStreamingAssistant(tab.items)), now);
       return {
         ...tab,
         sessionId: null,
         sessionStatus: "closed",
         statusMessage: null,
-        items: finishStreamingAssistant(tab.items),
+        items,
+        activeTurnStartedAt: null,
+        lastSubmittedDraft: null,
+        turnHadOutput: false,
       };
     }
   }
