@@ -144,6 +144,8 @@ async fn mcp_crawl_status_and_sql_end_to_end() {
     assert!(names.contains(&"crawl"), "{names:?}");
     assert!(names.contains(&"status"), "{names:?}");
     assert!(names.contains(&"visualize"), "{names:?}");
+    assert!(names.contains(&"save_view"), "{names:?}");
+    assert!(names.contains(&"delete_view"), "{names:?}");
 
     let bad_pattern = client
         .call_tool(
@@ -406,6 +408,8 @@ async fn mcp_crawl_status_and_sql_end_to_end() {
     assert!(socket_names.contains(&"status"), "{socket_names:?}");
     assert!(socket_names.contains(&"visualize"), "{socket_names:?}");
     assert!(!socket_names.contains(&"crawl"), "{socket_names:?}");
+    assert!(!socket_names.contains(&"save_view"), "{socket_names:?}");
+    assert!(!socket_names.contains(&"delete_view"), "{socket_names:?}");
 
     let socket_viz = socket_client
         .call_tool(
@@ -737,6 +741,8 @@ async fn mcp_read_only_hides_and_blocks_crawl() {
     assert!(names.contains(&"status"), "{names:?}");
     assert!(names.contains(&"visualize"), "{names:?}");
     assert!(!names.contains(&"crawl"), "{names:?}");
+    assert!(!names.contains(&"save_view"), "{names:?}");
+    assert!(!names.contains(&"delete_view"), "{names:?}");
 
     let outcome = client
         .call_tool(
@@ -747,6 +753,31 @@ async fn mcp_read_only_hides_and_blocks_crawl() {
         )
         .await;
     match outcome {
+        Err(_) => {}
+        Ok(result) => assert_eq!(result.is_error, Some(true), "{result:?}"),
+    }
+
+    let save_outcome = client
+        .call_tool(
+            CallToolRequestParams::new("save_view").with_arguments(args_map(json!({
+                "name": "ok_pages",
+                "sql": "SELECT site FROM pages",
+            }))),
+        )
+        .await;
+    match save_outcome {
+        Err(_) => {}
+        Ok(result) => assert_eq!(result.is_error, Some(true), "{result:?}"),
+    }
+
+    let delete_outcome = client
+        .call_tool(
+            CallToolRequestParams::new("delete_view").with_arguments(args_map(json!({
+                "name": "ok_pages",
+            }))),
+        )
+        .await;
+    match delete_outcome {
         Err(_) => {}
         Ok(result) => assert_eq!(result.is_error, Some(true), "{result:?}"),
     }
@@ -784,6 +815,13 @@ async fn mcp_reports_peer_not_running() {
         "{}",
         result_text(&status)
     );
+
+    let schema = client
+        .read_resource(ReadResourceRequestParams::new(SCHEMA_RESOURCE_URI))
+        .await
+        .unwrap();
+    let schema_text = serde_json::to_string(&schema.contents).unwrap();
+    assert!(schema_text.contains("### `pages`"), "{schema_text}");
 
     let _ = client.cancel().await;
 }
@@ -993,4 +1031,154 @@ async fn mcp_visualize_rejects_unsafe_specs_and_caps_samples() {
 
     let _ = client.cancel().await;
     server_task.abort();
+}
+
+#[tokio::test]
+async fn mcp_fleet_views_schema_and_save_delete_flow() {
+    let server = TestServer::start().await;
+    let dir = temp_data_dir();
+    let peer_path = peer_dir(dir.path());
+    let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+    let daemon_dir = peer_path.clone();
+    let fetcher = paced_fetcher(&server);
+    let daemon = tokio::spawn(async move {
+        serve(daemon_dir, fetcher, async {
+            let _ = shutdown_rx.await;
+        })
+        .await
+    });
+    wait::peer_answers(&peer_path, &daemon).await;
+
+    let client = connect_mcp(dir.path(), false).await;
+
+    let initial_schema = client
+        .read_resource(ReadResourceRequestParams::new(SCHEMA_RESOURCE_URI))
+        .await
+        .unwrap();
+    let initial_text = serde_json::to_string(&initial_schema.contents).unwrap();
+    assert!(
+        initial_text.contains("No fleet views are currently saved."),
+        "{initial_text}"
+    );
+
+    let save_base = client
+        .call_tool(
+            CallToolRequestParams::new("save_view").with_arguments(args_map(json!({
+                "name": "ok_pages",
+                "sql": "SELECT site, url FROM pages WHERE last_attempt_http_status = 200",
+                "description": "Latest HTTP 200 pages across the fleet.",
+                "column_descriptions": {
+                    "site": "Registrable site name"
+                }
+            }))),
+        )
+        .await
+        .unwrap();
+    assert_eq!(save_base.is_error, Some(false), "{save_base:?}");
+    let base_json: Value = serde_json::from_str(&result_text(&save_base)).unwrap();
+    assert_eq!(base_json["name"], "ok_pages");
+    assert_eq!(base_json["qualified_name"], "views.ok_pages");
+    assert_eq!(base_json["uses"], json!([]));
+    assert_eq!(base_json["used_by"], json!([]));
+    let base_cols = base_json["columns"].as_array().unwrap();
+    assert_eq!(base_cols.len(), 2, "{base_json}");
+    assert_eq!(base_cols[0]["name"], "site");
+    assert_eq!(base_cols[0]["description"], "Registrable site name");
+    assert_eq!(base_cols[1]["name"], "url");
+
+    let save_dep = client
+        .call_tool(
+            CallToolRequestParams::new("save_view").with_arguments(args_map(json!({
+                "name": "site_counts",
+                "sql": "SELECT site, count(*) AS total FROM views.ok_pages GROUP BY site",
+                "description": "Count of OK pages per site.",
+                "column_descriptions": {
+                    "total": "Number of HTTP 200 pages"
+                }
+            }))),
+        )
+        .await
+        .unwrap();
+    assert_eq!(save_dep.is_error, Some(false), "{save_dep:?}");
+    let dep_json: Value = serde_json::from_str(&result_text(&save_dep)).unwrap();
+    assert_eq!(dep_json["uses"], json!(["ok_pages"]));
+
+    let updated_schema = client
+        .read_resource(ReadResourceRequestParams::new(SCHEMA_RESOURCE_URI))
+        .await
+        .unwrap();
+    let updated_text = serde_json::to_string(&updated_schema.contents).unwrap();
+    assert!(
+        updated_text.contains("### views.ok_pages"),
+        "{updated_text}"
+    );
+    assert!(
+        updated_text.contains("Latest HTTP 200 pages across the fleet."),
+        "{updated_text}"
+    );
+    assert!(
+        updated_text.contains("Registrable site name"),
+        "{updated_text}"
+    );
+    assert!(
+        updated_text.contains("Used by: `views.site_counts`"),
+        "{updated_text}"
+    );
+    assert!(
+        updated_text.contains("### views.site_counts"),
+        "{updated_text}"
+    );
+    assert!(
+        updated_text.contains("Uses: `views.ok_pages`"),
+        "{updated_text}"
+    );
+    assert!(
+        updated_text.contains("Number of HTTP 200 pages"),
+        "{updated_text}"
+    );
+
+    let restricted_delete = client
+        .call_tool(
+            CallToolRequestParams::new("delete_view").with_arguments(args_map(json!({
+                "name": "ok_pages"
+            }))),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        restricted_delete.is_error,
+        Some(true),
+        "{restricted_delete:?}"
+    );
+    let restricted_text = result_text(&restricted_delete);
+    assert!(restricted_text.contains("site_counts"), "{restricted_text}");
+
+    let cascade_delete = client
+        .call_tool(
+            CallToolRequestParams::new("delete_view").with_arguments(args_map(json!({
+                "name": "ok_pages",
+                "cascade": true
+            }))),
+        )
+        .await
+        .unwrap();
+    assert_eq!(cascade_delete.is_error, Some(false), "{cascade_delete:?}");
+    let deleted_json: Value = serde_json::from_str(&result_text(&cascade_delete)).unwrap();
+    let deleted = deleted_json["deleted"].as_array().unwrap();
+    assert!(deleted.contains(&json!("ok_pages")), "{deleted_json}");
+    assert!(deleted.contains(&json!("site_counts")), "{deleted_json}");
+
+    let final_schema = client
+        .read_resource(ReadResourceRequestParams::new(SCHEMA_RESOURCE_URI))
+        .await
+        .unwrap();
+    let final_text = serde_json::to_string(&final_schema.contents).unwrap();
+    assert!(
+        final_text.contains("No fleet views are currently saved."),
+        "{final_text}"
+    );
+
+    let _ = client.cancel().await;
+    let _ = shutdown_tx.send(());
+    let _ = daemon.await;
 }

@@ -7,11 +7,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
 use owc_control::{
-    COMMAND_BROWSER_SANDBOX, COMMAND_CRAWL, COMMAND_DOCTOR, COMMAND_INVITE, COMMAND_LOGS,
-    COMMAND_QUERY, COMMAND_SQL, COMMAND_STATUS, COMMAND_STOP, ControlError, ControlListener,
-    CrawlReport, ErrorCode, LogEntry, MAX_FRAME_BYTES, MAX_LOG_ENTRIES, MAX_REQUEST_FRAME_BYTES,
-    PROTOCOL_VERSION, QueryAnswer, RecentLogs, Request, Response, Value, read_frame_with_limit,
-    write_frame,
+    COMMAND_BROWSER_SANDBOX, COMMAND_CRAWL, COMMAND_DELETE_VIEW, COMMAND_DOCTOR, COMMAND_INVITE,
+    COMMAND_LIST_VIEWS, COMMAND_LOGS, COMMAND_QUERY, COMMAND_SAVE_VIEW, COMMAND_SQL,
+    COMMAND_STATUS, COMMAND_STOP, ControlError, ControlListener, CrawlReport, ErrorCode, LogEntry,
+    MAX_FRAME_BYTES, MAX_LOG_ENTRIES, MAX_REQUEST_FRAME_BYTES, PROTOCOL_VERSION, QueryAnswer,
+    RecentLogs, Request, Response, Value, read_frame_with_limit, write_frame,
 };
 use owc_crawl::{CrawlOutcome, CrawlRequest, CrawlStore, Ending, crawl_shared};
 use owc_fetcher::{AddressCheck, Fetcher, Lookup};
@@ -913,6 +913,33 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
         }
         COMMAND_STOP => {
             let _ = stop_tx.send(stream);
+        }
+        COMMAND_LIST_VIEWS => {
+            let response = match discovery.replication.list_views().await {
+                Ok(views) => Response::views(views),
+                Err(e) => Response::error(ErrorCode::Internal, e.to_string()),
+            };
+            let _ = write_bounded(&mut stream, &response, write_timeout).await;
+        }
+        COMMAND_SAVE_VIEW => {
+            let response = match request.save_view {
+                Some(save) => match discovery.replication.save_view(save).await {
+                    Ok(view) => Response::view(view),
+                    Err(e) => Response::error(ErrorCode::InvalidRequest, e.to_string()),
+                },
+                None => Response::error(ErrorCode::InvalidRequest, "missing view payload"),
+            };
+            let _ = write_bounded(&mut stream, &response, write_timeout).await;
+        }
+        COMMAND_DELETE_VIEW => {
+            let response = match request.delete_view {
+                Some(delete) => match discovery.replication.delete_view(delete).await {
+                    Ok(deleted) => Response::views_deleted(deleted),
+                    Err(e) => Response::error(ErrorCode::InvalidRequest, e.to_string()),
+                },
+                None => Response::error(ErrorCode::InvalidRequest, "missing view payload"),
+            };
+            let _ = write_bounded(&mut stream, &response, write_timeout).await;
         }
         owc_control::protocol::COMMAND_LIST_CRAWLS => {
             let response = match discovery.replication.list_crawls() {

@@ -24,11 +24,12 @@ use crate::harness::{format_acp_error, plan_agent};
 pub enum ToolKindDecision {
     ReadOnlyOwc,
     CrawlOwc,
+    ViewOwc,
     Other,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CrawlPolicy {
+pub enum ToolPolicy {
     AllowAll,
     DenyAll,
     AskUser,
@@ -41,7 +42,8 @@ pub struct SessionConfig {
     pub owc_exe: PathBuf,
     pub mcp_args: Vec<String>,
     pub instructions: String,
-    pub crawl_policy: CrawlPolicy,
+    pub crawl_policy: ToolPolicy,
+    pub view_policy: ToolPolicy,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -124,7 +126,10 @@ pub fn normalize_owc_tool_name(name: &str) -> String {
         .or_else(|| trimmed.strip_prefix("owc/"))
         .or_else(|| trimmed.strip_prefix("owc:"))
         .or_else(|| trimmed.strip_prefix("owc."))
-        && matches!(tool, "sql" | "status" | "visualize" | "crawl")
+        && matches!(
+            tool,
+            "sql" | "status" | "visualize" | "crawl" | "save_view" | "delete_view"
+        )
     {
         return format!("mcp__owc__{tool}");
     }
@@ -157,8 +162,10 @@ fn resolve_tool_name(
     meta: Option<&serde_json::Map<String, serde_json::Value>>,
 ) -> Option<String> {
     if let Some(raw) = name.map(str::trim).filter(|n| !n.is_empty()) {
-        if matches!(raw, "sql" | "status" | "visualize" | "crawl")
-            && meta.is_some_and(meta_is_owc_server)
+        if matches!(
+            raw,
+            "sql" | "status" | "visualize" | "crawl" | "save_view" | "delete_view"
+        ) && meta.is_some_and(meta_is_owc_server)
         {
             return Some(format!("mcp__owc__{raw}"));
         }
@@ -180,7 +187,21 @@ pub fn classify_tool(name: &str) -> ToolKindDecision {
             ToolKindDecision::ReadOnlyOwc
         }
         "mcp__owc__crawl" => ToolKindDecision::CrawlOwc,
+        "mcp__owc__save_view" | "mcp__owc__delete_view" => ToolKindDecision::ViewOwc,
         _ => ToolKindDecision::Other,
+    }
+}
+
+fn effective_policy(
+    decision: ToolKindDecision,
+    crawl_policy: ToolPolicy,
+    view_policy: ToolPolicy,
+) -> ToolPolicy {
+    match decision {
+        ToolKindDecision::ReadOnlyOwc => ToolPolicy::AllowAll,
+        ToolKindDecision::CrawlOwc => crawl_policy,
+        ToolKindDecision::ViewOwc => view_policy,
+        ToolKindDecision::Other => ToolPolicy::DenyAll,
     }
 }
 
@@ -428,6 +449,7 @@ impl AgentSession {
             let mcp_server =
                 McpServer::Stdio(McpServerStdio::new("owc", config.owc_exe).args(config.mcp_args));
             let crawl_policy = config.crawl_policy;
+            let view_policy = config.view_policy;
             let instructions = config.instructions;
 
             let events_tx_notif = events_tx.clone();
@@ -513,19 +535,18 @@ impl AgentSession {
                             .as_deref()
                             .map(classify_tool)
                             .unwrap_or(ToolKindDecision::Other);
-                        match (decision, crawl_policy) {
-                            (ToolKindDecision::ReadOnlyOwc, _)
-                            | (ToolKindDecision::CrawlOwc, CrawlPolicy::AllowAll) => responder
-                                .respond(RequestPermissionResponse::new(pick_permission_option(
+                        match effective_policy(decision, crawl_policy, view_policy) {
+                            ToolPolicy::AllowAll => responder.respond(
+                                RequestPermissionResponse::new(pick_permission_option(
                                     &request, true,
-                                ))),
-                            (ToolKindDecision::CrawlOwc, CrawlPolicy::DenyAll)
-                            | (ToolKindDecision::Other, _) => responder.respond(
+                                )),
+                            ),
+                            ToolPolicy::DenyAll => responder.respond(
                                 RequestPermissionResponse::new(pick_permission_option(
                                     &request, false,
                                 )),
                             ),
-                            (ToolKindDecision::CrawlOwc, CrawlPolicy::AskUser) => {
+                            ToolPolicy::AskUser => {
                                 let id = format!(
                                     "perm-{}",
                                     perm_counter.fetch_add(1, Ordering::Relaxed)
@@ -534,10 +555,14 @@ impl AgentSession {
                                 if let Ok(mut pending) = pending_perm_handler.lock() {
                                     pending.insert(id.clone(), tx);
                                 }
+                                let fallback_name = match decision {
+                                    ToolKindDecision::ViewOwc => "mcp__owc__save_view",
+                                    _ => "mcp__owc__crawl",
+                                };
                                 let _ = events_tx_perm.send(SessionEvent::PermissionRequest {
                                     request_id: id.clone(),
                                     tool_name: tool_name
-                                        .unwrap_or_else(|| "mcp__owc__crawl".to_owned()),
+                                        .unwrap_or_else(|| fallback_name.to_owned()),
                                     raw_input,
                                 });
                                 let pending_cleanup = Arc::clone(&pending_perm_handler);
@@ -783,5 +808,112 @@ impl Drop for AgentSession {
         if let Some(handle) = self.driver_task.take() {
             handle.abort();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_and_classify_recognize_view_tools() {
+        for variant in [
+            "mcp__owc__save_view",
+            "mcp_owc_save_view",
+            "mcp:owc:save_view",
+            "mcp/owc/save_view",
+            "owc__save_view",
+            "owc/save_view",
+            "owc:save_view",
+            "owc.save_view",
+        ] {
+            assert_eq!(normalize_owc_tool_name(variant), "mcp__owc__save_view");
+            assert_eq!(classify_tool(variant), ToolKindDecision::ViewOwc);
+        }
+        for variant in [
+            "mcp__owc__delete_view",
+            "mcp_owc_delete_view",
+            "owc/delete_view",
+            "owc:delete_view",
+        ] {
+            assert_eq!(normalize_owc_tool_name(variant), "mcp__owc__delete_view");
+            assert_eq!(classify_tool(variant), ToolKindDecision::ViewOwc);
+        }
+        assert_eq!(classify_tool("save_view"), ToolKindDecision::Other);
+        assert_eq!(classify_tool("delete_view"), ToolKindDecision::Other);
+        assert_eq!(
+            classify_tool("mcp__other__save_view"),
+            ToolKindDecision::Other
+        );
+    }
+
+    #[test]
+    fn resolve_tool_name_qualifies_owc_view_tools_from_server_meta() {
+        let mut meta = serde_json::Map::new();
+        meta.insert("mcpServer".into(), serde_json::json!("owc"));
+        assert_eq!(
+            resolve_tool_name(Some("save_view"), Some(&meta)).as_deref(),
+            Some("mcp__owc__save_view")
+        );
+        assert_eq!(
+            resolve_tool_name(Some("delete_view"), Some(&meta)).as_deref(),
+            Some("mcp__owc__delete_view")
+        );
+        assert_eq!(
+            resolve_tool_name(Some("save_view"), None).as_deref(),
+            Some("save_view")
+        );
+    }
+
+    #[test]
+    fn effective_policy_gates_crawl_and_view_independently() {
+        assert_eq!(
+            effective_policy(
+                ToolKindDecision::ReadOnlyOwc,
+                ToolPolicy::DenyAll,
+                ToolPolicy::DenyAll,
+            ),
+            ToolPolicy::AllowAll
+        );
+        assert_eq!(
+            effective_policy(
+                ToolKindDecision::ViewOwc,
+                ToolPolicy::DenyAll,
+                ToolPolicy::AllowAll,
+            ),
+            ToolPolicy::AllowAll
+        );
+        assert_eq!(
+            effective_policy(
+                ToolKindDecision::ViewOwc,
+                ToolPolicy::AllowAll,
+                ToolPolicy::DenyAll,
+            ),
+            ToolPolicy::DenyAll
+        );
+        assert_eq!(
+            effective_policy(
+                ToolKindDecision::ViewOwc,
+                ToolPolicy::DenyAll,
+                ToolPolicy::AskUser,
+            ),
+            ToolPolicy::AskUser
+        );
+        assert_eq!(
+            effective_policy(
+                ToolKindDecision::CrawlOwc,
+                ToolPolicy::AskUser,
+                ToolPolicy::DenyAll,
+            ),
+            ToolPolicy::AskUser
+        );
+        assert_eq!(
+            effective_policy(
+                ToolKindDecision::Other,
+                ToolPolicy::AllowAll,
+                ToolPolicy::AllowAll,
+            ),
+            ToolPolicy::DenyAll
+        );
     }
 }

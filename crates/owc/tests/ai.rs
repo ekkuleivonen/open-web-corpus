@@ -131,6 +131,14 @@ fn classify_tool_requires_exact_owc_names() {
         ToolKindDecision::ReadOnlyOwc
     );
     assert_eq!(classify_tool("mcp__owc__crawl"), ToolKindDecision::CrawlOwc);
+    assert_eq!(
+        classify_tool("mcp__owc__save_view"),
+        ToolKindDecision::ViewOwc
+    );
+    assert_eq!(
+        classify_tool("mcp__owc__delete_view"),
+        ToolKindDecision::ViewOwc
+    );
     assert_eq!(classify_tool("Bash"), ToolKindDecision::Other);
     assert_eq!(classify_tool("owc: sql"), ToolKindDecision::Other);
     assert_eq!(classify_tool("mcp__other__sql"), ToolKindDecision::Other);
@@ -387,6 +395,8 @@ while True:
         decisions["status"] = ask_permission("mcp__owc__status", "owc: status")
         decisions["visualize"] = ask_permission("mcp__owc__visualize", "owc: visualize")
         decisions["crawl"] = ask_permission("mcp__owc__crawl", "owc: crawl")
+        decisions["save_view"] = ask_permission("mcp__owc__save_view", "owc: save_view")
+        decisions["delete_view"] = ask_permission("mcp__owc__delete_view", "owc: delete_view")
         decisions["bash_titled_sql"] = ask_permission("Bash", "owc: sql")
         decisions["other_mcp_titled_status"] = ask_permission("mcp__other__sql", "owc: status")
         decisions["missing_name_titled_sql"] = ask_permission(None, "owc: sql")
@@ -477,6 +487,7 @@ while True:
             "cwd": cwd_seen,
             "mcp_args": mcp_seen[0]["args"] if mcp_seen else [],
             "has_schema": "### `pages`" in json.dumps(sys_prompt_seen or {}),
+            "has_views": "## Fleet views (views.*)" in json.dumps(sys_prompt_seen or {}),
             "decisions": decisions,
         })
         send({
@@ -549,6 +560,7 @@ async fn ai_wires_mcp_gates_permissions_checks_stop_reason_and_isolates_cwd() {
             .unwrap()
     );
     assert_eq!(report["has_schema"], true, "{report}");
+    assert_eq!(report["has_views"], true, "{report}");
     let mcp_args = report["mcp_args"].as_array().unwrap();
     assert!(mcp_args.iter().any(|v| v == "mcp"), "{mcp_args:?}");
     assert!(mcp_args.iter().any(|v| v == "--read-only"), "{mcp_args:?}");
@@ -556,6 +568,8 @@ async fn ai_wires_mcp_gates_permissions_checks_stop_reason_and_isolates_cwd() {
     assert_eq!(report["decisions"]["status"], "allow-once");
     assert_eq!(report["decisions"]["visualize"], "allow-once");
     assert_eq!(report["decisions"]["crawl"], "reject");
+    assert_eq!(report["decisions"]["save_view"], "reject");
+    assert_eq!(report["decisions"]["delete_view"], "reject");
     assert_eq!(report["decisions"]["bash_titled_sql"], "reject");
     assert_eq!(report["decisions"]["other_mcp_titled_status"], "reject");
     assert_eq!(report["decisions"]["missing_name_titled_sql"], "reject");
@@ -604,7 +618,34 @@ async fn ai_wires_mcp_gates_permissions_checks_stop_reason_and_isolates_cwd() {
         "{allow_mcp_args:?}"
     );
     assert_eq!(allow_report["decisions"]["crawl"], "allow-once");
+    assert_eq!(allow_report["decisions"]["save_view"], "reject");
+    assert_eq!(allow_report["decisions"]["delete_view"], "reject");
     assert_eq!(allow_report["decisions"]["bash_titled_sql"], "reject");
+
+    let allow_views_out = Command::new(owc_bin())
+        .stdin(Stdio::null())
+        .arg("--data")
+        .arg(dir.path())
+        .args(["ai", "--agent", &agent_cmd, "--allow-views", "save a view"])
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        allow_views_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&allow_views_out.stderr)
+    );
+    let allow_views_report: serde_json::Value =
+        serde_json::from_str(String::from_utf8(allow_views_out.stdout).unwrap().trim()).unwrap();
+    let allow_views_mcp_args = allow_views_report["mcp_args"].as_array().unwrap();
+    assert!(
+        !allow_views_mcp_args.iter().any(|v| v == "--read-only"),
+        "{allow_views_mcp_args:?}"
+    );
+    assert_eq!(allow_views_report["decisions"]["crawl"], "reject");
+    assert_eq!(allow_views_report["decisions"]["save_view"], "allow-once");
+    assert_eq!(allow_views_report["decisions"]["delete_view"], "allow-once");
+    assert_eq!(allow_views_report["decisions"]["bash_titled_sql"], "reject");
 
     let mode_fail = Command::new(owc_bin())
         .stdin(Stdio::null())

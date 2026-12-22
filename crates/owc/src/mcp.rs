@@ -1,8 +1,10 @@
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::Instant;
 
 use owc_control::{
-    Client, ClientError, CrawlArgs, CrawlStatus, MAX_LOG_ENTRIES, QueryStatus, StartedCrawl, Value,
+    Client, ClientError, CrawlArgs, CrawlStatus, DeleteViewRequest, MAX_LOG_ENTRIES, QueryStatus,
+    SaveViewRequest, StartedCrawl, Value,
 };
 use rmcp::ErrorData as McpError;
 use rmcp::handler::server::router::tool::ToolRouter;
@@ -21,7 +23,8 @@ use tokio::net::UnixStream;
 use crate::format::{crawl_summary, format_client_error, parse_crawl_request};
 
 pub use owc_ai::{
-    SCHEMA_MD, SCHEMA_RESOURCE_URI, ai_instructions, mcp_instructions, schema_tables,
+    SCHEMA_MD, SCHEMA_RESOURCE_URI, ai_instructions, format_fleet_views_markdown, mcp_instructions,
+    schema_tables,
 };
 
 pub const DEFAULT_MAX_ROWS: usize = 200;
@@ -514,6 +517,32 @@ struct StatusParams {
     log_limit: Option<u16>,
 }
 
+#[derive(Deserialize, schemars::JsonSchema)]
+struct SaveViewParams {
+    #[schemars(
+        description = "View name under views.* (lowercase letters, digits and underscores, starting with a letter, 1 to 64 characters)."
+    )]
+    name: String,
+    #[schemars(description = "Read-only SELECT SQL query defining the view.")]
+    sql: String,
+    #[schemars(
+        description = "Optional Markdown description explaining what the view means and how to use it."
+    )]
+    description: Option<String>,
+    #[schemars(
+        description = "Optional short per-column descriptions keyed by output column name."
+    )]
+    column_descriptions: Option<BTreeMap<String, String>>,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+struct DeleteViewParams {
+    #[schemars(description = "View name under views.* to delete.")]
+    name: String,
+    #[schemars(description = "Also delete dependent views (defaults to false).")]
+    cascade: Option<bool>,
+}
+
 #[derive(Clone)]
 pub enum PeerTarget {
     Dir(PathBuf),
@@ -533,6 +562,8 @@ impl OwcMcp {
         let mut tool_router = Self::tool_router();
         if read_only {
             tool_router.disable_route("crawl");
+            tool_router.disable_route("save_view");
+            tool_router.disable_route("delete_view");
         }
         Self {
             target,
@@ -918,6 +949,91 @@ impl OwcMcp {
         }
         tool_json(payload)
     }
+
+    #[tool(
+        name = "save_view",
+        description = "Create or update a documented fleet view under views.*. Validates the read-only SELECT query and returns the saved view metadata, columns, types and dependencies.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn save_view(&self, Parameters(params): Parameters<SaveViewParams>) -> CallToolResult {
+        if self.read_only {
+            return tool_error("save_view is disabled in read-only mode");
+        }
+        let client = match self.connect().await {
+            Ok(client) => client,
+            Err(error) => return tool_error(error),
+        };
+        match client
+            .save_view(SaveViewRequest {
+                name: params.name,
+                sql: params.sql,
+                description: params.description.unwrap_or_default(),
+                column_descriptions: params.column_descriptions.unwrap_or_default(),
+                dry_run: false,
+            })
+            .await
+        {
+            Ok(view) => {
+                let qualified_name = format!("views.{}", view.name);
+                tool_json(json!({
+                    "name": view.name,
+                    "qualified_name": qualified_name,
+                    "sql": view.sql,
+                    "description": view.description,
+                    "columns": view.columns,
+                    "uses": view.uses,
+                    "used_by": view.used_by,
+                    "error": view.error,
+                    "message": format!("Saved fleet view views.{}", view.name),
+                }))
+            }
+            Err(error) => tool_error(format_client_error(error, self.data_flag.as_deref())),
+        }
+    }
+
+    #[tool(
+        name = "delete_view",
+        description = "Delete a fleet view under views.*. Refuses if other views depend on it unless cascade is true.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn delete_view(
+        &self,
+        Parameters(params): Parameters<DeleteViewParams>,
+    ) -> CallToolResult {
+        if self.read_only {
+            return tool_error("delete_view is disabled in read-only mode");
+        }
+        let client = match self.connect().await {
+            Ok(client) => client,
+            Err(error) => return tool_error(error),
+        };
+        match client
+            .delete_view(DeleteViewRequest {
+                name: params.name,
+                cascade: params.cascade.unwrap_or(false),
+            })
+            .await
+        {
+            Ok(deleted) => {
+                let qualified_names: Vec<String> =
+                    deleted.iter().map(|view| format!("views.{view}")).collect();
+                tool_json(json!({
+                    "deleted": deleted,
+                    "qualified_names": qualified_names,
+                    "message": format!("Deleted: {}", qualified_names.join(", ")),
+                }))
+            }
+            Err(error) => tool_error(format_client_error(error, self.data_flag.as_deref())),
+        }
+    }
 }
 
 #[tool_handler(router = self.tool_router)]
@@ -939,7 +1055,9 @@ impl ServerHandler for OwcMcp {
         _context: RequestContext<RoleServer>,
     ) -> Result<ListResourcesResult, McpError> {
         let resource = Resource::new(SCHEMA_RESOURCE_URI, "OWC SQL schema")
-            .with_description("Public SQL table and column reference for Open Web Corpus.")
+            .with_description(
+                "Public SQL table, column and fleet view reference for Open Web Corpus.",
+            )
             .with_mime_type("text/markdown");
         Ok(ListResourcesResult::with_all_items(vec![resource]))
     }
@@ -955,11 +1073,15 @@ impl ServerHandler for OwcMcp {
                 None,
             ));
         }
+        let mut text = schema_tables().to_owned();
+        if let Ok(client) = self.connect().await
+            && let Ok(views) = client.list_views().await
+        {
+            text.push_str("\n\n");
+            text.push_str(&format_fleet_views_markdown(&views));
+        }
         Ok(ReadResourceResponse::Complete(ReadResourceResult::new(
-            vec![
-                ResourceContents::text(schema_tables(), SCHEMA_RESOURCE_URI)
-                    .with_mime_type("text/markdown"),
-            ],
+            vec![ResourceContents::text(text, SCHEMA_RESOURCE_URI).with_mime_type("text/markdown")],
         )))
     }
 }

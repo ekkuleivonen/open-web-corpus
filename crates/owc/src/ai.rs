@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use owc_ai::{AgentSession, CrawlPolicy, SessionConfig, SessionEvent, StopReason, ToolCallStatus};
+use owc_ai::{AgentSession, SessionConfig, SessionEvent, StopReason, ToolCallStatus, ToolPolicy};
 use owc_control::{Client, peer_dir};
 
 pub use owc_ai::{
@@ -19,6 +19,7 @@ pub struct RunOptions {
     pub prompt: String,
     pub agent_override: Option<String>,
     pub allow_crawl: bool,
+    pub allow_views: bool,
 }
 
 #[derive(Default)]
@@ -67,6 +68,23 @@ fn format_tool_call_line(name: &str, input: Option<&serde_json::Value>) -> Optio
                 .unwrap_or_default();
             Some(format!("→ visualize{kind}: {title}"))
         }
+        "mcp__owc__save_view" => {
+            let name = input?.get("name")?.as_str()?;
+            Some(format!("→ save_view: views.{name}"))
+        }
+        "mcp__owc__delete_view" => {
+            let name = input?.get("name")?.as_str()?;
+            let cascade = if input
+                .and_then(|v| v.get("cascade"))
+                .and_then(serde_json::Value::as_bool)
+                == Some(true)
+            {
+                " (cascade)"
+            } else {
+                ""
+            };
+            Some(format!("→ delete_view: views.{name}{cascade}"))
+        }
         _ => None,
     }
 }
@@ -110,9 +128,15 @@ fn absolute_path(path: &Path) -> Result<PathBuf, String> {
 pub async fn run(options: RunOptions) -> Result<(), String> {
     let data_dir = absolute_path(&options.data_dir)?;
     let peer = peer_dir(&data_dir);
-    if let Err(error) = Client::connect(&peer).await {
-        return Err(format_client_error(error, options.data_flag.as_deref()));
-    }
+    let client = Client::connect(&peer)
+        .await
+        .map_err(|error| format_client_error(error, options.data_flag.as_deref()))?;
+    let instructions = match client.list_views().await {
+        Ok(views) => {
+            owc_ai::ai_instructions_with_views(&owc_ai::format_fleet_views_markdown(&views))
+        }
+        Err(_) => owc_ai::ai_instructions(),
+    };
 
     let self_exe =
         std::env::current_exe().map_err(|error| format!("finding owc executable: {error}"))?;
@@ -121,7 +145,7 @@ pub async fn run(options: RunOptions) -> Result<(), String> {
         data_dir.display().to_string(),
         "mcp".to_owned(),
     ];
-    if !options.allow_crawl {
+    if !options.allow_crawl && !options.allow_views {
         mcp_args.push("--read-only".to_owned());
     }
 
@@ -130,11 +154,16 @@ pub async fn run(options: RunOptions) -> Result<(), String> {
         agent_override: options.agent_override,
         owc_exe: self_exe,
         mcp_args,
-        instructions: owc_ai::ai_instructions(),
+        instructions,
         crawl_policy: if options.allow_crawl {
-            CrawlPolicy::AllowAll
+            ToolPolicy::AllowAll
         } else {
-            CrawlPolicy::DenyAll
+            ToolPolicy::DenyAll
+        },
+        view_policy: if options.allow_views {
+            ToolPolicy::AllowAll
+        } else {
+            ToolPolicy::DenyAll
         },
     };
 

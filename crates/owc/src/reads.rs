@@ -14,7 +14,7 @@ use owc::network::Membership;
 use owc_control::reports::{NetworkView, PeerReport};
 use owc_control::{
     BrowserCheck, CrawlState, CrawlStatus, QueryMode, QueryReply, QueryStatus, RecentLogs,
-    StatusInfo,
+    StatusInfo, ViewInfo,
 };
 use serde_json::{Map, Value, json};
 
@@ -880,6 +880,124 @@ fn crawl_summary(status: Option<&CrawlStatus>) -> String {
             s.captures, s.ready_captures
         )
     }
+}
+
+pub fn views_list(views: &[ViewInfo], json_output: bool, theme: &Theme) -> String {
+    if json_output {
+        return json!(views).to_string();
+    }
+    if views.is_empty() {
+        return "No fleet views saved yet.".to_owned();
+    }
+    let now = now_secs();
+    let mut table = Table::new();
+    table
+        .load_style(presets::NOTHING)
+        .set_content_arrangement(ContentArrangement::Disabled);
+    table.set_header(["View", "Columns", "Summary", "Updated"]);
+    for view in views {
+        let name = format!("views.{}", view.name);
+        let columns = if view.error.is_some() && view.columns.is_empty() {
+            "—".to_owned()
+        } else {
+            view.columns.len().to_string()
+        };
+        let summary = if let Some(error) = view.error.as_deref() {
+            let line = error.lines().next().unwrap_or(error).trim();
+            format!("broken: {line}")
+        } else {
+            view.description
+                .lines()
+                .map(str::trim)
+                .find(|line| !line.is_empty())
+                .unwrap_or("—")
+                .to_owned()
+        };
+        let updated = if view.updated_at == 0 {
+            "—".to_owned()
+        } else {
+            format_relative_age(view.updated_at / 1000, now)
+        };
+        table.add_row([name, columns, summary, updated]);
+    }
+    for (index, column) in table.column_iter_mut().enumerate() {
+        let right = if index == 3 { 0 } else { 2 };
+        column.set_padding((0, right));
+        if matches!(index, 1 | 3) {
+            column.set_cell_alignment(CellAlignment::Right);
+        }
+    }
+    let mut lines: Vec<String> = table
+        .to_string()
+        .lines()
+        .map(|line| line.trim_end().to_owned())
+        .collect();
+    if let Some(header) = lines.first_mut() {
+        *header = theme.heading(header.as_str());
+    }
+    lines.join("\n")
+}
+
+pub fn view_detail(view: &ViewInfo, json_output: bool, theme: &Theme) -> String {
+    if json_output {
+        return json!(view).to_string();
+    }
+    let mut sections = vec![theme.heading(format!("views.{}", view.name))];
+    if let Some(error) = view.error.as_deref() {
+        sections.push(theme.err(format!("Broken: {error}")));
+    }
+    if !view.description.trim().is_empty() {
+        sections.push(view.description.trim().to_owned());
+    }
+    if !view.columns.is_empty() {
+        let mut table = Table::new();
+        table
+            .load_style(presets::NOTHING)
+            .set_content_arrangement(ContentArrangement::Disabled);
+        table.set_header(["Column", "Type", "Description"]);
+        for column in &view.columns {
+            table.add_row([
+                column.name.as_str(),
+                column.data_type.as_str(),
+                column.description.as_deref().unwrap_or("—"),
+            ]);
+        }
+        for (index, column) in table.column_iter_mut().enumerate() {
+            let right = if index == 2 { 0 } else { 2 };
+            column.set_padding((0, right));
+        }
+        let mut lines: Vec<String> = table
+            .to_string()
+            .lines()
+            .map(|line| line.trim_end().to_owned())
+            .collect();
+        if let Some(header) = lines.first_mut() {
+            *header = theme.heading(header.as_str());
+        }
+        sections.push(lines.join("\n"));
+    }
+    let mut relations = Vec::new();
+    if !view.uses.is_empty() {
+        let uses: Vec<String> = view
+            .uses
+            .iter()
+            .map(|name| format!("views.{name}"))
+            .collect();
+        relations.push(format!("Uses: {}", uses.join(", ")));
+    }
+    if !view.used_by.is_empty() {
+        let used_by: Vec<String> = view
+            .used_by
+            .iter()
+            .map(|name| format!("views.{name}"))
+            .collect();
+        relations.push(format!("Used by: {}", used_by.join(", ")));
+    }
+    if !relations.is_empty() {
+        sections.push(relations.join("\n"));
+    }
+    sections.push(format!("{}\n{}", theme.heading("SQL"), view.sql.trim_end()));
+    sections.join("\n\n")
 }
 
 #[cfg(test)]
