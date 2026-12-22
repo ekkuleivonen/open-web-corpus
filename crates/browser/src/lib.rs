@@ -1,5 +1,11 @@
+mod proxy;
+mod render;
+mod scripts;
+
+use std::collections::HashSet;
 use std::fs::File;
 use std::io::{BufReader, Read};
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -9,6 +15,10 @@ use chromiumoxide::page::ScreenshotParams;
 use futures::StreamExt;
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
+use url::Url;
+
+pub use proxy::{AddressPolicy, LookupFuture, LoopbackProxy, ProxyLookup, SystemLookup};
+pub use render::{BrowserRunner, DEFAULT_USER_AGENT, RenderOptions, RenderPolicy, RenderedPage};
 
 const PIN: &str = include_str!("../pin.txt");
 const RELEASES: &str = "https://github.com/ekkuleivonen/open-web-corpus/releases/download";
@@ -300,6 +310,11 @@ impl Browsers {
     }
 
     pub async fn check(&self) -> Result<Proof> {
+        let policy = check_address_policy(&self.pages);
+        self.check_with_policy(policy).await
+    }
+
+    pub async fn check_with_policy(&self, policy: AddressPolicy) -> Result<Proof> {
         ensure!(
             self.installed(),
             "the browser for this release is not installed"
@@ -310,25 +325,18 @@ impl Browsers {
         let profile = tempfile::Builder::new()
             .prefix(&format!("{PROFILE}{}-", std::process::id()))
             .tempdir_in(&profiles)?;
-        let mut config = BrowserConfig::builder()
-            .chrome_executable(folder.join(EXECUTABLE))
-            .no_sandbox()
-            .respect_https_errors()
-            .user_data_dir(profile.path())
-            .window_size(1280, 800)
-            .launch_timeout(PAGE_TIMEOUT);
-        if cfg!(target_os = "linux") {
-            let fonts = profile.path().join(FONTS_CONF);
-            std::fs::write(&fonts, fonts_conf(&folder, profile.path()))?;
-            config = config
-                .env("LD_LIBRARY_PATH", folder.join("lib").to_string_lossy())
-                .env("FONTCONFIG_FILE", fonts.to_string_lossy());
-        }
-        let (mut browser, mut handler) =
-            match Browser::launch(config.build().map_err(|error| anyhow!(error))?).await {
-                Ok(launched) => launched,
-                Err(error) => return Err(DidNotStart(error.to_string()).into()),
-            };
+        let proxy = LoopbackProxy::start(policy, 20 * 1024 * 1024).await?;
+        let config = launch_config(
+            &folder,
+            profile.path(),
+            proxy.addr(),
+            (1280, 800),
+            PAGE_TIMEOUT,
+        )?;
+        let (mut browser, mut handler) = match Browser::launch(config).await {
+            Ok(launched) => launched,
+            Err(error) => return Err(DidNotStart(error.to_string()).into()),
+        };
         let events = tokio::spawn(async move { while handler.next().await.is_some() {} });
         let result = prove(&browser, &self.pages).await;
         let closed = tokio::time::timeout(CLOSE_TIMEOUT, async {
@@ -340,7 +348,67 @@ impl Browsers {
             let _ = browser.kill().await;
         }
         events.abort();
+        proxy.shutdown();
         result
+    }
+}
+
+pub(crate) fn allow_no_sandbox() -> bool {
+    std::env::var("OWC_TEST_NO_SANDBOX").is_ok_and(|value| value == "1")
+}
+
+pub(crate) fn launch_config(
+    folder: &Path,
+    profile: &Path,
+    proxy_addr: SocketAddr,
+    window: (u32, u32),
+    timeout: Duration,
+) -> Result<BrowserConfig> {
+    let mut config = BrowserConfig::builder()
+        .chrome_executable(folder.join(EXECUTABLE))
+        .respect_https_errors()
+        .user_data_dir(profile)
+        .window_size(window.0, window.1)
+        .launch_timeout(timeout)
+        .arg(format!("--proxy-server=http://{proxy_addr}"))
+        .arg("--proxy-bypass-list=<-loopback>");
+    if allow_no_sandbox() {
+        config = config.no_sandbox();
+    }
+    if cfg!(target_os = "linux") {
+        let fonts = profile.join(FONTS_CONF);
+        std::fs::write(&fonts, fonts_conf(folder, profile))?;
+        config = config
+            .env("LD_LIBRARY_PATH", folder.join("lib").to_string_lossy())
+            .env("FONTCONFIG_FILE", fonts.to_string_lossy());
+    }
+    config.build().map_err(|error| anyhow!(error))
+}
+
+fn check_address_policy(pages: &[String]) -> AddressPolicy {
+    if std::env::var_os("OWC_TEST_CHECK_PAGES").is_some() {
+        return AddressPolicy::AllowLoopback;
+    }
+    let allowed_loopback: HashSet<SocketAddr> = pages
+        .iter()
+        .filter_map(|page| {
+            let parsed = Url::parse(page).ok()?;
+            let raw_host = parsed.host_str()?;
+            let host = raw_host
+                .strip_prefix('[')
+                .and_then(|value| value.strip_suffix(']'))
+                .unwrap_or(raw_host);
+            let ip: IpAddr = host.parse().ok()?;
+            let port = parsed.port_or_known_default()?;
+            ip.is_loopback().then_some(SocketAddr::new(ip, port))
+        })
+        .collect();
+    if allowed_loopback.is_empty() {
+        AddressPolicy::PublicOnly
+    } else {
+        AddressPolicy::custom(move |addr| {
+            owc_address::is_public(addr.ip()) || allowed_loopback.contains(&addr)
+        })
     }
 }
 

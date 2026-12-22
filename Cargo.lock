@@ -4774,13 +4774,17 @@ dependencies = [
  "chromiumoxide",
  "flate2",
  "futures",
+ "owc-address",
  "png",
  "reqwest",
  "rustix",
+ "serde",
+ "serde_json",
  "sha2",
  "tar",
  "tempfile",
  "tokio",
+ "url",
 ]
 
 [[package]]
