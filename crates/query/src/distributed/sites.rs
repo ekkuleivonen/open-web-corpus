@@ -206,4 +206,46 @@ async fn names_the_sites_needed_by_every_input_or_declines_the_question() {
             SiteScope::Urls(BTreeSet::from(["https://example.com/terms".to_owned()]))
         )]))
     );
+    let q_in = super::question(
+        "SELECT * FROM captures WHERE url IN ('https://example.com/a', 'https://example.com/b')",
+        super::QueryLimits::of_this_machine().unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        q_in.site_targets().await,
+        Some(SiteTargets::from([(
+            "example.com".to_owned(),
+            SiteScope::Urls(BTreeSet::from([
+                "https://example.com/a".to_owned(),
+                "https://example.com/b".to_owned(),
+            ]))
+        )]))
+    );
+    let q_or = super::question(
+        "SELECT * FROM captures WHERE url = 'https://example.com/a' OR site = 'example.com'",
+        super::QueryLimits::of_this_machine().unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        q_or.site_targets().await,
+        Some(SiteTargets::from([(
+            "example.com".to_owned(),
+            SiteScope::All
+        )]))
+    );
+    let q_join = super::question(
+        "SELECT c.url, d.text FROM captures c JOIN dom d USING (capture_id) WHERE c.url = 'https://example.com/a'",
+        super::QueryLimits::of_this_machine().unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        q_join.site_targets().await,
+        Some(SiteTargets::from([(
+            "example.com".to_owned(),
+            SiteScope::Urls(BTreeSet::from(["https://example.com/a".to_owned()]))
+        )]))
+    );
 }

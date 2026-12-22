@@ -161,15 +161,13 @@ impl TableProvider for DomTable {
         let mut total_bytes = 0usize;
         let mut exact_rows = filters.is_empty();
         for file in &self.files {
-            if let Some((row_groups, rows, bytes)) =
-                plan_file_groups(file, &self.schema, pruning_predicate.as_ref())
-            {
-                if file.rows.is_none() && file.format != owc_store::RowsFormat::Parquet {
+            if let Some(info) = plan_file_groups(file, &self.schema, pruning_predicate.as_ref()) {
+                if !info.exact_rows {
                     exact_rows = false;
                 }
-                total_rows = total_rows.saturating_add(rows);
-                total_bytes = total_bytes.saturating_add(bytes);
-                planned.push((file.clone(), row_groups));
+                total_rows = total_rows.saturating_add(info.rows);
+                total_bytes = total_bytes.saturating_add(info.bytes);
+                planned.push((file.clone(), info.row_groups));
             }
         }
         let part_count = planned.len().clamp(1, MAX_OPEN_CHUNKS);

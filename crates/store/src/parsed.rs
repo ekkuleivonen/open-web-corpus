@@ -803,7 +803,9 @@ impl Index {
                 !seen_capture || (*has_doc && !seen_doc)
             })
         {
-            return Err(corrupt("missing documents in parsed index".into()));
+            return Err(corrupt(
+                "missing captures or documents in parsed index".into(),
+            ));
         }
         for (at, captures) in groups {
             let streams = self.streams(at)?;

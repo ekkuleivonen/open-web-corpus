@@ -21,6 +21,14 @@ const MAX_SCANS: usize = 8;
 const MAX_EXPRS: usize = 512;
 const MAX_LIKE_BYTES: usize = 4096;
 const MAX_IN_LIST: usize = 1024;
+const BLOCKED_FUNCTIONS: &[&str] = &[
+    "repeat",
+    "lpad",
+    "rpad",
+    "array_repeat",
+    "range",
+    "generate_series",
+];
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
 pub(super) enum Kind {
@@ -129,7 +137,7 @@ fn check_expr(expr: &Expr, total: &mut usize) -> Result<()> {
                 bad = Some("subquery not allowed in remote SQL");
                 return Ok(TreeNodeRecursion::Stop);
             }
-            Expr::Like(like) => {
+            Expr::Like(like) | Expr::SimilarTo(like) => {
                 let ok_pattern = match &*like.pattern {
                     Expr::Literal(
                         ScalarValue::Utf8(Some(s))
@@ -143,6 +151,14 @@ fn check_expr(expr: &Expr, total: &mut usize) -> Result<()> {
                     bad = Some("unsupported LIKE pattern in remote SQL");
                     return Ok(TreeNodeRecursion::Stop);
                 }
+            }
+            Expr::ScalarFunction(func)
+                if BLOCKED_FUNCTIONS
+                    .iter()
+                    .any(|&name| name.eq_ignore_ascii_case(func.name())) =>
+            {
+                bad = Some("unbounded allocation function not allowed in remote SQL");
+                return Ok(TreeNodeRecursion::Stop);
             }
             Expr::InList(list) if list.list.len() > MAX_IN_LIST => {
                 bad = Some("IN list too large in remote SQL");
@@ -234,7 +250,16 @@ impl Fragment {
             return plan_err!("unassigned SQL table");
         }
         verify_expressions(&plan)?;
-        if !can_verify_bound(&plan) {
+        let kind_matches = match self.kind {
+            Kind::Rows => aligned(&plan),
+            Kind::Aggregate => matches!(
+                &plan,
+                LogicalPlan::Aggregate(_) | LogicalPlan::Distinct(Distinct::All(_))
+            ),
+            Kind::TopK => matches!(&plan, LogicalPlan::Sort(s) if s.fetch.is_some()),
+            Kind::Window => is_top_one_url_window(&plan),
+        };
+        if !kind_matches || !can_verify_bound(&plan) {
             return plan_err!("unverified SQL alignment");
         }
         Ok(plan)
@@ -480,5 +505,26 @@ mod tests {
         };
         let error = deep.bind(&ctx).await.unwrap_err();
         assert!(error.to_string().contains("too deep"), "{error}");
+
+        let bomb = ctx
+            .sql("SELECT repeat(url, 2000000000) FROM captures")
+            .await
+            .unwrap()
+            .into_optimized_plan()
+            .unwrap();
+        let error = Fragment::new(&bomb, Kind::Rows).err().unwrap();
+        assert!(error.to_string().contains("allocation"), "{error}");
+
+        let long_pat = "a".repeat(MAX_LIKE_BYTES + 1);
+        let similar = ctx
+            .sql(&format!(
+                "SELECT url FROM captures WHERE url SIMILAR TO '{long_pat}'"
+            ))
+            .await
+            .unwrap()
+            .into_optimized_plan()
+            .unwrap();
+        let error = Fragment::new(&similar, Kind::Rows).err().unwrap();
+        assert!(error.to_string().contains("LIKE"), "{error}");
     }
 }

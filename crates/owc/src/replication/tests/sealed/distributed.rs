@@ -780,6 +780,12 @@ async fn split_site_queries_and_status_count_each_segment_once_after_index_failu
     assert_eq!(holders.len(), 1, "{holders:?}");
     assert!(holders.contains_key(&key), "{holders:?}");
     assert_eq!(collect(run).await?.0.len(), 1);
+    let pages_run = start(
+        reader,
+        "SELECT url, last_attempt_http_status FROM pages WHERE site = 'example.com' ORDER BY url",
+    )
+    .await?;
+    assert_eq!(collect(pages_run).await?.0.len(), 4);
     Ok(())
 }
 

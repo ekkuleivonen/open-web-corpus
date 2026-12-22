@@ -6,7 +6,9 @@ use datafusion::common::tree_node::{Transformed, TreeNode, TreeNodeRecursion};
 use datafusion::common::{JoinType, Result};
 use datafusion::physical_optimizer::PhysicalOptimizerRule;
 use datafusion::physical_plan::ExecutionPlan;
-use datafusion::physical_plan::joins::{HashJoinExec, SortMergeJoinExec};
+use datafusion::physical_plan::joins::{
+    CrossJoinExec, HashJoinExec, NestedLoopJoinExec, SortMergeJoinExec,
+};
 use datafusion::physical_plan::statistics::{StatisticsArgs, StatisticsContext};
 
 #[derive(Debug)]
@@ -29,6 +31,14 @@ fn estimated_bytes(plan: &Arc<dyn ExecutionPlan>, stats_ctx: &StatisticsContext)
     let mut sum = 0usize;
     let mut found = false;
     let _ = plan.apply(|node| {
+        if node.downcast_ref::<HashJoinExec>().is_some()
+            || node.downcast_ref::<SortMergeJoinExec>().is_some()
+            || node.downcast_ref::<NestedLoopJoinExec>().is_some()
+            || node.downcast_ref::<CrossJoinExec>().is_some()
+        {
+            found = false;
+            return Ok(TreeNodeRecursion::Stop);
+        }
         if node.children().is_empty() {
             if let Ok(stats) = stats_ctx.compute(node.as_ref(), &StatisticsArgs::default())
                 && let Some(&bytes) = stats.total_byte_size.get_value()
@@ -60,6 +70,7 @@ impl PhysicalOptimizerRule for SpillLargeHashJoins {
                 return Ok(Transformed::no(node));
             };
             if join.contains_projection()
+                || join.null_aware
                 || matches!(join.join_type(), JoinType::LeftMark | JoinType::RightMark)
             {
                 return Ok(Transformed::no(node));
@@ -92,5 +103,35 @@ impl PhysicalOptimizerRule for SpillLargeHashJoins {
 
     fn schema_check(&self) -> bool {
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{QueryLimits, Value, ask_snapshot};
+    use owc_store::Readers;
+    use tokio::time::Instant;
+
+    #[tokio::test]
+    async fn null_aware_not_in_keeps_sql_semantics_under_tight_memory() {
+        let limits = QueryLimits {
+            memory: 1 << 20,
+            ..QueryLimits::of_this_machine().unwrap()
+        };
+        let sql = "SELECT x FROM (VALUES (1), (2), (NULL)) AS a(x) WHERE x NOT IN (SELECT y FROM (VALUES (1), (NULL)) AS b(y))";
+        let mut answer = ask_snapshot(
+            vec![],
+            sql,
+            limits,
+            Instant::now() + limits.time,
+            Readers::new().enter(),
+        )
+        .await
+        .unwrap();
+        let mut rows: Vec<Vec<Value>> = Vec::new();
+        while let Some(batch) = answer.next_rows().await {
+            rows.extend(batch.unwrap());
+        }
+        assert!(rows.is_empty(), "{rows:?}");
     }
 }

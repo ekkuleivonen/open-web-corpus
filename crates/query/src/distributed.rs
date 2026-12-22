@@ -11,7 +11,8 @@ use datafusion::datasource::provider_as_source;
 use datafusion::functions::core::expr_fn::coalesce;
 use datafusion::functions_aggregate::expr_fn::{count, max, min, sum};
 use datafusion::logical_expr::{
-    Aggregate, Distinct, Expr, LogicalPlan, LogicalPlanBuilder, Operator, TableScan, cast, when,
+    Aggregate, Distinct, Expr, ExprSchemable, LogicalPlan, LogicalPlanBuilder, Operator, TableScan,
+    cast, when,
 };
 use datafusion::physical_plan::{ExecutionPlan, execute_stream};
 use datafusion::physical_planner::{DefaultPhysicalPlanner, PhysicalPlanner};
@@ -104,7 +105,12 @@ enum PartialKind {
 type PartialSplit = (LogicalPlan, Vec<(usize, PartialKind)>);
 
 fn split_aggregate(agg: &Aggregate) -> Result<Option<PartialSplit>> {
-    if !aligned(&agg.input) {
+    if !aligned(&agg.input)
+        || agg
+            .group_expr
+            .iter()
+            .any(|e| matches!(e, Expr::GroupingSet(_)))
+    {
         return Ok(None);
     }
     let mut partial_aggs = Vec::new();
@@ -138,6 +144,10 @@ fn split_aggregate(agg: &Aggregate) -> Result<Option<PartialSplit>> {
                 let [arg] = f.params.args.as_slice() else {
                     return Ok(None);
                 };
+                let arg_type = arg.get_type(agg.input.schema())?;
+                if !arg_type.is_integer() && !arg_type.is_floating() {
+                    return Ok(None);
+                }
                 let mut sum_expr = sum(cast(arg.clone(), DataType::Float64));
                 let mut cnt_expr = count(arg.clone());
                 if let Some(filter) = &f.params.filter {

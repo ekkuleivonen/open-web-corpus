@@ -177,12 +177,17 @@ fn files(
     let mut parsed_bytes = 0;
     for range in &index.ranges {
         let mut range_bounds: Option<Box<(crate::ParsedKey, crate::ParsedKey)>> = None;
+        let mut complete_bounds = true;
         for summary in range
             .batches
             .iter()
-            .filter_map(|b| b.summary.as_ref())
-            .chain(range.streams.iter().filter_map(|s| s.summary.as_ref()))
+            .map(|b| b.summary.as_ref())
+            .chain(range.streams.iter().map(|s| s.summary.as_ref()))
         {
+            let Some(summary) = summary else {
+                complete_bounds = false;
+                break;
+            };
             match &mut range_bounds {
                 None => {
                     range_bounds = Some(Box::new((summary.first.clone(), summary.last.clone())))
@@ -196,6 +201,9 @@ fn files(
                     }
                 }
             }
+        }
+        if !complete_bounds {
+            range_bounds = None;
         }
         let mut files = Vec::new();
         for batch in &range.batches {

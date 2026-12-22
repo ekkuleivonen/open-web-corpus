@@ -152,17 +152,15 @@ impl TableProvider for RowsProvider {
                     {
                         continue;
                     }
-                    if let Some((row_groups, rows, bytes)) =
-                        plan_file_groups(file, &self.schema, predicate.as_ref())
-                    {
-                        if file.rows.is_none() && file.format != owc_store::RowsFormat::Parquet {
+                    if let Some(info) = plan_file_groups(file, &self.schema, predicate.as_ref()) {
+                        if !info.exact_rows {
                             exact_rows = false;
                         }
-                        total_rows = total_rows.saturating_add(rows);
-                        total_bytes = total_bytes.saturating_add(bytes);
+                        total_rows = total_rows.saturating_add(info.rows);
+                        total_bytes = total_bytes.saturating_add(info.bytes);
                         planned.push(PlannedItem::File {
                             file: file.clone(),
-                            row_groups,
+                            row_groups: info.row_groups,
                         });
                     }
                 }

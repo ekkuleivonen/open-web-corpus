@@ -328,20 +328,37 @@ pub(crate) fn prune_row_groups(
     Some(kept)
 }
 
+pub(crate) struct PlannedFile {
+    pub(crate) row_groups: Option<Vec<usize>>,
+    pub(crate) rows: usize,
+    pub(crate) bytes: usize,
+    pub(crate) exact_rows: bool,
+}
+
 pub(crate) fn plan_file_groups(
     file: &RowsFile,
     schema: &SchemaRef,
     predicate: Option<&PruningPredicate>,
-) -> Option<(Option<Vec<usize>>, usize, usize)> {
+) -> Option<PlannedFile> {
     if file.format != RowsFormat::Parquet {
         let rows = file.rows.unwrap_or(0);
         let bytes = usize::try_from(file.bytes.saturating_mul(4)).unwrap_or(usize::MAX);
-        return Some((None, rows, bytes));
+        return Some(PlannedFile {
+            row_groups: None,
+            rows,
+            bytes,
+            exact_rows: file.rows.is_some(),
+        });
     }
     let Ok(Some(meta)) = parquet_metadata(file) else {
         let rows = file.rows.unwrap_or(0);
         let bytes = usize::try_from(file.bytes.saturating_mul(4)).unwrap_or(usize::MAX);
-        return Some((None, rows, bytes));
+        return Some(PlannedFile {
+            row_groups: None,
+            rows,
+            bytes,
+            exact_rows: false,
+        });
     };
     if let Some(predicate) = predicate
         && let Some(kept) = prune_row_groups(&meta, schema, predicate)
@@ -358,7 +375,12 @@ pub(crate) fn plan_file_groups(
             .map(|&g| meta.row_group(g).total_byte_size().max(0) as usize)
             .sum();
         let all = kept.len() == meta.num_row_groups();
-        return Some(((!all).then_some(kept), rows, bytes));
+        return Some(PlannedFile {
+            row_groups: (!all).then_some(kept),
+            rows,
+            bytes,
+            exact_rows: true,
+        });
     }
     let rows = usize::try_from(meta.file_metadata().num_rows().max(0)).unwrap_or(usize::MAX);
     let bytes: usize = meta
@@ -366,7 +388,12 @@ pub(crate) fn plan_file_groups(
         .iter()
         .map(|rg| rg.total_byte_size().max(0) as usize)
         .sum();
-    Some((None, rows, bytes))
+    Some(PlannedFile {
+        row_groups: None,
+        rows,
+        bytes,
+        exact_rows: true,
+    })
 }
 
 pub(crate) fn statistics_of(
