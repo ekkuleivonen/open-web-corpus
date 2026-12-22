@@ -1,7 +1,10 @@
 import {
+  Check,
   Compass,
   Globe,
   Loader2,
+  Menu,
+  Plus,
   ScrollText,
   Search,
   Server,
@@ -11,11 +14,24 @@ import {
   Workflow,
   X,
 } from "lucide-react";
-import { Fragment, type KeyboardEvent, useEffect, useRef } from "react";
+import { Fragment, type KeyboardEvent, useEffect, useRef, useState } from "react";
 import { cn } from "cn";
+import { openNewCrawl } from "@/app/session";
 import { useTabs } from "@/app/tabs";
-import { type WorkspaceTab, tabElementId, tabTitle } from "@/app/tabs-state";
+import { type UtilityView, type WorkspaceTab, tabElementId, tabTitle } from "@/app/tabs-state";
+import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuShortcut,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { hasPendingApproval } from "@/features/agent/state";
+import { useStatus } from "@/features/peer/queries";
+import { shortcut } from "@/lib/native";
+import { count } from "@/lib/text";
 
 function TabIcon({ tab }: { tab: WorkspaceTab }) {
   if (tab.kind === "sql") {
@@ -49,7 +65,24 @@ function TabIcon({ tab }: { tab: WorkspaceTab }) {
 }
 
 export function TabStrip() {
-  const { tabs, activeId, selectTab, closeTab } = useTabs();
+  const {
+    scope,
+    tabs,
+    activeId,
+    active,
+    selectTab,
+    closeTab,
+    openBrowseTab,
+    openSqlTab,
+    openAgentTab,
+    openUtilityTab,
+  } = useTabs();
+  const status = useStatus();
+  const activeCrawls = status.data?.peer?.activeCrawls ?? 0;
+  const activeUtility: UtilityView | null = active.kind === "utility" ? active.view : null;
+  const menuLabel = activeCrawls > 0 ? `Menu (${count(activeCrawls, "crawl")} running)` : "Menu";
+
+  const [newTabMenuOpen, setNewTabMenuOpen] = useState(false);
   const stripRef = useRef<HTMLDivElement | null>(null);
   const tabRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const restoreFocusRef = useRef(false);
@@ -62,8 +95,6 @@ export function TabStrip() {
       activeEl?.focus();
     }
   }, [activeId, tabs.length]);
-
-  if (tabs.length < 2) return null;
 
   function handleClose(id: string) {
     if (stripRef.current?.contains(document.activeElement)) {
@@ -96,100 +127,250 @@ export function TabStrip() {
   }
 
   return (
-    <div
-      ref={stripRef}
-      role="tablist"
-      aria-label="Workspace tabs"
+    <header
       data-tauri-drag-region
-      onKeyDown={handleListKeyDown}
-      className="flex h-9 shrink-0 items-center gap-0.5 overflow-x-auto overflow-y-hidden border-b bg-sidebar px-2"
+      className="flex h-10 shrink-0 items-center gap-1.5 border-b bg-sidebar px-2.5 mac:pl-22"
     >
-      {tabs.map((tab, index) => {
-        const active = tab.id === activeId;
-        const prevActive = index > 0 && tabs[index - 1].id === activeId;
-        const title = tabTitle(tab);
-        const hasInactiveSqlError = tab.kind === "sql" && tab.run.status === "failed" && !active;
-        const hasInactiveApproval = tab.kind === "agent" && hasPendingApproval(tab) && !active;
+      <div
+        ref={stripRef}
+        role="tablist"
+        aria-label="Workspace tabs"
+        data-tauri-drag-region
+        onKeyDown={handleListKeyDown}
+        className="flex h-full min-w-0 flex-1 items-center gap-0.5 overflow-x-auto overflow-y-hidden px-0.5"
+      >
+        {tabs.map((tab, index) => {
+          const isActive = tab.id === activeId;
+          const prevActive = index > 0 && tabs[index - 1].id === activeId;
+          const title = tabTitle(tab);
+          const hasInactiveSqlError = tab.kind === "sql" && tab.run.status === "failed" && !isActive;
+          const hasInactiveApproval = tab.kind === "agent" && hasPendingApproval(tab) && !isActive;
 
-        return (
-          <Fragment key={tab.id}>
-            {index > 0 && (
-              <span
-                aria-hidden="true"
-                className={cn("h-3.5 w-px shrink-0 bg-border/75", (active || prevActive) && "opacity-0")}
-              />
-            )}
-            <div
-              ref={(node) => {
-                if (node) {
-                  tabRefs.current.set(tab.id, node);
-                } else {
-                  tabRefs.current.delete(tab.id);
+          return (
+            <Fragment key={tab.id}>
+              {index > 0 && (
+                <span
+                  aria-hidden="true"
+                  className={cn("h-3.5 w-px shrink-0 bg-border/75", (isActive || prevActive) && "opacity-0")}
+                />
+              )}
+              <div
+                ref={(node) => {
+                  if (node) {
+                    tabRefs.current.set(tab.id, node);
+                  } else {
+                    tabRefs.current.delete(tab.id);
+                  }
+                }}
+                id={tabElementId(tab.id)}
+                role="tab"
+                tabIndex={isActive ? 0 : -1}
+                aria-selected={isActive}
+                title={title}
+                onClick={() => selectTab(tab.id)}
+                onAuxClick={(event) => {
+                  if (event.button === 1) {
+                    event.preventDefault();
+                    handleClose(tab.id);
+                  }
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" || event.key === " ") {
+                    event.preventDefault();
+                    selectTab(tab.id);
+                  }
+                }}
+                className={cn(
+                  "group flex h-7 min-w-28 max-w-56 flex-1 cursor-default items-center gap-2 rounded-[var(--control-radius)] px-2.5 text-xs transition-colors",
+                  isActive
+                    ? "bg-background font-medium text-foreground shadow-xs ring-1 ring-border/80 dark:bg-selected dark:ring-border/90"
+                    : "text-muted-foreground hover:bg-sidebar-row-hover hover:text-foreground",
+                )}
+              >
+                <TabIcon tab={tab} />
+                <span className="min-w-0 flex-1 truncate">{title}</span>
+                {hasInactiveSqlError && (
+                  <span
+                    aria-label="Query failed"
+                    title="Query failed"
+                    className="size-1.5 shrink-0 rounded-full bg-destructive"
+                  />
+                )}
+                {hasInactiveApproval && (
+                  <span
+                    aria-label="Approval needed"
+                    title="Approval needed"
+                    className="size-1.5 shrink-0 rounded-full bg-warning"
+                  />
+                )}
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  aria-label={`Close ${title}`}
+                  title={`Close ${title}`}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    handleClose(tab.id);
+                  }}
+                  className={cn(
+                    "flex size-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-opacity hover:bg-foreground/10 hover:text-foreground",
+                    isActive
+                      ? "opacity-75 hover:opacity-100"
+                      : "opacity-0 group-hover:opacity-75 group-focus-within:opacity-75 hover:opacity-100",
+                  )}
+                >
+                  <X className="size-3" />
+                </button>
+              </div>
+            </Fragment>
+          );
+        })}
+      </div>
+
+      <div data-tauri-drag-region className="flex shrink-0 items-center gap-1">
+        <DropdownMenu open={newTabMenuOpen} onOpenChange={setNewTabMenuOpen}>
+          <DropdownMenuTrigger asChild>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              aria-label="New tab"
+              title={`New tab (${shortcut("T")}) — right-click to pick kind`}
+              className="text-sidebar-foreground hover:bg-sidebar-row-hover"
+              onPointerDown={(event) => {
+                if (event.button === 0) {
+                  event.preventDefault();
                 }
               }}
-              id={tabElementId(tab.id)}
-              role="tab"
-              tabIndex={active ? 0 : -1}
-              aria-selected={active}
-              title={title}
-              onClick={() => selectTab(tab.id)}
-              onAuxClick={(event) => {
-                if (event.button === 1) {
-                  event.preventDefault();
-                  handleClose(tab.id);
-                }
+              onClick={(event) => {
+                event.preventDefault();
+                setNewTabMenuOpen(false);
+                openBrowseTab();
               }}
               onKeyDown={(event) => {
                 if (event.key === "Enter" || event.key === " ") {
                   event.preventDefault();
-                  selectTab(tab.id);
+                  setNewTabMenuOpen(false);
+                  openBrowseTab();
+                } else if (event.key === "ArrowDown" || (event.shiftKey && event.key === "F10")) {
+                  event.preventDefault();
+                  setNewTabMenuOpen(true);
                 }
               }}
-              className={cn(
-                "group flex h-7 min-w-28 flex-1 cursor-default items-center gap-2 rounded-[var(--control-radius)] px-2.5 text-xs transition-colors",
-                active
-                  ? "bg-background font-medium text-foreground shadow-xs ring-1 ring-border/80 dark:bg-selected dark:ring-border/90"
-                  : "text-muted-foreground hover:bg-sidebar-row-hover hover:text-foreground",
-              )}
+              onContextMenu={(event) => {
+                event.preventDefault();
+                setNewTabMenuOpen(true);
+              }}
             >
-              <TabIcon tab={tab} />
-              <span className="min-w-0 flex-1 truncate">{title}</span>
-              {hasInactiveSqlError && (
+              <Plus />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="min-w-48">
+            <DropdownMenuItem
+              onSelect={() => {
+                setNewTabMenuOpen(false);
+                openBrowseTab();
+              }}
+            >
+              <Compass />
+              New Browse tab
+              <DropdownMenuShortcut>{shortcut("T")}</DropdownMenuShortcut>
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              onSelect={() => {
+                setNewTabMenuOpen(false);
+                openSqlTab();
+              }}
+            >
+              <SquareTerminal />
+              New SQL tab
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              onSelect={() => {
+                setNewTabMenuOpen(false);
+                openAgentTab();
+              }}
+            >
+              <Sparkles />
+              New Agent tab
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              aria-label={menuLabel}
+              title={menuLabel}
+              className="relative text-sidebar-foreground hover:bg-sidebar-row-hover"
+            >
+              <Menu />
+              {activeCrawls > 0 && (
                 <span
-                  aria-label="Query failed"
-                  title="Query failed"
-                  className="size-1.5 shrink-0 rounded-full bg-destructive"
+                  aria-hidden="true"
+                  className="absolute top-1 right-1 size-1.5 rounded-full bg-info"
                 />
               )}
-              {hasInactiveApproval && (
-                <span
-                  aria-label="Approval needed"
-                  title="Approval needed"
-                  className="size-1.5 shrink-0 rounded-full bg-warning"
-                />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="min-w-56">
+            <DropdownMenuItem
+              onSelect={() => openUtilityTab("crawls")}
+              aria-current={activeUtility === "crawls" ? "page" : undefined}
+              className={activeUtility === "crawls" ? "font-medium" : undefined}
+            >
+              <Workflow />
+              Crawls
+              {activeCrawls > 0 && (
+                <span className="rounded-full bg-info/15 px-1.5 py-0.5 text-[11px] font-medium text-info-foreground tabular-nums">
+                  {activeCrawls}
+                </span>
               )}
-              <button
-                type="button"
-                tabIndex={-1}
-                aria-label={`Close ${title}`}
-                title={`Close ${title}`}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  handleClose(tab.id);
-                }}
-                className={cn(
-                  "flex size-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-opacity hover:bg-foreground/10 hover:text-foreground",
-                  active
-                    ? "opacity-75 hover:opacity-100"
-                    : "opacity-0 group-hover:opacity-75 group-focus-within:opacity-75 hover:opacity-100",
-                )}
-              >
-                <X className="size-3" />
-              </button>
-            </div>
-          </Fragment>
-        );
-      })}
-    </div>
+              {activeUtility === "crawls" && <Check className="size-3.5 text-foreground" aria-hidden="true" />}
+              <DropdownMenuShortcut>{shortcut("4")}</DropdownMenuShortcut>
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              onSelect={() => openUtilityTab("peer")}
+              aria-current={activeUtility === "peer" ? "page" : undefined}
+              className={activeUtility === "peer" ? "font-medium" : undefined}
+            >
+              <Server />
+              My fleet
+              {activeUtility === "peer" && <Check className="size-3.5 text-foreground" aria-hidden="true" />}
+              <DropdownMenuShortcut>{shortcut("5")}</DropdownMenuShortcut>
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              onSelect={() => openUtilityTab("logs")}
+              aria-current={activeUtility === "logs" ? "page" : undefined}
+              className={activeUtility === "logs" ? "font-medium" : undefined}
+            >
+              <ScrollText />
+              Logs
+              {activeUtility === "logs" && <Check className="size-3.5 text-foreground" aria-hidden="true" />}
+              <DropdownMenuShortcut>{shortcut("6")}</DropdownMenuShortcut>
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              onSelect={() => openUtilityTab("network")}
+              aria-current={activeUtility === "network" ? "page" : undefined}
+              className={activeUtility === "network" ? "font-medium" : undefined}
+            >
+              <Waypoints />
+              Network
+              {activeUtility === "network" && <Check className="size-3.5 text-foreground" aria-hidden="true" />}
+              <DropdownMenuShortcut>{shortcut("7")}</DropdownMenuShortcut>
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onSelect={() => openNewCrawl(scope)}>
+              <Plus />
+              New crawl request…
+              <DropdownMenuShortcut>{shortcut("N")}</DropdownMenuShortcut>
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </div>
+    </header>
   );
 }

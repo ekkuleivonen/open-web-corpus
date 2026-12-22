@@ -367,7 +367,7 @@ owc query 'https://example.com/terms'
 owc query 'site:example.com "privacy notice" format:html'
 ```
 
-In the desktop app, use the omnibox at the top of **Browse** (focus it with Ctrl+L or Cmd+L, and move through history with **Back** and **Forward**):
+In the desktop app, each **Browse** tab has its own omnibox toolbar with **Back** and **Forward** (press Ctrl+L or Cmd+L to focus it, or to open a new **Browse** tab from **SQL**, **Agent** or another tab):
 
 - **Search saved pages.** Type words, quoted phrases or filters such as `site:example.com`, `inurl:pricing` or `format:json`. Matching pages appear in a ranked list with title, address, format, capture count, latest observation time and a text snippet, along with coverage above the results.
 - **Open a URL directly.** Paste or enter a web address in the omnibox to open its page view straight away. If the URL has no captures in the network yet, Browse automatically requests a single-page crawl (`limit = 1`) through the normal ranked dispatcher and shows a loading state until the capture is indexed and ready. Following an uncaptured link from a saved page stays offline and shows an uncaptured view with **Fetch this page**.

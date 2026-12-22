@@ -38,7 +38,7 @@ function screen(target, data, error, saved = []) {
         toggleSqlInspector: () => {},
       }),
     },
-    "./browser-bar": { BrowserBar: () => null },
+    "./tab-strip": { TabStrip: () => null },
     "./menu-bar": { MenuBar: () => null },
     "./menu-commands": { MenuCommands: () => "workspace-shortcuts" },
     "./network-scope": { NetworkScope: () => null },

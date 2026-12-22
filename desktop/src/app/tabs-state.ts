@@ -275,10 +275,6 @@ export function isBlankBrowseTab(tab: WorkspaceTab): boolean {
   return tab.kind === "browse" && currentEntry(tab.history) === null && !tab.loading && tab.view.kind === "landing";
 }
 
-export function isStartPageTab(tab: WorkspaceTab): boolean {
-  return isBlankBrowseTab(tab) || (tab.kind === "agent" && isBlankAgentStartPage(tab));
-}
-
 export function canBrowseBack(tab: WorkspaceTab): boolean {
   return tab.kind === "browse" && canBack(tab.history);
 }
