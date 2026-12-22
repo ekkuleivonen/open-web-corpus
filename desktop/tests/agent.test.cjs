@@ -216,9 +216,6 @@ function loadAgentWorkspaceModules(imports = {}) {
     map[`./${name}`] = mod;
     map[`@/features/browse/${name}`] = mod;
   }
-  const browserBar = load("@/app/browser-bar");
-  map["./browser-bar"] = browserBar;
-  map["@/app/browser-bar"] = browserBar;
   const menuCommands = load("@/app/menu-commands");
   map["./menu-commands"] = menuCommands;
   map["@/app/menu-commands"] = menuCommands;
@@ -328,7 +325,7 @@ async function mountAgentWorkspace(t, { controlImpl = {}, mockAgent = createMock
   const root = createRoot(document.querySelector("main"));
 
   const { TabsProvider, useTabs } = modules["@/app/tabs"];
-  const { BrowserBar } = modules["@/app/browser-bar"];
+  const { TabStrip } = modules["@/app/tab-strip"];
   const { MenuCommands } = modules["@/app/menu-commands"];
   const { BrowseScreen } = modules["@/features/browse/browse-screen"];
   const { QueryScreen } = modules["@/features/query/query-screen"];
@@ -354,7 +351,7 @@ async function mountAgentWorkspace(t, { controlImpl = {}, mockAgent = createMock
     return createElement(
       "div",
       null,
-      createElement(BrowserBar),
+      createElement(TabStrip),
       createElement(MenuCommands, { scope: activeScope }),
       ctx.tabs.map((tab) => {
         const active = tab.id === ctx.activeId;
@@ -639,6 +636,7 @@ test("Start Page switches across Browse, SQL and Agent; right-click + and Go men
   const ui = await mountAgentWorkspace(t);
 
   assert.equal(document.querySelector('header input[aria-label="Address or query"]'), null);
+  assert.equal(document.querySelector('[role="toolbar"][aria-label="Browse toolbar"]'), null);
   assert.ok(ui.findButton("Browse") !== null);
   assert.ok(ui.findButton("SQL") !== null);
   assert.ok(ui.findButton("Agent") !== null);
@@ -647,6 +645,7 @@ test("Start Page switches across Browse, SQL and Agent; right-click + and Go men
   assert.equal(ui.getTabs().active.kind, "agent");
   assert.equal(ui.getTabs().active.fromStartPage, true);
   assert.equal(document.querySelector('header input[aria-label="Address or query"]'), null);
+  assert.equal(document.querySelector('[role="toolbar"][aria-label="Browse toolbar"]'), null);
 
   await ui.click("SQL");
   assert.equal(ui.getTabs().active.kind, "sql");
@@ -669,7 +668,8 @@ test("Start Page switches across Browse, SQL and Agent; right-click + and Go men
   assert.equal(ui.getTabs().tabs.length, 2);
   assert.equal(ui.getTabs().active.kind, "agent");
   assert.equal(ui.getTabs().active.fromStartPage, false);
-  assert.ok(document.querySelector('header input[aria-label="Address or query"]') !== null);
+  assert.equal(document.querySelector('header input[aria-label="Address or query"]'), null);
+  assert.equal(document.querySelector('[role="toolbar"][aria-label="Browse toolbar"]'), null);
 
   const agentTabId = ui.getTabs().active.id;
   const textarea = document.querySelector('textarea[aria-label="Ask Agent"]');

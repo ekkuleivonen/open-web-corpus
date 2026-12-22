@@ -1,13 +1,12 @@
 import {
   createContext,
   type ReactNode,
-  type RefObject,
+  useCallback,
   useContext,
   useEffect,
   useEffectEvent,
   useReducer,
   useRef,
-  useState,
 } from "react";
 import { agentBridge } from "@/features/agent/bridge";
 import {
@@ -36,7 +35,6 @@ import {
   canBrowseForward,
   canBrowseReload,
   createInitialTabsState,
-  isBlankBrowseTab,
   tabsReducer,
 } from "@/app/tabs-state";
 
@@ -45,8 +43,6 @@ export type TabsContextValue = {
   tabs: WorkspaceTab[];
   activeId: string;
   active: WorkspaceTab;
-  quickDraft: string;
-  setQuickDraft: (value: string) => void;
   selectTab: (id: string) => void;
   closeTab: (id: string) => void;
   openBrowseTab: (initialInput?: string, options?: { autoFetch?: boolean }) => string;
@@ -95,8 +91,7 @@ export type TabsContextValue = {
   respondAgentPermission: (tabId: string, requestId: string, allow: boolean) => Promise<void>;
   updateAgentVisualSummary: (tabId: string, itemId: string, summary: VisualResolvedSummary) => void;
   focusOmnibox: () => void;
-  omniboxInputRef: RefObject<HTMLInputElement | null>;
-  homeInputRef: RefObject<HTMLInputElement | null>;
+  registerBrowseInput: (tabId: string, input: HTMLInputElement | null) => void;
 };
 
 const TabsContext = createContext<TabsContextValue | null>(null);
@@ -118,7 +113,6 @@ export function TabsProvider({
   children: ReactNode;
 }) {
   const [state, dispatch] = useReducer(tabsReducer, "tab-1", createInitialTabsState);
-  const [quickDraft, setQuickDraft] = useState("");
   const stateRef = useRef(state);
   stateRef.current = state;
 
@@ -134,8 +128,15 @@ export function TabsProvider({
   const sqlRequestIdsRef = useRef<Map<string, number>>(new Map());
   const agentSessionsRef = useRef<Map<string, string>>(new Map());
   const closedTabsRef = useRef<Set<string>>(new Set());
-  const omniboxInputRef = useRef<HTMLInputElement | null>(null);
-  const homeInputRef = useRef<HTMLInputElement | null>(null);
+  const browseInputsRef = useRef<Map<string, HTMLInputElement>>(new Map());
+
+  const registerBrowseInput = useCallback((tabId: string, input: HTMLInputElement | null) => {
+    if (input) {
+      browseInputsRef.current.set(tabId, input);
+    } else {
+      browseInputsRef.current.delete(tabId);
+    }
+  }, []);
 
   function closeAgentSessionForTab(tabId: string) {
     const sessionId = agentSessionsRef.current.get(tabId);
@@ -369,6 +370,7 @@ export function TabsProvider({
     closeAgentSessionForTab(id);
     browseRequestIdsRef.current.delete(id);
     sqlRequestIdsRef.current.delete(id);
+    browseInputsRef.current.delete(id);
     dispatch({ type: "close", id, replacementId: nextId() });
   }
 
@@ -544,7 +546,7 @@ export function TabsProvider({
 
   function fillBrowseStarter(tabId: string, chip: string) {
     dispatch({ type: "browse-set-draft", id: tabId, draft: chip });
-    homeInputRef.current?.focus();
+    browseInputsRef.current.get(tabId)?.focus();
   }
 
   function setSqlText(tabId: string, sql: string) {
@@ -793,9 +795,11 @@ export function TabsProvider({
 
   function focusOmnibox() {
     const current = activeTab(stateRef.current);
-    const target = isBlankBrowseTab(current)
-      ? homeInputRef.current ?? omniboxInputRef.current
-      : omniboxInputRef.current ?? homeInputRef.current;
+    if (current.kind !== "browse") {
+      openBrowseTab();
+      return;
+    }
+    const target = browseInputsRef.current.get(current.id);
     target?.focus();
     target?.select();
   }
@@ -890,8 +894,6 @@ export function TabsProvider({
     tabs: state.tabs,
     activeId: state.activeId,
     active: current,
-    quickDraft,
-    setQuickDraft,
     selectTab,
     closeTab,
     openBrowseTab,
@@ -936,8 +938,7 @@ export function TabsProvider({
     respondAgentPermission,
     updateAgentVisualSummary,
     focusOmnibox,
-    omniboxInputRef,
-    homeInputRef,
+    registerBrowseInput,
   };
 
   return <TabsContext.Provider value={value}>{children}</TabsContext.Provider>;

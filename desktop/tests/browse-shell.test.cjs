@@ -102,9 +102,6 @@ function loadBrowseModules(imports = {}) {
     map[`./${name}`] = mod;
     map[`@/features/browse/${name}`] = mod;
   }
-  const browserBar = load("@/app/browser-bar");
-  map["./browser-bar"] = browserBar;
-  map["@/app/browser-bar"] = browserBar;
   const statusBar = load("@/app/status-bar");
   map["./status-bar"] = statusBar;
   map["@/app/status-bar"] = statusBar;
@@ -182,7 +179,7 @@ async function mountBrowse(t, control, { browseFetchOptions } = {}) {
     },
   });
   const { TabsProvider, useTabs } = modules["@/app/tabs"];
-  const { BrowserBar } = modules["@/app/browser-bar"];
+  const { TabStrip } = modules["@/app/tab-strip"];
   const { BrowseScreen } = modules["@/features/browse/browse-screen"];
   const { MenuCommands } = modules["@/app/menu-commands"];
   const { StatusBar } = modules["@/app/status-bar"];
@@ -195,7 +192,7 @@ async function mountBrowse(t, control, { browseFetchOptions } = {}) {
     return createElement(
       "div",
       null,
-      createElement(BrowserBar),
+      createElement(TabStrip),
       tabs.map((tab) =>
         tab.kind === "browse"
           ? createElement(BrowseScreen, { key: tab.id, tab, active: tab.id === activeId })
@@ -220,19 +217,24 @@ async function mountBrowse(t, control, { browseFetchOptions } = {}) {
     );
   });
 
-  const inputs = () => [...document.querySelectorAll('input[aria-label="Address or query"]')];
+  const visible = (el) => !el.closest("[hidden]");
+  const inputs = () => [...document.querySelectorAll('input[aria-label="Address or query"]')].filter(visible);
   const input = () => {
     const all = inputs();
-    assert.equal(all.length, 1, `Expected 1 omnibox input, found ${all.length}`);
+    assert.equal(all.length, 1, `Expected 1 visible omnibox input, found ${all.length}`);
     return all[0];
   };
   const headerInput = () =>
     document.querySelector("header")?.querySelector('input[aria-label="Address or query"]') ?? null;
-  const form = () => document.querySelector('form[role="search"]');
+  const toolbar = () =>
+    [...document.querySelectorAll('[role="toolbar"][aria-label="Browse toolbar"]')].find(visible) ?? null;
+  const toolbarInput = () =>
+    toolbar()?.querySelector('input[aria-label="Address or query"]') ?? null;
+  const form = () => [...document.querySelectorAll('form[role="search"]')].find(visible) ?? null;
   const button = (label) => {
-    const match = [...document.querySelectorAll("button")].find(
-      (b) => b.getAttribute("aria-label") === label || b.textContent.trim() === label,
-    );
+    const match = [...document.querySelectorAll("button")]
+      .filter(visible)
+      .find((b) => b.getAttribute("aria-label") === label || b.textContent.trim() === label);
     assert.ok(match, `Missing button ${label} in ${document.body.textContent}`);
     return match;
   };
@@ -255,6 +257,8 @@ async function mountBrowse(t, control, { browseFetchOptions } = {}) {
     input,
     inputs,
     headerInput,
+    toolbar,
+    toolbarInput,
     button,
     submit,
     click,
@@ -341,8 +345,9 @@ test("URL candidate detection and coverage formatting match navigation rules", (
   assert.match(partial.text, /2\/3 indexers answered.*97 of 100 archived captures.*3 captures awaiting indexing.*Missing sites: news\.example/);
 });
 
-test("BrowserBar uses Safari toolbar, hides omnibox on Start Page, and opens new Browse tab from SQL omnibox", async (t) => {
+test("TabStrip stays on top, Browse owns its per-tab toolbar, and Ctrl+L from SQL opens a Browse Start Page", async (t) => {
   assert.equal(existsSync(path.join(__dirname, "../src/app/sidebar.tsx")), false);
+  assert.equal(existsSync(path.join(__dirname, "../src/app/browser-bar.tsx")), false);
   assert.equal(existsSync(path.join(__dirname, "../src/features/browse/browse-context.tsx")), false);
 
   const queries = [];
@@ -376,34 +381,42 @@ test("BrowserBar uses Safari toolbar, hides omnibox on Start Page, and opens new
 
   const ui = await mountBrowse(t, control);
   assert.equal(document.querySelector('nav[aria-label="Primary"]'), null);
-  assert.equal(ui.button("Back").disabled, true);
-  assert.equal(ui.button("Forward").disabled, true);
-  const headerButtons = [...document.querySelectorAll("header button")].map((b) => b.getAttribute("aria-label"));
-  assert.deepEqual(headerButtons, ["Back", "Forward", "New tab", "Menu"]);
+  assert.ok(document.querySelector('[role="tablist"][aria-label="Workspace tabs"]'));
+  assert.equal(document.querySelectorAll('[role="tab"]').length, 1);
+  const headerActionButtons = [...document.querySelectorAll("header button")]
+    .filter((b) => !b.closest('[role="tablist"]'))
+    .map((b) => b.getAttribute("aria-label"));
+  assert.deepEqual(headerActionButtons, ["New tab", "Menu"]);
   assert.equal(document.querySelector('header [data-testid="network-switcher"]'), null);
   assert.ok(document.querySelector('footer [data-testid="network-switcher"]'));
 
-  assert.equal(document.querySelector('[role="tablist"]'), null);
-  assert.equal(ui.inputs().length, 1);
   assert.equal(ui.headerInput(), null);
+  assert.equal(ui.toolbar(), null);
+  assert.equal(ui.inputs().length, 1);
   assert.ok(document.querySelector('[role="group"][aria-label="New tab mode"]'));
 
   await ui.submit("pricing");
+  assert.equal(ui.headerInput(), null);
+  assert.ok(ui.toolbar());
+  assert.equal(ui.button("Back").disabled, true);
+  assert.equal(ui.button("Forward").disabled, true);
   assert.equal(ui.inputs().length, 1);
-  assert.ok(ui.headerInput());
-  assert.equal(ui.headerInput().value, "pricing");
+  assert.equal(ui.toolbarInput().value, "pricing");
   assert.ok(ui.button("Reload"));
   assert.match(ui.text(), /Acme Pricing/);
 
   await ui.menu("go-sql");
-  assert.equal(ui.inputs().length, 1);
-  assert.ok(ui.headerInput());
-  assert.equal(ui.headerInput().value, "");
+  assert.equal(ui.headerInput(), null);
+  assert.equal(ui.toolbar(), null);
+  assert.equal(ui.inputs().length, 0);
 
   await act(async () => {
     window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "l", ctrlKey: true, bubbles: true, cancelable: true }));
   });
-  assert.ok(document.activeElement === ui.headerInput());
+  assert.equal(document.querySelectorAll('[role="tab"]').length, 3);
+  assert.equal(ui.toolbar(), null);
+  assert.equal(ui.inputs().length, 1);
+  assert.ok(document.activeElement === ui.input());
 
   await ui.submit("plans");
   assert.match(ui.text(), /Acme Pricing/);
@@ -473,10 +486,11 @@ test("omnibox search renders SERP coverage, opens Page View, switches tabs and n
   };
 
   const ui = await mountBrowse(t, control);
-  assert.equal(ui.button("Back").disabled, true);
-  assert.equal(ui.button("Forward").disabled, true);
+  assert.equal(ui.toolbar(), null);
 
   await ui.submit("pricing");
+  assert.equal(ui.button("Back").disabled, true);
+  assert.equal(ui.button("Forward").disabled, true);
   assert.match(ui.text(), /2 pages across 2 sites · 3\/3 indexers answered/);
   assert.match(ui.text(), /Acme Pricing.*https:\/\/acme\.example\/pricing.*4 captures.*Transparent monthly plans/);
   assert.match(ui.text(), /Beta Plans.*https:\/\/beta\.example\/plans.*1 capture/);
@@ -507,7 +521,8 @@ test("omnibox search renders SERP coverage, opens Page View, switches tabs and n
   ]);
 
   await ui.menu("go-sql");
-  assert.equal(ui.headerInput().value, "");
+  assert.equal(ui.toolbar(), null);
+  assert.equal(ui.inputs().length, 0);
   assert.ok(document.querySelector("[hidden]"));
   await ui.menu("go-browse");
   assert.equal(ui.input().value, "https://acme.example/pricing");
@@ -876,7 +891,7 @@ test("auto-fetch handles requestCrawl failure with retry, timeout fallback, canc
   assert.match(ui.text(), /Beta Doc/);
 });
 
-test("submitting uncaptured URL from omnibox on SQL tab opens new Browse tab and auto-fetches", async (t) => {
+test("Ctrl+L on SQL tab opens a new Browse Start Page that auto-fetches an uncaptured URL", async (t) => {
   const crawls = [];
   let queryCalls = 0;
   const hit = {
@@ -929,6 +944,11 @@ test("submitting uncaptured URL from omnibox on SQL tab opens new Browse tab and
     browseFetchOptions: { pollDelaysMs: [1], timeoutMs: 5000 },
   });
   await ui.menu("go-sql");
+  assert.equal(ui.inputs().length, 0);
+  await act(async () => {
+    window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "l", ctrlKey: true, bubbles: true, cancelable: true }));
+  });
+  assert.ok(document.activeElement === ui.input());
   await ui.submit("fresh.example/news");
   await act(async () => {
     await new Promise((resolve) => setTimeout(resolve, 20));
@@ -1028,14 +1048,14 @@ test("omnibox clear stays clickable on loaded page, Escape and blur restore URL,
   assert.ok(ui.button("Cancel query"));
   await ui.click("Cancel query");
   assert.doesNotMatch(ui.text(), /Could not complete lookup/);
-  assert.equal(ui.headerInput(), null);
+  assert.equal(ui.toolbar(), null);
   assert.equal(ui.input().value, "slow lookup");
 
   await ui.submit(hitA.url);
   assert.match(ui.text(), /Acme Pricing/);
   assert.equal(ui.button("Reload").getAttribute("title"), "Reload saved page");
 
-  const barInput = ui.headerInput();
+  const barInput = ui.toolbarInput();
   await act(async () => {
     barInput.focus();
   });
@@ -1129,4 +1149,12 @@ test("multiple mounted Browse tabs produce unique page-tab and page-panel DOM ID
   const panelIds = [...document.querySelectorAll('[role="tabpanel"]')].map((el) => el.id);
   assert.equal(panelIds.length, 2);
   assert.equal(new Set(panelIds).size, 2);
+
+  const workspaceTabs = [...document.querySelectorAll('[role="tablist"][aria-label="Workspace tabs"] [role="tab"]')];
+  await act(async () => workspaceTabs[0].click());
+  await act(async () => {
+    window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "l", ctrlKey: true, bubbles: true, cancelable: true }));
+  });
+  assert.ok(document.activeElement === ui.toolbarInput());
+  assert.equal(ui.toolbarInput().value, hitA.url);
 });

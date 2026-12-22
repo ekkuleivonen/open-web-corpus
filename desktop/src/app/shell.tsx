@@ -16,7 +16,7 @@ import { StartPage } from "@/features/network/start-page";
 import { connectionState } from "@/features/network/connection-state";
 import { useChoices, useChangeConnection } from "@/features/network/queries";
 import { control, type Scope } from "@/lib/control";
-import { BrowserBar } from "./browser-bar";
+import { TabStrip } from "./tab-strip";
 import { MenuBar } from "./menu-bar";
 import { MenuCommands } from "./menu-commands";
 import { NetworkScope } from "./network-scope";
@@ -85,7 +85,7 @@ function Workspace({ scope }: { scope: Scope }) {
   return (
     <TabsProvider scope={scope}>
       <div className="flex h-screen flex-col overflow-hidden bg-background text-foreground">
-        <BrowserBar />
+        <TabStrip />
         <main className="flex min-h-0 flex-1 flex-col">
           <CrawlView>
             <TabPanels />
