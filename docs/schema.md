@@ -174,12 +174,12 @@ One row per fetch. Dispatchers store crawls, checkpoints and end notes separatel
 | `path` | text | The path part of the address |
 | `query` | text | The query part of the address |
 | `requested_url` | text | The address as it was linked or named, before it was put in its normal form |
-| `redirect_url` | text | Where this response pointed, if it was a redirect. The crawl fetches that address as a capture of its own. |
+| `redirect_url` | text | Where this response pointed, if it was a redirect (including a cross-document client-side redirect during a browser fetch, which records `redirect_url` without archiving the destination’s DOM under the starting address). The crawl fetches that address as a capture of its own. |
 | `observed_at` | timestamp | Time on the site dispatcher’s clock. If it goes back, the dispatcher reuses the newest date for that site until its clock catches up. For a loan, its time at lending plus the fetcher’s elapsed time from receipt to response |
 | `response_time` | integer | How long the answer took, in milliseconds, from sending the request to the end of the answer, or to where the fetcher stopped reading it, when it was cut off, too slow or too large. Empty when no answer came. |
 | `http_status` | integer | The status the server returned; for `browser` captures, the final document response’s status |
 | `flagged` | boolean | True when it has any flags |
-| `flags` | array of text | Why the response was flagged, empty otherwise. From the fetch: `refused`, `network_error`, `document_too_large`, `not_text` or `http_error`. From the flagger, worked out when read: `blocked`, `login_wall`, `paywall` and `empty_shell` |
+| `flags` | array of text | Why the response was flagged, empty otherwise. From the fetch: `refused`, `network_error`, `document_too_large`, `not_text`, `http_error`, and during browser rendering `blocked` or `empty_shell`. From the flagger, worked out when read: `blocked`, `login_wall`, `paywall` and `empty_shell` |
 | `has_body` | boolean | True when text was kept, not a test for an archived HTTP body |
 | `media_type` | text | The media type the server declared |
 | `format` | text | How it was read: `html`, `xml`, `json`, `csv`, `tsv`, or `unparsed`. Decided from the bytes where they prove it, otherwise from the media type, otherwise from an address that ends in `.csv` or `.tsv` |

@@ -11,16 +11,11 @@ const FIRST_WAIT: Duration = Duration::from_secs(5);
 const SANDBOX_LONGEST_WAIT: Duration = Duration::from_secs(15);
 const LONGEST_WAIT: Duration = Duration::from_secs(10 * 60);
 
-pub(crate) async fn keep_checking(
-    mut browsers: Browsers,
-    replication: Arc<Replication>,
-    logs: Logs,
-) {
+pub(crate) async fn keep_checking(browsers: Browsers, replication: Arc<Replication>, logs: Logs) {
     let mut wait = FIRST_WAIT;
     let mut reinstalled = false;
     let mut held = None;
     loop {
-        browsers.allow_no_sandbox = browsers.allows_no_sandbox();
         let result = async {
             if held.is_none() {
                 held = Some(browsers.hold().await?);

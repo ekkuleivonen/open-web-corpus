@@ -242,8 +242,7 @@ impl Drop for InstanceLease {
 }
 
 impl BrowserRunner {
-    pub fn new(browsers: Browsers, mut policy: RenderPolicy) -> Self {
-        policy.allow_no_sandbox |= browsers.allows_no_sandbox();
+    pub fn new(browsers: Browsers, policy: RenderPolicy) -> Self {
         Self {
             inner: Arc::new(RunnerInner {
                 browsers,
@@ -1219,12 +1218,14 @@ async fn run_page_render(
         }
     }
 
-    let final_url = eval_bounded::<String>(page, scripts::LOCATION_HREF)
+    let tracked_url = tracker
+        .lock()
         .await
-        .ok()
-        .filter(|href| !href.is_empty() && href != "about:blank")
-        .or(current_href)
-        .or_else(|| tracker.try_lock().ok().and_then(|s| s.final_url.clone()))
+        .final_url
+        .clone()
+        .filter(|href| !href.is_empty() && href != "about:blank");
+    let final_url = tracked_url
+        .or_else(|| current_href.filter(|href| href.starts_with("chrome-error://")))
         .unwrap_or_else(|| url.to_owned());
 
     if nav_error.is_none() && final_url.starts_with("chrome-error://") {

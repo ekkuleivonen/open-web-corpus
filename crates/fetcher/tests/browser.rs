@@ -517,10 +517,64 @@ async fn js_redirect_during_render_records_redirect_capture_without_archiving_ot
 
     assert!(!capture.is_flagged(), "{capture:?}");
     assert_eq!(capture.redirect_url, Some(server.url("/other")));
-    assert_eq!(capture.http_status, Some(302));
+    assert_eq!(capture.http_status, Some(200));
     assert_eq!(capture.fetch_method, "http");
     assert_eq!(capture.fetch_browser, None);
     assert!(capture.body.is_none());
     assert!(capture.document.is_none());
     assert_eq!(obs, None);
+}
+
+#[tokio::test]
+async fn spa_history_push_state_keeps_rendered_dom_without_false_redirect() {
+    let server = LocalServer::start(Arc::new(|path, _| match path {
+        "/app" => Reply::Response {
+            status: "200 OK",
+            content_type: "text/html; charset=utf-8",
+            headers: Vec::new(),
+            body: concat!(
+                "<!doctype html><html><body><div id=\"app\"></div><script>",
+                "history.pushState({}, '', '/app/home?lang=en');",
+                "document.getElementById('app').innerHTML = ",
+                "'<h1>Single Page App</h1><p>Rendered content stays attached to the requested document even after pushState rewrites location.</p>';",
+                "</script></body></html>"
+            )
+            .to_owned(),
+        },
+        _ => Reply::Response {
+            status: "404 Not Found",
+            content_type: "text/plain",
+            headers: Vec::new(),
+            body: "missing".to_owned(),
+        },
+    }))
+    .await;
+
+    let runner = BrowserRunner::new(
+        installed_browsers(),
+        fast_policy(AddressPolicy::AllowLoopback),
+    );
+    let fetcher = Fetcher::with(SystemLookup, AllowLoopback, Limits::default(), fast_pace())
+        .with_browser(runner.clone());
+
+    let (capture, obs) = fetcher
+        .fetch_with_hint(&server.url("/app"), RenderHint::MustRender)
+        .await;
+    runner.shutdown().await;
+
+    assert!(!capture.is_flagged(), "{capture:?}");
+    assert_eq!(capture.redirect_url, None);
+    assert_eq!(capture.fetch_method, "browser");
+    assert!(capture.fetch_browser.is_some());
+    let html = String::from_utf8_lossy(capture.document.as_deref().unwrap());
+    assert!(html.contains("Single Page App"));
+    assert_eq!(
+        obs,
+        Some(RenderObservation {
+            rendered: true,
+            http_sufficient: false,
+            http_bytes: obs.unwrap().http_bytes,
+            exact_only: false,
+        })
+    );
 }

@@ -39,7 +39,10 @@ pub fn assess_rendered(
     max_document_bytes: u64,
 ) -> Option<Flag> {
     if rendered.navigation_error.is_some() || rendered.final_url.starts_with("chrome-error://") {
-        if rendered.proxy_blocked_requests > 0 {
+        if rendered.proxy_blocked_requests > 0
+            && rendered.http_status.is_none_or(|status| status == 403)
+            && rendered.visible_text.trim().is_empty()
+        {
             return Some(Flag::Refused);
         }
         return Some(Flag::NetworkError);
@@ -166,7 +169,7 @@ fn is_empty_shell(rendered: &RenderedPage) -> bool {
     }
     let stripped_chars = rendered.clutter_stripped_text.trim().chars().count();
     let visible_chars = rendered.visible_text.trim().chars().count();
-    if visible_chars < 20 {
+    if visible_chars == 0 {
         return true;
     }
     if rendered.has_loading_placeholders && stripped_chars < 200 {
@@ -363,6 +366,7 @@ mod tests {
         );
 
         let mut proxy_refused = base_rendered("chrome-error://chromewebdata/", "", "");
+        proxy_refused.http_status = None;
         proxy_refused.navigation_error = Some("net::ERR_TUNNEL_CONNECTION_FAILED".to_owned());
         proxy_refused.proxy_blocked_requests = 1;
         assert_eq!(
@@ -395,6 +399,16 @@ mod tests {
         );
         assert_eq!(
             assess_rendered(&url("https://example.com/quote"), &small_valid_spa, 4096),
+            None
+        );
+
+        let short_cjk = base_rendered(
+            "https://example.com/jp",
+            "<html><body><p>東京天気</p></body></html>",
+            "東京天気",
+        );
+        assert_eq!(
+            assess_rendered(&url("https://example.com/jp"), &short_cjk, 4096),
             None
         );
 

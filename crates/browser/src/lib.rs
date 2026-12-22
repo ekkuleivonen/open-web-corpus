@@ -124,11 +124,10 @@ pub fn is_sandbox_error(message: &str) -> bool {
     [
         "running as root without --no-sandbox",
         "no usable sandbox",
+        "usable sandbox",
         "zygote_host_impl_linux",
         "clone_newuser",
-        "operation not permitted",
         "user namespace",
-        "apparmor",
     ]
     .iter()
     .any(|needle| lower.contains(needle))
@@ -153,7 +152,6 @@ impl Browsers {
         let home = std::env::var_os("OWC_BROWSER_HOME")
             .map(PathBuf::from)
             .unwrap_or_else(|| data.join("browser"));
-        let allow_no_sandbox = home.join(ALLOW_NO_SANDBOX).is_file() || env_test_no_sandbox();
         Self {
             home,
             archives: std::env::var("OWC_BROWSER_ARCHIVES")
@@ -168,7 +166,7 @@ impl Browsers {
                         .collect()
                 })
                 .unwrap_or_else(|_| CHECK_PAGES.iter().map(|page| page.to_string()).collect()),
-            allow_no_sandbox,
+            allow_no_sandbox: false,
         }
     }
 

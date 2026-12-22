@@ -577,9 +577,6 @@ fn reconcile_rendered(
             {
                 clear_payload(&mut capture);
                 capture.redirect_url = Some(final_url);
-                if capture.http_status.is_none_or(|s| !(300..400).contains(&s)) {
-                    capture.http_status = Some(302);
-                }
                 capture.flag = None;
                 capture.took += render_elapsed;
                 return (capture, None);
@@ -993,7 +990,7 @@ mod tests {
         );
         assert!(result.flag.is_none());
         assert_eq!(result.redirect_url, Some(url("https://example.com/other")));
-        assert_eq!(result.http_status, Some(302));
+        assert_eq!(result.http_status, Some(200));
         assert_eq!(result.fetch_method, "http");
         assert_eq!(result.fetch_browser, None);
         assert!(result.body.is_none());
