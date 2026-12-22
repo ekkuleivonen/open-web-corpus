@@ -963,32 +963,30 @@ async fn board_comparison_works_across_old_and_new_digest_requests() -> Result<(
         tokio::spawn(async move { peer.exchange(peer.replication.dir()).await.unwrap() })
     };
     let tasks = [run(a.clone()), run(b.clone())];
-    let (legacy, current, legacy_dir) = if a.replication.endpoint.id() < b.replication.endpoint.id()
-    {
+    let (older, current, older_dir) = if a.replication.endpoint.id() < b.replication.endpoint.id() {
         (&a.replication, &b.replication, first.path())
     } else {
         (&b.replication, &a.replication, second.path())
     };
-    let legacy_id = legacy.endpoint.id();
+    let older_id = older.endpoint.id();
     let current_id = current.endpoint.id();
-    wait(|| legacy.report_neighbour(current_id) && current.report_neighbour(legacy_id)).await;
-    legacy
+    wait(|| older.report_neighbour(current_id) && current.report_neighbour(older_id)).await;
+    older
         .requests
-        .legacy_board_only
+        .board_digest_only
         .store(true, super::super::Ordering::Relaxed);
-    let reply = legacy.ask(current_id.into(), Request::BoardDigest).await?;
-    assert!(matches!(reply, Reply::BoardDigest(_)));
     let at = now();
+    let older_fleet = FleetSecret::load(older_dir)?;
     let first_report = make(
-        legacy.endpoint.secret_key(),
-        &FleetSecret::load(legacy_dir)?,
+        older.endpoint.secret_key(),
+        &older_fleet,
         at,
         Contribution::default(),
     );
-    legacy
+    older
         .current_reports(at)
         .latest
-        .insert(legacy_id, first_report);
+        .insert(older_id, first_report);
     let check = async {
         current.compare_board_now.notify_one();
         timeout(
@@ -998,28 +996,140 @@ async fn board_comparison_works_across_old_and_new_digest_requests() -> Result<(
             }),
         )
         .await?;
-        let extra = make(
-            &SecretKey::generate(),
-            &FleetSecret::load(legacy_dir)?,
+        let reply = older.ask(current_id.into(), Request::BoardDigest).await?;
+        assert!(matches!(reply, Reply::BoardDigest(_)));
+        let updated = Signed::new(
+            older.endpoint.secret_key(),
+            older.fleets.own,
+            older.current_reports(at).latest[&older_id].counter + 1,
             at,
-            Contribution::default(),
+            Contribution {
+                disk_bytes: Some(4096),
+                ..Default::default()
+            },
+            Usage::default(),
+            true,
         );
-        legacy.fleets.admit(extra.author.peer, extra.author)?;
-        current.fleets.admit(extra.author.peer, extra.author)?;
-        legacy
-            .current_reports(at)
-            .latest
-            .insert(extra.author.peer, extra);
+        older.current_reports(at).latest.insert(older_id, updated);
         timeout(
             COMPARISON + Duration::from_secs(2),
             wait(|| {
-                current.network_view().reports.len() == 2 && !current.network_view().catching_up
+                current
+                    .network_view()
+                    .reports
+                    .first()
+                    .is_some_and(|r| r.contribution.disk_bytes == Some(4096))
+                    && !current.network_view().catching_up
             }),
         )
         .await?;
         Ok::<_, anyhow::Error>(())
     };
     tokio::select! { _ = current.compare_boards() => unreachable!(), result = check => result? }
+    for task in tasks {
+        task.abort();
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_transient_reset_recovers_to_one_way_board_comparisons() -> Result<()> {
+    let first = tempfile::tempdir()?;
+    let second = tempfile::tempdir()?;
+    let a = peer(first.path(), Network::new(None).unwrap()).await;
+    let b = peer(second.path(), Network::join(&a.invite()).unwrap().network).await;
+    let run = |peer: Arc<Discovery>| {
+        tokio::spawn(async move { peer.exchange(peer.replication.dir()).await.unwrap() })
+    };
+    let tasks = [run(a.clone()), run(b.clone())];
+    let (lower, higher) = if a.replication.endpoint.id() < b.replication.endpoint.id() {
+        (&a.replication, &b.replication)
+    } else {
+        (&b.replication, &a.replication)
+    };
+    let lower_id = lower.endpoint.id();
+    let higher_id = higher.endpoint.id();
+    wait(|| lower.report_neighbour(higher_id) && higher.report_neighbour(lower_id)).await;
+    lower
+        .requests
+        .board_digest_only
+        .store(true, super::super::Ordering::Relaxed);
+    higher.compare_board(lower_id).await?;
+    assert!(
+        higher
+            .peer_reports
+            .lock()
+            .unwrap()
+            .board_digest_only
+            .contains_key(&lower_id)
+    );
+    assert!(
+        lower
+            .peer_reports
+            .lock()
+            .unwrap()
+            .board_digest_only
+            .contains_key(&higher_id)
+    );
+    lower
+        .requests
+        .board_digest_only
+        .store(false, super::super::Ordering::Relaxed);
+    let comparison = async {
+        tokio::join!(lower.compare_boards(), higher.compare_boards());
+    };
+    let check = async {
+        timeout(
+            OLDER_BOARD_RECHECK + COMPARISON * 2 + Duration::from_secs(2),
+            wait(|| {
+                !lower
+                    .peer_reports
+                    .lock()
+                    .unwrap()
+                    .board_digest_only
+                    .contains_key(&higher_id)
+                    && !higher
+                        .peer_reports
+                        .lock()
+                        .unwrap()
+                        .board_digest_only
+                        .contains_key(&lower_id)
+            }),
+        )
+        .await?;
+        let one_check = serde_json::to_vec(&Request::CompareBoard(
+            *lower.current_reports(now()).digest().as_bytes(),
+        ))?
+        .len() as u64;
+        lower
+            .requests
+            .report_bytes
+            .store(0, super::super::Ordering::Relaxed);
+        higher
+            .requests
+            .report_bytes
+            .store(0, super::super::Ordering::Relaxed);
+        timeout(
+            COMPARISON * 3 + Duration::from_secs(2),
+            wait(|| {
+                lower
+                    .requests
+                    .report_bytes
+                    .load(super::super::Ordering::Relaxed)
+                    >= one_check * 2
+            }),
+        )
+        .await?;
+        assert_eq!(
+            higher
+                .requests
+                .report_bytes
+                .load(super::super::Ordering::Relaxed),
+            0
+        );
+        Ok::<_, anyhow::Error>(())
+    };
+    tokio::select! { _ = comparison => unreachable!(), result = check => result? }
     for task in tasks {
         task.abort();
     }

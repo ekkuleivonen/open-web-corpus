@@ -418,6 +418,13 @@ async fn an_idle_request_session_is_evicted_when_all_session_slots_are_full() ->
             .await?,
         Reply::Busy
     ));
+    let conn = a.service.requests.pool.get_or_connect(b.id()).await?;
+    timeout(Duration::from_secs(2), async {
+        while b.service.requests.idle_session_count() == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await?;
     assert_eq!(b.service.requests.sessions.available_permits(), 0);
     assert!(matches!(
         c.service
@@ -425,6 +432,8 @@ async fn an_idle_request_session_is_evicted_when_all_session_slots_are_full() ->
             .await?,
         Reply::Busy
     ));
+    timeout(Duration::from_secs(2), conn.closed()).await?;
+    drop(conn);
     assert_eq!(b.service.requests.sessions.available_permits(), 0);
     drop(held);
     assert!(matches!(

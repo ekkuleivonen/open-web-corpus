@@ -3,7 +3,7 @@ mod tests;
 mod usage;
 
 use futures::{StreamExt, stream::FuturesUnordered};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::{Arc, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -25,6 +25,12 @@ const MAX_PERIOD: u64 = 6 * 3600;
 const COMPARISON: Duration = Duration::from_secs(30);
 #[cfg(test)]
 const COMPARISON: Duration = Duration::from_secs(2);
+#[cfg(not(test))]
+const OLDER_BOARD_RECHECK: Duration = Duration::from_secs(120);
+#[cfg(test)]
+const OLDER_BOARD_RECHECK: Duration = Duration::from_secs(3);
+const NO_PROGRESS_SAME_DIGEST: Duration = Duration::from_secs(COMPARISON.as_secs() / 2);
+const NO_PROGRESS_FLOOR: Duration = Duration::from_millis(250);
 const _: () = assert!(
     COMPARISON.as_secs() < super::protocol::POOL_IDLE.as_secs()
         && super::protocol::POOL_IDLE.as_secs() < super::protocol::SESSION_IDLE.as_secs()
@@ -170,7 +176,7 @@ pub(super) struct Reports {
     latest: BTreeMap<EndpointId, Signed>,
     last_match: Option<(EndpointId, u64, blake3::Hash)>,
     repair_from: BTreeMap<EndpointId, blake3::Hash>,
-    legacy_board: BTreeSet<EndpointId>,
+    board_digest_only: BTreeMap<EndpointId, Instant>,
     revised: bool,
     counter: u64,
     #[cfg(test)]
@@ -547,7 +553,7 @@ impl Replication {
         let mut reports = self.current_reports(at);
         let digest = reports.digest();
         if let Some(remote) = remote {
-            reports.legacy_board.remove(&peer);
+            reports.board_digest_only.remove(&peer);
             if remote == digest {
                 reports.last_match = Some((peer, at, digest));
                 self.board_matched.notify_waiters();
@@ -557,7 +563,10 @@ impl Replication {
                 self.repair_board_now.notify_one();
             }
         } else {
-            reports.legacy_board.insert(peer);
+            reports
+                .board_digest_only
+                .entry(peer)
+                .or_insert_with(Instant::now);
         }
         Ok(Reply::BoardDigest(digest.to_string()))
     }
@@ -591,11 +600,17 @@ impl Replication {
     }
 
     pub(super) async fn compare_board(self: &Arc<Self>, peer: EndpointId) -> Result<bool> {
-        let (local, legacy) = {
+        let (local, older) = {
             let reports = self.current_reports(self.report_time());
-            (reports.digest(), reports.legacy_board.contains(&peer))
+            (
+                reports.digest(),
+                reports
+                    .board_digest_only
+                    .get(&peer)
+                    .is_some_and(|at| at.elapsed() < OLDER_BOARD_RECHECK),
+            )
         };
-        let reply = if legacy {
+        let reply = if older {
             self.ask_bounded(peer.into(), Request::BoardDigest, &mut 96)
                 .await?
         } else {
@@ -607,7 +622,14 @@ impl Replication {
                 )
                 .await
             {
-                Ok(reply) => reply,
+                Ok(reply) => {
+                    self.peer_reports
+                        .lock()
+                        .unwrap()
+                        .board_digest_only
+                        .remove(&peer);
+                    reply
+                }
                 Err(error)
                     if matches!(
                         error.downcast_ref::<iroh::endpoint::ReadToEndError>(),
@@ -616,9 +638,15 @@ impl Replication {
                         ))
                     ) =>
                 {
-                    self.peer_reports.lock().unwrap().legacy_board.insert(peer);
-                    self.ask_bounded(peer.into(), Request::BoardDigest, &mut 96)
-                        .await?
+                    let reply = self
+                        .ask_bounded(peer.into(), Request::BoardDigest, &mut 96)
+                        .await?;
+                    self.peer_reports
+                        .lock()
+                        .unwrap()
+                        .board_digest_only
+                        .insert(peer, Instant::now());
+                    reply
                 }
                 Err(error) => return Err(error),
             }
@@ -673,7 +701,7 @@ impl Replication {
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut updates = self.fleets.updates.subscribe();
         let mut comparing = BTreeMap::new();
-        let mut last_no_progress: BTreeMap<EndpointId, Instant> = BTreeMap::new();
+        let mut last_no_progress: BTreeMap<EndpointId, (blake3::Hash, Instant)> = BTreeMap::new();
         let mut requests = FuturesUnordered::new();
         loop {
             enum Event {
@@ -704,10 +732,10 @@ impl Replication {
                         if !self.report_neighbour(peer) || comparing.contains_key(&peer) {
                             continue;
                         }
-                        if last_no_progress
-                            .get(&peer)
-                            .is_some_and(|at| at.elapsed() < COMPARISON)
-                        {
+                        if last_no_progress.get(&peer).is_some_and(|(digest, at)| {
+                            (*digest == remote && at.elapsed() < NO_PROGRESS_SAME_DIGEST)
+                                || at.elapsed() < NO_PROGRESS_FLOOR
+                        }) {
                             continue;
                         }
                         comparing.insert(peer, false);
@@ -731,7 +759,7 @@ impl Replication {
                             if progress {
                                 last_no_progress.remove(&peer);
                             } else {
-                                last_no_progress.insert(peer, Instant::now());
+                                last_no_progress.insert(peer, (remote, Instant::now()));
                             }
                             if !self.report_neighbour(peer) {
                                 continue;
@@ -747,20 +775,21 @@ impl Replication {
                     }
                 }
                 Event::All { periodic } => {
-                    let legacy = {
+                    let older = {
                         let mut reports = self.peer_reports.lock().unwrap();
                         if periodic {
                             reports
-                                .legacy_board
-                                .retain(|peer| self.report_neighbour(*peer));
-                            last_no_progress.retain(|peer, at| {
-                                self.report_neighbour(*peer) && at.elapsed() < COMPARISON
+                                .board_digest_only
+                                .retain(|peer, _| self.report_neighbour(*peer));
+                            last_no_progress.retain(|peer, (_, at)| {
+                                self.report_neighbour(*peer)
+                                    && at.elapsed() < NO_PROGRESS_SAME_DIGEST
                             });
                         }
-                        reports.legacy_board.clone()
+                        reports.board_digest_only.clone()
                     };
                     for peer in self.neighbours.lock().unwrap().direct_ids() {
-                        if periodic && self.endpoint.id() > peer && !legacy.contains(&peer) {
+                        if periodic && self.endpoint.id() > peer && !older.contains_key(&peer) {
                             continue;
                         }
                         if let Some(pending) = comparing.get_mut(&peer) {

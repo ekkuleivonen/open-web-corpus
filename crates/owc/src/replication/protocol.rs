@@ -176,7 +176,7 @@ pub(super) struct Requests {
     #[cfg(test)]
     pub(super) other_version: std::sync::atomic::AtomicBool,
     #[cfg(test)]
-    pub(super) legacy_board_only: std::sync::atomic::AtomicBool,
+    pub(super) board_digest_only: std::sync::atomic::AtomicBool,
     places: Mutex<BTreeMap<(EndpointId, Place), Weak<Semaphore>>>,
     pub(super) openings: Semaphore,
     pub(super) pool: ConnectionPool,
@@ -232,7 +232,7 @@ impl Requests {
             #[cfg(test)]
             other_version: Default::default(),
             #[cfg(test)]
-            legacy_board_only: Default::default(),
+            board_digest_only: Default::default(),
             openings: Semaphore::new(routes::FANOUT),
             pool: ConnectionPool::new(endpoint.clone(), ALPN, options),
             #[cfg(test)]
@@ -306,6 +306,11 @@ impl Requests {
         let id = idle.next;
         idle.queue.push_back((id, slot.clone(), conn.clone()));
         id
+    }
+
+    #[cfg(test)]
+    pub(super) fn idle_session_count(&self) -> usize {
+        self.idle_sessions.lock().unwrap().queue.len()
     }
 
     fn unregister_idle(&self, id: u64) {
@@ -808,7 +813,7 @@ impl Replication {
                 ensure!(
                     !self
                         .requests
-                        .legacy_board_only
+                        .board_digest_only
                         .load(super::Ordering::Relaxed)
                 );
                 self.board_digest(peer, Some(blake3::Hash::from(remote)))?
