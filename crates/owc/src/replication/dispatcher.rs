@@ -659,7 +659,6 @@ impl Replication {
             );
             let ranking = self.keep.fetch_ranking(job.address.as_str().as_bytes());
             let mut busy = false;
-            let mut failed = false;
             for id in ranking {
                 ensure!(
                     self.keep.dispatchers(&name).contains(&self.endpoint.id()),
@@ -712,7 +711,6 @@ impl Replication {
                         }
                         Err(e) => {
                             last = e;
-                            failed = true;
                             slot.lost();
                             job.attempt += 1;
                         }
@@ -809,14 +807,13 @@ impl Replication {
                         }
                         Err(e) => {
                             last = e;
-                            failed = true;
                             slot.lost();
                             job.attempt += 1;
                         }
                     }
                 }
             }
-            if !busy || failed || busy_waited >= max_busy_wait {
+            if !busy || busy_waited >= max_busy_wait {
                 return Err(last);
             }
             let wait_started = Instant::now();
