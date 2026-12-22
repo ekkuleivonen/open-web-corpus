@@ -1262,6 +1262,21 @@ impl Store {
         mut file: crate::ArchiveChunk,
         bytes: &[u8],
     ) -> io::Result<u64> {
+        if self.broken {
+            return Err(io::Error::other("the store must be opened again"));
+        }
+        if bytes.len() as u64 == file.end
+            && blake3::hash(bytes).as_bytes() == &file.hash
+            && (if self.transient(site) {
+                self.known_inputs(site)?
+            } else {
+                self.sealed_chunks(site)?
+            })
+            .iter()
+            .any(|f| f.hash == file.hash)
+        {
+            return Ok(0);
+        }
         file.id = self.free_archive_id(file.id)?;
         let inputs = self.follow(site, file, 0, bytes)?;
         self.seal_followed(site, file)?;

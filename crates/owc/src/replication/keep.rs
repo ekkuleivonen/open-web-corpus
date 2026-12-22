@@ -1314,42 +1314,55 @@ impl Replication {
                 } else {
                     archive
                 });
-                let kept = holder.with_store(|s| -> Result<Option<u64>> {
-                    ensure!(s.compacted_count(&name)? == count);
-                    s.select_storage(&name, archive)?;
-                    if (if archive {
-                        s.sealed_chunks(&name)?
-                    } else {
-                        s.known_inputs(&name)?
-                    })
-                    .iter()
-                    .any(|f| f.hash == file.hash)
-                    {
-                        return Ok(None);
-                    }
-                    if start == 0 {
-                        if !s.following(&name) {
+                let (sealed_here, kept) =
+                    holder.with_store(|s| -> Result<(bool, Option<u64>)> {
+                        ensure!(s.compacted_count(&name)? == count);
+                        s.select_storage(&name, archive)?;
+                        let known = |s: &owc_store::Store| -> io::Result<bool> {
+                            Ok((if archive {
+                                s.sealed_chunks(&name)?
+                            } else {
+                                s.known_inputs(&name)?
+                            })
+                            .iter()
+                            .any(|f| f.hash == file.hash))
+                        };
+                        if known(s)? {
+                            return Ok((false, None));
+                        }
+                        let mut sealed_here = false;
+                        if start == 0 {
+                            if !s.following(&name) && s.open_chunk(&name).is_some() {
+                                s.seal_site(&name)?;
+                                sealed_here = true;
+                                if known(s)? {
+                                    return Ok((true, None));
+                                }
+                            }
+                            if !takeover {
+                                return Ok((
+                                    sealed_here,
+                                    Some(s.receive_sealed(&name, file, &bytes)?),
+                                ));
+                            }
+                        }
+                        let inputs = if bytes.is_empty() {
+                            0
+                        } else {
+                            s.follow(&name, file, start, &bytes)?
+                        };
+                        if takeover {
+                            ensure!(s.open_chunk(&name) == Some(file) && s.following(&name));
                             s.seal_site(&name)?;
+                        } else {
+                            s.seal_followed(&name, file)?;
                         }
-                        if !takeover {
-                            return Ok(Some(s.receive_sealed(&name, file, &bytes)?));
-                        }
-                    }
-                    let inputs = if bytes.is_empty() {
-                        0
-                    } else {
-                        s.follow(&name, file, start, &bytes)?
-                    };
-                    if takeover {
-                        ensure!(s.open_chunk(&name) == Some(file) && s.following(&name));
-                        s.seal_site(&name)?;
-                    } else {
-                        s.seal_followed(&name, file)?;
-                    }
-                    Ok(Some(inputs))
-                })?;
+                        Ok((sealed_here, Some(inputs)))
+                    })?;
                 if let Some(inputs) = kept {
                     reservation.commit(length + inputs);
+                    announcements.committed(&name, false);
+                } else if sealed_here {
                     announcements.committed(&name, false);
                 }
                 Ok::<_, anyhow::Error>(())

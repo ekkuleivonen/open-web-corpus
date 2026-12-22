@@ -717,3 +717,27 @@ async fn rejoin_with_an_open_prefix_and_a_missing_sealed_file() -> Result<()> {
     };
     tokio::select! {_=a.service.run()=>unreachable!(),_=b.service.run()=>unreachable!(),_=c.service.run()=>unreachable!(),r=check=>r}
 }
+
+#[tokio::test]
+async fn follow_sealing_matching_local_open_chunk_does_not_overwrite_or_break_store() -> Result<()>
+{
+    let [a, b, _c] = chain().await?;
+    let source = a.attach()?;
+    let middle = b.attach()?;
+    let open = append(&source, 1)?;
+    let (_, mut input) = source.with_store(|s| s.open_bytes(SITE))?.unwrap();
+    let mut bytes = Vec::new();
+    input.read_to_end(&mut bytes)?;
+    let mut remote = open;
+    remote.id += 1;
+    middle.with_store(|s| s.receive_sealed(SITE, remote, &bytes))?;
+    assert!(a.service.follow(SITE, b.id(), false).await?);
+    assert!(!source.is_broken());
+    assert!(source.with_store(|s| s.open_chunk(SITE)).is_none());
+    assert_eq!(source.with_store(|s| s.sealed_chunks(SITE))?, [open]);
+    let report = a.doctor().await?;
+    assert!(report.healthy(), "{:?}", report.problems);
+    append(&source, 2)?;
+    assert_eq!(source.with_store(|s| s.verify())?, 2);
+    Ok(())
+}

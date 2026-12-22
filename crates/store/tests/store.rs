@@ -1081,6 +1081,25 @@ fn a_set_aside_copy_received_before_the_takeover_still_counts() -> std::io::Resu
 }
 
 #[test]
+fn receive_sealed_ignores_an_already_sealed_chunk_without_breaking_the_store() -> std::io::Result<()>
+{
+    let home = test_peer::folder()?;
+    let mut store = Store::open(home.path())?;
+    let site = "example.com";
+    record_pages(&mut store, &[("/one", 1)]);
+    let file = store.open_chunk(site).unwrap();
+    let sealed = store.seal()?.unwrap();
+    let bytes = fs::read(&sealed)?;
+    assert_eq!(store.receive_sealed(site, file, &bytes)?, 0);
+    assert!(!store.is_broken());
+    assert!(open_warc(home.path()).is_none());
+    assert_eq!(store.sealed_chunks(site)?, [file]);
+    drop(store);
+    assert_eq!(Store::open(home.path())?.verify()?, 1);
+    Ok(())
+}
+
+#[test]
 fn a_browser_capture_keeps_rendered_html_without_decompressing_gzip_headers() -> std::io::Result<()>
 {
     use flate2::{Compression, write::GzEncoder};

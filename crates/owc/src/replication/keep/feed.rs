@@ -837,20 +837,43 @@ impl Replication {
             let _permit = permit;
             let board = view.borrow();
             ensure!(board.sends(&name, id, own));
-            let inputs = writer.with_store(|s| {
+            let kept = writer.with_store(|s| {
+                let archive = holders(&board, &name).contains(&own);
+                if sealed
+                    && offset == 0
+                    && !bytes.is_empty()
+                    && s.open_chunk(&name).is_none()
+                    && !s.is_broken()
+                    && bytes.len() as u64 == file.end
+                    && blake3::hash(&bytes).as_bytes() == &file.hash
+                {
+                    s.select_storage(&name, archive)?;
+                    if (if archive {
+                        s.sealed_chunks(&name)?
+                    } else {
+                        s.known_inputs(&name)?
+                    })
+                    .iter()
+                    .any(|f| f.hash == file.hash)
+                    {
+                        return Ok::<_, anyhow::Error>(None);
+                    }
+                }
                 let mut inputs = 0;
                 if !bytes.is_empty() {
-                    s.select_storage(&name, holders(&board, &name).contains(&own))?;
+                    s.select_storage(&name, archive)?;
                     inputs = s.follow(&name, file, offset, &bytes)?;
                 }
                 ensure!(s.open_chunk(&name) == Some(file) && s.following(&name));
                 if sealed {
                     s.seal_followed(&name, file)?;
                 }
-                Ok::<_, anyhow::Error>(inputs)
+                Ok::<_, anyhow::Error>(Some(inputs))
             })?;
-            space.commit(length + inputs);
-            announcements.committed(&name, !sealed);
+            if let Some(inputs) = kept {
+                space.commit(length + inputs);
+                announcements.committed(&name, !sealed);
+            }
             Ok::<_, anyhow::Error>(())
         })
         .await??;
