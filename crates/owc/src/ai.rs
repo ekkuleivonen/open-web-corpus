@@ -78,18 +78,26 @@ fn format_tool_result_summary(text: &str) -> Option<String> {
         .and_then(|c| c.get("summary"))
         .and_then(serde_json::Value::as_str)
     {
-        let total = parsed
-            .get("total_rows")
-            .and_then(serde_json::Value::as_u64)
-            .unwrap_or(0);
-        let noun = if total == 1 { "row" } else { "rows" };
+        let count = match parsed.get("total_rows").and_then(serde_json::Value::as_u64) {
+            Some(total) => {
+                let noun = if total == 1 { "row" } else { "rows" };
+                format!("{total} {noun}")
+            }
+            None => {
+                let returned = parsed
+                    .get("returned_rows")
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(0);
+                format!("{returned}+ rows")
+            }
+        };
         let truncated =
             if parsed.get("truncated").and_then(serde_json::Value::as_bool) == Some(true) {
                 " (truncated)"
             } else {
                 ""
             };
-        return Some(format!("  {total} {noun}{truncated} · {summary}"));
+        return Some(format!("  {count}{truncated} · {summary}"));
     }
     if let Some(message) = parsed.get("message").and_then(serde_json::Value::as_str) {
         return Some(format!("  {message}"));

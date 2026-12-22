@@ -438,7 +438,7 @@ impl Replication {
                     return Err(Reply::SqlError(Failure::Streams));
                 }
                 let (segments, progress) = self
-                    .site_inputs(job.work, &guard, deadline)
+                    .site_inputs(job.work, &guard)
                     .await
                     .map_err(|_| Reply::Stale)?;
                 let holder = if job.fragments.is_empty() {

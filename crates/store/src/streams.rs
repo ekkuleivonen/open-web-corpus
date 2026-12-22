@@ -14,6 +14,7 @@ use owc_parse::ParseLimits;
 use parquet::arrow::arrow_writer::ArrowWriter;
 use parquet::basic::{Compression, ZstdLevel};
 use parquet::file::properties::WriterProperties;
+use parquet::schema::types::ColumnPath;
 
 use crate::disk::sync_dir;
 use crate::rows_folder::{ALL_TABLES, stopped};
@@ -23,6 +24,42 @@ use crate::{ArchivePolicy, RowsTable, read_rows_batches};
 pub(crate) const CAPTURE_FILE: &str = "visits";
 
 const SMALL_FILES: usize = 8;
+const SMALL_TABLE_BYTES: u64 = 64 << 10;
+const SMALL_TABLE_ROWS: usize = 16;
+const DOM_PARQUET_ROWS: usize = 1024;
+const PARQUET_ROW_GROUP_ROWS: usize = 64 * 1024;
+const BLOOM_FILTER_FPP: f64 = 0.01;
+
+fn should_seal_parquet(
+    table: RowsTable,
+    arrow_bytes: u64,
+    arrow_rows: usize,
+    policy: &RowsPolicy,
+) -> bool {
+    if arrow_bytes == 0 {
+        return false;
+    }
+    if arrow_bytes >= policy.stream_bytes {
+        return true;
+    }
+    match table {
+        RowsTable::Dom => arrow_rows >= DOM_PARQUET_ROWS,
+        RowsTable::Captures
+        | RowsTable::Documents
+        | RowsTable::Links
+        | RowsTable::Json
+        | RowsTable::Csv => arrow_bytes >= SMALL_TABLE_BYTES || arrow_rows >= SMALL_TABLE_ROWS,
+    }
+}
+
+fn bloom_filter_max_ndv(table: RowsTable, rows: usize) -> u64 {
+    let cap = match table {
+        RowsTable::Dom => 2_048,
+        RowsTable::Links | RowsTable::Json | RowsTable::Csv => 8_192,
+        RowsTable::Captures | RowsTable::Documents => PARQUET_ROW_GROUP_ROWS as u64,
+    };
+    (rows.max(1) as u64).min(cap)
+}
 
 pub struct RowsPolicy {
     pub published: Box<dyn Fn(&str) + Send>,
@@ -81,24 +118,6 @@ fn length(path: &Path) -> io::Result<u64> {
     fs::metadata(path)
         .map(|m| m.len())
         .map_err(|e| corrupt(format!("{}: {e}", path.display())))
-}
-
-pub(crate) fn batch_files(folder: &Path) -> io::Result<Vec<RowsFile>> {
-    ALL_TABLES
-        .into_iter()
-        .map(|table| {
-            let path = folder.join(format!("{}.parquet", table.name()));
-            Ok(RowsFile {
-                bytes: length(&path)?,
-                path,
-                table,
-                format: RowsFormat::Parquet,
-                rows: None,
-                bounds: None,
-                slice: None,
-            })
-        })
-        .collect()
 }
 
 #[derive(Encode, Decode)]
@@ -377,7 +396,12 @@ impl Streams {
                 .filter(|f| f.format == RowsFormat::Arrow)
                 .map(|f| f.bytes)
                 .sum::<u64>();
-            if bytes != 0 && bytes >= policy.stream_bytes {
+            let arrow_rows = inputs
+                .iter()
+                .filter(|f| f.format == RowsFormat::Arrow)
+                .map(|f| f.rows)
+                .sum::<usize>();
+            if should_seal_parquet(table, bytes, arrow_rows, policy) {
                 inputs.retain(|f| f.format == RowsFormat::Arrow);
             } else if inputs.len() >= SMALL_FILES {
                 inputs.sort_by_key(|f| f.bytes);
@@ -385,11 +409,19 @@ impl Streams {
             } else {
                 continue;
             }
+            let total_rows: usize = inputs.iter().map(|f| f.rows).sum();
             let selected: BTreeSet<_> = inputs.into_iter().map(|f| f.number).collect();
             let (mut combined, out) = self.create(&folder, table, RowsFormat::Parquet)?;
+            let capture_id_col = ColumnPath::from("capture_id");
             let properties = WriterProperties::builder()
                 .set_compression(Compression::ZSTD(ZstdLevel::default()))
-                .set_max_row_group_row_count(Some(64 * 1024))
+                .set_max_row_group_row_count(Some(PARQUET_ROW_GROUP_ROWS))
+                .set_column_bloom_filter_enabled(capture_id_col.clone(), true)
+                .set_column_bloom_filter_fpp(capture_id_col.clone(), BLOOM_FILTER_FPP)
+                .set_column_bloom_filter_max_ndv(
+                    capture_id_col,
+                    bloom_filter_max_ndv(table, total_rows),
+                )
                 .build();
             let mut writer = ArrowWriter::try_new(out, table.schema(), Some(properties))
                 .map_err(io::Error::other)?;

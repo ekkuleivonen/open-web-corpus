@@ -161,7 +161,7 @@ impl TableProvider for DomTable {
         let mut total_bytes = 0usize;
         let mut exact_rows = filters.is_empty();
         for file in &self.files {
-            if let Some(info) = plan_file_groups(file, &self.schema, pruning_predicate.as_ref()) {
+            if let Some(info) = plan_file_groups(file, &self.schema, pruning_predicate.as_ref())? {
                 if !info.exact_rows {
                     exact_rows = false;
                 }
@@ -337,7 +337,7 @@ struct Page {
 }
 
 impl Page {
-    fn new(capture_id: &str, text: &str) -> Page {
+    fn from_owned(capture_id: String, text: String) -> Page {
         let mut marks: Vec<usize> = text
             .char_indices()
             .step_by(MARK_EVERY)
@@ -347,10 +347,14 @@ impl Page {
             marks.push(text.len());
         }
         Page {
-            capture_id: capture_id.to_owned(),
-            text: text.to_owned(),
+            capture_id,
+            text,
             marks,
         }
+    }
+
+    fn new(capture_id: &str, text: &str) -> Page {
+        Self::from_owned(capture_id.to_owned(), text.to_owned())
     }
 
     fn byte_at(&self, character: i64) -> Option<usize> {
@@ -368,13 +372,18 @@ impl Page {
     }
 }
 
+enum PageState {
+    Deferred { capture_id: String, text: String },
+    Ready(Page),
+}
+
 struct Reading<'a> {
     scan: &'a Scan,
     file: &'a RowsFile,
     row_groups: Option<Vec<usize>>,
     sender: &'a Sender<Result<RecordBatch>>,
     batch_size: usize,
-    page: Option<Page>,
+    page: Option<PageState>,
 }
 
 fn rows(count: usize) -> RecordBatchOptions {
@@ -460,22 +469,41 @@ impl Reading<'_> {
         }
         let mut kept = Vec::new();
         let mut sliced = StringBuilder::new();
+        let mut pending: Option<usize> = None;
         for row in 0..batch.num_rows() {
             if nodes.value(row) == 0 {
                 if texts.is_null(row) {
                     return Err(self.malformed());
                 }
-                self.page = Some(Page::new(ids.value(row), texts.value(row)));
+                self.page = None;
+                pending = Some(row);
             }
             if keep.is_some_and(|keep| !keep[row]) {
                 continue;
             }
-            let text = self
-                .page
-                .as_ref()
-                .filter(|page| page.capture_id == ids.value(row))
-                .and_then(|page| page.slice(starts.value(row), ends.value(row)))
-                .ok_or_else(|| self.malformed())?;
+            if let Some(page_row) = pending.take() {
+                self.page = Some(PageState::Ready(Page::new(
+                    ids.value(page_row),
+                    texts.value(page_row),
+                )));
+            } else {
+                match self.page.take() {
+                    Some(PageState::Deferred { capture_id, text }) => {
+                        if capture_id != ids.value(row) {
+                            return Err(self.malformed());
+                        }
+                        self.page = Some(PageState::Ready(Page::from_owned(capture_id, text)));
+                    }
+                    other => self.page = other,
+                }
+            }
+            let text = match self.page.as_ref() {
+                Some(PageState::Ready(page)) if page.capture_id == ids.value(row) => {
+                    page.slice(starts.value(row), ends.value(row))
+                }
+                _ => None,
+            }
+            .ok_or_else(|| self.malformed())?;
             let full = sliced.values_slice().len().saturating_add(text.len()) > TEXT_BYTES
                 || kept.len() >= self.batch_size;
             if full && !self.send_sliced(batch, &mut kept, &mut sliced)? {
@@ -483,6 +511,12 @@ impl Reading<'_> {
             }
             sliced.append_value(text);
             kept.push(u32::try_from(row).map_err(|_| self.malformed())?);
+        }
+        if let Some(page_row) = pending {
+            self.page = Some(PageState::Deferred {
+                capture_id: ids.value(page_row).to_owned(),
+                text: texts.value(page_row).to_owned(),
+            });
         }
         self.send_sliced(batch, &mut kept, &mut sliced)
     }

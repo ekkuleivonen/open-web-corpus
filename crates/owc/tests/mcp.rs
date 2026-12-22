@@ -263,7 +263,7 @@ async fn mcp_crawl_status_and_sql_end_to_end() {
         .unwrap();
     let capped_json: Value = serde_json::from_str(&result_text(&capped)).unwrap();
     assert_eq!(capped_json["returned_rows"], 1);
-    assert_eq!(capped_json["total_rows"], total);
+    assert!(capped_json["total_rows"].is_null(), "{capped_json}");
     assert_eq!(capped_json["truncated"], true);
     assert!(capped_json["hint"].is_string(), "{capped_json}");
 
@@ -509,6 +509,23 @@ async fn mcp_caps_oversized_first_row_discards_after_batch_and_sanitises_logs() 
                         )
                         .await;
                     }
+                    Some("SELECT url FROM pages ORDER BY url LIMIT 4") => {
+                        let _ = write_frame(
+                            &mut stream,
+                            &Response::answer(QueryAnswer {
+                                columns: vec!["url".into()],
+                                rows: (0..4)
+                                    .map(|i| {
+                                        vec![ControlValue::Text(format!("https://example.com/{i}"))]
+                                    })
+                                    .collect(),
+                            }),
+                        )
+                        .await;
+                        let _ =
+                            write_frame(&mut stream, &Response::answer_done(QueryStatus::Local))
+                                .await;
+                    }
                     _ => {}
                 },
                 COMMAND_STATUS => {
@@ -721,6 +738,21 @@ async fn mcp_caps_oversized_first_row_discards_after_batch_and_sanitises_logs() 
         scoped_problems[1]["address"],
         "https://example.com/news/fail"
     );
+
+    let capped_limit = client
+        .call_tool(
+            CallToolRequestParams::new("sql").with_arguments(args_map(json!({
+                "query": "SELECT url FROM pages ORDER BY url",
+                "max_rows": 3,
+            }))),
+        )
+        .await
+        .unwrap();
+    assert_eq!(capped_limit.is_error, Some(false), "{capped_limit:?}");
+    let capped_limit_json: Value = serde_json::from_str(&result_text(&capped_limit)).unwrap();
+    assert_eq!(capped_limit_json["returned_rows"], 3);
+    assert!(capped_limit_json["total_rows"].is_null());
+    assert_eq!(capped_limit_json["truncated"], true);
 
     let _ = client.cancel().await;
     server_task.abort();

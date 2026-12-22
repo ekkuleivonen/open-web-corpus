@@ -1,13 +1,15 @@
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, Read};
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use arrow_array::builder::{Int64Builder, ListBuilder, MapBuilder, StringBuilder};
 use arrow_array::{
@@ -22,7 +24,10 @@ use owc_parse::{
     CsvRow, Dom, Format, JsonRow, LinkRow, ParseError, ParseLimits, Rows, parse_until,
 };
 use parquet::arrow::ProjectionMask;
-use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+use parquet::arrow::arrow_reader::{
+    ArrowReaderMetadata, ArrowReaderOptions, ParquetRecordBatchReaderBuilder,
+};
+use parquet::bloom_filter::Sbbf;
 use parquet::file::metadata::ParquetMetaData;
 use url::Url;
 
@@ -1128,21 +1133,274 @@ impl Iterator for RowsBatches {
     }
 }
 
-pub fn parquet_metadata(source: &RowsFile) -> io::Result<Option<Arc<ParquetMetaData>>> {
+const MAX_CACHED_PARQUET_FILES: usize = 2_048;
+const MAX_CACHED_PARQUET_BYTES: usize = 64 << 20;
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct ParquetCacheKey {
+    path: PathBuf,
+    len: u64,
+    mtime: Option<SystemTime>,
+    #[cfg(unix)]
+    ino: u64,
+}
+
+impl ParquetCacheKey {
+    fn from_metadata(path: &Path, stat: &fs::Metadata) -> Self {
+        Self {
+            path: path.to_path_buf(),
+            len: stat.len(),
+            mtime: stat.modified().ok(),
+            #[cfg(unix)]
+            ino: stat.ino(),
+        }
+    }
+}
+
+type BloomMap = HashMap<(usize, usize), Option<Arc<Sbbf>>>;
+
+struct CachedParquet {
+    key: ParquetCacheKey,
+    reader: ArrowReaderMetadata,
+    blooms: Mutex<BloomMap>,
+}
+
+#[derive(Clone)]
+pub struct CachedParquetMeta {
+    inner: Arc<CachedParquet>,
+}
+
+impl CachedParquetMeta {
+    pub fn metadata(&self) -> &ParquetMetaData {
+        self.inner.reader.metadata()
+    }
+
+    pub fn bloom_filters(&self, column_idx: usize) -> io::Result<Vec<Option<Arc<Sbbf>>>> {
+        let meta = self.inner.reader.metadata();
+        let num_groups = meta.num_row_groups();
+        let any_present = meta
+            .row_groups()
+            .iter()
+            .any(|rg| rg.column(column_idx).bloom_filter_offset().is_some());
+        if !any_present {
+            return Ok(vec![None; num_groups]);
+        }
+        let mut missing = Vec::new();
+        let mut results = Vec::with_capacity(num_groups);
+        {
+            let guard = self
+                .inner
+                .blooms
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            for rg in 0..num_groups {
+                if meta
+                    .row_group(rg)
+                    .column(column_idx)
+                    .bloom_filter_offset()
+                    .is_none()
+                {
+                    results.push(None);
+                } else if let Some(cached) = guard.get(&(rg, column_idx)) {
+                    results.push(cached.clone());
+                } else {
+                    missing.push(rg);
+                    results.push(None);
+                }
+            }
+        }
+        if missing.is_empty() {
+            return Ok(results);
+        }
+        let loaded = catch_unwind(AssertUnwindSafe(|| {
+            let file = File::open(&self.inner.key.path)?;
+            let stat = file.metadata()?;
+            if ParquetCacheKey::from_metadata(&self.inner.key.path, &stat) != self.inner.key {
+                return Err(damage(format!(
+                    "{} changed while reading",
+                    self.inner.key.path.display()
+                )));
+            }
+            let builder =
+                ParquetRecordBatchReaderBuilder::new_with_metadata(file, self.inner.reader.clone());
+            let mut loaded = Vec::with_capacity(missing.len());
+            for &rg in &missing {
+                let filter = builder
+                    .get_row_group_column_bloom_filter(rg, column_idx)
+                    .map_err(io::Error::other)?
+                    .map(Arc::new);
+                loaded.push((rg, filter));
+            }
+            Ok::<_, io::Error>(loaded)
+        }))
+        .unwrap_or_else(|_| {
+            Err(damage(format!(
+                "{} is too damaged to read",
+                self.inner.key.path.display()
+            )))
+        })?;
+        let mut added_bytes = 0usize;
+        {
+            let mut guard = self
+                .inner
+                .blooms
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            for (rg, filter) in loaded {
+                if guard.insert((rg, column_idx), filter.clone()).is_none() && filter.is_some() {
+                    let size = meta
+                        .row_group(rg)
+                        .column(column_idx)
+                        .bloom_filter_length()
+                        .and_then(|len| usize::try_from(len).ok())
+                        .unwrap_or(1024);
+                    added_bytes = added_bytes.saturating_add(size);
+                }
+                results[rg] = filter;
+            }
+        }
+        if added_bytes > 0 {
+            PARQUET_CACHE
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .add_bytes(&self.inner.key, added_bytes);
+        }
+        Ok(results)
+    }
+}
+
+struct ParquetCacheEntry {
+    value: Arc<CachedParquet>,
+    bytes: usize,
+    used: u64,
+}
+
+#[derive(Default)]
+struct ParquetCache {
+    entries: HashMap<ParquetCacheKey, ParquetCacheEntry>,
+    total_bytes: usize,
+    clock: u64,
+}
+
+impl ParquetCache {
+    fn get(&mut self, key: &ParquetCacheKey) -> Option<Arc<CachedParquet>> {
+        let entry = self.entries.get_mut(key)?;
+        self.clock = self.clock.wrapping_add(1);
+        entry.used = self.clock;
+        Some(Arc::clone(&entry.value))
+    }
+
+    fn insert(&mut self, key: ParquetCacheKey, value: Arc<CachedParquet>, bytes: usize) {
+        self.clock = self.clock.wrapping_add(1);
+        let used = self.clock;
+        if let Some(old) = self
+            .entries
+            .insert(key, ParquetCacheEntry { value, bytes, used })
+        {
+            self.total_bytes = self.total_bytes.saturating_sub(old.bytes);
+        }
+        self.total_bytes = self.total_bytes.saturating_add(bytes);
+        self.evict_if_needed();
+    }
+
+    fn add_bytes(&mut self, key: &ParquetCacheKey, extra: usize) {
+        if let Some(entry) = self.entries.get_mut(key) {
+            entry.bytes = entry.bytes.saturating_add(extra);
+            self.total_bytes = self.total_bytes.saturating_add(extra);
+            self.evict_if_needed();
+        }
+    }
+
+    fn evict_if_needed(&mut self) {
+        if self.entries.len() > MAX_CACHED_PARQUET_FILES
+            || self.total_bytes > MAX_CACHED_PARQUET_BYTES
+        {
+            let target_entries = MAX_CACHED_PARQUET_FILES * 3 / 4;
+            let target_bytes = MAX_CACHED_PARQUET_BYTES * 3 / 4;
+            let mut order: Vec<(u64, ParquetCacheKey)> = self
+                .entries
+                .iter()
+                .map(|(k, v)| (v.used, k.clone()))
+                .collect();
+            order.sort_unstable_by_key(|(used, _)| *used);
+            for (_, victim) in order {
+                if self.entries.len() <= target_entries && self.total_bytes <= target_bytes {
+                    break;
+                }
+                if let Some(removed) = self.entries.remove(&victim) {
+                    self.total_bytes = self.total_bytes.saturating_sub(removed.bytes);
+                }
+            }
+        }
+    }
+}
+
+static PARQUET_CACHE: LazyLock<Mutex<ParquetCache>> =
+    LazyLock::new(|| Mutex::new(ParquetCache::default()));
+
+fn load_parquet_metadata(
+    path: &Path,
+    open: Option<&File>,
+    expected_bytes: Option<u64>,
+) -> io::Result<CachedParquetMeta> {
+    let stat = match open {
+        Some(file) => file.metadata()?,
+        None => fs::metadata(path)?,
+    };
+    if let Some(expected) = expected_bytes
+        && stat.len() != expected
+    {
+        return Err(damage(format!("{} has changed size", path.display())));
+    }
+    let key = ParquetCacheKey::from_metadata(path, &stat);
+    if let Some(inner) = PARQUET_CACHE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(&key)
+    {
+        return Ok(CachedParquetMeta { inner });
+    }
+    let owned_file;
+    let (file, key) = match open {
+        Some(file) => (file, key),
+        None => {
+            owned_file = File::open(path)?;
+            let stat = owned_file.metadata()?;
+            if let Some(expected) = expected_bytes
+                && stat.len() != expected
+            {
+                return Err(damage(format!("{} has changed size", path.display())));
+            }
+            let key = ParquetCacheKey::from_metadata(path, &stat);
+            (&owned_file, key)
+        }
+    };
+    let reader = catch_unwind(AssertUnwindSafe(|| {
+        ArrowReaderMetadata::load(file, ArrowReaderOptions::default()).map_err(io::Error::other)
+    }))
+    .unwrap_or_else(|_| Err(damage(format!("{} is too damaged to read", path.display()))))?;
+    let bytes = reader
+        .metadata()
+        .memory_size()
+        .saturating_add(path.as_os_str().len())
+        .saturating_add(256);
+    let inner = Arc::new(CachedParquet {
+        key: key.clone(),
+        reader,
+        blooms: Mutex::new(HashMap::new()),
+    });
+    PARQUET_CACHE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(key, Arc::clone(&inner), bytes);
+    Ok(CachedParquetMeta { inner })
+}
+
+pub fn parquet_metadata(source: &RowsFile) -> io::Result<Option<CachedParquetMeta>> {
     if source.format != RowsFormat::Parquet {
         return Ok(None);
     }
-    catch_unwind(AssertUnwindSafe(|| {
-        let file = File::open(&source.path)?;
-        let builder = ParquetRecordBatchReaderBuilder::try_new(file).map_err(io::Error::other)?;
-        Ok(Some(Arc::clone(builder.metadata())))
-    }))
-    .unwrap_or_else(|_| {
-        Err(damage(format!(
-            "{} is too damaged to read",
-            source.path.display()
-        )))
-    })
+    load_parquet_metadata(&source.path, None, Some(source.bytes)).map(Some)
 }
 
 pub fn read_rows_batches(
@@ -1183,8 +1441,11 @@ fn open_rows_batches(
     let mut remaining = source.slice.map(|(_, n)| n).or(source.rows);
     let reader: Box<dyn RecordBatchReader + Send> = match source.format {
         RowsFormat::Parquet => {
-            let mut builder =
-                ParquetRecordBatchReaderBuilder::try_new(file).map_err(io::Error::other)?;
+            let cached = load_parquet_metadata(&source.path, Some(&file), Some(source.bytes))?;
+            let mut builder = ParquetRecordBatchReaderBuilder::new_with_metadata(
+                file,
+                cached.inner.reader.clone(),
+            );
             if let Some(indices) = projection {
                 let mut sorted = indices.to_vec();
                 sorted.sort_unstable();

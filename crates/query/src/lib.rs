@@ -208,6 +208,7 @@ async fn over_segments(
 ) -> Result<(SessionContext, bool), String> {
     let pending = segments
         .iter()
+        .filter(|p| !p.ready_only)
         .flat_map(|p| &p.archives)
         .any(|of| !of.ready());
     if pending {
@@ -331,6 +332,101 @@ fn only_questions() -> SQLOptions {
         .with_allow_ddl(false)
         .with_allow_dml(false)
         .with_allow_statements(false)
+}
+
+pub fn limit_sql(sql: &str, max_rows: usize) -> (String, bool) {
+    use datafusion::sql::sqlparser::ast::{Expr, LimitClause, Statement, Value as SqlValue};
+    use datafusion::sql::sqlparser::dialect::GenericDialect;
+    use datafusion::sql::sqlparser::parser::Parser;
+
+    let Ok(mut statements) = Parser::parse_sql(&GenericDialect {}, sql) else {
+        return (sql.to_owned(), false);
+    };
+    if statements.len() != 1 {
+        return (sql.to_owned(), false);
+    }
+    let Statement::Query(mut query) = statements.remove(0) else {
+        return (sql.to_owned(), false);
+    };
+    let literal_limit = |expr: &Expr| match expr {
+        Expr::Value(value) => match &value.value {
+            SqlValue::Number(digits, false) => digits.parse::<usize>().ok(),
+            _ => None,
+        },
+        _ => None,
+    };
+    let cap_expr = || Expr::Value(SqlValue::Number(max_rows.to_string(), false).with_empty_span());
+    match query.limit_clause.take() {
+        None => {
+            query.limit_clause = Some(LimitClause::LimitOffset {
+                limit: Some(cap_expr()),
+                offset: None,
+                limit_by: Vec::new(),
+            });
+            (query.to_string(), true)
+        }
+        Some(LimitClause::LimitOffset {
+            limit,
+            offset,
+            limit_by,
+        }) if limit_by.is_empty() => {
+            if limit
+                .as_ref()
+                .and_then(literal_limit)
+                .is_some_and(|n| n <= max_rows)
+            {
+                return (sql.to_owned(), false);
+            }
+            if limit.is_none()
+                || limit
+                    .as_ref()
+                    .and_then(literal_limit)
+                    .is_some_and(|n| n > max_rows)
+            {
+                query.limit_clause = Some(LimitClause::LimitOffset {
+                    limit: Some(cap_expr()),
+                    offset,
+                    limit_by,
+                });
+                (query.to_string(), true)
+            } else {
+                query.limit_clause = Some(LimitClause::LimitOffset {
+                    limit,
+                    offset,
+                    limit_by,
+                });
+                (
+                    format!("SELECT * FROM ({query}) AS _owc_limit LIMIT {max_rows}"),
+                    true,
+                )
+            }
+        }
+        Some(LimitClause::OffsetCommaLimit { offset, limit }) => {
+            if literal_limit(&limit).is_some_and(|n| n <= max_rows) {
+                return (sql.to_owned(), false);
+            }
+            if literal_limit(&limit).is_some_and(|n| n > max_rows) {
+                query.limit_clause = Some(LimitClause::OffsetCommaLimit {
+                    offset,
+                    limit: cap_expr(),
+                });
+                (query.to_string(), true)
+            } else {
+                query.limit_clause = Some(LimitClause::OffsetCommaLimit { offset, limit });
+                (
+                    format!("SELECT * FROM ({query}) AS _owc_limit LIMIT {max_rows}"),
+                    true,
+                )
+            }
+        }
+        Some(other) => {
+            query.limit_clause = Some(other);
+            (
+                format!("SELECT * FROM ({query}) AS _owc_limit LIMIT {max_rows}"),
+                true,
+            )
+        }
+    }
 }
 
 pub async fn ask(
@@ -529,4 +625,36 @@ fn json_of_items(items: &dyn Array) -> Result<serde_json::Value, ArrowError> {
             .map(|item| json_of(items, item))
             .collect::<Result<_, _>>()?,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::limit_sql;
+
+    #[test]
+    fn limit_sql_caps_unbounded_and_large_limits_without_breaking_clauses() {
+        let (q, capped) = limit_sql("SELECT url FROM pages ORDER BY url; -- trailing", 201);
+        assert!(capped);
+        assert_eq!(q, "SELECT url FROM pages ORDER BY url LIMIT 201");
+
+        let (q, capped) = limit_sql("SELECT url FROM pages ORDER BY url OFFSET 10", 51);
+        assert!(capped);
+        assert_eq!(q, "SELECT url FROM pages ORDER BY url LIMIT 51 OFFSET 10");
+
+        let (q, capped) = limit_sql("SELECT url FROM pages LIMIT 5", 201);
+        assert!(!capped);
+        assert_eq!(q, "SELECT url FROM pages LIMIT 5");
+
+        let (q, capped) = limit_sql("SELECT url FROM pages LIMIT 5000", 201);
+        assert!(capped);
+        assert_eq!(q, "SELECT url FROM pages LIMIT 201");
+
+        let (q, capped) = limit_sql("WITH p AS (SELECT 1, 1) SELECT * FROM p", 11);
+        assert!(capped);
+        assert_eq!(q, "WITH p AS (SELECT 1, 1) SELECT * FROM p LIMIT 11");
+
+        let (q, capped) = limit_sql("big", 201);
+        assert!(!capped);
+        assert_eq!(q, "big");
+    }
 }

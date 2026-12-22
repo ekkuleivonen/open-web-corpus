@@ -556,26 +556,6 @@ impl Bodies {
     }
 }
 
-impl IndexChunk {
-    pub(crate) fn prefix(
-        &self,
-        segment: &Segment,
-        through: u64,
-        deadline: std::time::Instant,
-    ) -> io::Result<Self> {
-        let mut records = Records::open(segment, self, Bodies::None)?;
-        let mut prefix = self.clone();
-        while let Some(row) = records.read_before(Some(deadline))? {
-            if row.sequence == through {
-                prefix.name.last = through;
-                prefix.name.id = records.cursor.hash.clone().finalize().into();
-                prefix.length = Some(records.cursor.offset);
-            }
-        }
-        Ok(prefix)
-    }
-}
-
 pub struct Records {
     segment: Segment,
     archive: IndexChunk,
@@ -642,19 +622,6 @@ impl Records {
         self.reader.seek(SeekFrom::Start(cursor.offset))?;
         self.cursor = cursor.clone();
         Ok(())
-    }
-
-    pub(crate) fn read_before(
-        &mut self,
-        deadline: Option<std::time::Instant>,
-    ) -> io::Result<Option<Stored>> {
-        if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
-            return Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "SQL snapshot time limit exceeded",
-            ));
-        }
-        self.read()
     }
 
     pub fn read(&mut self) -> io::Result<Option<Stored>> {

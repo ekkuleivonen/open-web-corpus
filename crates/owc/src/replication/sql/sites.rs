@@ -90,7 +90,6 @@ impl Replication {
         &self,
         work: Work,
         guard: &Arc<ReaderGuard>,
-        deadline: Instant,
     ) -> Result<(Vec<SegmentFiles>, Progress)> {
         match work {
             Work::Sites { sites } => {
@@ -103,9 +102,7 @@ impl Replication {
                     "not a holder"
                 );
                 let expected = sites.len();
-                let (segments, progress) = self
-                    .read_sites(Some(sites), |_| true, guard, deadline)
-                    .await?;
+                let (segments, progress) = self.read_sites(Some(sites), |_| true, guard).await?;
                 ensure!(segments.len() == expected, "missing site files");
                 Ok((segments, progress))
             }
@@ -137,7 +134,6 @@ impl Replication {
                                 == Some(&own)
                     },
                     guard,
-                    deadline,
                 )
                 .await
             }
@@ -149,7 +145,6 @@ impl Replication {
         sites: Option<BTreeSet<String>>,
         include: impl Fn(&str) -> bool + Send + 'static,
         guard: &Arc<ReaderGuard>,
-        deadline: Instant,
     ) -> Result<(Vec<SegmentFiles>, Progress)> {
         let guard = guard.clone();
         let dir = self.dir.clone();
@@ -174,7 +169,7 @@ impl Replication {
                 let (view, read) = ReadView::open(&dir, Segment::from_key(&site), Some(&guard))?;
                 progress.ready += view.ready;
                 progress.archived += view.committed;
-                segments.push(read.ready_files(&guard, deadline.into_std())?);
+                segments.push(read.ready_files(&guard)?);
             }
             Ok((segments, progress))
         })
@@ -252,7 +247,7 @@ impl Replication {
         let mut segments = Vec::new();
         if let Some(local) = assigned.remove(&own) {
             let named = matches!(local, Work::Sites { .. });
-            let inputs = self.site_inputs(local, &guard, deadline).await;
+            let inputs = self.site_inputs(local, &guard).await;
             let (files, progress) = if named { inputs.context(own)? } else { inputs? };
             progress.add_to(&mut status)?;
             segments = files;

@@ -213,7 +213,7 @@ fn event_matches_crawl(fields: &Map<String, serde_json::Value>, key: &str) -> bo
 fn build_sql_payload(
     columns: Vec<String>,
     buffered_rows: Vec<Vec<serde_json::Value>>,
-    total_rows: usize,
+    total_rows: Option<usize>,
     truncated_before: bool,
     elapsed_ms: u64,
     status: &QueryStatus,
@@ -238,7 +238,7 @@ fn build_sql_payload(
 
     if base_len > byte_cap {
         return Err(format!(
-            "SQL result metadata exceeded the {byte_cap}-byte output cap (columns={}, total_rows={total_rows}); use shorter column aliases or narrower site filters",
+            "SQL result metadata exceeded the {byte_cap}-byte output cap (columns={}); use shorter column aliases or narrower site filters",
             columns.len()
         ));
     }
@@ -273,7 +273,7 @@ fn build_sql_payload(
     let text = payload.to_string();
     if text.len() > byte_cap {
         return Err(format!(
-            "SQL result exceeded the {byte_cap}-byte output cap (total_rows={total_rows}); select fewer columns or narrower site filters"
+            "SQL result exceeded the {byte_cap}-byte output cap; select fewer columns or narrower site filters"
         ));
     }
     Ok(text)
@@ -589,8 +589,9 @@ impl OwcMcp {
         let mut total_rows = 0usize;
         let mut truncated = false;
 
+        let (sql, query_capped) = owc_query::limit_sql(&params.query, row_cap + 1);
         let status = match client
-            .sql(params.query, |part| {
+            .sql(sql, |part| {
                 columns = part.columns;
                 for row in part.rows {
                     total_rows += 1;
@@ -620,10 +621,16 @@ impl OwcMcp {
             Err(error) => return tool_error(format_client_error(error, self.data_flag.as_deref())),
         };
 
+        let reported_total = if query_capped && total_rows > row_cap {
+            None
+        } else {
+            Some(total_rows)
+        };
+
         match build_sql_payload(
             columns,
             rows,
-            total_rows,
+            reported_total,
             truncated,
             started.elapsed().as_millis() as u64,
             &status,
