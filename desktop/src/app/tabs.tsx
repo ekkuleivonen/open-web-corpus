@@ -1,3 +1,4 @@
+import { useQuery } from "@tanstack/react-query";
 import {
   createContext,
   type ReactNode,
@@ -10,9 +11,21 @@ import {
 } from "react";
 import { agentBridge } from "@/features/agent/bridge";
 import {
+  CRAWL_POLL_INTERVAL_MS,
+  type CrawlWatchOptions,
+  INDEXING_STALL_TIMEOUT_MS,
+  crawlStatusQueryKey,
+  formatCrawlWakeupPrompt,
+  formatCrawlWakeupSummary,
+  isCrawlActiveStatus,
+  isCrawlTerminal,
+} from "@/features/agent/crawl-watch";
+import {
   type AgentContextChip,
+  type AgentCrawlStatusItem,
   type VisualResolvedSummary,
   formatPromptWithContexts,
+  saveLastHarnessId,
 } from "@/features/agent/state";
 import {
   type BrowseFetchOptions,
@@ -26,7 +39,7 @@ import {
   goForward as stepForward,
   isMissingHolderError,
 } from "@/features/browse/history";
-import { control, type Scope } from "@/lib/control";
+import { control, type CrawlStatus, type Scope } from "@/lib/control";
 import {
   type UtilityView,
   type WorkspaceTab,
@@ -35,6 +48,7 @@ import {
   canBrowseForward,
   canBrowseReload,
   createInitialTabsState,
+  saveSqlInspectorOpen,
   tabsReducer,
 } from "@/app/tabs-state";
 
@@ -91,6 +105,7 @@ export type TabsContextValue = {
   cancelAgentTurn: (tabId: string) => Promise<void>;
   respondAgentPermission: (tabId: string, requestId: string, allow: boolean) => Promise<void>;
   updateAgentVisualSummary: (tabId: string, itemId: string, summary: VisualResolvedSummary) => void;
+  toggleAgentCrawlWatch: (tabId: string, itemId: string) => void;
   focusOmnibox: () => void;
   registerBrowseInput: (tabId: string, input: HTMLInputElement | null) => void;
 };
@@ -104,13 +119,82 @@ function isEditableTarget(target: EventTarget | null): boolean {
   return tag === "INPUT" || tag === "TEXTAREA" || Boolean(element.isContentEditable);
 }
 
+function CrawlWatcherEntry({
+  tabId,
+  item,
+  scope,
+  pollMs,
+  stallTimeoutMs,
+  onSettled,
+}: {
+  tabId: string;
+  item: AgentCrawlStatusItem;
+  scope: Scope;
+  pollMs: number;
+  stallTimeoutMs: number;
+  onSettled: (tabId: string, itemId: string, crawlKey: string, status: CrawlStatus, stalledIndexing: boolean) => void;
+}) {
+  const crawlKey = item.crawlKey!;
+  const settledRef = useRef(false);
+  const stallRef = useRef<{ awaiting: number; ready: number; since: number } | null>(null);
+  const emitSettled = useEffectEvent(onSettled);
+
+  const statusQuery = useQuery({
+    queryKey: crawlStatusQueryKey(scope, crawlKey),
+    queryFn: () => control.crawlStatus(scope, crawlKey),
+    enabled: item.state === "accepted" && Boolean(crawlKey),
+    networkMode: "always",
+    retry: false,
+    refetchInterval: (query) => {
+      if (settledRef.current) return false;
+      const data = query.state.data;
+      if (!data) return pollMs;
+      return isCrawlActiveStatus(data) ? pollMs : false;
+    },
+  });
+
+  useEffect(() => {
+    const data = statusQuery.data;
+    if (!data || settledRef.current || item.state !== "accepted") return;
+
+    if (isCrawlTerminal(data) && data.awaiting_indexing === 0) {
+      settledRef.current = true;
+      emitSettled(tabId, item.id, crawlKey, data, false);
+      return;
+    }
+
+    if (isCrawlTerminal(data) && data.awaiting_indexing > 0) {
+      const now = Date.now();
+      const prev = stallRef.current;
+      const stall =
+        !prev || prev.awaiting !== data.awaiting_indexing || prev.ready !== data.ready_captures
+          ? { awaiting: data.awaiting_indexing, ready: data.ready_captures, since: now }
+          : prev;
+      stallRef.current = stall;
+      const remaining = Math.max(0, stallTimeoutMs - (now - stall.since));
+      const timer = window.setTimeout(() => {
+        if (settledRef.current) return;
+        settledRef.current = true;
+        emitSettled(tabId, item.id, crawlKey, data, true);
+      }, remaining);
+      return () => window.clearTimeout(timer);
+    }
+
+    stallRef.current = null;
+  }, [statusQuery.data, item.id, item.state, tabId, crawlKey, stallTimeoutMs]);
+
+  return null;
+}
+
 export function TabsProvider({
   scope,
   browseFetchOptions,
+  crawlWatchOptions,
   children,
 }: {
   scope: Scope;
   browseFetchOptions?: BrowseFetchOptions;
+  crawlWatchOptions?: CrawlWatchOptions;
   children: ReactNode;
 }) {
   const [state, dispatch] = useReducer(tabsReducer, "tab-1", createInitialTabsState);
@@ -592,6 +676,10 @@ export function TabsProvider({
   }
 
   function toggleSqlInspector(tabId: string) {
+    const found = stateRef.current.tabs.find((tab) => tab.id === tabId);
+    if (found?.kind === "sql") {
+      saveSqlInspectorOpen(!found.inspectorOpen);
+    }
     dispatch({ type: "sql-toggle-inspector", id: tabId });
   }
 
@@ -600,6 +688,7 @@ export function TabsProvider({
   }
 
   function setAgentHarness(tabId: string, harnessId: string | null) {
+    if (harnessId) saveLastHarnessId(harnessId);
     dispatch({ type: "agent-set-harness", id: tabId, harnessId });
   }
 
@@ -699,6 +788,9 @@ export function TabsProvider({
     const existingSessionId = found.sessionId ?? agentSessionsRef.current.get(tabId) ?? null;
     const needsSession = existingSessionId === null;
 
+    const effectiveHarness = harnessOverride ?? found.harnessId ?? null;
+    if (effectiveHarness) saveLastHarnessId(effectiveHarness);
+
     dispatch({
       type: "agent-start-turn",
       id: tabId,
@@ -707,7 +799,7 @@ export function TabsProvider({
       startingSession: needsSession,
     });
 
-    await deliverAgentPrompt(tabId, text, attached, existingSessionId, harnessOverride ?? found.harnessId ?? null);
+    await deliverAgentPrompt(tabId, text, attached, existingSessionId, effectiveHarness);
   }
 
   const dispatchNextQueuedPrompt = useEffectEvent((tabId: string) => {
@@ -789,6 +881,62 @@ export function TabsProvider({
 
   function updateAgentVisualSummary(tabId: string, itemId: string, summary: VisualResolvedSummary) {
     dispatch({ type: "agent-visual-resolved", id: tabId, itemId, summary });
+  }
+
+  function toggleAgentCrawlWatch(tabId: string, itemId: string) {
+    dispatch({ type: "agent-toggle-crawl-watch", id: tabId, itemId });
+  }
+
+  function handleCrawlSettled(
+    tabId: string,
+    itemId: string,
+    crawlKey: string,
+    status: CrawlStatus,
+    stalledIndexing: boolean,
+  ) {
+    if (closedTabsRef.current.has(tabId)) return;
+    const found = stateRef.current.tabs.find((tab) => tab.id === tabId);
+    if (!found || found.kind !== "agent") return;
+    const item = found.items.find(
+      (entry): entry is AgentCrawlStatusItem => entry.kind === "crawl-status" && entry.id === itemId,
+    );
+    if (!item || item.state !== "accepted") return;
+
+    const shouldWake = item.watch === "watching";
+    dispatch({
+      type: "agent-settle-crawl",
+      id: tabId,
+      itemId,
+      captured: status.captures,
+      capped: status.state === "LimitReached",
+    });
+
+    if (!shouldWake || found.sessionStatus === "closed") return;
+    const existingSessionId = found.sessionId ?? agentSessionsRef.current.get(tabId) ?? null;
+    if (!existingSessionId) return;
+
+    const promptText = formatCrawlWakeupPrompt(crawlKey, status, stalledIndexing);
+    const summary = formatCrawlWakeupSummary(crawlKey, status, stalledIndexing);
+
+    if (found.sessionStatus === "starting" || found.sessionStatus === "streaming") {
+      dispatch({
+        type: "agent-enqueue-crawl-wakeup",
+        id: tabId,
+        crawlKey,
+        summary,
+        text: promptText,
+      });
+      return;
+    }
+
+    dispatch({
+      type: "agent-start-crawl-wakeup",
+      id: tabId,
+      crawlKey,
+      summary,
+      startingSession: false,
+    });
+    void deliverAgentPrompt(tabId, promptText, [], existingSessionId, found.harnessId ?? null);
   }
 
   function focusOmnibox() {
@@ -936,11 +1084,39 @@ export function TabsProvider({
     cancelAgentTurn,
     respondAgentPermission,
     updateAgentVisualSummary,
+    toggleAgentCrawlWatch,
     focusOmnibox,
     registerBrowseInput,
   };
 
-  return <TabsContext.Provider value={value}>{children}</TabsContext.Provider>;
+  const pollMs = crawlWatchOptions?.pollMs ?? CRAWL_POLL_INTERVAL_MS;
+  const stallTimeoutMs = crawlWatchOptions?.stallTimeoutMs ?? INDEXING_STALL_TIMEOUT_MS;
+  const activeCrawls: { tabId: string; item: AgentCrawlStatusItem }[] = [];
+  for (const tab of state.tabs) {
+    if (tab.kind !== "agent") continue;
+    for (const item of tab.items) {
+      if (item.kind === "crawl-status" && item.state === "accepted" && item.crawlKey) {
+        activeCrawls.push({ tabId: tab.id, item });
+      }
+    }
+  }
+
+  return (
+    <TabsContext.Provider value={value}>
+      {activeCrawls.map(({ tabId, item }) => (
+        <CrawlWatcherEntry
+          key={`${scope.generation}:${scope.networkId}:${tabId}:${item.id}`}
+          tabId={tabId}
+          item={item}
+          scope={scope}
+          pollMs={pollMs}
+          stallTimeoutMs={stallTimeoutMs}
+          onSettled={handleCrawlSettled}
+        />
+      ))}
+      {children}
+    </TabsContext.Provider>
+  );
 }
 
 export function useOptionalTabs(): TabsContextValue | null {

@@ -1,7 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
-import { AlertTriangle, Check, Code2, Copy, Info, Loader2, MoreHorizontal } from "lucide-react";
+import { AlertTriangle, Check, Code2, Copy, Info, MoreHorizontal } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import { PropertyList } from "@/components/layout/screen";
+import { LoadingTiles } from "@/components/loading-progress";
 import { Timestamp } from "@/components/timestamp";
 import { Button } from "@/components/ui/button";
 import {
@@ -124,7 +125,7 @@ function SourceDialog({
           </div>
         ) : query.isPending ? (
           <div role="status" className="flex items-center gap-2 py-4 text-xs text-muted-foreground">
-            <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+            <LoadingTiles />
             <span>Loading source…</span>
           </div>
         ) : (

@@ -317,6 +317,13 @@ pub fn agent_harnesses(state: State<'_, Connections>) -> Result<Vec<HarnessInfo>
     Ok(detect_harnesses(&state.local_data_dir(), None))
 }
 
+fn desktop_agent_instructions() -> String {
+    format!(
+        "{}\n\nDesktop Agent behaviour:\n- Accepted crawls are watched automatically in the Outputs island and wake this session once collection and indexing finish, unless the user turns off the eye icon. Let the user know you will continue automatically when the crawl finishes, or sooner if they ask.",
+        owc_ai::ai_instructions()
+    )
+}
+
 #[tauri::command]
 pub async fn agent_start_session(
     app: AppHandle,
@@ -339,7 +346,7 @@ pub async fn agent_start_session(
             "--socket".to_owned(),
             proxy.socket_path().display().to_string(),
         ],
-        instructions: owc_ai::ai_instructions(),
+        instructions: desktop_agent_instructions(),
         crawl_policy: CrawlPolicy::AskUser,
     };
     agents

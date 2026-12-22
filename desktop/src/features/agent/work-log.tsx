@@ -1,7 +1,13 @@
 import { AlertTriangle, ArrowUpRight, Check, ChevronDown, ChevronRight, SquareTerminal, XCircle } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
-import type { AgentSqlItem, AgentTimelineItem, AgentToolItem, AgentUserItem } from "@/features/agent/state";
+import type {
+  AgentCrawlWakeupItem,
+  AgentSqlItem,
+  AgentTimelineItem,
+  AgentToolItem,
+  AgentUserItem,
+} from "@/features/agent/state";
 import { count } from "@/lib/text";
 
 export type WorkLogFoldGroup = {
@@ -38,7 +44,7 @@ function isFoldableRoutineItem(item: AgentTimelineItem): item is AgentSqlItem | 
 }
 
 function computeGroupDurationMs(
-  userItem: AgentUserItem | null,
+  userItem: AgentUserItem | AgentCrawlWakeupItem | null,
   items: readonly (AgentSqlItem | AgentToolItem)[],
 ): number | null {
   if (userItem?.startedAt !== undefined && userItem.endedAt !== null && userItem.endedAt !== undefined) {
@@ -55,7 +61,7 @@ function computeGroupDurationMs(
 
 export function buildTimelineEntries(items: readonly AgentTimelineItem[], busy: boolean): TimelineRenderEntry[] {
   type TurnSlice = {
-    user: AgentUserItem | null;
+    user: AgentUserItem | AgentCrawlWakeupItem | null;
     items: AgentTimelineItem[];
   };
 
@@ -63,7 +69,7 @@ export function buildTimelineEntries(items: readonly AgentTimelineItem[], busy: 
   let current: TurnSlice | null = null;
 
   for (const item of items) {
-    if (item.kind === "user") {
+    if (item.kind === "user" || item.kind === "crawl-wakeup") {
       current = { user: item, items: [item] };
       turns.push(current);
     } else if (current) {
@@ -357,7 +363,7 @@ export function LiveActivityRow({
   let runningTool: AgentToolItem | null = null;
   for (let index = items.length - 1; index >= 0; index -= 1) {
     const item = items[index];
-    if (item.kind === "user") break;
+    if (item.kind === "user" || item.kind === "crawl-wakeup") break;
     if (item.kind === "sql" && item.status === "running" && !runningSql) {
       runningSql = item;
     } else if (item.kind === "tool" && item.status === "running" && !runningTool) {

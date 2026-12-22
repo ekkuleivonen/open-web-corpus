@@ -56,12 +56,19 @@ function Coverage({ progress: p, peer }: { progress: CrawlStatus; peer: PeerStat
         ["Indexer replies", `${p.index_answered} of ${p.indexers}`],
       ]} />
       {p.partial && <p className="text-xs text-warning-foreground">Partial coverage. Counts reflect only the replies received for this site.</p>}
-      {!!p.holders.length && <table className="w-full text-right text-[11px] tabular-nums">
-        <thead><tr><th className="text-left">Peer</th><th>Job</th><th>Ready</th><th>Archived</th></tr></thead>
+      {!!p.holders.length && <table className="type-telemetry w-full text-right text-[11px]">
+        <thead>
+          <tr className="font-mono text-[10px] tracking-[0.07em] uppercase text-muted-foreground">
+            <th className="pb-1.5 text-left font-medium">Peer</th>
+            <th className="pb-1.5 font-medium">Job</th>
+            <th className="pb-1.5 font-medium">Ready</th>
+            <th className="pb-1.5 font-medium">Archived</th>
+          </tr>
+        </thead>
         <tbody>{p.holders.map((holder) => (
           <tr key={holder.peer_id} className="border-t">
-            <td className="py-1 text-left"><PeerId peer={holder.peer_id} yours={peer.fleetIds[holder.peer_id] === peer.fleetId} /></td>
-            <td>{holder.job}</td>
+            <td className="py-1.5 text-left"><PeerId peer={holder.peer_id} yours={peer.fleetIds[holder.peer_id] === peer.fleetId} /></td>
+            <td className="text-muted-foreground">{holder.job}</td>
             <td>{holder.job === "Archiver" ? "—" : formatNumber(holder.ready)}</td>
             <td>{holder.job === "Indexer" ? "—" : formatNumber(holder.archived)}</td>
           </tr>
@@ -81,8 +88,8 @@ export function CrawlDetails({ crawl, scope, peer, now, stale }: Props) {
   return (
     <>
       <InspectorSection>
-        {pattern && <p className="font-mono text-xs font-medium wrap-anywhere select-text">{pattern}</p>}
-        <button className="text-left font-mono text-xs break-all hover:underline" title="Copy crawl key" onClick={() => copyText(crawl.id)}>
+        {pattern && <p className="type-telemetry text-[12.5px] leading-snug font-medium text-foreground wrap-anywhere select-text">{pattern}</p>}
+        <button className="type-telemetry text-left text-[11px] text-muted-foreground break-all transition-colors hover:text-foreground hover:underline" title="Copy crawl key" onClick={() => copyText(crawl.id)}>
           {crawl.id} <Copy className="inline size-3" />
         </button>
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -90,16 +97,16 @@ export function CrawlDetails({ crawl, scope, peer, now, stale }: Props) {
           {crawl.updated && <span className="text-muted-foreground"><Timestamp value={timestamp(crawl.updated)} now={now} /></span>}
         </div>
         {stale && <p className="text-xs text-warning-foreground">Showing the last fleet crawl list.</p>}
-        <div className="grid grid-cols-3 gap-2 py-1 wrap-anywhere">
+        <div className="grid grid-cols-3 gap-2 rounded-lg border border-border/60 bg-background/50 px-3 py-2.5 wrap-anywhere">
           {[["Saved", savedCount(crawl)], ["Indexed", indexedCount(crawl)], ["Limit", limit === null ? "—" : formatNumber(limit)]].map(([label, value]) => (
-            <div key={label}>
-              <div className="text-[11px] text-muted-foreground">{label}</div>
-              <div className="text-sm font-semibold tabular-nums">{value}</div>
+            <div key={label} className="space-y-0.5">
+              <div className="type-label">{label}</div>
+              <div className="type-telemetry text-[15px] font-semibold text-foreground">{value}</div>
             </div>
           ))}
         </div>
-        {crawl.saved !== null && progress?.over_limit != null && <p className="text-xs">{progress.partial ? "At least " : ""}{formatNumber(progress.over_limit)} over limit</p>}
-        {crawl.indexed !== null && progress && <p className="text-xs">{formatNumber(progress.awaiting_indexing)} awaiting indexing</p>}
+        {crawl.saved !== null && progress?.over_limit != null && <p className="type-telemetry text-[11px] text-muted-foreground">{progress.partial ? "At least " : ""}{formatNumber(progress.over_limit)} over limit</p>}
+        {crawl.indexed !== null && progress && <p className="type-telemetry text-[11px] text-muted-foreground">{formatNumber(progress.awaiting_indexing)} awaiting indexing</p>}
         <div className="flex flex-wrap gap-2">
           {pattern && <Button size="xs" variant="outline" onClick={() => openNewCrawl(scope, { pattern, limit, from })}>Crawl again</Button>}
           {starter === peer.peerId && <Button size="xs" variant="outline" asChild><Link to="/logs">Starter logs</Link></Button>}

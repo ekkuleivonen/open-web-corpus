@@ -122,13 +122,13 @@ export function DataTable<T>({
                   headers.current[column.key] = cell;
                 }}
                 className={cn(
-                  "relative h-7 truncate border-b text-left text-[11px] font-medium whitespace-nowrap text-muted-foreground",
+                  "relative h-7 truncate border-b text-left font-mono text-[10px] font-medium tracking-[0.08em] uppercase whitespace-nowrap text-muted-foreground",
                   column.sort ? "px-1.5 first:pl-3 last:pr-3" : "px-3",
                   column.align === "right" && "text-right",
                 )}
               >
                 {column.sort ? (
-                  <button type="button" className="hover:text-foreground" onClick={column.sort.toggle}>
+                  <button type="button" className="uppercase tracking-[0.08em] hover:text-foreground" onClick={column.sort.toggle}>
                     {column.header}
                     {column.sort.direction && <span aria-hidden>{column.sort.direction === "ascending" ? " ↑" : " ↓"}</span>}
                   </button>

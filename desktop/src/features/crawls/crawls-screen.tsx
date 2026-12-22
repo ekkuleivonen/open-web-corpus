@@ -70,9 +70,9 @@ function Crawls({ peer, scope }: { peer: PeerStatus; scope: Scope }) {
     };
   }
   const columns = [
-    column("pattern", "Pattern / key", (row) => <span className="block max-w-[36vw] truncate font-mono" title={row.pattern ?? row.id}>
+    column("pattern", "Pattern / key", (row) => <span className="type-telemetry block max-w-[36vw] truncate text-[12px] font-medium text-foreground" title={row.pattern ?? row.id}>
       {row.pattern ?? row.id}
-      {row.pattern && <span className="block truncate text-[11px] text-muted-foreground" title={row.id}>{row.id}</span>}
+      {row.pattern && <span className="block truncate text-[10.5px] font-normal text-muted-foreground/85" title={row.id}>{row.id}</span>}
     </span>),
     column("status", "Status", (row) => <CrawlStatus crawl={row} />),
     column("saved", "Saved", savedCount, "right"),
@@ -131,7 +131,7 @@ function Crawls({ peer, scope }: { peer: PeerStatus; scope: Scope }) {
       <div className="flex items-center justify-end gap-3 border-t px-3 py-2 text-xs">
         {(list.isFetching || checking) && <span className="mr-auto text-muted-foreground">Updating…</span>}
         <Button variant="outline" size="xs" disabled={page === 1} onClick={() => change({ page: page - 1 })}>Previous</Button>
-        <span className="tabular-nums">Page {page} of {pages}</span>
+        <span className="type-telemetry text-[11px] text-muted-foreground">Page {page} of {pages}</span>
         <Button variant="outline" size="xs" disabled={page === pages} onClick={() => change({ page: page + 1 })}>Next</Button>
       </div>
     </Screen>

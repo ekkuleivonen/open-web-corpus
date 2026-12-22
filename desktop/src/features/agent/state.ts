@@ -76,6 +76,8 @@ export type AgentToolItem = {
 
 export type CrawlApprovalDecision = "pending" | "approving" | "approved" | "declining" | "declined";
 
+export type CrawlWatchState = "watching" | "off" | "triggered" | "none";
+
 export type AgentCrawlApprovalItem = {
   id: string;
   kind: "crawl-approval";
@@ -97,9 +99,19 @@ export type AgentCrawlStatusItem = {
   limit: number | null;
   crawlKey: string | null;
   state: "starting" | "accepted" | "finished" | "failed";
+  watch: CrawlWatchState;
   message?: string | null;
   captured?: number | null;
   capped?: boolean | null;
+};
+
+export type AgentCrawlWakeupItem = {
+  id: string;
+  kind: "crawl-wakeup";
+  crawlKey: string;
+  summary: string;
+  startedAt?: number;
+  endedAt?: number | null;
 };
 
 export type VisualResolvedSummary = {
@@ -125,12 +137,17 @@ export type AgentTimelineItem =
   | AgentToolItem
   | AgentCrawlApprovalItem
   | AgentCrawlStatusItem
+  | AgentCrawlWakeupItem
   | AgentVisualItem;
 
 export type AgentQueuedPrompt = {
   id: string;
   text: string;
   contexts: AgentContextChip[];
+  crawlWakeup?: {
+    crawlKey: string;
+    summary: string;
+  };
 };
 
 export type AgentSubmittedDraft = {
@@ -165,6 +182,7 @@ export type AgentTab = {
   activeTurnStartedAt: number | null;
   turnHadOutput: boolean;
   lastTurnOutcome: AgentTurnOutcome | null;
+  unreadWakeup: boolean;
   nextSqlNumber: number;
   nextVisualNumber: number;
   nextItemSeq: number;
@@ -192,10 +210,51 @@ export type OutputSqlEntry = {
   uncertain: boolean;
 };
 
+export type OutputCrawlEntry = {
+  itemId: string;
+  crawlKey: string | null;
+  pattern: string;
+  limit: number | null;
+  state: AgentCrawlStatusItem["state"];
+  watch: CrawlWatchState;
+  captured?: number | null;
+  capped?: boolean | null;
+  message?: string | null;
+};
+
 export type AgentOutputs = {
+  crawls: OutputCrawlEntry[];
   visuals: OutputVisualEntry[];
   sqls: OutputSqlEntry[];
 };
+
+export const LAST_HARNESS_STORAGE_KEY = "owc:agent:last-harness";
+
+function storageArea(): Storage | null {
+  try {
+    if (typeof window === "undefined") return null;
+    return window.localStorage ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export function loadLastHarnessId(): string | null {
+  try {
+    const stored = storageArea()?.getItem(LAST_HARNESS_STORAGE_KEY);
+    return stored && stored.trim().length > 0 ? stored.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveLastHarnessId(harnessId: string | null): void {
+  if (!harnessId || harnessId.trim().length === 0) return;
+  try {
+    storageArea()?.setItem(LAST_HARNESS_STORAGE_KEY, harnessId.trim());
+  } catch {
+  }
+}
 
 function compactText(text: string): string {
   return text.replace(/\s+/g, " ").trim();
@@ -352,6 +411,7 @@ export function createAgentTab(
     activeTurnStartedAt: null,
     turnHadOutput: false,
     lastTurnOutcome: null,
+    unreadWakeup: false,
     nextSqlNumber: 1,
     nextVisualNumber: 1,
     nextItemSeq: 1,
@@ -374,6 +434,21 @@ export function canConvertAgentFromStartPage(tab: AgentTab): boolean {
 
 export function hasPendingApproval(tab: AgentTab): boolean {
   return tab.items.some((item) => item.kind === "crawl-approval" && item.decision === "pending");
+}
+
+export function hasWatchedCrawl(tab: AgentTab): boolean {
+  return tab.items.some(
+    (item) => item.kind === "crawl-status" && item.state === "accepted" && item.watch === "watching",
+  );
+}
+
+export function isLatestTurnCrawlWakeup(tab: AgentTab): boolean {
+  for (let index = tab.items.length - 1; index >= 0; index -= 1) {
+    const kind = tab.items[index].kind;
+    if (kind === "crawl-wakeup") return true;
+    if (kind === "user") return false;
+  }
+  return false;
 }
 
 export function agentTabTitle(tab: AgentTab): string {
@@ -428,7 +503,7 @@ function cancelRunningTools(items: readonly AgentTimelineItem[]): AgentTimelineI
 function stampLatestUserTurnEnded(items: readonly AgentTimelineItem[], endedAt: number): AgentTimelineItem[] {
   for (let index = items.length - 1; index >= 0; index -= 1) {
     const item = items[index];
-    if (item.kind === "user") {
+    if (item.kind === "user" || item.kind === "crawl-wakeup") {
       if (item.endedAt !== null && item.endedAt !== undefined) return [...items];
       const next = [...items];
       next[index] = { ...item, endedAt };
@@ -550,6 +625,60 @@ export function editQueuedPrompt(tab: AgentTab, queueId: string): AgentTab {
   };
 }
 
+export function enqueueAgentCrawlWakeup(
+  tab: AgentTab,
+  crawlKey: string,
+  summary: string,
+  text: string,
+): AgentTab {
+  if (tab.queuedPrompts.some((entry) => entry.crawlWakeup?.crawlKey === crawlKey)) return tab;
+  const seq = tab.nextItemSeq;
+  return {
+    ...tab,
+    queuedPrompts: [
+      ...tab.queuedPrompts,
+      {
+        id: `agent-queue-${tab.id}-${seq}`,
+        text,
+        contexts: [],
+        crawlWakeup: { crawlKey, summary },
+      },
+    ],
+    nextItemSeq: seq + 1,
+  };
+}
+
+export function startAgentCrawlWakeupTurn(
+  tab: AgentTab,
+  crawlKey: string,
+  summary: string,
+  startingSession: boolean,
+  now = Date.now(),
+): AgentTab {
+  const seq = tab.nextItemSeq;
+  const wakeupItem: AgentCrawlWakeupItem = {
+    id: `agent-wakeup-${tab.id}-${seq}`,
+    kind: "crawl-wakeup",
+    crawlKey,
+    summary,
+    startedAt: now,
+    endedAt: null,
+  };
+  return {
+    ...tab,
+    fromStartPage: false,
+    sessionStatus: startingSession ? "starting" : "streaming",
+    statusMessage: startingSession ? "Starting AI harness…" : null,
+    items: [...finishStreamingAssistant(tab.items), wakeupItem],
+    lastSubmittedDraft: null,
+    bannerError: null,
+    activeTurnStartedAt: now,
+    turnHadOutput: false,
+    lastTurnOutcome: null,
+    nextItemSeq: seq + 1,
+  };
+}
+
 export function startQueuedAgentTurn(
   tab: AgentTab,
   queueId: string,
@@ -559,28 +688,71 @@ export function startQueuedAgentTurn(
   const entry = tab.queuedPrompts.find((item) => item.id === queueId);
   if (!entry) return tab;
   const seq = tab.nextItemSeq;
-  const userItem: AgentUserItem = {
-    id: `agent-user-${tab.id}-${seq}`,
-    kind: "user",
-    text: entry.text,
-    contexts: [...entry.contexts],
-    startedAt: now,
-    endedAt: null,
-  };
+  const turnItem: AgentUserItem | AgentCrawlWakeupItem = entry.crawlWakeup
+    ? {
+        id: `agent-wakeup-${tab.id}-${seq}`,
+        kind: "crawl-wakeup",
+        crawlKey: entry.crawlWakeup.crawlKey,
+        summary: entry.crawlWakeup.summary,
+        startedAt: now,
+        endedAt: null,
+      }
+    : {
+        id: `agent-user-${tab.id}-${seq}`,
+        kind: "user",
+        text: entry.text,
+        contexts: [...entry.contexts],
+        startedAt: now,
+        endedAt: null,
+      };
   return {
     ...tab,
     fromStartPage: false,
     sessionStatus: startingSession ? "starting" : "streaming",
     statusMessage: startingSession ? "Starting AI harness…" : null,
-    items: [...finishStreamingAssistant(tab.items), userItem],
+    items: [...finishStreamingAssistant(tab.items), turnItem],
     queuedPrompts: tab.queuedPrompts.filter((item) => item.id !== queueId),
-    lastSubmittedDraft: { text: entry.text, contexts: [...entry.contexts] },
+    lastSubmittedDraft: entry.crawlWakeup ? null : { text: entry.text, contexts: [...entry.contexts] },
     bannerError: null,
     activeTurnStartedAt: now,
     turnHadOutput: false,
     lastTurnOutcome: null,
     nextItemSeq: seq + 1,
   };
+}
+
+export function toggleAgentCrawlWatch(tab: AgentTab, itemId: string): AgentTab {
+  let changed = false;
+  const items = tab.items.map((item) => {
+    if (item.kind !== "crawl-status" || item.id !== itemId) return item;
+    if (item.state !== "accepted" || !item.crawlKey) return item;
+    if (item.watch !== "watching" && item.watch !== "off") return item;
+    changed = true;
+    return { ...item, watch: item.watch === "watching" ? ("off" as const) : ("watching" as const) };
+  });
+  return changed ? { ...tab, items } : tab;
+}
+
+export function settleAgentCrawl(
+  tab: AgentTab,
+  itemId: string,
+  captured: number,
+  capped: boolean,
+): AgentTab {
+  let changed = false;
+  const items = tab.items.map((item) => {
+    if (item.kind !== "crawl-status" || item.id !== itemId) return item;
+    if (item.state !== "accepted") return item;
+    changed = true;
+    return {
+      ...item,
+      state: "finished" as const,
+      captured,
+      capped,
+      watch: item.watch === "watching" ? ("triggered" as const) : ("none" as const),
+    };
+  });
+  return changed ? { ...tab, items } : tab;
 }
 
 export function cancelAgentTurnState(tab: AgentTab): AgentTab {
@@ -1049,6 +1221,7 @@ export function applyAgentEvent(tab: AgentTab, event: AgentEvent, now = Date.now
             limit,
             crawlKey: null,
             state: "failed",
+            watch: "none",
             message: event.outputText ?? "Crawl failed.",
           };
           if (existingIndex >= 0) {
@@ -1074,6 +1247,7 @@ export function applyAgentEvent(tab: AgentTab, event: AgentEvent, now = Date.now
               limit,
               crawlKey: null,
               state: "failed",
+              watch: "none",
               message: event.outputText ?? "Crawl did not return a status.",
             };
             if (existingIndex >= 0) {
@@ -1085,6 +1259,13 @@ export function applyAgentEvent(tab: AgentTab, event: AgentEvent, now = Date.now
           }
 
           const crawlState = parsed.state === "finished" ? "finished" : "accepted";
+          const crawlKey = stringField(parsed, "crawl");
+          const watch: CrawlWatchState =
+            crawlState === "accepted" && crawlKey
+              ? existing?.kind === "crawl-status" && existing.watch !== "none"
+                ? existing.watch
+                : "watching"
+              : "none";
           const nextItem: AgentCrawlStatusItem = {
             id: existing?.id ?? `agent-crawl-${tab.id}-${tab.nextItemSeq}`,
             kind: "crawl-status",
@@ -1092,8 +1273,9 @@ export function applyAgentEvent(tab: AgentTab, event: AgentEvent, now = Date.now
             pattern: stringField(parsed, "pattern") ?? pattern,
             from,
             limit,
-            crawlKey: stringField(parsed, "crawl"),
+            crawlKey,
             state: crawlState,
+            watch,
             message: stringField(parsed, "message"),
             captured: numberField(parsed, "captured"),
             capped: typeof parsed.capped === "boolean" ? parsed.capped : null,
@@ -1203,11 +1385,24 @@ export function applyAgentEvent(tab: AgentTab, event: AgentEvent, now = Date.now
 }
 
 export function collectOutputs(items: readonly AgentTimelineItem[]): AgentOutputs {
+  const crawls: OutputCrawlEntry[] = [];
   const visuals: OutputVisualEntry[] = [];
   const sqls: OutputSqlEntry[] = [];
 
   for (const item of items) {
-    if (item.kind === "visual") {
+    if (item.kind === "crawl-status") {
+      crawls.push({
+        itemId: item.id,
+        crawlKey: item.crawlKey,
+        pattern: item.pattern,
+        limit: item.limit,
+        state: item.state,
+        watch: item.watch,
+        captured: item.captured,
+        capped: item.capped,
+        message: item.message,
+      });
+    } else if (item.kind === "visual") {
       const fallbackCov = visualCoverageInfo(item.visual.coverage);
       visuals.push({
         itemId: item.id,
@@ -1233,5 +1428,5 @@ export function collectOutputs(items: readonly AgentTimelineItem[]): AgentOutput
     }
   }
 
-  return { visuals, sqls };
+  return { crawls, visuals, sqls };
 }

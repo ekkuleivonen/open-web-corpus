@@ -1,10 +1,11 @@
 import { Link } from "@tanstack/react-router";
-import { ArrowLeft, Compass, Play, Sparkles, Square, SquareTerminal } from "lucide-react";
+import { ArrowLeft, Compass, Play, Square, SquareTerminal } from "lucide-react";
 import { useRef, useState } from "react";
 import { queryDraft } from "@/app/session";
 import { useOptionalTabs } from "@/app/tabs";
 import { DEFAULT_SQL, type SqlTab } from "@/app/tabs-state";
 import type { CodeEditorHandle } from "@/components/code-editor";
+import { AgentIcon } from "@/components/icons/agent-icon";
 import { Inspector, InspectorButton } from "@/components/layout/screen";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
@@ -137,7 +138,7 @@ export function QueryScreen({
             </Button>
             {switchToAgent && (
               <Button type="button" size="xs" variant="segment" aria-pressed={false} onClick={switchToAgent}>
-                <Sparkles className="size-3.5" />
+                <AgentIcon className="size-3.5" />
                 Agent
               </Button>
             )}
@@ -177,7 +178,7 @@ export function QueryScreen({
                 });
               }}
             >
-              <Sparkles />
+              <AgentIcon />
               Ask Agent
             </Button>
           )}

@@ -2,13 +2,11 @@ import {
   Check,
   Compass,
   Globe,
-  Loader2,
   Menu,
   Plus,
   ScrollText,
   Search,
   Server,
-  Sparkles,
   SquareTerminal,
   Waypoints,
   Workflow,
@@ -19,6 +17,8 @@ import { cn } from "cn";
 import { openNewCrawl } from "@/app/session";
 import { useTabs } from "@/app/tabs";
 import { type UtilityView, type WorkspaceTab, tabElementId, tabTitle } from "@/app/tabs-state";
+import { AgentIcon } from "@/components/icons/agent-icon";
+import { LoadingTiles } from "@/components/loading-progress";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -28,7 +28,7 @@ import {
   DropdownMenuShortcut,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { hasPendingApproval } from "@/features/agent/state";
+import { hasPendingApproval, hasWatchedCrawl } from "@/features/agent/state";
 import { useStatus } from "@/features/peer/queries";
 import { shortcut } from "@/lib/native";
 import { count } from "@/lib/text";
@@ -36,15 +36,15 @@ import { count } from "@/lib/text";
 function TabIcon({ tab }: { tab: WorkspaceTab }) {
   if (tab.kind === "sql") {
     if (tab.run.status === "running") {
-      return <Loader2 className="size-3.5 shrink-0 animate-spin" aria-hidden="true" />;
+      return <LoadingTiles />;
     }
     return <SquareTerminal className="size-3.5 shrink-0" aria-hidden="true" />;
   }
   if (tab.kind === "agent") {
     if (tab.sessionStatus === "starting" || tab.sessionStatus === "streaming") {
-      return <Loader2 className="size-3.5 shrink-0 animate-spin" aria-hidden="true" />;
+      return <LoadingTiles />;
     }
-    return <Sparkles className="size-3.5 shrink-0" aria-hidden="true" />;
+    return <AgentIcon className="size-3.5 shrink-0" aria-hidden="true" />;
   }
   if (tab.kind === "utility") {
     if (tab.view === "crawls") return <Workflow className="size-3.5 shrink-0" aria-hidden="true" />;
@@ -53,7 +53,7 @@ function TabIcon({ tab }: { tab: WorkspaceTab }) {
     return <Waypoints className="size-3.5 shrink-0" aria-hidden="true" />;
   }
   if (tab.loading) {
-    return <Loader2 className="size-3.5 shrink-0 animate-spin" aria-hidden="true" />;
+    return <LoadingTiles />;
   }
   if (tab.view.kind === "page" || tab.view.kind === "uncaptured") {
     return <Globe className="size-3.5 shrink-0" aria-hidden="true" />;
@@ -145,6 +145,10 @@ export function TabStrip() {
           const title = tabTitle(tab);
           const hasInactiveSqlError = tab.kind === "sql" && tab.run.status === "failed" && !isActive;
           const hasInactiveApproval = tab.kind === "agent" && hasPendingApproval(tab) && !isActive;
+          const hasInactiveUnreadWakeup =
+            tab.kind === "agent" && !hasInactiveApproval && tab.unreadWakeup && !isActive;
+          const hasInactiveWatchedCrawl =
+            tab.kind === "agent" && !hasInactiveApproval && !hasInactiveUnreadWakeup && hasWatchedCrawl(tab) && !isActive;
 
           return (
             <Fragment key={tab.id}>
@@ -183,7 +187,7 @@ export function TabStrip() {
                 className={cn(
                   "group flex h-7 min-w-28 max-w-56 flex-1 cursor-default items-center gap-2 rounded-[var(--control-radius)] px-2.5 text-xs transition-colors",
                   isActive
-                    ? "bg-background font-medium text-foreground shadow-xs ring-1 ring-border/80 dark:bg-selected dark:ring-border/90"
+                    ? "bg-background font-medium text-foreground shadow-xs dark:bg-selected"
                     : "text-muted-foreground hover:bg-sidebar-row-hover hover:text-foreground",
                 )}
               >
@@ -201,6 +205,20 @@ export function TabStrip() {
                     aria-label="Approval needed"
                     title="Approval needed"
                     className="size-1.5 shrink-0 rounded-full bg-warning"
+                  />
+                )}
+                {hasInactiveUnreadWakeup && (
+                  <span
+                    aria-label="Crawl continuation finished"
+                    title="Crawl continuation finished"
+                    className="size-1.5 shrink-0 rounded-full bg-success"
+                  />
+                )}
+                {hasInactiveWatchedCrawl && (
+                  <span
+                    aria-label="Watching crawl"
+                    title="Watching crawl"
+                    className="size-1.5 shrink-0 rounded-full bg-info"
                   />
                 )}
                 <button
@@ -291,7 +309,7 @@ export function TabStrip() {
                 openAgentTab();
               }}
             >
-              <Sparkles />
+              <AgentIcon />
               New Agent tab
             </DropdownMenuItem>
           </DropdownMenuContent>

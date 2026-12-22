@@ -146,6 +146,12 @@ function loadAgentWorkspaceModules(imports = {}) {
   map["@/components/layout/resizable"] = resizable;
   map["@/components/data-table"] = load("@/components/data-table");
   map["@/components/world-map"] = load("@/components/world-map");
+  const loadingProgress = load("@/components/loading-progress");
+  map["./loading-progress"] = loadingProgress;
+  map["@/components/loading-progress"] = loadingProgress;
+  const crawlWatch = load("@/features/agent/crawl-watch");
+  map["./crawl-watch"] = crawlWatch;
+  map["@/features/agent/crawl-watch"] = crawlWatch;
   const visualSpec = load("@/features/agent/visual-spec");
   map["./visual-spec"] = visualSpec;
   map["@/features/agent/visual-spec"] = visualSpec;
@@ -245,8 +251,14 @@ async function flush() {
   }
 }
 
-async function mountAgentWorkspace(t, { controlImpl = {}, mockAgent = createMockAgentBridge() } = {}) {
-  const { window } = new JSDOM("<main></main>");
+async function mountAgentWorkspace(
+  t,
+  { controlImpl = {}, mockAgent = createMockAgentBridge(), crawlWatchOptions, storage } = {},
+) {
+  const { window } = new JSDOM("<main></main>", storage ? { url: "http://localhost/" } : undefined);
+  if (storage) {
+    Object.defineProperty(window, "localStorage", { value: storage, configurable: true });
+  }
   global.window = window;
   global.document = window.document;
   global.HTMLElement = window.HTMLElement;
@@ -339,7 +351,7 @@ async function mountAgentWorkspace(t, { controlImpl = {}, mockAgent = createMock
       { client },
       createElement(
         TabsProvider,
-        { scope: activeScope },
+        { scope: activeScope, crawlWatchOptions },
         createElement(InnerShell, { activeScope }),
       ),
     );
@@ -1155,26 +1167,21 @@ test("Agent streams text, renders SQL card, handles Crawl approval and live prog
   await flush();
 
   assert.deepEqual(crawlStatusCalls, ["acme.example/crawl-1"]);
-  assert.match(ui.text(), /10 captured pages/);
+  assert.match(ui.text(), /10 \/ 10/);
   assert.match(ui.text(), /10 indexed/);
 
-  const islandButton = document.querySelector('button[aria-label="Outputs: 1 visual · 1 SQL"]');
+  const island = document.querySelector('aside[data-outputs-island="true"][aria-label="Outputs"]');
+  assert.ok(island !== null);
+  assert.match(island.textContent, /acme\.example\/crawl-1/);
+  assert.match(island.textContent, /Acme documentation pages/);
+  assert.match(island.textContent, /SQL #1/);
+
+  const islandButton = document.querySelector('button[aria-label="Outputs: 1 crawl · 1 visual · 1 SQL"]');
   assert.ok(islandButton !== null);
   assert.match(islandButton.textContent ?? "", /Outputs/);
-  assert.match(islandButton.textContent ?? "", /2/);
-  await act(async () => {
-    islandButton.click();
-  });
-  await flush();
+  assert.match(islandButton.textContent ?? "", /3/);
 
-  const dialog = document.querySelector('div[role="dialog"][aria-label="Outputs"]');
-  assert.ok(dialog !== null);
-  assert.match(dialog.textContent, /Visuals/);
-  assert.match(dialog.textContent, /Acme documentation pages/);
-  assert.match(dialog.textContent, /SQL queries/);
-  assert.match(dialog.textContent, /#1/);
-
-  const jumpBtn = [...dialog.querySelectorAll("button")].find((btn) =>
+  const jumpBtn = [...island.querySelectorAll("button")].find((btn) =>
     btn.textContent.includes("Acme documentation pages"),
   );
   assert.ok(jumpBtn !== null);
@@ -1184,18 +1191,17 @@ test("Agent streams text, renders SQL card, handles Crawl approval and live prog
   await flush();
   assert.equal(global.__lastScrolledId, `agent-visual-${agentTabId}-1`);
 
-  await act(async () => {
-    islandButton.click();
-  });
-  await flush();
-  const openSqlBtn = document.querySelector('button[aria-label="Open SQL #1"]');
+  const openSqlBtn = island.querySelector('button[aria-label="Open SQL #1"]');
   assert.ok(openSqlBtn !== null);
   await act(async () => {
     openSqlBtn.click();
   });
   await flush();
   assert.equal(ui.getTabs().active.kind, "sql");
-  assert.equal(ui.getTabs().active.sql, "SELECT url, title FROM pages WHERE site = 'acme.example'");
+  assert.equal(
+    ui.getTabs().active.sql,
+    "SELECT url, title\nFROM pages\nWHERE site = 'acme.example'",
+  );
 
   await act(async () => {
     ui.getTabs().selectTab(agentTabId);
@@ -1388,16 +1394,9 @@ test("routine SQL and status fold into timed summary while failed SQL, visuals a
   assert.ok(document.querySelector('section[aria-label="Crawl approval"]') !== null);
   assert.doesNotMatch(ui.text(), /Connected: Claude Code/);
 
-  const islandButton = document.querySelector('button[aria-label="Outputs: 1 visual · 2 SQL"]');
-  assert.ok(islandButton !== null);
-  await act(async () => {
-    islandButton.click();
-  });
-  await flush();
-
-  const dialog = document.querySelector('div[role="dialog"][aria-label="Outputs"]');
-  assert.ok(dialog !== null);
-  const jumpSql1 = [...dialog.querySelectorAll("button")].find((btn) => btn.textContent.includes("#1"));
+  const island = document.querySelector('aside[data-outputs-island="true"][aria-label="Outputs"]');
+  assert.ok(island !== null);
+  const jumpSql1 = [...island.querySelectorAll("button")].find((btn) => btn.textContent.includes("#1"));
   assert.ok(jumpSql1 !== null);
   await act(async () => {
     jumpSql1.click();
@@ -1773,7 +1772,7 @@ test("AssistantMarkdown renders GFM tables, nested lists, clickable Browse links
   });
   await flush();
   assert.equal(ui.getTabs().active.kind, "sql");
-  assert.equal(ui.getTabs().active.sql, "SELECT site, COUNT(*) FROM pages GROUP BY site;");
+  assert.equal(ui.getTabs().active.sql, "SELECT site, COUNT(*)\nFROM pages\nGROUP BY site;");
 
   await act(async () => {
     ui.getTabs().selectTab(agentTabId);
@@ -1958,4 +1957,455 @@ test("HarnessPicker identifies and renders Claude, Codex, Antigravity and fallba
     assert.ok(document.querySelector('[data-harness-icon="antigravity"]') !== null);
     assert.ok(document.querySelector('[data-harness-icon="generic"]') !== null);
   }
+});
+
+function createMemoryStorage() {
+  const data = new Map();
+  return {
+    getItem(key) {
+      return data.has(key) ? data.get(key) : null;
+    },
+    setItem(key, value) {
+      data.set(key, String(value));
+    },
+    removeItem(key) {
+      data.delete(key);
+    },
+    clear() {
+      data.clear();
+    },
+  };
+}
+
+function makeCrawlStatus(overrides = {}) {
+  return {
+    site: "books.toscrape.com",
+    name: "k9f2a1",
+    pattern: "books.toscrape.com/*",
+    from: null,
+    limit: 50,
+    began: "2026-12-22T10:00:00Z",
+    state: "StillCollecting",
+    ended: null,
+    updated: "2026-12-22T10:00:10Z",
+    partial: false,
+    captures: 12,
+    ready_captures: 10,
+    awaiting_indexing: 2,
+    over_limit: null,
+    crawl_copies: 1,
+    end_note_copies: 0,
+    dispatchers: 1,
+    dispatch_answered: 1,
+    archive_copies: 1,
+    archivers: 1,
+    archive_answered: 1,
+    indexers: 1,
+    index_answered: 1,
+    holders: [],
+    text: "still collecting",
+    ...overrides,
+  };
+}
+
+test("watched crawl waits for indexing, wakes agent once on finish, and shows 2x2 loading tiles while active", async (t) => {
+  const statusQueue = [
+    makeCrawlStatus({ state: "StillCollecting", captures: 12, ready_captures: 10, awaiting_indexing: 2 }),
+    makeCrawlStatus({ state: "Finished", captures: 20, ready_captures: 18, awaiting_indexing: 2 }),
+    makeCrawlStatus({ state: "Finished", captures: 20, ready_captures: 20, awaiting_indexing: 0 }),
+  ];
+  let statusIndex = 0;
+
+  const ui = await mountAgentWorkspace(t, {
+    crawlWatchOptions: { pollMs: 15, stallTimeoutMs: 2000 },
+    controlImpl: {
+      crawlStatus: async () => statusQueue[Math.min(statusIndex++, statusQueue.length - 1)],
+    },
+  });
+
+  await act(async () => {
+    ui.getTabs().openAgentTab();
+  });
+  await flush();
+
+  const agentTabId = ui.getTabs().active.id;
+  const textarea = document.querySelector('textarea[aria-label="Ask Agent"]');
+  await act(async () => {
+    ui.setInputValue(textarea, "Find sci-fi books under £20");
+  });
+  await ui.click("Send");
+  const sessionId = ui.mockAgent.calls.startSession[0].sessionId;
+
+  await act(async () => {
+    ui.mockAgent.emit({
+      sessionId,
+      tabId: agentTabId,
+      event: {
+        type: "toolCallUpdate",
+        id: "crawl-watch-1",
+        name: "mcp__owc__crawl",
+        status: "completed",
+        rawInput: { pattern: "books.toscrape.com/*", limit: 50 },
+        outputText: JSON.stringify({
+          state: "accepted",
+          crawl: "books.toscrape.com/k9f2a1",
+          message: "crawl books.toscrape.com/k9f2a1: saved on 1 dispatcher",
+        }),
+      },
+    });
+    ui.mockAgent.emit({ sessionId, tabId: agentTabId, event: { type: "turnDone", stopReason: "end_turn" } });
+  });
+  await flush();
+
+  const island = document.querySelector('aside[data-outputs-island="true"]');
+  assert.ok(island !== null);
+  assert.ok(island.querySelector('[data-loading-tiles="true"]') !== null);
+  const eyeBtn = island.querySelector('button[aria-label="Stop watching crawl books.toscrape.com/k9f2a1"]');
+  assert.ok(eyeBtn !== null);
+  assert.equal(eyeBtn.getAttribute("aria-pressed"), "true");
+  assert.equal(ui.mockAgent.calls.prompt.length, 1);
+
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 90));
+  });
+  await flush();
+
+  assert.equal(ui.mockAgent.calls.prompt.length, 2);
+  assert.match(ui.mockAgent.calls.prompt[1].prompt, /books\.toscrape\.com\/k9f2a1 finished/);
+  assert.match(ui.mockAgent.calls.prompt[1].prompt, /20 indexed, 0 awaiting indexing/);
+  assert.ok(document.querySelector('[data-crawl-wakeup="books.toscrape.com/k9f2a1"]') !== null);
+  assert.equal(island.querySelector('button[aria-label*="watching crawl"]'), null);
+
+  await act(async () => {
+    ui.mockAgent.emit({ sessionId, tabId: agentTabId, event: { type: "turnDone", stopReason: "end_turn" } });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  });
+  await flush();
+  assert.equal(ui.mockAgent.calls.prompt.length, 2);
+});
+
+test("toggling eye icon off suppresses wake-up; finishing mid-turn queues wake-up behind active turn", async (t) => {
+  const states = {
+    "site.one/c1": makeCrawlStatus({ site: "site.one", name: "c1", state: "StillCollecting" }),
+    "site.two/c2": makeCrawlStatus({ site: "site.two", name: "c2", state: "StillCollecting" }),
+  };
+
+  const ui = await mountAgentWorkspace(t, {
+    crawlWatchOptions: { pollMs: 15, stallTimeoutMs: 2000 },
+    controlImpl: {
+      crawlStatus: async (_scope, key) => states[key],
+    },
+  });
+
+  await act(async () => {
+    ui.getTabs().openAgentTab();
+  });
+  await flush();
+
+  const agentTabId = ui.getTabs().active.id;
+  const textarea = document.querySelector('textarea[aria-label="Ask Agent"]');
+  await act(async () => {
+    ui.setInputValue(textarea, "Start two crawls");
+  });
+  await ui.click("Send");
+  const sessionId = ui.mockAgent.calls.startSession[0].sessionId;
+
+  await act(async () => {
+    ui.mockAgent.emit({
+      sessionId,
+      tabId: agentTabId,
+      event: {
+        type: "toolCallUpdate",
+        id: "crawl-off",
+        name: "mcp__owc__crawl",
+        status: "completed",
+        outputText: JSON.stringify({ state: "accepted", crawl: "site.one/c1" }),
+      },
+    });
+    ui.mockAgent.emit({
+      sessionId,
+      tabId: agentTabId,
+      event: {
+        type: "toolCallUpdate",
+        id: "crawl-busy",
+        name: "mcp__owc__crawl",
+        status: "completed",
+        outputText: JSON.stringify({ state: "accepted", crawl: "site.two/c2" }),
+      },
+    });
+  });
+  await flush();
+
+  const island = document.querySelector('aside[data-outputs-island="true"]');
+  const eyeOffTarget = island.querySelector('button[aria-label="Stop watching crawl site.one/c1"]');
+  assert.ok(eyeOffTarget !== null);
+  await act(async () => {
+    eyeOffTarget.click();
+  });
+  await flush();
+
+  const reEnableBtn = island.querySelector(
+    'button[aria-label="Watch crawl site.one/c1 and wake agent when finished"]',
+  );
+  assert.ok(reEnableBtn !== null);
+  assert.equal(reEnableBtn.getAttribute("aria-pressed"), "false");
+
+  states["site.one/c1"] = makeCrawlStatus({
+    site: "site.one",
+    name: "c1",
+    state: "Finished",
+    captures: 5,
+    ready_captures: 5,
+    awaiting_indexing: 0,
+  });
+  states["site.two/c2"] = makeCrawlStatus({
+    site: "site.two",
+    name: "c2",
+    state: "LimitReached",
+    captures: 50,
+    ready_captures: 50,
+    awaiting_indexing: 0,
+  });
+
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 60));
+  });
+  await flush();
+
+  assert.equal(ui.mockAgent.calls.prompt.length, 1);
+  assert.match(ui.text(), /Queued:/);
+  assert.match(ui.text(), /site\.two\/c2/);
+
+  await act(async () => {
+    ui.mockAgent.emit({ sessionId, tabId: agentTabId, event: { type: "turnDone", stopReason: "end_turn" } });
+  });
+  await flush();
+
+  assert.equal(ui.mockAgent.calls.prompt.length, 2);
+  assert.match(ui.mockAgent.calls.prompt[1].prompt, /site\.two\/c2 reached its page limit/);
+  assert.equal(document.querySelector('[data-crawl-wakeup="site.one/c1"]'), null);
+  assert.ok(document.querySelector('[data-crawl-wakeup="site.two/c2"]') !== null);
+});
+
+test("stalled indexing after end note wakes agent with partial-indexing note", async (t) => {
+  const ui = await mountAgentWorkspace(t, {
+    crawlWatchOptions: { pollMs: 15, stallTimeoutMs: 40 },
+    controlImpl: {
+      crawlStatus: async () =>
+        makeCrawlStatus({
+          state: "LimitReached",
+          captures: 50,
+          ready_captures: 47,
+          awaiting_indexing: 3,
+        }),
+    },
+  });
+
+  await act(async () => {
+    ui.getTabs().openAgentTab();
+  });
+  await flush();
+
+  const agentTabId = ui.getTabs().active.id;
+  const textarea = document.querySelector('textarea[aria-label="Ask Agent"]');
+  await act(async () => {
+    ui.setInputValue(textarea, "Crawl books");
+  });
+  await ui.click("Send");
+  const sessionId = ui.mockAgent.calls.startSession[0].sessionId;
+
+  await act(async () => {
+    ui.mockAgent.emit({
+      sessionId,
+      tabId: agentTabId,
+      event: {
+        type: "toolCallUpdate",
+        id: "crawl-stall",
+        name: "mcp__owc__crawl",
+        status: "completed",
+        outputText: JSON.stringify({ state: "accepted", crawl: "books.toscrape.com/k9f2a1" }),
+      },
+    });
+    ui.mockAgent.emit({ sessionId, tabId: agentTabId, event: { type: "turnDone", stopReason: "end_turn" } });
+  });
+  await flush();
+
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 90));
+  });
+  await flush();
+
+  assert.equal(ui.mockAgent.calls.prompt.length, 2);
+  assert.match(ui.mockAgent.calls.prompt[1].prompt, /3 awaiting indexing/);
+  assert.match(ui.mockAgent.calls.prompt[1].prompt, /Indexing has not progressed recently/);
+});
+
+test("inactive Agent tab shows watching dot while crawl runs and green dot when wake-up finishes, clearing on focus", async (t) => {
+  let crawlStatus = makeCrawlStatus({ state: "StillCollecting", captures: 4, ready_captures: 2, awaiting_indexing: 2 });
+  const ui = await mountAgentWorkspace(t, {
+    crawlWatchOptions: { pollMs: 15, stallTimeoutMs: 2000 },
+    controlImpl: {
+      crawlStatus: async () => crawlStatus,
+    },
+  });
+
+  const browseTabId = ui.getTabs().active.id;
+  await act(async () => {
+    ui.getTabs().openAgentTab();
+  });
+  await flush();
+
+  const agentTabId = ui.getTabs().active.id;
+  const textarea = document.querySelector('textarea[aria-label="Ask Agent"]');
+  await act(async () => {
+    ui.setInputValue(textarea, "Watch crawl in background");
+  });
+  await ui.click("Send");
+  const sessionId = ui.mockAgent.calls.startSession[0].sessionId;
+
+  await act(async () => {
+    ui.mockAgent.emit({
+      sessionId,
+      tabId: agentTabId,
+      event: {
+        type: "toolCallUpdate",
+        id: "bg-crawl",
+        name: "mcp__owc__crawl",
+        status: "completed",
+        outputText: JSON.stringify({ state: "accepted", crawl: "books.toscrape.com/k9f2a1" }),
+      },
+    });
+    ui.mockAgent.emit({ sessionId, tabId: agentTabId, event: { type: "turnDone", stopReason: "end_turn" } });
+    ui.getTabs().selectTab(browseTabId);
+  });
+  await flush();
+
+  const agentTabEl = document.getElementById(`workspace-tab-${agentTabId}`);
+  assert.ok(agentTabEl !== null);
+  assert.ok(agentTabEl.querySelector('[aria-label="Watching crawl"]') !== null);
+
+  crawlStatus = makeCrawlStatus({ state: "Finished", captures: 10, ready_captures: 10, awaiting_indexing: 0 });
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 60));
+  });
+  await flush();
+
+  assert.equal(ui.mockAgent.calls.prompt.length, 2);
+  await act(async () => {
+    ui.mockAgent.emit({ sessionId, tabId: agentTabId, event: { type: "turnDone", stopReason: "end_turn" } });
+  });
+  await flush();
+
+  assert.ok(agentTabEl.querySelector('[aria-label="Crawl continuation finished"]') !== null);
+
+  await act(async () => {
+    ui.getTabs().selectTab(agentTabId);
+  });
+  await flush();
+  assert.equal(agentTabEl.querySelector('[aria-label="Crawl continuation finished"]'), null);
+});
+
+test("OutputsIsland folds extra SQL queries behind See more and HarnessPicker remembers last selection across restarts", async (t) => {
+  const storage = createMemoryStorage();
+  const harnesses = [
+    { id: "claude", displayName: "Claude Code", available: true, needsDownload: false, isClaude: true, detail: "Ready" },
+    { id: "codex", displayName: "Codex", available: true, needsDownload: false, isClaude: false, detail: "Ready" },
+  ];
+
+  await t.test("folds extra SQL queries and persists chosen harness", async (st) => {
+    const ui1 = await mountAgentWorkspace(st, {
+      mockAgent: createMockAgentBridge(harnesses),
+      storage,
+    });
+
+    await act(async () => {
+      ui1.getTabs().openAgentTab();
+    });
+    await flush();
+
+    const pickerBtn = document.querySelector('button[aria-label="AI harness"]');
+    assert.ok(pickerBtn !== null);
+    assert.match(pickerBtn.textContent, /Claude Code/);
+
+    await act(async () => {
+      pickerBtn.click();
+    });
+    await flush();
+    const codexItem = [...document.querySelectorAll('[role="menuitem"]')].find((el) =>
+      el.textContent.includes("Codex"),
+    );
+    assert.ok(codexItem !== null);
+    await act(async () => {
+      codexItem.click();
+    });
+    await flush();
+
+    assert.equal(storage.getItem("owc:agent:last-harness"), "codex");
+
+    const agentTabId = ui1.getTabs().active.id;
+    const textarea = document.querySelector('textarea[aria-label="Ask Agent"]');
+    await act(async () => {
+      ui1.setInputValue(textarea, "Run four queries");
+    });
+    await ui1.click("Send");
+    const sessionId = ui1.mockAgent.calls.startSession[0].sessionId;
+    assert.equal(ui1.mockAgent.calls.startSession[0].harnessOverride, "codex");
+
+    await act(async () => {
+      for (let i = 1; i <= 4; i += 1) {
+        ui1.mockAgent.emit({
+          sessionId,
+          tabId: agentTabId,
+          event: {
+            type: "toolCallUpdate",
+            id: `sql-${i}`,
+            name: "mcp__owc__sql",
+            status: "completed",
+            rawInput: { query: `SELECT ${i} FROM pages` },
+            outputText: JSON.stringify({ total_rows: i, returned_rows: i }),
+          },
+        });
+      }
+      ui1.mockAgent.emit({ sessionId, tabId: agentTabId, event: { type: "turnDone", stopReason: "end_turn" } });
+    });
+    await flush();
+
+    const island = document.querySelector('aside[data-outputs-island="true"]');
+    assert.ok(island !== null);
+    assert.match(island.textContent, /SQL #4/);
+    assert.match(island.textContent, /SQL #3/);
+    assert.doesNotMatch(island.textContent, /SQL #2/);
+    const moreBtn = [...island.querySelectorAll("button")].find((btn) =>
+      btn.textContent.includes("2 more SQL queries"),
+    );
+    assert.ok(moreBtn !== null);
+    await act(async () => {
+      moreBtn.click();
+    });
+    await flush();
+    assert.match(island.textContent, /SQL #2/);
+    assert.match(island.textContent, /SQL #1/);
+    assert.match(island.textContent, /Show fewer/);
+  });
+
+  await t.test("restores remembered harness on next GUI launch", async (st) => {
+    const ui2 = await mountAgentWorkspace(st, {
+      mockAgent: createMockAgentBridge(harnesses),
+      storage,
+    });
+    await act(async () => {
+      ui2.getTabs().openAgentTab();
+    });
+    await flush();
+
+    const restoredPicker = document.querySelector('button[aria-label="AI harness"]');
+    assert.ok(restoredPicker !== null);
+    assert.match(restoredPicker.textContent, /Codex/);
+    const textarea2 = document.querySelector('textarea[aria-label="Ask Agent"]');
+    await act(async () => {
+      ui2.setInputValue(textarea2, "Hello again");
+    });
+    await ui2.click("Send");
+    assert.equal(ui2.mockAgent.calls.startSession[0].harnessOverride, "codex");
+  });
 });

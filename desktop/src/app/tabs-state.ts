@@ -13,12 +13,17 @@ import {
   createAgentTab,
   dismissAgentBannerError,
   editQueuedPrompt,
+  enqueueAgentCrawlWakeup,
   enqueueAgentPrompt,
   isBlankAgentStartPage,
+  isLatestTurnCrawlWakeup,
   removeAgentContext,
   removeQueuedPrompt,
+  settleAgentCrawl,
+  startAgentCrawlWakeupTurn,
   startAgentTurn,
   startQueuedAgentTurn,
+  toggleAgentCrawlWatch,
   updateAgentPermissionState,
   updateAgentVisualSummary,
 } from "@/features/agent/state";
@@ -37,6 +42,7 @@ import {
 } from "@/features/browse/history";
 import { starterQueries } from "@/features/query/sql-templates";
 import type { OmniboxHit, OmniboxReply, QueryResult } from "@/lib/control";
+import { formatSql } from "@/lib/sql";
 
 export type UtilityView = "crawls" | "peer" | "logs" | "network";
 
@@ -194,7 +200,23 @@ export type WorkspaceTabsAction =
       decision: CrawlApprovalDecision;
       error?: string | null;
     }
-  | { type: "agent-visual-resolved"; id: string; itemId: string; summary: VisualResolvedSummary };
+  | { type: "agent-visual-resolved"; id: string; itemId: string; summary: VisualResolvedSummary }
+  | { type: "agent-toggle-crawl-watch"; id: string; itemId: string }
+  | { type: "agent-settle-crawl"; id: string; itemId: string; captured: number; capped: boolean }
+  | {
+      type: "agent-start-crawl-wakeup";
+      id: string;
+      crawlKey: string;
+      summary: string;
+      startingSession: boolean;
+    }
+  | {
+      type: "agent-enqueue-crawl-wakeup";
+      id: string;
+      crawlKey: string;
+      summary: string;
+      text: string;
+    };
 
 export const UTILITY_LABELS: Record<UtilityView, string> = {
   crawls: "Crawls",
@@ -204,6 +226,33 @@ export const UTILITY_LABELS: Record<UtilityView, string> = {
 };
 
 export const DEFAULT_SQL = starterQueries[0].sql;
+export const SQL_INSPECTOR_STORAGE_KEY = "owc:sql:inspector-open";
+
+function sqlStorage(): Storage | null {
+  try {
+    if (typeof window === "undefined") return null;
+    return window.localStorage ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export function loadSqlInspectorOpen(): boolean {
+  try {
+    const stored = sqlStorage()?.getItem(SQL_INSPECTOR_STORAGE_KEY);
+    if (stored === "false") return false;
+    return true;
+  } catch {
+    return true;
+  }
+}
+
+export function saveSqlInspectorOpen(open: boolean): void {
+  try {
+    sqlStorage()?.setItem(SQL_INSPECTOR_STORAGE_KEY, open ? "true" : "false");
+  } catch {
+  }
+}
 
 export function tabElementId(tabId: string): string {
   return `workspace-tab-${tabId}`;
@@ -241,14 +290,15 @@ export function createSqlTab(
   initialSql?: string,
   options?: { fromStartPage?: boolean },
 ): SqlTab {
+  const formatted = initialSql !== undefined ? formatSql(initialSql) : undefined;
   return {
     id,
     kind: "sql",
-    sql: initialSql ?? DEFAULT_SQL,
+    sql: formatted ?? DEFAULT_SQL,
     run: { status: "idle" },
-    inspectorOpen: true,
+    inspectorOpen: loadSqlInspectorOpen(),
     fromStartPage: options?.fromStartPage ?? false,
-    prefilled: initialSql !== undefined && initialSql !== DEFAULT_SQL,
+    prefilled: formatted !== undefined && formatted !== DEFAULT_SQL,
   };
 }
 
@@ -370,9 +420,12 @@ function findLatestByKind<K extends WorkspaceTab["kind"]>(
 export function tabsReducer(state: WorkspaceTabsState, action: WorkspaceTabsAction): WorkspaceTabsState {
   switch (action.type) {
     case "select": {
-      if (state.activeId === action.id) return state;
       if (!state.tabs.some((tab) => tab.id === action.id)) return state;
-      return { ...state, activeId: action.id };
+      const next = updateTab(state, action.id, (tab) =>
+        tab.kind === "agent" && tab.unreadWakeup ? { ...tab, unreadWakeup: false } : tab,
+      );
+      if (next === state && state.activeId === action.id) return state;
+      return { ...next, activeId: action.id };
     }
     case "open-browse": {
       const next = createBrowseTab(action.id, action.initialInput);
@@ -454,7 +507,12 @@ export function tabsReducer(state: WorkspaceTabsState, action: WorkspaceTabsActi
       const current = activeTab(state);
       if (current.kind === "agent") return state;
       const latest = findLatestByKind(state.tabs, "agent");
-      if (latest) return { ...state, activeId: latest.id };
+      if (latest) {
+        const next = updateTab(state, latest.id, (tab) =>
+          tab.kind === "agent" && tab.unreadWakeup ? { ...tab, unreadWakeup: false } : tab,
+        );
+        return { ...next, activeId: latest.id };
+      }
       const next = createAgentTab(action.id);
       return { tabs: [...state.tabs, next], activeId: next.id };
     }
@@ -711,7 +769,16 @@ export function tabsReducer(state: WorkspaceTabsState, action: WorkspaceTabsActi
           tab.sessionId === null && action.event.type !== "closed"
             ? { ...tab, sessionId: action.sessionId }
             : tab;
-        return applyAgentEvent(withSession, action.event);
+        const next = applyAgentEvent(withSession, action.event);
+        if (
+          action.event.type === "turnDone" &&
+          state.activeId !== action.id &&
+          next.lastTurnOutcome === "completed" &&
+          isLatestTurnCrawlWakeup(next)
+        ) {
+          return { ...next, unreadWakeup: true };
+        }
+        return next;
       });
     }
     case "agent-permission-state": {
@@ -724,6 +791,30 @@ export function tabsReducer(state: WorkspaceTabsState, action: WorkspaceTabsActi
       return updateTab(state, action.id, (tab) => {
         if (tab.kind !== "agent") return tab;
         return updateAgentVisualSummary(tab, action.itemId, action.summary);
+      });
+    }
+    case "agent-toggle-crawl-watch": {
+      return updateTab(state, action.id, (tab) => {
+        if (tab.kind !== "agent") return tab;
+        return toggleAgentCrawlWatch(tab, action.itemId);
+      });
+    }
+    case "agent-settle-crawl": {
+      return updateTab(state, action.id, (tab) => {
+        if (tab.kind !== "agent") return tab;
+        return settleAgentCrawl(tab, action.itemId, action.captured, action.capped);
+      });
+    }
+    case "agent-start-crawl-wakeup": {
+      return updateTab(state, action.id, (tab) => {
+        if (tab.kind !== "agent") return tab;
+        return startAgentCrawlWakeupTurn(tab, action.crawlKey, action.summary, action.startingSession);
+      });
+    }
+    case "agent-enqueue-crawl-wakeup": {
+      return updateTab(state, action.id, (tab) => {
+        if (tab.kind !== "agent") return tab;
+        return enqueueAgentCrawlWakeup(tab, action.crawlKey, action.summary, action.text);
       });
     }
   }

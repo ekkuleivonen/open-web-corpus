@@ -1,4 +1,4 @@
-import { ArrowLeft, ArrowRight, Compass, Globe, Loader2, Search, Sparkles, SquareTerminal, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, Compass, Globe, Search, SquareTerminal, X } from "lucide-react";
 import { type RefObject, useEffect, useRef } from "react";
 import { TabsProvider, useOptionalTabs, useTabs } from "@/app/tabs";
 import {
@@ -10,8 +10,15 @@ import {
   isBlankBrowseTab,
   tabElementId,
 } from "@/app/tabs-state";
-import { OwcLogo } from "@/components/brand/owc-logo";
-import { LoadingProgress } from "@/components/loading-progress";
+import { AgentIcon } from "@/components/icons/agent-icon";
+import { LoadingProgress, LoadingTiles } from "@/components/loading-progress";
+import {
+  CorpusTelemetry,
+  HOSTS_OVERVIEW_SQL,
+  StartPageMark,
+  buildBrowseCorpusChips,
+  useStartPageCorpus,
+} from "@/components/start-page-corpus";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
 import type { Scope } from "@/lib/control";
@@ -144,6 +151,7 @@ function BrowseTabContent({ tab, active }: { tab: BrowseTab; active: boolean }) 
     scope,
     openSqlTab,
     openAgentTab,
+    openUtilityTab,
     convertBlankTabToSql,
     convertBlankTabToAgent,
     setBrowseDraft,
@@ -161,6 +169,8 @@ function BrowseTabContent({ tab, active }: { tab: BrowseTab; active: boolean }) 
   const looksLikeUrl = detectUrlCandidate(tab.draft) !== null;
   const startInputRef = useRef<HTMLInputElement | null>(null);
   const toolbarInputRef = useRef<HTMLInputElement | null>(null);
+  const corpus = useStartPageCorpus(scope, active && blank);
+  const liveChips = buildBrowseCorpusChips(corpus);
 
   useEffect(() => {
     const input = blank ? startInputRef.current : toolbarInputRef.current;
@@ -188,13 +198,18 @@ function BrowseTabContent({ tab, active }: { tab: BrowseTab; active: boolean }) 
         {tab.view.kind === "landing" ? (
           blank ? (
             active ? (
-              <div className="flex flex-1 flex-col items-center justify-start overflow-y-auto px-6 pt-[24vh] pb-16">
+              <div className="flex flex-1 flex-col items-center justify-start overflow-y-auto px-6 pt-[19.5vh] pb-16">
                 <div className="flex w-full max-w-2xl flex-col items-center text-center">
-                  <OwcLogo className="mb-6 h-7 w-auto text-foreground" />
+                  <StartPageMark />
+                  <CorpusTelemetry
+                    corpus={corpus}
+                    onOpenNetwork={() => openUtilityTab("network")}
+                    onOpenCorpusSql={() => openSqlTab(HOSTS_OVERVIEW_SQL)}
+                  />
                   <div
                     role="group"
                     aria-label="New tab mode"
-                    className="mb-3 inline-flex rounded-lg border bg-accent p-0.5"
+                    className="mb-6 inline-flex rounded-xl border border-border bg-card p-1"
                   >
                     <Button
                       type="button"
@@ -238,14 +253,14 @@ function BrowseTabContent({ tab, active }: { tab: BrowseTab; active: boolean }) 
                       }}
                       className="h-7 min-w-24 px-3.5"
                     >
-                      <Sparkles className="size-3.5" />
+                      <AgentIcon className="size-3.5" />
                       Agent
                     </Button>
                   </div>
 
                   <form
                     role="search"
-                    className="mb-5 flex h-12 w-full max-w-2xl items-center gap-2.5 rounded-full border border-input bg-background pl-5 pr-2.5 transition-colors focus-within:border-ring/50 focus-within:ring-2 focus-within:ring-ring/25"
+                    className="mb-7 flex h-13 w-full max-w-2xl items-center gap-3 rounded-full border border-border bg-card pl-5 pr-2.5 transition-colors focus-within:border-input"
                     onSubmit={(event) => {
                       event.preventDefault();
                       submitBrowse(tab.id, tab.draft);
@@ -253,7 +268,7 @@ function BrowseTabContent({ tab, active }: { tab: BrowseTab; active: boolean }) 
                   >
                     <span className="flex shrink-0 items-center text-muted-foreground" aria-hidden="true">
                       {tab.loading ? (
-                        <Loader2 className="size-4.5 animate-spin" />
+                        <LoadingTiles />
                       ) : looksLikeUrl ? (
                         <Globe className="size-4.5" />
                       ) : (
@@ -311,21 +326,43 @@ function BrowseTabContent({ tab, active }: { tab: BrowseTab; active: boolean }) 
                     )}
                   </form>
 
-                  <div className="flex flex-col items-center gap-2.5">
+                  <div className="flex flex-col items-center gap-3.5">
                     <div className="flex flex-wrap items-center justify-center gap-1.5">
-                      <span className="mr-0.5 text-[11px] text-muted-foreground">Try</span>
-                      {STARTER_CHIPS.map((chip) => (
-                        <button
-                          key={chip}
-                          type="button"
-                          onClick={() => fillBrowseStarter(tab.id, chip)}
-                          className="rounded-[var(--control-radius)] border bg-panel px-2.5 py-1 font-mono text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-                        >
-                          {chip}
-                        </button>
-                      ))}
+                      {liveChips.length > 0 ? (
+                        <>
+                          <span className="type-label mr-1">In corpus</span>
+                          {liveChips.map((chip) => (
+                            <button
+                              key={chip.key}
+                              type="button"
+                              title={chip.title}
+                              onClick={() => submitBrowse(tab.id, chip.query)}
+                              className="inline-flex cursor-default items-center gap-1.5 rounded-full border border-border/60 bg-secondary/80 px-3 py-1 font-mono text-[11.5px] text-foreground/85 transition-colors hover:border-input hover:bg-accent hover:text-foreground"
+                            >
+                              <span className="max-w-72 truncate">{chip.label}</span>
+                              {chip.meta && (
+                                <span className="type-telemetry text-[10.5px] text-muted-foreground">{chip.meta}</span>
+                              )}
+                            </button>
+                          ))}
+                        </>
+                      ) : (
+                        <>
+                          <span className="type-label mr-1">Try</span>
+                          {STARTER_CHIPS.map((chip) => (
+                            <button
+                              key={chip}
+                              type="button"
+                              onClick={() => fillBrowseStarter(tab.id, chip)}
+                              className="rounded-full bg-secondary px-3.5 py-1.5 font-mono text-[11.5px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                            >
+                              {chip}
+                            </button>
+                          ))}
+                        </>
+                      )}
                     </div>
-                    <p className="text-[11px] text-muted-foreground">
+                    <p className="text-xs text-muted-foreground/80">
                       Press <Kbd>{shortcut("L")}</Kbd> to search saved pages
                     </p>
                   </div>
@@ -334,7 +371,7 @@ function BrowseTabContent({ tab, active }: { tab: BrowseTab; active: boolean }) 
             ) : null
           ) : (
             <div className="flex flex-1 items-center justify-center p-8 text-xs text-muted-foreground">
-              <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+              <LoadingTiles />
             </div>
           )
         ) : tab.view.kind === "fetching" ? (

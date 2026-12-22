@@ -1,4 +1,5 @@
-import { Check, ChevronDown, Sparkles } from "lucide-react";
+import { Check, ChevronDown } from "lucide-react";
+import { AgentIcon } from "@/components/icons/agent-icon";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -77,7 +78,7 @@ export function HarnessIcon({
       </svg>
     );
   }
-  return <Sparkles data-harness-icon="generic" aria-hidden="true" className={className} />;
+  return <AgentIcon data-harness-icon="generic" aria-hidden="true" className={className} />;
 }
 
 export function HarnessPicker({
@@ -87,6 +88,7 @@ export function HarnessPicker({
   locked = false,
   size = "xs",
   menuSide,
+  align = "start",
   onSelect,
 }: {
   harnesses: readonly HarnessInfo[];
@@ -95,6 +97,7 @@ export function HarnessPicker({
   locked?: boolean;
   size?: "xs" | "sm";
   menuSide?: "top" | "bottom";
+  align?: "start" | "end";
   onSelect: (id: string) => void;
 }) {
   if (locked) {
@@ -116,10 +119,10 @@ export function HarnessPicker({
         <Button
           type="button"
           size={size}
-          variant="outline"
+          variant="ghost"
           disabled={disabled}
           aria-label="AI harness"
-          className="gap-1.5 px-2 text-xs font-normal"
+          className="gap-1.5 px-2 text-xs font-normal text-muted-foreground hover:text-foreground"
         >
           <HarnessIcon harness={selected} className="size-3.5 shrink-0 text-muted-foreground" />
           <span className="max-w-44 truncate">
@@ -128,7 +131,7 @@ export function HarnessPicker({
           <ChevronDown className="size-3 text-muted-foreground" aria-hidden="true" />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" side={menuSide} className="min-w-48">
+      <DropdownMenuContent align={align} side={menuSide} className="min-w-48">
         {harnesses.map((harness) => {
           const active = harness.id === selected.id;
           return (

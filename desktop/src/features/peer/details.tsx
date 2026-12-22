@@ -37,7 +37,12 @@ export function Rename({ profile, save }: { profile: Profile; save?: Save }) {
   return (
     <Dialog open={open} onOpenChange={show}>
       {save && (
-        <Button size="xs" variant="link" onClick={() => show(true)}>
+        <Button
+          size="xs"
+          variant="ghost"
+          onClick={() => show(true)}
+          className="text-muted-foreground hover:text-foreground"
+        >
           <Pencil />
           Edit name and icon
         </Button>
@@ -113,7 +118,7 @@ export function Details({ info, save, network }: { info: PeerDetails; save?: Sav
             <thead className="text-muted-foreground">
               <tr>
                 {["Resource", "Capacity", "Available", "Contribution"].map((label) => (
-                  <th key={label} className="pb-1 font-medium first:text-left not-first:pl-2">
+                  <th key={label} className="type-label pb-1.5 font-medium first:text-left not-first:pl-2">
                     {label}
                   </th>
                 ))}
@@ -123,9 +128,9 @@ export function Details({ info, save, network }: { info: PeerDetails; save?: Sav
               {resources.map(([label, key]) => (
                 <tr key={key} className="border-t">
                   <th className="py-2 text-left font-medium">{label}</th>
-                  <td className="pl-2">{amount(key, info.capacity[key])}</td>
-                  <td className="pl-2">{amount(key, info.available[key])}</td>
-                  <td className="pl-2 font-medium">{amount(key, info.contribution[key])}</td>
+                  <td className="type-telemetry pl-2 text-[11.5px] text-muted-foreground">{amount(key, info.capacity[key])}</td>
+                  <td className="type-telemetry pl-2 text-[11.5px] text-muted-foreground">{amount(key, info.available[key])}</td>
+                  <td className="type-telemetry pl-2 text-[11.5px] font-medium text-foreground">{amount(key, info.contribution[key])}</td>
                 </tr>
               ))}
             </tbody>
@@ -146,7 +151,12 @@ export function Details({ info, save, network }: { info: PeerDetails; save?: Sav
                 .join(" · ") || "Use recommendations"}
             </p>
             {save && (
-              <Button size="xs" variant="link" className="px-0" onClick={() => edit(info)}>
+              <Button
+                size="xs"
+                variant="ghost"
+                className="text-muted-foreground hover:text-foreground"
+                onClick={() => edit(info)}
+              >
                 Edit contribution
               </Button>
             )}

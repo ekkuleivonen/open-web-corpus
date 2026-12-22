@@ -316,23 +316,31 @@ function themeConfig(dark: boolean): Record<string, unknown> {
     ? ["#60a5fa", "#34d399", "#fbbf24", "#f87171", "#a78bfa", "#22d3ee", "#f472b6", "#a3e635"]
     : ["#2563eb", "#059669", "#d97706", "#dc2626", "#7c3aed", "#0891b2", "#db2777", "#65a30d"];
 
+  const sansFont = "'Inter Variable', 'Inter', 'IBM Plex Sans', 'Liberation Sans', sans-serif";
+  const monoFont = "'JetBrains Mono', 'IBM Plex Mono', 'SF Mono', 'Noto Sans Mono', 'Liberation Mono', monospace";
+
   return {
     background: "transparent",
     view: { stroke: "transparent" },
-    font: "-apple-system, BlinkMacSystemFont, 'Inter Variable', 'Segoe UI', system-ui, sans-serif",
+    font: sansFont,
     axis: {
       labelColor: muted,
       titleColor: foreground,
       domainColor: grid,
       tickColor: grid,
       gridColor: grid,
-      labelFontSize: 11,
-      titleFontSize: 11,
+      labelFont: monoFont,
+      labelFontSize: 10.5,
+      titleFont: sansFont,
+      titleFontSize: 10.5,
       titleFontWeight: 500,
+      titlePadding: 10,
     },
     axisX: {
       labelAngle: 0,
       labelLimit: 120,
+      labelFont: sansFont,
+      labelFontSize: 11,
     },
     bar: {
       cornerRadiusEnd: 2,
@@ -343,8 +351,10 @@ function themeConfig(dark: boolean): Record<string, unknown> {
     legend: {
       labelColor: muted,
       titleColor: foreground,
+      labelFont: sansFont,
       labelFontSize: 11,
-      titleFontSize: 11,
+      titleFont: sansFont,
+      titleFontSize: 10.5,
     },
     header: {
       labelColor: muted,

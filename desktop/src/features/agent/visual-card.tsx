@@ -1,9 +1,11 @@
 import { useQuery } from "@tanstack/react-query";
-import { AlertTriangle, ArrowUpRight, Maximize2, Minimize2, RefreshCw } from "lucide-react";
+import { ArrowUpRight, Maximize2, Minimize2, RefreshCw } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import type { Loader } from "vega";
 import type { VisualizationSpec } from "vega-embed";
 import { type Column, DataTable } from "@/components/data-table";
+import { LoadingTiles } from "@/components/loading-progress";
+import { CoverageStamp, parseCoverageMetrics } from "@/components/tile-meters";
 import { Button } from "@/components/ui/button";
 import { WorldMap, isKnownCountryCode, regionName } from "@/components/world-map";
 import { control, type QueryResult, type Scope, type Value } from "@/lib/control";
@@ -202,6 +204,10 @@ export function VisualCard({
   }, [query.data]);
 
   const result = query.data;
+  const coverageMetrics = useMemo(
+    () => (result ? parseCoverageMetrics(result.coverage, result.indexingUncertain) : null),
+    [result],
+  );
   const rowObjects = useMemo(() => (result ? rowsToObjects(result) : []), [result]);
 
   const chartSpecResult = useMemo<{ spec: Record<string, unknown> | null; error: string | null }>(() => {
@@ -230,10 +236,10 @@ export function VisualCard({
     <section
       aria-label={visual.title}
       data-expanded={expanded ? "true" : "false"}
-      className="flex flex-col overflow-hidden rounded-lg border bg-card text-card-foreground shadow-xs"
+      className="flex flex-col overflow-hidden rounded-xl border bg-card text-card-foreground"
     >
-      <header className="flex flex-wrap items-center justify-between gap-2 border-b px-3 py-2">
-        <h3 className="min-w-0 truncate text-[13px] font-semibold">{visual.title}</h3>
+      <header className="flex flex-wrap items-center justify-between gap-2 border-b px-3.5 py-2">
+        <h3 className="min-w-0 truncate text-[13px] font-medium">{visual.title}</h3>
         <div className="flex shrink-0 items-center gap-1.5">
           {primaryLabel && (
             <div role="group" aria-label="Visualisation view" className="flex rounded-md border bg-accent p-0.5">
@@ -281,7 +287,13 @@ export function VisualCard({
           >
             {expanded ? <Minimize2 /> : <Maximize2 />}
           </Button>
-          <Button type="button" size="xs" variant="outline" onClick={() => onOpenSql(visual.sql)}>
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            onClick={() => onOpenSql(visual.sql)}
+            className="text-muted-foreground hover:text-foreground"
+          >
             SQL
             <ArrowUpRight />
           </Button>
@@ -309,11 +321,12 @@ export function VisualCard({
             role="status"
             className={
               visual.kind === "chart" || visual.kind === "map"
-                ? "flex min-h-[260px] items-center justify-center px-4 py-10 text-xs text-muted-foreground"
-                : "flex items-center justify-center px-4 py-10 text-xs text-muted-foreground"
+                ? "flex min-h-[260px] items-center justify-center gap-2 px-4 py-10 text-xs text-muted-foreground"
+                : "flex items-center justify-center gap-2 px-4 py-10 text-xs text-muted-foreground"
             }
           >
-            Running SQL query…
+            <LoadingTiles />
+            <span>Running SQL query…</span>
           </div>
         ) : result.rows.length === 0 ? (
           <div className="space-y-1 px-4 py-8 text-center text-xs">
@@ -408,32 +421,21 @@ export function VisualCard({
         )}
       </div>
 
-      {result &&
-        (result.indexingUncertain ? (
-          <footer
-            role="status"
-            className="flex flex-wrap items-center justify-between gap-2 border-t bg-warning/10 px-3 py-1.5 text-[11px]"
-          >
-            <span className="flex items-center gap-1.5">
-              <AlertTriangle className="size-3.5 shrink-0 text-warning-foreground" aria-hidden />
-              <span className="text-foreground">
-                <span className="font-medium text-warning-foreground">Partial coverage:</span> {result.coverage}
-              </span>
-            </span>
-            <span className="text-muted-foreground tabular-nums">
-              {sqlTag} · {count(result.rows.length, "row")}
-            </span>
-          </footer>
-        ) : (
-          <footer
-            role="status"
-            className="flex flex-wrap items-center justify-between gap-2 border-t px-3 py-1.5 text-[11px] text-muted-foreground"
-          >
-            <span className="tabular-nums">
-              {sqlTag} · {count(result.rows.length, "row")} · {result.coverage}
-            </span>
-          </footer>
-        ))}
+      {result && coverageMetrics && (
+        <footer
+          role="status"
+          className={`type-telemetry flex flex-wrap items-center justify-between gap-2 border-t px-3.5 py-2 text-[11px] ${
+            result.indexingUncertain ? "bg-warning/[0.06]" : ""
+          }`}
+        >
+          <span className="inline-flex items-center gap-1.5 text-muted-foreground">
+            <span className="type-tag text-foreground">{sqlTag}</span>
+            <span aria-hidden="true">·</span>
+            <span>{count(result.rows.length, "row")}</span>
+          </span>
+          <CoverageStamp metrics={coverageMetrics} />
+        </footer>
+      )}
     </section>
   );
 }
@@ -601,7 +603,7 @@ function VisualTable({
                 </button>
               );
             }
-            if (value === null) return <span className="text-muted-foreground">null</span>;
+            if (value === null) return <span className="font-mono text-[11px] italic text-muted-foreground/70">null</span>;
             if (typeof value === "number") return formatNumber(value);
             return String(value);
           },

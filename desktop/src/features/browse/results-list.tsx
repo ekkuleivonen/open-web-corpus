@@ -1,5 +1,5 @@
-import { AlertTriangle } from "lucide-react";
 import { type ReactNode, useMemo } from "react";
+import { CoverageStamp } from "@/components/tile-meters";
 import { Timestamp } from "@/components/timestamp";
 import type { OmniboxReply } from "@/lib/control";
 import { count } from "@/lib/text";
@@ -60,25 +60,12 @@ export function ResultsList({ reply, query, onOpenUrl }: ResultsListProps) {
     <div className="flex min-h-0 flex-1 flex-col overflow-auto">
       <div
         role="status"
-        className="sticky top-0 z-10 flex flex-wrap items-center gap-x-2 gap-y-1 border-b bg-panel px-4 py-2 text-xs"
+        className="sticky top-0 z-10 flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-b bg-panel px-4 py-2 text-xs"
       >
         <span className="font-medium text-foreground">
           {count(reply.results.length, "page")} across {count(siteCount, "site")}
         </span>
-        {coverage.uncertain ? (
-          <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1 text-warning-foreground">
-            <span className="inline-flex items-center gap-1 rounded border border-warning/40 bg-warning/10 px-1.5 py-0.5 text-[11px] font-medium">
-              <AlertTriangle className="size-3 shrink-0" aria-hidden="true" />
-              Partial results
-            </span>
-            <span className="text-[11px]">{coverage.text}</span>
-          </span>
-        ) : (
-          <>
-            {" "}
-            <span className="text-muted-foreground">· {coverage.indexers}</span>
-          </>
-        )}
+        <CoverageStamp metrics={coverage.metrics} />
       </div>
 
       {reply.results.length === 0 ? (

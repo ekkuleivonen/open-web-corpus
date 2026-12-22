@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
-import { AlertTriangle, Loader2, Plus, RefreshCw } from "lucide-react";
+import { AlertTriangle, Plus, RefreshCw } from "lucide-react";
 import { useEffect, useState } from "react";
+import { LoadingTiles } from "@/components/loading-progress";
 import { ResizeHandle, useResizableSize } from "@/components/layout/resizable";
 import { Button } from "@/components/ui/button";
 import { control, type QueryResult, type Scope } from "@/lib/control";
@@ -322,8 +323,8 @@ export function TimelineRail({
         onReset={reset}
         label="Resize timeline"
       />
-      <div className="px-3.5 pt-3 pb-1.5">
-        <h2 className="text-[11px] font-medium text-muted-foreground">Timeline · UTC</h2>
+      <div className="px-3.5 pt-3.5 pb-1.5">
+        <h2 className="type-label">Timeline · UTC</h2>
       </div>
       <div className="flex min-h-0 flex-1 flex-col overflow-auto px-2 pb-3">
         <button
@@ -400,7 +401,7 @@ export function TimelineRail({
           </div>
         ) : isLoading ? (
           <div role="status" className="mt-2 flex items-center gap-2 px-2 py-2 text-xs text-muted-foreground">
-            <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+            <LoadingTiles />
             <span>Loading captures…</span>
           </div>
         ) : !hasTimelineEntries ? (
@@ -502,12 +503,12 @@ export function TimelineRail({
                         <time
                           dateTime={capture.observedAt}
                           title={formatted.title}
-                          className={`font-sans text-xs tabular-nums ${selected ? "font-semibold" : "font-medium"}`}
+                          className={`type-telemetry text-[11.5px] ${selected ? "font-semibold text-foreground" : "font-medium text-foreground/90"}`}
                         >
                           {formatted.text}
                         </time>
                         <span
-                          className={`text-[11px] wrap-anywhere ${
+                          className={`type-telemetry text-[10.5px] tracking-[0.02em] wrap-anywhere ${
                             capture.change === "flagged" ? "text-warning-foreground" : "text-muted-foreground"
                           }`}
                         >

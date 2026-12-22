@@ -1,26 +1,26 @@
 import {
-  type LucideIcon,
   Compass,
   ScrollText,
   Server,
-  Sparkles,
   SquareTerminal,
   Waypoints,
   Workflow,
 } from "lucide-react";
+import type { ComponentProps, ComponentType } from "react";
+import { AgentIcon } from "@/components/icons/agent-icon";
 
 type Destination = {
   command: string;
   to: "/browse" | "/sql" | "/agent" | "/crawls" | "/peer" | "/logs" | "/network";
   label: string;
-  icon: LucideIcon;
+  icon: ComponentType<ComponentProps<"svg">>;
   key: string;
 };
 
 export const destinations = [
   { command: "go-browse", to: "/browse", label: "Browse", icon: Compass, key: "1" },
   { command: "go-sql", to: "/sql", label: "SQL", icon: SquareTerminal, key: "2" },
-  { command: "go-agent", to: "/agent", label: "Agent", icon: Sparkles, key: "3" },
+  { command: "go-agent", to: "/agent", label: "Agent", icon: AgentIcon, key: "3" },
   { command: "go-crawls", to: "/crawls", label: "Crawls", icon: Workflow, key: "4" },
   { command: "go-peer", to: "/peer", label: "My fleet", icon: Server, key: "5" },
   { command: "go-logs", to: "/logs", label: "Logs", icon: ScrollText, key: "6" },

@@ -795,7 +795,7 @@ test("SQL tab shows running spinner and inactive error dot, and QueryScreen hide
   await act(async () => {
     ui.button("Run tab-1").click();
   });
-  assert.ok(ui.tabElements()[0].querySelector(".animate-spin"));
+  assert.ok(ui.tabElements()[0].querySelector('[data-loading-tiles="true"]'));
 
   await act(async () => ui.tabElements()[1].click());
   await act(async () => {
@@ -886,4 +886,65 @@ test("Network icon uses Waypoints consistently in navigation, Menu, and TabStrip
   const tabNetworkSvg = ui.tabElements()[1].querySelector("svg");
   assert.ok(tabNetworkSvg);
   assert.equal(tabNetworkSvg.innerHTML, menuNetworkSvg.innerHTML);
+});
+
+test("formatSql breaks single-line clauses and long WHERE conditions while preserving quotes and BETWEEN", () => {
+  const { formatSql } = loader({})("@/lib/sql");
+
+  assert.equal(
+    formatSql("SELECT url, title FROM pages WHERE site = 'acme.example'"),
+    "SELECT url, title\nFROM pages\nWHERE site = 'acme.example'",
+  );
+
+  assert.equal(
+    formatSql(
+      "SELECT p.url, d.text FROM pages p LEFT JOIN dom d USING (capture_id) WHERE p.site = 'a' AND http_status BETWEEN 200 AND 299 AND d.text LIKE '%WHERE AND%' ORDER BY p.url LIMIT 50",
+    ),
+    [
+      "SELECT p.url, d.text",
+      "FROM pages p",
+      "LEFT JOIN dom d USING (capture_id)",
+      "WHERE p.site = 'a'",
+      "  AND http_status BETWEEN 200 AND 299",
+      "  AND d.text LIKE '%WHERE AND%'",
+      "ORDER BY p.url",
+      "LIMIT 50",
+    ].join("\n"),
+  );
+
+  const multilineLongWhere =
+    "SELECT url\nFROM captures\nWHERE site = 'books.toscrape.com' AND CAST(observed_at AS BIGINT) >= 1 AND host = 'books.toscrape.com'\nLIMIT 10";
+  assert.equal(
+    formatSql(multilineLongWhere),
+    [
+      "SELECT url",
+      "FROM captures",
+      "WHERE site = 'books.toscrape.com'",
+      "  AND CAST(observed_at AS BIGINT) >= 1",
+      "  AND host = 'books.toscrape.com'",
+      "LIMIT 10",
+    ].join("\n"),
+  );
+});
+
+test("SQL inspector open/closed state persists across new tabs via localStorage", (t) => {
+  const data = new Map();
+  const prevWindow = global.window;
+  global.window = {
+    localStorage: {
+      getItem: (key) => (data.has(key) ? data.get(key) : null),
+      setItem: (key, val) => data.set(key, String(val)),
+    },
+  };
+  t.after(() => {
+    if (prevWindow === undefined) delete global.window;
+    else global.window = prevWindow;
+  });
+
+  const tabsState = loader({})("@/app/tabs-state");
+  assert.equal(tabsState.createSqlTab("sql-a").inspectorOpen, true);
+  tabsState.saveSqlInspectorOpen(false);
+  assert.equal(tabsState.createSqlTab("sql-b").inspectorOpen, false);
+  tabsState.saveSqlInspectorOpen(true);
+  assert.equal(tabsState.createSqlTab("sql-c").inspectorOpen, true);
 });

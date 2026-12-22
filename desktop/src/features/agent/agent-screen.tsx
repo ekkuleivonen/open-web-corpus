@@ -7,13 +7,10 @@ import {
   ChevronRight,
   Compass,
   Globe,
-  Loader2,
   Pencil,
   Plus,
   RefreshCw,
-  SendHorizontal,
   ShieldAlert,
-  Sparkles,
   Square,
   SquareTerminal,
   X,
@@ -29,7 +26,16 @@ import {
 } from "react";
 import { useTabs } from "@/app/tabs";
 import { type WorkspaceTab, tabElementId } from "@/app/tabs-state";
-import { OwcLogo } from "@/components/brand/owc-logo";
+import { AgentIcon } from "@/components/icons/agent-icon";
+import { LoadingTiles } from "@/components/loading-progress";
+import {
+  CorpusTelemetry,
+  HOSTS_OVERVIEW_SQL,
+  StartPageMark,
+  buildAgentCorpusChips,
+  useStartPageCorpus,
+} from "@/components/start-page-corpus";
+import { StateDot } from "@/components/state-dot";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -51,6 +57,7 @@ import {
   collectOutputs,
   hasPendingApproval,
   isBlankAgentStartPage,
+  loadLastHarnessId,
 } from "@/features/agent/state";
 import { useTimelineFollow } from "@/features/agent/use-timeline-follow";
 import { VisualCard } from "@/features/agent/visual-card";
@@ -300,6 +307,7 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
     cancelAgentTurn,
     respondAgentPermission,
     updateAgentVisualSummary,
+    toggleAgentCrawlWatch,
   } = useTabs();
 
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
@@ -325,14 +333,24 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
 
   const harnesses = harnessesQuery.data ?? [];
   const availableHarnesses = useMemo(() => harnesses.filter((item) => item.available), [harnesses]);
+  const rememberedHarnessId = useMemo(
+    () => (tab.harnessId === null ? loadLastHarnessId() : null),
+    [tab.harnessId, availableHarnesses],
+  );
   const selectedHarness =
-    availableHarnesses.find((item) => item.id === tab.harnessId) ?? availableHarnesses[0] ?? null;
+    availableHarnesses.find((item) => item.id === tab.harnessId) ??
+    (rememberedHarnessId ? availableHarnesses.find((item) => item.id === rememberedHarnessId) : undefined) ??
+    availableHarnesses[0] ??
+    null;
   const noHarnessAvailable = !harnessesQuery.isPending && availableHarnesses.length === 0;
 
   const blankStartPage = isBlankAgentStartPage(tab);
+  const corpus = useStartPageCorpus(scope, active && blankStartPage);
+  const liveChips = buildAgentCorpusChips(corpus);
   const busy = tab.sessionStatus === "starting" || tab.sessionStatus === "streaming";
   const pendingApproval = useMemo(() => hasPendingApproval(tab), [tab]);
   const outputs = useMemo(() => collectOutputs(tab.items), [tab.items]);
+  const hasOutputs = outputs.crawls.length + outputs.visuals.length + outputs.sqls.length > 0;
   const timelineEntries = useMemo(() => buildTimelineEntries(tab.items, busy), [tab.items, busy]);
   const contextChoices = useMemo(
     () => openTabContextChoices(tabs, tab.id, tab.contexts),
@@ -342,7 +360,7 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
   const latestTurnInfo = useMemo(() => {
     let lastUserIndex = -1;
     for (let i = tab.items.length - 1; i >= 0; i -= 1) {
-      if (tab.items[i].kind === "user") {
+      if (tab.items[i].kind === "user" || tab.items[i].kind === "crawl-wakeup") {
         lastUserIndex = i;
         break;
       }
@@ -633,13 +651,18 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
     <div hidden={!active} className="flex min-h-0 flex-1 flex-col overflow-hidden">
       {blankStartPage ? (
         active ? (
-          <div className="flex flex-1 flex-col items-center justify-start overflow-y-auto px-6 pt-[24vh] pb-16">
+          <div className="flex flex-1 flex-col items-center justify-start overflow-y-auto px-6 pt-[19.5vh] pb-16">
             <div className="flex w-full max-w-2xl flex-col items-center text-center">
-              <OwcLogo className="mb-6 h-7 w-auto text-foreground" />
+              <StartPageMark />
+              <CorpusTelemetry
+                corpus={corpus}
+                onOpenNetwork={() => openUtilityTab("network")}
+                onOpenCorpusSql={() => openSqlTab(HOSTS_OVERVIEW_SQL)}
+              />
               <div
                 role="group"
                 aria-label="New tab mode"
-                className="mb-3 inline-flex rounded-lg border bg-accent p-0.5"
+                className="mb-6 inline-flex rounded-xl border border-border bg-card p-1"
               >
                 <Button
                   type="button"
@@ -671,7 +694,7 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
                   onClick={() => startInputRef.current?.focus()}
                   className="h-7 min-w-24 px-3.5"
                 >
-                  <Sparkles className="size-3.5" />
+                  <AgentIcon className="size-3.5" />
                   Agent
                 </Button>
               </div>
@@ -692,7 +715,7 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
               ) : (
                 <>
                   <form
-                    className="mb-5 w-full rounded-2xl border border-input bg-background p-3 text-left shadow-xs transition-colors focus-within:border-ring/50 focus-within:ring-2 focus-within:ring-ring/25"
+                    className="mb-7 w-full rounded-[20px] border border-border bg-card px-5 py-4 text-left transition-colors focus-within:border-input"
                     onSubmit={(event) => {
                       event.preventDefault();
                       handleSubmit();
@@ -708,48 +731,68 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
                       onKeyDown={handleStartTextareaKeyDown}
                       className="max-h-52 w-full resize-none bg-transparent text-[14px] leading-relaxed text-foreground outline-none placeholder:text-muted-foreground"
                     />
-                    <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t pt-2">
-                      <div className="flex items-center gap-2">
-                        {harnessesQuery.isPending ? (
-                          <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
-                            <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
-                            Checking harnesses…
-                          </span>
-                        ) : (
-                          selectedHarness && (
-                            <HarnessPicker
-                              harnesses={availableHarnesses}
-                              selected={selectedHarness}
-                              size="sm"
-                              menuSide="top"
-                              onSelect={(id) => setAgentHarness(tab.id, id)}
-                            />
-                          )
-                        )}
-                      </div>
+                    <div className="mt-4 flex flex-wrap items-center justify-end gap-2">
+                      {harnessesQuery.isPending ? (
+                        <span className="inline-flex items-center gap-2 text-xs text-muted-foreground">
+                          <LoadingTiles />
+                          Checking harnesses…
+                        </span>
+                      ) : (
+                        selectedHarness && (
+                          <HarnessPicker
+                            harnesses={availableHarnesses}
+                            selected={selectedHarness}
+                            size="sm"
+                            menuSide="top"
+                            align="end"
+                            onSelect={(id) => setAgentHarness(tab.id, id)}
+                          />
+                        )
+                      )}
                       <Button
                         type="submit"
-                        size="sm"
+                        size="icon"
+                        aria-label="Send"
+                        title="Send"
                         disabled={!tab.draft.trim() || !selectedHarness || busy}
+                        className="rounded-full"
                       >
-                        <SendHorizontal />
-                        Send
+                        <ArrowUp />
                       </Button>
                     </div>
                   </form>
 
                   <div className="flex flex-wrap items-center justify-center gap-1.5">
-                    <span className="mr-0.5 text-[11px] text-muted-foreground">Try</span>
-                    {STARTER_PROMPTS.map((starter) => (
-                      <button
-                        key={starter}
-                        type="button"
-                        onClick={() => handleStarterPick(starter)}
-                        className="rounded-[var(--control-radius)] border bg-panel px-2.5 py-1 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-                      >
-                        {starter}
-                      </button>
-                    ))}
+                    {liveChips.length > 0 ? (
+                      <>
+                        <span className="type-label mr-1">Ask</span>
+                        {liveChips.map((chip) => (
+                          <button
+                            key={chip.key}
+                            type="button"
+                            title={chip.title}
+                            onClick={() => handleStarterPick(chip.prompt)}
+                            className="inline-flex cursor-default items-center gap-1.5 rounded-full border border-border/60 bg-secondary/80 px-3 py-1 text-xs text-foreground/85 transition-colors hover:border-input hover:bg-accent hover:text-foreground"
+                          >
+                            <span>{chip.label}</span>
+                          </button>
+                        ))}
+                      </>
+                    ) : (
+                      <>
+                        <span className="type-label mr-1">Try</span>
+                        {STARTER_PROMPTS.map((starter) => (
+                          <button
+                            key={starter}
+                            type="button"
+                            onClick={() => handleStarterPick(starter)}
+                            className="rounded-full bg-secondary px-3.5 py-1.5 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                          >
+                            {starter}
+                          </button>
+                        ))}
+                      </>
+                    )}
                   </div>
                 </>
               )}
@@ -758,11 +801,14 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
         ) : null
       ) : (
         <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
-          <div className="pointer-events-none absolute top-3 right-4 z-20 flex justify-end">
+          <div className="pointer-events-none absolute top-4 right-5 z-20 flex justify-end">
             <OutputsIsland
               outputs={outputs}
+              scope={scope}
               onJumpTo={handleJumpTo}
               onOpenSql={(sql) => openSqlTab(sql)}
+              onOpenCrawls={() => openUtilityTab("crawls")}
+              onToggleCrawlWatch={(itemId) => toggleAgentCrawlWatch(tab.id, itemId)}
             />
           </div>
 
@@ -770,9 +816,9 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
             ref={scrollRef}
             data-agent-timeline="true"
             data-following={timelineFollow.following ? "true" : "false"}
-            className="min-h-0 flex-1 overflow-y-auto"
+            className={`min-h-0 flex-1 overflow-y-auto ${hasOutputs ? "lg:max-[1419px]:pr-[316px]" : ""}`}
           >
-            <div ref={contentRef} className="mx-auto flex w-full max-w-3xl flex-col gap-3 px-6 pt-5 pb-10">
+            <div ref={contentRef} className="mx-auto flex w-full max-w-3xl flex-col gap-4 px-6 pt-6 pb-12">
               {tab.items.length === 0 && (
                 <div className="flex flex-col items-center py-10 text-center">
                   {noHarnessAvailable ? (
@@ -791,7 +837,7 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
                   ) : (
                     <div className="max-w-lg space-y-3">
                       <div className="mx-auto flex size-9 items-center justify-center rounded-full border bg-panel text-foreground">
-                        <Sparkles className="size-4" aria-hidden="true" />
+                        <AgentIcon className="size-4" aria-hidden="true" />
                       </div>
                       <div className="space-y-1">
                         <h1 className="text-sm font-semibold text-foreground">
@@ -812,7 +858,7 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
                               key={starter}
                               type="button"
                               onClick={() => handleStarterPick(starter)}
-                              className="rounded-[var(--control-radius)] border bg-panel px-2.5 py-1 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                              className="rounded-full bg-secondary px-3 py-1 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
                             >
                               {starter}
                             </button>
@@ -897,6 +943,25 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
                   );
                 }
 
+                if (item.kind === "crawl-wakeup") {
+                  return (
+                    <div
+                      key={item.id}
+                      id={item.id}
+                      role="status"
+                      data-crawl-wakeup={item.crawlKey}
+                      className="my-1 flex items-center gap-2.5 text-[11px] text-muted-foreground"
+                    >
+                      <span aria-hidden="true" className="h-px flex-1 bg-border" />
+                      <span className="inline-flex items-center gap-1.5 rounded-full border bg-panel px-2.5 py-0.5 text-foreground">
+                        <StateDot tone="success" />
+                        <span>{item.summary}</span>
+                      </span>
+                      <span aria-hidden="true" className="h-px flex-1 bg-border" />
+                    </div>
+                  );
+                }
+
                 return (
                   <div key={item.id} id={item.id}>
                     <VisualCard
@@ -936,7 +1001,9 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
             </div>
           </div>
 
-          <div className="relative shrink-0 border-t bg-background px-4 py-3">
+          <div
+            className={`relative shrink-0 bg-background px-6 pt-2 pb-5 ${hasOutputs ? "lg:max-[1419px]:pr-[316px]" : ""}`}
+          >
             {!mentionMatch && (offscreenApprovalId !== null || showJumpToLatest) && (
               <div className="pointer-events-none absolute -top-11 right-0 left-0 z-20 flex justify-center gap-2 px-4">
                 {offscreenApprovalId !== null && (
@@ -1028,7 +1095,9 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
                   >
                     <div className="flex min-w-0 flex-1 items-center gap-1.5">
                       <span className="shrink-0 font-medium text-muted-foreground">Queued:</span>
-                      <span className="min-w-0 flex-1 truncate text-foreground">{queued.text}</span>
+                      <span className="min-w-0 flex-1 truncate text-foreground">
+                        {queued.crawlWakeup ? queued.crawlWakeup.summary : queued.text}
+                      </span>
                       {queued.contexts.length > 0 && (
                         <span className="shrink-0 text-[11px] text-muted-foreground tabular-nums">
                           +{count(queued.contexts.length, "context")}
@@ -1036,25 +1105,27 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
                       )}
                     </div>
                     <div className="flex shrink-0 items-center gap-1">
-                      <Button
-                        type="button"
-                        size="xs"
-                        variant="ghost"
-                        aria-label={`Edit queued message: ${queued.text}`}
-                        onClick={() => {
-                          editQueuedPrompt(tab.id, queued.id);
-                          restoreComposerFocus();
-                        }}
-                        className="h-5 px-1.5 text-[11px] text-muted-foreground hover:text-foreground"
-                      >
-                        <Pencil className="size-3" aria-hidden="true" />
-                        Edit
-                      </Button>
+                      {!queued.crawlWakeup && (
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="ghost"
+                          aria-label={`Edit queued message: ${queued.text}`}
+                          onClick={() => {
+                            editQueuedPrompt(tab.id, queued.id);
+                            restoreComposerFocus();
+                          }}
+                          className="h-5 px-1.5 text-[11px] text-muted-foreground hover:text-foreground"
+                        >
+                          <Pencil className="size-3" aria-hidden="true" />
+                          Edit
+                        </Button>
+                      )}
                       <Button
                         type="button"
                         size="icon-xs"
                         variant="ghost"
-                        aria-label={`Remove queued message: ${queued.text}`}
+                        aria-label={`Remove queued message: ${queued.crawlWakeup ? queued.crawlWakeup.summary : queued.text}`}
                         title="Remove queued message"
                         onClick={() => removeQueuedPrompt(tab.id, queued.id)}
                         className="size-5 text-muted-foreground hover:text-foreground"
@@ -1068,7 +1139,7 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
             )}
 
             <form
-              className="relative mx-auto w-full max-w-3xl rounded-xl border border-input bg-card p-2.5 shadow-xs transition-colors focus-within:border-ring/50 focus-within:ring-2 focus-within:ring-ring/25"
+              className="relative mx-auto w-full max-w-3xl rounded-[20px] border border-border bg-card px-5 py-4 transition-colors focus-within:border-input"
               onSubmit={(event) => {
                 event.preventDefault();
                 handleSubmit();
@@ -1150,11 +1221,16 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
                 className="min-h-[44px] max-h-52 w-full resize-none bg-transparent text-[14px] leading-relaxed text-foreground outline-none placeholder:text-muted-foreground"
               />
 
-              <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t pt-2">
-                <div className="flex flex-wrap items-center gap-2">
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
                   <DropdownMenu>
                     <DropdownMenuTrigger asChild>
-                      <Button type="button" size="xs" variant="outline">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        className="text-muted-foreground hover:text-foreground"
+                      >
                         <Plus />
                         Context
                       </Button>
@@ -1172,26 +1248,29 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
                       )}
                     </DropdownMenuContent>
                   </DropdownMenu>
+                </div>
 
+                <div className="flex items-center gap-2">
                   {harnessesQuery.isPending ? (
-                    <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
-                      <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+                    <span className="inline-flex items-center gap-2 text-xs text-muted-foreground">
+                      <LoadingTiles />
                       Checking harnesses…
                     </span>
                   ) : selectedHarness ? (
                     <HarnessPicker
                       harnesses={availableHarnesses}
                       selected={selectedHarness}
-                      size="xs"
+                      size="sm"
                       locked={tab.sessionId !== null}
                       disabled={busy}
                       menuSide="top"
+                      align="end"
                       onSelect={(id) => setAgentHarness(tab.id, id)}
                     />
                   ) : (
                     <Button
                       type="button"
-                      size="xs"
+                      size="sm"
                       variant="outline"
                       disabled={harnessesQuery.isFetching}
                       onClick={() => void harnessesQuery.refetch()}
@@ -1200,16 +1279,25 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
                       Rescan harnesses
                     </Button>
                   )}
-                </div>
 
-                <div className="flex items-center gap-1.5">
                   {busy ? (
                     <>
-                      <Button type="submit" size="xs" disabled={!tab.draft.trim()}>
-                        <SendHorizontal />
-                        Queue
+                      <Button
+                        type="submit"
+                        size="icon"
+                        aria-label="Queue"
+                        title="Queue follow-up"
+                        disabled={!tab.draft.trim()}
+                        className="rounded-full"
+                      >
+                        <ArrowUp />
                       </Button>
-                      <Button type="button" size="xs" variant="outline" onClick={handleStop}>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={handleStop}
+                      >
                         <Square />
                         Stop
                       </Button>
@@ -1217,11 +1305,13 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
                   ) : (
                     <Button
                       type="submit"
-                      size="xs"
+                      size="icon"
+                      aria-label="Send"
+                      title="Send"
                       disabled={!tab.draft.trim() || !selectedHarness}
+                      className="rounded-full"
                     >
-                      <SendHorizontal />
-                      Send
+                      <ArrowUp />
                     </Button>
                   )}
                 </div>
