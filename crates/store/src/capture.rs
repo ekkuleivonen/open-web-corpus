@@ -25,6 +25,12 @@ impl SignedCapture {
         body: Option<Bytes>,
         document: Option<Bytes>,
     ) -> io::Result<Self> {
+        if !record.has_valid_fetch_method() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid fetch method or browser",
+            ));
+        }
         if let Some(document) = document.as_deref() {
             let body = body.as_deref().ok_or_else(|| {
                 io::Error::new(

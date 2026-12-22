@@ -571,3 +571,85 @@ async fn the_text_of_a_deep_page_comes_in_batches_of_bounded_size() {
         assert!(whole_text >= depth * text.len(), "{question}");
     }
 }
+
+#[tokio::test]
+async fn browser_captures_expose_method_and_browser_and_keep_rendered_utf8_text() {
+    let dir = tempfile::tempdir().unwrap();
+    fixture::keys(dir.path());
+    let mut store = Store::open(dir.path()).unwrap();
+    let segment = Segment::from_key("example.com");
+
+    let mut rendered = CaptureRecord::new(
+        "https://example.com/rendered",
+        1_780_000_000_000_000_000,
+        "crawl-1",
+    );
+    rendered.fetch_method = "browser".to_owned();
+    rendered.fetch_browser = Some("HeadlessChrome/159.0.8154.112".to_owned());
+    rendered.http_status = Some(200);
+    rendered.media_type = Some("text/html".to_owned());
+    rendered.format = Some("html".to_owned());
+    rendered.response_headers = vec![
+        owc_store::header(b"content-encoding", b"gzip"),
+        owc_store::header(b"content-type", b"text/html; charset=windows-1252"),
+    ];
+    let html = "<h1>Café</h1>".as_bytes();
+    store
+        .record_response(&segment, rendered, Some(html), Some(html))
+        .unwrap();
+
+    let mut plain = CaptureRecord::new(
+        "https://example.com/plain",
+        1_780_000_000_000_000_001,
+        "crawl-1",
+    );
+    plain.http_status = Some(200);
+    plain.media_type = Some("text/html".to_owned());
+    plain.format = Some("html".to_owned());
+    let plain_html = b"<p>plain</p>";
+    store
+        .record_response(&segment, plain, Some(plain_html), Some(plain_html))
+        .unwrap();
+
+    store.finish_index(&segment).unwrap();
+    let program = parse_program::parse_program(ParseLimits::default());
+    build_missing_rows(dir.path(), &program, &AtomicBool::new(false)).unwrap();
+
+    let (_, rows) = whole(
+        dir.path(),
+        "SELECT url, fetch_method, fetch_browser FROM captures ORDER BY url",
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        rows,
+        vec![
+            vec![
+                Value::Text("https://example.com/plain".to_owned()),
+                Value::Text("http".to_owned()),
+                Value::Null,
+            ],
+            vec![
+                Value::Text("https://example.com/rendered".to_owned()),
+                Value::Text("browser".to_owned()),
+                Value::Text("HeadlessChrome/159.0.8154.112".to_owned()),
+            ],
+        ]
+    );
+
+    let (_, docs) = whole(
+        dir.path(),
+        "SELECT d.text FROM documents d JOIN captures c USING (capture_id) WHERE c.fetch_method = 'browser'",
+    )
+    .await
+    .unwrap();
+    assert_eq!(docs, vec![vec![Value::Text("<h1>Café</h1>".to_owned())]]);
+
+    let (_, headings) = whole(
+        dir.path(),
+        "SELECT d.text FROM dom d JOIN captures c USING (capture_id) WHERE c.fetch_method = 'browser' AND d.name = 'h1'",
+    )
+    .await
+    .unwrap();
+    assert_eq!(headings, vec![vec![Value::Text("Café".to_owned())]]);
+}

@@ -53,6 +53,13 @@ pub fn first_header<'a>(record: &'a CaptureRecord, name: &[u8]) -> Option<&'a [u
         .map(|(_, value)| value.as_slice())
 }
 
+pub(crate) fn document_content_type(record: &CaptureRecord) -> Option<String> {
+    if record.fetch_method == "browser" {
+        return Some("text/html; charset=utf-8".to_owned());
+    }
+    first_header(record, b"content-type").map(|value| String::from_utf8_lossy(value).into_owned())
+}
+
 pub fn readable<'a>(record: &CaptureRecord, document: Option<&'a [u8]>) -> Option<Readable<'a>> {
     let named = record.format.as_deref()?;
     let format = FORMATS
@@ -61,8 +68,7 @@ pub fn readable<'a>(record: &CaptureRecord, document: Option<&'a [u8]>) -> Optio
     Some(Readable {
         document: document?,
         format,
-        content_type: first_header(record, b"content-type")
-            .map(|value| String::from_utf8_lossy(value).into_owned()),
+        content_type: document_content_type(record),
     })
 }
 

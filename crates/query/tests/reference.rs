@@ -1035,6 +1035,8 @@ struct RefCapture {
     format: Option<String>,
     byte_length: Option<i64>,
     content_sha256: Option<String>,
+    fetch_method: String,
+    fetch_browser: Option<String>,
     crawl: String,
     peer: String,
 }
@@ -1073,6 +1075,8 @@ fn create_reference_schema(conn: &Connection) {
             format TEXT,
             byte_length INTEGER,
             content_sha256 TEXT,
+            fetch_method TEXT,
+            fetch_browser TEXT,
             crawl TEXT,
             fleet_id TEXT,
             peer TEXT
@@ -1206,12 +1210,14 @@ fn populate_reference_db(captures: &[StoredCapture], peer: &str) -> Connection {
             format: stored.record.format.clone(),
             byte_length,
             content_sha256,
+            fetch_method: stored.record.fetch_method.clone(),
+            fetch_browser: stored.record.fetch_browser.clone(),
             crawl: stored.record.crawl.clone(),
             peer: peer.to_owned(),
         };
 
         conn.execute(
-            "INSERT INTO captures VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21)",
+            "INSERT INTO captures VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23)",
             params![
                 rc.capture_id,
                 rc.url,
@@ -1231,6 +1237,8 @@ fn populate_reference_db(captures: &[StoredCapture], peer: &str) -> Connection {
                 rc.format,
                 rc.byte_length,
                 rc.content_sha256,
+                rc.fetch_method,
+                rc.fetch_browser,
                 rc.crawl,
                 fixture::fleet().key.public().to_string(),
                 rc.peer,

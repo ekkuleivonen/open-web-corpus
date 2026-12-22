@@ -7,7 +7,7 @@ use crate::RowsFile;
 use crate::archive::{Bodies, Records};
 use crate::chunk::hex;
 use crate::rows_folder::{
-    FORMATS, RowsBatches, damage, documents_schema, first_header, read_rows_batches,
+    FORMATS, RowsBatches, damage, document_content_type, documents_schema, read_rows_batches,
 };
 use crate::segment::Segment;
 use crate::snapshot::DocumentsOf;
@@ -151,8 +151,7 @@ impl TextBatches {
                 continue;
             };
             let format = document_format(capture.record.format.as_deref());
-            let content_type = first_header(&capture.record, b"content-type")
-                .map(|value| String::from_utf8_lossy(value).into_owned());
+            let content_type = document_content_type(&capture.record);
             let decoded = characters(&document, format, content_type.as_deref()).text;
             let doc_id = hex(&capture.capture_id);
             let Some(parse_error) = self.doc_rows.remove(&doc_id) else {

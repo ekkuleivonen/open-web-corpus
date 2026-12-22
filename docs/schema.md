@@ -183,6 +183,8 @@ One row per fetch. Dispatchers store crawls, checkpoints and end notes separatel
 | `format` | text | How it was read: `html`, `xml`, `json`, `csv`, `tsv`, or `unparsed`. Decided from the bytes where they prove it, otherwise from the media type, otherwise from an address that ends in `.csv` or `.tsv` |
 | `byte_length` | integer | Size in bytes after undoing gzip, before character decoding. For an unrecognised content coding, OWC checks the received bytes for text as they are. Includes bodies rejected as `not_text` even though `has_body` is false. Null if reading or decompressing the body failed. |
 | `content_sha256` | text | SHA-256 of the kept document bytes after decompression, before character decoding. Different gzip streams can have the same document fingerprint. |
+| `fetch_method` | text | How the page was fetched: `http` or `browser` |
+| `fetch_browser` | text | The browser and version that rendered the page, such as `HeadlessChrome/159.0.8154.112`. Empty for `http` captures. |
 | `crawl` | text | Empty for captures made by the dispatcher |
 | `fleet_id` | text | Fleet ID of the fetcher, not necessarily the holder |
 | `peer` | text | Peer ID of the fetcher that signed the capture |

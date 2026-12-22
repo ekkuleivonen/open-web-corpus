@@ -1079,3 +1079,143 @@ fn a_set_aside_copy_received_before_the_takeover_still_counts() -> std::io::Resu
     );
     Ok(())
 }
+
+#[test]
+fn a_browser_capture_keeps_rendered_html_without_decompressing_gzip_headers() -> std::io::Result<()>
+{
+    use flate2::{Compression, write::GzEncoder};
+    use owc_store::{SignedCapture, header};
+    use std::io::Write;
+
+    let a = test_peer::folder()?;
+    let b = test_peer::folder()?;
+    let fetcher = Store::open(a.path())?;
+    let mut receiver = Store::open(b.path())?;
+    let html = "<!doctype html><h1>Café</h1>".as_bytes();
+    let mut record = CaptureRecord::new("https://example.com/rendered", 1, "crawl-1");
+    record.fetch_method = "browser".to_owned();
+    record.fetch_browser = Some("HeadlessChrome/159.0.8154.112".to_owned());
+    record.http_status = Some(200);
+    record.media_type = Some("text/html".to_owned());
+    record.format = Some("html".to_owned());
+    record.response_headers = vec![
+        header(b"content-encoding", b"gzip"),
+        header(b"content-type", b"text/html; charset=windows-1252"),
+    ];
+
+    let mut gzip = GzEncoder::new(Vec::new(), Compression::fast());
+    gzip.write_all(html)?;
+    let compressed = gzip.finish()?;
+    assert!(
+        fetcher
+            .prepare(record.clone(), Some(&compressed), Some(html))
+            .is_err()
+    );
+
+    let prepared = fetcher.prepare(record, Some(html), Some(html))?;
+    let received = SignedCapture::from_peer(
+        fetcher.peer(),
+        prepared.encoded().to_vec(),
+        *prepared.signature(),
+        html.to_vec().into(),
+        Some((prepared.id(), html.len())),
+    )?;
+    receiver.archive_group(&[received])?;
+    let sealed = receiver.seal()?.unwrap();
+    drop(receiver);
+
+    let receiver = Store::open(b.path())?;
+    assert_eq!(receiver.verify()?, 1);
+    let captures = receiver.captures(&segment())?;
+    assert_eq!(captures.len(), 1);
+    assert_eq!(captures[0].record.fetch_method, "browser");
+    assert_eq!(
+        captures[0].record.fetch_browser.as_deref(),
+        Some("HeadlessChrome/159.0.8154.112")
+    );
+    assert_eq!(captures[0].document.as_deref(), Some(html));
+    let readable = owc_store::readable(&captures[0].record, captures[0].document.as_deref())
+        .expect("browser HTML is readable");
+    assert_eq!(
+        readable.content_type.as_deref(),
+        Some("text/html; charset=utf-8")
+    );
+
+    let raw = fs::read(&sealed)?;
+    let mut seen = 0;
+    owc_store::read_warc(&sealed, |stored, span| {
+        seen += 1;
+        assert_eq!(stored.record.fetch_method, "browser");
+        assert_eq!(
+            stored.record.fetch_browser.as_deref(),
+            Some("HeadlessChrome/159.0.8154.112")
+        );
+        assert_eq!(stored.document.as_deref(), Some(html));
+        let signed = owc_store::signed_capture(
+            &raw[span.start as usize..span.end as usize],
+            stored.capture_id,
+        )?;
+        assert_eq!(signed.record(), &stored.record);
+        assert_eq!(signed.body(), html);
+        Ok(())
+    })?;
+    assert_eq!(seen, 1);
+    Ok(())
+}
+
+#[test]
+fn invalid_fetch_method_and_browser_combinations_are_rejected() -> std::io::Result<()> {
+    use owc_store::SignedCapture;
+
+    let dir = test_peer::folder()?;
+    let store = Store::open(dir.path())?;
+    let key = owc_keys::load(dir.path())?;
+    let fleet = owc_keys::FleetSecret::load(dir.path())?.bind(key.public());
+    let body = b"<p>ok</p>";
+    let cases = [
+        ("browser", None),
+        ("browser", Some("")),
+        ("browser", Some("   ")),
+        ("browser", Some("HeadlessChrome/159\n")),
+        ("http", Some("HeadlessChrome/159.0.8154.112")),
+        ("ftp", None),
+        ("ftp", Some("HeadlessChrome/159.0.8154.112")),
+    ];
+    for (method, browser) in cases {
+        let mut record = CaptureRecord::new("https://example.com/", 1, "crawl-1");
+        record.fetch_method = method.to_owned();
+        record.fetch_browser = browser.map(str::to_owned);
+        record.http_status = Some(200);
+        assert!(
+            store
+                .prepare(record.clone(), Some(body), Some(body))
+                .is_err(),
+            "prepare accepted ({method}, {browser:?})"
+        );
+
+        record.version = 2;
+        record.peer = (*key.public().as_bytes()).into();
+        record.fleet_id = (*fleet.fleet_id.as_bytes()).into();
+        record.network_id = fleet.network_id.into();
+        record.fleet_signature = fleet.signature.to_bytes().into();
+        record.byte_length = Some(body.len() as u64);
+        record.body_sha256 = Some(owc_store::record::sha256(body).into());
+        record.fingerprint = Some(owc_store::record::sha256(body).into());
+        let encoded = record.encode();
+        let signature = key
+            .sign(&owc_store::record::signed_message(&encoded))
+            .to_bytes();
+        assert!(
+            SignedCapture::from_peer(
+                key.public(),
+                encoded,
+                signature,
+                body.as_slice().into(),
+                None
+            )
+            .is_err(),
+            "from_peer accepted ({method}, {browser:?})"
+        );
+    }
+    Ok(())
+}
